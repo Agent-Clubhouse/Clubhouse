@@ -17,7 +17,7 @@ describe('runtime-delivered federation ancestry', () => {
       expect(starts).toBe(1);
     } finally { publishAppEvent({ type: 'agent.deleted', agentId: 'deleted-agent', projectPath: '/fake' }); stop(); }
   });
-  it.each(['prompt', 'queued', 'steer'] as const)('withholds retained and pending %s ancestry throughout system work', (delivery) => {
+  it.each(['prompt', 'queued', 'steer'] as const)('isolates retained ancestry and honors confirmed %s delivery across system work', (delivery) => {
     const agentId = `synthetic-system-${delivery}`;
     const stopTracking = startFederationTurnTracking(agentId);
     const observed: string[][] = [];
@@ -39,20 +39,21 @@ describe('runtime-delivered federation ancestry', () => {
       expect(federationTurnOpen(agentId)).toBe(true);
       expect(federationTurnInputs(agentId)).toEqual([]);
       pending?.accepted(delivery);
+      const systemInputs = delivery === 'steer' ? [input('synthetic-next')] : [];
       publishAppEvent({ type: 'turn.started', agentId, via: 'hook', prompt: true });
-      expect(federationTurnInputs(agentId)).toEqual([]);
+      expect(federationTurnInputs(agentId)).toEqual(systemInputs);
       publishAppEvent({ type: 'turn.ended', agentId, via: 'hook', outcome: 'completed' });
-      expect(federationTurnInputs(agentId)).toEqual([]);
+      expect(federationTurnInputs(agentId)).toEqual(systemInputs);
       expect(observed).toEqual([['synthetic-prior'], []]);
       publish({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } });
-      // Neither start nor end consumed the pending input or replaced the prior one.
-      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-prior'), input('synthetic-next')]);
+      // A confirmed steer belongs to completed system work, never the next prompt.
+      expect(federationTurnInputs(agentId)).toEqual(delivery === 'steer' ? [input('synthetic-prior')] : [input('synthetic-prior'), input('synthetic-next')]);
       publish({ type: 'turn_started', turnId: 'synthetic-next-turn', data: { trigger: 'prompt' } });
-      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-next')]);
+      expect(federationTurnInputs(agentId)).toEqual(delivery === 'steer' ? [] : [input('synthetic-next')]);
       prepareFederationInput(agentId, input('synthetic-following'), 'queued')?.accepted('queued');
       // A stale system end cannot close the real input turn and expose its queue.
       publish({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } });
-      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-next')]);
+      expect(federationTurnInputs(agentId)).toEqual(delivery === 'steer' ? [] : [input('synthetic-next')]);
       publish({ type: 'turn_ended', turnId: 'synthetic-next-turn', data: { stopReason: 'end_turn' } });
       publish({ type: 'turn_started', turnId: 'synthetic-following-turn', data: { trigger: 'queued' } });
       expect(federationTurnInputs(agentId)).toEqual([input('synthetic-following')]);
@@ -60,7 +61,7 @@ describe('runtime-delivered federation ancestry', () => {
       publish({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } });
       expect(federationTurnInputs(agentId)).toEqual([]);
       publish({ type: 'turn_ended', turnId: 'synthetic-local-turn', data: { stopReason: 'end_turn' } });
-      expect(observed).toEqual([['synthetic-prior'], [], ['synthetic-next'], ['synthetic-following'], []]);
+      expect(observed).toEqual([['synthetic-prior'], [], delivery === 'steer' ? [] : ['synthetic-next'], ['synthetic-following'], []]);
     } finally { stopListening(); stopTracking(); }
   });
 
@@ -75,18 +76,19 @@ describe('runtime-delivered federation ancestry', () => {
       prepareFederationInput(agentId, input('synthetic-prior'))?.accepted('prompt');
       publish({ type: 'turn_started', turnId: 'synthetic-prior-turn', data: { trigger: 'prompt' } });
       publish({ type: 'turn_ended', turnId: 'synthetic-prior-turn', data: { stopReason: 'end_turn' } });
-      const awaiting = prepareFederationInput(agentId, input('synthetic-awaiting'));
+      prepareFederationInput(agentId, input('synthetic-awaiting'))?.accepted('prompt');
+      const delayed = prepareFederationInput(agentId, input('synthetic-delayed-steer'), 'queued');
       publish({ type: 'turn_started', turnId: 'synthetic-system-turn', data: { trigger: 'system' } });
-      awaiting?.accepted('steer'); // Delayed completion is not a new system-scoped steer.
-      expect(federationTurnInputs(agentId)).toEqual([]);
+      delayed?.accepted('steer');
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-delayed-steer')]);
       prepareFederationInput(agentId, input('synthetic-system-steer'), 'steer')?.accepted('steer');
       const refused = prepareFederationInput(agentId, input('synthetic-system-steer'), 'steer');
       refused?.refused();
       const noTurn = prepareFederationInput(agentId, input('synthetic-system-steer'), 'steer');
       noTurn?.notSubmitted();
-      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-system-steer')]);
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-delayed-steer'), input('synthetic-system-steer')]);
       publish({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } }, 'synthetic-other-session');
-      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-system-steer')]);
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-delayed-steer'), input('synthetic-system-steer')]);
       publish({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } });
       expect(federationTurnInputs(agentId)).toEqual([input('synthetic-prior'), input('synthetic-awaiting')]);
       publish({ type: 'turn_started', turnId: 'synthetic-awaiting-turn', data: { trigger: 'prompt' } });
@@ -94,6 +96,30 @@ describe('runtime-delivered federation ancestry', () => {
       publish({ type: 'turn_ended', turnId: 'synthetic-awaiting-turn', data: { stopReason: 'end_turn' } });
       publish({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } });
       expect(federationTurnInputs(agentId)).toEqual([]);
+    } finally { stopTracking(); }
+  });
+
+  it.each(['system', 'input', 'session'] as const)('does not assign a stale confirmed steer to a replacement %s generation', (replacement) => {
+    const agentId = `synthetic-stale-steer-${replacement}`;
+    const stopTracking = startFederationTurnTracking(agentId);
+    let seq = 0;
+    const publish = (draft: ChatEventDraft, sessionId = 'synthetic-session') => publishChatEvent({
+      v: CHAT_CONTRACT_VERSION, agentId, sessionId, seq: ++seq, ts: seq, ...draft,
+    });
+    try {
+      prepareFederationInput(agentId, input('synthetic-awaiting'))?.accepted('prompt');
+      const delayed = prepareFederationInput(agentId, input('synthetic-stale-steer'), 'queued');
+      publish({ type: 'turn_started', turnId: 'synthetic-reused-turn', data: { trigger: replacement === 'input' ? 'prompt' : 'system' } });
+      publish({ type: 'turn_ended', turnId: 'synthetic-reused-turn', data: { stopReason: 'end_turn' } });
+      const sessionId = replacement === 'session' ? 'synthetic-replacement-session' : 'synthetic-session';
+      publish({ type: 'turn_started', turnId: 'synthetic-reused-turn', data: { trigger: 'system' } }, sessionId);
+      if (replacement === 'session') prepareFederationInput(agentId, input('synthetic-new-session-awaiting'), 'queued')?.accepted('queued');
+      delayed?.accepted('steer');
+      expect(federationTurnInputs(agentId)).toEqual([]);
+      publish({ type: 'turn_ended', turnId: 'synthetic-reused-turn', data: { stopReason: 'end_turn' } }, sessionId);
+      publish({ type: 'turn_started', turnId: 'synthetic-next-turn', data: { trigger: 'prompt' } }, sessionId);
+      expect(federationTurnInputs(agentId)).toEqual(replacement === 'system' ? [input('synthetic-awaiting')]
+        : replacement === 'session' ? [input('synthetic-new-session-awaiting')] : []);
     } finally { stopTracking(); }
   });
 
