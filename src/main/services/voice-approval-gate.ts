@@ -37,6 +37,9 @@ import { getSettings as getExperimentalSettings } from './experimental-settings'
 import { appLog } from './log-service';
 import { redactLiveText } from './voice/live-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { listGrantRequests, onGrantRequestsChanged } from './grant-requests';
+import { listPending, onChange } from './annex-permission-queue';
+import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
 
 const NS = 'voice:approve';
 /** The logged utterance is cut to this many characters. */
@@ -324,6 +327,73 @@ export function voiceApprovalQuestion(agentId: string, r: PendingPermissionReque
   return `${self ? 'I want' : `${who} wants`} to ${actionOf(r, agentRoots(agentId))}${project ? ` in ${project}` : ''}. Should I allow it?`;
 }
 
+/** Read-only speech for requests that can only be answered on screen. No binding or answer capability. */
+export interface VoiceTapNotice { key: string; line: string }
+
+const TAP_LOCATION = "This one needs a tap on the call screen's approval card, or in Needs you. A spoken yes cannot approve it.";
+
+/** Resolve display records only; a stored request label can itself be a durable id. */
+function noticeAgent(agentId: string): string {
+  const known = knownAgent(agentId);
+  const name = typeof known?.name === 'string' && known.name !== agentId && !/durable_/i.test(known.name)
+    ? spokenName(known.name.replace(/-/g, ' ')) : null;
+  const label = agentLabel(agentId);
+  const who = label.self ? 'I' : name ?? 'An agent';
+  const project = label.project && /^[A-Za-z0-9 -]{1,80}$/.test(label.project) && !/durable[ _]/i.test(label.project) ? label.project : null;
+  return `${who}${project ? ` in ${project}` : ''}`;
+}
+
+function noticeWaiting(agentId: string): string {
+  const who = noticeAgent(agentId);
+  return who === 'I' ? 'I am waiting' : `${who} is waiting`;
+}
+
+/** Every local tap-only request, described without tool names, arguments, ids or grant slugs. */
+export function listVoiceTapNotices(): VoiceTapNotice[] {
+  if (!voiceFlagOn() || openCalls.size === 0) return [];
+  const notices: VoiceTapNotice[] = [];
+  for (const request of listGrantRequests()) {
+    const actions = request.actions.map((action) => GRANT_ACTION_LABELS[action]?.toLowerCase()).filter(Boolean).join(', ') || 'use Clubhouse';
+    let what = actions;
+    if (request.update) what = 'update Clubhouse';
+    else if (request.deleteReview) what = 'delete the agents in the review';
+    else if (request.remoteCreateReview) what = 'create a group project on this computer';
+    else if (request.remoteProjectManagement) what = 'change projects on this computer';
+    else if (request.browserEvaluateReview) what = 'run code on the reviewed browser page';
+    else if (request.importReview || request.agentReview) what = 'import the projects or agents in the review';
+    // Connections are commonly asked about mid-call. Only resolve their two endpoints as display records.
+    if (request.kind === 'call' && request.toolName === 'connect_agents' && request.argumentsText) {
+      try {
+        const args = JSON.parse(request.argumentsText) as { from?: unknown; to?: unknown };
+        if (typeof args.from === 'string' && typeof args.to === 'string') what = `connect ${noticeAgent(args.from).replace(/^I$/, 'me')} with ${noticeAgent(args.to).replace(/^I$/, 'me')}`;
+      } catch { /* telemetry-exempt: a malformed description falls back to the permission's plain label. */ }
+    }
+    const effect = request.update ? 'Review the restart choices on screen.' : request.kind === 'grant'
+      ? 'Approving adds this to its Clubhouse permissions until you remove it.'
+      : 'Approving lets this reviewed action happen once; its permissions stay the same.';
+    notices.push({ key: `grant:${request.requestId}`, line: `${noticeWaiting(request.agentId)} for approval to ${what}. ${effect} ${TAP_LOCATION}` });
+  }
+  for (const runtime of chatRuntimes()) {
+    for (const request of runtime.listPendingPermissions()) {
+      if (voiceIneligibility(true, request, agentRoots(runtime.agentId)) === null) continue;
+      const tool = request.toolName ?? '';
+      const what = tool === 'Bash' || tool === 'commandExecution' ? 'run a command'
+        : CLAUDE_EDIT_TOOLS.has(tool) || tool === 'fileChange' ? 'change files' : 'use a tool or change its access';
+      notices.push({ key: `chat:${runtime.agentId}:${request.requestId}`, line: `${noticeWaiting(runtime.agentId)} for approval to ${what}. Allowing it lets the agent do that with the access shown on the card. Review the full request before choosing. ${TAP_LOCATION}` });
+    }
+    for (const requestId of runtime.getPendingSnapshot().pendingQuestionIds) {
+      notices.push({ key: `question:${runtime.agentId}:${requestId}`, line: `${noticeWaiting(runtime.agentId)} for an answer to a question. Review and answer it on the call screen or in Needs you. A spoken yes cannot answer this one.` });
+    }
+  }
+  for (const request of listPending()) {
+    // Chat permissions are mirrored into the Annex queue too. Their classification
+    // and speech above are authoritative; the mirror is never a second terminal ask.
+    if (getAgentRuntime(request.agentId) instanceof ChatAgentRuntime) continue;
+    notices.push({ key: `terminal:${request.requestId}`, line: `${noticeWaiting(request.agentId)} for permission in its terminal. Review the request in Needs you and answer it on screen. A spoken yes cannot approve it.` });
+  }
+  return notices;
+}
+
 function voiceFlagOn(): boolean {
   return getExperimentalSettings().voiceDispatcher === true;
 }
@@ -382,9 +452,12 @@ export function voiceCanApprove(agentId: string, requestId: string): boolean {
 
 /** Told when a permission is asked, answered or closed anywhere: the arbiter reads the list again. */
 export function onVoiceApprovalsChanged(listener: () => void): () => void {
-  return onChatEvent((event) => {
-    if (event.type === 'permission_request' || event.type === 'permission_resolved' || event.type === 'session_ended') listener();
+  const offChat = onChatEvent((event) => {
+    if (event.type === 'permission_request' || event.type === 'permission_resolved' || event.type === 'question' || event.type === 'question_resolved' || event.type === 'session_ended') listener();
   });
+  const offGrants = onGrantRequestsChanged(() => listener());
+  const offTerminal = onChange(listener);
+  return () => { offChat(); offGrants(); offTerminal(); };
 }
 
 /** The person's words, bounded and scrubbed, for the log. */
@@ -405,7 +478,8 @@ export async function approveByVoice(call: VoiceApprovalCall, binding: VoiceAppr
   if (!(runtime instanceof ChatAgentRuntime)) return 'stale';
   const request = runtime.listPendingPermissions().find((r) => r.requestId === binding.requestId);
   const option = request ? allowOnce(request.options) : undefined;
-  if (!request || !option || voiceApprovalFingerprint(binding.agentId, request) !== binding.fingerprint) return 'stale';
+  if (!request || !option || voiceIneligibility(true, request, agentRoots(binding.agentId)) !== null
+    || voiceApprovalFingerprint(binding.agentId, request) !== binding.fingerprint) return 'stale';
   try {
     // The runtime's answer-once guard: a tap that already answered makes this throw, and nothing is allowed twice.
     await runtime.respondPermission(binding.requestId, option.optionId, undefined, 'voice');

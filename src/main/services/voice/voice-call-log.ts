@@ -40,6 +40,8 @@ export interface VoiceCallLog {
   endedAt: string;
   endReason: string;
   turns: VoiceCallTurn[];
+  /** Delivery metadata, never attributed to either speaker. Items remain in chat/Needs you. */
+  unspokenUpdates?: number;
 }
 
 export interface VoiceCallLogDeps {
@@ -107,6 +109,7 @@ export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
     endedAt: String(log.endedAt),
     endReason: String(log.endReason),
     turns,
+    ...(log.unspokenUpdates && Number.isSafeInteger(log.unspokenUpdates) && log.unspokenUpdates > 0 ? { unspokenUpdates: log.unspokenUpdates } : {}),
   };
 }
 
@@ -168,6 +171,13 @@ export class CallTranscriptRecorder {
 
   /** When the journal last got the transcript, in ms. */
   private journaledAt = 0;
+  private unspokenUpdates = 0;
+
+  setUnspokenUpdates(count: number): void {
+    if (this.done) return;
+    this.unspokenUpdates = Number.isSafeInteger(count) && count > 0 ? count : 0;
+    this.journalIfDue();
+  }
 
   constructor(private readonly callId: string, now: Date = deps.now()) {
     this.startedAt = now.toISOString();
@@ -194,7 +204,8 @@ export class CallTranscriptRecorder {
   }
 
   private snapshot(reason: string, now: Date): VoiceCallLog {
-    return { callId: this.callId, startedAt: this.startedAt, endedAt: now.toISOString(), endReason: reason, turns: this.turns.map((t) => ({ ...t })) };
+    return { callId: this.callId, startedAt: this.startedAt, endedAt: now.toISOString(), endReason: reason, turns: this.turns.map((t) => ({ ...t })),
+      ...(this.unspokenUpdates ? { unspokenUpdates: this.unspokenUpdates } : {}) };
   }
 
   private add(speaker: VoiceCallTurn['speaker'], delta: string): void {
@@ -230,17 +241,18 @@ export class CallTranscriptRecorder {
  * start the log will carry, so the call's memory page can be named before it
  * ends.
  */
-export function followCall(callId: string): { startedAt: string; onEvent: (event: VoiceEvent) => void; onEnded: (reason: string) => void } {
+export function followCall(callId: string): { startedAt: string; onEvent: (event: VoiceEvent) => void; onEnded: (reason: string) => void; setUnspokenUpdates: (count: number) => void } {
   const now = deps.now();
   const recorder = deps.enabled() ? new CallTranscriptRecorder(callId, now) : null;
   return {
     startedAt: now.toISOString(),
     onEvent: (event) => { recorder?.onEvent(event); },
+    setUnspokenUpdates: (count) => { recorder?.setUnspokenUpdates(count); },
     onEnded: (reason) => {
       const log = recorder?.end(reason);
       if (!log) return;
       // Checked again at the end: the flag may have gone off during the call. Nothing to keep: its journal goes.
-      if (!deps.enabled() || !log.turns.some((t) => t.text.trim())) {
+      if (!deps.enabled() || (!log.turns.some((t) => t.text.trim()) && !log.unspokenUpdates)) {
         journalSafely((j) => j.done(callId));
         return;
       }

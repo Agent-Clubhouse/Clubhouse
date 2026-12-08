@@ -62,6 +62,25 @@ describe('the recorder', () => {
 });
 
 describe('followCall', () => {
+  it('records unspoken updates even on a silent call, without attributing them to a speaker', async () => {
+    const follow = followCall('unspoken');
+    follow.setUnspokenUpdates(3);
+    follow.onEnded('stopped');
+    await tick();
+    expect(got).toHaveLength(1);
+    expect(redactCallLog(got[0])).toMatchObject({ turns: [], unspokenUpdates: 3 });
+  });
+
+  it('clears delivery metadata once the updates have been spoken', async () => {
+    const follow = followCall('delivered');
+    follow.setUnspokenUpdates(3);
+    follow.onEvent({ type: 'transcript', speaker: 'voice', delta: 'The report.' });
+    follow.setUnspokenUpdates(0);
+    follow.onEnded('stopped');
+    await tick();
+    expect(got[0]).not.toHaveProperty('unspokenUpdates');
+  });
+
   it('hands the listeners the call once, on a later tick, off the end path', async () => {
     const follow = followCall('voice_1');
     follow.onEvent({ type: 'transcript', speaker: 'person', delta: 'Is it green?' });
