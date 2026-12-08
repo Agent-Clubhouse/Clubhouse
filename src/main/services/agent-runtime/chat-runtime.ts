@@ -730,9 +730,16 @@ export class ChatAgentRuntime implements AgentRuntime {
           // later idle input merely because their exact ownership is unknown.
           // Retain unresolved reservations for genuinely separate turns. A
           // provider's own system turn carries none of the accepted input.
+          const queued = draft.data.trigger === 'queued' && (this.capabilities ?? this.session?.capabilities)?.queue === 'native'
+            ? [...this.receiptlessQueuedStarts].find((token) => this.pendingTurns.has(token)) : undefined;
+          // A supported queued start identifies a future queued submission,
+          // not generic debt left by an earlier coalesced turn. Otherwise a
+          // fresh idle submission owns its start before residual UNKNOWN debt.
+          // With neither signal, retain FIFO binding for separate generic turns.
+          const fresh = [...this.receiptlessStarts].find((token) => this.pendingTurns.has(token));
+          const pending = queued ?? fresh ?? this.pendingTurns.values().next().value;
           this.receiptlessStarts.clear();
           // Native queued fences survive until their particular reservation binds.
-          const pending = this.pendingTurns.values().next().value;
           if (pending) { this.pendingTurns.delete(pending); started.push(pending); }
         }
         this.turnTrace = this.pendingTrace;

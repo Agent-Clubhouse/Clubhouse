@@ -1259,6 +1259,86 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await cleanup(); }
   });
 
+  it.each([false, true])('binds native queued input ahead of generic debt without a rescue start (late acceptance: %s)', async (late) => {
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      const actual = await send(content, delivery);
+      if (content.some((block) => block.type === 'text' && block.text === 'synthetic queued Q')) {
+        entered(); if (late) await held.wait();
+      }
+      return actual;
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const first = await runtime.sendMessage('synthetic first coalesced input', { source: 'user' });
+      const debt = await runtime.sendMessage('synthetic generic debt D', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-coalesced-T', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-coalesced-T').map((input) => input.messageId)).toEqual([first.messageId]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const sending = own(runtime.sendMessage('synthetic queued Q', { source: 'user', delivery: 'queued' }));
+      await requireEntry(entry, sending, 'Synthetic queued Q acceptance', assertLive, cancelled);
+      if (!late) expect((await valueOf(sending)).delivery).toBe('queued');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-coalesced-T', data: { stopReason: 'end_turn' } });
+      await flush();
+      const remoteInput = await withFederationInput(remote, () => runtime.sendMessage('synthetic remote R', {
+        source: 'mcp', taskId: 'synthetic-debt-remote', submit: false, delivery: 'queued',
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic remote R' }],
+      }));
+      expect(remoteInput.delivery).toBe('queued');
+      expect(driver.last.sent).toHaveLength(3);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([remoteInput.messageId]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-queued-Q', data: { trigger: 'queued' } });
+      await flush();
+      const observedQ = runtime.getTurnInputs('synthetic-queued-Q').map((input) => input.messageId);
+      expect(observedQ).toHaveLength(1);
+      expect(observedQ).not.toContain(debt.messageId);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-queued-Q', data: { stopReason: 'end_turn' } });
+      await flush();
+      // Q's own end wakes R; no unrelated event is manufactured to retire D.
+      expect(driver.last.sent).toHaveLength(4);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      held.release();
+      const queued = await valueOf(sending);
+      expect(queued.delivery).toBe('queued');
+      expect(observedQ).toEqual([queued.messageId]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-remote-R', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-remote-R').map((input) => input.messageId)).toEqual([remoteInput.messageId]);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-remote-R', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic first coalesced input' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic generic debt D' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic queued Q' }], delivery: 'queued' },
+        { content: [{ type: 'text', text: 'synthetic remote R' }], delivery: 'prompt' },
+      ]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([
+        first.messageId, debt.messageId, ...(late ? [remoteInput.messageId, queued.messageId] : [queued.messageId, remoteInput.messageId]),
+      ]);
+      expect(new Set(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).size).toBe(4);
+      expect(transcript.flatMap((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(remoteInput.messageId)
+        ? [event.data.transition.status] : [])).toEqual(['queued', 'dispatching', 'delivered']);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended').map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-coalesced-T'], ['turn_ended', 'synthetic-coalesced-T'],
+        ['turn_started', 'synthetic-queued-Q'], ['turn_ended', 'synthetic-queued-Q'],
+        ['turn_started', 'synthetic-remote-R'], ['turn_ended', 'synthetic-remote-R'],
+      ]);
+      expect(runtime.getState()).toBe('idle');
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      expect(runtime.hasPendingWork({ heldQueue: false })).toBe(true);
+      expect(runtime.getPendingSnapshot()).toMatchObject({ hasActiveTurn: true, queuedMessages: [] });
+    } finally { await cleanup(); }
+  });
+
   it('retires only a refused causal activation while preserving a separate accepted submission', async () => {
     const { driver, runtime, activation, cleanup } = await setup();
     try {
