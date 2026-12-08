@@ -292,7 +292,7 @@ describe('approvals: voice tells, a person answers', () => {
     expect(all).not.toContain('Ship it?');
     // Nothing was spoken for it, and the port the broker holds has no member that answers.
     expect(s.answers).toEqual([]);
-    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
   });
 
   it('stops listening to the Dispatcher when the call ends', async () => {
@@ -1522,6 +1522,9 @@ describe('a broker call and a voice sample never run at once (the shared voice r
     await flush();
     expect(env.reservation.call).toBe(true);
     const disposing = env.broker.dispose();
+    await flush();
+    // Dispose is waiting (bounded) on the start: the start still holds the reservation.
+    expect(env.reservation.call).toBe(true);
     await advance(VOICE_BROKER_LIMITS.cleanupMs);
     await disposing;
     expect(env.reservation.call).toBe(false);
