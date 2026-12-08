@@ -423,7 +423,7 @@ function samePath(a: string, b: string): boolean {
  * orchestrator's and not disposed, and the orchestrator still runs in this
  * project with orchestration on.
  */
-function spawnBlocker(projectPath: string, orchestratorId: string, helper: DurableAgentConfig | null): string | null {
+function spawnBlocker(projectPath: string, orchestratorId: string, helper: Readonly<DurableAgentConfig> | null): string | null {
   if (!helper) return 'it no longer exists';
   if (helper.parentAgentId !== orchestratorId) return 'it is no longer your helper';
   if (isDisposedAgent(helper)) return 'it was disposed';
@@ -443,23 +443,34 @@ function pickColor(helperCount: number): string {
   return AGENT_COLORS[helperCount % AGENT_COLORS.length].id;
 }
 
-/** Put an undelivered task back on a helper. Never throws. */
-async function restoreTask(projectPath: string, helperId: string, task: string): Promise<void> {
+/**
+ * Put an undelivered task back on a helper, scoped to the same owner and only
+ * when no replacement pendingTask has been written (#5260). Never throws.
+ */
+async function restoreTask(projectPath: string, helperId: string, parentAgentId: string, task: string): Promise<void> {
   try {
-    await agentConfig.setHelperStartFields(projectPath, helperId, { pendingTask: task });
+    await agentConfig.setHelperStartFields(projectPath, helperId, {
+      pendingTask: task,
+      guard: { parentAgentId, expectedPendingTask: null },
+    });
   } catch (err) {
     // telemetry-exempt: logged; the orchestrator is told the helper didn't start
     appLog('core:mcp', 'warn', 'Could not save a helper\'s undelivered task', { meta: { helperId, error: errorText(err) } });
   }
 }
 
-/** Snapshot of helper fields that decide launch CLI and access, for concurrent-edit revalidation (#5260). */
-function helperLaunchFingerprint(config: DurableAgentConfig): string {
+/** Snapshot of all helper fields that decide launch ownership, CLI, model/effort, access, and execution policy (#5260). */
+function helperLaunchFingerprint(config: Readonly<DurableAgentConfig>): string {
   return JSON.stringify([
+    config.parentAgentId ?? null,
     config.orchestrator ?? null,
+    config.model ?? null,
+    config.effort ?? null,
     config.access ?? null,
     config.freeAgentMode ?? null,
     config.requestedAccess ?? null,
+    config.sandbox ?? null,
+    config.approvalPolicy ?? null,
   ]);
 }
 
@@ -496,7 +507,7 @@ async function finishHelperStart(
     appLog('core:mcp', 'info', 'start_helper: helper left asleep', {
       meta: { orchestratorId: orchestrator.id, helperId, reason },
     });
-    if (restoreOnDisk) await restoreTask(helperPath, helperId, task);
+    if (restoreOnDisk) await restoreTask(helperPath, helperId, orchestrator.id, task);
     taskTaken = false;
     result = 'left_asleep';
     notifyOrchestrator(orchestrator.id,
@@ -517,21 +528,15 @@ async function finishHelperStart(
       return;
     }
 
-    // Taken off before the spawn, so a wake can't deliver it a second time;
-    // put back below if the helper doesn't start. Never overwrite requestedAccess
-    // here: runHelperStart saved the initial request before worktree creation, so
-    // any concurrent human Access edit in Settings stays intact (#5260).
-    await agentConfig.setHelperStartFields(helperPath, helperId, { pendingTask: null });
-    taskTaken = true;
-
     let finalConfig: DurableAgentConfig | null = null;
     let finalProvider: string | undefined;
     let finalLaunch: HelperLaunch | undefined;
+    let finalFp = '';
     for (let pass = 0; pass < 2; pass++) {
       const current = await agentConfig.getDurableConfig(helperPath, helperId, { forLaunch: true });
       const preBlocker = spawnBlocker(homePath, orchestrator.id, current);
       if (preBlocker || !current) {
-        await leaveAsleep(preBlocker ?? 'it no longer exists', !!current);
+        await leaveAsleep(preBlocker ?? 'it no longer exists', false);
         return;
       }
       const beforeFp = helperLaunchFingerprint(current);
@@ -542,24 +547,43 @@ async function finishHelperStart(
         resolvedProvider,
         effectiveHelperRequestedAccess(current) ?? requestedAccess,
       );
-      // The last read: nothing is awaited between it, the checks and the spawn.
+      // Re-read after resolveLaunchFor to ensure no concurrent edit or reparenting.
       const confirmed = await agentConfig.getDurableConfig(helperPath, helperId, { forLaunch: true });
       const postBlocker = spawnBlocker(homePath, orchestrator.id, confirmed);
       if (postBlocker || !confirmed) {
-        await leaveAsleep(postBlocker ?? 'it no longer exists', !!confirmed);
+        await leaveAsleep(postBlocker ?? 'it no longer exists', false);
         return;
       }
       if (helperLaunchFingerprint(confirmed) === beforeFp) {
         finalConfig = confirmed;
         finalProvider = resolvedProvider;
         finalLaunch = resolvedLaunch;
+        finalFp = beforeFp;
         break;
       }
     }
     if (!finalConfig || !finalLaunch) {
-      await leaveAsleep('its settings changed while it was starting', true);
+      await leaveAsleep('its settings changed while it was starting', false);
       return;
     }
+
+    // Atomically clear pendingTask under withAgentActivity only if ownership,
+    // task, and launch-deciding fields still match (#5260). Never overwrite
+    // requestedAccess here: runHelperStart saved the initial request before
+    // worktree creation so concurrent human Access edits stay intact.
+    const cleared = await agentConfig.setHelperStartFields(helperPath, helperId, {
+      pendingTask: null,
+      guard: {
+        parentAgentId: orchestrator.id,
+        expectedPendingTask: task,
+        match: (row) => !spawnBlocker(homePath, orchestrator.id, row) && helperLaunchFingerprint(row) === finalFp,
+      },
+    });
+    if (cleared === false) {
+      await leaveAsleep('its ownership, pending task, or settings changed while it was starting', false);
+      return;
+    }
+    taskTaken = true;
 
     let spawnOutcome: agentSystem.SpawnOutcome | undefined;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, helperId);
@@ -586,7 +610,9 @@ async function finishHelperStart(
     taskTaken = false;
     result = 'started';
     clearHelperSpawning(helperId);
-    const actualLaunch = spawnOutcome?.launchAccess ?? agentRegistry.get(helperId)?.launchAccess;
+    // Use ONLY this attempt's captured spawnOutcome.launchAccess as actual; never
+    // fall back to agentRegistry, which may belong to a newer run (#5260).
+    const actualLaunch = spawnOutcome?.launchAccess;
     const effectiveLevel = actualLaunch ? providerAccessLevel(finalProvider, actualLaunch) : 'unknown';
     const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
     appLog('core:mcp', 'info', 'start_helper: helper started', {
@@ -611,7 +637,7 @@ async function finishHelperStart(
   } catch (err) {
     // telemetry-exempt: the failure reaches the orchestrator and list_helpers
     const reason = errorText(err);
-    if (taskTaken) await restoreTask(helperPath, helperId, task);
+    if (taskTaken) await restoreTask(helperPath, helperId, orchestrator.id, task);
     // Auto leaves this provider alone for a while. The helper stays where it is: its worktree is set up for this CLI.
     const failedOn = await agentConfig.getDurableConfig(helperPath, helperId).catch((): null => null);
     if (failedOn?.routing?.mode === 'auto' && failedOn.orchestrator) {
@@ -996,10 +1022,12 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     try {
       const initialRequest = access ? helperAccessRequest(access) : undefined;
       const initialAsked: HelperRequestedAccess | null = initialRequest ? helperRequestedAccessFor(initialRequest.access) : null;
-      await agentConfig.setHelperStartFields(target.path, helperId, {
+      const saved = await agentConfig.setHelperStartFields(target.path, helperId, {
         pendingTask: task,
         ...(initialAsked !== null && { requestedAccess: initialAsked }),
+        guard: { parentAgentId: orchestratorId },
       });
+      if (saved === false) throw new Error('the helper was removed or reassigned before its task was saved');
       helperInputs = await bindLocalCausalInputs(orchestratorId, helperId, helperId, helperMission(orchestrator.name, task), causalInputs, true);
     } catch (err) {
       // telemetry-exempt: leave the helper asleep when its task provenance cannot be saved
@@ -1426,26 +1454,28 @@ export async function rerouteAutoHelperOnWake(options: {
       // Re-read under withStartLock so concurrent wakes or mid-probe Settings edits cannot be clobbered.
       const latest = await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true });
       const norm = (value: string | null | undefined) => (value && value !== 'default' ? value : undefined);
-      if (
-        !latest
-        || isDisposedAgent(latest)
-        || agentSystem.isAgentRunning(helper.id)
-        || latest.routing?.mode !== 'auto'
-        || latest.orchestrator !== helper.orchestrator
-        || norm(latest.model) !== norm(helper.model)
-        || (latest.effort || undefined) !== (helper.effort || undefined)
-        || latest.access !== helper.access
-        || latest.freeAgentMode !== helper.freeAgentMode
-        || latest.requestedAccess !== helper.requestedAccess
-      ) {
+      const matchesSnapshot = (row: Readonly<DurableAgentConfig>) => (
+        !isDisposedAgent(row)
+        && row.parentAgentId === parent.id
+        && row.routing?.mode === 'auto'
+        && row.orchestrator === helper.orchestrator
+        && norm(row.model) === norm(helper.model)
+        && (row.effort || undefined) === (helper.effort || undefined)
+        && row.access === helper.access
+        && row.freeAgentMode === helper.freeAgentMode
+        && row.requestedAccess === helper.requestedAccess
+        && row.sandbox === helper.sandbox
+        && row.approvalPolicy === helper.approvalPolicy
+      );
+      if (!latest || agentSystem.isAgentRunning(helper.id) || !matchesSnapshot(latest)) {
         return {
           ok: false,
           reason: 'stale_helper_state',
           detail: 'Helper state changed while wake re-routing was being prepared.',
         };
       }
+      const parentPolicy = agentRegistry.get(parent.id)?.launchCap;
       if (next.cliChanged) {
-        const parentPolicy = agentRegistry.get(parent.id)?.launchCap;
         if (hasExecutionPolicy(latest) || (parentPolicy && hasExecutionPolicy(parentPolicy))) {
           try {
             const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, effectiveHelperRequestedAccess(latest));
@@ -1457,14 +1487,34 @@ export async function rerouteAutoHelperOnWake(options: {
           }
         }
       }
-      await agentConfig.setHelperStartFields(helperPath, helper.id, {
+      const sameParentPolicy = () => {
+        if (!next.cliChanged) return true;
+        const currentParentPolicy = agentRegistry.get(parent.id)?.launchCap;
+        return currentParentPolicy?.sandbox === parentPolicy?.sandbox
+          && currentParentPolicy?.approvalPolicy === parentPolicy?.approvalPolicy
+          && currentParentPolicy?.access === parentPolicy?.access
+          && currentParentPolicy?.freeAgentMode === parentPolicy?.freeAgentMode
+          && currentParentPolicy?.permissionMode === parentPolicy?.permissionMode;
+      };
+      const committed = await agentConfig.setHelperStartFields(helperPath, helper.id, {
         reroute: {
           orchestrator: next.provider,
           model: next.model ?? null,
           effort: next.effort ?? null,
           routing: next.routing,
         },
+        guard: {
+          parentAgentId: parent.id,
+          match: (row) => !agentSystem.isAgentRunning(helper.id) && matchesSnapshot(row) && sameParentPolicy(),
+        },
       });
+      if (committed === false) {
+        return {
+          ok: false,
+          reason: 'stale_helper_state',
+          detail: 'Helper state changed while wake re-routing was being committed.',
+        };
+      }
       return { ok: true };
     },
   });
@@ -1606,27 +1656,22 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
         sessionId = undefined;
       }
     }
-    if (helper.pendingTask) {
-      // Taken off first so it is delivered once; put back if the spawn fails.
-      await agentConfig.setHelperStartFields(helperPath, helper.id, { pendingTask: null });
-      taskTaken = true;
-    }
     // Re-read and revalidate across reroute/persist/launch resolution without
     // falling back to stale snapshots on deletion, disposal, reparenting, or
-    // concurrent human edits (#5260).
+    // concurrent human edits to parent, sandbox, approvalPolicy, model, effort,
+    // CLI, or access (#5260).
     let finalHelper: DurableAgentConfig | null = null;
+    let finalFp = '';
     for (let pass = 0; pass < 2; pass++) {
       const current = assertWakeable(await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true }));
       const nextProvider = current.orchestrator ?? caller.config.orchestrator;
-      if (!reroute.rerouted || nextProvider !== provider) {
-        if (nextProvider !== provider) {
-          resume = false;
-          sessionId = undefined;
-        }
-        provider = nextProvider;
-        model = current.model;
-        effort = current.effort;
+      if (nextProvider !== provider) {
+        resume = false;
+        sessionId = undefined;
       }
+      provider = nextProvider;
+      model = current.model;
+      effort = current.effort;
       const beforeFp = helperLaunchFingerprint(current);
       const resolvedLaunch = await resolveLaunchFor(caller.projectPath, agentId, provider, effectiveHelperRequestedAccess(current));
       const confirmed = assertWakeable(await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true }));
@@ -1634,11 +1679,28 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
         launch = resolvedLaunch;
         preSpawnEstimate = resolvedLaunch.level;
         finalHelper = confirmed;
+        finalFp = beforeFp;
         break;
       }
     }
     if (!launch || !finalHelper) {
       throw new HelperToolError(`${helper.name}'s settings changed while waking; try again.`);
+    }
+    if (helper.pendingTask) {
+      // Atomically clear pendingTask under withAgentActivity only if ownership,
+      // task, and launch-deciding fields still match (#5260).
+      const cleared = await agentConfig.setHelperStartFields(helperPath, helper.id, {
+        pendingTask: null,
+        guard: {
+          parentAgentId: agentId,
+          expectedPendingTask: helper.pendingTask,
+          match: (row) => helperLaunchFingerprint(row) === finalFp,
+        },
+      });
+      if (cleared === false) {
+        throw new HelperToolError(`${helper.name}'s ownership, pending task, or settings changed while waking; try again.`);
+      }
+      taskTaken = true;
     }
     const launchToRun = launch;
     const helperToRun = finalHelper;
@@ -1674,7 +1736,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
   } catch (err) {
     wakeError = err;
     const reason = errorText(err);
-    if (taskTaken && helper.pendingTask) await restoreTask(helperPath, helper.id, helper.pendingTask);
+    if (taskTaken && helper.pendingTask) await restoreTask(helperPath, helper.id, agentId, helper.pendingTask);
     spawnFailures.set(helper.id, reason);
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, helper.id, reason);
     throw new HelperToolError(`Could not wake ${helper.name}: ${reason}`);
@@ -1694,7 +1756,9 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     // A wake that keeps the helper's existing choice reuses its earlier decision.
     recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
   }
-  const actualLaunch = spawnOutcome?.launchAccess ?? agentRegistry.get(helper.id)?.launchAccess;
+  // Use ONLY this attempt's captured spawnOutcome.launchAccess as actual; never
+  // fall back to agentRegistry, which may belong to a newer run (#5260).
+  const actualLaunch = spawnOutcome?.launchAccess;
   const effectiveLevel = actualLaunch ? providerAccessLevel(provider, actualLaunch) : 'unknown';
   const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
   const accessProvenance = actualLaunch ? 'launched' : 'unverified';

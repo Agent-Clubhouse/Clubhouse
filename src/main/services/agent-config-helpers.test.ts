@@ -838,6 +838,134 @@ describe('start_helper fields (#2227)', () => {
     expect(() => assertProviderSelection('durable_2_help', 'codex-cli')).not.toThrow();
   });
 
+  it('enforces serialized setHelperStartFields guard against reparenting, release, disposal, task replacement, and concurrent edits (#5260)', async () => {
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_3_other'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        disposable: true,
+        pendingTask: 'Task A',
+        orchestrator: 'claude-code',
+        model: 'sonnet',
+        effort: 'medium',
+        access: 'auto',
+      }),
+    ]);
+
+    // Mismatched expectedPendingTask refuses clear and preserves the stored task.
+    await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      pendingTask: null,
+      guard: { parentAgentId: 'durable_1_orch', expectedPendingTask: 'Stale task' },
+    })).resolves.toBe(false);
+    await flushAllAgentConfigs();
+    expect(onDisk('durable_2_help')?.pendingTask).toBe('Task A');
+
+    // Exact owner + task clear succeeds.
+    await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      pendingTask: null,
+      guard: { parentAgentId: 'durable_1_orch', expectedPendingTask: 'Task A' },
+    })).resolves.toBe(true);
+    await flushAllAgentConfigs();
+    expect(onDisk('durable_2_help')).not.toHaveProperty('pendingTask');
+
+    // A replacement task written before an old parent tries to restoreTask cannot be overwritten.
+    await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      pendingTask: 'Task B',
+      guard: { parentAgentId: 'durable_1_orch', expectedPendingTask: null },
+    })).resolves.toBe(true);
+    await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      pendingTask: 'Task A',
+      guard: { parentAgentId: 'durable_1_orch', expectedPendingTask: null },
+    })).resolves.toBe(false);
+    await flushAllAgentConfigs();
+    expect(onDisk('durable_2_help')?.pendingTask).toBe('Task B');
+
+    // Reparenting blocks old parent from clearing or restoring pendingTask.
+    await setParentAgent(PROJECT_PATH, 'durable_2_help', 'durable_3_other');
+    await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      pendingTask: null,
+      guard: { parentAgentId: 'durable_1_orch', expectedPendingTask: 'Task B' },
+    })).resolves.toBe(false);
+    await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      pendingTask: 'Old parent task',
+      guard: { parentAgentId: 'durable_1_orch', expectedPendingTask: null },
+    })).resolves.toBe(false);
+    await flushAllAgentConfigs();
+    expect(onDisk('durable_2_help')?.parentAgentId).toBe('durable_3_other');
+    expect(onDisk('durable_2_help')?.pendingTask).toBe('Task B');
+
+    // Releasing blocks old parent from mutating the released agent.
+    await setParentAgent(PROJECT_PATH, 'durable_2_help', null);
+    await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      pendingTask: 'Old parent task',
+      guard: { parentAgentId: 'durable_3_other', expectedPendingTask: null },
+    })).resolves.toBe(false);
+    await flushAllAgentConfigs();
+    expect(onDisk('durable_2_help')).not.toHaveProperty('pendingTask');
+
+    // Disposed helper is rejected by parentAgentId guard even if parentAgentId is still stored.
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        disposedAt: DISPOSED_AT,
+      }),
+    ]);
+    clearAgentConfigCache();
+    await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      pendingTask: 'Should not write',
+      guard: { parentAgentId: 'durable_1_orch', expectedPendingTask: null },
+    })).resolves.toBe(false);
+    await flushAllAgentConfigs();
+    expect(onDisk('durable_2_help')).not.toHaveProperty('pendingTask');
+
+    // guard.match sees a concurrent updateDurableConfig edit under withAgentActivity and aborts stale reroute.
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        orchestrator: 'codex-cli',
+        model: 'gpt-6.1-sol',
+        effort: 'medium',
+        access: 'auto',
+      }),
+    ]);
+    clearAgentConfigCache();
+    await updateDurableConfig(PROJECT_PATH, 'durable_2_help', { sandbox: 'workspace-write', approvalPolicy: 'on-request' });
+    await expect(setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      reroute: {
+        orchestrator: 'antigravity-cli',
+        model: null,
+        effort: null,
+        routing: {
+          mode: 'auto',
+          balanced: true,
+          decidedAt: '2026-12-08T01:00:00.000Z',
+          policyVersion: 4,
+          requested: { provider: 'auto', model: null, effort: null, difficulty: 'medium' },
+          resolved: { provider: 'antigravity-cli', model: null, effort: null, difficulty: 'medium' },
+          source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
+          reason: 'rerouted_on_wake',
+          fallback: 'none',
+          context: { status: 'none' },
+        },
+      },
+      guard: {
+        parentAgentId: 'durable_1_orch',
+        match: (row) => row.sandbox === undefined && row.approvalPolicy === undefined,
+      },
+    })).resolves.toBe(false);
+    await flushAllAgentConfigs();
+    expect(onDisk('durable_2_help')).toMatchObject({
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'medium',
+      sandbox: 'workspace-write',
+      approvalPolicy: 'on-request',
+    });
+  });
+
   it('normalizeHelperFields drops malformed values', () => {
     const agents = [agent('durable_2_help', {
       parentAgentId: 'durable_1_orch',
