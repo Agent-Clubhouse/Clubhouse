@@ -290,8 +290,14 @@ export class ChatAgentRuntime implements AgentRuntime {
   private readonly pumping = new WeakSet<ChatDriverSession>();
   /** Sessions a failed close kept after their pump had exited: nothing can show they are live. */
   private readonly unobservedSessions = new WeakSet<ChatDriverSession>();
-  /** Held by the queued dispatch in progress, from its first step until it returns (runAgentWork only counts work). */
-  private drainClaim: symbol | undefined;
+  /**
+   * Held by a session's queued dispatch in progress, from its first step until
+   * it returns (runAgentWork only counts work). Per session: an old session's
+   * dispatch still winding down never holds back its replacement's queue.
+   */
+  private readonly drainClaims = new WeakMap<ChatDriverSession, symbol>();
+  /** A fatal failure is ending this runtime: nothing replaces the session it let go of. */
+  private failing = false;
   private heldWarningTimer: ReturnType<typeof setTimeout> | undefined;
   private queueExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   private lastHeldWarningAt: number | undefined;
@@ -303,10 +309,13 @@ export class ChatAgentRuntime implements AgentRuntime {
    * Only a drain on the current session counts. An old session's send that
    * never settles cannot hold later input, or come back as pending work when
    * a later session goes away too (#5187). A session a failed close keeps
-   * is current again, so its drain counts again until it finishes.
+   * is current again, so its drain counts again until it finishes. It counts
+   * from the claim, before anything awaits, so a direct send cannot overtake
+   * the queued item while the dispatch waits to begin.
    */
   private get draining(): boolean {
-    return this.drainingSession !== undefined && this.drainingSession === this.session;
+    const session = this.session;
+    return session !== undefined && (this.drainingSession === session || this.drainClaims.has(session));
   }
   private queueWaitingForWork = false;
   private pendingTurns = new Set<symbol>();
@@ -335,7 +344,12 @@ export class ChatAgentRuntime implements AgentRuntime {
   private readonly nativeSubmissions = new WeakMap<ChatDriverSession, {
     inFlight: number;
     active?: string;
-    observed: Set<string>;
+    /** The latest native start, while its turn runs. */
+    current?: NativeStart;
+    /** Starts seen while a receipt was out, the latest few: what a receipt can name. */
+    observed: Map<string, NativeStart>;
+    /** An older start was forgotten: a receipt naming no remembered start may name it. */
+    overflowed: boolean;
     pending: Map<symbol, string>;
   }>();
   private readonly permissions = new Map<string, PendingPermission>();
@@ -414,6 +428,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async openSession(resumeNativeSessionId: string | undefined, assertAuthorized?: () => void): Promise<void> {
+    // A fatal failure let go of the last session; the runtime ends, nothing replaces it.
+    if (this.failing) throw new Error('The chat session is ending after a failure.');
     let expected = this.session;
     const check = assertAuthorized && (() => {
       assertAuthorized();
@@ -745,17 +761,24 @@ export class ChatAgentRuntime implements AgentRuntime {
    * never changes the item's receipt or acknowledges its notice (#5195). An
    * acceptance that names a native turn lets that turn resolve the attempt;
    * one already completed resolves it now. A failure resolves nothing.
+   *
+   * What the receipt names is read from the start recorded when it arrived,
+   * also when it arrives while the session is let go of: only a non-system
+   * start seen to end resolves it; one still running resolves it when its own
+   * turn ends; a system start, or a start that may have been forgotten, never.
    */
-  private lateOutcome(session: ChatDriverSession, item: QueuedMessage, outcome: SendOutcome, nativeTurn?: { id: string; completed?: boolean }): void {
+  private lateOutcome(session: ChatDriverSession, item: QueuedMessage, outcome: SendOutcome, receipt?: ReceiptStart): void {
     const attempt = this.uncertainBySession.get(session)?.get(item);
     if (attempt?.state === 'outstanding') {
-      const submissions = this.nativeSubmissions.get(session);
-      if (!outcome.ok || !nativeTurn) attempt.state = 'unresolvable';
-      else if (nativeTurn.completed) attempt.state = 'resolved';
-      // The named turn started before its receipt: running now, or already over.
-      else if (submissions?.active === nativeTurn.id && this.session === session && this.turnId) { attempt.state = 'started'; attempt.turnId = this.turnId; }
-      else if (submissions?.observed.has(nativeTurn.id)) attempt.state = 'resolved';
-      else { attempt.state = 'accepted'; attempt.nativeTurnId = nativeTurn.id; }
+      const turn = receipt?.turn;
+      const start = receipt?.start;
+      if (!outcome.ok || !turn || receipt?.forgotten) attempt.state = 'unresolvable';
+      else if (turn.completed) attempt.state = 'resolved';
+      // A provider's own turn carries none of the input.
+      else if (start?.system) attempt.state = 'unresolvable';
+      else if (start?.ended) attempt.state = 'resolved';
+      else if (start) { attempt.state = 'started'; attempt.turnId = start.turnId; }
+      else { attempt.state = 'accepted'; attempt.nativeTurnId = turn.id; }
     }
     appLog('core:chat', 'info', 'Queued chat message late outcome', {
       meta: { agentId: this.agentId, messageId: item.messageId, source: item.source, outcome: outcome.ok ? 'accepted' : 'failed' },
@@ -824,15 +847,24 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.observedTurnStarts++;
         this.receivedInput = true;
         const started: symbol[] = [];
+        let nativeStart: NativeStart | undefined;
         if (this.session?.sendWithReceipt) {
           const submissions = this.submissionsFor(this.session);
           const nativeId = draft.data.nativeTurnId;
           submissions.active = nativeId;
+          // Its turn id is filled in below, once this start names it.
+          nativeStart = nativeId ? { nativeId, turnId: '', system: draft.data.trigger === 'system', ended: false } : undefined;
+          submissions.current = nativeStart;
           if (nativeId) {
             if (submissions.inFlight) {
-              // A receipt that never settles keeps inFlight up: remember only the latest few starts.
-              submissions.observed.add(nativeId);
-              while (submissions.observed.size > OBSERVED_NATIVE_TURNS) submissions.observed.delete(submissions.observed.values().next().value!);
+              // A receipt that never settles keeps inFlight up: remember only the latest few starts,
+              // and that some were forgotten, so a receipt naming one is not taken for a future turn.
+              submissions.observed.delete(nativeId);
+              submissions.observed.set(nativeId, nativeStart!);
+              while (submissions.observed.size > OBSERVED_NATIVE_TURNS) {
+                submissions.observed.delete(submissions.observed.keys().next().value!);
+                submissions.overflowed = true;
+              }
             }
             for (const [token, id] of submissions.pending) {
               if (id !== nativeId) continue;
@@ -868,6 +900,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.pendingTraceAssigned = false;
         this.pendingTraceOwner = undefined;
         this.turnId = draft.turnId ?? this.newId();
+        if (nativeStart) nativeStart.turnId = this.turnId;
         if (!this.session?.sendWithReceipt && draft.data.trigger !== 'system' && this.receiptlessOwnershipUnknown) {
           this.turnInputs.delete(this.turnId);
           this.unknownInputTurns.add(this.turnId);
@@ -878,6 +911,16 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.armHeldWarning();
         this.clearIdleTimer();
         for (const token of started) this.bindReserved(token, this.turnId);
+        break;
+      }
+      case 'turn_ended': {
+        // A native start ends only with its own turn: an end naming another turn ends none.
+        const submissions = this.session?.sendWithReceipt ? this.nativeSubmissions.get(this.session) : undefined;
+        const ending = draft.turnId ?? this.turnId;
+        if (submissions && ending !== undefined) {
+          if (submissions.current?.turnId === ending) submissions.current.ended = true;
+          for (const start of submissions.observed.values()) if (start.turnId === ending) start.ended = true;
+        }
         break;
       }
       case 'tool_call':
@@ -944,7 +987,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (this.session?.sendWithReceipt) {
           const submissions = this.submissionsFor(this.session);
           submissions.active = undefined;
-          if (!submissions.inFlight) submissions.observed.clear();
+          submissions.current = undefined;
+          if (!submissions.inFlight) { submissions.observed.clear(); submissions.overflowed = false; }
         }
         this.turnTrace = undefined;
         this.turnId = undefined;
@@ -1186,8 +1230,20 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   hasPendingWork(options: { heldQueue?: boolean } = {}): boolean {
     // pendingDispatch: taken for dispatch and not yet sent, also while a closing session is detached.
+    // An unsettled dispatch is work under way whatever the queue holds, so heldQueue does not hide it.
     return this.turnId !== undefined || this.draining || this.pendingDispatch !== undefined
-      || (options.heldQueue !== false && this.queued.length > 0) || this.pendingTurns.size > 0;
+      || (options.heldQueue !== false && this.queued.length > 0) || this.pendingTurns.size > 0 || this.unsettledCurrent();
+  }
+
+  /**
+   * The current session has a dispatch whose outcome is still unknown, or
+   * nothing reads its events (#5187): a turn may be running that nothing has
+   * shown. Liveness and preservation see it as active work; the item itself
+   * is never queued again, so a snapshot never offers it for replay.
+   */
+  private unsettledCurrent(): boolean {
+    const session = this.session;
+    return session !== undefined && this.isHeld(session);
   }
 
   getPendingWorkDiagnostic(): ChatPendingWorkDiagnostic {
@@ -1226,7 +1282,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       pendingPermissionIds,
       pendingQuestionIds: [...this.questions],
       queuedMessages,
-      hasActiveTurn: this.turnId !== undefined || this.draining || this.pendingTurns.size > 0,
+      hasActiveTurn: this.turnId !== undefined || this.draining || this.pendingTurns.size > 0 || this.unsettledCurrent(),
       inFlightToolCount: this.inFlightTools.size,
     };
   }
@@ -1255,7 +1311,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private submissionsFor(session: ChatDriverSession) {
     let submissions = this.nativeSubmissions.get(session);
     if (!submissions) {
-      submissions = { inFlight: 0, observed: new Set<string>(), pending: new Map<symbol, string>() };
+      submissions = { inFlight: 0, observed: new Map<string, NativeStart>(), overflowed: false, pending: new Map<symbol, string>() };
       this.nativeSubmissions.set(session, submissions);
     }
     return submissions;
@@ -1316,7 +1372,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   private async submit(
     session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending?: symbol,
-    beforeInput?: () => void, onDispatch?: () => void, onReceipt?: (nativeTurn: ChatSendReceipt['nativeTurn']) => void,
+    beforeInput?: () => void, onDispatch?: () => void, onReceipt?: (receipt: ReceiptStart) => void,
   ): Promise<MessageDelivery> {
     if (this.ended || this.session !== session || owner !== this.submissionOwner) throw new Error('The original chat session changed before input dispatch.');
     if (!session.sendWithReceipt) {
@@ -1337,16 +1393,26 @@ export class ChatAgentRuntime implements AgentRuntime {
       onDispatch?.();
       const receipt = await (beforeInput ? session.sendWithReceipt(content, delivery, beforeInput) : session.sendWithReceipt(content, delivery));
       const turn = receipt.nativeTurn;
-      onReceipt?.(turn);
+      // Read before the finally below forgets the starts: what the receipt names, as seen so far.
+      const start = turn && (submissions.observed.get(turn.id) ?? (submissions.current?.nativeId === turn.id ? submissions.current : undefined));
+      // Unseen while older starts were forgotten: it may have started already, or may be yet to start.
+      const forgotten = !!turn && !turn.completed && !start && submissions.overflowed;
+      onReceipt?.({ turn, start: start || undefined, forgotten });
       // Strict close temporarily detaches this pointer and may restore the
       // same live session. Clear revokes ownership even if registration or
       // receipt handling resumes while the captured old close is still held.
       if (this.ended || owner !== this.submissionOwner || !this.pendingTurns.has(token) || !turn || turn.completed
-        || submissions.active === turn.id || submissions.observed.has(turn.id)) {
+        || submissions.active === turn.id || submissions.observed.has(turn.id) || forgotten) {
+        const ambiguous = forgotten && !this.ended && owner === this.submissionOwner && this.pendingTurns.has(token);
         this.pendingTurns.delete(token);
         // Its turn already started (the provider reported it before the receipt): it carries this message.
         if (turn && !turn.completed && submissions.active === turn.id && this.turnId && owner === this.submissionOwner && !this.ended) this.bindReserved(token, this.turnId);
         else this.forgetReserved(token);
+        if (ambiguous) {
+          // Neither bound to a turn nor awaited as a future one: no correlation is invented, and none is waited on.
+          markFederationInputOwnershipUnknown(this.agentId);
+          appLog('core:chat', 'warn', 'Chat input receipt names a turn that may have been forgotten; ownership unknown', { meta: { agentId: this.agentId } });
+        }
       } else {
         submissions.pending.set(token, turn.id);
       }
@@ -1361,7 +1427,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       submissions.inFlight--;
       // Remember early notifications only while a receipt can still name
       // them; long-lived controllers must not retain every historical turn.
-      if (!submissions.inFlight) submissions.observed.clear();
+      if (!submissions.inFlight) { submissions.observed.clear(); submissions.overflowed = false; }
     }
   }
 
@@ -1782,22 +1848,27 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   /**
-   * What the pump does when a handler fails, for a turn-end drain that failed
-   * after its hand-off: report it, close the CLI, and end the session. The
-   * end does not wait on the pump, which a close that fails may never stop.
+   * For a turn-end drain that failed after its hand-off: let go of the
+   * session before anything awaits (nothing more is dispatched to it, a send
+   * still out on it stays uncertain, and the pump stops at its next event),
+   * fence any replacement, report the failure, close the CLI, and end the
+   * session as an error. The end does not wait on the pump, which a failing
+   * close may never stop; a close that rejects still ends it.
    */
   private async failAfterHandOff(session: ChatDriverSession, error: unknown): Promise<void> {
     if (this.session !== session || this.ended) return;
-    await this.emit({
-      type: 'error',
-      data: { code: 'driver_stream_failed', message: error instanceof Error ? error.message : String(error), fatal: true },
-    });
-    await session.close().catch((): void => undefined);
-    // Unless the pump already saw the stream end and ended it.
-    if (this.session !== session || this.ended) return;
+    const message = error instanceof Error ? error.message : String(error);
     this.session = undefined;
-    this.retireSession(session, 'session_close', 'process_exit');
-    await this.end('process_exit', 0);
+    this.failing = true;
+    this.retireSession(session, 'session_close', 'error');
+    this.turnPublication?.release();
+    try {
+      await this.emit({ type: 'error', data: { code: 'driver_stream_failed', message, fatal: true } });
+      await session.close().catch((): void => undefined);
+    } finally {
+      // No exit code: the CLI did not exit on its own; listeners read 1.
+      await this.end('error', undefined, message);
+    }
   }
 
   private async drainQueue(onDispatched?: () => void): Promise<void> {
@@ -1824,17 +1895,18 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async deliverQueuedMessage(onDispatched?: () => void): Promise<void> {
     const session = this.session;
     if (!session || this.retiredSessions.has(session) || this.isHeld(session) || this.queueFreezeCount > 0) return;
-    // One queued dispatch at a time, claimed before anything awaits: runAgentWork only counts work.
+    // One queued dispatch per session at a time, claimed before anything awaits: runAgentWork only counts work.
     // The claimed one resumes the queue when it is done.
-    if (this.drainClaim) return;
+    if (this.drainClaims.has(session)) return;
     const claim = Symbol();
-    this.drainClaim = claim;
+    this.drainClaims.set(session, claim);
     let after: 'next' | 'resume' | undefined;
     try { after = await this.dispatchNextQueued(session, onDispatched); }
-    finally { if (this.drainClaim === claim) this.drainClaim = undefined; }
-    if (after === 'resume') this.resumeSubmissionQueue(session);
+    finally { if (this.drainClaims.get(session) === claim) this.drainClaims.delete(session); }
     // Nothing was sent, so no turn will end to drain the rest: go on with the next one.
-    else if (after === 'next') await this.drainQueue(onDispatched);
+    if (after === 'next') await this.drainQueue(onDispatched);
+    // Otherwise input that queued behind the claim goes on once nothing else holds it (resumeSubmissionQueue checks).
+    else this.resumeSubmissionQueue(session);
   }
 
   private async dispatchNextQueued(session: ChatDriverSession, onDispatched?: () => void): Promise<'next' | 'resume' | undefined> {
@@ -1850,7 +1922,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (!next) return;
     this.pendingDispatch = next;
     this.armHeldWarning();
-    let receiptTurn: ChatSendReceipt['nativeTurn'];
+    let receipt: ReceiptStart | undefined;
     let accepted = false;
     let preparationDeferred = false;
     let dispatchAttempted = false;
@@ -1912,7 +1984,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.armQueueExpiry();
         this.logQueueChange('dispatched', next);
         const sending = this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending, undefined,
-          () => { dispatchAttempted = true; }, (turn) => { receiptTurn = turn; });
+          () => { dispatchAttempted = true; }, (seen) => { receipt = seen; });
         // submit reaches the transport synchronously or refuses: unattempted, it has already failed.
         if (!dispatchAttempted) await sending;
         onDispatched?.();
@@ -1926,8 +1998,8 @@ export class ChatAgentRuntime implements AgentRuntime {
             this.dispatchInFlight = undefined;
             this.markUncertain(next, session, outcome ? 'send_failed' : 'session_close');
           }
-          if (outcome) this.lateOutcome(session, next, outcome, receiptTurn);
-          else void sending.then((delivery) => this.lateOutcome(session, next, { ok: true, delivery }, receiptTurn),
+          if (outcome) this.lateOutcome(session, next, outcome, receipt);
+          else void sending.then((delivery) => this.lateOutcome(session, next, { ok: true, delivery }, receipt),
             (error: unknown) => this.lateOutcome(session, next, { ok: false, error }));
           this.pendingTurns.delete(pending);
           this.forgetReserved(pending);
@@ -2126,6 +2198,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async replaceContext(assertAuthorized?: () => void): Promise<void> {
+    if (this.failing) throw new Error('The chat session is ending after a failure.');
     let expectedId = this.sessionId;
     let replacement = this.contextReplacement;
     const check = assertAuthorized && (() => {
@@ -2610,6 +2683,12 @@ export const MAX_CONTROL_EVENTS = 8;
 const OBSERVED_NATIVE_TURNS = 64;
 
 type SendOutcome = { ok: true; delivery: MessageDelivery } | { ok: false; error: unknown };
+
+/** A native turn start a session reported: its Clubhouse turn, whether the provider started it itself, and whether it ended. */
+interface NativeStart { nativeId: string; turnId: string; system: boolean; ended: boolean }
+
+/** What a send receipt named, read when it arrived: the start seen for it, if any, and whether it may have been forgotten. */
+interface ReceiptStart { turn: ChatSendReceipt['nativeTurn']; start?: NativeStart; forgotten: boolean }
 
 /** What is known of an uncertain dispatch since its session went away or its send failed (#5187). */
 interface UncertainAttempt {

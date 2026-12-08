@@ -2205,12 +2205,37 @@ describe('held message diagnostics (#3297)', () => {
 
   async function running(extra: Partial<ConstructorParameters<typeof ChatAgentRuntime>[0]> = {}) {
     const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
-    const { runtime } = makeRuntime(driver, { now: Date.now, ...extra });
+    const { runtime, onEnded } = makeRuntime(driver, { now: Date.now, ...extra });
     runtimes.push(runtime);
     await runtime.start();
     driver.last.emit({ type: 'turn_started', turnId: 'held-turn', data: {} });
     await flush();
-    return { runtime, driver };
+    return { runtime, driver, onEnded };
+  }
+
+  const textsSent = (session: FakeChatDriver['last']) => session.sent.flatMap((s) => s.content.map((b) => (b.type === 'text' ? b.text : '')));
+
+  /** A receipt driver with a turn running, one queued item, and a receipt the test settles. */
+  async function receiptRunning() {
+    const driver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver, { now: Date.now });
+    runtimes.push(runtime);
+    await runtime.start();
+    const old = driver.last;
+    old.emit({ type: 'turn_started', turnId: 'synthetic-held-turn', data: { nativeTurnId: 'native-held' } });
+    await flush();
+    const settled = vi.fn();
+    const scheduled = await runtime.sendMessage('synthetic uncertain input', {
+      source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled },
+    });
+    let accept!: (receipt: ChatSendReceipt) => void;
+    const receipt = new Promise<ChatSendReceipt>((resolve) => { accept = resolve; });
+    let count = 0;
+    Object.assign(old, { sendWithReceipt: async (...args: Parameters<typeof old.send>) => {
+      const delivery = await old.send(...args);
+      return ++count === 1 ? receipt : { delivery, nativeTurn: { id: `native-next-${count}`, completed: false } };
+    } });
+    return { runtime, driver, old, settled, scheduled, accept };
   }
 
   it('replaces only the same Action queue and keeps other Actions and user messages', async () => {
@@ -2955,9 +2980,10 @@ describe('held message diagnostics (#3297)', () => {
     }
   });
 
-  // #5187: a fatal failure after hand-off ends the session even when the CLI will not close.
-  it('ends the session when a turn-end drain fails after hand-off and the close fails too', async () => {
-    const { runtime, driver } = await running();
+  // #5187: a fatal failure after hand-off lets go of the session before it awaits anything, fences any
+  // replacement, and ends the session as an error, even when the CLI will not close.
+  it('ends the session as an error when a turn-end drain fails after hand-off, fencing replacement while the close fails', async () => {
+    const { runtime, driver, onEnded } = await running();
     const old = driver.last;
     await runtime.sendMessage('synthetic queued input', { source: 'action', delivery: 'queued' });
     type Internals = { emitQueueState: (ids: string[], status: string) => Promise<void> };
@@ -2965,14 +2991,26 @@ describe('held message diagnostics (#3297)', () => {
     const original = internals.emitQueueState.bind(runtime);
     vi.spyOn(internals, 'emitQueueState').mockImplementation((ids, status) =>
       status === 'delivered' ? Promise.reject(new Error('synthetic write failure')) : original(ids, status));
-    vi.spyOn(old, 'close').mockRejectedValue(new Error('synthetic close failed'));
+    let duringClose: { running: boolean; reported: boolean; replacement: string } | undefined;
+    vi.spyOn(old, 'close').mockImplementationOnce(async () => {
+      const replacement = await runtime.clearContext().then(() => 'opened', (error: unknown) => (error as Error).message);
+      duringClose = {
+        running: runtime.isRunning(),
+        reported: transcript.some((e) => e.type === 'error' && e.data.code === 'driver_stream_failed'),
+        replacement,
+      };
+      throw new Error('synthetic close failed');
+    });
     old.emit({ type: 'turn_ended', data: {} });
     await flush();
     expect(old.sent).toHaveLength(1);
-    expect(transcript.some((e) => e.type === 'error' && e.data.code === 'driver_stream_failed')).toBe(true);
+    // Already let go of when the failure was reported, and nothing replaced it.
+    expect(duringClose).toEqual({ running: false, reported: true, replacement: 'The chat session is ending after a failure.' });
+    expect(driver.sessions).toEqual([old]);
     expect(runtime.isRunning()).toBe(false);
     expect(runtime.getState()).toBe('sleeping');
-    expect(transcript.filter((e) => e.type === 'session_ended')).toEqual([expect.objectContaining({ data: expect.objectContaining({ reason: 'process_exit' }) })]);
+    expect(transcript.filter((e) => e.type === 'session_ended').map((e) => e.data)).toEqual([{ reason: 'error', message: 'synthetic write failure' }]);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
     expect(hasAgentWorkInFlight('agent-1')).toBe(false);
   });
 
@@ -2994,10 +3032,160 @@ describe('held message diagnostics (#3297)', () => {
       old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: {} });
       await flush();
     }
-    const submissions = (runtime as unknown as { nativeSubmissions: WeakMap<object, { observed: Set<string> }> }).nativeSubmissions.get(old);
+    const submissions = (runtime as unknown as { nativeSubmissions: WeakMap<object, { observed: Map<string, unknown> }> }).nativeSubmissions.get(old);
     expect(submissions?.observed.size).toBeGreaterThan(0);
     expect(submissions?.observed.size).toBeLessThanOrEqual(64);
     expect(submissions?.observed.has('native-79')).toBe(true);
+  });
+
+  // #5187 R2: a slow receipt may name a start the bounded record already forgot. It is neither awaited
+  // as a future turn (which would never come, holding the queue for good) nor bound to one.
+  it('neither awaits nor binds a slow receipt naming a turn start the bounded record forgot', async () => {
+    const driver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver, { now: Date.now });
+    runtimes.push(runtime);
+    await runtime.start();
+    const old = driver.last;
+    let accept!: (receipt: ChatSendReceipt) => void;
+    const receipt = new Promise<ChatSendReceipt>((resolve) => { accept = resolve; });
+    Object.assign(old, { sendWithReceipt: async (...args: Parameters<typeof old.send>) => { await old.send(...args); return receipt; } });
+    const sending = runtime.sendMessage('synthetic slow input', { source: 'user' });
+    await flush();
+    for (let i = 0; i < 80; i++) {
+      old.emit({ type: 'turn_started', turnId: `synthetic-${i}`, data: { nativeTurnId: `native-${i}` } });
+      old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: {} });
+      await flush();
+    }
+    // native-3 started and ended long ago; it is no longer remembered.
+    accept({ delivery: 'prompt', nativeTurn: { id: 'native-3', completed: false } });
+    expect((await sending).delivery).toBe('prompt');
+    await flush();
+    expect(runtime.hasPendingWork()).toBe(false);
+    expect(logs('Chat input receipt names a turn that may have been forgotten; ownership unknown')).toEqual([{ agentId: 'agent-1' }]);
+    // The queue is not held behind a start that will never come.
+    old.emit({ type: 'turn_started', turnId: 'synthetic-busy', data: { nativeTurnId: 'native-busy' } });
+    await flush();
+    await runtime.sendMessage('synthetic next input', { source: 'action', delivery: 'queued' });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-busy', data: {} });
+    await flush();
+    expect(textsSent(old)).toEqual(['synthetic slow input', 'synthetic next input']);
+  });
+
+  // #5187 R1: a provider's own turn never resolves an uncertain dispatch, even one its receipt names.
+  // R3: while unsettled, liveness and preservation see work under way; only the held input is replayable.
+  it('never resolves an uncertain dispatch on a system turn its receipt names, and reports it as active work', async () => {
+    const { runtime, old, settled, scheduled, accept } = await receiptRunning();
+    vi.spyOn(old, 'close').mockRejectedValueOnce(new Error('synthetic close failed'));
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: {} });
+    await flush();
+    expect(textsSent(old)).toEqual(['synthetic uncertain input']);
+    await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('synthetic close failed');
+    await flush();
+    const held = await runtime.sendMessage('synthetic held input', { source: 'user' });
+    expect(held.delivery).toBe('queued');
+    expect(runtime.hasPendingWork({ heldQueue: false })).toBe(true);
+    const snapshot = runtime.getPendingSnapshot();
+    expect(snapshot.hasActiveTurn).toBe(true);
+    expect(snapshot.queuedMessages.map((m) => m.messageId)).toEqual([held.messageId]);
+    old.emit({ type: 'turn_started', turnId: 'synthetic-system', data: { trigger: 'system', nativeTurnId: 'native-u' } });
+    await flush();
+    accept({ delivery: 'prompt', nativeTurn: { id: 'native-u', completed: false } });
+    await flush();
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-system', data: {} });
+    await flush();
+    expect(textsSent(old)).toEqual(['synthetic uncertain input']);
+    expect(logs('Chat session input resumed after uncertain dispatches resolved')).toEqual([]);
+    expect(runtime.hasPendingWork({ heldQueue: false })).toBe(true);
+    expect(runtime.getPendingSnapshot().queuedMessages.map((m) => m.messageId)).toEqual([held.messageId]);
+    expect(settled).not.toHaveBeenCalled();
+    expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({ messageId: scheduled.messageId })]);
+  });
+
+  // #5187 R1: a receipt that arrives while its session is let go of is read from the start it names: a start
+  // is not an end, a mismatched end ends nothing, and a system start never resolves it.
+  it.each(['prompt', 'system'] as const)('reads a receipt arriving during the close from the %s start it names', async (trigger) => {
+    const { runtime, old, settled, scheduled, accept } = await receiptRunning();
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: {} });
+    await flush();
+    expect(textsSent(old)).toEqual(['synthetic uncertain input']);
+    // The turn the receipt will name starts while the send is still out.
+    old.emit({ type: 'turn_started', turnId: 'synthetic-u', data: { trigger, nativeTurnId: 'native-u' } });
+    await flush();
+    vi.spyOn(old, 'close').mockImplementationOnce(async () => {
+      accept({ delivery: 'prompt', nativeTurn: { id: 'native-u', completed: false } });
+      await flush();
+      throw new Error('synthetic close failed');
+    });
+    await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('synthetic close failed');
+    await flush();
+    expect(logs('Queued chat message late outcome')).toEqual([expect.objectContaining({ messageId: scheduled.messageId, outcome: 'accepted' })]);
+    expect((await runtime.sendMessage('synthetic held input', { source: 'user' })).delivery).toBe('queued');
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-mismatch', data: {} });
+    await flush();
+    expect(textsSent(old)).toEqual(['synthetic uncertain input']);
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-u', data: {} });
+    await flush();
+    expect(textsSent(old)).toEqual(trigger === 'prompt'
+      ? ['synthetic uncertain input', 'synthetic held input'] : ['synthetic uncertain input']);
+    // Still unsettled and held: work under way, whatever the queue holds.
+    if (trigger === 'system') expect(runtime.hasPendingWork({ heldQueue: false })).toBe(true);
+    expect(settled).not.toHaveBeenCalled();
+  });
+
+  // #5187 R3: the claim is the session's. An old session's dispatch still waiting never holds back the
+  // replacement's queue.
+  it('drains a replacement session while a queued dispatch on the old session still holds its claim', async () => {
+    let hooks = 0;
+    let releaseHook!: () => void;
+    const { runtime, driver } = await running({ beforePrompt: () => (++hooks === 1 ? new Promise<void>((resolve) => { releaseHook = resolve; }) : Promise.resolve()) });
+    const old = driver.last;
+    await runtime.sendMessage('synthetic old queued', { source: 'action', delivery: 'queued' });
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    expect(hooks).toBe(1);
+    try {
+      await runtime.clearContext();
+      await flush();
+      const next = driver.last;
+      expect(next).not.toBe(old);
+      next.emit({ type: 'turn_started', turnId: 'synthetic-new-turn', data: {} });
+      await flush();
+      await runtime.sendMessage('synthetic new queued', { source: 'action', delivery: 'queued' });
+      next.emit({ type: 'turn_ended', turnId: 'synthetic-new-turn', data: {} });
+      await flush();
+      expect(textsSent(next)).toEqual(['synthetic new queued']);
+    } finally {
+      releaseHook();
+      await flush();
+    }
+    expect(textsSent(old)).toEqual([]);
+  });
+
+  // #5187 R3: a queued dispatch counts as draining from its claim, before anything awaits, so a direct
+  // send in the same tick it resumes cannot overtake the queued item.
+  it('never lets a direct send overtake a claimed queued dispatch that is about to resume', async () => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    type Internals = {
+      drainAfterTurn: () => Promise<void>;
+      drainQueue: () => Promise<void>;
+      beginTurnPublication: (session: unknown) => { release: () => void };
+    };
+    const internals = runtime as unknown as Internals;
+    await runtime.sendMessage('synthetic queued input', { source: 'action', delivery: 'queued' });
+    vi.spyOn(internals, 'drainAfterTurn').mockResolvedValueOnce(undefined);
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    expect(runtime.getState()).toBe('idle');
+    expect(old.sent).toHaveLength(0);
+    const publication = internals.beginTurnPublication(old);
+    const drain = internals.drainQueue();
+    publication.release();
+    const direct = runtime.sendMessage('synthetic direct input', { source: 'user' });
+    await drain;
+    await flush();
+    expect((await direct).delivery).toBe('queued');
+    expect(textsSent(old)).toEqual(['synthetic queued input']);
   });
 
   it('warns at the oldest-message threshold with only active tool ids and names, never titles or inputs', async () => {
