@@ -328,3 +328,34 @@ export const VOICE_BROKER_HEARTBEAT_MS = 15_000;
  * the resume window picks it up.
  */
 export const VOICE_BROKER_SILENCE_MS = 60_000;
+
+/** The largest heartbeat seq (2^31 - 1): ~1,000 years at one every 15 s. */
+export const VOICE_BROKER_HEARTBEAT_SEQ_MAX = 2_147_483_647;
+
+/**
+ * The caller's heartbeat frame, caller → host, over the existing paired
+ * event connection, at least every VOICE_BROKER_HEARTBEAT_MS while a call
+ * is on. Fire-and-forget: the host never answers it. Exactly these three
+ * keys and nothing else (no media, SDP, IP or device data).
+ *
+ * `seq` is an integer from 1, going up by one per frame, per session: a
+ * resume has a new sessionId, so its seq starts again at 1. The host counts
+ * a frame only if its seq is greater than the last one it counted for that
+ * session (gaps are fine); a repeated or older seq is ignored.
+ */
+export interface VoiceBrokerHeartbeat {
+  type: 'voice.heartbeat';
+  sessionId: string;
+  seq: number;
+}
+
+/** Whether a value is a well-formed heartbeat frame (shape only; the host also checks the binding). */
+export function isVoiceBrokerHeartbeat(value: unknown): value is VoiceBrokerHeartbeat {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  const keys = Object.keys(v);
+  if (keys.length !== 3 || !keys.includes('type') || !keys.includes('sessionId') || !keys.includes('seq')) return false;
+  return v.type === 'voice.heartbeat'
+    && typeof v.sessionId === 'string' && VOICE_BROKER_SESSION_ID.test(v.sessionId)
+    && typeof v.seq === 'number' && Number.isInteger(v.seq) && v.seq >= 1 && v.seq <= VOICE_BROKER_HEARTBEAT_SEQ_MAX;
+}

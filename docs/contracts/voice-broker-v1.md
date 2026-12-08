@@ -53,9 +53,10 @@ record, never from the body or the path.
 | `GET /session/{id}/transcript?cursor=` | `transcript(caller, {sessionId, cursor?})` | `VoiceBrokerTranscriptPage` ([§8](#retrieval)) |
 | `GET /catalog` | `availability(caller)` for the per-Dispatcher block | see [§10](#catalog) |
 
-- **Heartbeat.** The caller pings over the existing paired event
-  connection, and the server calls `heartbeat(caller)` for each ping. There
-  is no endpoint of its own. See [§7](#heartbeat).
+- **Heartbeat.** The caller sends a `voice.heartbeat` frame over the
+  existing paired event connection, and the server passes each one to
+  `heartbeat(caller, frame)`. There is no endpoint of its own. See
+  [§7](#heartbeat).
 - **Server hooks.** The server also calls `onDeviceRevoked(deviceId)` on
   unpair, revoke or re-pair, and `onSuspend()` when the host goes to
   sleep. It calls `recheck()` after experimental settings are saved and
@@ -178,10 +179,39 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
 <a id="heartbeat"></a>
 ## 7. Heartbeat and media observation
 
-- **Heartbeat**: the caller sends a ping over the existing paired Annex
-  event connection at least every **15 s** while a call is on. Any ping
-  from the call's device AND pairing incarnation counts. Pings from
-  another device or pairing are ignored.
+- **Heartbeat frame** (`VoiceBrokerHeartbeat`, guard
+  `isVoiceBrokerHeartbeat`, in `src/shared/voice-broker.ts`):
+
+  ```ts
+  { type: 'voice.heartbeat', sessionId: string, seq: number }
+  ```
+
+  - It has exactly these three keys. There is no media, SDP, IP or device
+    data, and any extra key makes the frame malformed.
+  - It goes **caller → host**, as a message on the existing paired Annex
+    event connection that already carries the host's `voice.*` events to
+    the caller. The server unwraps its own envelope and hands the frame
+    object to `heartbeat(caller, frame)`, with the caller taken from the
+    connection's pairing record. It is not an HTTP request.
+  - The caller sends one at least every **15 s** while a call is on,
+    starting right after `POST /session` answers.
+  - `seq` is an integer from **1** up to 2^31 − 1 that goes up by one for
+    each frame. It is **per session**: a resume returns a new `sessionId`,
+    and its `seq` starts again at 1.
+  - The host **never answers** a heartbeat. The caller learns that a call
+    ended only from `voice.ended`.
+- **Host handling.** A frame counts only when all of these hold:
+  - it is well-formed;
+  - its session is known and not ended;
+  - the session belongs to the sending connection's device AND pairing
+    incarnation;
+  - the device still has its grant;
+  - its `seq` is greater than the last one counted for that session. Gaps
+    are fine; a repeated or older `seq` is ignored.
+
+  Anything else is silently ignored, all in the same way: unknown
+  sessions, another device's or pairing's session, malformed frames and
+  stale seqs. Nothing is logged with the frame's contents.
 - **Media observation**: any event from the backend on the host's control
   connection counts as media activity: a transcript delta, a mode change,
   a usage report, speech start or a delegation. GPT-Live in standby sends

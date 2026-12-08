@@ -937,19 +937,79 @@ describe('heartbeat and media observation', () => {
     expect(env.sessions[0].closeCalls).toBe(1);
   });
 
+  const beat = (sessionId: string, seq: number) => ({ type: 'voice.heartbeat', sessionId, seq });
+
   it('keeps a call whose caller pings, or whose media is active (a suspended caller)', async () => {
     const env = setup({ limits: { silenceMs: 60_000 } });
-    await okStart(env);
-    for (let i = 0; i < 8; i++) { await advance(15_000); env.broker.heartbeat(PHONE); }
+    const { sessionId } = await okStart(env);
+    for (let i = 1; i <= 8; i++) { await advance(15_000); env.broker.heartbeat(PHONE, beat(sessionId, i)); }
     for (let i = 0; i < 8; i++) { await advance(15_000); env.sessions[0].hear('still talking '); }
     expect(ended(env)).toEqual([]);
   });
 
-  it("ignores another device's or pairing's ping", async () => {
+  it('counts a seq only above the last one counted; gaps are fine', async () => {
     const env = setup({ limits: { silenceMs: 60_000 } });
     const { sessionId } = await okStart(env);
-    for (let i = 0; i < 6; i++) { await advance(15_000); env.broker.heartbeat(OTHER_PHONE); env.broker.heartbeat(REPAIRED); }
+    await advance(15_000);
+    env.broker.heartbeat(PHONE, beat(sessionId, 5));
+    // A repeated or older seq (a replayed frame) doesn't keep the call up.
+    for (let i = 0; i < 6; i++) { await advance(15_000); env.broker.heartbeat(PHONE, beat(sessionId, i % 2 ? 5 : 3)); }
     expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+  });
+
+  it('a gap in seq still counts', async () => {
+    const env = setup({ limits: { silenceMs: 60_000 } });
+    const { sessionId } = await okStart(env);
+    for (let i = 1; i <= 8; i++) { await advance(15_000); env.broker.heartbeat(PHONE, beat(sessionId, i * 10)); }
+    expect(ended(env)).toEqual([]);
+  });
+
+  it("ignores another device's or pairing's frame for this session, and frames for unknown sessions", async () => {
+    const env = setup({ limits: { silenceMs: 60_000 } });
+    const { sessionId } = await okStart(env);
+    for (let i = 1; i <= 6; i++) {
+      await advance(15_000);
+      env.broker.heartbeat(OTHER_PHONE, beat(sessionId, i));
+      env.broker.heartbeat(REPAIRED, beat(sessionId, i));
+      env.broker.heartbeat(PHONE, beat(`vb_${'0'.repeat(32)}`, i));
+    }
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+  });
+
+  it.each([
+    ['no frame', undefined],
+    ['seq 0', { type: 'voice.heartbeat', seq: 0 }],
+    ['a fractional seq', { type: 'voice.heartbeat', seq: 1.5 }],
+    ['a seq past the cap', { type: 'voice.heartbeat', seq: 2 ** 31 }],
+    ['a string seq', { type: 'voice.heartbeat', seq: '1' }],
+    ['another type', { type: 'voice.ping', seq: 1 }],
+    ['an extra key', { type: 'voice.heartbeat', seq: 1, media: 'x' }],
+  ])('ignores a malformed frame: %s', async (_label, shape) => {
+    const env = setup({ limits: { silenceMs: 60_000 } });
+    const { sessionId } = await okStart(env);
+    for (let i = 0; i < 6; i++) {
+      await advance(15_000);
+      env.broker.heartbeat(PHONE, shape === undefined ? undefined : { ...shape, sessionId });
+    }
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+  });
+
+  it('ignores the frame of a device that has lost its grant, and never answers or throws', async () => {
+    const env = setup({ limits: { silenceMs: 60_000 } });
+    const { sessionId } = await okStart(env);
+    env.auth.set('phone-a/pair-1', 'not_allowed');
+    expect(env.broker.heartbeat(PHONE, beat(sessionId, 1))).toBeUndefined();
+    expect(() => env.broker.heartbeat(PHONE, null)).not.toThrow();
+    expect(env.events).toEqual([]);
+  });
+
+  it('a resumed session takes its own seq from 1', async () => {
+    const env = setup({ limits: { silenceMs: 60_000 } });
+    const first = await okStart(env);
+    for (let i = 1; i <= 3; i++) env.broker.heartbeat(PHONE, beat(first.sessionId, i));
+    const resumed = await okStart(env, PHONE, { resumeOf: first.sessionId });
+    for (let i = 1; i <= 8; i++) { await advance(15_000); env.broker.heartbeat(PHONE, beat(resumed.sessionId, i)); }
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId: first.sessionId, reason: 'replaced' }]);
   });
 });
 
