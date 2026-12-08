@@ -1,5 +1,5 @@
-import { act, render, screen } from '@testing-library/react';
-import { CosmicIndicator, TURN_SETTLE_MS, indicatorLabel } from './CosmicIndicator';
+import { render, screen } from '@testing-library/react';
+import { CosmicIndicator, indicatorLabel } from './CosmicIndicator';
 
 const props = { state: 'idle' as const, muted: false, level: 0, reducedMotion: false, picture: null, fallbackColor: 'indigo' };
 
@@ -34,46 +34,6 @@ describe('CosmicIndicator', () => {
     rerender(<CosmicIndicator {...props} state="speak" level={0.3} muted approvalPending />);
     observer.disconnect();
     expect(status).toHaveTextContent('Voice call: speaking, microphone muted. Something needs you in Clubhouse.');
-  });
-
-  describe('turn announcements settle first', () => {
-    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
-    afterEach(() => { vi.useRealTimers(); });
-
-    it(`announces a listen/speak turn only once it has held ${TURN_SETTLE_MS} ms`, () => {
-      const { rerender } = render(<CosmicIndicator {...props} state="listen" />);
-      const status = screen.getByRole('status');
-      rerender(<CosmicIndicator {...props} state="speak" />);
-      expect(status).toHaveTextContent('Voice call: listening');
-      // Back and forth inside the window: nothing is announced.
-      act(() => { vi.advanceTimersByTime(TURN_SETTLE_MS - 200); });
-      rerender(<CosmicIndicator {...props} state="listen" />);
-      act(() => { vi.advanceTimersByTime(TURN_SETTLE_MS * 2); });
-      expect(status).toHaveTextContent('Voice call: listening');
-      // A turn that holds is announced.
-      rerender(<CosmicIndicator {...props} state="speak" />);
-      act(() => { vi.advanceTimersByTime(TURN_SETTLE_MS - 1); });
-      expect(status).toHaveTextContent('Voice call: listening');
-      act(() => { vi.advanceTimersByTime(1); });
-      expect(status).toHaveTextContent('Voice call: speaking');
-      // The visual state never waits.
-      expect(screen.getByTestId('cosmic-indicator')).toHaveAttribute('data-state', 'speak');
-    });
-
-    it('announces anything else at once: thinking, waiting, mute and attention', () => {
-      const { rerender } = render(<CosmicIndicator {...props} state="listen" />);
-      const status = screen.getByRole('status');
-      rerender(<CosmicIndicator {...props} state="think" />);
-      expect(status).toHaveTextContent('Voice call: thinking');
-      rerender(<CosmicIndicator {...props} state="idle" />);
-      expect(status).toHaveTextContent('Voice call: waiting');
-      rerender(<CosmicIndicator {...props} state="speak" />);
-      expect(status).toHaveTextContent('Voice call: speaking');
-      rerender(<CosmicIndicator {...props} state="speak" muted />);
-      expect(status).toHaveTextContent('Voice call: speaking, microphone muted');
-      rerender(<CosmicIndicator {...props} state="speak" muted approvalPending />);
-      expect(status).toHaveTextContent('Something needs you in Clubhouse.');
-    });
   });
 
   it.each(['idle', 'think', 'listen', 'speak'] as const)('shows the struck-through mic whenever muted (%s), at a 12 px minimum (caution 2)', (state) => {

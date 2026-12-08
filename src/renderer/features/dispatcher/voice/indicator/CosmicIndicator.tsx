@@ -17,11 +17,11 @@
  * listening is a flat line with a slash and a dimmed corona; speaking still
  * animates. A struck-through microphone shows whenever the mic is muted, at
  * every size. A polite status region names the state, mute and attention,
- * and changes only when they do (a listen/speak turn once it has held).
+ * and changes only when they do; call surfaces hide it and announce for themselves.
  * Reduce Motion: ≤12 fps at 0.22× speed. Hidden, offscreen or too small to
  * draw: no frames, and the clock pauses. A DPR change re-sizes the canvas.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import {
   coronaAlpha, layoutFor, resolvePicture,
   type IndicatorClock, type IndicatorLayout, type IndicatorProps, type IndicatorState,
@@ -48,32 +48,6 @@ const LABELS: Record<IndicatorState, string> = {
 export function indicatorLabel(state: IndicatorState, muted: boolean, approvalPending = false): string {
   const base = !muted ? LABELS[state] : state === 'listen' ? 'Voice call: microphone muted' : `${LABELS[state]}, microphone muted`;
   return approvalPending ? `${base}. Something needs you in Clubhouse.` : base;
-}
-
-/** How long a listen/speak turn must hold before it is announced. */
-export const TURN_SETTLE_MS = 1200;
-
-const isTurn = (s: IndicatorState) => s === 'listen' || s === 'speak';
-
-/**
- * The text for the live region. A change of mute, attention, or to or from
- * idle or thinking is announced at once. A turn between listening and
- * speaking is announced only once it has held for TURN_SETTLE_MS, so a
- * screen reader isn't talking over every back-and-forth of the call.
- */
-export function useAnnouncedLabel(state: IndicatorState, muted: boolean, approvalPending: boolean): string {
-  const label = indicatorLabel(state, muted, approvalPending);
-  const [announced, setAnnounced] = useState(label);
-  const shown = useRef({ state, muted, approvalPending });
-  useEffect(() => {
-    const before = shown.current;
-    const turnOnly = before.muted === muted && before.approvalPending === approvalPending && isTurn(before.state) && isTurn(state);
-    const commit = () => { shown.current = { state, muted, approvalPending }; setAnnounced(label); };
-    if (!turnOnly) { commit(); return undefined; }
-    const timer = setTimeout(commit, TURN_SETTLE_MS);
-    return () => clearTimeout(timer);
-  }, [label, state, muted, approvalPending]);
-  return announced;
 }
 
 /** The muted cue that does not rely on colour: a struck-through microphone, shown at every size. */
@@ -204,7 +178,7 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
     };
   }, [seed, identitySeedValue]);
 
-  const label = useAnnouncedLabel(state, muted, !!approvalPending);
+  const label = indicatorLabel(state, muted, !!approvalPending);
   return (
     <div
       ref={box}
