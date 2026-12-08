@@ -288,8 +288,19 @@ describe('actions store', () => {
       steps: [{ kind: 'message', outcome: 'done', detail: 'Delivery could not be confirmed', delivery: 'uncertain', attemptId: 'att-10' }],
     };
 
+    const blankAttemptId = {
+      id: 'blank-attempt', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'done',
+      steps: [{ kind: 'message', outcome: 'done', detail: 'Queued for pm', delivery: 'queued', attemptId: '', agentId: 'pm' }],
+    };
+    const whitespaceAttemptId = {
+      id: 'whitespace-attempt', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'done',
+      steps: [{ kind: 'message', outcome: 'done', detail: 'Queued for pm', delivery: 'queued', attemptId: '   \t\n ', agentId: 'pm' }],
+    };
+
     const migrated = migrate({
-      runs: { a: [memoryOnly, withHandoffMark, withAttemptId, mixedRun, failedWithHandoff, runningWithHandoff, alreadyUncertain] },
+      runs: { a: [memoryOnly, withHandoffMark, withAttemptId, mixedRun, failedWithHandoff, runningWithHandoff, alreadyUncertain, blankAttemptId, whitespaceAttemptId] },
     });
     expect(migrated).toMatchObject({
       runs: {
@@ -301,6 +312,8 @@ describe('actions store', () => {
           { id: 'failed-handoff', outcome: 'failed', reason: 'Later step failed', steps: [{ delivery: 'uncertain' }, { outcome: 'failed' }] },
           { id: 'running-handoff', outcome: 'uncertain', endedAt: 5, steps: [{ delivery: 'uncertain', attemptId: 'att-9' }] },
           { id: 'already-uncertain', outcome: 'uncertain', reason: 'Delivery could not be confirmed', steps: [{ delivery: 'uncertain', attemptId: 'att-10' }] },
+          { id: 'blank-attempt', outcome: 'cancelled', steps: [{ delivery: 'dropped' }] },
+          { id: 'whitespace-attempt', outcome: 'cancelled', steps: [{ delivery: 'dropped' }] },
         ],
       },
     });
