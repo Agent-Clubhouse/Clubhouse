@@ -295,7 +295,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/TelemetryConfirmDialog.tsx","sha256":"3e673c168549d8300b14a250c0898097bb0d098621d7cbf4f0b61a2cef1fda72"},
     {"file":"src/renderer/features/settings/TelemetrySettingsSection.tsx","sha256":"1f02cd30b6b673a44c17744490f0b1f4b6a666b37e4a6301117bae1bd08959ea"},
     {"file":"src/renderer/features/settings/UpdateSettingsView.tsx","sha256":"c7278d5cb5032ca623c827bb96a62720b635dbfffef48f1b02a3891aea52c904"},
-    {"file":"src/renderer/features/settings/UsageSettingsView.tsx","sha256":"9b37ff1e89108dc10f358a18518be504f41053fe6842746795581a1ffaab02e3"},
+    {"file":"src/renderer/features/settings/UsageSettingsView.tsx","sha256":"8d34413723b3b02a5eec8d24f63432e1de1d71ce59d8d16c3a14598ddf4c30ea"},
     {"file":"src/renderer/features/settings/VoiceKeySection.tsx","sha256":"bacb39fb941258c6e2f87ca6d240a9be03026ecde3f43acc1772996862e095e0"},
     {"file":"src/renderer/features/settings/WhatsNewSettingsView.tsx","sha256":"76b9a054ac0cf82282c9cc3b048110cdc6e380b71407f6f03112899874b8853f"},
     {"file":"src/renderer/features/settings/annexStatusFixtures.test-helper.ts","sha256":"5e48b60d825c32c4e63175822d93cdeefcac37157c1978cb2c86f28df69ac84b"},
