@@ -224,7 +224,12 @@ export class RemoteVoiceCaller {
 }
 
 function parseJson(body: Buffer): unknown {
-  try { return JSON.parse(body.toString('utf8')); } catch { return null; }
+  try {
+    return JSON.parse(body.toString('utf8'));
+  } catch {
+    // telemetry-exempt: a body that isn't JSON is read by its status instead.
+    return null;
+  }
 }
 
 /** The host's refusal code from its JSON body, or the closest general one. */
