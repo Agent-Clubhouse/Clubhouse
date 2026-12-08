@@ -86,7 +86,7 @@ const CREATE_TIMEOUT_MS = 15_000;
 const CREDENTIAL_TIMEOUT_MS = 15_000;
 /** How long after attach the data channel has to open before the call ends. */
 const OPEN_TIMEOUT_MS = 15_000;
-/** A larger frame ends the control socket (ws maxPayload) and is dropped from the data channel. */
+/** A larger frame ends the call: ws maxPayload closes the control socket, and parse() refuses it from the data channel. */
 const EVENT_MAX_BYTES = 1024 * 1024;
 const ID_MAX = 128;
 const TEXT_MAX = 16 * 1024;
@@ -298,17 +298,19 @@ type Speaker = 'person' | 'voice';
 type ResponseStatus = 'completed' | 'cancelled' | 'incomplete' | 'failed' | 'other';
 const RESPONSE_STATUSES: ReadonlySet<string> = new Set(['completed', 'cancelled', 'incomplete', 'failed']);
 
-/** A function call as `response.done` lists it in `output`. */
-interface ResponseCall { callId: string; name: string; itemId?: string }
+/** A function call as `response.done` lists it in `output`. `finished` is false when the item's own status says it isn't completed. */
+interface ResponseCall { callId: string; name: string; itemId?: string; finished: boolean }
 
 type Parsed =
   | { type: 'answer'; sdp: string }
   | { type: 'bad_answer' }
   | { type: 'call_error'; code?: string }
   | { type: 'expires'; at: number }
-  | { type: 'speech_started'; itemId?: string }
+  | { type: 'speech_started'; itemId: string }
   /** `key` is speaker, item and content part: one transcript's identity. */
   | { type: 'transcript'; speaker: Speaker; key: string; text: string; whole: boolean }
+  /** The person's transcription failed: those words will never come. */
+  | { type: 'words_lost'; key: string }
   | { type: 'call_args'; callId: string; itemId: string; responseId: string; name?: string }
   | { type: 'response_done'; responseId: string; status: ResponseStatus; calls: ResponseCall[] }
   | { type: 'error'; code?: string }
@@ -333,6 +335,7 @@ const ROUTES: ReadonlyMap<Parsed['type'], Channel> = new Map<Parsed['type'], Cha
   ['error', 'control'],
   ['speech_started', 'data'],
   ['transcript', 'data'],
+  ['words_lost', 'data'],
   ['response_done', 'data'],
 ]);
 
@@ -372,8 +375,13 @@ function parseResponseDone(e: Json): Parsed {
   for (const item of output) {
     if (!isObj(item) || item.type !== 'function_call') continue;
     // The reference's response item lists call_id and name; an item id, when given, must match too.
-    if (!isId(item.call_id) || !isName(item.name) || (item.id !== undefined && !isId(item.id))) return { type: 'malformed', kind: 'response' };
-    calls.push({ callId: item.call_id, name: item.name, ...(item.id !== undefined && { itemId: item.id as string }) });
+    // An id or status that is present must be usable (null included): otherwise the frame is malformed.
+    if (!isId(item.call_id) || !isName(item.name) || (item.id !== undefined && !isId(item.id))
+      || (item.status !== undefined && typeof item.status !== 'string')) return { type: 'malformed', kind: 'response' };
+    calls.push({
+      callId: item.call_id, name: item.name, finished: item.status === undefined || item.status === 'completed',
+      ...(item.id !== undefined && { itemId: item.id as string }),
+    });
   }
   return { type: 'response_done', responseId: response.id, status, calls };
 }
@@ -405,9 +413,14 @@ function parse(raw: Buffer | ArrayBuffer | Buffer[] | string): Parsed {
       return typeof at === 'number' && Number.isFinite(at) && at > 0 ? { type: 'expires', at } : { type: 'ignored' };
     }
     case 'input_audio_buffer.speech_started':
-      // item_id: "The ID of the user message item created when speech stops."
-      if (e.item_id === undefined) return { type: 'speech_started' };
+      // item_id: "The ID of the user message item created when speech stops." Without it the words
+      // can't be tied to a delegation, so the call ends rather than deliver one before them.
       return isId(e.item_id) ? { type: 'speech_started', itemId: e.item_id } : { type: 'malformed', kind: 'speech' };
+    case 'conversation.item.input_audio_transcription.failed': {
+      // In the reference (item_id, content_index, error); the error is never read.
+      const part = partOf(e.content_index);
+      return isId(e.item_id) && part !== null ? { type: 'words_lost', key: `person:${e.item_id}:${part}` } : { type: 'malformed', kind: 'transcript' };
+    }
     case 'conversation.item.input_audio_transcription.delta':
     case 'conversation.item.input_audio_transcription.completed':
     case 'response.audio_transcript.delta':
@@ -647,8 +660,9 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         return;
       }
       if (settled) {
-        // The call ended while the socket was being made: it is closed, never written to.
-        try { socket.close(1000); } catch { /* telemetry-exempt: the start already failed; nothing was sent. */ }
+        // The call ended while the socket was being made: it is closed, never written to. ws reports a
+        // close mid-handshake as an error, so a listener takes it.
+        try { socket.on('error', () => undefined); socket.close(1000); } catch { /* telemetry-exempt: the start already failed; nothing was sent. */ }
         return;
       }
       this.socket = socket;
@@ -813,6 +827,9 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       case 'transcript':
         this.transcript(event.speaker, event.key, event.text, event.whole);
         return;
+      case 'words_lost':
+        this.wordsLost(event.key);
+        return;
       case 'call_args':
         this.callArgs(event.callId, { itemId: event.itemId, responseId: event.responseId, ...(event.name !== undefined && { name: event.name }) });
         return;
@@ -842,14 +859,26 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     return true;
   }
 
-  private speechStarted(itemId: string | undefined): void {
-    if (itemId !== undefined) {
-      // Input audio has one content part; its transcript arrives as content_index 0.
-      const key = `person:${itemId}:0`;
-      if (this.items.has(key)) return; // A repeat, or speech for words already in.
-      if (!this.track(key, 'heard')) return;
-    }
+  private speechStarted(itemId: string): void {
+    // Input audio has one content part; its transcript arrives as content_index 0.
+    const key = `person:${itemId}:0`;
+    if (this.items.has(key)) return; // A repeat, or speech for words already in.
+    if (!this.track(key, 'heard')) return;
     this.deliver({ type: 'speech_started' });
+  }
+
+  /**
+   * Those words will never come. A call waiting for them would go to
+   * Clubhouse without them, so the call ends; later calls don't wait on them.
+   */
+  private wordsLost(key: string): void {
+    if (this.items.get(key) === 'final') return;
+    if (!this.track(key, 'final')) return;
+    if (this.gated.some((callId) => this.calls.get(callId)?.waitFor?.has(key))) {
+      this.refuse(null, 'words lost');
+      return;
+    }
+    this.release();
   }
 
   private transcript(speaker: Speaker, key: string, words: string, whole: boolean): void {
@@ -901,11 +930,12 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     if (record.timer) clearTimeout(record.timer);
     record.timer = undefined;
     record.waitFor = undefined;
-    if (record.stage !== 'done') this.outstanding--;
+    // After the end the tables are already cleared and the count is zero.
+    if (record.stage !== 'done' && this.state !== 'closed') this.outstanding--;
     record.stage = 'done';
   }
 
-  private refuse(record: CallRecord | null, why: 'unknown name' | 'not listed' | 'mismatch'): void {
+  private refuse(record: CallRecord | null, why: 'unknown name' | 'not listed' | 'mismatch' | 'words lost'): void {
     if (record) this.settle(record);
     this.log('warn', 'Azure Voice Live request refused; ending the call', { why });
     this.end('other');
@@ -935,7 +965,9 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       const record = known ?? this.admit(call.callId, status === 'completed' ? 'correlating' : 'done');
       if (!record) return;
       if (record.stage === 'done') continue;
-      record.listed = { responseId, status, name: call.name, ...(call.itemId !== undefined && { itemId: call.itemId }) };
+      // A call the response lists as not itself completed is withheld like an unfinished response.
+      const callStatus: ResponseStatus = status === 'completed' && !call.finished ? 'incomplete' : status;
+      record.listed = { responseId, status: callStatus, name: call.name, ...(call.itemId !== undefined && { itemId: call.itemId }) };
       this.correlate(record);
       if (this.state === 'closed') return;
     }
@@ -1031,13 +1063,15 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     this.pending.push(event);
   }
 
+  /** Deliver held events in order, including any a listener causes while they drain. */
   private flush(): void {
-    const held = this.pending ?? [];
-    this.pending = null;
-    for (const event of held) {
-      if (this.state !== 'attached') return;
-      this.emit(event);
+    const held = this.pending;
+    if (!held) return;
+    while (held.length > 0 && this.state === 'attached') {
+      const event = held.shift();
+      if (event) this.emit(event);
     }
+    if (this.state === 'attached') this.pending = null;
   }
 
   private emit(event: VoiceEvent): void {
@@ -1053,6 +1087,9 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private end(reason: VoiceBackendEnd): void {
     if (this.state === 'closed') return;
     this.state = 'closed';
+    // Set first, so anything the closes below set off reads the real reason.
+    const closed: VoiceBackendClosed = { reason };
+    this.closedWith = closed;
     if (this.openTimer) clearTimeout(this.openTimer);
     const socket = this.socket;
     const channel = this.channel;
@@ -1072,8 +1109,6 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     }
     try { socket?.close(1000); } catch { /* telemetry-exempt: the socket is already closing; the end is recorded below. */ }
     try { channel?.close(); } catch { /* telemetry-exempt: the relay is the owner's; the end is recorded below. */ }
-    const closed: VoiceBackendClosed = { reason };
-    this.closedWith = closed;
     this.log('info', 'Azure Voice Live call ended', { reason });
     // A start still in progress fails now, not at its timeout.
     const abort = this.abortStart;

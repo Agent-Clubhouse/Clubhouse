@@ -36,8 +36,9 @@ Source: the WebRTC guide (https://learn.microsoft.com/en-us/azure/ai-services/sp
   - The `rtc.call.*` frames appear only in the guide's sample code. Neither the API reference nor the SDK types include them.
 - **Data channel `voice-live-events`, in the renderer.** The guide says: "To send and receive non-audio client and server events and response metadata, use the WebRTC peer connection's data channel." It "carries voice activity, response lifecycle, and transcription events".
   - Main reads these frames, relayed by the owner's port:
-    - `input_audio_buffer.speech_started`
+    - `input_audio_buffer.speech_started` (`item_id` required)
     - `conversation.item.input_audio_transcription.delta` and `.completed`
+    - `conversation.item.input_audio_transcription.failed` (`item_id`, `content_index`; its `error` is never read). The reference lists it, but the data channel's table doesn't. It is read as a transcription event, from the data channel only. If it comes on the control socket, it is dropped like any misrouted event.
     - `response.audio_transcript.delta` and `.done`
     - `response.done`. It is in the data table only, and only `response.id`, `response.status` and the `function_call` items in `response.output` (`call_id`, `name`, and `id` when present) are used.
   - Main sends only these frames:
@@ -58,7 +59,10 @@ The reference's `RealtimeResponseFunctionCallItem` lists `call_id`, `name`, `arg
 
 - **Both halves.** A call goes to Clubhouse only when both of these have arrived:
   - its arguments frame on the control socket;
-  - `response.done` for the same `response_id` on the data channel, with status `completed` and a `function_call` listing the same `call_id`, named `ask_clubhouse`. If that item has an `id`, it must equal the arguments' `item_id`.
+  - `response.done` for the same `response_id` on the data channel, with status `completed` and a `function_call` listing the same `call_id`, named `ask_clubhouse`.
+    - If that item has an `id`, it must equal the arguments' `item_id`.
+    - If that item has a `status`, it must be `completed`. Otherwise the call is withheld.
+    - An `id` or `status` that is present but unusable (`null` included) makes the frame malformed, which ends the call.
 
   The two may arrive in either order. A call whose arguments come alone is not delivered, because they can belong to a response that is later cancelled or cut short.
 - **Withheld quietly; the call goes on.** A call whose response ended `cancelled`, `incomplete`, `failed` or with any other status is withheld for good, even if its arguments arrive later.
@@ -67,7 +71,12 @@ The reference's `RealtimeResponseFunctionCallItem` lists `call_id`, `name`, `arg
   - a call listed under a different response or item;
   - any tool name other than `ask_clubhouse`, in either half;
   - a call whose two halves don't meet within 10 s.
-- **Waits for the words.** A matched call waits for every person transcript that is still pending when it matches, so the request carries the person's words. A transcript counts as pending from its `speech_started` (by `item_id`) or its first delta until its `.completed` text. A call waits behind earlier matched calls. Speech that starts after the match doesn't hold it. If the words don't finish within 10 s, the call ends (`other`).
+- **Waits for the words.** A matched call waits for every person transcript that is still pending when it matches, so the request carries the person's words.
+  - A transcript counts as pending from its `speech_started` (by `item_id`) or its first delta until its `.completed` text.
+  - A `speech_started` without `item_id` can't be tied to its words, so it ends the call. Taking it would deliver a call before words nobody could wait for.
+  - A call waits behind earlier matched calls. Speech that starts after the match doesn't hold it.
+  - If the words don't finish within 10 s, the call ends (`other`).
+  - If the transcription `.failed` while a matched call waits on it, the call ends (`other`, `words lost`), because the request would reach Clubhouse without those words. A transcript that has failed no longer holds later calls.
 - **Never twice.** Every `call_id` is remembered for the whole call, in whatever stage: matching, waiting, open, answered, withheld or refused. A repeat of either half, or the same call under another response, is dropped.
 - **No approval from words.** Nothing in a transcript, the arguments or any frame's text opens, answers or approves anything.
 
@@ -205,8 +214,7 @@ Every item below belongs to the owner of the voice backends, the renderer and IP
 2. Whether `response.create` with `pre_generated_assistant_message` is accepted while a function call is still waiting for its output.
 3. **Matching a delegation.** Whether `response.done` on the data channel lists each `function_call` with `call_id` and `name`, with or without `id`, and how long after the control socket's arguments it arrives. If it doesn't list them, every delegation is refused or times out, which fails closed.
 4. **The summarised reference fields.** The `response.done` status values and the response function-call item's fields were read through a summary of the reference's tail, not verbatim. Confirm them against the page or a live frame.
-5. Whether every `speech_started` item gets a `.completed` transcription. An item that never completes holds later delegations until the 10 s limit ends the call.
-   - `conversation.item.input_audio_transcription.failed` is in the reference but not in the data channel's table, so it isn't read, and a failed transcription has the same effect.
+5. Whether every `speech_started` item gets a `.completed` or `.failed` transcription, and on which channel `.failed` arrives. A person item that gets neither, or whose `.failed` comes on the control socket, stays pending for the rest of the call. Every later delegation in that call then waits on it, and the 10 s limit ends the call.
 6. The MAI voice version. The Voice Live how-to gives `en-US-Harper:MAI-Voice-2-Flash`, but the MAI voices page lists only `2.1` models.
 7. Final answers are reworded by the model, not read as given. A line that must be read word for word relies on the instructions saying so.
 8. No hang-up call is documented. `close()` closes the control socket, and the renderer must close its peer connection (checklist item 3).
