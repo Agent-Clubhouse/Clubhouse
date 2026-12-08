@@ -51,12 +51,12 @@ export interface VoiceDispatcherPort {
    */
   sendVoiceMessage(text: string): Promise<VoiceSendOutcome>;
   /**
-   * Show voice talk in the Dispatcher chat: 'said' for what the voice model
-   * said, 'heard' for words of the person's that went to nobody. The notice
-   * is display only. The same words are kept, bounded and in memory, and go
-   * to the agent once as labelled context in front of the next message a
-   * person sends it (typed, spoken, from Annex); they start no turn and
-   * answer nothing.
+   * Keep voice talk for the Dispatcher's chat agent: 'said' for what the
+   * voice model said, 'heard' for words of the person's that went to nobody.
+   * Nothing shows in the chat. The words are kept whole, in memory, and go to
+   * the agent once as labelled context in front of the next message a person
+   * sends it (typed, spoken, from Annex); they start no turn and answer
+   * nothing.
    */
   addVoiceNote(kind: 'said' | 'heard', text: string): Promise<void>;
   /**
@@ -77,9 +77,6 @@ export interface VoiceDispatcherPort {
   onDispatcherEvent(listener: (event: ChatEvent, role: DispatcherRole) => void): () => void;
 }
 
-export const VOICE_NOTE_CODES = { said: 'voice_reply', heard: 'voice_heard' } as const;
-const NOTE_PREFIX = { said: 'Voice: ', heard: 'You (spoken): ' } as const;
-const NOTE_MAX_CHARS = 4_000;
 /**
  * Message sources that can be the person's own, so a turn carrying one is
  * never news. 'user', 'voice' and 'annex' always are. A mission is theirs
@@ -137,13 +134,10 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     async addVoiceNote(kind, text) {
       const runtime = chatRuntime(getDispatcherChatAgentId());
       const said = kind === 'said';
-      // Kept for the next message a person sends the chat, as labelled context: a notice never reaches the agent.
-      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text.slice(0, NOTE_MAX_CHARS));
-      await runtime?.addNotice?.({
-        level: 'info',
-        code: said ? VOICE_NOTE_CODES.said : VOICE_NOTE_CODES.heard,
-        message: `${said ? NOTE_PREFIX.said : NOTE_PREFIX.heard}${text.slice(0, NOTE_MAX_CHARS)}`,
-      });
+      // Kept, whole, for the next message a person sends the chat, as labelled
+      // context. Nothing is posted in the chat: the call screen shows the live
+      // transcript, and the call log's card follows the call.
+      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text);
     },
     waitingOnPerson() {
       const chatId = getDispatcherChatAgentId();

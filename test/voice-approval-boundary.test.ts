@@ -105,7 +105,7 @@ const exportsRule: Rule.RuleModule = {
 
 /** What the port and the waiting count may export. Anything more is a new way into the Dispatcher. */
 const ALLOWED_EXPORTS: Record<string, string[]> = {
-  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'VOICE_NOTE_CODES', 'createDispatcherPort'],
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'createDispatcherPort'],
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'personWaitingCount'],
 };
 
