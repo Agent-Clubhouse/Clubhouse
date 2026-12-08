@@ -14,7 +14,7 @@
  * - micLive is true exactly while a microphone track is live, so the
  *   indicator can't be off while the microphone is on.
  */
-import { VOICE_BACKEND, type VoiceMediaOffer, type VoiceMicStatus, type VoicePrepareResult, type VoiceSessionEnded, type VoiceStartResult } from '../../../../shared/voice';
+import { VOICE_BACKEND, type VoiceMediaOffer, type VoiceMicStatus, type VoiceMode, type VoiceModeChanged, type VoicePrepareResult, type VoiceSessionEnded, type VoiceStartResult } from '../../../../shared/voice';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -24,6 +24,10 @@ export interface VoiceCallState {
   micLive: boolean;
   /** Why the last call couldn't start or ended badly, in words for the person. */
   error: string | null;
+  /** While live: talking, or waiting quietly in the backend's standby. Active otherwise. */
+  mode: VoiceMode;
+  /** The Dispatcher's voice while live, for playing and for the overlay's level meter. Nothing else reads it. */
+  remote: MediaStream | null;
 }
 
 export interface VoiceCallDeps {
@@ -39,6 +43,8 @@ export interface VoiceCallDeps {
   /** Ends this window's session: that one only, when its id is given; without one, a start still in progress. */
   stopSession(sessionId?: string): Promise<void>;
   onSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void;
+  /** Main's notice that this window's session moved between active and standby. Optional: without it a call shows as active. */
+  onModeChanged?(listener: (changed: VoiceModeChanged) => void): () => void;
 }
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
@@ -53,7 +59,7 @@ export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>
 };
 
 export class VoiceCall {
-  private state: VoiceCallState = { phase: 'idle', micLive: false, error: null };
+  private state: VoiceCallState = { phase: 'idle', micLive: false, error: null, mode: 'active', remote: null };
   private readonly listeners = new Set<() => void>();
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
@@ -62,6 +68,7 @@ export class VoiceCall {
   private generation = 0;
   /** Listening for main's notice that the session ended, only while a call is on. */
   private offEnded: (() => void) | null = null;
+  private offMode: (() => void) | null = null;
 
   constructor(private readonly deps: VoiceCallDeps) {}
 
@@ -83,6 +90,10 @@ export class VoiceCall {
       if (this.sessionId === null) endedEarly.set(ended.sessionId, ended);
       else if (ended.sessionId === this.sessionId) onEnded(ended);
     });
+    // Only this call's own session, once its id is known; a notice for any other is ignored.
+    this.offMode = this.deps.onModeChanged?.((changed) => {
+      if (current() && this.sessionId !== null && changed.sessionId === this.sessionId && changed.mode !== this.state.mode) this.set({ mode: changed.mode });
+    }) ?? null;
     const current = () => generation === this.generation;
     try {
       // Main lets this window ask for the microphone once, only with voice on and its disclosure accepted.
@@ -97,7 +108,11 @@ export class VoiceCall {
 
       const peer = this.deps.createPeer();
       this.peer = peer;
-      peer.ontrack = (event) => this.deps.playRemote(event.streams[0] ?? null);
+      peer.ontrack = (event) => {
+        const remote = event.streams[0] ?? null;
+        this.deps.playRemote(remote);
+        if (current()) this.set({ remote });
+      };
       peer.onconnectionstatechange = () => {
         if (peer.connectionState === 'failed') this.end({ tellMain: true, error: 'Voice lost its connection.' });
       };
@@ -149,6 +164,8 @@ export class VoiceCall {
     this.generation++;
     this.offEnded?.();
     this.offEnded = null;
+    this.offMode?.();
+    this.offMode = null;
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
       stopTracks(this.stream);
@@ -163,7 +180,7 @@ export class VoiceCall {
     this.deps.playRemote(null);
     if (tellMain && wasActive) this.tellMainToStop(this.sessionId ?? undefined);
     this.sessionId = null;
-    this.set({ phase: 'idle', micLive: false, error });
+    this.set({ phase: 'idle', micLive: false, error, mode: 'active', remote: null });
   }
 
   /** Never throws, even if the bridge to main is already gone. */

@@ -1,5 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '../../../components/Button';
+import { useAgentStore } from '../../../stores/agentStore';
+import { useChatStore } from '../../../stores/chatStore';
+import { CHAT_TRANSCRIPT_TAIL, useChatTranscript } from '../../agents/chat/useChatSession';
+import { dispatcherAgentDisplayName, useDispatcherAgentId, useDispatcherStore } from '../dispatcherStore';
+import { VoiceCallOverlay, type VoiceCallOverlayProps } from './VoiceCallOverlay';
+import type { LevelMeterDeps } from './useAudioLevel';
+import { voiceTranscript } from './voice-transcript';
 import { browserVoiceDeps, useVoiceCall, useVoiceFlag } from './useVoiceCall';
 import type { VoiceCallDeps, VoicePhase } from './voice-call';
 import { isVoiceUsageToday, type VoiceUsageToday } from '../../../../shared/voice';
@@ -11,6 +18,15 @@ interface Props {
   disclosure?: VoiceDisclosureStore;
   /** The Dispatcher chat is in its own window: what is said shows there. */
   poppedOut?: boolean;
+  /**
+   * What waits on the person, shown under the avatar on the call screen. The
+   * Dispatcher view gives its own approval cards; nothing in voice answers
+   * them. `showChat` hides the call screen (the call goes on).
+   */
+  approvals?: (showChat: () => void) => ReactNode;
+  /** Tests only: the call screen's level meter and Reduce Motion. */
+  levelDeps?: LevelMeterDeps;
+  reducedMotion?: boolean;
 }
 
 /**
@@ -19,7 +35,7 @@ interface Props {
  * call and says so. While a microphone track is live, "Microphone on" shows
  * beside the button, and nothing else can turn it off.
  */
-export function VoiceControls({ deps, poppedOut = false, disclosure }: Props) {
+export function VoiceControls({ deps, poppedOut = false, disclosure, ...screen }: Props) {
   const on = useVoiceFlag();
   const [turnedOff, setTurnedOff] = useState(false);
   const wasOn = useRef(false);
@@ -27,7 +43,7 @@ export function VoiceControls({ deps, poppedOut = false, disclosure }: Props) {
     if (on) { wasOn.current = true; setTurnedOff(false); }
     else if (on === false && wasOn.current) { wasOn.current = false; setTurnedOff(true); }
   }, [on]);
-  if (on) return <VoiceCallControls deps={deps} poppedOut={poppedOut} disclosure={disclosure} />;
+  if (on) return <VoiceCallControls deps={deps} poppedOut={poppedOut} disclosure={disclosure} screen={screen} />;
   if (!turnedOff) return null;
   return (
     <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="voice-controls">
@@ -69,10 +85,42 @@ function useVoiceUsage(phase: VoicePhase): VoiceUsageToday | null {
   return usage;
 }
 
-function VoiceCallControls({ deps, poppedOut, disclosure }: { deps?: () => VoiceCallDeps; poppedOut: boolean; disclosure?: VoiceDisclosureStore }) {
+type ScreenProps = Pick<Props, 'approvals' | 'levelDeps' | 'reducedMotion'>;
+
+/**
+ * Whether the call screen shows: from the start of a call until the person
+ * hides it, hangs up, or closes it after the call ended some other way.
+ */
+type ScreenState = 'closed' | 'shown' | 'hidden' | 'ended';
+
+function VoiceCallControls({ deps, poppedOut, disclosure, screen }: { deps?: () => VoiceCallDeps; poppedOut: boolean; disclosure?: VoiceDisclosureStore; screen: ScreenProps }) {
   const audio = useRef<HTMLAudioElement | null>(null);
-  const { state, start, stop } = useVoiceCall(deps ?? (() => browserVoiceDeps(() => audio.current)));
-  const { phase, micLive, error } = state;
+  const { state, start, stop: stopCall } = useVoiceCall(deps ?? (() => browserVoiceDeps(() => audio.current)));
+  const { phase, micLive, error, mode, remote } = state;
+
+  const [shown, setShown] = useState<ScreenState>('closed');
+  const [callSince, setCallSince] = useState(0);
+  const hungUp = useRef(false);
+  const previous = useRef<VoicePhase>(phase);
+  const showCall = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const was = previous.current;
+    previous.current = phase;
+    if (was === 'idle' && phase !== 'idle') {
+      hungUp.current = false;
+      // Transcript notes from this call on; a little slack for main's clock and the start itself.
+      setCallSince(Date.now() - 1_000);
+      setShown('shown');
+    } else if (was !== 'idle' && phase === 'idle') {
+      // Ended by the person: the screen goes. Ended any other way while it showed: it says so until closed.
+      setShown((s) => (s === 'shown' && !hungUp.current ? 'ended' : 'closed'));
+    }
+  }, [phase]);
+  const stop = () => { hungUp.current = true; stopCall(); };
+  const hide = () => {
+    setShown('hidden');
+    requestAnimationFrame(() => showCall.current?.focus());
+  };
   const store = useRef(disclosure ?? browserVoiceDisclosure()).current;
   const [asking, setAsking] = useState(false);
   const [disclosureError, setDisclosureError] = useState<string | null>(null);
@@ -112,6 +160,9 @@ function VoiceCallControls({ deps, poppedOut, disclosure }: { deps?: () => Voice
         <Button onClick={stop} data-testid="voice-stop">{phase === 'starting' ? 'Cancel' : 'Stop talking'}</Button>
       )}
       {phase === 'starting' && <span className="text-xs text-ctp-subtext0" role="status">Connecting</span>}
+      {phase !== 'idle' && shown === 'hidden' && (
+        <Button ref={showCall} kind="quiet" onClick={() => setShown('shown')} data-testid="voice-show-call">Show call</Button>
+      )}
       {micLive && (
         <span className="flex items-center gap-1.5 text-xs text-ctp-text" role="status" data-testid="voice-mic-indicator">
           <span className="w-2 h-2 rounded-full bg-ctp-red" aria-hidden="true" />
@@ -126,6 +177,39 @@ function VoiceCallControls({ deps, poppedOut, disclosure }: { deps?: () => Voice
       )}
       <audio ref={audio} autoPlay hidden data-testid="voice-audio" />
       <VoiceDisclosure open={asking} onAccept={accept} onCancel={() => setAsking(false)} />
+      {(shown === 'shown' || shown === 'ended') && (
+        <CallScreen
+          status={shown === 'ended' ? 'ended' : phase === 'starting' ? 'connecting' : mode === 'standby' ? 'standby' : 'active'}
+          remote={remote}
+          since={callSince}
+          endedMessage={shown === 'ended' ? shownError : null}
+          approvals={shown === 'shown' ? screen.approvals?.(hide) : undefined}
+          onHangUp={stop}
+          onHide={hide}
+          onClose={() => setShown('closed')}
+          levelDeps={screen.levelDeps}
+          reducedMotion={screen.reducedMotion}
+        />
+      )}
     </div>
   );
+}
+
+type CallScreenProps = Omit<VoiceCallOverlayProps, 'agent' | 'name' | 'transcript'> & { since: number };
+
+/** The call screen for this computer's Dispatcher: its avatar and colour, and this call's transcript from its chat. */
+function CallScreen(props: CallScreenProps) {
+  const agentId = useDispatcherAgentId();
+  return agentId ? <DispatcherCallScreen agentId={agentId} {...props} /> : <VoiceCallOverlay agent={null} name="Dispatcher" transcript={[]} {...props} />;
+}
+
+function DispatcherCallScreen({ agentId, since, ...props }: CallScreenProps & { agentId: string }) {
+  const agent = useAgentStore((s) => s.agents[agentId]) ?? null;
+  const dispatcher = useDispatcherStore((s) => s.state);
+  // The same part of the chat the chat view reads, so showing the call never reloads it.
+  useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
+  const items = useChatStore((s) => s.agents[agentId]?.items);
+  const transcript = useMemo(() => voiceTranscript(items, since), [items, since]);
+  const name = agent ? dispatcherAgentDisplayName(agent.id, agent.name, dispatcher) : dispatcher?.config?.name || 'Dispatcher';
+  return <VoiceCallOverlay agent={agent} name={name} transcript={transcript} {...props} />;
 }

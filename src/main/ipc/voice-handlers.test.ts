@@ -10,6 +10,7 @@ const svc = vi.hoisted(() => ({
   start: vi.fn(),
   stop: vi.fn(async () => undefined),
   endedListeners: new Set<(e: { sessionId: string; reason: string }) => void>(),
+  modeListeners: new Set<(e: { sessionId: string; mode: string }) => void>(),
   usage: vi.fn(() => ({ minutes: 3, dollars: 0.15 })),
 }));
 const gates = vi.hoisted(() => ({ voice: true, disclosure: true }));
@@ -28,6 +29,7 @@ vi.mock('../services/voice/voice-session-service', () => ({
   stopVoiceSession: svc.stop,
   getVoiceUsageToday: svc.usage,
   onVoiceSessionEnded: (l: (e: { sessionId: string; reason: string }) => void) => { svc.endedListeners.add(l); return () => { svc.endedListeners.delete(l); }; },
+  onVoiceSessionMode: (l: (e: { sessionId: string; mode: string }) => void) => { svc.modeListeners.add(l); return () => { svc.modeListeners.delete(l); }; },
 }));
 
 import { ipcMain } from 'electron';
@@ -55,6 +57,10 @@ function emitEnded(sessionId: string, reason: string) {
   for (const l of [...svc.endedListeners]) l({ sessionId, reason });
 }
 
+function emitMode(sessionId: string, mode: string) {
+  for (const l of [...svc.modeListeners]) l({ sessionId, mode });
+}
+
 function senderEvent() {
   const event = createMockHostEvent();
   const send = vi.fn();
@@ -66,6 +72,7 @@ beforeEach(() => {
   svc.start.mockReset();
   svc.stop.mockClear();
   svc.endedListeners.clear();
+  svc.modeListeners.clear();
   _resetVoiceOwnerForTesting();
   _resetMicTokensForTesting();
   gates.voice = true;
@@ -239,6 +246,40 @@ describe('voice:start-session', () => {
     await nextTurn();
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith(IPC.VOICE.SESSION_ENDED, { sessionId: 'live_1', reason: 'expired' });
+  });
+
+  it('sends active and standby to the starting window only, for its own session only', async () => {
+    svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
+    const owner = senderEvent();
+    const other = senderEvent();
+    await handlers.get(IPC.VOICE.START_SESSION)!(owner.event, MEDIA);
+    emitMode('live_1', 'standby');
+    emitMode('live_other', 'active');
+    emitMode('live_1', 'active');
+    expect(owner.send.mock.calls).toEqual([
+      [IPC.VOICE.MODE_CHANGED, { sessionId: 'live_1', mode: 'standby' }],
+      [IPC.VOICE.MODE_CHANGED, { sessionId: 'live_1', mode: 'active' }],
+    ]);
+    expect(other.send).not.toHaveBeenCalled();
+  });
+
+  it('sends no mode once the session has ended, or after its window left', async () => {
+    svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
+    const { event, send } = senderEvent();
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
+    emitEnded('live_1', 'expired');
+    emitMode('live_1', 'standby');
+    await nextTurn();
+    expect(send.mock.calls.map((c) => c[0])).toEqual([IPC.VOICE.SESSION_ENDED]);
+    expect(svc.modeListeners.size).toBe(0);
+
+    svc.start.mockResolvedValue({ sessionId: 'live_2', answerSdp: ANSWER });
+    const second = senderEvent();
+    await handlers.get(IPC.VOICE.START_SESSION)!(second.event, MEDIA);
+    second.sender.emit('destroyed');
+    emitMode('live_2', 'standby');
+    expect(second.send).not.toHaveBeenCalled();
+    expect(svc.modeListeners.size).toBe(0);
   });
 
   it('sends nothing to a window destroyed before the deferred send', async () => {

@@ -26,6 +26,7 @@ import { RemoteDispatcherDetails } from './RemoteDispatcherDetails';
 import { RemoteControllerChatView } from './RemoteControllerChatView';
 import { RemoteApprovals } from './RemoteApprovals';
 import { VoiceControls } from './voice/VoiceControls';
+import { VoiceCallApprovals } from './VoiceCallApprovals';
 
 /**
  * The Dispatcher's own view (#2538): the same agent pane a project agent
@@ -53,6 +54,8 @@ import { VoiceControls } from './voice/VoiceControls';
  *
  * With experimental voice on, Talk to the Dispatcher sits above this
  * computer's running chat (VoiceControls); what is said goes into that chat.
+ * During a call a call screen covers the view (VoiceCallOverlay), with the
+ * chat's own approval cards under the avatar (VoiceCallApprovals).
  */
 export function DispatcherView() {
   const agentId = useDispatcherAgentId();
@@ -141,7 +144,7 @@ export function DispatcherView() {
     // remounts it and ends a call in progress; the person starts it again.
     return (
       <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
-        {notRunning ? null : <VoiceControls poppedOut />}
+        {notRunning ? null : <VoiceControls poppedOut approvals={(showChat) => <VoiceCallApprovals agentId={agent.id} onShowChat={showChat} />} />}
         <div className="flex-1 min-h-0">{withInspect(<PoppedOutPlaceholder type="agent" name={agent.name} agentId={agent.id} windowId={popout.windowId} />)}</div>
       </div>
     );
@@ -175,7 +178,8 @@ export function DispatcherView() {
 
   // Experimental voice (shown only with its flag on) sits above this computer's
   // running Dispatcher chat, outside Inspect, so the microphone indicator shows on every tab.
-  const voice = notRunning ? null : <VoiceControls />;
+  // During a call its screen covers this view; the chat's own approval cards show on it, answered only by a click.
+  const voice = notRunning ? null : <VoiceControls approvals={(showChat) => <VoiceCallApprovals agentId={agent.id} onShowChat={showChat} />} />;
 
   if (setupStatus === 'later') {
     return (
