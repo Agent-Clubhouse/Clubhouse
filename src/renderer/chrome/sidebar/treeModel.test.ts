@@ -196,10 +196,12 @@ describe('selectNeedsAttention', () => {
         { requestId: 'queue-modern', chatRequestId: 'chat-1', agentId: 'a1', toolName: 'tool_m', message: 'Modern mirrored', createdAt: 10 },
         { requestId: 'queue-legacy', agentId: 'a1', toolName: 'tool_h', message: 'Legacy hook', createdAt: 20 },
       ],
-      [
-        { requestId: 'chat-1', chatRequestId: 'chat-1', agentId: 'a1', toolName: 'tool_m', message: 'Modern mirrored', createdAt: 10 },
-        { requestId: 'chat-2', chatRequestId: 'chat-2', agentId: 'a1', toolName: 'tool_c', message: 'Uncovered chat', createdAt: 30 },
-      ],
+      {
+        a1: [
+          { requestId: 'chat-1', toolName: 'tool_m', title: 'Modern mirrored', ts: 10 },
+          { requestId: 'chat-2', toolName: 'tool_c', title: 'Uncovered chat', ts: 30 },
+        ],
+      },
     );
     expect(merged).toEqual([
       { requestId: 'queue-modern', chatRequestId: 'chat-1', agentId: 'a1', toolName: 'tool_m', message: 'Modern mirrored', createdAt: 10, source: 'chat' },

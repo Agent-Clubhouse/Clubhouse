@@ -117,7 +117,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
       decision,
       reviewed,
     });
-    if (!check.ok) {
+    if (check.status === 'rejected') {
       setError(check.error);
       return;
     }

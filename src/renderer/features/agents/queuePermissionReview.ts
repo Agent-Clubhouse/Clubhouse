@@ -19,8 +19,8 @@ export interface ReviewedRemotePermission {
 }
 
 export type PermissionClickValidation =
-  | { ok: true; live: PendingPermissionInfo; reviewedDigest?: string }
-  | { ok: false; error: string };
+  | { status: 'ok'; live: PendingPermissionInfo; reviewedDigest?: string }
+  | { status: 'rejected'; error: string };
 
 /**
  * Shared full-preview fetch and digest verification for truncated remote queue
@@ -137,21 +137,21 @@ export function revalidatePermissionAtClick(params: {
   const { agentId, rendered, renderedLogicalId, renderedContentVersion, decision, reviewed, requireUnlinked = false } = params;
   const live = usePendingPermissionStore.getState().byRequestId[rendered.requestId];
   if (!live) {
-    return { ok: false, error: 'That request was already answered.' };
+    return { status: 'rejected', error: 'That request was already answered.' };
   }
   if (live.agentId !== agentId) {
-    return { ok: false, error: 'That request belongs to a different agent and was not applied.' };
+    return { status: 'rejected', error: 'That request belongs to a different agent and was not applied.' };
   }
   if (!isValidPermissionRoute(agentId, live.requestId)) {
-    return { ok: false, error: 'That request belongs to a different computer.' };
+    return { status: 'rejected', error: 'That request belongs to a different computer.' };
   }
   if (requireUnlinked && live.chatRequestId) {
-    return { ok: false, error: 'This request is linked to chat. Answer it from the chat prompt instead.' };
+    return { status: 'rejected', error: 'This request is linked to chat. Answer it from the chat prompt instead.' };
   }
   const liveLogicalId = permissionLogicalId(live);
   const liveContentVersion = permissionContentVersion(live);
   if (liveLogicalId !== renderedLogicalId || liveContentVersion !== renderedContentVersion) {
-    return { ok: false, error: 'This request changed before your decision was sent. Review the updated request before continuing.' };
+    return { status: 'rejected', error: 'This request changed before your decision was sent. Review the updated request before continuing.' };
   }
   const liveTruncatedRemote = isRemoteAgentId(agentId) && !!live.toolInputTruncated;
   if (decision === 'allow' && liveTruncatedRemote) {
@@ -162,12 +162,12 @@ export function revalidatePermissionAtClick(params: {
       || reviewed.originalBytes !== live.toolInputTruncated!.originalBytes
       || !reviewed.digest.trim()
     ) {
-      return { ok: false, error: 'This remote request is only a preview. Review the complete request before approving.' };
+      return { status: 'rejected', error: 'This remote request is only a preview. Review the complete request before approving.' };
     }
-    return { ok: true, live, reviewedDigest: reviewed.digest };
+    return { status: 'ok', live, reviewedDigest: reviewed.digest };
   }
   return {
-    ok: true,
+    status: 'ok',
     live,
     ...(reviewed && reviewed.logicalId === liveLogicalId && reviewed.contentVersion === liveContentVersion
       ? { reviewedDigest: reviewed.digest }

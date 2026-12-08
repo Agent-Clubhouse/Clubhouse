@@ -279,7 +279,7 @@ function applyCachedSnapshot(satellite: SatelliteConnection, previous: Satellite
 
 type SatelliteEvent = { satelliteId: string; type: string; payload: unknown };
 type CatalogOperation =
-  | { kind: 'run'; agentId: string; status: 'running' | 'sleeping'; clearPermissions: boolean }
+  | { kind: 'run'; agentId: string; status: 'running' | 'sleeping' | 'error'; clearPermissions: boolean }
   | { kind: 'status'; agentId: string; status: import('../../shared/types').AgentDetailedStatus }
   | { kind: 'permission'; permission: PendingPermissionInfo }
   | { kind: 'settled'; requestId: string }
@@ -349,7 +349,9 @@ function startupJournal() {
         if (validId(agentId)) operations.push({ kind: 'run', agentId, status: type === 'agent:woken' ? 'running' : 'sleeping', clearPermissions: type !== 'agent:woken' });
       } else if (type === 'agent:status' || type === 'hook:event' || type === 'structured:event') {
         if (validId(agentId)) {
-          if (type === 'agent:status' && (p.status === 'running' || p.status === 'sleeping')) operations.push({ kind: 'run', agentId, status: p.status, clearPermissions: false });
+          if (type === 'agent:status' && (p.status === 'running' || p.status === 'sleeping' || p.status === 'error')) {
+            operations.push({ kind: 'run', agentId, status: p.status, clearPermissions: p.status === 'sleeping' || p.status === 'error' });
+          }
           const status = p.detailedStatus as import('../../shared/types').AgentDetailedStatus;
           if (status && ['idle', 'working', 'needs_permission', 'waiting_input', 'tool_error'].includes(status.state)
             && typeof status.message === 'string' && Number.isFinite(status.timestamp)
@@ -855,8 +857,8 @@ function throttledHookUpdate(
       const payload = pendingHookPayloads.get(key);
       pendingHookPayloads.delete(key);
       if (!payload) return;
-      const connected = useAnnexClientStore.getState().satellites.some((s) => s.id === payload.satelliteId && s.state === 'connected');
-      if (!connected) return;
+      const satellite = useAnnexClientStore.getState().satellites.find((s) => s.id === payload.satelliteId);
+      if (satellite && satellite.state !== 'connected') return;
       if (payload.detailedStatus.state === 'needs_permission' && !isQuestionStatus(payload.detailedStatus)) {
         const remoteAgent = useRemoteProjectStore.getState().remoteAgents[namespacedAgentId(payload.satelliteId, payload.agentId)];
         if (remoteAgent && remoteAgent.status !== 'running') return;

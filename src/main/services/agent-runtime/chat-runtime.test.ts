@@ -3552,7 +3552,7 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
       await flush();
       expect(driverConcurrent.last.sent).toHaveLength(0);
 
-      const freeze = rtConcurrent.freezeQueue();
+      const freeze = rtConcurrent.freezeQueueForStop();
       reopenLaunches();
       freeze.release();
       await flush();
@@ -3576,7 +3576,7 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
   it('preserves waiting_input for open unrouted questions across turn_ended and permission clearance, and rechecks eligibility after awaits before arming idle timer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      // 1. Open unrouted question survives turn_ended + permission clearance -> stays waiting_input, sends 0 queued items, does not arm idle timer.
+      // 1. Turn-owned question is retired on turn_ended while unrelated permission + unrouted question survive -> stays waiting_input after permission clears, sends 0 queued items, does not arm idle timer, and eventually drains once answered.
       const driverQ = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
       const { runtime: rtQ, onEnded: onEndedQ } = makeRuntime(driverQ, { idleTimeoutMs: 60_000 });
       await rtQ.start();
@@ -3585,16 +3585,23 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
           type: 'permission_request',
           data: { requestId: 'p-with-q', title: 'Unrelated P', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
         });
-        await flush();
-        driverQ.last.emit({ type: 'turn_started', turnId: 't-q', data: { trigger: 'prompt' } });
         driverQ.last.emit({
           type: 'question',
           data: { requestId: 'q-unrouted', questions: [{ id: 'a', prompt: 'Pick one?', multiSelect: false, allowFreeText: true }] },
         });
         await flush();
+        driverQ.last.emit({ type: 'turn_started', turnId: 't-q', data: { trigger: 'prompt' } });
+        driverQ.last.emit({
+          type: 'question',
+          turnId: 't-q',
+          data: { requestId: 'q-in-turn', questions: [{ id: 'b', prompt: 'Turn-scoped?', multiSelect: false, allowFreeText: true }] },
+        });
+        await flush();
         await rtQ.sendMessage('held-until-question-answered', { source: 'user', delivery: 'queued' });
         driverQ.last.emit({ type: 'turn_ended', turnId: 't-q', data: { stopReason: 'end_turn' } });
         await flush();
+        expect(rtQ.hasPendingQuestion('q-in-turn')).toBe(false);
+        expect(rtQ.hasPendingQuestion('q-unrouted')).toBe(true);
         expect(rtQ.getState()).toBe('waiting_permission');
 
         await rtQ.respondPermission('p-with-q', 'allow');
@@ -3606,7 +3613,7 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
         await flush();
         expect(onEndedQ).not.toHaveBeenCalled();
 
-        // Answering the unrouted question now publishes idle and dispatches the held message once without arming idle sleep.
+        // Answering the outstanding unrouted question now publishes idle and eventually dispatches the held message once without arming idle sleep.
         await rtQ.answerQuestion('q-unrouted', { a: 'choice' });
         await flush();
         expect(rtQ.getState()).toBe('idle');
@@ -3619,16 +3626,17 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
         await rtQ.stop();
       }
 
-      // 2. turn_ended with only an open unrouted question preserves waiting_input and does not drain or sleep.
+      // 2. turn_ended with an unrelated open unrouted question preserves waiting_input until answered, then eventually drains.
       const driverQOnly = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
       const { runtime: rtQOnly, onEnded: onEndedQOnly } = makeRuntime(driverQOnly, { idleTimeoutMs: 60_000 });
       await rtQOnly.start();
       try {
-        driverQOnly.last.emit({ type: 'turn_started', turnId: 't-qo', data: { trigger: 'prompt' } });
         driverQOnly.last.emit({
           type: 'question',
           data: { requestId: 'q-only', questions: [{ id: 'a', prompt: 'Continue?', multiSelect: false, allowFreeText: true }] },
         });
+        await flush();
+        driverQOnly.last.emit({ type: 'turn_started', turnId: 't-qo', data: { trigger: 'prompt' } });
         await flush();
         await rtQOnly.sendMessage('held-by-q-only', { source: 'user', delivery: 'queued' });
         driverQOnly.last.emit({ type: 'turn_ended', turnId: 't-qo', data: { stopReason: 'end_turn' } });
@@ -3638,6 +3646,12 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
         await vi.advanceTimersByTimeAsync(60_000);
         await flush();
         expect(onEndedQOnly).not.toHaveBeenCalled();
+
+        await rtQOnly.answerQuestion('q-only', { a: 'yes' });
+        await flush();
+        expect(rtQOnly.getState()).toBe('idle');
+        expect(driverQOnly.last.sent).toHaveLength(1);
+        expect(driverQOnly.last.sent[0].content).toEqual([{ type: 'text', text: 'held-by-q-only' }]);
       } finally {
         await rtQOnly.stop();
       }

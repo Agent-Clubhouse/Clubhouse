@@ -76,7 +76,7 @@ export function QueuePermissionCard({
       reviewed,
       requireUnlinked: true,
     });
-    if (!check.ok) {
+    if (check.status === 'rejected') {
       setError(check.error);
       return;
     }

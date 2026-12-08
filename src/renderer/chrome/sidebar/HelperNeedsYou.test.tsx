@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
-import { render, cleanup, screen, fireEvent, within, act } from '@testing-library/react';
+import { render, cleanup, screen, fireEvent, within, act, waitFor } from '@testing-library/react';
 
 vi.mock('../../panels/AccessoryPanel', async (orig) => ({
   ...(await orig<typeof import('../../panels/AccessoryPanel')>()),
@@ -422,6 +422,7 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
   });
 
   it('prevents resurrecting stale remote permissions across disconnect/reconnect while preserving valid unrelated attention rows during incomplete catalogs', async () => {
+    const nowMs = Date.now();
     const initialSnapshot = makeRemoteSnapshot({
       projectId: 'proj-r',
       projectName: 'Workspace R',
@@ -431,11 +432,11 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
         { id: 'worker-err', name: 'Worker Err', status: 'running' },
       ],
       detailed: {
-        'helper-r': { state: 'needs_permission', message: 'Pre-disconnect approval', toolName: 'synthetic_tool', timestamp: NOW },
-        'worker-err': { state: 'tool_error', message: 'Build failed', toolName: 'synthetic_build', timestamp: NOW + 1 },
+        'helper-r': { state: 'needs_permission', message: 'Pre-disconnect approval', toolName: 'synthetic_tool', timestamp: nowMs - 15_000 },
+        'worker-err': { state: 'tool_error', message: 'Build failed', toolName: 'synthetic_build', timestamp: nowMs },
       },
       pendingPermissions: [
-        { requestId: 'req-pre', agentId: 'helper-r', toolName: 'synthetic_tool', message: 'Pre-disconnect approval', remainingMs: 45_000, timeoutMs: 60_000, createdAt: NOW },
+        { requestId: 'req-pre', agentId: 'helper-r', toolName: 'synthetic_tool', message: 'Pre-disconnect approval', remainingMs: 45_000, timeoutMs: 60_000, createdAt: nowMs - 15_000 },
       ],
     });
 
@@ -714,7 +715,9 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
       } as unknown as ChatEvent);
     });
     expect(within(dock).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-b');
-    expect(screen.getAllByTestId('chat-inline-approval')[0]).toHaveTextContent('allow');
+    await waitFor(() => {
+      expect(screen.getAllByTestId('chat-inline-approval')[0]).toHaveTextContent('allow');
+    });
     expect(within(screen.getAllByTestId('chat-inline-approval')[0]).queryByRole('button', { name: 'Answer here' })).toBeNull();
 
     // Invoke A's previously rendered Allow button -> ZERO replies to B!
@@ -811,7 +814,7 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
       { id: 'm3', agentId: 'helper-mix', sessionId: 's1', seq: 3, ts: NOW + 30, type: 'permission_request', turnId: 't1', data: { requestId: 'chat-2', toolName: 'tool_c', title: 'Uncovered chat', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } } as unknown as ChatEvent,
     ]);
 
-    useProjectStore.setState({ projects: [LOCAL_PROJECT], activeProjectId: 'proj-l' });
+    useProjectStore.setState({ projects: [{ id: 'proj-l', name: 'Workspace L', path: '/tmp/machine-l/ws' }] as never, activeProjectId: 'proj-l' });
     useAgentStore.setState({
       agents: { 'lead-l': leadAgent, 'helper-mix': helperAgent },
       agentDetailedStatus: {},
@@ -923,7 +926,7 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
     });
     usePendingPermissionStore.setState({
       byRequestId: { [remoteReqId]: initialPerm },
-      selectedTarget: { agentId: remoteHelperId, requestId: remoteReqId, source: 'queue' },
+      selectedTarget: { agentId: remoteHelperId, requestId: remoteReqId, source: 'queue', nonce: 1 },
     });
 
     await act(async () => { render(<ChatView agent={remoteHelper} />); });
@@ -1004,7 +1007,7 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
     });
     usePendingPermissionStore.setState({
       byRequestId: { 'queue-route-1': routePerm },
-      selectedTarget: { agentId: 'helper-route', requestId: 'queue-route-1', source: 'queue' },
+      selectedTarget: { agentId: 'helper-route', requestId: 'queue-route-1', source: 'queue', nonce: 2 },
     });
     await act(async () => { render(<ChatView agent={localHelper} />); });
     const staleRouteApprove = screen.getByTestId('queue-permission-approve');
