@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Toggle } from '../../components/Toggle';
-import { SettingsPage, SettingsSection, SettingsField, settingsError, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 import { Button } from '../../components/Button';
 import { DISPATCHER_DEBUG_FLAG, useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
+import { openDispatcherSettings } from '../dispatcher/dispatcherNav';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../../shared/providers/antigravity';
 import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
-import { VoiceKeySection } from './VoiceKeySection';
 
 /** Feature definitions for the experimental settings page. */
 export const EXPERIMENTAL_FEATURES: Array<{
@@ -104,7 +104,12 @@ export function ExperimentalSettingsView() {
         ))}
       </SettingsSection>
 
-      {settings[VOICE_DISPATCHER_FLAG] && <VoiceKeySection />}
+      {settings[VOICE_DISPATCHER_FLAG] && (
+        <p className={`${settingsHelp} mt-3`} data-testid="voice-settings-pointer">
+          Voice&apos;s provider, key and voice are in Dispatcher settings.{' '}
+          <Button kind="ghost" onClick={openDispatcherSettings}>Open Dispatcher settings</Button>
+        </p>
+      )}
 
       <SettingsSection title="Apply changes">
         <SettingsField label="Restart Clubhouse" help="Restart Clubhouse to apply experimental feature changes.">

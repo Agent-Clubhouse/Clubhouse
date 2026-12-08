@@ -14,8 +14,9 @@
 import { ipcMain, systemPreferences, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import {
-  VOICE_START_ERROR_CODES, isVoiceMediaOffer,
-  type VoiceMediaOffer, type VoiceMicStatus, type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
+  VOICE_SAMPLE_ERROR_CODES, VOICE_START_ERROR_CODES, isVoiceChoiceUpdate, isVoiceMediaOffer,
+  type VoiceChoiceUpdate, type VoiceMediaOffer, type VoiceMicStatus, type VoicePrepareResult, type VoiceSampleErrorCode, type VoiceSampleResult,
+  type VoiceSettingsState, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
 } from '../../shared/voice';
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
 import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
@@ -258,4 +259,78 @@ export function registerVoiceHandlers(): void {
     async (): Promise<void> => { await (await import('../services/voice/disclosure')).acceptVoiceDisclosure(); },
     IPC.VOICE.ACCEPT_DISCLOSURE,
   ));
+  ipcMain.handle(IPC.VOICE.GET_SETTINGS, withHostSender(
+    async (): Promise<VoiceSettingsState> => (await voiceBackends()).voiceSettingsState(),
+    IPC.VOICE.GET_SETTINGS,
+  ));
+  // Ids only: main checks the provider is available and the voice is one it offers before saving.
+  ipcMain.handle(IPC.VOICE.SAVE_CHOICE, withHostValidatedArgs(
+    [objectArg<VoiceChoiceUpdate>({
+      validate: (value, argName) => {
+        if (!isVoiceChoiceUpdate(value)) throw new Error(`${argName} must be a voice choice`);
+      },
+    })],
+    async (_event, update): Promise<VoiceSettingsState> => (await voiceBackends()).saveVoiceSettingsChoice(
+      update.voice === undefined ? { provider: update.provider } : { provider: update.provider, voice: update.voice },
+    ),
+    IPC.VOICE.SAVE_CHOICE,
+  ));
+  // Test this voice. Billed to the provider's key, so the renderer calls it only from a click; main allows one at a
+  // time, never during a call, and ends it within VOICE_SAMPLE_MAX_MS. Ends early if its page goes away.
+  ipcMain.handle(IPC.VOICE.PLAY_SAMPLE, withHostValidatedArgs(
+    [objectArg<VoiceMediaOffer>({
+      validate: (value, argName) => {
+        if (!isVoiceMediaOffer(value)) throw new Error(`${argName} must be a WebRTC media offer`);
+      },
+    })],
+    async (event, offer): Promise<VoiceSampleResult> => {
+      const preview = await voicePreview();
+      let offLeave: () => void = () => undefined;
+      let ended = false;
+      try {
+        const started = await preview.playVoiceSample({ transport: offer.transport, offerSdp: offer.offerSdp }, () => {
+          // However it ends (its timer, a stop, the page leaving), the watch and the owner go.
+          ended = true;
+          offLeave();
+          if (sampleOwner?.senderId === event.sender.id) sampleOwner = null;
+        });
+        if (!ended) {
+          sampleOwner = { senderId: event.sender.id, sampleId: started.sampleId };
+          offLeave = watchPageLeave(event.sender, () => { void preview.stopVoiceSample(started.sampleId); });
+        }
+        return { ok: true, ...started };
+      } catch (err) {
+        // telemetry-exempt: answered to the renderer as a code and a scrubbed message; unexpected kinds are logged.
+        return sampleFailure(err);
+      }
+    },
+    IPC.VOICE.PLAY_SAMPLE,
+  ));
+  ipcMain.handle(IPC.VOICE.STOP_SAMPLE, withHostValidatedArgs(
+    [stringArg({ maxLength: 200 })],
+    async (event, sampleId): Promise<void> => {
+      if (!sampleOwner || sampleOwner.senderId !== event.sender.id || sampleOwner.sampleId !== sampleId) return;
+      sampleOwner = null;
+      await (await voicePreview()).stopVoiceSample(sampleId);
+    },
+    IPC.VOICE.STOP_SAMPLE,
+  ));
+}
+
+const voiceBackends = () => import('../services/voice/voice-backends');
+const voicePreview = () => import('../services/voice/voice-preview');
+
+/** The window that started the current sample: only it can stop it early. */
+let sampleOwner: { senderId: number; sampleId: string } | null = null;
+
+function sampleFailure(err: unknown): VoiceSampleResult {
+  const code = (err as { code?: unknown } | null)?.code;
+  const name = err instanceof Error ? err.name : '';
+  if (name === 'VoiceSampleError' || (name === 'LiveSessionError' && (code === 'off' || code === 'no_key' || code === 'bad_offer'))) {
+    if ((VOICE_SAMPLE_ERROR_CODES as readonly unknown[]).includes(code)) {
+      return { ok: false, code: code as VoiceSampleErrorCode, message: (err as Error).message };
+    }
+  }
+  appLog('voice:bridge', 'warn', 'Voice sample failed', { meta: { kind: name || typeof err } });
+  return { ok: false, code: 'failed', message: "The sample couldn't play." };
 }
