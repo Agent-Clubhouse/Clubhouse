@@ -18,7 +18,7 @@ vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => true }));
 vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => { throw new Error('a voice test must not reach the Dispatcher'); } }));
 vi.mock('./dispatcher-bridge', () => ({ VoiceDispatcherBridge: class { constructor() { throw new Error('a voice test must not open a bridge'); } } }));
 
-import { VOICE_SAMPLE_MAX_MS } from '../../../shared/voice';
+import { GPT_LIVE_DESCRIPTOR, VOICE_SAMPLE_MAX_MS } from '../../../shared/voice';
 import { PERSONALITY_PRESET_TEXT, type DispatcherPersonality } from '../../../shared/dispatcher-personality';
 import type { VoiceBackendSession, VoiceSessionSettings } from './backend';
 import { FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
@@ -63,7 +63,7 @@ beforeEach(() => {
   speaker ={ name: 'Navi', personality: friendly };
   create = vi.fn(async () => { const s = new FakeVoiceSession(`test_${sessions.length + 1}`); vi.spyOn(s, 'onEvent'); sessions.push(s); return s; });
   _setVoiceSampleDepsForTesting({
-    backend: () => fakeVoiceBackend(create),
+    backend: () => ({ ...fakeVoiceBackend(create), info: { ...fakeVoiceBackend(create).info, supportsAnnounce: true } }),
     callActive: () => flags.call,
     enabled: () => flags.enabled,
     disclosureAccepted: () => flags.disclosure,
@@ -218,7 +218,7 @@ describe('Test this voice', () => {
   it('checks for a call again after reading the speaker, and creates nothing if one started', async () => {
     let reads = 0;
     _setVoiceSampleDepsForTesting({
-      backend: () => fakeVoiceBackend(create),
+      backend: () => ({ ...fakeVoiceBackend(create), info: { ...fakeVoiceBackend(create).info, supportsAnnounce: true } }),
       callActive: () => ++reads > 1,
       enabled: () => true,
       disclosureAccepted: () => true,
@@ -261,4 +261,15 @@ describe('Test this voice', () => {
     ]);
     expect(JSON.stringify(lines)).not.toContain('Navi');
   });
+});
+
+it('refuses GPT-Live before creating a billed session', async () => {
+  _setVoiceSampleDepsForTesting({ enabled: () => true, disclosureAccepted: () => true, speaker: () => speaker, backend: () => ({ ...fakeVoiceBackend(create), info: GPT_LIVE_DESCRIPTOR }) });
+  await expect(playVoiceSample(OFFER)).rejects.toThrow("can't play a sample yet");
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('explicitly requests the introduction after attaching', async () => {
+  await playVoiceSample(OFFER);
+  expect(sessions[0].announced).toEqual([sampleIntro(speaker)]);
 });

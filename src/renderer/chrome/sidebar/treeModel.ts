@@ -67,17 +67,21 @@ export function selectNeedsAttention(
     if (!projectIds.has(agent.projectId)) continue;
     const d = detailed[agent.id];
     const at = d?.timestamp ?? 0;
-    if (isQuestionStatus(d)) {
+    // Helper ownership: an agent with a parent is its owner's to watch, so its
+    // state (a prompt, a question, an error) is never a Needs you row. Its
+    // owner gets shoulder taps; a permission prompt stays in its own chat.
+    const owned = !!agent.parentAgentId;
+    if (!owned && isQuestionStatus(d)) {
       items.push({ agent, at, reason: 'question', message: 'Has a question for you' });
-    } else if (d?.state === 'waiting_input' && agent.status === 'running') {
+    } else if (!owned && d?.state === 'waiting_input' && agent.status === 'running') {
       items.push({ agent, at, reason: 'terminal_input', message: `Waiting for input in terminal · ${d.message}` });
-    } else if (d?.state === 'needs_permission') {
+    } else if (!owned && d?.state === 'needs_permission') {
       items.push({ agent, at, reason: 'permission', message: permissionMessage(d) });
-    } else if (d?.state === 'tool_error') {
+    } else if (!owned && d?.state === 'tool_error') {
       // Named as a failure, never just the tool, so it isn't read as a permission prompt.
       const message = d.toolName ? `Tool call failed (${shortToolName(d.toolName)})` : d.message || 'Tool call failed';
       items.push({ agent, at, reason: 'tool_error', message });
-    } else if (agent.status === 'error') {
+    } else if (!owned && agent.status === 'error') {
       items.push({ agent, at, reason: 'error', message: agent.errorMessage || 'Stopped with an error' });
     } else if (disposeRequests[agent.id]) {
       const { message, at: requestedAt } = disposeRequests[agent.id];

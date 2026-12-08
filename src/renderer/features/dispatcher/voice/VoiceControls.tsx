@@ -66,7 +66,7 @@ export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMot
 
 type CallScreenProps = Omit<VoiceCallOverlayProps, 'agent' | 'name' | 'transcript'> & { since: number };
 
-/** The call screen for this computer's Dispatcher: its avatar and colour, and this call's transcript from its chat. */
+/** The call screen for this computer's Dispatcher: its avatar and colour, and this call's transcript. */
 function CallScreen(props: CallScreenProps) {
   const agentId = useDispatcherAgentId();
   return agentId ? <DispatcherCallScreen agentId={agentId} {...props} /> : <VoiceCallOverlay agent={null} name="Dispatcher" transcript={[]} {...props} />;
@@ -78,7 +78,8 @@ function DispatcherCallScreen({ agentId, since, ...props }: CallScreenProps & { 
   // The same part of the chat the chat view reads, so showing the call never reloads it.
   useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
   const items = useChatStore((s) => s.agents[agentId]?.items);
-  const transcript = useMemo(() => voiceTranscript(items, since), [items, since]);
+  const heard = useVoiceCallStore((s) => s.call.heard);
+  const transcript = useMemo(() => voiceTranscript(items, since, heard), [items, since, heard]);
   const name = agent ? dispatcherAgentDisplayName(agent.id, agent.name, dispatcher) : dispatcher?.config?.name || 'Dispatcher';
   return <VoiceCallOverlay agent={agent} name={name} transcript={transcript} {...props} />;
 }

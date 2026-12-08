@@ -1,5 +1,8 @@
 import * as path from 'path';
+import * as fs from 'fs';
+import * as os from 'os';
 import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
+import { flushOwnerInbox, listPending, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
@@ -2524,22 +2527,37 @@ describe('message_parent', () => {
     expect(result.content[0].text).toContain('Clubhouse permission');
   });
 
-  it('says a parent that is shutting down did not get the message', async () => {
-    addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
-    runAgent('mine', false);
-    refusing.add('orch');
-    const result = await callTool('mine', 'message_parent', { text: 'hi' });
-    expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe('Orch is shutting down, so the message was not delivered.');
-  });
+  describe('to a parent that is asleep or shutting down', () => {
+    let dir: string;
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-inbox-'));
+      _setOwnerInboxDepsForTesting({ file: () => path.join(dir, 'inbox.json'), now: () => Date.now() });
+    });
+    afterEach(async () => {
+      await flushOwnerInbox();
+      _setOwnerInboxDepsForTesting(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
 
-  it('reports a sleeping parent', async () => {
-    addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
-    runAgent('mine', false);
-    running.delete('orch');
-    const result = await callTool('mine', 'message_parent', { text: 'hi' });
-    expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('asleep');
+    it('keeps the message for a parent that is shutting down, for its next wake', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      refusing.add('orch');
+      const result = await callTool('mine', 'message_parent', { text: 'hi' });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toBe('Orch is asleep. Your message waits and reaches it when it wakes.');
+      expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', kind: 'message', helperId: 'mine' })]);
+    });
+
+    it('keeps the message for a sleeping parent instead of dropping it', async () => {
+      addAgent({ id: 'mine', name: 'Mine', parentAgentId: 'orch' });
+      runAgent('mine', false);
+      running.delete('orch');
+      const result = await callTool('mine', 'message_parent', { text: 'hi' });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toContain('asleep');
+      expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', text: '[FROM HELPER:Mine (mine)] hi' })]);
+    });
   });
 });
 

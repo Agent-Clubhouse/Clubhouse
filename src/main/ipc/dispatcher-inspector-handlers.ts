@@ -13,6 +13,8 @@ import { IPC } from '../../shared/ipc-channels';
 import { withHostSender } from './validation';
 import type { DispatcherRole } from '../../shared/dispatcher-behavior';
 import type { InspectorRoleSession } from '../../shared/dispatcher-inspector';
+import type { DispatcherHelperSummary } from '../../shared/helper-ownership';
+import { helperOwnershipStatus, helperTask } from '../services/helper-ownership/helper-tap-watcher';
 import { getAllProviders } from '../orchestrators';
 import { appLog } from '../services/log-service';
 import { getDispatcherRoleAgent } from '../services/dispatcher/dispatcher-service';
@@ -146,8 +148,35 @@ async function guarded<T>(op: string, run: (ctx: InspectorContext) => Promise<T>
   }
 }
 
+/**
+ * The Dispatcher's live controller helpers for the sidebar's Helpers row
+ * (helper ownership): each one's name, task, state and time in that state,
+ * and taps waiting for its owner. Scribes and disposed helpers are left out.
+ * Not debug-gated: it is the normal sidebar's, and shows no content.
+ */
+export async function listDispatcherHelperSummaries(): Promise<DispatcherHelperSummary[]> {
+  const entries = await listControllerHelpersForInspector();
+  return entries
+    .filter((e) => !e.config.disposedAt && e.config.scribe !== true && !SCRIBE_PASS_PREFIX_RE.test(e.config.name) && !isTrackedScribePassHelper(e.config.id))
+    .map((e) => ({
+      agentId: e.config.id,
+      name: e.config.name,
+      task: helperTask(e.config.id) ?? (e.config.pendingTask ? e.config.pendingTask.replace(/\s+/g, ' ').trim().slice(0, 160) : null),
+      status: helperOwnershipStatus(e.config.id, e.running),
+    }));
+}
+
 /** Registered once, by registerDispatcherHandlers. */
 export function registerDispatcherInspectorHandlers(): void {
+  ipcMain.handle(IPC.DISPATCHER.HELPER_SUMMARIES, withHostSender(async () => {
+    try {
+      return await listDispatcherHelperSummaries();
+    } catch (err) {
+      // telemetry-exempt: the row shows nothing until the next read
+      appLog(NS, 'warn', 'Could not list the Dispatcher helpers', { meta: { errno: (err as NodeJS.ErrnoException)?.code ?? 'unknown' } });
+      return [];
+    }
+  }, IPC.DISPATCHER.HELPER_SUMMARIES));
   ipcMain.handle(IPC.DISPATCHER.INSPECT_INSTRUCTIONS, withHostSender(() => guarded('instructions', inspectInstructions), IPC.DISPATCHER.INSPECT_INSTRUCTIONS));
   ipcMain.handle(IPC.DISPATCHER.INSPECT_SKILLS, withHostSender(() => guarded('skills', inspectSkills), IPC.DISPATCHER.INSPECT_SKILLS));
   // Arguments are checked after the gate (by the service), so an off switch refuses everything alike.

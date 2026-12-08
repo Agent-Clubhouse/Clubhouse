@@ -5,6 +5,20 @@ import { useUIStore } from './uiStore';
 import { useProjectStore } from './projectStore';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useSoundStore, mapNotificationToSoundEvent, hasAnyCustomPack } from './soundStore';
+import { useRemoteProjectStore } from './remoteProjectStore';
+
+/**
+ * Helper ownership: an agent with a parent (a helper, quick or durable, here
+ * or on a satellite) is its owner's to watch. Its state (a prompt, a turn's
+ * end, a failed tool) never notifies the person; its owner gets shoulder taps
+ * instead. A deliberate notify_user ('attention') still does.
+ */
+export function hasParentAgent(agentId: string | undefined): boolean {
+  if (!agentId) return false;
+  const local = useAgentStore.getState().agents[agentId];
+  if (local) return !!local.parentAgentId;
+  return !!useRemoteProjectStore.getState().remoteAgents[agentId]?.parentAgentId;
+}
 
 export function isAgentVisible(agentId: string, projectId: string): boolean {
   if (!document.hasFocus()) return false;
@@ -61,6 +75,8 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
     // Suppress notifications for agents currently visible on screen
     if (agentId && projectId && isAgentVisible(agentId, projectId)) return;
+    // A helper's state is its owner's to handle, not the person's.
+    if (eventKind !== 'attention' && hasParentAgent(agentId)) return;
 
     const silent = !s.playSound;
     let title = '';

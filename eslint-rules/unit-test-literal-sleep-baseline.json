@@ -94,7 +94,6 @@
     "src/renderer/features/terminal/ShellTerminal.test.tsx": 1,
     "src/renderer/features/terminal/clipboard.test.ts": 1,
     "src/renderer/panels/ProjectRail.test.tsx": 1,
-    "src/renderer/plugins/builtin/canvas/canvas-delete-flow.test.tsx": 2,
     "src/renderer/plugins/builtin/goobers/main.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/remote-terminal-target.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/terminal-main.test.tsx": 1,
