@@ -166,7 +166,8 @@ const notifyGrantAttention = createGrantAttentionNotifier((agentId, payload) =>
     if (chat?.id === request.agentId) return chat.name;
     // Resolve on the originating host, including helpers in the Dispatcher's synthetic project.
     return (await agentConfig.getDurableConfig(request.projectPath, request.agentId))?.name;
-  });
+  },
+  (machine) => annexClient.machineAlias(machine) || annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.alias);
 
 export function registerMcpBindingHandlers(): void {
   if (handlersRegistered) return; // Already registered — idempotent

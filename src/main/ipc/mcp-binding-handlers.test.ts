@@ -280,6 +280,23 @@ describe('mcp-binding-handlers registration', () => {
     } finally { lookup.mockRestore(); }
   });
 
+  it('labels another computer\'s approval alert with this computer\'s name for it', async () => {
+    const alias = vi.spyOn(annexClient, 'machineAlias').mockReturnValue('Studio');
+    try {
+      const result = recordGrantRequest('remote-caller-alert', {
+        kind: 'call', agentId: 'durable_recipient', agentName: 'agent@ab:cd', projectPath: '/synthetic/project',
+        actions: ['agent.message'], where: '/synthetic/project', toolName: 'send_message', remoteCaller: { machine: 'ab:cd' },
+      });
+      if (!result.ok) throw new Error('Request not recorded');
+      await vi.waitFor(() => expect(broadcastToAllWindows).toHaveBeenCalledWith(
+        IPC.APP.AGENT_ATTENTION, 'durable_recipient', expect.objectContaining({
+          requestId: result.request.requestId, title: 'Another computer (Studio) needs you',
+        }),
+      ));
+      expect(alias).toHaveBeenCalledWith('ab:cd');
+    } finally { alias.mockRestore(); }
+  });
+
   it.each(['Dispatcher', 'Rosie'])('wires display-only remote sender names for chat named %s without inventing agent availability', async (name) => {
     dispatcherIdentity.name = name;
     vi.spyOn(projectStore, 'peekProjects').mockResolvedValue([{ id: 'p', name: 'Atlas', path: '/atlas' }]);
