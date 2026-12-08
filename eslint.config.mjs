@@ -567,4 +567,10 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: ['src/renderer/features/actions/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.ts', '**/*.test.tsx'],
+    plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
+    rules: { 'clubhouse-telemetry/catch-must-report': 'error' },
+  },
 );
