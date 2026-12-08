@@ -158,7 +158,16 @@ function broadcastBindingsChanged(): void {
 let handlersRegistered = false;
 
 const notifyGrantAttention = createGrantAttentionNotifier((agentId, payload) =>
-  broadcastToAllWindows(IPC.APP.AGENT_ATTENTION, agentId, payload));
+  broadcastToAllWindows(IPC.APP.AGENT_ATTENTION, agentId, payload),
+  async (request) => {
+    const dispatcher = getDispatcherState().config;
+    if (dispatcher?.id === request.agentId) return dispatcher.name;
+    const chat = getDispatcherChatConfig();
+    if (chat?.id === request.agentId) return chat.name;
+    // Resolve on the originating host, including helpers in the Dispatcher's synthetic project.
+    return (await agentConfig.getDurableConfig(request.projectPath, request.agentId))?.name;
+  },
+  (machine) => annexClient.machineAlias(machine) || annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.alias);
 
 export function registerMcpBindingHandlers(): void {
   if (handlersRegistered) return; // Already registered — idempotent
@@ -175,7 +184,7 @@ export function registerMcpBindingHandlers(): void {
   });
   // Permission requests (#2970) go to the main window only, for Needs you.
   onGrantRequestsChanged((change) => {
-    notifyGrantAttention(change);
+    void notifyGrantAttention(change);
     const win = findMainWindow();
     if (change.kind === 'added') win?.webContents.send(IPC.AGENT.GRANT_REQUEST, change.request);
     else win?.webContents.send(IPC.AGENT.GRANT_REQUESTS_CLOSED, change.requestIds);

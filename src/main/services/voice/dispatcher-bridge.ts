@@ -182,14 +182,15 @@ interface Delegation {
 export function speakable(text: string): string {
   const input = text.length > SPEAKABLE_INPUT_MAX ? text.slice(0, SPEAKABLE_INPUT_MAX) : text;
   const plain = input
-    .replace(/```[^`]{0,8192}```/g, ' (code in Clubhouse) ')
+    .replace(/```[^`]{0,8192}```|~~~[^~]{0,8192}~~~/g, ' (code in Clubhouse) ')
     .replace(/`([^`\n]{0,500})`/g, '$1')
     .replace(/!\[[^\]\n]{0,200}\]\([^)\s]{0,500}\)/g, '')
     .replace(/\[([^\]\n]{1,200})\]\([^)\s]{0,500}\)/g, '$1')
     .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
     .replace(/^[ \t]{0,3}>[ \t]?/gm, '')
+    .replace(/^[ \t]{0,3}[-+*][ \t]+/gm, '')
     // Emphasis marks at the edges of words only: snake_case and a > b keep theirs.
-    .replace(/(^|\s)[*_~]{1,3}(?=\S)/g, '$1')
+    .replace(/(^|[\s([{])[*_~]{1,3}(?=\S)/g, '$1')
     .replace(/(\S)[*_~]{1,3}(?=\s|$|[.,!?;:)])/g, '$1')
     .replace(/\|/g, ' ')
     .replace(/\s+/g, ' ')

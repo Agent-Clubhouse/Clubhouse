@@ -1075,6 +1075,22 @@ export const IPC = {
     /** Renderer → main: end the sample this window started, by its id. */
     STOP_SAMPLE: 'voice:stop-sample',
   },
+  /**
+   * Experimental voice calls to another paired computer's Dispatcher. Only the
+   * offer SDP goes to that computer; the key stays on it.
+   */
+  VOICE_REMOTE: {
+    /** Renderer → main: (machine, { transport: 'webrtc', offerSdp }, resumeOf?). Answers a RemoteVoiceStartResult. */
+    START: 'voice-remote:start',
+    /** Renderer → main: (sessionId). Hangs up this window's call on its host. */
+    STOP: 'voice-remote:stop',
+    /** Renderer → main: (sessionId, { transport: 'webrtc', offerSdp }). An ICE restart; answers a RemoteVoiceRestartResult. */
+    RESTART: 'voice-remote:restart',
+    /** Renderer → main: (machine). Whether that computer's Dispatcher would take a call now, read fresh from its catalog. */
+    AVAILABILITY: 'voice-remote:availability',
+    /** Main → the window that owns a call: a RemoteVoiceEventNotice. */
+    EVENT: 'voice-remote:event',
+  },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',
     VALIDATE_ROOT: 'goobers:validate-root',

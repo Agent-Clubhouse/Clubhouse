@@ -13,7 +13,7 @@
  * Voice won't start unless the Dispatcher is on and its chat agent is
  * running, since everything voice does goes through that chat.
  */
-import type { VoiceBackendInfo, VoiceEndReason, VoiceMediaOffer, VoiceModeChanged, VoiceSessionEnded, VoiceUsageToday } from '../../../shared/voice';
+import type { VoiceEndReason, VoiceMediaOffer, VoiceModeChanged, VoiceSessionEnded, VoiceUsageToday } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceEnabled } from './voice-credentials';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
@@ -24,63 +24,16 @@ import { ConsentArbiter } from './consent-arbiter';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
-import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
 import { reserveVoiceCall } from './voice-reservation';
 import { followCall } from './voice-call-log';
-import { END_CALL_INSTRUCTION, VoiceEndCall } from './voice-end-call';
+import { VoiceEndCall } from './voice-end-call';
 import { requestVoiceCallContext } from './voice-call-context';
+import { isOtherVoiceBusy, setDesktopVoiceBusy } from './voice-busy';
+export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
+export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
+import { voiceInstructions } from './voice-instructions';
 
 const NS = 'voice:bridge';
-
-/** Words that would make the voice speak of itself in the third person. No model-facing string has them. */
-export const THIRD_PERSON_WORDS = /\bdispatcher\b|\bcontroller\b/i;
-
-/**
- * What a voice model is told: Clubhouse's rules, the same for every backend,
- * with the backend's own wording for delegating. The voice is the person's
- * Dispatcher and always speaks in the first person. No model-facing string
- * names the role ("Dispatcher") or its controller, since that primes the
- * model to speak of it as someone else: only the person's own name for it is
- * used, and a name that is the role's default, or has the role's word in
- * it, is left out. It delegates everything but small talk and must never act
- * as if it can approve anything.
- */
-export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): string {
-  const cleaned = dispatcherName.replace(/\s+/g, ' ').trim().slice(0, 64);
-  const name = THIRD_PERSON_WORDS.test(cleaned) ? '' : cleaned;
-  return [
-    name
-      ? `You are ${name}. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.`
-      : 'You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
-    name
-      ? `If they ask who you are, say you are ${name}, and you run their coding agents in Clubhouse.`
-      : 'If they ask who you are, say you run their coding agents in Clubhouse.',
-    'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
-    info.delegationInstruction,
-    'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
-    'While it runs, say only "Checking." or "Hold on."',
-    'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
-    'You cannot approve anything yourself. Clubhouse permissions, connections, deleting agents, access changes and other tap-only requests need a tap on the call screen\'s approval card or in Needs you. Never invite a spoken yes for those.',
-    'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never answer for them. Say an approval succeeded only when Clubhouse confirms it.',
-    'When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given, then stop and wait. That overrides the first-person rule and the rule against reading out code or paths: keep its names, command and file path exactly as written.',
-    'Only when Clubhouse explicitly says a spoken yes works may you say so. Its microphone approval gate handles that answer; never claim you approved it unless Clubhouse confirms it.',
-    'Read waiting questions, approval notices and updates supplied by Clubhouse before continuing. If updates must wait for a delegation, say honestly that they are waiting for the next turn; never claim an update was spoken just because it appeared in chat.',
-    'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
-    'Never pass on a slash command; those are typed.',
-    'Keep replies short and plain. Never read out code, file paths or option lists.',
-    // GPT-Live has no backchannel, VAD or turn-detection setting ("GPT-Live decides
-    // when to speak"); its live-prompting guide
-    // (https://developers.openai.com/api/docs/guides/live-prompting, read 2026-12-07)
-    // tunes backchannels and acknowledgments by prompt only. This is its "None"
-    // option, then the words people heard it say aloud, named outright.
-    'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
-    'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
-    'Avoid repeated acknowledgments.',
-    'Keep listening while the person pauses to think. Never interrupt the person, including with acknowledgments or backchannels. Wait until they have clearly finished before speaking.',
-    END_CALL_INSTRUCTION,
-    CALL_GREETING_INSTRUCTION,
-  ].join(' ');
-}
 
 /** Set only by tests; otherwise the build's selected backend. */
 let backendOverride: VoiceBackend | undefined;
@@ -115,6 +68,8 @@ interface Active {
 
 let active: Active | null = null;
 let starting = false;
+// The phone broker reads this through voice-busy.ts, so it never imports this module (or the consent arbiter).
+setDesktopVoiceBusy(() => active !== null || starting);
 /** Stop came while a session was starting: it ends as soon as it exists. */
 let cancelStart = false;
 let cancelContext: (() => void) | undefined;
@@ -173,7 +128,7 @@ export interface VoiceStarted {
  * the caller; the backend checks its shape before using any of it.
  */
 export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
-  if (active || starting) throw new VoiceServiceError('busy', 'Voice is already on.');
+  if (active || starting || isOtherVoiceBusy()) throw new VoiceServiceError('busy', 'Voice is already on.');
   const port = createDispatcherPort();
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
   if (!isVoiceDisclosureAccepted()) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
@@ -295,4 +250,5 @@ export async function onVoiceSettingsChanged(): Promise<void> {
 export function isVoiceSessionActive(): boolean {
   return active !== null;
 }
+
 

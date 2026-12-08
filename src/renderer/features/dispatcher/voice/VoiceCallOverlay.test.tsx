@@ -115,9 +115,9 @@ describe('the ring (the cosmic indicator, #5173)', () => {
     expect(indicator()).toHaveAttribute('data-muted', 'true');
   });
 
-  it('is idle while connecting', () => {
+  it('gathers dust while connecting', () => {
     show({ status: 'connecting' });
-    expect(indicator()).toHaveAttribute('data-state', 'idle');
+    expect(indicator()).toHaveAttribute('data-state', 'connecting');
   });
 
   it('shows no mute after the call ended', () => {

@@ -234,6 +234,7 @@ export function stepBars(prev: Bars, targets: number[], realDt: number, flat: bo
 
 /** How ripples look per state, so states differ by shape and direction, not colour. */
 export const RIPPLE_STYLE: Readonly<Record<IndicatorState, { count: number; dash: number[]; dir: -1 | 1 } | null>> = Object.freeze({
+  connecting: null,
   idle: null,
   think: null,
   // Listening: dashed reception rings drawing in.

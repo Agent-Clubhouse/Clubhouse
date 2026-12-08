@@ -424,7 +424,7 @@ export const ATTR = {
   shutdownStep: enumAttr('clubhouse.shutdown.step', [
     'pty_kill_all', 'agent_config_flush', 'group_project_flush', 'bulletin_flush', 'update_apply_on_quit',
     // The lifecycle coordinator's runtime stops and drains (#2053).
-    'spawn_drain', 'chat_stop', 'headless_stop', 'session_capture', 'transcript_flush', 'checkpoint_drain', 'config_restore',
+    'spawn_drain', 'chat_stop', 'headless_stop', 'voice_stop', 'session_capture', 'transcript_flush', 'checkpoint_drain', 'config_restore',
   ]),
   previousExit: enumAttr('clubhouse.shutdown.previous', ['unknown_exit', 'crash_loop']),
   safeModeTrigger: enumAttr('clubhouse.safe_mode.trigger', ['cli_flag', 'user_chosen', 'user_declined']),
@@ -1083,6 +1083,12 @@ export const ATTR = {
     'GET /api/v1/mobile/capabilities',
     'GET /api/v1/mobile/network',
     'POST /api/v1/mobile/network/members',
+    'POST /api/v1/mobile/voice/session',
+    'DELETE /api/v1/mobile/voice/session/:id',
+    'PUT /api/v1/mobile/voice/session/:id/offer',
+    'GET /api/v1/mobile/voice/session/:id/summary',
+    'GET /api/v1/mobile/voice/session/:id/transcript',
+    'GET /api/v1/mobile/voice/catalog',
     'POST /api/v1/network/agent-call',
     'GET /api/v1/network/agent-call-receipt',
     'GET /api/v1/network/held-message-check',
