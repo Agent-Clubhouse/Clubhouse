@@ -238,3 +238,89 @@ export function remoteVoiceEndedMessage(reason: RemoteVoiceEndReason, peer: Remo
     case 'replaced': return 'This call was replaced by a newer one.';
   }
 }
+
+// ---------------------------------------------------------------------------
+// Per-Dispatcher voice availability, from the host's catalog
+// (GET /api/v1/mobile/voice/catalog, docs/contracts/voice-broker-v1.md#catalog).
+// MIRROR of VoiceBrokerAvailability in shared/voice-broker.ts: replace with an
+// import once that file is on main. The host computes it fresh on each read;
+// it is advisory (a start checks everything again), and the caller never
+// keeps it as a flag or infers it.
+// ---------------------------------------------------------------------------
+
+export const REMOTE_VOICE_CATALOG_PATH = '/api/v1/mobile/voice/catalog';
+
+export const VOICE_BROKER_UNAVAILABLE_REASONS = ['voice_off', 'calls_from_devices_off', 'key_missing', 'dispatcher_off', 'not_allowed'] as const;
+export type VoiceBrokerUnavailableReason = (typeof VOICE_BROKER_UNAVAILABLE_REASONS)[number];
+
+export interface VoiceBrokerAvailability {
+  dispatcherId: string | null;
+  voice: {
+    /** True when no reason applies. */
+    enabled: boolean;
+    provider: string;
+    /** The host has the backend's key. */
+    providerAvailable: boolean;
+    /** The host's "Allow calls from paired devices". */
+    allowPairedCalls: boolean;
+    /** The disclosure version a start must send. */
+    disclosureVersion: number;
+    reasons: VoiceBrokerUnavailableReason[];
+  };
+}
+
+export function isVoiceBrokerAvailability(value: unknown): value is VoiceBrokerAvailability {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (v.dispatcherId !== null && typeof v.dispatcherId !== 'string') return false;
+  const voice = v.voice as Record<string, unknown> | undefined;
+  return !!voice && typeof voice === 'object' && !Array.isArray(voice)
+    && typeof voice.enabled === 'boolean' && typeof voice.provider === 'string' && voice.provider.length <= 100
+    && typeof voice.providerAvailable === 'boolean' && typeof voice.allowPairedCalls === 'boolean'
+    && typeof voice.disclosureVersion === 'number' && Number.isSafeInteger(voice.disclosureVersion)
+    && Array.isArray(voice.reasons) && voice.reasons.length <= 16
+    && voice.reasons.every((r) => typeof r === 'string' && r.length <= 64);
+}
+
+/** The availability block from the catalog's answer, rebuilt with only its known fields. Unknown reasons are dropped. */
+export function availabilityFromCatalog(body: unknown): VoiceBrokerAvailability | null {
+  const raw = body && typeof body === 'object' && !Array.isArray(body) && 'availability' in body
+    ? (body as { availability: unknown }).availability
+    : body;
+  if (!isVoiceBrokerAvailability(raw)) return null;
+  const v = raw.voice;
+  return {
+    dispatcherId: raw.dispatcherId,
+    voice: {
+      enabled: v.enabled, provider: v.provider, providerAvailable: v.providerAvailable, allowPairedCalls: v.allowPairedCalls,
+      disclosureVersion: v.disclosureVersion,
+      reasons: v.reasons.filter((r): r is VoiceBrokerUnavailableReason => (VOICE_BROKER_UNAVAILABLE_REASONS as readonly string[]).includes(r)),
+    },
+  };
+}
+
+export type RemoteVoiceAvailabilityResult =
+  | { ok: true; availability: VoiceBrokerAvailability }
+  | { ok: false; code: RemoteVoiceErrorCode };
+
+/**
+ * Why a call can't be made now, in plain words, read only from what the host
+ * said (its reasons, and a disclosure version this build doesn't show). Empty
+ * when it said nothing is in the way.
+ */
+export function remoteVoiceWhyNot(availability: VoiceBrokerAvailability, peer: RemoteVoicePeer, localDisclosureVersion: number): string[] {
+  const { name, computer } = peer;
+  const lines = availability.voice.reasons.map((reason) => {
+    switch (reason) {
+      case 'voice_off': return `Voice is off on ${computer}. Turn it on in that computer's Experimental settings.`;
+      case 'calls_from_devices_off': return remoteVoiceErrorMessage('voice_off', peer);
+      case 'key_missing': return remoteVoiceErrorMessage('key_missing', peer);
+      case 'dispatcher_off': return remoteVoiceErrorMessage('dispatcher_off', peer);
+      case 'not_allowed': return remoteVoiceErrorMessage('not_allowed', peer);
+    }
+  });
+  if (availability.voice.disclosureVersion !== localDisclosureVersion) {
+    lines.push(`${computer} and this computer show different voice terms. Update Clubhouse on both computers, then call ${name}.`);
+  }
+  return lines;
+}
