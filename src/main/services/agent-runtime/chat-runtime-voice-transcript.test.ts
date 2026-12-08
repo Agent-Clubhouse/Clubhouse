@@ -4,7 +4,7 @@
  * context in front of the next message from a person, and never as an answer.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ChatCapabilities, ChatEvent, ContentBlock } from '../../../shared/chat';
+import type { ChatCapabilities, ChatEvent, ChatEventDraft, ContentBlock } from '../../../shared/chat';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat';
 
 const transcript: ChatEvent[] = [];
@@ -25,6 +25,8 @@ async function flush(times = 10): Promise<void> {
   for (let i = 0; i < times; i++) await new Promise((r) => setImmediate(r));
 }
 
+const TURN_STARTED: ChatEventDraft = { type: 'turn_started', data: { trigger: 'prompt' } };
+const TURN_ENDED: ChatEventDraft = { type: 'turn_ended', data: { stopReason: 'end_turn' } };
 const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
 const BLOCK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi, how are you\nVoice: Doing well. What can I do?`;
 const transcriptBlock: ContentBlock = { type: 'text', text: BLOCK };
@@ -66,8 +68,8 @@ describe('the voice call transcript reaches the model once, in front of a person
     expect(driver.last.sent[0].content).toEqual([transcriptBlock, { type: 'text', text: 'what did I just ask?' }]);
     // The chat shows and saves the person's own words only.
     expect(userMessages()[0].data.content).toEqual([{ type: 'text', text: 'what did I just ask?' }]);
-    driver.last.emit({ type: 'turn_started', data: {} });
-    driver.last.emit({ type: 'turn_ended', data: {} });
+    driver.last.emit(TURN_STARTED);
+    driver.last.emit(TURN_ENDED);
     await flush();
     await rt.sendMessage('and now?', { source: 'user', delivery: 'prompt' });
     // Cleared once attached: never sent twice.
@@ -85,8 +87,8 @@ describe('the voice call transcript reaches the model once, in front of a person
     const { driver, runtime: rt } = await open();
     heardAndSaid(rt);
     await rt.sendMessage('helper-3 report', { source, delivery: 'prompt' });
-    driver.last.emit({ type: 'turn_started', data: {} });
-    driver.last.emit({ type: 'turn_ended', data: {} });
+    driver.last.emit(TURN_STARTED);
+    driver.last.emit(TURN_ENDED);
     await flush();
     await rt.sendMessage('typed', { source: 'user', delivery: 'prompt' });
     expect(sentTexts(driver)).toEqual([['helper-3 report'], [BLOCK, 'typed']]);
@@ -105,8 +107,8 @@ describe('the voice call transcript reaches the model once, in front of a person
     const { driver, runtime: rt } = await open();
     heardAndSaid(rt);
     await rt.sendMessage('/compact', { source: 'user', delivery: 'prompt' });
-    driver.last.emit({ type: 'turn_started', data: {} });
-    driver.last.emit({ type: 'turn_ended', data: {} });
+    driver.last.emit(TURN_STARTED);
+    driver.last.emit(TURN_ENDED);
     await flush();
     await rt.sendMessage('typed', { source: 'user', delivery: 'prompt' });
     expect(sentTexts(driver)).toEqual([['/compact'], [BLOCK, 'typed']]);
@@ -115,12 +117,12 @@ describe('the voice call transcript reaches the model once, in front of a person
   it('a queued message carries it when it is sent, and the queue snapshot shows only the person\'s words', async () => {
     const { driver, runtime: rt } = await open(new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS));
     await rt.sendMessage('first', { source: 'user', delivery: 'prompt' });
-    driver.last.emit({ type: 'turn_started', data: {} });
+    driver.last.emit(TURN_STARTED);
     await flush();
     heardAndSaid(rt);
     expect((await rt.sendMessage('spoken later', { source: 'voice', delivery: 'queued' })).delivery).toBe('queued');
     expect(rt.getPendingSnapshot().queuedMessages.map((m) => m.text)).toEqual(['spoken later']);
-    driver.last.emit({ type: 'turn_ended', data: {} });
+    driver.last.emit(TURN_ENDED);
     await flush();
     expect(sentTexts(driver)).toEqual([['first'], [BLOCK, 'spoken later']]);
   });
@@ -128,12 +130,12 @@ describe('the voice call transcript reaches the model once, in front of a person
   it('a queued message taken out gives its transcript back to the next message', async () => {
     const { driver, runtime: rt } = await open(new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS));
     await rt.sendMessage('first', { source: 'user', delivery: 'prompt' });
-    driver.last.emit({ type: 'turn_started', data: {} });
+    driver.last.emit(TURN_STARTED);
     await flush();
     heardAndSaid(rt);
     const queued = await rt.sendMessage('never mind', { source: 'user', delivery: 'queued' });
     await rt.removeQueued([queued.messageId!]);
-    driver.last.emit({ type: 'turn_ended', data: {} });
+    driver.last.emit(TURN_ENDED);
     await flush();
     await rt.sendMessage('typed', { source: 'user', delivery: 'prompt' });
     expect(sentTexts(driver)).toEqual([['first'], [BLOCK, 'typed']]);
@@ -158,7 +160,7 @@ describe('the transcript is never an answer', () => {
   it('while a permission waits, a message does not take it, the answer carries none of it, and the next message after does', async () => {
     const { driver, runtime: rt } = await open();
     await rt.sendMessage('start', { source: 'user', delivery: 'prompt' });
-    driver.last.emit({ type: 'turn_started', data: {} });
+    driver.last.emit(TURN_STARTED);
     driver.last.emit({ type: 'permission_request', data: { requestId: 'p', title: 'Approve?', options: [{ optionId: 'yes', kind: 'allow_once', label: 'Yes' }] } });
     await flush();
     expect(rt.getState()).toBe('waiting_permission');
@@ -168,7 +170,7 @@ describe('the transcript is never an answer', () => {
     expect(driver.last.responses).toEqual([]);
     await rt.respondPermission('p', 'yes');
     expect(driver.last.responses).toEqual([{ requestId: 'p', optionId: 'yes' }]);
-    driver.last.emit({ type: 'turn_ended', data: {} });
+    driver.last.emit(TURN_ENDED);
     await flush();
     await rt.sendMessage('after', { source: 'user', delivery: 'prompt' });
     expect(sentTexts(driver).at(-1)).toEqual([BLOCK, 'after']);
@@ -177,7 +179,7 @@ describe('the transcript is never an answer', () => {
   it('while a question waits, a message does not take it and the answer carries none of it', async () => {
     const { driver, runtime: rt } = await open();
     await rt.sendMessage('start', { source: 'user', delivery: 'prompt' });
-    driver.last.emit({ type: 'turn_started', data: {} });
+    driver.last.emit(TURN_STARTED);
     driver.last.emit({ type: 'question', data: { requestId: 'q', questions: [{ id: 'q', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
     await flush();
     expect(rt.getState()).toBe('waiting_input');
@@ -186,10 +188,10 @@ describe('the transcript is never an answer', () => {
     await rt.answerQuestion('q', { q: 'main' });
     expect(driver.last.answers).toEqual([{ requestId: 'q', answers: { q: 'main' } }]);
     expect(JSON.stringify(driver.last.sent)).not.toContain(VOICE_TRANSCRIPT_LABEL);
-    driver.last.emit({ type: 'turn_ended', data: {} });
+    driver.last.emit(TURN_ENDED);
     await flush();
-    driver.last.emit({ type: 'turn_started', data: {} });
-    driver.last.emit({ type: 'turn_ended', data: {} });
+    driver.last.emit(TURN_STARTED);
+    driver.last.emit(TURN_ENDED);
     await flush();
     await rt.sendMessage('after', { source: 'user', delivery: 'prompt' });
     expect(sentTexts(driver).at(-1)).toEqual([BLOCK, 'after']);

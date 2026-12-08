@@ -73,8 +73,14 @@ describe('which messages carry it', () => {
   it.each(['mcp', 'action', 'group_project', 'system'] as const)('%s does not', (s) => {
     expect(takesVoiceTranscript(s)).toBe(false);
   });
-  it.each(['/compact', '  /model opus', '​/clear', '／help'])('a slash command (%j) is recognised', (text) => {
+  it.each(['/compact', '  /model opus', '\n\t/help'])('a slash command (%j) is recognised', (text) => {
     expect(isSlashMessage([{ type: 'text', text }])).toBe(true);
+  });
+  it.each([[0x200b], [0x200e], [0x202b], [0x2067], [0xfeff]])('a slash hidden behind the invisible mark U+%s is recognised', (code) => {
+    expect(isSlashMessage([{ type: 'text', text: `${String.fromCharCode(code)} /clear` }])).toBe(true);
+  });
+  it('a full-width slash is recognised', () => {
+    expect(isSlashMessage([{ type: 'text', text: `${String.fromCharCode(0xff0f)}help` }])).toBe(true);
   });
   it('ordinary text is not a slash command', () => {
     expect(isSlashMessage([{ type: 'text', text: 'use a/b paths' }])).toBe(false);

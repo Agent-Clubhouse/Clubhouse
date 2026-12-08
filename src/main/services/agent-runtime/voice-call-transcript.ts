@@ -39,8 +39,20 @@ const PREFIX: Record<VoiceTranscriptSpeaker, string> = { person: 'Person: ', voi
  */
 const PERSON_SOURCES: ReadonlySet<MessageSource> = new Set<MessageSource>(['user', 'voice', 'annex', 'mission', 'shoulder_tap']);
 
-/** Spaces and the invisible characters (zero-width and bidi marks) that could hide a leading slash. */
-const LEADING_BLANKS = /^[\s​-‏‪-‮⁠⁦-⁩﻿]+/;
+/** The invisible characters (zero-width and bidi marks) that could hide a leading slash, as code point ranges. */
+const INVISIBLE: ReadonlyArray<readonly [number, number]> = [[0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x2060], [0x2066, 0x2069], [0xfeff, 0xfeff]];
+const FULLWIDTH_SLASH = String.fromCharCode(0xff0f);
+
+/** The text with leading spaces and invisible characters removed. */
+function withoutLeadingBlanks(text: string): string {
+  let i = 0;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    if (!/\s/.test(text[i]) && !INVISIBLE.some(([from, to]) => code >= from && code <= to)) break;
+    i++;
+  }
+  return text.slice(i);
+}
 
 export function takesVoiceTranscript(messageSource: MessageSource): boolean {
   return PERSON_SOURCES.has(messageSource);
@@ -50,8 +62,8 @@ export function takesVoiceTranscript(messageSource: MessageSource): boolean {
 export function isSlashMessage(blocks: readonly ContentBlock[]): boolean {
   const first = blocks.find((b) => b.type === 'text');
   if (!first || first.type !== 'text') return false;
-  const start = first.text.replace(LEADING_BLANKS, '');
-  return start.startsWith('/') || start.startsWith('／');
+  const start = withoutLeadingBlanks(first.text);
+  return start.startsWith('/') || start.startsWith(FULLWIDTH_SLASH);
 }
 
 /** One line of text: whitespace folded, cut to the line cap. */
@@ -96,7 +108,7 @@ export class VoiceCallTranscript {
 }
 
 /** The labelled block that goes in front of the person's message. */
-export function voiceTranscriptBlock(lines: readonly VoiceTranscriptLine[]): ContentBlock {
+export function voiceTranscriptBlock(lines: readonly VoiceTranscriptLine[]): Extract<ContentBlock, { type: 'text' }> {
   const body = lines.map((line) => `${PREFIX[line.speaker]}${line.text}`).join('\n');
   return { type: 'text', text: `${VOICE_TRANSCRIPT_LABEL}\n${body}` };
 }
