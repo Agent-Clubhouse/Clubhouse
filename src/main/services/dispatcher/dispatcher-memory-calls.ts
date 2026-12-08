@@ -68,6 +68,7 @@ export interface CallLog {
   endedAt: string;
   endReason: string;
   turns: CallTurn[];
+  unspokenUpdates?: number;
 }
 
 export interface CallLogHeader {
@@ -280,7 +281,7 @@ export async function writeCallLog(log: CallLog, summary: string | null, root?: 
       retain: 'keep',
       parts: chunks.length,
     },
-    extraHeaders: [],
+    extraHeaders: log.unspokenUpdates ? [`Updates not spoken: ${log.unspokenUpdates}; still in chat or Needs you`] : [],
     summaryText: bounded ?? CALL_SUMMARY_PENDING_TEXT,
     transcript: `${chunks[0].join('\n') || '_Nothing was said._'}${more}`,
   });

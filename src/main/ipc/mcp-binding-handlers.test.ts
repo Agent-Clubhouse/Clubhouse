@@ -596,6 +596,16 @@ describe('SEC-06: MCP binding IPC authorization', () => {
       expect(bindingManager.setDisabledTools).toHaveBeenCalledWith('agent-4', 'target-1', ['tool-a']);
     });
 
+    it('passes on what the person turned on, as strings only', async () => {
+      const { applyConnectionTools } = await import('../services/connection-grants');
+      vi.mocked(applyConnectionTools).mockClear();
+      const handler = getHandler('mcp-binding:set-disabled-tools');
+      await handler(fakeEvent, 'agent-4', 'target-1', ['tool-a'], { turnOn: ['tool-b', 7] });
+      expect(applyConnectionTools).toHaveBeenLastCalledWith('agent-4', 'target-1', ['tool-a'], { restore: false, start: false, turnOn: ['tool-b'] });
+      await handler(fakeEvent, 'agent-4', 'target-1', ['tool-a'], { turnOn: 'tool-b' });
+      expect(applyConnectionTools).toHaveBeenLastCalledWith('agent-4', 'target-1', ['tool-a'], { restore: false, start: false });
+    });
+
     it('rejects setDisabledTools from non-app-window sender', () => {
       mockFromWebContents.mockReturnValue(null);
       mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);

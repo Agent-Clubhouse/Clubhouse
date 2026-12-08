@@ -361,7 +361,11 @@ import {
   remoteRemoveConnectionSourcePath,
   remoteRemoveRemoteSourcePath,
   remoteSaveConnectionGuidancePath,
+  readSetDisabledToolsReply,
   remoteSetDisabledToolsPath,
+  SET_TOOLS_UNKNOWN_MESSAGE,
+  SetDisabledToolsError,
+  type RemoteSetDisabledToolsReply,
   remoteSetInstructionsPath,
   remoteSetLocalWakePath,
   remoteSetToolsAcrossMachinesPath,
@@ -4545,18 +4549,25 @@ export const remoteConnections = {
     agentId: string,
     targetId: string,
     disabledTools: string[],
-    options?: { restore?: boolean; start?: boolean },
-  ): Promise<void> => {
+    options?: { restore?: boolean; start?: boolean; turnOn?: string[] },
+  ): Promise<RemoteSetDisabledToolsReply> => {
     if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
     if (!isValidToolNameList(disabledTools)) throw new Error('Invalid disabled tools list');
     const payload: Record<string, unknown> = { agentId, targetId, disabledTools };
     if (options !== undefined) payload.options = options;
-    await requestRemoteConnectionPost<{ ok?: boolean }>(
-      machine,
-      remoteSetDisabledToolsPath(),
-      payload,
-      'updating connection tools',
-    );
+    if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
+    const maxResponseBytes = CONNECTIONS_PARITY_LIMITS.maxResponseBytes + 1024;
+    let response: Awaited<ReturnType<typeof requestSatelliteRaw>>;
+    try {
+      response = await requestSatelliteRaw(machine, {
+        method: 'POST', path: remoteSetDisabledToolsPath(), body: JSON.stringify(payload), headers: { 'content-type': 'application/json' }, timeoutMs: 30_000, maxResponseBytes,
+      });
+    } catch {
+      // telemetry-exempt: rethrown as an unknown outcome; it may have arrived, and is not sent again
+      throw new SetDisabledToolsError(SET_TOOLS_UNKNOWN_MESSAGE, 'unknown');
+    }
+    // `waitingForHost` and `unconfirmed` mean not done: a caller must not show a tool in `disabledTools` as on.
+    return readSetDisabledToolsReply(response.status, response.body.byteLength <= maxResponseBytes ? response.body.toString('utf8') : '');
   },
   setLocalWake: async (machine: string, fromAgentId: string, toAgentId: string, on: boolean): Promise<void> => {
     if (!isValidConnectionId(fromAgentId) || !isValidConnectionId(toAgentId)) throw new Error('Invalid connection endpoint');

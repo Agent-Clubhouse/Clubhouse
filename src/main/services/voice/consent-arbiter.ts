@@ -35,7 +35,7 @@
 import { appLog } from '../log-service';
 import type { VoiceBackendSession, VoiceEvent } from './backend';
 import {
-  approveByVoice, listVoiceApprovals, onVoiceApprovalsChanged, openVoiceApprovalCall,
+  approveByVoice, listVoiceApprovals, listVoiceTapNotices, onVoiceApprovalsChanged, openVoiceApprovalCall,
   type VoiceApprovalBinding, type VoiceApprovalCall, type VoiceApprovalEvidence, type VoiceApprovalItem,
 } from '../voice-approval-gate';
 
@@ -43,7 +43,7 @@ const NS = 'voice:approve';
 
 export const LEAVE_LINE = "Okay, I'll leave it waiting.";
 export const ALLOWED_LINE = 'Okay, I allowed it.';
-export const TAP_LINE = 'This one needs a tap on screen.';
+export const TAP_LINE = "This one needs a tap on the call screen's approval card, or in Needs you. A spoken yes cannot approve it.";
 export const REMIND_LINE = 'Say yes to allow it, or tap it on screen.';
 /** The voice counts as finished speaking once its words have been quiet this long. */
 export const OUTPUT_QUIET_MS = 1_000;
@@ -148,6 +148,7 @@ export function isPureNo(text: string): boolean {
 /** The gate, as the arbiter uses it. Tests may stand in; production uses the real one. */
 export interface ConsentGate {
   list(): VoiceApprovalItem[];
+  notices?: typeof listVoiceTapNotices;
   onChanged(listener: () => void): () => void;
   open(sessionId: string): VoiceApprovalCall;
   approve: typeof approveByVoice;
@@ -155,6 +156,7 @@ export interface ConsentGate {
 
 const realGate: ConsentGate = {
   list: listVoiceApprovals,
+  notices: listVoiceTapNotices,
   onChanged: onVoiceApprovalsChanged,
   open: openVoiceApprovalCall,
   approve: approveByVoice,
@@ -230,7 +232,10 @@ export class ConsentArbiter {
   private answerTaken = false;
   private lastOutputAt = Number.NEGATIVE_INFINITY;
   private pendingLine: string | null = null;
+  private readonly toldNotices = new Set<string>();
   private stopped = false;
+  /** Delivery accounting must survive the approval gate closing on a backend end. */
+  private stoppedPendingCount: number | null = null;
 
   constructor(session: Pick<VoiceBackendSession, 'id' | 'onEvent' | 'onClosed'>, options: ConsentArbiterOptions = {}) {
     this.now = options.now ?? (() => performance.now());
@@ -242,6 +247,7 @@ export class ConsentArbiter {
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => this.stop()));
     this.offs.push(this.gate.onChanged(() => this.onApprovalsChanged()));
+    queueMicrotask(() => this.onApprovalsChanged());
   }
 
   /** Told when the arbiter has something to say now (a new question, or a reply to an answer). */
@@ -262,6 +268,17 @@ export class ConsentArbiter {
       this.pendingLine = null;
       return line;
     }
+    const notices = this.gate.notices?.() ?? [];
+    const fresh = notices.filter((notice) => !this.toldNotices.has(notice.key));
+    if (fresh.length) {
+      // A new tap-only notice is a different subject. A yes to it must not
+      // be mistaken for an answer to an earlier, voice-eligible question.
+      if (this.asking) this.asking.phase = 'over';
+      if (this.utterance) this.utterance.void = true;
+      this.dropPendingYes();
+      for (const notice of fresh) this.toldNotices.add(notice.key);
+      return fresh.map((notice) => notice.line).join(' ');
+    }
     this.refresh();
     const a = this.asking;
     if (!a || a.declined || a.asks >= MAX_ASKS) return null;
@@ -279,17 +296,34 @@ export class ConsentArbiter {
     a.questionEndAt = null;
     a.answerFrom = Number.POSITIVE_INFINITY;
     this.remember(a);
-    return a.item.question;
+    return `You can say yes to allow this once. ${a.item.question}`;
   }
 
   /** What to say where the bridge would say "This needs you in Clubhouse". */
   needsYouLine(fallback: string): string {
     if (this.stopped) return fallback;
+    const waitingTap = this.gate.notices?.()[0];
+    if (waitingTap && this.toldNotices.has(waitingTap.key)) return waitingTap.line;
     const ask = this.takeLine();
     if (ask) return ask;
+    if (waitingTap) return waitingTap.line;
     const phase = this.asking?.phase;
     if (phase === 'asked' || phase === 'voicing' || phase === 'listening') return REMIND_LINE;
     return TAP_LINE;
+  }
+
+  /** A backend refused the line: keep it for the next natural turn. */
+  deferLine(line: string): void { this.pendingLine = line; }
+
+  /** Read-only accounting for the call log; nothing is taken or approved. */
+  pendingCount(): number {
+    if (this.stoppedPendingCount !== null) return this.stoppedPendingCount;
+    const unasked = this.gate.list().filter((item) => {
+      const seen = this.seen.get(item.requestId);
+      return !seen || seen.fingerprint !== item.fingerprint || seen.asks === 0;
+    }).length;
+    return (this.pendingLine ? 1 : 0) + (this.gate.notices?.().filter((n) => !this.toldNotices.has(n.key)).length ?? 0)
+      + unasked;
   }
 
   /**
@@ -307,6 +341,7 @@ export class ConsentArbiter {
 
   stop(): void {
     if (this.stopped) return;
+    this.stoppedPendingCount = this.pendingCount();
     this.stopped = true;
     for (const off of this.offs.splice(0)) off();
     this.lineListeners.clear();
@@ -328,7 +363,8 @@ export class ConsentArbiter {
   private announceLine(): void {
     if (this.stopped) return;
     const a = this.asking;
-    if (!this.pendingLine && !(a && a.phase === 'over' && !a.declined && a.asks < MAX_ASKS)) return;
+    if (!this.pendingLine && !(this.gate.notices?.().some((n) => !this.toldNotices.has(n.key)))
+      && !(a && a.phase === 'over' && !a.declined && a.asks < MAX_ASKS)) return;
     for (const listener of [...this.lineListeners]) {
       try { listener(); } catch (err) {
         // telemetry-exempt: logged by kind; the line is said at the next answer instead.
