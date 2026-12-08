@@ -599,9 +599,9 @@ function usageSnapshot(data: { tokens?: TokenUsage; usage?: TokenUsage; costUsd?
   return snap;
 }
 
-/** An item of turn `itemTurn` ends with turn `ended` (either unknown counts as the same turn). */
-function endsWithTurn(itemTurn: string | undefined, ended: string | undefined): boolean {
-  return itemTurn === undefined || ended === undefined || itemTurn === ended;
+/** A prompt explicitly owned by `itemTurn` retires when that exact turn ends (#5261). */
+function retiredByTurn(itemTurn: string | undefined, ended: string | undefined): boolean {
+  return itemTurn !== undefined && ended !== undefined && itemTurn === ended;
 }
 
 /**
@@ -834,11 +834,9 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       if (tokens !== undefined) end.usage = tokens;
       if (costUsd !== undefined) end.costUsd = costUsd;
       if (turnUsage?.costIsEstimate !== undefined) end.costIsEstimate = turnUsage.costIsEstimate;
-      // Only retire permissions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
-      const pendingPermissions = event.turnId !== undefined
-        ? state.pendingPermissions.filter((p) => p.turnId === undefined || p.turnId !== event.turnId)
-        : state.pendingPermissions;
-      const pendingQuestions = state.pendingQuestions.filter((q) => !endsWithTurn(q.turnId, event.turnId));
+      // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
+      const pendingPermissions = state.pendingPermissions.filter((p) => !retiredByTurn(p.turnId, event.turnId));
+      const pendingQuestions = state.pendingQuestions.filter((q) => !retiredByTurn(q.turnId, event.turnId));
       const nextState: ChatSessionState = pendingPermissions.length > 0
         ? 'waiting_permission'
         : pendingQuestions.length > 0
@@ -849,8 +847,8 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         turnId: null,
         turnStartedAt: null,
         state: nextState,
-        // A question still open when its turn ends will never be answered.
-        items: appendItems(expireQuestions(stopStreaming(state.items, event.turnId), (q) => q.sessionId === sid && endsWithTurn(q.turnId, event.turnId)), end),
+        // A question explicitly owned by the ended turn will never be answered.
+        items: appendItems(expireQuestions(stopStreaming(state.items, event.turnId), (q) => q.sessionId === sid && retiredByTurn(q.turnId, event.turnId)), end),
         pendingPermissions,
         pendingQuestions,
         usage: {

@@ -101,8 +101,8 @@ const TURN_INPUT_HISTORY = 16;
 
 const TURN_SCOPED: ReadonlySet<ChatEvent['type']> = new Set([
   'turn_started', 'turn_ended', 'user_message', 'agent_message_chunk', 'agent_message',
-  'agent_thought_chunk', 'agent_thought', 'tool_call', 'tool_call_update', 'permission_request',
-  'permission_resolved', 'question', 'question_resolved', 'plan', 'plan_document', 'subagent',
+  'agent_thought_chunk', 'agent_thought', 'tool_call', 'tool_call_update',
+  'permission_resolved', 'question_resolved', 'plan', 'plan_document', 'subagent',
 ]);
 
 export interface ChatAgentRuntimeOptions {
@@ -309,7 +309,10 @@ export class ChatAgentRuntime implements AgentRuntime {
   private lastActivityAt: number | null = null;
   private sleptAfterMs: number | undefined;
   private ended = false;
+  /** Latched once stop() has been requested so callers never fall back to PTY after explicit stop. */
   private stopRequested = false;
+  /** Active stop in flight; cleared if strict close fails and the live session remains attached. */
+  private stopping = false;
   private stopInFlight: Promise<void> | undefined;
   /** clearContext() is replacing the driver session: no session is open, but chat still runs the agent. */
   private swapping = false;
@@ -591,7 +594,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** Whether the runtime is still attached to the exact live `session`. */
   private isSameLiveSession(session: ChatDriverSession | undefined): session is ChatDriverSession {
-    return !!session && !this.ended && !this.stopRequested && !this.swapping && this.session === session;
+    return !!session && !this.ended && !this.stopping && !this.swapping && this.session === session;
   }
 
   /** Whether the runtime may dequeue and dispatch the next held message on `session` (#5261). */
@@ -720,11 +723,12 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.recordLevel(draft.data.level, 'report');
         break;
       case 'question':
-        this.questionTurns.set(draft.data.requestId, draft.turnId ?? this.turnId);
+        // Preserve whether the driver explicitly identified the owning turn before any generic stamping (#5261).
+        this.questionTurns.set(draft.data.requestId, draft.turnId);
         await this.offerQuestion(draft.data);
         break;
       case 'permission_request':
-        this.recordPermissionRequest(draft.data, draft.turnId ?? this.turnId);
+        this.recordPermissionRequest(draft.data, draft.turnId);
         break;
       case 'session_info':
         if (draft.data.capabilities && this.capabilities) {
@@ -797,7 +801,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (!this.opts.routeQuestion) {
           this.questions.add(draft.data.requestId);
           if (!this.questionTurns.has(draft.data.requestId)) {
-            this.questionTurns.set(draft.data.requestId, draft.turnId ?? this.turnId);
+            this.questionTurns.set(draft.data.requestId, draft.turnId);
           }
         }
         // A routed question waits on the parent, not the user: the turn stays running.
@@ -859,6 +863,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async end(reason: SessionEndReason, exitCode: number | undefined, message?: string): Promise<void> {
     if (this.ended) return;
     this.ended = true;
+    this.stopping = false;
     this.detailsRecorder = undefined;
     this.displayRunId = undefined;
     this.discardQueue('session_close', reason);
@@ -974,7 +979,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   getDisplayRunId(): string | undefined {
-    return !this.stopRequested && this.isRunning() && this.state !== 'error' && this.state !== 'sleeping' ? this.displayRunId : undefined;
+    return !this.stopping && this.isRunning() && this.state !== 'error' && this.state !== 'sleeping' ? this.displayRunId : undefined;
   }
 
   getDetailsEvidence() {
@@ -1079,7 +1084,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (released) return;
         released = true;
         this.queueFreezeCount = Math.max(0, this.queueFreezeCount - 1);
-        if (this.queueFreezeCount > 0 || discard || this.ended || !this.session || this.stopRequested) return;
+        if (this.queueFreezeCount > 0 || discard || this.ended || !this.session || this.stopping) return;
         this.armQueueExpiry();
         if (this.state === 'idle' && !this.turnId && !this.draining && this.pendingTurns.size === 0 && this.queued.length > 0) {
           void this.drainQueue().catch(() => {
@@ -1562,13 +1567,13 @@ export class ChatAgentRuntime implements AgentRuntime {
       await this.emitQueueState([next.messageId], 'dispatching');
       await this.runBeforePrompt();
       if (this.session !== session) {
-        if (this.pendingDispatch === next) this.logQueueChange('dropped', next, this.stopRequested ? 'session_close' : 'replace');
+        if (this.pendingDispatch === next) this.logQueueChange('dropped', next, this.stopping || this.ended ? 'session_close' : 'replace');
         return;
       }
       if (
         this.queueFreezeCount > 0
         || this.ended
-        || this.stopRequested
+        || this.stopping
         || this.swapping
         || session.isClosed?.()
         || this.state !== 'idle'
@@ -1695,10 +1700,13 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   private async stopSession(): Promise<void> {
     const session = this.session;
+    const detailsRecorder = this.detailsRecorder;
+    const displayRunId = this.displayRunId;
     appLog('core:chat', 'info', 'Stopping chat session', {
       meta: { agentId: this.agentId, driver: this.opts.driverId, nativeSessionId: this.nativeSessionId ?? null, sessionOpen: !!session },
     });
     this.stopRequested = true;
+    this.stopping = true;
     this.detailsRecorder = undefined; this.displayRunId = undefined;
     this.session = undefined;
     // Stopped mid-start: cancel the driver start so it can't open a session
@@ -1711,11 +1719,14 @@ export class ChatAgentRuntime implements AgentRuntime {
         appLog('core:chat', 'warn', 'Driver close failed', {
           meta: { agentId: this.agentId, driver: this.opts.driverId, result: 'close_failed' },
         });
-        // Keep a still-live session reachable for a retry and preserve custody when strict close fails (#5261).
+        // Keep stopRequested latched so wasStopped reflects explicit stop history, while clearing active stopping
+        // and restoring live session custody if strict close fails (#5261).
         if (!this.ended) {
           this.session = session;
-          this.stopRequested = false;
+          this.detailsRecorder = detailsRecorder;
+          this.displayRunId = displayRunId;
         }
+        this.stopping = false;
         throw err;
       }
     }
@@ -1948,8 +1959,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.emit({ type: 'notice', data: { level: 'info', code: 'question_escalated', message: notice } });
     // The user may have answered it in the helper's chat meanwhile.
     if (!this.questions.has(requestId)) return true;
-    // Again without routedTo, so every view shows it as the user's to answer.
-    await this.emit({ type: 'question', ...(this.turnId && { turnId: this.turnId }), data: question });
+    // Again without routedTo, preserving original explicit turn ownership so runtime and UI agree (#5261).
+    const ownerTurn = this.questionTurns.get(requestId);
+    await this.emit({ type: 'question', ...(ownerTurn && { turnId: ownerTurn }), data: question });
     await this.setState('waiting_input');
     return true;
   }

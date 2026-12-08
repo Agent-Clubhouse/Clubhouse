@@ -352,7 +352,9 @@ describe('native submission ownership', () => {
       expect(await sending).toMatchObject({ delivery: 'prompt' });
       rejectClose(closeError);
       expect(await stopping).toBe(closeError);
+      expect(runtime.wasStopped).toBe(true);
       expect(runtime.isRunning()).toBe(true);
+      expect(runtime.getDisplayRunId()).toBeTruthy();
       expect(driver.sessions).toEqual([session]);
       expect.soft(runtime.hasPendingWork()).toBe(true);
       const second = await runtime.sendMessage('second', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'second', onSettled: settled } });
@@ -607,6 +609,16 @@ describe('native submission ownership', () => {
       expect(runtime.hasPendingWork()).toBe(true);
       expect(driver.last.sent).toHaveLength(1);
       driver.last.emit({ type: 'turn_ended', data: {} }); await flush();
+      // Untagged permission and question emitted during the turn remain outstanding across turn_ended (#5261).
+      expect(runtime.getState()).toBe('waiting_permission');
+      expect(runtime.listPendingPermissions().map((x) => x.requestId)).toEqual(['p']);
+      expect(runtime.hasPendingQuestion('q')).toBe(true);
+      expect(driver.last.sent).toHaveLength(1);
+      await runtime.respondPermission('p', 'yes'); await flush();
+      expect(runtime.getState()).toBe('waiting_input');
+      expect(driver.last.sent).toHaveLength(1);
+      await runtime.answerQuestion('q', { q: 'done' }); await flush();
+      expect(runtime.getState()).toBe('idle');
       expect(driver.last.sent).toHaveLength(2);
       driver.last.emit({ type: 'turn_started', data: { nativeTurnId: 'native-2' } });
       driver.last.emit({ type: 'turn_ended', data: {} }); await flush();
@@ -3749,6 +3761,162 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
       } finally {
         await runtime.stop();
       }
+    }
+  });
+
+  it('keeps wasStopped latched after explicit stop including close rejection while separating active stopping from stop history', async () => {
+    // 1. Strict failed-close preserves live session custody & recovery while keeping wasStopped latched.
+    const driverStrict = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtStrict, onEnded: onEndedStrict } = makeRuntime(driverStrict);
+    await rtStrict.start();
+    const strictSession = driverStrict.last;
+    const initialRunId = rtStrict.getDisplayRunId();
+    expect(initialRunId).toBeTruthy();
+    const closeErr = new Error('driver close rejected');
+    const strictCloseSpy = vi.spyOn(strictSession, 'close').mockRejectedValueOnce(closeErr);
+    try {
+      strictSession.emit({
+        type: 'permission_request',
+        data: { requestId: 'p-strict', title: 'Approve after close fail?', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      });
+      await flush();
+      await rtStrict.sendMessage('queued-after-failed-close', { source: 'user', delivery: 'queued' });
+
+      await expect(rtStrict.stop({ throwOnFailure: true })).rejects.toBe(closeErr);
+      // Stop history stays latched, while active stop cleared so live session custody and recovery remain intact.
+      expect(rtStrict.wasStopped).toBe(true);
+      expect(rtStrict.isRunning()).toBe(true);
+      expect(rtStrict.getDisplayRunId()).toBe(initialRunId);
+      expect(onEndedStrict).not.toHaveBeenCalled();
+
+      await rtStrict.respondPermission('p-strict', 'allow');
+      await flush();
+      expect(rtStrict.getState()).toBe('idle');
+      expect(strictSession.sent).toHaveLength(1);
+      expect(strictSession.sent[0].content).toEqual([{ type: 'text', text: 'queued-after-failed-close' }]);
+    } finally {
+      strictCloseSpy.mockRestore();
+      await rtStrict.stop();
+    }
+
+    // 2. Non-strict stop whose close rejects still latches wasStopped and ends cleanly without PTY fallback.
+    const driverNonStrict = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtNonStrict, onEnded: onEndedNonStrict } = makeRuntime(driverNonStrict);
+    await rtNonStrict.start();
+    const nonStrictCloseSpy = vi.spyOn(driverNonStrict.last, 'close').mockRejectedValueOnce(new Error('close failure'));
+    try {
+      await expect(rtNonStrict.stop()).resolves.toBeUndefined();
+      expect(rtNonStrict.wasStopped).toBe(true);
+      expect(rtNonStrict.isRunning()).toBe(false);
+      expect(rtNonStrict.getState()).toBe('sleeping');
+      expect(rtNonStrict.getDisplayRunId()).toBeUndefined();
+      expect(onEndedNonStrict).toHaveBeenCalledExactlyOnceWith('stopped', 0);
+    } finally {
+      nonStrictCloseSpy.mockRestore();
+    }
+
+    // 3. Non-strict cancellation during initial mission send whose close rejects keeps wasStopped latched so callers never fall back to PTY.
+    const driverStartCancel = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    let rejectMission!: (err: Error) => void;
+    let missionSent!: () => void;
+    const missionWaiting = new Promise<void>((r) => { missionSent = r; });
+    const { runtime: rtStartCancel, onEnded: onEndedStartCancel } = makeRuntime(driverStartCancel, {
+      startSession: async (resumeId) => {
+        const s = await driverStartCancel.start({
+          agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', resumeNativeSessionId: resumeId,
+        });
+        s.send = vi.fn(() => {
+          missionSent();
+          return new Promise<never>((_resolve, reject) => { rejectMission = reject; });
+        });
+        s.close = vi.fn().mockRejectedValueOnce(new Error('close rejected during start cancel'));
+        return s;
+      },
+    });
+    const starting = rtStartCancel.start('initial mission');
+    await missionWaiting;
+    await rtStartCancel.stop();
+    rejectMission(new Error('session closed'));
+    await expect(starting).rejects.toThrow('session closed');
+    expect(rtStartCancel.wasStopped).toBe(true);
+    expect(rtStartCancel.isRunning()).toBe(false);
+    expect(rtStartCancel.getState()).toBe('sleeping');
+    expect(onEndedStartCancel).toHaveBeenCalledExactlyOnceWith('stopped', 0);
+  });
+
+  it('preserves explicit vs untagged turn provenance for permissions and questions across turns and resumes once retained waits clear', async () => {
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+      const qFields = (id: string) => [{ id, prompt: `Question ${id}?`, multiSelect: false, allowFreeText: true }];
+
+      // Untagged requests arriving OUTSIDE any turn.
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-outside', title: 'P outside', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', data: { requestId: 'q-outside', questions: qFields('out') } });
+      await flush();
+
+      // Start turn t1 and emit: explicit matching (t1), explicit other-turn (t2), and untagged during t1.
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'permission_request', turnId: 't1', data: { requestId: 'p-t1', title: 'P t1', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', turnId: 't1', data: { requestId: 'q-t1', questions: qFields('t1') } });
+      driver.last.emit({ type: 'permission_request', turnId: 't2', data: { requestId: 'p-t2', title: 'P t2', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', turnId: 't2', data: { requestId: 'q-t2', questions: qFields('t2') } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-untagged-in', title: 'P untagged in', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', data: { requestId: 'q-untagged-in', questions: qFields('in') } });
+      await flush();
+
+      // Emitted events must preserve explicit vs absent turnId without stamping current turnId onto untagged prompts.
+      const permEvents = Object.fromEntries(
+        transcript.filter((e): e is Extract<ChatEvent, { type: 'permission_request' }> => e.type === 'permission_request')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      const qEvents = Object.fromEntries(
+        transcript.filter((e): e is Extract<ChatEvent, { type: 'question' }> => e.type === 'question')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      expect(permEvents).toEqual({ 'p-outside': undefined, 'p-t1': 't1', 'p-t2': 't2', 'p-untagged-in': undefined });
+      expect(qEvents).toEqual({ 'q-outside': undefined, 'q-t1': 't1', 'q-t2': 't2', 'q-untagged-in': undefined });
+
+      await runtime.sendMessage('resume-after-retained-waits', { source: 'user', delivery: 'queued' });
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      // Only explicit t1 waits retire; other-turn and untagged (both during and outside turn) stay live and answerable.
+      expect(runtime.listPendingPermissions().map((p) => p.requestId)).toEqual(['p-outside', 'p-t2', 'p-untagged-in']);
+      expect(runtime.hasPendingQuestion('q-t1')).toBe(false);
+      expect(runtime.hasPendingQuestion('q-t2')).toBe(true);
+      expect(runtime.hasPendingQuestion('q-untagged-in')).toBe(true);
+      expect(runtime.hasPendingQuestion('q-outside')).toBe(true);
+      expect(runtime.getState()).toBe('waiting_permission');
+      expect(driver.last.sent).toHaveLength(0);
+
+      // Every retained wait stays answerable and resumes only once the last retained wait clears.
+      await runtime.respondPermission('p-outside', 'allow');
+      await runtime.respondPermission('p-t2', 'allow');
+      await flush();
+      expect(runtime.getState()).toBe('waiting_permission');
+      expect(driver.last.sent).toHaveLength(0);
+
+      await runtime.respondPermission('p-untagged-in', 'allow');
+      await flush();
+      expect(runtime.getState()).toBe('waiting_input');
+      expect(driver.last.sent).toHaveLength(0);
+
+      await runtime.answerQuestion('q-t2', { t2: 'ans-t2' });
+      await runtime.answerQuestion('q-untagged-in', { in: 'ans-in' });
+      await flush();
+      expect(runtime.getState()).toBe('waiting_input');
+      expect(driver.last.sent).toHaveLength(0);
+
+      await runtime.answerQuestion('q-outside', { out: 'ans-out' });
+      await flush();
+      expect(runtime.getState()).toBe('idle');
+      expect(driver.last.sent).toHaveLength(1);
+      expect(driver.last.sent[0].content).toEqual([{ type: 'text', text: 'resume-after-retained-waits' }]);
+    } finally {
+      await runtime.stop();
     }
   });
 });

@@ -404,7 +404,13 @@ function startupJournal() {
         if (operation.kind === 'run') {
           if (operation.clearPermissions) usePendingPermissionStore.getState().clearForAgent(namespacedAgentId(id, operation.agentId));
           store.updateRemoteAgentRunState(id, operation.agentId, operation.status);
-        } else if (operation.kind === 'status') store.updateRemoteAgentStatus(id, operation.agentId, operation.status);
+        } else if (operation.kind === 'status') {
+          if (operation.status.state === 'needs_permission' && !isQuestionStatus(operation.status)) {
+            const remoteAgent = store.remoteAgents[namespacedAgentId(id, operation.agentId)];
+            if (remoteAgent && remoteAgent.status !== 'running') continue;
+          }
+          store.updateRemoteAgentStatus(id, operation.agentId, operation.status);
+        }
         else if (operation.kind === 'permission') usePendingPermissionStore.getState().addPending(operation.permission);
         else if (operation.kind === 'settled') usePendingPermissionStore.getState().removePending(namespacedAgentId(id, operation.requestId));
         else useAnnexClientStore.setState((state) => ({ satellitePaused: { ...state.satellitePaused, [id]: operation.paused } }));
@@ -858,7 +864,7 @@ function throttledHookUpdate(
       pendingHookPayloads.delete(key);
       if (!payload) return;
       const satellite = useAnnexClientStore.getState().satellites.find((s) => s.id === payload.satelliteId);
-      if (satellite && satellite.state !== 'connected') return;
+      if (satellite?.state !== 'connected') return;
       if (payload.detailedStatus.state === 'needs_permission' && !isQuestionStatus(payload.detailedStatus)) {
         const remoteAgent = useRemoteProjectStore.getState().remoteAgents[namespacedAgentId(payload.satelliteId, payload.agentId)];
         if (remoteAgent && remoteAgent.status !== 'running') return;
@@ -1013,10 +1019,12 @@ export function initAnnexClientListener(): () => void {
         const event = p.event as { kind?: string; toolName?: string };
         if (event && ['stop', 'tool_error', 'permission_request'].includes(event.kind ?? '')) {
           const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
-          const agent = Object.values(satellite?.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
-          useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite?.alias ?? satelliteId}`,
-            event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
-            agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+          if (satellite?.state === 'connected') {
+            const agent = Object.values(satellite.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
+            useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite.alias}`,
+              event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
+              agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+          }
         }
       }
     } else if (type === 'agent:status') {
@@ -1043,10 +1051,12 @@ export function initAnnexClientListener(): () => void {
         const event = p.event as { kind?: string; toolName?: string };
         if (event && ['stop', 'tool_error', 'permission_request'].includes(event.kind ?? '')) {
           const satellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
-          const agent = Object.values(satellite?.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
-          useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite?.alias ?? satelliteId}`,
-            event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
-            agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+          if (satellite?.state === 'connected') {
+            const agent = Object.values(satellite.snapshot?.agents ?? {}).flat().find((a) => a.id === p.agentId);
+            useNotificationStore.getState().checkAndNotify(`${agent?.name ?? p.agentId} @ ${satellite.alias}`,
+              event.kind!, event.toolName, namespacedAgentId(satelliteId, p.agentId),
+              agent?.projectId ? namespacedProjectId(satelliteId, agent.projectId) : undefined);
+          }
         }
       }
     } else if (type === 'agent:woken') {
