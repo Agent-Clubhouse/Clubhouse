@@ -1,61 +1,165 @@
 /**
  * What waits on the person, on the voice call screen, under the Dispatcher's
- * avatar. These are the Dispatcher chat's own cards and actions, the same the
- * chat pins above its composer: its permission request (PermissionCard,
- * answered through useChatActions().respondPermission) and its Clubhouse
- * approvals (PendingApprovals, whose Review opens the usual dialog).
+ * avatar: this computer's whole Needs you queue (useNeedsAttentionHere, the
+ * same hook the sidebar's Needs you reads), oldest first, one card at a time
+ * with a count. Each card names the agent and its project and answers the
+ * way that kind is answered everywhere else:
  *
- * Only a person's click or tap (or a key pressed on the focused card) answers
- * them. The cards never take focus by themselves, and nothing from the voice
- * session reaches this component: it reads the chat store and the grant
- * store, never a transcript or a voice event. Answering doesn't touch the
- * call, which goes on.
+ * - a chat agent's permission request: its PermissionCard, answered through
+ *   that agent's useChatActions().respondPermission, as in its chat;
+ * - a chat agent's question: its QuestionCard and answerQuestion;
+ * - a Clubhouse permission request: Review opens the usual dialog
+ *   (GrantRequestDialog); the Dispatcher's own show as PendingApprovals,
+ *   with other computers' requests it may answer;
+ * - a helper an orchestrator asked to dispose: Review opens the usual dialog
+ *   (HelperDisposeRequestDialog);
+ * - anything answered only in its own view (a terminal prompt, a helper start)
+ *   says where.
  *
- * It lives outside the voice folder on purpose: no voice file imports a path
- * that answers anything (voice-overlay-boundary.test.ts).
+ * Only a person's click or tap (or a key pressed on a focused card) answers.
+ * The cards never take focus by themselves, and nothing from the voice
+ * session reaches this component: it reads the agent, chat and request
+ * stores, never a transcript or a voice event. Answering doesn't touch the
+ * call. It lives outside the voice folder on purpose, so no voice file imports
+ * a path that answers anything; VoiceCallApprovals.test.tsx proves the
+ * behaviour (voice events answer nothing, only a click does).
  */
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { Agent } from '../../../shared/types';
 import { useAnswering } from '../../stores/chatStore';
-import { useAgentStore } from '../../stores/agentStore';
+import { grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
+import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
 import { Button } from '../../components/Button';
-import { PermissionCard } from '../agents/chat/ApprovalDock';
+import { AgentAvatar } from '../agents/AgentAvatar';
+import { PermissionCard, QuestionCard, createQuestionDraft, type QuestionDraft } from '../agents/chat/ApprovalDock';
 import { useChatActions, useChatState } from '../agents/chat/useChatSession';
 import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
+import { isWaitingReason, type NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
+import { useNeedsAttentionHere } from '../../chrome/sidebar/useNeedsAttention';
+import { isDispatcherAgent, useDispatcherStore, visibleRequestAgentId } from './dispatcherStore';
 import { PendingApprovals } from './PendingApprovals';
 
-export function VoiceCallApprovals({ agentId, onShowChat }: { agentId: string; onShowChat: () => void }) {
-  const state = useChatState(agentId);
-  const actions = useChatActions(agentId);
-  const name = useAgentStore((s) => s.agents[agentId]?.name) ?? 'The Dispatcher';
-  const permissions = state?.pendingPermissions ?? [];
-  const permission = permissions[0];
-  const busy = useAnswering(agentId, permission?.requestId ?? '');
-  const questions = state?.pendingQuestions.length ?? 0;
+/** A stable key for a queue entry: one per agent and kind. */
+const keyOf = (item: NeedsAttentionItem) => `${item.agent.id}:${item.reason}`;
+
+export function VoiceCallApprovals() {
+  const { items, projectNames } = useNeedsAttentionHere();
+  // Errors and failed tools show in Needs you but ask nothing of the person.
+  const queue = useMemo(() => items.filter((item) => isWaitingReason(item.reason)), [items]);
+  // The card shown stays put as others arrive or go; when it goes, the oldest left shows.
+  const [shownKey, setShownKey] = useState<string | null>(null);
+  const index = Math.max(0, queue.findIndex((item) => keyOf(item) === shownKey));
+  const shown = queue[index];
+  useEffect(() => {
+    if (shown && keyOf(shown) !== shownKey) setShownKey(keyOf(shown));
+  }, [shown, shownKey]);
+  if (!shown) return null;
+  const step = (by: number) => setShownKey(keyOf(queue[(index + by + queue.length) % queue.length]));
+  const project = isDispatcherAgent(shown.agent) ? 'Dispatcher' : projectNames[shown.agent.projectId];
 
   return (
-    <div className="flex flex-col gap-2" data-testid="voice-call-approval-list">
-      {permission && state && (
-        <PermissionCard
-          key={permission.requestId}
-          autoFocus={false}
-          compact
-          request={permission}
-          queueSize={permissions.length}
-          agentName={name}
-          extras={state.capabilities?.permissionExtras}
-          plan={planForRequest(state.items, permission)}
-          diffs={diffsForRequest(state.items, permission)}
-          command={commandForRequest(state.items, permission)}
-          busy={busy}
-          onRespond={actions.respondPermission}
-        />
-      )}
-      {questions > 0 && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-surface-0 px-3 py-2 text-sm" data-testid="voice-call-question">
-          <span>{name} asked you a question. Answer it in the chat.</span>
-          <Button onClick={onShowChat}>Show chat</Button>
+    <div className="flex flex-col gap-2 rounded-xl border border-surface-1 bg-ctp-mantle px-3.5 py-3" data-testid="voice-call-approval" data-reason={shown.reason} data-agent-id={shown.agent.id}>
+      <div className="flex items-center gap-2 min-w-0">
+        <AgentAvatar agent={shown.agent} size="xs" />
+        <span className="flex flex-col min-w-0">
+          <span className="text-[13px] font-medium text-ctp-text truncate" data-testid="voice-call-approval-agent">{shown.agent.name}</span>
+          {project && <span className="text-xs text-ctp-overlay1 truncate" data-testid="voice-call-approval-project">{project}</span>}
+        </span>
+        <span className="ml-auto flex items-center gap-1 flex-shrink-0">
+          {/* Live, so a screen reader hears the count change as requests arrive or are answered. */}
+          <span className="text-xs text-ctp-subtext0 tabular-nums" role="status" aria-live="polite" data-testid="voice-call-approval-count">
+            {index + 1} of {queue.length}
+          </span>
+          {queue.length > 1 && (
+            <>
+              <Button kind="quiet" onClick={() => step(-1)} aria-label="Previous request" data-testid="voice-call-approval-previous">Previous</Button>
+              <Button kind="quiet" onClick={() => step(1)} aria-label="Next request" data-testid="voice-call-approval-next">Next</Button>
+            </>
+          )}
+        </span>
+      </div>
+      <Answer key={keyOf(shown)} item={shown} />
+    </div>
+  );
+}
+
+/** The existing answer for one kind of request, or where it is answered. */
+function Answer({ item }: { item: NeedsAttentionItem }) {
+  const { agent, reason, message } = item;
+  const note = (text: string) => (
+    <div className="flex flex-col gap-1 text-sm" data-testid="voice-call-approval-note">
+      <span className="text-ctp-text break-words">{message}</span>
+      <span className="text-xs text-ctp-subtext0">{text}</span>
+    </div>
+  );
+  switch (reason) {
+    case 'permission':
+      return <ChatPermission agent={agent} fallback={note(`Answer it in ${agent.name}'s terminal.`)} />;
+    case 'question':
+      return <ChatQuestion agent={agent} fallback={note(`Answer it in ${agent.name}'s terminal.`)} />;
+    case 'grant_request':
+      return <GrantReview agent={agent} message={message} />;
+    case 'dispose_request':
+      return (
+        <div className="flex items-center justify-between gap-3 text-sm">
+          <span className="text-ctp-text break-words min-w-0">{message}</span>
+          <Button onClick={() => useHelperDisposeRequestStore.getState().review(agent.id)} data-testid="voice-call-approval-review">Review</Button>
         </div>
-      )}
-      <PendingApprovals agentId={agentId} />
+      );
+    case 'start_request':
+      return note(`Approve or decline it in ${agent.name}'s Helpers card.`);
+    default:
+      return note(`Answer it in ${agent.name}'s terminal.`);
+  }
+}
+
+/** A chat agent's oldest permission request, answered as its chat answers it. */
+function ChatPermission({ agent, fallback }: { agent: Agent; fallback: ReactNode }) {
+  const state = useChatState(agent.id);
+  const actions = useChatActions(agent.id);
+  const permission = state?.pendingPermissions[0];
+  const busy = useAnswering(agent.id, permission?.requestId ?? '');
+  if (!permission || !state) return fallback;
+  return (
+    <PermissionCard
+      key={permission.requestId}
+      autoFocus={false}
+      compact
+      request={permission}
+      queueSize={state.pendingPermissions.length}
+      agentName={agent.name}
+      extras={state.capabilities?.permissionExtras}
+      plan={planForRequest(state.items, permission)}
+      diffs={diffsForRequest(state.items, permission)}
+      command={commandForRequest(state.items, permission)}
+      busy={busy}
+      onRespond={actions.respondPermission}
+    />
+  );
+}
+
+/** A chat agent's oldest question, answered as its chat answers it. */
+function ChatQuestion({ agent, fallback }: { agent: Agent; fallback: ReactNode }) {
+  const state = useChatState(agent.id);
+  const actions = useChatActions(agent.id);
+  const question = state?.pendingQuestions[0];
+  const busy = useAnswering(agent.id, question?.requestId ?? '');
+  const [draft, setDraft] = useState<QuestionDraft>(createQuestionDraft);
+  if (!question) return fallback;
+  return <QuestionCard key={question.requestId} autoFocus={false} request={question} busy={busy} onAnswer={actions.answerQuestion} draft={draft} onDraftChange={setDraft} />;
+}
+
+/** Clubhouse permission requests: the Dispatcher's own card, or Review for any other agent's. */
+function GrantReview({ agent, message }: { agent: Agent; message: string }) {
+  const dispatcher = useDispatcherStore((s) => s.state);
+  const requests = useGrantRequestStore((s) => s.requests);
+  if (isDispatcherAgent(agent)) return <PendingApprovals agentId={agent.id} />;
+  // The same request Needs you opens for this row (ChromeSidebar selectNeedsYou).
+  const asking = grantRequestsByAgent(requests, (id) => visibleRequestAgentId(id, dispatcher))[agent.id]?.[0];
+  return (
+    <div className="flex items-center justify-between gap-3 text-sm">
+      <span className="text-ctp-text break-words min-w-0">{message}</span>
+      {asking && <Button onClick={() => useGrantRequestStore.getState().review(asking.agentId)} data-testid="voice-call-approval-review">Review</Button>}
     </div>
   );
 }
