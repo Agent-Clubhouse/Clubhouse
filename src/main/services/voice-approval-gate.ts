@@ -40,6 +40,8 @@ import { redactSecretValues } from '../telemetry/diag-redaction';
 import { listGrantRequests, onGrantRequestsChanged } from './grant-requests';
 import { listPending, onChange } from './annex-permission-queue';
 import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
+import { listDisposeRequests, onDisposeRequestsChanged } from './helper-dispose-requests';
+import { listStartRequests, onStartRequestsChanged } from './helper-start-requests';
 
 const NS = 'voice:approve';
 /** The logged utterance is cut to this many characters. */
@@ -391,6 +393,12 @@ export function listVoiceTapNotices(): VoiceTapNotice[] {
     if (getAgentRuntime(request.agentId) instanceof ChatAgentRuntime) continue;
     notices.push({ key: `terminal:${request.requestId}`, line: `${noticeWaiting(request.agentId)} for permission in its terminal. Review the request in Needs you and answer it on screen. A spoken yes cannot approve it.` });
   }
+  for (const { requestId, request } of listDisposeRequests()) {
+    notices.push({ key: `dispose:${requestId}`, line: `${noticeWaiting(request.orchestratorId)} for approval to remove ${noticeAgent(request.helperId)}. Approving removes the helper and its worktree after the checks on screen. ${TAP_LOCATION}` });
+  }
+  for (const request of listStartRequests()) {
+    notices.push({ key: `start:${request.requestId}`, line: `${noticeWaiting(request.orchestratorId)} for approval to start a helper. Approving creates and starts the helper with the setup shown on screen. Review it in Needs you or the agent's Helpers card. A spoken yes cannot approve it.` });
+  }
   return notices;
 }
 
@@ -457,7 +465,9 @@ export function onVoiceApprovalsChanged(listener: () => void): () => void {
   });
   const offGrants = onGrantRequestsChanged(() => listener());
   const offTerminal = onChange(listener);
-  return () => { offChat(); offGrants(); offTerminal(); };
+  const offDispose = onDisposeRequestsChanged(() => listener());
+  const offStart = onStartRequestsChanged(() => listener());
+  return () => { offChat(); offGrants(); offTerminal(); offDispose(); offStart(); };
 }
 
 /** The person's words, bounded and scrubbed, for the log. */

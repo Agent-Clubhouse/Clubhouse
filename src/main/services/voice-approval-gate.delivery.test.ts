@@ -28,14 +28,16 @@ vi.mock('./dispatcher/dispatcher-service', () => ({
 
 import { _resetVoiceApprovalCallsForTesting, approveByVoice, listVoiceApprovals, listVoiceTapNotices, openVoiceApprovalCall, voiceApprovalFingerprint } from './voice-approval-gate';
 import { _resetGrantRequestsForTesting, listGrantRequests, recordGrantRequest } from './grant-requests';
+import { _resetDisposeRequestsForTesting, recordDisposeRequest } from './helper-dispose-requests';
+import { _resetStartRequestsForTesting, recordStartRequest } from './helper-start-requests';
 import { ConsentArbiter } from './voice/consent-arbiter';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
 import { FakeVoiceSession } from './voice/__tests__/fake-voice-backend';
 import type { VoiceDispatcherPort } from './voice/dispatcher-port';
 
 let stop: (() => void) | undefined;
-beforeEach(() => { state.requests = []; state.respond.mockReset(); _resetVoiceApprovalCallsForTesting(); _resetGrantRequestsForTesting({ keepListeners: true }); });
-afterEach(() => { stop?.(); stop = undefined; _resetGrantRequestsForTesting({ keepListeners: true }); _resetVoiceApprovalCallsForTesting(); });
+beforeEach(() => { state.requests = []; state.respond.mockReset(); _resetVoiceApprovalCallsForTesting(); _resetGrantRequestsForTesting({ keepListeners: true }); _resetDisposeRequestsForTesting(); _resetStartRequestsForTesting(); });
+afterEach(() => { stop?.(); stop = undefined; _resetGrantRequestsForTesting({ keepListeners: true }); _resetDisposeRequestsForTesting(); _resetStartRequestsForTesting(); _resetVoiceApprovalCallsForTesting(); });
 
 function grant(agentId = 'requester', kind: 'call' | 'grant' = 'call') {
   return recordGrantRequest('connection', { kind, agentId, agentName: 'durable_do_not_say', projectPath: '/projects/Workshop',
@@ -142,6 +144,23 @@ describe('approval speech and its independent gate', () => {
     expect(line).toContain('until you remove it');
     expect(line).not.toMatch(/durable_|connection\.manage/);
     call.close();
+  });
+
+  it('speaks helper start and disposal requests without reading their setup or task, and neither is voice-approvable', async () => {
+    const { session } = start(true);
+    recordDisposeRequest('/projects/Workshop', 'target', 'requester', {
+      projectPath: '/projects/Workshop', orchestratorId: 'requester', helperId: 'target', helperName: 'durable_untrusted_label',
+      checks: { dirty: 0, unpushed: 0, unmerged: 0 }, forceRequested: false,
+    });
+    recordStartRequest('/projects/Workshop', 'requester', 'durable_untrusted_label', { task: 'private raw task /private/path' });
+    await Promise.resolve();
+    const speech = session.announced.join(' ');
+    expect(speech).toContain('remove voice test 1 in Workshop');
+    expect(speech).toContain('creates and starts the helper');
+    expect(speech).toContain('A spoken yes cannot approve it');
+    expect(speech).not.toMatch(/durable_|private raw task|\/private\/path/);
+    expect(listVoiceApprovals()).toEqual([]);
+    expect(state.respond).not.toHaveBeenCalled();
   });
 
   it('refuses a fabricated voice binding to a real Clubhouse grant at the gate itself', async () => {
