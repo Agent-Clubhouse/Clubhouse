@@ -367,7 +367,7 @@ When the goodbye begins:
      `voice.transcript` delta, and sends.
 
    If it hears no such speech it sends nothing, and the 8 s cap ends the
-   call. On hold it sends at once.
+   call. On hold it also sends nothing, and the cap ends the call.
 3. The host ends the call (`voice.ended` `hangup`) when that beat arrives,
    but no sooner than **2.5 s** after `voice.ending` (an earlier one is
    remembered and the call ends at 2.5 s), and **8 s** after `voice.ending`
