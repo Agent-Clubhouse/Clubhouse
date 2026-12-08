@@ -194,7 +194,7 @@ export async function storeCallLog(
   log: VoiceCallLog, options: { skipIfStored?: boolean } = {},
 ): Promise<{ page: string; summary: Promise<void> } | null> {
   if (!deps.enabled() || journalDone.has(log.callId)) return null;
-  if (!log.turns.some((t) => t.text.trim())) return null;
+  if (!log.turns.some((t) => t.text.trim()) && !log.unspokenUpdates) return null;
   const root = deps.memoryRoot();
   const redacted = redactCallLog(log);
   // A recovered call that was stored before the crash keeps its page.
@@ -345,6 +345,7 @@ function readJournal(text: string | null): VoiceCallLog | null | undefined {
     return {
       callId: call.callId, startedAt: call.startedAt, endedAt: call.endedAt, endReason: 'interrupted',
       turns: call.turns.map((t) => ({ speaker: t.speaker, at: t.at, text: t.text })),
+      ...(Number.isSafeInteger(call.unspokenUpdates) && call.unspokenUpdates! > 0 ? { unspokenUpdates: call.unspokenUpdates } : {}),
     };
   } catch {
     // telemetry-exempt: an unreadable journal is removed; nothing can be recovered from it

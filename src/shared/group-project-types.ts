@@ -122,6 +122,8 @@ export type GroupWriteOutcome =
 export const GROUP_WRITE_UNKNOWN_MESSAGE = 'The host may have applied this change. Check its current state before making a new change; this operation will not be sent again automatically.';
 /** The host applied a change made on a copy, and this copy's own bookkeeping then failed (#5096). */
 export const GROUP_SAVED_ON_HOST_MESSAGE = "Saved on the host; this copy couldn't record it.";
+/** A copy's tool change its host didn't take: what it turned off stays off here. */
+export const GROUP_KEPT_OFF_HERE_MESSAGE = 'Tools you turned off stay off on this computer only.';
 
 /** The part of the group project's page a change shows its status in. */
 export type GroupOperationSection = 'members' | 'details' | 'cleanup' | 'posts';
@@ -148,6 +150,8 @@ export interface GroupProjectOperations {
   operations: GroupProjectOperation[];
   /** Waiting changes beyond those listed. */
   omittedQueued: number;
+  /** On a copy: tools kept off on this computer only, because the host didn't take the change. */
+  keptOff?: Array<{ agentId: string; tools: string[]; host: string }>;
 }
 
 /** One member recorded explicitly (helpers, quick agents, or a person's addition). */

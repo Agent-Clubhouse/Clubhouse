@@ -63,7 +63,7 @@ export function LeadSection() {
     try {
       await action();
     } catch (err) {
-      // telemetry-exempt: shown under the picker, which keeps the saved choice.
+      // telemetry-exempt: errors from all three actions appear in this section; the picker shows the last lead state received.
       setError(`${failed} ${ipcErrorMessage(err)}`);
     } finally {
       setSaving(false);

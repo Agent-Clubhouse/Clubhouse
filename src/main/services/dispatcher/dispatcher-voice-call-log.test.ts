@@ -152,6 +152,15 @@ describe('storing a call log', () => {
     expect(blocks[0].text).toContain('Asked about checkout');
   });
 
+  it('keeps unspoken update metadata on a silent call, outside the transcript and through summary replacement', async () => {
+    const stored = await storeCallLog(call({ turns: [], unspokenUpdates: 2 }));
+    expect(stored).not.toBeNull();
+    await stored!.summary;
+    const page = parseCallLogPage(readPage(stored!.page))!;
+    expect(page.extraHeaders).toContain('Updates not spoken: 2; still in chat or Needs you');
+    expect(page.transcript).toBe('_Nothing was said._');
+  });
+
   it('writes one page with both speakers, times, start, end and end reason, and a timeline line linking it', async () => {
     const stored = await storeCallLog(call());
     expect(stored).not.toBeNull();

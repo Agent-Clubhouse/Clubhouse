@@ -23,9 +23,9 @@
  * own message. A delegation that timed out is gone, so its late answer is
  * spoken to nobody.
  *
- * Safety: voice never answers an approval or a Needs-you item. If the
- * Dispatcher asks a person anything (a permission or a question), the voice
- * says only NEEDS_YOU_LINE: never the question, its options or their labels.
+ * Safety: the bridge never answers an approval or a Needs-you item. It
+ * speaks the arbiter's app-written summaries and eligible approval questions;
+ * raw tap-only request text, options and button labels stay on screen.
  * When only other agents wait on the person, the answer is spoken and
  * ELSEWHERE_LINE follows it.
  * Words spoken while something waits on a person go in as a queued chat
@@ -95,7 +95,7 @@ export const PROGRESS_MAX = 3;
  * ever NEEDS_YOU_LINE.
  */
 export const NEWS_INTRO = 'Since we last spoke:';
-/** Only the newest this many news items are kept. */
+/** At most this many news items are spoken in one turn; the rest keep waiting. */
 export const NEWS_MAX_ITEMS = 3;
 /** A news item longer than this is cut, and the rest left to Clubhouse. */
 export const NEWS_ITEM_MAX_CHARS = 300;
@@ -146,6 +146,10 @@ export interface VoiceBridgeOptions {
    * bridge only speaks its lines; it never decides or answers anything.
    */
   consent?: Pick<ConsentArbiter, 'onLine' | 'takeLine' | 'needsYouLine' | 'takeAnsweredDelegation'>;
+  /** Optional accounting/retry hooks; neither can answer anything. */
+  consentDelivery?: Pick<ConsentArbiter, 'deferLine' | 'pendingCount'>;
+  /** Keeps unspoken delivery counts in the call log, including while the call is live. */
+  onPendingUpdates?: (count: number) => void;
   log?: typeof appLog;
   /** Offered each delegation first (voice-end-call.ts); true consumes it, and it is never sent on. */
   endCall?: (delegationId: string, request: string) => boolean;
@@ -226,6 +230,8 @@ export class VoiceDispatcherBridge {
   private readonly queue: Delegation[] = [];
   private readonly offs: Array<() => void> = [];
   private stopped = false;
+  /** The service can observe close after this bridge has already cleared its queues. */
+  private stoppedPendingUpdates: number | null = null;
   /** The delegation whose message is being sent right now: its user_message is the next voice one. */
   private sending: Delegation | null = null;
   /** Sends run one after another, in delegation order. */
@@ -234,6 +240,14 @@ export class VoiceDispatcherBridge {
   private news: string[] = [];
   /** The Dispatcher asked the person something no delegation has told them about. */
   private newsNeedsYou = false;
+  /** Questions go before reports, and remain until a backend accepts them. */
+  private questions: string[] = [];
+  /** Handed to the backend, but not yet confirmed in its output transcript. */
+  private unconfirmed: Array<{ line: string; from: number }> = [];
+  private outputForDelivery = '';
+  private outputChars = 0;
+  /** Full approval-bearing replies stay in chat; a fixed spoken summary says where they wait. */
+  private leftInChat = 0;
   /** The latest reply of each recent turn no delegation owns, until it ends. */
   private readonly otherTurnReplies = new Map<string, string>();
   /** Recent turns the Dispatcher started on its own. */
@@ -258,6 +272,8 @@ export class VoiceDispatcherBridge {
   private readonly endCall?: (delegationId: string, request: string) => boolean;
   private readonly call: VoiceCallRef | undefined;
   private readonly consent: VoiceBridgeOptions['consent'];
+  private readonly consentDelivery: VoiceBridgeOptions['consentDelivery'];
+  private readonly onPendingUpdates: VoiceBridgeOptions['onPendingUpdates'];
 
   constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
@@ -270,23 +286,40 @@ export class VoiceDispatcherBridge {
     this.endCall = options.endCall;
     this.call = options.call;
     this.consent = options.consent;
-    if (this.consent) this.offs.push(this.consent.onLine(() => this.sayConsentLine()));
+    this.consentDelivery = options.consentDelivery;
+    this.onPendingUpdates = options.onPendingUpdates;
+    if (this.consent) this.offs.push(this.consent.onLine(() => { this.sayConsentLine(); this.recordPending(); }));
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
-    this.offs.push(port.onDispatcherEvent((event, role) => this.onDispatcherEvent(event, role)));
+    this.offs.push(port.onDispatcherEvent((event, role) => { this.onDispatcherEvent(event, role); this.recordPending(); }));
   }
 
   /** Delegations still waiting on the Dispatcher, oldest first. For tests and status. */
   get pending(): string[] { return this.queue.map((d) => d.id); }
 
+  get pendingUpdates(): number {
+    if (this.stoppedPendingUpdates !== null) return this.stoppedPendingUpdates;
+    return this.news.length + this.questions.length + this.unconfirmed.length + this.leftInChat + (this.newsNeedsYou ? 1 : 0) + (this.consentDelivery?.pendingCount() ?? 0);
+  }
+
+  private recordPending(): void { this.onPendingUpdates?.(this.pendingUpdates); }
+
+  private trackDelivery(...lines: string[]): void {
+    this.unconfirmed.push(...lines.map((line) => ({ line, from: this.outputChars })));
+  }
+
   /** Detach. What was said and heard but not yet noted goes into the chat. */
   async stop(): Promise<void> {
     if (this.stopped) return;
+    this.stoppedPendingUpdates = this.pendingUpdates;
     this.stopped = true;
     for (const off of this.offs.splice(0)) off();
     for (const d of this.queue.splice(0)) { this.clearTimer(d.timer); this.clearTimer(d.tick); }
+    this.recordPending();
+    if (this.pendingUpdates) this.log(NS, 'info', 'Call ended with updates not spoken; they remain in Clubhouse', { meta: { count: this.pendingUpdates } });
     this.news = [];
     this.newsNeedsYou = false;
+    this.questions = [];
     this.otherTurnReplies.clear();
     this.systemTurns.clear();
     this.openTurns.clear();
@@ -312,6 +345,15 @@ export class VoiceDispatcherBridge {
         } else {
           if (this.heard) this.heardComplete = true;
           this.said += event.delta;
+          this.outputForDelivery = `${this.outputForDelivery}${event.delta}`.slice(-32_000);
+          this.outputChars += event.delta.length;
+          const plain = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+          const bufferStart = this.outputChars - this.outputForDelivery.length;
+          this.unconfirmed = this.unconfirmed.filter((item) => {
+            const target = plain(item.line);
+            return !target || !plain(this.outputForDelivery.slice(Math.max(0, item.from - bufferStart))).includes(target);
+          });
+          this.recordPending();
           this.personDone();
         }
         break;
@@ -381,6 +423,12 @@ export class VoiceDispatcherBridge {
     if (this.stopped) return;
     if (role === 'chat' && event.turnId) this.bind(event.turnId);
     if (asksPerson(event)) {
+      if (event.type === 'question' && !this.consent) {
+        // Its prompt can contain a command, path or option list too. The full question
+        // stays on its card; say what is waiting and where, without reading its input.
+        this.questions.push('I have a question waiting for you. Answer it on the call screen or in Needs you.');
+        this.leftInChat++;
+      }
       // Never the title, the questions or the options: only that it needs them.
       // A chat question belongs to its turn; anything the coordinator asks can
       // come of any delegation whose turn is running.
@@ -449,7 +497,6 @@ export class VoiceDispatcherBridge {
           }
           this.otherTurnReplies.delete(event.turnId);
           this.otherTurnReplies.set(event.turnId, event.data.text);
-          if (this.otherTurnReplies.size > NEWS_TURNS_KEPT) this.otherTurnReplies.delete(this.otherTurnReplies.keys().next().value as string);
         }
         return;
       }
@@ -563,6 +610,9 @@ export class VoiceDispatcherBridge {
     if (!this.personSpeaking) return;
     this.personSpeaking = false;
     for (const d of this.queue) this.scheduleTick(d);
+    // A notice held while the person spoke gets another chance without needing
+    // a second request event or a new delegation. Delegation handling may take it first.
+    queueMicrotask(() => { this.sayConsentLine(); this.recordPending(); });
   }
 
   /** A turn in which the person was asked something. A mark is kept while its turn is still open or has a reply waiting. */
@@ -577,18 +627,33 @@ export class VoiceDispatcherBridge {
     this.otherTurnReplies.delete(turnId);
     const ownTurn = this.systemTurns.delete(turnId);
     if (!reply || !(ownTurn || this.port.turnIsNews(turnId))) return;
-    // The turn asked the person something: the ask itself already told them, as NEEDS_YOU_LINE. The reply is never said.
-    if (asked) return;
+    const waiting = this.port.waitingOnPerson() === 'dispatcher';
+    // A reply from an asking turn can restate raw commands, paths or option labels.
+    // Keep the complete reply in chat, and make that deferral audible and auditable.
+    if (asked || waiting) this.leftInChat++;
+    const item = asked || waiting ? 'A reply about the waiting request is in Clubhouse. Review its full details on screen.' : newsItem(reply);
+    if (!item) return;
     // The Dispatcher waits on the person (a grant or remote approval asks with no event): the reply may describe
     // what it asks, so only NEEDS_YOU_LINE is said, as the delegated turns do.
-    if (this.port.waitingOnPerson() === 'dispatcher') {
-      if (!this.announce(NEEDS_YOU_LINE)) this.newsNeedsYou = true;
+    if (waiting) {
+      this.news.push(item);
+      if (!this.announceNeedsYou()) this.newsNeedsYou = true;
       return;
     }
-    const item = newsItem(reply);
-    if (!item || this.announce(item)) return;
+    // Even a turn that asked a question can also contain a report meant for the person.
+    // Speaking it never answers the request: only the independent consent gate can do that.
+    if (asked && this.questions.length) {
+      this.news.push(item);
+      this.announceNeedsYou();
+      return;
+    }
+    if (this.consentDelivery?.pendingCount()) {
+      this.news.push(item);
+      this.sayConsentLine();
+      return;
+    }
+    if (this.announce(item)) { this.trackDelivery(item); return; }
     this.news.push(item);
-    if (this.news.length > NEWS_MAX_ITEMS) this.news.splice(0, this.news.length - NEWS_MAX_ITEMS);
   }
 
   /**
@@ -611,18 +676,31 @@ export class VoiceDispatcherBridge {
   /** NEEDS_YOU_LINE (or the voice-approval question in its place) said now, only on a backend that can: the question isn't used up unsaid. */
   private announceNeedsYou(): boolean {
     if (!this.supportsAnnounce || !this.session.announce || this.personSpeaking) return false;
-    return this.announce(this.consent ? this.consent.needsYouLine(NEEDS_YOU_LINE) : NEEDS_YOU_LINE);
+    const line = this.withNews(NEEDS_YOU_LINE);
+    if (this.announce(line)) return true;
+    this.questions.unshift(line);
+    return false;
   }
 
   /** The line with any waiting news said first. The news is then gone. */
   private withNews(line: string): string {
-    const items = this.news.splice(0);
+    const items = this.questions.splice(0);
+    const consent = this.consent?.takeLine();
+    // Questions and approvals take this turn first. Reports wait, with an honest count.
+    if (!items.length && !consent) items.push(...this.news.splice(0, NEWS_MAX_ITEMS));
+    this.trackDelivery(...items);
+    if (consent) this.trackDelivery(consent);
+    if (this.news.length) items.push(`I've got ${this.news.length} updates waiting for the next turn. They are also in Clubhouse.`);
     const needsYou = this.newsNeedsYou;
     this.newsNeedsYou = false;
     // Said only if it still waits, and not when the line already says it.
     if (needsYou && line !== NEEDS_YOU_LINE && this.port.waitingOnPerson() === 'dispatcher') items.push(NEEDS_YOU_LINE);
     const out = items.length ? `${NEWS_INTRO} ${items.join(' ')} ${line}` : line;
-    return this.consent ? this.withConsent(out) : out;
+    const result = consent
+      ? out.endsWith(NEEDS_YOU_LINE) ? `${out.slice(0, -NEEDS_YOU_LINE.length)}${consent}` : `${out} ${consent}`
+      : this.consent ? this.withConsent(out) : out;
+    this.recordPending();
+    return result;
   }
 
   /** A voice-approval question (or reply) goes last, so the person answers right after it; it replaces NEEDS_YOU_LINE. */
@@ -650,13 +728,16 @@ export class VoiceDispatcherBridge {
     if (this.stopped || !this.consent || this.personSpeaking) return;
     if (this.supportsAnnounce && this.session.announce) {
       const line = this.consent.takeLine();
-      if (line) this.announce(line);
+      if (line) {
+        if (this.announce(line)) this.trackDelivery(line);
+        else this.consentDelivery?.deferLine(line);
+      }
       return;
     }
     const d = this.queue[0];
     if (!d) return;
     const line = this.consent.takeLine();
-    if (line) this.speak(d, line, 'interim');
+    if (line) { this.trackDelivery(line); this.speak(d, line, 'interim'); }
   }
 
   /** Delegations whose message this chat turn carries now belong to it. */
@@ -689,13 +770,17 @@ export class VoiceDispatcherBridge {
     this.speak(d, this.withNews(line), 'final');
   }
 
-  private speak(d: Delegation, line: string, kind: VoiceAnswerKind): void {
+  private speak(d: Delegation, line: string, kind: VoiceAnswerKind): boolean {
     try {
       this.session.answer(d.id, line, kind);
       this.spokeSinceSpeech = true;
+      return true;
     } catch (err) {
       // telemetry-exempt: the session ended or isn't attached; the chat still has the answer.
       this.log(NS, 'warn', 'Voice could not speak for a delegation', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+      this.questions.unshift(line);
+      this.recordPending();
+      return false;
     }
   }
 

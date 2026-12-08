@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The real gate pulls in the whole runtime; the arbiter is tested against a stand-in here
 // and against the real gate in voice-full-stack.test.ts.
 vi.mock('../voice-approval-gate', () => ({
+  listVoiceTapNotices: vi.fn(() => []),
   approveByVoice: vi.fn(), listVoiceApprovals: vi.fn(() => []), onVoiceApprovalsChanged: vi.fn(() => () => {}), openVoiceApprovalCall: vi.fn(),
 }));
 
@@ -23,10 +24,12 @@ let approve: ReturnType<typeof vi.fn>;
 let closed: number;
 let session: FakeVoiceSession;
 let arbiter: ConsentArbiter;
+let notices: Array<{ key: string; line: string }>;
 
 function gate(): ConsentGate {
   return {
     list: () => items,
+    notices: () => notices,
     onChanged: (l) => { changed.push(l); return () => { changed = changed.filter((x) => x !== l); }; },
     open: (sessionId) => ({ sessionId, close: () => { closed++; } }),
     approve: approve as unknown as ConsentGate['approve'],
@@ -52,6 +55,7 @@ function personSays(words: string): void {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   items = [item()];
+  notices = [];
   changed = [];
   closed = 0;
   approve = vi.fn(async () => 'approved');
@@ -94,8 +98,18 @@ describe('classifyConsent', () => {
 });
 
 describe('ConsentArbiter', () => {
+  it('a tap-only notice ends listening for the earlier eligible question, even before the new notice is voiced', async () => {
+    askAndFinish();
+    notices = [{ key: 'tap', line: TAP_LINE }];
+    expect(arbiter.takeLine()).toBe(TAP_LINE);
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+    expect(arbiter.needsYouLine('x')).not.toMatch(/say yes/i);
+  });
+
   it('a mic affirmative right after the question approves exactly that request, once', async () => {
-    expect(askAndFinish()).toBe(item().question);
+    expect(askAndFinish()).toBe(`You can say yes to allow this once. ${item().question}`);
     personSays('yeah, sounds good');
     await flush();
     expect(approve).toHaveBeenCalledTimes(1);
@@ -267,7 +281,7 @@ describe('ConsentArbiter', () => {
     await flush();
     expect(approve).not.toHaveBeenCalled();
     // The new current one is asked on its own.
-    expect(arbiter.takeLine()).toBe(item('perm-2', 'fp-2').question);
+    expect(arbiter.takeLine()).toBe(`You can say yes to allow this once. ${item('perm-2', 'fp-2').question}`);
   });
 
   it('asks oldest first, one at a time, and says a tap is needed when nothing is voice-approvable', () => {
@@ -275,7 +289,7 @@ describe('ConsentArbiter', () => {
     expect(arbiter.takeLine()).toBeNull();
     expect(arbiter.needsYouLine('This needs you in Clubhouse.')).toBe(TAP_LINE);
     items = [item('perm-1'), item('perm-2', 'fp-2')];
-    expect(arbiter.needsYouLine('x')).toBe(item('perm-1').question);
+    expect(arbiter.needsYouLine('x')).toBe(`You can say yes to allow this once. ${item('perm-1').question}`);
     expect(arbiter.needsYouLine('x')).toBe(REMIND_LINE);
     session.say(item('perm-1').question);
     expect(arbiter.needsYouLine('x')).toBe(REMIND_LINE);
