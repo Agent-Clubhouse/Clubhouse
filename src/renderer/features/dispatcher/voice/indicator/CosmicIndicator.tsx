@@ -35,6 +35,7 @@ import { backingSize, createPaletteStore, makeSprites, type PaletteEntry } from 
 import { createIndicatorLoop, watchDevicePixelRatio } from './indicator-loop';
 
 const LABELS: Record<IndicatorState, string> = {
+  connecting: 'Voice call: connecting',
   idle: 'Voice call: waiting',
   think: 'Voice call: thinking',
   listen: 'Voice call: listening',
