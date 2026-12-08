@@ -331,24 +331,53 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       - run: npm ci
+      # Pin TypeScript version explicitly in both incremental cache keys and
+      # restore-key prefixes (#5232).
+      - id: tsc-meta
+        name: Read TypeScript version
+        run: echo "ts_version=$(node -p "require('typescript/package.json').version")" >> "$GITHUB_OUTPUT"
       # Separate incremental TypeScript build-info caches for root and test
-      # projects (#4714). Restored on every run from dependency/config-pinned
-      # keys; saved only at the end of a successful push to main so untrusted
-      # PRs cannot pollute caches or churn the 10 GB repo cache budget.
+      # projects (#4714, #5232). Keys and restore-key prefixes pin the OS,
+      # TypeScript version, lockfile, and every tsconfig*.json. Restores are
+      # skipped on the daily schedule so main gets a cold run at least daily;
+      # fallback restore-key hits discard the restored build info below so only
+      # exact-SHA hits stay warm, preventing stale build-info chains. Saved only
+      # at the end of a successful push to main so untrusted PRs cannot pollute
+      # caches or churn the 10 GB repo cache budget.
       - id: tsc-root-cache
+        if: ${{ github.event_name != 'schedule' }}
         uses: actions/cache/restore@v6
         with:
           path: .cache/tsc/root.tsbuildinfo
-          key: tsc-root-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-${{ github.sha }}
+          key: tsc-root-v2-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ hashFiles('package-lock.json', '**/tsconfig*.json', '!**/node_modules/**') }}-${{ github.sha }}
           restore-keys: |
-            tsc-root-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-
+            tsc-root-v2-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ hashFiles('package-lock.json', '**/tsconfig*.json', '!**/node_modules/**') }}-
       - id: tsc-tests-cache
+        if: ${{ github.event_name != 'schedule' }}
         uses: actions/cache/restore@v6
         with:
           path: .cache/tsc/tests.tsbuildinfo
-          key: tsc-tests-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'tsconfig.tests.json') }}-${{ github.sha }}
+          key: tsc-tests-v2-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ hashFiles('package-lock.json', '**/tsconfig*.json', '!**/node_modules/**') }}-${{ github.sha }}
           restore-keys: |
-            tsc-tests-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'tsconfig.tests.json') }}-
+            tsc-tests-v2-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ hashFiles('package-lock.json', '**/tsconfig*.json', '!**/node_modules/**') }}-
+      - name: Discard fallback or scheduled tsbuildinfo so tsc runs cold
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ROOT_HIT: ${{ steps.tsc-root-cache.outputs.cache-hit }}
+          ROOT_MATCHED: ${{ steps.tsc-root-cache.outputs.cache-matched-key }}
+          ROOT_PRIMARY: ${{ steps.tsc-root-cache.outputs.cache-primary-key }}
+          TESTS_HIT: ${{ steps.tsc-tests-cache.outputs.cache-hit }}
+          TESTS_MATCHED: ${{ steps.tsc-tests-cache.outputs.cache-matched-key }}
+          TESTS_PRIMARY: ${{ steps.tsc-tests-cache.outputs.cache-primary-key }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ] || { [ -n "$ROOT_MATCHED" ] && { [ "$ROOT_HIT" != "true" ] || [ "$ROOT_MATCHED" != "$ROOT_PRIMARY" ]; }; }; then
+            echo "Running root tsc cold (event=$EVENT_NAME, cache-hit=$ROOT_HIT, matched=$ROOT_MATCHED)"
+            rm -f .cache/tsc/root.tsbuildinfo
+          fi
+          if [ "$EVENT_NAME" = "schedule" ] || { [ -n "$TESTS_MATCHED" ] && { [ "$TESTS_HIT" != "true" ] || [ "$TESTS_MATCHED" != "$TESTS_PRIMARY" ]; }; }; then
+            echo "Running tests tsc cold (event=$EVENT_NAME, cache-hit=$TESTS_HIT, matched=$TESTS_MATCHED)"
+            rm -f .cache/tsc/tests.tsbuildinfo
+          fi
       # Includes the frozen v0.4 plugin-API snapshot.
       - run: npx tsc --noEmit --incremental --tsBuildInfoFile .cache/tsc/root.tsbuildinfo
       - run: npm run typecheck:test-matchers
