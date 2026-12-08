@@ -17,9 +17,12 @@ import {
   MAX_SUMMARY_RETRIES_PER_RUN,
   callSummaryPrompt,
   parseTranscriptTurns,
+  readCallLogForPerson,
   retryPendingCallSummaries,
   startVoiceCallLog,
   storeCallLog,
+  recoverInterruptedCall,
+  saveCallJournal,
   type CallSummarizer,
 } from './dispatcher-voice-call-log';
 import { CallTranscriptRecorder, _setVoiceCallLogDepsForTesting, followCall } from '../voice/voice-call-log';
@@ -34,6 +37,7 @@ import { readCallTranscript, retiredCallLogs } from './dispatcher-memory-calls';
 import { readDispatcherMemory } from './dispatcher-memory-reader';
 import { runMemoryUpkeep } from './dispatcher-upkeep';
 import type { VoiceEvent } from '../voice/backend';
+import type { VoiceCallCard } from '../../../shared/chat/events';
 
 // Shapes the voice redaction removes (live-redaction.ts / diag-redaction.ts).
 const FAKE_KEY = 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh';
@@ -42,6 +46,7 @@ const BEARER = 'Authorization: Bearer abc123secretvalue456';
 let base: string;
 let root: string;
 let summarize: ReturnType<typeof vi.fn<CallSummarizer>>;
+let postCard: ReturnType<typeof vi.fn<(card: VoiceCallCard) => Promise<void>>>;
 
 function call(overrides: Partial<CallLog> = {}): CallLog {
   return {
@@ -63,7 +68,7 @@ function pagesUnder(dir: string): string[] {
     for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
       const full = path.join(d, entry.name);
       if (entry.isDirectory()) walk(full);
-      else out.push(path.relative(dir, full).split(path.sep).join('/'));
+      else if (!entry.name.endsWith('.tmp')) out.push(path.relative(dir, full).split(path.sep).join('/'));
     }
   };
   if (fs.existsSync(dir)) walk(dir);
@@ -86,7 +91,8 @@ beforeEach(() => {
   base = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-call-log-'));
   root = path.join(base, 'memory');
   summarize = vi.fn<CallSummarizer>(async () => ({ ok: true, text: 'Asked about checkout; the cart page is done and payment is next.' }));
-  _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: () => root, summarize });
+  postCard = vi.fn(async (_card: VoiceCallCard) => {});
+  _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: () => root, summarize, postCard });
   _setVoiceCallLogDepsForTesting({ enabled: () => true });
 });
 
@@ -148,6 +154,23 @@ describe('storing a call log', () => {
     }
     const all = pages.map(readPage).join('\n');
     for (let i = 0; i < 400; i++) expect(all).toContain(`turn ${i} `);
+  });
+
+  it('keeps every word the person said, fillers and backchannels included, in the page and the summary input', async () => {
+    const spoken = ['Mm-hmm.', 'okay', 'Uh, yeah. Um, so like, the checkout?', 'Hmm.', 'OK OK.'];
+    const recorder = new CallTranscriptRecorder('voice_session_verbatim');
+    for (const [i, words] of spoken.entries()) {
+      recorder.onEvent({ type: 'speech_started' });
+      recorder.onEvent({ type: 'transcript', speaker: 'person', delta: words });
+      recorder.onEvent({ type: 'transcript', speaker: 'voice', delta: `Reply ${i}.` });
+    }
+    const stored = await storeCallLog(recorder.end('stopped')!);
+    await stored!.summary;
+    const page = parseCallLogPage(readPage(stored!.page))!;
+    const personLines = page.transcript.split('\n').filter((l) => l.includes('] Person: '));
+    expect(personLines.map((l) => l.slice(l.indexOf('] Person: ') + '] Person: '.length))).toEqual(spoken);
+    const prompt = summarize.mock.calls[0][0].prompt;
+    for (const words of spoken) expect(prompt).toContain(`Person: ${words}\n`);
   });
 
   it('stores nothing for a call where nothing was said', async () => {
@@ -340,6 +363,8 @@ describe('from the end of a call to memory', () => {
       follow.onEvent({ type: 'transcript', speaker: 'voice', delta: 'I can’t use keys you say aloud.' });
       follow.onEnded('stopped');
       await vi.waitFor(() => expect(summarize).toHaveBeenCalled());
+      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_wired', state: 'written' })));
+      await vi.waitFor(() => expect(fs.existsSync(path.join(base, 'voice-call-journal.json'))).toBe(false));
       const [page] = callPages();
       const text = readPage(page);
       expect(text).toContain('Call: voice_session_wired');
@@ -456,5 +481,181 @@ describe('review fixes', () => {
     await stored!.summary;
     const page = parseCallLogPage(readPage(stored!.page))!;
     expect(page.transcript.split('\n').filter((l) => l.startsWith('- ['))).toHaveLength(2);
+  });
+});
+
+describe('the call card in the Dispatcher chat', () => {
+  it('posts "pending" once the transcript and its timeline line are stored, then replaces it with the summary', async () => {
+    let answer!: (outcome: { ok: true; text: string }) => void;
+    summarize.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const stored = await storeCallLog(call());
+    expect(postCard).toHaveBeenCalledTimes(1);
+    expect(postCard.mock.calls[0][0]).toMatchObject({ callId: 'voice_session_1', page: stored!.page, state: 'pending' });
+    expect(postCard.mock.calls[0][0].summary).toBeUndefined();
+    // The page and the timeline pointer are already there while the summary is pending.
+    expect(callPages()).toEqual([stored!.page]);
+    expect(timelineText()).toContain(CALL_TIMELINE_PENDING);
+    expect(timelineText()).toContain(`](../${stored!.page})`);
+    answer({ ok: true, text: 'Checkout: cart done, payment next.' });
+    await stored!.summary;
+    expect(postCard).toHaveBeenCalledTimes(2);
+    expect(postCard.mock.calls[1][0]).toMatchObject({ callId: 'voice_session_1', page: stored!.page, state: 'written', summary: 'Checkout: cart done, payment next.' });
+  });
+
+  it('says the summary is unavailable once the tries run out, and posts nothing new for a refusal', async () => {
+    summarize.mockResolvedValue({ ok: false, reason: 'no_candidate', ran: false });
+    const stored = await storeCallLog(call());
+    await stored!.summary;
+    expect(postCard.mock.calls.map((c) => c[0].state)).toEqual(['pending']);
+    summarize.mockResolvedValue({ ok: false, reason: 'timeout', ran: true });
+    for (let i = 0; i < CALL_SUMMARY_MAX_ATTEMPTS; i++) await retryPendingCallSummaries([stored!.page], root);
+    expect(postCard.mock.calls.at(-1)![0]).toMatchObject({ page: stored!.page, state: 'unavailable' });
+  });
+
+  it('a chat that cannot show the card never stops the call log', async () => {
+    postCard.mockRejectedValue(new Error('no chat'));
+    const stored = await storeCallLog(call());
+    await stored!.summary;
+    expect(parseCallLogPage(readPage(stored!.page))!.header.summary).toBe('written');
+  });
+
+  it('is a display-only notice: the default poster adds a notice and sends nothing to the agent', async () => {
+    const addNotice = vi.fn(async () => {});
+    const sendMessage = vi.fn();
+    vi.doMock('../agent-runtime', () => ({ getAgentRuntime: () => ({ kind: 'chat', addNotice, sendMessage }) }));
+    vi.doMock('./dispatcher-service', () => ({ getDispatcherChatAgentId: () => 'dispatcher-chat' }));
+    try {
+      _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: () => root, summarize });
+      const stored = await storeCallLog(call());
+      await stored!.summary;
+      expect(addNotice).toHaveBeenCalledTimes(2);
+      expect(addNotice.mock.calls[0]).toEqual([expect.objectContaining({ code: 'voice_call_summary', voiceCall: expect.objectContaining({ state: 'pending' }) })]);
+      expect(sendMessage).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('../agent-runtime');
+      vi.doUnmock('./dispatcher-service');
+    }
+  });
+});
+
+describe('every way a call ends, including a crash', () => {
+  const journal = () => path.join(base, 'voice-call-journal.json');
+
+  it('leaves a newer live call journal in place when recovery of an older call finishes', async () => {
+    const crashed = call({ callId: 'recovery-old-call' });
+    const live = call({ callId: 'recovery-new-call', endReason: 'in_progress' });
+    fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: crashed }));
+    postCard.mockImplementationOnce(async () => { await saveCallJournal(live); });
+    expect(await recoverInterruptedCall()).not.toBeNull();
+    expect(JSON.parse(fs.readFileSync(journal(), 'utf8')).call.callId).toBe(live.callId);
+    await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: crashed.callId, state: 'written' })));
+  });
+
+  it('journals the live call, redacted, and removes the journal once the call is stored', async () => {
+    let now = new Date('2026-12-07T14:00:00Z');
+    _setVoiceCallLogDepsForTesting({ enabled: () => true, now: () => now });
+    const stop = startVoiceCallLog();
+    try {
+      const follow = followCall('voice_session_live');
+      follow.onEvent({ type: 'transcript', speaker: 'person', delta: `My key is ${FAKE_KEY}.` });
+      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(true));
+      const saved = fs.readFileSync(journal(), 'utf-8');
+      expect(saved).toContain('voice_session_live');
+      expect(saved).not.toContain(FAKE_KEY);
+      now = new Date('2026-12-07T14:00:10Z');
+      follow.onEvent({ type: 'transcript', speaker: 'voice', delta: 'I won’t keep that.' });
+      follow.onEnded('remote_closed');
+      await vi.waitFor(() => expect(callPages()).toHaveLength(1));
+      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_live', state: 'written' })));
+      expect(parseCallLogPage(readPage(callPages()[0]))!.header.endReason).toBe('remote_closed');
+    } finally {
+      stop();
+    }
+  });
+
+  it('a call with nothing said removes its journal and stores nothing', async () => {
+    fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: { callId: 'voice_session_quiet', startedAt: 'a', endedAt: 'b', endReason: 'in_progress', turns: [] } }));
+    const stop = startVoiceCallLog();
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+      const follow = followCall('voice_session_quiet2');
+      follow.onEnded('stopped');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(callPages()).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('at the next start, a journal left by a crash is stored as an interrupted call, once', async () => {
+    fs.mkdirSync(base, { recursive: true });
+    const crashed = {
+      callId: 'voice_session_crashed', startedAt: '2026-12-07T14:00:00.000Z', endedAt: '2026-12-07T14:03:00.000Z', endReason: 'in_progress',
+      turns: [{ speaker: 'person', at: '2026-12-07T14:00:05.000Z', text: 'Before the crash I asked about checkout.' }],
+    };
+    fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: crashed }));
+    const stop = startVoiceCallLog();
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+      const pages = callPages();
+      expect(pages).toHaveLength(1);
+      const page = parseCallLogPage(readPage(pages[0]))!;
+      expect(page.header.endReason).toBe('interrupted');
+      expect(page.transcript).toContain('Before the crash I asked about checkout.');
+      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_crashed', state: 'pending' })));
+      // Its summary lands too, before the second start below.
+      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_crashed', state: 'written' })));
+    } finally {
+      stop();
+    }
+    // A journal for a call already stored (the crash came after the store) adds nothing.
+    fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: crashed }));
+    postCard.mockClear();
+    const again = startVoiceCallLog();
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+      expect(callPages()).toHaveLength(1);
+      expect(postCard).not.toHaveBeenCalled();
+    } finally {
+      again();
+    }
+  });
+
+  it('an unreadable journal is removed; with voice off a journal is removed and nothing is stored', async () => {
+    fs.mkdirSync(base, { recursive: true });
+    fs.writeFileSync(journal(), '{"version":1,"call":{"callId":5}}');
+    let stop = startVoiceCallLog();
+    await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+    stop();
+    _setCallLogDepsForTesting({ enabled: () => false, memoryRoot: () => root, summarize, postCard });
+    fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: { callId: 'x', startedAt: 'a', endedAt: 'b', turns: [{ speaker: 'person', at: 'a', text: 'hi' }] } }));
+    stop = startVoiceCallLog();
+    await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+    stop();
+    expect(callPages()).toEqual([]);
+  });
+});
+
+describe('View transcript', () => {
+  it('reads a stored call page, and refuses anything outside calls/', async () => {
+    const stored = await storeCallLog(call());
+    await stored!.summary;
+    const read = await readCallLogForPerson(stored!.page);
+    expect(read.page).toBe(stored!.page);
+    expect(read.text).toContain('Person: How is the checkout work going?');
+    fs.mkdirSync(path.join(root, 'notes'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'notes', 'private.md'), 'private');
+    for (const bad of ['notes/private.md', '../voice-call-journal.json', 'calls/../notes/private.md', '/etc/passwd', 'calls/x.txt']) {
+      await expect(readCallLogForPerson(bad)).rejects.toThrow('That is not a voice call log.');
+    }
+    await expect(readCallLogForPerson('calls/missing.md')).rejects.toThrow('no longer kept');
+  });
+
+  it('refuses a call page that is a link out of memory', async () => {
+    fs.mkdirSync(path.join(root, 'calls'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'outside.md'), 'outside');
+    fs.symlinkSync(path.join(base, 'outside.md'), path.join(root, 'calls', 'linked.md'));
+    await expect(readCallLogForPerson('calls/linked.md')).rejects.toThrow();
   });
 });
