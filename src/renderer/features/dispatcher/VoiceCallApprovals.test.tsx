@@ -18,6 +18,9 @@ import { useDispatcherStore } from './dispatcherStore';
 import { VoiceControls } from './voice/VoiceControls';
 import { VoiceCallApprovals } from './VoiceCallApprovals';
 import { fakeMain, type FakeMain } from './voice/__tests__/voice-fakes';
+import { useGrantRequestStore } from '../../stores/grantRequestStore';
+import type { GrantRequest } from '../../../shared/grant-requests';
+import { GrantRequestDialog } from '../agents/GrantRequestDialog';
 
 const CHAT = 'disp_chat';
 const AGENT = { id: CHAT, projectId: 'dispatcher', name: 'Dispatcher', kind: 'durable', status: 'running', color: 'emerald' } as Agent;
@@ -207,6 +210,81 @@ describe('approvals on the voice call screen', () => {
     expect(ring).toHaveAttribute('data-motion', 'reduced');
     expect(screen.queryAllByTestId('voice-call-wave')).toHaveLength(0);
     expect(screen.getByTestId('voice-call-ring-stroke').style.transform).toBe('');
+  });
+
+  it('Mute disables the microphone track and the call stays live; Unmute sends audio again; neither answers the approval', async () => {
+    await startCall();
+    const [track] = main.tracks();
+    fireEvent.click(screen.getByTestId('voice-call-mute'));
+    expect(track.enabled).toBe(false);
+    expect(track.readyState).toBe('live');
+    expect(screen.getByTestId('voice-call-mute')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('voice-call-mute')).toHaveAccessibleName('Unmute');
+    expectCallGoesOn();
+    fireEvent.click(screen.getByTestId('voice-call-mute'));
+    expect(track.enabled).toBe(true);
+    expect(screen.getByTestId('voice-call-mute')).toHaveAttribute('aria-pressed', 'false');
+    expectCallGoesOn();
+    // Keyboard on the call controls answers nothing either.
+    fireEvent.keyDown(screen.getByTestId('voice-call-mute'), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByTestId('voice-call-hang-up'), { key: 'Escape' });
+    expect(respondPermission).not.toHaveBeenCalled();
+    expect(useChatStore.getState().agents[CHAT].pendingPermissions.map((p) => p.requestId)).toEqual(['req_1']);
+  });
+
+  it('Hang up ends the call and leaves the approval pending', async () => {
+    await startCall();
+    fireEvent.click(screen.getByTestId('voice-call-hang-up'));
+    expect(main.stopSession).toHaveBeenCalledWith('live_1');
+    expect(main.tracks().every((t) => t.readyState === 'ended')).toBe(true);
+    expect(respondPermission).not.toHaveBeenCalled();
+    expect(useChatStore.getState().agents[CHAT].pendingPermissions.map((p) => p.requestId)).toEqual(['req_1']);
+  });
+
+  it('focus order: the approval card comes before the call controls, and the bar behind the screen is inert', async () => {
+    await startCall();
+    const overlay = screen.getByTestId('voice-call-overlay');
+    const tabbable = [...overlay.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => !el.closest('[inert]'));
+    const at = (el: HTMLElement) => tabbable.indexOf(el);
+    expect(at(card())).toBeGreaterThan(-1);
+    expect(at(card())).toBeLessThan(at(screen.getByTestId('voice-call-mute')));
+    expect(at(screen.getByTestId('voice-call-mute'))).toBeLessThan(at(screen.getByTestId('voice-call-hang-up')));
+    expect(screen.getByTestId('voice-bar')).toHaveAttribute('inert');
+    expect(screen.getByTestId('voice-bar').contains(screen.getByTestId('voice-stop'))).toBe(true);
+    // Shown chat: the bar is reachable again.
+    fireEvent.click(screen.getByTestId('voice-call-hide'));
+    expect(screen.getByTestId('voice-bar')).not.toHaveAttribute('inert');
+  });
+
+  it('a Clubhouse approval reviewed from the call screen opens its dialog above it, which takes and keeps focus', async () => {
+    useGrantRequestStore.setState({ requests: {}, reviewing: null });
+    window.clubhouse.agent.answerGrantRequest = vi.fn(async () => ({ ok: true as const })) as unknown as typeof window.clubhouse.agent.answerGrantRequest;
+    useGrantRequestStore.getState().add({
+      requestId: 'g1', kind: 'grant', agentId: CHAT, agentName: 'Dispatcher', projectPath: '/p',
+      actions: ['settings.app.write'], where: 'the app', target: { kind: 'app' }, reason: 'To pick a cheaper model.',
+      createdAt: new Date(0).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    } as GrantRequest);
+    render(<GrantRequestDialog />);
+    await startCall();
+    const review = within(screen.getByTestId('voice-call-approvals')).getByRole('button', { name: 'Review' });
+    // A real click focuses the button first; jsdom's synthetic click doesn't.
+    review.focus();
+    fireEvent.click(review);
+    const dialog = await screen.findByTestId('grant-request-dialog');
+    expect(screen.getByTestId('voice-call-overlay').contains(dialog)).toBe(false);
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    // Tab from the dialog's last control wraps inside the dialog, not onto the call screen.
+    const inDialog = [...dialog.querySelectorAll<HTMLElement>('button:not([disabled])')];
+    inDialog[inDialog.length - 1].focus();
+    fireEvent.keyDown(inDialog[inDialog.length - 1], { key: 'Tab' });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(window.clubhouse.agent.answerGrantRequest).not.toHaveBeenCalled();
+    // Esc closes it; focus goes back to Review on the call screen, and the call goes on.
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('grant-request-dialog')).toBeNull());
+    expect(document.activeElement).toBe(review);
+    expectCallGoesOn();
+    useGrantRequestStore.setState({ requests: {}, reviewing: null });
   });
 
   it('hanging up closes the screen; an end from main keeps it, saying why, until closed', async () => {

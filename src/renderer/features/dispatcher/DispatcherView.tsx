@@ -95,6 +95,9 @@ export function DispatcherView() {
     ? <InspectTabs idPrefix={tabsId} tab={tab} onTab={setTab}>{content}</InspectTabs>
     : content);
 
+  // While the voice call screen is up, what is behind it (the chat, setup's offer) is inert, so Tab stays on the screen.
+  const [callScreen, setCallScreen] = useState(false);
+
   // A false→true change is what moves focus into the terminal (AgentTerminal).
   const [focused, setFocused] = useState(false);
   useEffect(() => {
@@ -144,8 +147,8 @@ export function DispatcherView() {
     // remounts it and ends a call in progress; the person starts it again.
     return (
       <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
-        {notRunning ? null : <VoiceControls poppedOut approvals={(showChat) => <VoiceCallApprovals agentId={agent.id} onShowChat={showChat} />} />}
-        <div className="flex-1 min-h-0">{withInspect(<PoppedOutPlaceholder type="agent" name={agent.name} agentId={agent.id} windowId={popout.windowId} />)}</div>
+        {notRunning ? null : <VoiceControls poppedOut onScreenChange={setCallScreen} approvals={(showChat) => <VoiceCallApprovals agentId={agent.id} onShowChat={showChat} />} />}
+        <div className="flex-1 min-h-0" inert={callScreen} data-testid="dispatcher-behind-call">{withInspect(<PoppedOutPlaceholder type="agent" name={agent.name} agentId={agent.id} windowId={popout.windowId} />)}</div>
       </div>
     );
   }
@@ -179,14 +182,15 @@ export function DispatcherView() {
   // Experimental voice (shown only with its flag on) sits above this computer's
   // running Dispatcher chat, outside Inspect, so the microphone indicator shows on every tab.
   // During a call its screen covers this view; the chat's own approval cards show on it, answered only by a click.
-  const voice = notRunning ? null : <VoiceControls approvals={(showChat) => <VoiceCallApprovals agentId={agent.id} onShowChat={showChat} />} />;
+  const voice = notRunning ? null : <VoiceControls onScreenChange={setCallScreen} approvals={(showChat) => <VoiceCallApprovals agentId={agent.id} onShowChat={showChat} />} />;
+  const behind = <div className="flex-1 min-h-0" inert={callScreen} data-testid="dispatcher-behind-call">{withInspect(pane)}</div>;
 
   if (setupStatus === 'later') {
     return (
       <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
-        <SetupOffer name={agent.name} />
+        <div className="contents" inert={callScreen}><SetupOffer name={agent.name} /></div>
         {voice}
-        <div className="flex-1 min-h-0">{withInspect(pane)}</div>
+        {behind}
       </div>
     );
   }
@@ -194,7 +198,7 @@ export function DispatcherView() {
   return (
     <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
       {voice}
-      <div className="flex-1 min-h-0">{withInspect(pane)}</div>
+      {behind}
     </div>
   );
 }
