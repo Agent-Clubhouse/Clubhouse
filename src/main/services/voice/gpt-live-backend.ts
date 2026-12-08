@@ -20,7 +20,7 @@
  *   session.commentary.append on the open delegation. It has no separate call
  *   that closes a delegation, so `interim` and `final` are sent alike.
  */
-import { GPT_LIVE_DESCRIPTOR, isVoiceMediaOffer, type VoiceBackendEnd, type VoiceMediaOffer } from '../../../shared/voice';
+import { GPT_LIVE_DESCRIPTOR, isVoiceMediaOffer, resolveVoice, type VoiceBackendEnd, type VoiceMediaOffer } from '../../../shared/voice';
 import { createLiveSession, type LiveSession, type LiveSessionClosed } from './live-session';
 import type { LiveCloseReason, LiveServerEvent } from './live-protocol';
 import type {
@@ -130,7 +130,9 @@ export const gptLiveBackend: VoiceBackend = Object.freeze({
     // A malformed offer reaches createLiveSession as nothing, which refuses it as bad_offer
     // after its own checks (voice on, key found), in the order it always has.
     const offerSdp = isVoiceMediaOffer(media) ? media.offerSdp : null;
-    const live = await createLiveSession(offerSdp, { instructions: settings.instructions, idleTimeoutS: settings.idleTimeoutS });
+    // The voice is set at create: GPT-Live can't change it once the session starts.
+    const voice = resolveVoice(GPT_LIVE_DESCRIPTOR, settings.voice);
+    const live = await createLiveSession(offerSdp, { instructions: settings.instructions, idleTimeoutS: settings.idleTimeoutS, voice });
     return new GptLiveVoiceSession(live);
   },
 });

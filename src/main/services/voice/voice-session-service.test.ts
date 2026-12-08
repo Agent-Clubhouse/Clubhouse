@@ -19,16 +19,24 @@ vi.mock('./dispatcher-bridge', () => ({
   },
 }));
 // GPT-Live is the build's backend; here it is only a spy, so nothing reaches it unless a test asks.
+// The saved voice choice, per provider id.
+const savedVoices = vi.hoisted(() => ({} as Record<string, string>));
 vi.mock('./voice-backends', async () => {
-  const { GPT_LIVE_DESCRIPTOR } = await import('../../../shared/voice');
-  return { selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }) };
+  const { GPT_LIVE_DESCRIPTOR, resolveVoice } = await import('../../../shared/voice');
+  return {
+    selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }),
+    selectedVoice: (info: { id: string; voices: Array<{ id: string }>; defaultVoice: string }) => resolveVoice(info, savedVoices[info.id]),
+  };
 });
 const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
+const order = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('./voice-preview', () => ({ stopVoiceSample: vi.fn(async () => { order.calls.push('stopVoiceSample'); }) }));
 
 import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } from '../../../shared/voice';
 import { localDay, type VoiceDayUsage } from './usage';
+import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
 import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
   onVoiceSessionMode, onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
@@ -38,7 +46,7 @@ import { END_CALL_INSTRUCTION, GOODBYE_GRACE_MS, GOODBYE_LINE } from './voice-en
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
-const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
+const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS, voice: FAKE_VOICE_INFO.defaultVoice };
 const START_MS = new Date(2026, 11, 7, 12, 0, 0).getTime();
 
 /** A clock, timers and an in-memory usage store for the meter. */
@@ -80,6 +88,7 @@ beforeEach(async () => {
   _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
   port.displayName.mockReturnValue('Juniper');
+  for (const id of Object.keys(savedVoices)) delete savedVoices[id];
   flags.voice = true;
   flags.disclosure = true;
   live.create.mockReset();
@@ -106,6 +115,13 @@ describe('startVoiceSession', () => {
     expect(startVoiceSession.length).toBe(1);
     expect(live.create).toHaveBeenCalledTimes(1);
     expect(live.create.mock.calls[0]).toEqual([OFFER, CREATE_OPTIONS]);
+  });
+
+  it('stops any voice test before it creates the call session', async () => {
+    order.calls.length = 0;
+    live.create.mockImplementationOnce(async () => { order.calls.push('create'); return fakeSession(); });
+    await startVoiceSession(OFFER);
+    expect(order.calls).toEqual(['stopVoiceSample', 'create']);
   });
 
   it('passes a renderer object through as an invalid offer, never as settings', async () => {
@@ -152,6 +168,7 @@ describe('startVoiceSession', () => {
       'Avoid repeated acknowledgments.',
       'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
       END_CALL_INSTRUCTION,
+      CALL_GREETING_INSTRUCTION,
     ].join(' '));
     // Never the live-prompting template's default.
     expect(instructions).not.toMatch(/moderate backchannel/i);
@@ -193,8 +210,20 @@ describe('startVoiceSession', () => {
     await startVoiceSession(OFFER);
     expect(live.create).not.toHaveBeenCalled();
     expect(gptLive.create.mock.calls[0]).toEqual([
-      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper'), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS },
+      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper'), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS, voice: 'marin' },
     ]);
+  });
+
+  it('starts the call with the voice chosen for that provider, and its default for one no longer offered', async () => {
+    savedVoices['test-voice'] = 'bright';
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create.mock.calls[0][1]).toMatchObject({ voice: 'bright' });
+    await stopVoiceSession();
+    savedVoices['test-voice'] = 'retired';
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create.mock.calls[1][1]).toMatchObject({ voice: 'plain' });
   });
 
   it('refuses when the Dispatcher is off, before any request', async () => {
@@ -385,6 +414,23 @@ describe('disclosure and limits', () => {
     expect(isVoiceSessionActive()).toBe(true);
     expect(ends).toEqual([]);
     off();
+  });
+
+  it('asks for the greeting once per call: in the instructions it is created with, and not again on resume from standby', async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
+    expect(instructions.split(CALL_GREETING_INSTRUCTION)).toHaveLength(2);
+    expect(instructions.endsWith(CALL_GREETING_INSTRUCTION)).toBe(true);
+    setMode('standby');
+    advance(5_000);
+    setMode('active');
+    expect(live.create).toHaveBeenCalledTimes(1);
+    await stopVoiceSession();
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create).toHaveBeenCalledTimes(2);
+    expect((live.create.mock.calls[1][1] as { instructions: string }).instructions.split(CALL_GREETING_INSTRUCTION)).toHaveLength(2);
   });
 
   it('counts standby at its own rate and ends a call left in standby with idle', async () => {

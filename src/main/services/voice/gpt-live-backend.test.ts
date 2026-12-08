@@ -176,8 +176,21 @@ describe('gptLiveBackend', () => {
   it('creates a Live session from the offer SDP and the settings, nothing else', async () => {
     live.create.mockResolvedValue(new FakeLive());
     const session = await gptLiveBackend.create({ transport: 'webrtc', offerSdp: 'v=0\r\noffer' }, SETTINGS);
-    expect(live.create.mock.calls).toEqual([['v=0\r\noffer', { instructions: 'be brief', idleTimeoutS: 60 }]]);
+    // With no voice chosen, the default goes in, fixed for the session.
+    expect(live.create.mock.calls).toEqual([['v=0\r\noffer', { instructions: 'be brief', idleTimeoutS: 60, voice: 'marin' }]]);
     expect(session).toBeInstanceOf(GptLiveVoiceSession);
+  });
+
+  it('creates the session with the chosen voice', async () => {
+    live.create.mockResolvedValue(new FakeLive());
+    await gptLiveBackend.create({ transport: 'webrtc', offerSdp: 'v=0\r\noffer' }, { ...SETTINGS, voice: 'cedar' });
+    expect(live.create.mock.calls[0][1]).toEqual({ instructions: 'be brief', idleTimeoutS: 60, voice: 'cedar' });
+  });
+
+  it('falls back to marin for a voice GPT-Live does not offer', async () => {
+    live.create.mockResolvedValue(new FakeLive());
+    await gptLiveBackend.create({ transport: 'webrtc', offerSdp: 'v=0\r\noffer' }, { ...SETTINGS, voice: 'retired-voice' });
+    expect(live.create.mock.calls[0][1]).toMatchObject({ voice: 'marin' });
   });
 
   it.each([

@@ -17,6 +17,9 @@ import type { ChatQuestion, ChatQuestionAnswers } from '../../../shared/chat/eve
 import { useAgentStore } from '../../stores/agentStore';
 import { useDispatcherStore } from './dispatcherStore';
 import { VoiceControls } from './voice/VoiceControls';
+import { VoiceCallHost } from './voice/VoiceCallHost';
+import { voiceCall } from './voice/voiceCallStore';
+import { VoiceCallPill } from './voice/VoiceCallPill';
 import { VoiceCallApprovals } from './VoiceCallApprovals';
 import { fakeMain, type FakeMain } from './voice/__tests__/voice-fakes';
 import { useGrantRequestStore } from '../../stores/grantRequestStore';
@@ -115,18 +118,22 @@ const disclosure = { isAccepted: async () => true, accept: async () => undefined
 
 function renderCall() {
   return render(
-    <VoiceControls
-      deps={() => main.deps}
-      disclosure={disclosure}
-      reducedMotion
-      approvals={() => <VoiceCallApprovals />}
-    />,
+    <>
+      <VoiceCallHost deps={() => main.deps} disclosure={disclosure} />
+      <VoiceControls
+        reducedMotion
+        approvals={() => <VoiceCallApprovals />}
+      />
+    </>,
   );
 }
 
+/** The composer's call button, as the person presses it. */
+const press = () => act(() => { voiceCall.begin(); });
+
 async function startCall() {
   renderCall();
-  fireEvent.click(await screen.findByTestId('voice-start'));
+  await press();
   await waitFor(() => expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active'));
 }
 
@@ -285,9 +292,8 @@ describe('approvals on the voice call screen', () => {
     expect(screen.getByTestId('voice-call-approvals').contains(document.activeElement)).toBe(false);
     fireEvent.click(screen.getByTestId('voice-call-hide'));
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
-    expect(screen.getByTestId('voice-show-call')).toBeInTheDocument();
     expect(main.stopSession).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('voice-show-call'));
+    act(() => { voiceCall.show(); });
     expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
   });
 
@@ -358,16 +364,20 @@ describe('approvals on the voice call screen', () => {
     expect(useChatStore.getState().agents[CHAT].pendingPermissions.map((p) => p.requestId)).toEqual(['req_1']);
   });
 
-  it('muted with the call screen hidden: the bar offers Unmute, which sends audio again without the screen', async () => {
+  it('muted with the call screen hidden: the call pill offers Unmute, which sends audio again without the screen', async () => {
+    render(<VoiceCallPill pending={0} onExpand={() => undefined} reducedMotion />);
     await startCall();
     const [track] = main.tracks();
-    expect(screen.queryByTestId('voice-unmute')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-pill')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('voice-call-mute'));
     fireEvent.click(screen.getByTestId('voice-call-hide'));
-    expect(screen.getByTestId('voice-mic-indicator')).toHaveTextContent('Microphone on, muted');
-    fireEvent.click(screen.getByTestId('voice-unmute'));
+    const unmute = screen.getByTestId('voice-call-pill-mute');
+    expect(unmute).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('voice-call-pill-muted')).toHaveTextContent('Muted');
+    fireEvent.click(unmute);
     expect(track.enabled).toBe(true);
-    expect(screen.queryByTestId('voice-unmute')).not.toBeInTheDocument();
+    expect(unmute).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('voice-call-pill-muted')).not.toBeInTheDocument();
     expect(screen.queryByTestId('voice-call-overlay')).not.toBeInTheDocument();
     expect(track.readyState).toBe('live');
     expect(main.stopSession).not.toHaveBeenCalled();
@@ -383,7 +393,7 @@ describe('approvals on the voice call screen', () => {
     expect(useChatStore.getState().agents[CHAT].pendingPermissions.map((p) => p.requestId)).toEqual(['req_1']);
   });
 
-  it('focus order: the approval card comes before the call controls, and the bar behind the screen is inert', async () => {
+  it('focus order: the approval card comes before the call controls', async () => {
     await startCall();
     const overlay = screen.getByTestId('voice-call-overlay');
     const tabbable = [...overlay.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => !el.closest('[inert]'));
@@ -391,11 +401,6 @@ describe('approvals on the voice call screen', () => {
     expect(at(card())).toBeGreaterThan(-1);
     expect(at(card())).toBeLessThan(at(screen.getByTestId('voice-call-mute')));
     expect(at(screen.getByTestId('voice-call-mute'))).toBeLessThan(at(screen.getByTestId('voice-call-hang-up')));
-    expect(screen.getByTestId('voice-bar')).toHaveAttribute('inert');
-    expect(screen.getByTestId('voice-bar').contains(screen.getByTestId('voice-stop'))).toBe(true);
-    // Shown chat: the bar is reachable again.
-    fireEvent.click(screen.getByTestId('voice-call-hide'));
-    expect(screen.getByTestId('voice-bar')).not.toHaveAttribute('inert');
   });
 
   it('a Clubhouse approval reviewed from the call screen opens its dialog above it, which takes and keeps focus', async () => {
@@ -512,7 +517,7 @@ describe('approvals on the voice call screen', () => {
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
     expect(main.stopSession).toHaveBeenCalledWith('live_1');
 
-    fireEvent.click(screen.getByTestId('voice-start'));
+    await press();
     await waitFor(() => expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active'));
     act(() => main.end({ sessionId: 'live_1', reason: 'connection_lost' }));
     expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'ended');
