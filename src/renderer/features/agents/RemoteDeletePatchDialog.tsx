@@ -74,7 +74,10 @@ function OriginalRemoteDeletePatchDialog({ host, hostName, projectId, agentId, o
   const openReview = () => {
     if (!support?.supported || !binding.current()) return;
     try { setSession(session ?? history(historyKey, { projectId, agentId })); setOpen(true); }
-    catch { setFull(true); } // telemetry-exempt: bounded local history refusal; never evict an unknown intent to admit a mutation.
+    catch {
+      // telemetry-exempt: bounded local history refusal; never evict an unknown intent to admit a mutation.
+      setFull(true);
+    }
   };
   if (!support?.supported) return null;
   return <section aria-label={`Retained-patch deletion on ${hostName}`} className="flex flex-col gap-3 border-t border-surface-0 pt-3 text-xs text-ctp-subtext1">
