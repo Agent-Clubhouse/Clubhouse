@@ -525,18 +525,29 @@ describe('generic coalesced submission ownership (#5187)', () => {
   it('retires only a refused causal activation while preserving a separate accepted submission', async () => {
     const { driver, runtime, activation, cleanup } = await setup();
     try {
-      const accepted = await runtime.sendMessage('synthetic accepted input', { source: 'user' });
+      const first = await runtime.sendMessage('synthetic first accepted input', { source: 'user' });
+      const accepted = await runtime.sendMessage('synthetic separate accepted input', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-first-accepted', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first-accepted', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-first-accepted').map((input) => input.messageId)).toEqual([first.messageId]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
       const failure = new Error('synthetic activation refused');
+      activation.mockClear();
       activation.mockRejectedValueOnce(failure);
       await expect(withFederationInput(remote, () => runtime.sendMessage('synthetic refused input', { source: 'mcp' }))).rejects.toBe(failure);
+      expect(activation).toHaveBeenCalledExactlyOnceWith(runtime.agentId, [remote]);
       expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
-      expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic accepted input' }], delivery: 'prompt' }]);
-      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([accepted.messageId]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([first.messageId, accepted.messageId]);
       driver.last.emit({ type: 'turn_started', turnId: 'synthetic-separate-accepted', data: { trigger: 'prompt' } });
       await flush();
       expect(runtime.getTurnInputs('synthetic-separate-accepted').map((input) => input.messageId)).toEqual([accepted.messageId]);
       driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-separate-accepted', data: { stopReason: 'end_turn' } });
       await flush();
+      expectDelivery(driver, ['synthetic first accepted input', 'synthetic separate accepted input'], [
+        ['turn_started', 'synthetic-first-accepted'], ['turn_ended', 'synthetic-first-accepted'],
+        ['turn_started', 'synthetic-separate-accepted'], ['turn_ended', 'synthetic-separate-accepted'],
+      ]);
       expect(runtime.hasPendingWork()).toBe(false);
       expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
     } finally { await cleanup(); }
