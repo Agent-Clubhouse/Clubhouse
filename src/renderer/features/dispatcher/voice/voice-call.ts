@@ -77,6 +77,8 @@ export class VoiceCall {
   private offMode: (() => void) | null = null;
   private offWords: (() => void) | null = null;
 
+  private offFinalWords: (() => void) | null = null;
+
   constructor(private readonly deps: VoiceCallDeps) {}
 
   getState = (): VoiceCallState => this.state;
@@ -88,6 +90,8 @@ export class VoiceCall {
 
   async start(): Promise<void> {
     if (this.state.phase !== 'idle') return;
+    this.offFinalWords?.();
+    this.offFinalWords = null;
     const generation = ++this.generation;
     this.set({ phase: 'starting', error: null, muted: false, heard: [] });
     // A session can end before its id has come back to this window: remember those.
@@ -210,17 +214,30 @@ export class VoiceCall {
     }
     this.peer = null;
     this.deps.playRemote(null);
-    if (tellMain && wasActive) this.tellMainToStop(this.sessionId ?? undefined);
+    if (tellMain && wasActive) {
+      const sessionId = this.sessionId;
+      // Main flushes pending words before acknowledging stop. Media is already
+      // off, but keep this session's final words available on the ended screen.
+      const off = sessionId === null ? undefined : this.deps.onTranscriptChanged?.((changed) => {
+        if (changed.sessionId === sessionId) this.set({ heard: changed.turns });
+      });
+      this.offFinalWords = off ?? null;
+      void this.tellMainToStop(sessionId ?? undefined).then(() => {
+        off?.();
+        if (this.offFinalWords === off) this.offFinalWords = null;
+      });
+    }
     this.sessionId = null;
     this.set({ phase: 'idle', micLive: false, muted: false, error, mode: 'active', remote: null });
   }
 
   /** Never throws, even if the bridge to main is already gone. */
-  private tellMainToStop(sessionId?: string): void {
+  private tellMainToStop(sessionId?: string): Promise<void> {
     try {
-      void Promise.resolve(this.deps.stopSession(sessionId)).catch((): void => undefined);
+      return Promise.resolve(this.deps.stopSession(sessionId)).catch((): void => undefined);
     } catch {
       // telemetry-exempt: the bridge to main is gone with the window; main ends the session on window close.
+      return Promise.resolve();
     }
   }
 

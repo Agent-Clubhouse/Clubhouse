@@ -102,9 +102,43 @@ describe('starting a call', () => {
     expect(call.getState().heard).toEqual(turns('Hello again.'));
     call.stop();
     expect(call.getState().heard).toEqual(turns('Hello again.'));
-    expect(main.wordsListeners.size).toBe(0);
+    await vi.waitFor(() => expect(main.wordsListeners.size).toBe(0));
     void call.start();
     expect(call.getState().heard).toEqual([]);
+    call.stop();
+  });
+
+  it('keeps the final pending transcript after a renderer end until main acknowledges stop', async () => {
+    const { call, main } = await liveCall();
+    const turns = [{ seq: 0, speaker: 'person' as const, at: 1, text: 'The final short turn.' }];
+    let acknowledge: () => void = () => undefined;
+    main.stopSession.mockImplementationOnce(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
+    main.peers[0].fail();
+    expectAllOff(main, call);
+    main.words({ sessionId: 'live_other', turns });
+    expect(call.getState().heard).toEqual([]);
+    main.words({ sessionId: 'live_1', turns });
+    expect(call.getState().heard).toEqual(turns);
+    acknowledge();
+    await vi.waitFor(() => expect(main.wordsListeners.size).toBe(0));
+    main.words({ sessionId: 'live_1', turns: [] });
+    expect(call.getState().heard).toEqual(turns);
+  });
+
+  it('ignores a previous call flush and acknowledgment after starting another call', async () => {
+    const { call, main } = await liveCall();
+    let acknowledge: () => void = () => undefined;
+    main.stopSession.mockImplementationOnce(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
+    call.stop();
+    main.startSession.mockResolvedValueOnce({ ok: true, sessionId: 'live_2', answerSdp: FAKE_ANSWER });
+    await call.start();
+    main.words({ sessionId: 'live_1', turns: [{ seq: 0, speaker: 'person', at: 1, text: 'Old words' }] });
+    expect(call.getState().heard).toEqual([]);
+    acknowledge();
+    await Promise.resolve();
+    expect(main.wordsListeners.size).toBe(1);
+    main.words({ sessionId: 'live_2', turns: [{ seq: 0, speaker: 'person', at: 2, text: 'New words' }] });
+    expect(call.getState().heard[0].text).toBe('New words');
     call.stop();
   });
 
