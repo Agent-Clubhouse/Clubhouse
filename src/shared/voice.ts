@@ -53,9 +53,22 @@ export function isVoiceKeyStatus(value: unknown): value is VoiceKeyStatus {
  * the disclosure, the settings section, the end messages, the usage meter
  * and the voice model's instructions read them.
  */
+/** One voice a backend can speak in. `detail` only where its maker documents one. */
+export interface VoiceOption {
+  id: string;
+  label?: string;
+  detail?: string;
+}
+
 export interface VoiceBackendInfo {
+  /** A stable id for the backend, saved as the person's choice of provider. */
+  id: string;
   /** The backend's own name, as its maker writes it. */
   label: string;
+  /** The voices it can speak in, in its maker's order. Fixed for a session once it starts. */
+  voices: readonly VoiceOption[];
+  /** The voice used when none is chosen, or the chosen one is no longer offered. One of `voices`. */
+  defaultVoice: string;
   /** Who runs the backend and bills for it, as the person knows them. */
   provider: string;
   /** Who hears the person's audio. */
@@ -91,12 +104,68 @@ export interface VoiceBackendInfo {
 }
 
 /**
+ * GPT-Live 1.1's built-in voices: exactly the `session.audio.output.voice`
+ * names in the create-session reference, in its order
+ * (https://developers.openai.com/api/reference/resources/live/methods/create/,
+ * read 2026-12-07; "Defaults to `marin` and cannot change after startup").
+ * Details are language · regional influence · presentation, only for the 28
+ * voices in the "Voice options" table of
+ * https://developers.openai.com/api/docs/guides/live-conversations (read
+ * 2026-12-07). The other ten are not described there, so they have none.
+ */
+const voice = (id: string, detail?: string, label?: string): VoiceOption =>
+  Object.freeze({ id, ...(label && { label }), ...(detail && { detail }) });
+export const GPT_LIVE_VOICES: readonly VoiceOption[] = Object.freeze([
+  voice('alloy'),
+  voice('ash'),
+  voice('ballad'),
+  voice('beacon', 'English · Filipino · masculine'),
+  voice('bossa', 'Portuguese · Brazilian · feminine'),
+  voice('brise', 'French · feminine'),
+  voice('calandria', 'Spanish · Argentine · feminine'),
+  voice('cedar'),
+  voice('cinder', 'English · Southern U.S. · masculine'),
+  voice('compas', 'Spanish · Argentine · masculine', 'compás'),
+  voice('coral'),
+  voice('delta', 'English · Southern U.S. · feminine'),
+  voice('destello', 'Spanish · Mexican · masculine'),
+  voice('echo'),
+  voice('flitz', 'German · masculine'),
+  voice('gleam', 'English · North American · feminine'),
+  voice('halo', 'English · British · feminine'),
+  voice('harema', 'Japanese · feminine'),
+  voice('hornero', 'Spanish · Argentine · masculine'),
+  voice('juni', 'German · feminine'),
+  voice('luciernaga', 'Spanish · Mexican · feminine', 'luciérnaga'),
+  voice('marin'),
+  voice('meridian', 'English · North American · masculine'),
+  voice('nira', 'Hindi · feminine'),
+  voice('noeul', 'Korean · feminine'),
+  voice('nuri', 'German · feminine'),
+  voice('pearl', 'English · Australian · feminine'),
+  voice('quartz', 'English · Australian · feminine'),
+  voice('ripple', 'English · Australian · masculine'),
+  voice('sage'),
+  voice('shida', 'Japanese · masculine'),
+  voice('shimmer'),
+  voice('sillage', 'French · masculine'),
+  voice('stone', 'English · Irish · masculine'),
+  voice('tempo', 'Portuguese · Brazilian · masculine'),
+  voice('verse'),
+  voice('vesper', 'English · British · masculine'),
+  voice('willow', 'English · Irish · feminine'),
+]);
+
+/**
  * GPT-Live. Prices are used only to estimate cost for display; nothing stops
  * on them. 60 s is the most quiet GPT-Live allows before standby. "Delegate
  * to the client" is GPT-Live's client delegation (session.delegation.created).
  */
 export const GPT_LIVE_DESCRIPTOR: VoiceBackendInfo = Object.freeze({
+  id: 'gpt-live',
   label: 'GPT-Live',
+  voices: GPT_LIVE_VOICES,
+  defaultVoice: 'marin',
   provider: 'OpenAI',
   audioRecipient: 'OpenAI',
   keySource: Object.freeze({ source: 'env' as const, name: VOICE_KEY_ENV_NAME }),
@@ -130,6 +199,12 @@ export interface VoiceUsageToday {
   minutes: number;
   /** Estimated cost in US dollars at VOICE_BACKEND's rates. */
   dollars: number;
+}
+
+/** "12 min, about $0.84": none at all is "0 min", any use under a minute is "<1 min". */
+export function formatVoiceUsage(usage: VoiceUsageToday): string {
+  const minutes = usage.minutes > 0 && usage.minutes < 0.5 ? '<1 min' : `${Math.round(usage.minutes)} min`;
+  return `${minutes}, about $${usage.dollars.toFixed(2)}`;
 }
 
 export function isVoiceUsageToday(value: unknown): value is VoiceUsageToday {
@@ -225,4 +300,88 @@ export function isVoiceSessionEnded(value: unknown): value is VoiceSessionEnded 
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
   return Object.keys(v).length === 2 && isString(v.sessionId) && (VOICE_END_REASONS as readonly unknown[]).includes(v.reason);
+}
+
+/** Whether a live call is talking or waiting quietly in the backend's cheaper standby. */
+export const VOICE_MODES = ['active', 'standby'] as const;
+export type VoiceMode = (typeof VOICE_MODES)[number];
+
+/** Sent to the window that started a session when the backend moves it between active and standby. */
+export interface VoiceModeChanged {
+  sessionId: string;
+  mode: VoiceMode;
+}
+
+export function isVoiceModeChanged(value: unknown): value is VoiceModeChanged {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return Object.keys(v).length === 2 && isString(v.sessionId) && (VOICE_MODES as readonly unknown[]).includes(v.mode);
+}
+
+/** The voice to use: the chosen one if the backend still offers it, otherwise its default. */
+export function resolveVoice(info: Pick<VoiceBackendInfo, 'voices' | 'defaultVoice'>, chosen: string | null | undefined): string {
+  return chosen && info.voices.some((v) => v.id === chosen) ? chosen : info.defaultVoice;
+}
+
+/** One voice provider this build can use, as Dispatcher settings shows it. */
+export interface VoiceProviderStatus {
+  id: string;
+  label: string;
+  provider: string;
+  activePerMin: number;
+  keySource: VoiceKeySource;
+  key: 'found' | 'missing';
+  voices: readonly VoiceOption[];
+  defaultVoice: string;
+  /** The voice the next call uses with this provider: the saved choice, or the default. */
+  voice: string;
+}
+
+/** Voice in Dispatcher settings: whether it can run, the providers this build has, and the choices. */
+export interface VoiceSettingsState {
+  /** The experimental flag. */
+  enabled: boolean;
+  disclosureAccepted: boolean;
+  /** The provider the next call uses. One of `providers`. */
+  provider: string;
+  providers: VoiceProviderStatus[];
+}
+
+/** A change to the saved choice: a provider, and optionally that provider's voice. */
+export interface VoiceChoiceUpdate {
+  provider: string;
+  voice?: string;
+}
+
+const VOICE_TOKEN = /^[a-z0-9_-]{1,64}$/;
+
+export function isVoiceChoiceUpdate(value: unknown): value is VoiceChoiceUpdate {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  const keys = Object.keys(v);
+  return keys.every((k) => k === 'provider' || k === 'voice')
+    && typeof v.provider === 'string' && VOICE_TOKEN.test(v.provider)
+    && (v.voice === undefined || (typeof v.voice === 'string' && VOICE_TOKEN.test(v.voice)));
+}
+
+/** The longest a voice sample plays: main ends its session by then. */
+export const VOICE_SAMPLE_MAX_MS = 5_000;
+
+export const VOICE_SAMPLE_ERROR_CODES = ['off', 'no_key', 'disclosure', 'busy', 'call_active', 'bad_offer', 'failed'] as const;
+export type VoiceSampleErrorCode = (typeof VOICE_SAMPLE_ERROR_CODES)[number];
+
+/** What Play sample answers: the media answer for a short session that main ends within `maxMs`, or why not. */
+export type VoiceSampleResult =
+  | { ok: true; sampleId: string; answerSdp: string; maxMs: number }
+  | { ok: false; code: VoiceSampleErrorCode; message: string };
+
+export function isVoiceSampleResult(value: unknown): value is VoiceSampleResult {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  if (v.ok === true) {
+    return Object.keys(v).length === 4 && isString(v.sampleId) && isString(v.answerSdp)
+      && typeof v.maxMs === 'number' && v.maxMs > 0 && v.maxMs <= VOICE_SAMPLE_MAX_MS;
+  }
+  return v.ok === false && Object.keys(v).length === 3 && isString(v.message)
+    && (VOICE_SAMPLE_ERROR_CODES as readonly unknown[]).includes(v.code);
 }

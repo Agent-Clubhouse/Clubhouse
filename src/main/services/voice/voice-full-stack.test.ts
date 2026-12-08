@@ -349,6 +349,15 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, 'Added it and started an agent.']));
   });
 
+  it('the voice chosen in settings reaches OpenAI at create; with none chosen, marin', async () => {
+    await startCall();
+    expect((JSON.parse(fetchMock.mock.calls[0][1].body as string) as { session: { audio: unknown } }).session.audio).toEqual({ output: { voice: 'marin' } });
+    await stopVoiceSession();
+    disk.set('voice-settings.json', { provider: 'gpt-live', voices: { 'gpt-live': 'cedar' } });
+    await startCall();
+    expect((JSON.parse(fetchMock.mock.calls[1][1].body as string) as { session: { audio: unknown } }).session.audio).toEqual({ output: { voice: 'cedar' } });
+  });
+
   it('what GPT-Live answered on its own reaches the Dispatcher as context with the next message, once', async () => {
     await startCall();
     const socket = openai.sockets[0];

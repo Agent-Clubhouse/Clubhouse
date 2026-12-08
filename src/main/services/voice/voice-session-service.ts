@@ -13,16 +13,19 @@
  * Voice won't start unless the Dispatcher is on and its chat agent is
  * running, since everything voice does goes through that chat.
  */
-import type { VoiceBackendInfo, VoiceEndReason, VoiceMediaOffer, VoiceSessionEnded, VoiceUsageToday } from '../../../shared/voice';
+import type { VoiceBackendInfo, VoiceEndReason, VoiceMediaOffer, VoiceModeChanged, VoiceSessionEnded, VoiceUsageToday } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceEnabled } from './voice-credentials';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
-import { selectedVoiceBackend } from './voice-backends';
+import { selectedVoice, selectedVoiceBackend } from './voice-backends';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { ConsentArbiter } from './consent-arbiter';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
+import { stopVoiceSample } from './voice-preview';
+import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
+import { reserveVoiceCall } from './voice-reservation';
 import { followCall } from './voice-call-log';
 
 const NS = 'voice:bridge';
@@ -70,6 +73,7 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
     'Avoid repeated acknowledgments.',
     'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
+    CALL_GREETING_INSTRUCTION,
   ].join(' ');
 }
 
@@ -100,6 +104,8 @@ interface Active {
   callLog: ReturnType<typeof followCall>;
   /** Set once, by whichever end comes first. */
   ended: boolean;
+  release: () => void;
+  stopping?: boolean;
 }
 
 let active: Active | null = null;
@@ -112,6 +118,14 @@ const endedListeners = new Set<(ended: VoiceSessionEnded) => void>();
 export function onVoiceSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void {
   endedListeners.add(listener);
   return () => { endedListeners.delete(listener); };
+}
+
+const modeListeners = new Set<(changed: VoiceModeChanged) => void>();
+
+/** Told when the live session moves between active and standby, until it ends. Display only. */
+export function onVoiceSessionMode(listener: (changed: VoiceModeChanged) => void): () => void {
+  modeListeners.add(listener);
+  return () => { modeListeners.delete(listener); };
 }
 
 let usageDeps: VoiceUsageDeps = {};
@@ -133,6 +147,7 @@ function ended(current: Active, reason: VoiceEndReason): void {
   // Stored in the background: the end never waits for the log or its summary.
   current.callLog.onEnded(reason);
   if (active === current) active = null;
+  if (!current.stopping && !starting) current.release();
   for (const listener of endedListeners) {
     try { listener({ sessionId: current.session.id, reason }); } catch (err) {
       // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
@@ -155,14 +170,20 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   const port = createDispatcherPort();
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
   if (!isVoiceDisclosureAccepted()) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
+  const release = reserveVoiceCall();
+  if (!release) throw new VoiceServiceError('busy', 'Voice is already on.');
   starting = true;
   cancelStart = false;
-  const backend = backendOverride ?? selectedVoiceBackend();
   try {
+    const backend = backendOverride ?? selectedVoiceBackend();
+    // A call ends any voice test first: never two billed sessions at once.
+    await stopVoiceSample();
+    if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
     // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
     const session = await backend.create(media as VoiceMediaOffer, {
       instructions: voiceInstructions(backend.info, port.displayName()),
       idleTimeoutS: backend.info.standbyAfterS,
+      voice: selectedVoice(backend.info),
     });
     // Billing starts when the session is created, so the meter does too. A call
     // left in standby ends the way Stop does, with its own reason.
@@ -187,11 +208,16 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       call: { callId: session.id, startedAt: callLog.startedAt },
       consent,
     });
-    const current: Active = { session, bridge, consent, meter, callLog, ended: false };
+    const current: Active = { session, bridge, consent, meter, callLog, ended: false, release };
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
-      if (event.type === 'mode') meter.setMode(event.mode);
+      if (event.type !== 'mode') return;
+      meter.setMode(event.mode);
+      // The owner window hears the mode for its overlay; never once the session has ended.
+      if (!current.ended) for (const listener of modeListeners) {
+        try { listener({ sessionId: session.id, mode: event.mode }); } catch { /* telemetry-exempt: display only; the call goes on. */ }
+      }
     });
     session.onClosed((closed) => {
       appLog(NS, 'info', 'Voice session ended', { meta: { reason: closed.reason, seconds: closed.seconds } });
@@ -207,6 +233,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     return { sessionId: session.id, answerSdp: session.answerSdp };
   } finally {
     starting = false;
+    if (!active) release();
   }
 }
 
@@ -222,9 +249,14 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
     return;
   }
   if (sessionId !== undefined && current.session.id !== sessionId) return;
+  current.stopping = true;
   ended(current, reason);
-  await current.bridge.stop();
-  await current.session.close();
+  try {
+    await current.bridge.stop();
+    await current.session.close();
+  } finally {
+    current.release();
+  }
 }
 
 /** After settings are saved: voice ends if its flag or the Dispatcher was turned off. */

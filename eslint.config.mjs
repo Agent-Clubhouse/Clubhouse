@@ -479,4 +479,59 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // The same boundary for the renderer's voice call (the controls, the call
+    // screen and its meter): nothing there imports an answer path or names an
+    // answer method. Approval cards on the call screen come from the
+    // Dispatcher view (VoiceCallApprovals, outside this folder), answered by a
+    // click. Renderer code indexes arrays and reaches window, so the
+    // main-process rules on computed members and globals don't apply here; the
+    // repo-wide className rules are repeated because this block replaces them.
+    files: ['src/renderer/features/dispatcher/voice/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.ts', '**/*.test.tsx', '**/__tests__/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: VOICE_FORBIDDEN_IMPORT_REGEX,
+              message: 'Voice must not reach an approval, grant, permission or question-answer path: only a person answers those.',
+            },
+            {
+              group: ['@opentelemetry/*', '@azure/monitor-opentelemetry-exporter'],
+              message: 'Use tel/ATTR from src/main/telemetry instead of the OpenTelemetry API directly.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: `Identifier[name=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
+        },
+        {
+          selector: `Literal[value=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
+        },
+        {
+          selector: `TemplateElement[value.cooked=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
+        },
+        {
+          selector: `Identifier[name=/^(RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$/]`,
+          message: 'Voice must not use the permission or question answer channels.',
+        },
+        {
+          selector: "JSXAttribute[name.name='className'][value.value=/\\bz-modal\\b/]",
+          message: 'Use <Modal> from src/renderer/components/Modal.tsx instead of a bespoke fixed overlay with z-modal.',
+        },
+        {
+          selector: "JSXAttribute[name.name='className'][value.value=/text-\\[10px\\]/]",
+          message: 'Use text-xs (12px) instead of text-[10px] — WCAG minimum font-size requirement.',
+        },
+      ],
+    },
+  },
 );

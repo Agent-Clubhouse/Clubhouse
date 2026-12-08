@@ -1,6 +1,9 @@
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC } from '../shared/ipc-channels';
-import type { VoiceKeyStatus, VoiceMediaOffer, VoiceMicStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult, VoiceUsageToday } from '../shared/voice';
+import {
+  isVoiceModeChanged, type VoiceChoiceUpdate, type VoiceKeyStatus, type VoiceMediaOffer, type VoiceMicStatus, type VoiceModeChanged,
+  type VoicePrepareResult, type VoiceSampleResult, type VoiceSessionEnded, type VoiceSettingsState, type VoiceStartResult, type VoiceUsageToday,
+} from '../shared/voice';
 
 /**
  * Experimental voice with the Dispatcher. No call takes or returns a key: a
@@ -31,10 +34,31 @@ export const voice = {
     /** After a refused microphone: which gate refused it. */
     micStatus: (): Promise<VoiceMicStatus> =>
       ipcRenderer.invoke(IPC.VOICE.MIC_STATUS),
+    /** Voice in Dispatcher settings: providers, keys found or missing, voices and the saved choices. */
+    getSettings: (): Promise<VoiceSettingsState> =>
+      ipcRenderer.invoke(IPC.VOICE.GET_SETTINGS),
+    /** Save a provider, and optionally its voice. Ids only, rebuilt here; main checks both are offered. */
+    saveChoice: (update: VoiceChoiceUpdate): Promise<VoiceSettingsState> =>
+      ipcRenderer.invoke(IPC.VOICE.SAVE_CHOICE, update?.voice === undefined
+        ? { provider: String(update?.provider) }
+        : { provider: String(update.provider), voice: String(update.voice) }),
+    /** Test this voice, from a click only: a short session main ends within its maxMs. Only the media offer crosses. */
+    playSample: (media: VoiceMediaOffer): Promise<VoiceSampleResult> =>
+      ipcRenderer.invoke(IPC.VOICE.PLAY_SAMPLE, { transport: 'webrtc', offerSdp: String(media?.offerSdp) }),
+    stopSample: (sampleId: string): Promise<void> =>
+      ipcRenderer.invoke(IPC.VOICE.STOP_SAMPLE, String(sampleId)),
     onSessionEnded: (callback: (ended: VoiceSessionEnded) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, ended: VoiceSessionEnded) => callback(ended);
       ipcRenderer.on(IPC.VOICE.SESSION_ENDED, listener);
       return () => { ipcRenderer.removeListener(IPC.VOICE.SESSION_ENDED, listener); };
+    },
+    /** This window's live session moved between active and standby. Anything malformed is dropped. */
+    onModeChanged: (callback: (changed: VoiceModeChanged) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, changed: unknown) => {
+        if (isVoiceModeChanged(changed)) callback({ sessionId: changed.sessionId, mode: changed.mode });
+      };
+      ipcRenderer.on(IPC.VOICE.MODE_CHANGED, listener);
+      return () => { ipcRenderer.removeListener(IPC.VOICE.MODE_CHANGED, listener); };
     },
     /** The voice flag was saved, in any window. */
     onFlagChanged: (callback: (enabled: boolean) => void): (() => void) => {

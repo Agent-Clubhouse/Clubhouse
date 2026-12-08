@@ -1042,6 +1042,8 @@ export const IPC = {
     STOP_SESSION: 'voice:stop-session',
     /** Main → the window that started it: the session ended (VoiceSessionEnded). */
     SESSION_ENDED: 'voice:session-ended',
+    /** Main → the window that started it: the live session moved between active and standby (VoiceModeChanged). Never after it ends. */
+    MODE_CHANGED: 'voice:mode-changed',
     /** Main → every window: the voice flag was saved, on or off (a boolean). */
     FLAG_CHANGED: 'voice:flag-changed',
     /** Whether the voice disclosure was accepted for its current text. Answers a boolean. */
@@ -1058,6 +1060,14 @@ export const IPC = {
     GET_USAGE: 'voice:get-usage',
     /** After a refused microphone: which gate refused it (VoiceMicStatus). Takes nothing. */
     MIC_STATUS: 'voice:mic-status',
+    /** Voice in Dispatcher settings (VoiceSettingsState): flag, disclosure, providers, keys found or missing, voices, choices. Takes nothing. */
+    GET_SETTINGS: 'voice:get-settings',
+    /** Renderer → main: a VoiceChoiceUpdate (provider ids and voice ids only). Answers the new VoiceSettingsState. */
+    SAVE_CHOICE: 'voice:save-choice',
+    /** Renderer → main, from a click on Play sample: a media offer. Answers a VoiceSampleResult; main ends it within VOICE_SAMPLE_MAX_MS. */
+    PLAY_SAMPLE: 'voice:play-sample',
+    /** Renderer → main: end the sample this window started, by its id. */
+    STOP_SAMPLE: 'voice:stop-sample',
   },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',

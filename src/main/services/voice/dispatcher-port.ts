@@ -23,7 +23,7 @@ import type { ChatEvent, ContentBlock, MessageDelivery } from '../../../shared/c
 import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
-import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
+import { dispatcherDisplayName, getDispatcherPersonality, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
 import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
 import { personWaitingCount } from '../person-waiting';
 
@@ -51,6 +51,12 @@ export interface VoiceDispatcherPort {
   available(): boolean;
   /** The name the person gave the Dispatcher (cleaned), or its default name. Read-only; the voice speaks as it. */
   displayName(): string;
+  /**
+   * The personality the person set for the Dispatcher: its preset, and the
+   * text it is told (the person's own words for Custom). Read-only; Test this
+   * voice speaks in it.
+   */
+  personality(): { preset: string; text: string };
   /**
    * Send the person's words to the Dispatcher's chat agent. Queued behind the
    * current turn, never steered into it, while a turn runs or anything waits
@@ -121,6 +127,10 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     },
     displayName() {
       return dispatcherDisplayName('chat');
+    },
+    personality() {
+      const { preset, text } = getDispatcherPersonality();
+      return { preset, text };
     },
     async sendVoiceMessage(text) {
       // Checked on every message: the Dispatcher can be turned off mid-call.

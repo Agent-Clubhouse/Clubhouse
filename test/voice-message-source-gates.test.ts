@@ -8,7 +8,8 @@
  *   recording sent files (chat-sent-files) and clearing an agent's chain
  *   (app-event-bus);
  * - 'voice' is compared only to display it (message-routing shows the words
- *   as the person's), to match it (the bridge finds its own message) or to
+ *   as the person's; the call screen lists them in its transcript), to match
+ *   it (the bridge finds its own message) or to
  *   refuse it (a helper's question; news on a voice call), or to put the
  *   voice call transcript as context in front of a person's message. None
  *   grants anything.
@@ -66,6 +67,8 @@ const REVIEWED: Record<string, number> = {
   'src/shared/chat/message-routing.ts === group_project': 2,
   'src/shared/chat/message-routing.ts === shoulder_tap': 1,
   'src/shared/chat/message-routing.ts === mission': 1,
+  // Display only: the voice call screen lists this call's spoken messages in its transcript. Grants nothing.
+  'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice': 1,
   // MCP notices batch together; nothing about the person.
   'src/main/services/agent-runtime/chat-runtime.ts === mcp': 2,
   // Not message sources: sound packs, agent-default provenance and library asset sources.
@@ -207,6 +210,7 @@ describe('message-source gates', () => {
       'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === voice',
       'src/main/services/voice/dispatcher-bridge.ts !== voice',
       'src/main/services/voice/dispatcher-port.ts has voice',
+      'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice',
       'src/shared/chat/message-routing.ts === voice',
     ]);
   }, 20_000); // parses and lints every candidate source file in one ESLint run

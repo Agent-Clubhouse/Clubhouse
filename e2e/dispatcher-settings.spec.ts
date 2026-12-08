@@ -11,8 +11,8 @@ import { addProject } from './smoke-helpers';
 /**
  * Settings › Dispatcher (#3046), over a fake `claude` that is never started,
  * so no tokens are spent:
- * - one page: Identity, Behavior, Connected agents and Reset, with no model,
- *   context, access or "runs in" fields;
+ * - one page: Identity, Voice (turned off here), Behavior, Connected agents,
+ *   Scribe and Reset, with no model, context, access or "runs in" fields;
  * - a new name reaches both of its records and its sidebar row;
  * - a personality preset fills the text, saves to its settings and reaches
  *   its chat's instructions; an edit reads as Custom;
@@ -113,7 +113,10 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
 
   await openDispatcherSettings(w);
   const page = w.locator('[data-testid="dispatcher-settings"]');
-  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Behavior', 'Connected agents', 'Scribe', 'Reset']);
+  // Voice shows whenever the Dispatcher is on, whatever its own flag. This launch leaves the
+  // voice flag unset, so the section says it is turned off rather than hiding.
+  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Voice', 'Behavior', 'Connected agents', 'Scribe', 'Reset']);
+  await expect(page.locator('[data-testid="voice-unavailable"]')).toHaveAttribute('data-reason', 'off');
   for (const gone of ['#dispatcher-cli', '#dispatcher-context', '#dispatcher-access', '#dispatcher-runtime']) {
     await expect(page.locator(gone)).toHaveCount(0);
   }
