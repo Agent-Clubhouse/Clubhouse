@@ -181,4 +181,23 @@ describe('CosmicIndicatorV2 component', () => {
       setSrc.mockRestore();
     }
   });
+
+  it('retains an already-loaded local avatar image across contrast/theme changes without reloading', () => {
+    const loaded: string[] = [];
+    const setSrc = vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLImageElement, v: string) {
+      loaded.push(v);
+      this.onload?.(new Event('load'));
+    });
+    try {
+      const pic = 'data:image/png;base64,iVBORw0KGgo=';
+      const { rerender, unmount } = render(<CosmicIndicatorV2 {...baseProps} picture={pic} highContrast={false} />);
+      expect(loaded).toEqual([pic]);
+      // Switching contrast/theme must reuse the loaded Image without clearing and reloading src.
+      rerender(<CosmicIndicatorV2 {...baseProps} picture={pic} highContrast />);
+      expect(loaded).toEqual([pic]);
+      unmount();
+    } finally {
+      setSrc.mockRestore();
+    }
+  });
 });

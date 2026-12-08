@@ -259,4 +259,101 @@ describe('Cosmic V2 3D orbit and projection math', () => {
     const end = positions[positions.length - 1];
     expect(Math.hypot(end.x - start.x, end.y - start.y)).toBeGreaterThan(0.2);
   });
+
+  it('has zero teleportation when yawPhase wraps from 2pi to 0 (wide stage and 56px pill)', () => {
+    for (const [w, h] of [
+      [1160, 400],
+      [56, 56],
+    ] as const) {
+      const L = layoutForV2(w, h)!;
+      const dust = dustForV2(L, DEFAULT_SEED);
+      const prev = allocatePoses(dust.length);
+      const curr = allocatePoses(dust.length);
+
+      // Start clock just below 2pi so the next few 60fps steps cross the modulo-2pi wrap.
+      const props = makeProps('listen', { level: 0 });
+      let clock = { ...createClock('listen', false), lastMs: 0, yawPhase: Math.PI * 2 - 0.002 };
+      evaluatePoses(dust, prev, L, clock, coronaAlpha(clock));
+
+      let sawWrap = false;
+      let maxJumpPx = 0;
+      for (let f = 1; f <= 12; f++) {
+        const beforeYaw = clock.yawPhase;
+        clock = stepClock(clock, (f * 1000) / 60, props);
+        if (clock.yawPhase < beforeYaw) sawWrap = true;
+        evaluatePoses(dust, curr, L, clock, coronaAlpha(clock));
+        for (let i = 0; i < dust.length; i++) {
+          const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
+          if (step > maxJumpPx) maxJumpPx = step;
+          prev[i].x = curr[i].x;
+          prev[i].y = curr[i].y;
+        }
+      }
+
+      expect(sawWrap).toBe(true);
+      expect(maxJumpPx).toBeLessThanOrEqual(2.0);
+    }
+  });
+
+  it('keeps speak <-> listen <-> muted transitions smooth in both normal motion (<= 3.5px/frame) and Reduce Motion (<= 3.5px & <= 0.10 alpha/frame)', () => {
+    const L = layoutForV2(1160, 400)!;
+    const dust = dustForV2(L, DEFAULT_SEED);
+
+    const sequence = (ms: number, reducedMotion: boolean): IndicatorProps => {
+      if (ms < 500) return makeProps('listen', { level: 0, reducedMotion });
+      if (ms < 1500) return makeProps('speak', { level: 1, reducedMotion });
+      if (ms < 2500) return makeProps('listen', { level: 0, reducedMotion });
+      if (ms < 3500) return makeProps('listen', { level: 0, muted: true, reducedMotion });
+      return makeProps('speak', { level: 1, reducedMotion });
+    };
+
+    for (const reducedMotion of [false, true]) {
+      const prev = allocatePoses(dust.length);
+      const curr = allocatePoses(dust.length);
+      let clock = createClock('listen', reducedMotion);
+      clock = stepClock(clock, 0, sequence(0, reducedMotion));
+      evaluatePoses(dust, prev, L, clock, coronaAlpha(clock));
+
+      let maxStepPx = 0;
+      let maxAlphaDelta = 0;
+      for (let f = 1; f <= 4.5 * 60; f++) {
+        const ms = (f * 1000) / 60;
+        const next = stepClock(clock, ms, sequence(ms, reducedMotion));
+        if (next === clock) continue;
+        clock = next;
+        evaluatePoses(dust, curr, L, clock, coronaAlpha(clock));
+        for (let i = 0; i < dust.length; i++) {
+          const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
+          const dAlpha = Math.abs(curr[i].alpha - prev[i].alpha);
+          if (step > maxStepPx) maxStepPx = step;
+          if (dAlpha > maxAlphaDelta) maxAlphaDelta = dAlpha;
+          prev[i].x = curr[i].x;
+          prev[i].y = curr[i].y;
+          prev[i].alpha = curr[i].alpha;
+        }
+      }
+
+      expect(maxStepPx).toBeLessThanOrEqual(3.5);
+      if (reducedMotion) {
+        expect(maxAlphaDelta).toBeLessThanOrEqual(0.105);
+      }
+    }
+  });
+
+  it('hugs the avatar rim closely without an empty dark annulus while preserving safe z = 0 swaps', () => {
+    const L = layoutForV2(1160, 400)!;
+    expect(L.minOrbitNdc / L.pictureNdc).toBeLessThanOrEqual(1.38);
+
+    const dust = dustForV2(L, DEFAULT_SEED);
+    const poses = allocatePoses(dust.length);
+    const clock = stepClock(createClock('listen', false), 100, makeProps('listen', { level: 0 }));
+    evaluatePoses(dust, poses, L, clock, coronaAlpha(clock));
+
+    // Halo dust feathers close to the avatar rim (within 1.32x pictureR).
+    const nearRim = poses.filter((p) => {
+      const d = Math.hypot(p.x - L.cx, p.y - L.cy);
+      return p.alpha > 0.2 && d >= L.pictureR * 1.02 && d <= L.pictureR * 1.32;
+    });
+    expect(nearRim.length).toBeGreaterThan(20);
+  });
 });

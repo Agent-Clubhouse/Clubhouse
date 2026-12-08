@@ -17,10 +17,10 @@ import { MAX_DPR } from '../indicator/indicator-resources';
 export const COSMIC_V2_CONTRACT_VERSION = 'cosmic-v2-0605';
 
 /** Maximum in-plane curl + swarm push in isotropic NDC (clamped per mote). */
-export const MAX_PLANE_PUSH_NDC = 0.028;
+export const MAX_PLANE_PUSH_NDC = 0.024;
 
-/** Maximum sprite radius in NDC for inner/crossing motes at small sizes. */
-export const MAX_INNER_SPRITE_NDC = 0.05;
+/** Maximum base emitter sprite radius in CSS px at desktop scale (used to derive swap-safe minOrbitNdc). */
+export const MAX_INNER_SPRITE_PX = 3.6;
 
 /** Minimum radial scale the cloud ever reaches (v1 cloudScale listen = 0.94). */
 export const MIN_CLOUD_SCALE = 0.94;
@@ -58,12 +58,12 @@ export interface IndicatorV2Layout {
   unit: number;
   /** Horizontal half-extent in isotropic NDC (rx / unit, capped at MAX_WIDE_REACH). */
   maxReachX: number;
-  /** Vertical half-extent in isotropic NDC (ry / unit, capped at MAX_WIDE_REACH). */
-  maxReachY: number;
   /** Avatar disc radius in CSS px (~56–60 px on desktop stage, ~11–12 px on 56 px pill). */
   pictureR: number;
   /** Avatar disc radius in isotropic NDC (pictureR / unit). */
   pictureNdc: number;
+  /** Actual worst-case inner/halo sprite radius in isotropic NDC (derived from pixel size scale). */
+  maxInnerSpriteNdc: number;
   /**
    * Minimum 3D orbit radius in isotropic NDC so z = 0 node crossings always occur
    * strictly outside pictureR + sprite radius + max in-plane push.
@@ -90,7 +90,6 @@ export function layoutForV2(width: number, height: number): IndicatorV2Layout | 
   const ry = 0.46 * h;
   const unit = Math.min(rx, ry);
   const maxReachX = Math.min(MAX_WIDE_REACH, rx / unit);
-  const maxReachY = Math.min(MAX_WIDE_REACH, ry / unit);
 
   // Avatar diameter: ~112–120 px on desktop stages (~380–420 px tall), ~23 px in the 56 px pill.
   const desktopR = Math.min(60, unit * 0.31);
@@ -98,8 +97,14 @@ export function layoutForV2(width: number, height: number): IndicatorV2Layout | 
   const pictureR = Math.max(desktopR, compactFloorR);
   const pictureNdc = pictureR / unit;
 
-  // Enforce z = 0 swap strictly outside pictureR + sprite + max in-plane push even at MIN_CLOUD_SCALE.
-  const minOrbitNdc = (pictureNdc * 1.24 + MAX_INNER_SPRITE_NDC + MAX_PLANE_PUSH_NDC * 1.4) / MIN_CLOUD_SCALE;
+  // Derive the real max inner sprite radius in NDC from the pixel sizeScale (no oversized constant moat).
+  const sizeScale = Math.min(1, Math.max(0.56, unit / 95));
+  const maxInnerSpriteNdc = (MAX_INNER_SPRITE_PX * sizeScale) / unit;
+
+  // Enforce z = 0 swap strictly outside pictureR + real sprite + real in-plane push + bounded breath compression.
+  // At desktop (~1160x400), this lands at ~1.28x pictureR instead of a wide empty annulus.
+  const safeSwapNdc = pictureNdc + maxInnerSpriteNdc + MAX_PLANE_PUSH_NDC * 1.25 + 0.015;
+  const minOrbitNdc = safeSwapNdc / MIN_CLOUD_SCALE;
 
   // Perspective camera distance scaled with horizontal orbital reach so wide tilted rings stay natural.
   const maxOrbitR = Math.max(1, maxReachX * 0.94);
@@ -116,9 +121,9 @@ export function layoutForV2(width: number, height: number): IndicatorV2Layout | 
     ry,
     unit,
     maxReachX,
-    maxReachY,
     pictureR,
     pictureNdc,
+    maxInnerSpriteNdc,
     minOrbitNdc,
     focalNdc,
     tier,

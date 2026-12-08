@@ -71,8 +71,6 @@ function MicOffIcon() {
 }
 
 export interface CosmicIndicatorV2Props extends IndicatorProps {
-  /** Agent identifier (for stable fallback seeding if needed). */
-  identity?: string;
   /** uint32 PRNG seed for the 3D orbital dust (default 1208). */
   seed?: number;
   /** Read each frame instead of `level`, so a meter feeds the canvas without React re-renders. */
@@ -141,6 +139,7 @@ export function CosmicIndicatorV2(props: CosmicIndicatorV2Props) {
   const store = useRef(createPaletteStoreV2());
   const entry = useRef<PaletteEntryV2 | null>(null);
   const image = useRef<HTMLImageElement | null>(null);
+  const loadedUrl = useRef<string | null>(null);
   const backdropRef = useRef<BackdropInfo>(DEFAULT_BACKDROP);
   const [backdropKey, setBackdropKey] = useState(DEFAULT_BACKDROP.key);
   const [badgeLayout, setBadgeLayout] = useState<MutedBadgeLayout>(DEFAULT_BADGE_LAYOUT);
@@ -190,15 +189,25 @@ export function CosmicIndicatorV2(props: CosmicIndicatorV2Props) {
 
     const colorKey = paletteV2CacheKey(null, fallbackColor, highContrast, backdrop.key);
     const colorEntry = s.get(colorKey) ?? remember(colorKey, paletteV2FromColor(fallbackColor, highContrast, backdrop));
-    image.current = null;
 
     if (!pictureKey || !pictureUrl) {
+      image.current = null;
+      loadedUrl.current = null;
       entry.current = colorEntry;
       return undefined;
     }
 
     const key = paletteV2CacheKey(pictureKey, fallbackColor, highContrast, backdrop.key);
     const cached = s.get(key);
+
+    // Keep the already-loaded avatar image across backdrop/theme/contrast changes (no empty-disc flicker).
+    if (loadedUrl.current === pictureUrl && image.current) {
+      entry.current = cached ?? remember(key, sampleV2(image.current, fallbackColor, highContrast, backdrop));
+      return undefined;
+    }
+
+    image.current = null;
+    loadedUrl.current = null;
     entry.current = cached ?? colorEntry;
 
     let live = true;
@@ -206,6 +215,7 @@ export function CosmicIndicatorV2(props: CosmicIndicatorV2Props) {
     img.onload = () => {
       if (!live) return;
       image.current = img;
+      loadedUrl.current = pictureUrl;
       if (!cached) entry.current = remember(key, sampleV2(img, fallbackColor, highContrast, backdrop));
     };
     img.src = pictureUrl;

@@ -76,12 +76,12 @@ export interface OrbitalMote {
   readonly inc: number;
   /** Base ascending node angle in screen plane (radians). */
   readonly omega0: number;
-  /** Precession multiplier when circulating (0 when librating). */
-  readonly precessRate: number;
+  /** Integer precession multiplier when circulating (0 when librating); integer keeps yawPhase 2pi wrap continuous. */
+  readonly precessRate: -1 | 0 | 1;
   /** Libration half-amplitude in radians for wide belts (0 when circulating). */
   readonly librationAmp: number;
-  /** Libration frequency multiplier on yawPhase. */
-  readonly librationFreq: number;
+  /** Integer libration frequency multiplier on yawPhase; integer keeps yawPhase 2pi wrap continuous. */
+  readonly librationFreq: 0 | 1 | 2;
   /** Libration phase offset in radians. */
   readonly librationPhase: number;
   /** Base sprite radius in CSS px at z = 0 before perspective modulation. */
@@ -209,8 +209,8 @@ export function dustForV2(layout: IndicatorV2Layout, seed: number = DEFAULT_SEED
   const maxCircle = Math.max(minA + 0.14, 0.94);
   // Scale fine dust sizes gently at tiny compact boxes (e.g. 56px pill).
   const sizeScale = clamp(layout.unit / 95, 0.56, 1.0);
-  // Safe radial floor for non-crossing families so they orbit around the avatar without crowding the face.
-  const clearDiscNdc = layout.pictureNdc * 1.18 + MAX_PLANE_PUSH_NDC;
+  // Let the halo and non-crossing belts feather right up to the avatar rim (no empty moat).
+  const clearDiscNdc = layout.pictureNdc * 1.04 + MAX_PLANE_PUSH_NDC * 0.5;
 
   const motes: OrbitalMote[] = [];
 
@@ -227,9 +227,9 @@ export function dustForV2(layout: IndicatorV2Layout, seed: number = DEFAULT_SEED
     let a: number;
     let inc: number;
     let omega0: number;
-    let precessRate = 0;
+    let precessRate: -1 | 0 | 1 = 0;
     let librationAmp = 0;
-    let librationFreq = 0;
+    let librationFreq: 0 | 1 | 2 = 0;
     let librationPhase = 0;
     let dir: 1 | -1 = 1;
     let baseRadiusPx: number;
@@ -238,28 +238,28 @@ export function dustForV2(layout: IndicatorV2Layout, seed: number = DEFAULT_SEED
     let crossing = false;
 
     if (family === 'halo') {
-      // Smooth low-inclination cosmic nebula closest around the avatar; circulates freely.
-      a = minA * 1.04 + Math.pow(u1, 1.35) * Math.max(0.08, maxCircle - minA * 1.04);
-      const maxCos = clamp(clearDiscNdc / (a * 0.92), 0.25, 0.96);
+      // Smooth low-inclination cosmic nebula hugging right up to the avatar rim; circulates with integer yaw multiple.
+      a = minA + Math.pow(u1, 1.75) * Math.max(0.08, maxCircle - minA);
+      const maxCos = clamp(clearDiscNdc / (a * 0.94), 0.2, 0.98);
       const maxInc = Math.acos(maxCos);
-      inc = clamp((24 + (u2 - 0.5) * 16) * DEG, 12 * DEG, Math.max(14 * DEG, maxInc));
+      inc = clamp((26 + (u2 - 0.5) * 18) * DEG, 12 * DEG, Math.max(14 * DEG, maxInc));
       omega0 = (u3 * 360 - 180) * DEG;
-      precessRate = 0.55;
-      baseRadiusPx = (emitter ? 2.4 + u4 * 1.1 : 1.05 + u4 * 1.05) * sizeScale;
+      precessRate = u4 < 0.5 ? 1 : -1;
+      baseRadiusPx = (emitter ? 2.3 + u4 * 1.1 : 1.0 + u4 * 1.05) * sizeScale;
       brightness = emitter ? 0.88 + u4 * 0.12 : 0.58 + u4 * 0.32;
       curlScale = 1.0;
     } else if (family === 'beltA' || family === 'beltB') {
       // Two coherent tilted planetary rings carrying horizontal width across the pane.
       const isA = family === 'beltA';
-      const lo = Math.max(minA * 1.02, Math.min(maxX * 0.65, minA * (isA ? 1.28 : 1.38)));
+      const lo = Math.max(minA * 1.02, Math.min(maxX * 0.65, minA * (isA ? 1.15 : 1.28)));
       const hi = Math.max(lo + 0.06, maxX * (isA ? 0.92 : 0.95));
       // Cluster more tightly around coherent orbital bands so the 3D planetary rings read unmistakably.
       const bandT = 0.55 * Math.pow(u1, 1.35) + 0.45 * (isA ? 0.42 + (u1 - 0.5) * 0.34 : 0.62 + (u1 - 0.5) * 0.36);
       a = lo + clamp(bandT, 0, 1) * Math.max(0.08, hi - lo);
-      const baseIncDeg = wide ? (isA ? 70 : 73) : (isA ? 50 : 56);
+      const baseIncDeg = wide ? (isA ? 70 : 73) : (isA ? 48 : 54);
       const rawInc = (baseIncDeg + (u2 - 0.5) * 7.5) * DEG;
       // Ensure non-crossing belts stay outside the avatar disc on their minor axis too.
-      const minCosForClear = clamp(clearDiscNdc / (a * 0.92), 0.18, 0.95);
+      const minCosForClear = clamp(clearDiscNdc / (a * 0.94), 0.18, 0.96);
       const maxInc = Math.acos(minCosForClear);
       // Also ensure wide belts stay mostly inside vertical containment ry (a * cos(inc) <= 0.96).
       const maxCosForRy = clamp(0.92 / a, 0.18, 0.98);
@@ -271,24 +271,24 @@ export function dustForV2(layout: IndicatorV2Layout, seed: number = DEFAULT_SEED
       dir = isA ? 1 : -1;
 
       if (a > 0.98) {
-        // Wide belt: librate gently around horizontal so it never rotates vertical into ry fade.
+        // Wide belt: integer-harmonic libration around horizontal (continuous across yawPhase 2pi wrap).
         librationAmp = (isA ? 13 : 14) * DEG;
-        librationFreq = isA ? 1.55 : 1.3;
+        librationFreq = 2;
         librationPhase = isA ? 0 : 1.95;
       } else {
-        precessRate = isA ? 0.45 : -0.4;
+        precessRate = isA ? 1 : -1;
       }
 
-      baseRadiusPx = (emitter ? 2.5 + u4 * 1.2 : 1.0 + u4 * 1.15) * sizeScale;
+      baseRadiusPx = (emitter ? 2.4 + u4 * 1.1 : 1.0 + u4 * 1.1) * sizeScale;
       brightness = emitter ? 0.9 + u4 * 0.1 : 0.62 + u4 * 0.34;
       curlScale = 0.85;
     } else if (family === 'outer') {
       // Sparse wide stardust mist giving depth across the full pane footprint.
-      const lo = Math.max(minA * 1.05, Math.min(maxX * 0.72, Math.max(minA * 1.38, 0.82)));
+      const lo = Math.max(minA * 1.08, Math.min(maxX * 0.72, Math.max(minA * 1.35, 0.78)));
       const hi = Math.max(lo + 0.06, maxX * 0.98);
       a = lo + Math.pow(u1, 0.85) * Math.max(0.08, hi - lo);
       const rawInc = (wide ? 64 + (u2 - 0.5) * 18 : 34 + (u2 - 0.5) * 20) * DEG;
-      const minCosForClear = clamp(clearDiscNdc / (a * 0.92), 0.16, 0.95);
+      const minCosForClear = clamp(clearDiscNdc / (a * 0.94), 0.16, 0.96);
       const maxInc = Math.acos(minCosForClear);
       const maxCosForRy = clamp(0.95 / a, 0.16, 0.98);
       const minInc = Math.acos(maxCosForRy);
@@ -297,10 +297,10 @@ export function dustForV2(layout: IndicatorV2Layout, seed: number = DEFAULT_SEED
       omega0 = ((u3 - 0.5) * (wide ? 28 : 360)) * DEG;
       if (a > 0.98) {
         librationAmp = 11 * DEG;
-        librationFreq = 1.1;
+        librationFreq = 1;
         librationPhase = 3.1;
       } else {
-        precessRate = 0.35;
+        precessRate = 1;
       }
 
       baseRadiusPx = (emitter ? 2.2 + u4 * 1.0 : 0.85 + u4 * 0.9) * sizeScale;
@@ -308,15 +308,15 @@ export function dustForV2(layout: IndicatorV2Layout, seed: number = DEFAULT_SEED
       curlScale = 0.95;
     } else {
       // crossingA / crossingB: two recognizable counter-tilted lanes that pass BEHIND the
-      // avatar (occluded) and sweep IN FRONT across the outer part of the face ([0.54, 0.86] * R),
+      // avatar (occluded) and sweep IN FRONT across the outer part of the face ([0.53, 0.85] * R),
       // strictly excluding the middle third (< 0.333 * R).
       crossing = true;
       const isA = family === 'crossingA';
-      const lo = minA * 1.14;
-      const hi = Math.min(maxX * 0.68, Math.max(lo + 0.18, wide ? minA * 2.55 : maxCircle));
+      const lo = minA * 1.06;
+      const hi = Math.min(maxX * 0.68, Math.max(lo + 0.18, wide ? minA * 2.9 : maxCircle));
       a = lo + Math.pow(u1, 1.05) * Math.max(0.06, hi - lo);
 
-      // Solve inclination so front-pass closest approach lands in [0.54, 0.85] * pictureNdc
+      // Solve inclination so front-pass closest approach lands in [0.53, 0.85] * pictureNdc
       // AFTER perspective amplification F / (F - z), tightly grouped so each crossing lane reads as a ribbon.
       const targetFrac = (isA ? 0.62 : 0.72) + (u2 - 0.5) * 0.18;
       const targetFrontY = clamp(targetFrac, 0.53, 0.85) * layout.pictureNdc;
@@ -332,10 +332,10 @@ export function dustForV2(layout: IndicatorV2Layout, seed: number = DEFAULT_SEED
 
       if (a > 0.98) {
         librationAmp = 14 * DEG;
-        librationFreq = isA ? 1.4 : 1.2;
+        librationFreq = isA ? 2 : 1;
         librationPhase = isA ? 0.7 : 2.6;
       } else {
-        precessRate = isA ? 0.38 : -0.34;
+        precessRate = isA ? 1 : -1;
       }
 
       // Fine, delicate dust so crossing bands look luminous outside and crisp yet restrained over the face.
@@ -402,14 +402,17 @@ export function motePose(
   const thinkArms = Math.sin(2 * theta - 4.5 * m.a + clock.thinkPhase);
 
   const radialPulse =
-    (wS * (0.012 + 0.022 * clock.envFast) * speakWave -
-      wL * 0.011 * listenWave +
-      wT * 0.012 * thinkArms) *
+    (wS * (0.008 + 0.012 * clock.envFast) * speakWave -
+      wL * 0.009 * listenWave +
+      wT * 0.01 * thinkArms) *
     amp *
     m.curlScale;
 
-  // Cloud radial scale clamped so z = 0 node crossings always stay safely outside pictureR.
-  const rEff = Math.max(L.minOrbitNdc * 0.94, m.a * cloudScale(clock) + radialPulse);
+  // Bounded absolute radial breath damped by motionAmp so wide outer belts never lurch on
+  // speak/listen transitions (normal or Reduce Motion), while still keeping z = 0 outside pictureR.
+  const breathOffset = (cloudScale(clock) - 1) * Math.min(m.a, 0.38) * amp;
+  const minSafeR = L.pictureNdc + L.maxInnerSpriteNdc + MAX_PLANE_PUSH_NDC * 1.25 + 0.01;
+  const rEff = Math.max(minSafeR, m.a + breathOffset + radialPulse);
 
   // Orbit-plane coordinates before in-plane curl advection.
   const cosT = Math.cos(theta);
@@ -475,14 +478,16 @@ export function motePose(
     edgeFade = radialFade(ellipD, 1.0, 0.24);
   }
 
-  // 6) Travelling brightness wave + idle breath + corona dim on mute.
-  const speakGlow = wS * (0.16 + 0.5 * clock.envFast) * (0.5 + 0.5 * speakWave - 0.32);
-  const listenGlow = wL * 0.14 * (0.5 + 0.5 * listenWave - 0.45);
-  const thinkGlow = wT * 0.16 * thinkArms;
-  const idleBreath = wI * 0.08 * Math.sin(clock.thinkPhase);
-  const waveGain = Math.max(0.35, 1 + (speakGlow + listenGlow + thinkGlow + idleBreath) * (0.45 + 0.55 * amp));
+  // 6) Travelling brightness wave + idle breath + corona dim on mute, all damped cleanly by motionAmp.
+  const speakGlow = wS * (0.12 + 0.34 * clock.envFast) * (0.5 + 0.5 * speakWave - 0.32);
+  const listenGlow = wL * 0.12 * (0.5 + 0.5 * listenWave - 0.45);
+  const thinkGlow = wT * 0.14 * thinkArms;
+  const idleBreath = wI * 0.07 * Math.sin(clock.thinkPhase);
+  const waveGain = Math.max(0.45, 1 + (speakGlow + listenGlow + thinkGlow + idleBreath) * amp);
 
-  const outerCorona = m.a > L.minOrbitNdc * 1.25 ? corona : 1;
+  // Under Reduce Motion, soften per-frame mute corona step so single drawn frames stay gentle (<= 0.10 opacity step).
+  const effectiveCorona = 1 - (1 - corona) * (0.3 + 0.7 * amp);
+  const outerCorona = m.a > L.minOrbitNdc * 1.2 ? effectiveCorona : 1;
   let alpha = m.brightness * (alphaDepth + frontEmit) * waveGain * edgeFade * outerCorona;
 
   // 7) Avatar disc relationship & continuous face-readability attenuation (no threshold pop).
@@ -500,7 +505,7 @@ export function motePose(
       const radialFaceFade = smoothstep(L.pictureR * 0.34, L.pictureR * 0.94, dist);
       const faceAlpha = Math.min(MAX_FACE_ALPHA, alpha * (0.42 + 0.52 * radialFaceFade));
       alpha = faceAlpha + (alpha - faceAlpha) * outsideBlend;
-      const cappedR = Math.min(drawR, MAX_FACE_RADIUS_PX, L.pictureR * 0.08);
+      const cappedR = Math.min(drawR, MAX_FACE_RADIUS_PX, L.pictureR * 0.072);
       drawR = cappedR + (drawR - cappedR) * outsideBlend;
     }
   }

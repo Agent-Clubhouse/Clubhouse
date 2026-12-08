@@ -3,12 +3,13 @@
  * and the pill pass what they already know, and this maps it to the
  * contract's input.
  *
- * State (§1): the Dispatcher's voice heard → speak; a live call otherwise →
+ * State: the Dispatcher's voice heard → speak; a live call otherwise →
  * listen (standby included: it is listening for the person); connecting or
  * ended → idle. Nothing on a call surface says "thinking" yet, so think is
  * not used here. The level is the Dispatcher's voice, read per frame; the
  * person's microphone level isn't metered on these surfaces, so listening
- * shows its quiet alive carrier, and a flat line while muted.
+ * shows a calm inward orbital drift, and a dimmed corona with a rim mic-off
+ * badge while muted.
  *
  * The picture is the agent's own cached icon, only if it is a local data or
  * blob URL; otherwise its initials on its colour.
@@ -57,7 +58,6 @@ export function CallIndicator({ agent, name, status, speaking, muted, reducedMot
       picture={storeIcon ?? remoteIcon ?? null}
       initials={agentInitials(name)}
       fallbackColor={getAgentColorHex(agent?.color)}
-      identity={agent?.id ?? name}
       className={className}
     />
   );
