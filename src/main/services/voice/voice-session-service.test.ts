@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const port = vi.hoisted(() => ({ available: vi.fn(() => true) }));
+const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper') }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
 const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown; options: unknown }>);
 const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
@@ -36,7 +36,7 @@ import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
-const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
+const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
 const START_MS = new Date(2026, 11, 7, 12, 0, 0).getTime();
 
 /** A clock, timers and an in-memory usage store for the meter. */
@@ -77,6 +77,7 @@ beforeEach(async () => {
   await stopVoiceSession();
   _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
+  port.displayName.mockReturnValue('Juniper');
   flags.voice = true;
   flags.disclosure = true;
   live.create.mockReset();
@@ -123,8 +124,39 @@ describe('startVoiceSession', () => {
     expect(instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
     expect(idleTimeoutS).toBe(FAKE_VOICE_INFO.standbyAfterS);
     // The rules are the same for every backend: only the delegation wording differs.
-    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR).replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
+    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper').replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
       .toBe(instructions.replace(FAKE_VOICE_INFO.delegationInstruction, ''));
+  });
+
+  it("speaks as itself by its configured name, in the first person, delegates everything but small talk, and never claims what it didn't get", async () => {
+    port.displayName.mockReturnValue('Juniper  Bell\n');
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
+    expect(instructions).toBe([
+      'You are Juniper Bell. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
+      'If they ask who you are, say you are Juniper Bell, and you run their coding agents in Clubhouse.',
+      'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
+      FAKE_VOICE_INFO.delegationInstruction,
+      'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
+      'While it runs, say only "Checking." or "Hold on."',
+      'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
+      'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+      'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
+      'Never pass on a slash command; those are typed.',
+      'Keep replies short and plain. Never read out code, file paths or option lists.',
+      'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
+      'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
+      'Avoid repeated acknowledgments.',
+      'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
+    ].join(' '));
+    // Never the live-prompting template's default.
+    expect(instructions).not.toMatch(/moderate backchannel/i);
+    expect(instructions).not.toMatch(/Navi/);
+  });
+
+  it('leaves the name out when it is blank', () => {
+    expect(voiceInstructions(FAKE_VOICE_INFO, '  ')).toMatch(/^You run coding agents in Clubhouse for the person/);
   });
 
   it('hands the bridge the backend session itself, and never calls GPT-Live while another backend is set', async () => {
@@ -143,7 +175,8 @@ describe('startVoiceSession', () => {
     _setVoiceBackendForTesting({ info, create: live.create });
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
-    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech });
+    // And the call as its log names it, so the transcript header can point at the call's memory page.
+    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech, call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) } });
   });
 
   it('GPT-Live can neither announce nor stop speech from main', () => {
@@ -157,7 +190,7 @@ describe('startVoiceSession', () => {
     await startVoiceSession(OFFER);
     expect(live.create).not.toHaveBeenCalled();
     expect(gptLive.create.mock.calls[0]).toEqual([
-      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS },
+      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper'), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS },
     ]);
   });
 
