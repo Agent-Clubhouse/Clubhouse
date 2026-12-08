@@ -509,6 +509,61 @@ describe('goodbye playback drain (#5254)', () => {
     expect(main.playbackDrained).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores an earlier in-flight phrase and only arms when the goodbye starts (probe timeline: earlier 0-300 ms, goodbye 1000-1800 ms)', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    // Earlier phrase is still playing when session-ending arrives.
+    meter.setAmplitude(0.2);
+    main.ending({ sessionId: 'live_1' });
+    meter.step(300);
+
+    // Gap before the goodbye (300-1000 ms): must NOT trip drain at 750 ms or 950 ms.
+    meter.setAmplitude(0);
+    meter.step(450); // t = 750 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    meter.step(250); // t = 1000 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Goodbye plays (1000-1800 ms): rising edge arms the watcher.
+    meter.setAmplitude(0.2);
+    meter.step(800); // t = 1800 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Quiet after goodbye: drains after DRAIN_SILENCE_MS (400 ms).
+    meter.setAmplitude(0);
+    meter.step(DRAIN_SILENCE_MS - DRAIN_POLL_MS);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    meter.step(DRAIN_POLL_MS * 2);
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+    expect(main.playbackDrained).toHaveBeenCalledWith('live_1');
+  });
+
+  it('arms on continuous speech when a new voice transcript delta arrives after session-ending', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    meter.setAmplitude(0.2);
+    main.ending({ sessionId: 'live_1' });
+    meter.step(200);
+    // New voice output transcript arrives while audio is continuously playing (no gap).
+    main.words({ sessionId: 'live_1', turns: [{ seq: 2, speaker: 'voice', at: 2, text: "Okay, I'll hang up now. Goodbye." }] });
+    meter.step(300);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    meter.setAmplitude(0);
+    meter.step(DRAIN_SILENCE_MS + DRAIN_POLL_MS);
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+  });
+
   it('user-pressed Stop during goodbye is immediate and tears down the drain meter', async () => {
     const meter = fakeDrainMeter();
     const main = fakeMain();

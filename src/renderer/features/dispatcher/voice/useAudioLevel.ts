@@ -148,9 +148,11 @@ export interface PlaybackDrainWatch {
 const NOOP_DRAIN_WATCH: PlaybackDrainWatch = { noteOutputActivity() {}, stop() {} };
 
 /**
- * Watches a remote WebRTC stream for goodbye playback to finish: once audio
- * rises above SPEAKING_LEVEL and then stays at/below SPEAKING_LEVEL for
- * DRAIN_SILENCE_MS without new provider output activity, calls onDrained once.
+ * Watches a remote WebRTC stream for goodbye playback to finish: arms only on
+ * voice output that starts after ending began (either a quiet -> loud rising
+ * edge, or audio playing after a new voice transcript delta), then waits for
+ * the output level to stay at/below SPEAKING_LEVEL for DRAIN_SILENCE_MS
+ * without new provider output activity, and calls onDrained once.
  * Reuses the same AnalyserNode + levelOf meter as useAudioLevel; if WebAudio
  * is unavailable, does nothing and lets main's safety cap end the call.
  */
@@ -178,7 +180,12 @@ export function watchPlaybackDrain(
   }
 
   const samples = new Float32Array(analyser.fftSize);
-  let heardSpeech = false;
+  /** Quiet seen after ending began, so a subsequent loud sample is a new phrase (rising edge). */
+  let sawQuiet = false;
+  /** New provider output-transcript activity seen after ending began. */
+  let sawOutputActivity = false;
+  /** Armed once goodbye audio (not an earlier in-flight phrase) has been heard. */
+  let armed = false;
   let silentSince: number | null = null;
   let stopped = false;
   let fired = false;
@@ -200,11 +207,12 @@ export function watchPlaybackDrain(
     const level = levelOf(samples);
     const now = deps.now();
     if (level > SPEAKING_LEVEL) {
-      heardSpeech = true;
+      if (sawQuiet || sawOutputActivity) armed = true;
       silentSince = null;
       return;
     }
-    if (!heardSpeech) return;
+    sawQuiet = true;
+    if (!armed) return;
     if (silentSince === null) {
       silentSince = now;
       return;
@@ -219,6 +227,7 @@ export function watchPlaybackDrain(
   return {
     noteOutputActivity() {
       if (stopped || fired) return;
+      sawOutputActivity = true;
       silentSince = null;
     },
     stop,

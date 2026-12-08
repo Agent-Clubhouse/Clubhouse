@@ -341,7 +341,29 @@ describe('waiting for goodbye playback to drain (#5254)', () => {
     expect(end).not.toHaveBeenCalled();
   });
 
-  it('the "hang up anyway?" delegated confirmation path also waits for drain (or cap)', () => {
+  it('never ends before the GOODBYE_GRACE_MS floor even if playbackDrained() arrives early', () => {
+    const onGoodbyeStarted = vi.fn();
+    const ender = new VoiceEndCall(session, { pendingRequests: () => 0, waitingOnPerson: () => false, end, onGoodbyeStarted, ...timers });
+    session.speechStarted();
+    session.hear('Bye.');
+    expect(ender.delegated('d1', 'Bye.')).toBe(true);
+
+    // Early drain at 1 s: held until the 2.5 s floor elapses.
+    advance(1_000);
+    ender.playbackDrained();
+    expect(end).not.toHaveBeenCalled();
+
+    advance(GOODBYE_GRACE_MS - 1_001);
+    expect(end).not.toHaveBeenCalled();
+    advance(1);
+    expect(end).toHaveBeenCalledTimes(1);
+
+    // Safety cap later never ends a second time.
+    advance(GOODBYE_CAP_MS * 2);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('the "hang up anyway?" delegated confirmation path speaks goodbye and waits for drain (with floor and cap)', () => {
     const onGoodbyeStarted = vi.fn();
     const ender = new VoiceEndCall(session, { pendingRequests: () => 1, waitingOnPerson: () => false, end, onGoodbyeStarted, ...timers });
     session.speechStarted();
@@ -362,7 +384,7 @@ describe('waiting for goodbye playback to drain (#5254)', () => {
     expect(end).toHaveBeenCalledTimes(1);
   });
 
-  it('the "hang up anyway?" non-delegated confirmation path also waits for drain (or cap)', () => {
+  it('the "hang up anyway?" non-delegated confirmation path ends immediately with no dead air', () => {
     const onGoodbyeStarted = vi.fn();
     const ender = new VoiceEndCall(session, { pendingRequests: () => 1, waitingOnPerson: () => false, end, onGoodbyeStarted, ...timers });
     session.speechStarted();
@@ -372,9 +394,7 @@ describe('waiting for goodbye playback to drain (#5254)', () => {
     session.hear('Yeah.');
     session.say('Okay, hanging up.');
     advance(GOODBYE_GRACE_MS);
-    expect(onGoodbyeStarted).toHaveBeenCalledTimes(1);
-    expect(end).not.toHaveBeenCalled();
-    ender.playbackDrained();
+    expect(onGoodbyeStarted).not.toHaveBeenCalled();
     expect(end).toHaveBeenCalledTimes(1);
     advance(GOODBYE_CAP_MS * 2);
     expect(end).toHaveBeenCalledTimes(1);

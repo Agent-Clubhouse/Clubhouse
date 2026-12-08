@@ -95,10 +95,13 @@ export interface VoiceEndCallDeps {
 export class VoiceEndCall {
   private ending = false;
   private ended = false;
+  private floorElapsed = false;
+  private drainPending = false;
   private confirm: { timer: unknown } | null = null;
   /** The person's words since they last started speaking, from the microphone transcript. */
   private heard = '';
   private confirmInputTimer: unknown = null;
+  private floorTimer: unknown = null;
   private endTimer: unknown = null;
   private readonly offs: Array<() => void> = [];
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -115,11 +118,16 @@ export class VoiceEndCall {
   get isEnding(): boolean { return this.ending; }
 
   /**
-   * The goodbye audio finished playing: end the call now if we are still
-   * waiting for it. Stray, premature or duplicate calls are ignored.
+   * The goodbye audio finished playing: end the call now once the GOODBYE_GRACE_MS
+   * floor has elapsed (or as soon as it elapses if drain arrived earlier).
+   * Stray, premature or duplicate calls are ignored.
    */
   playbackDrained(): void {
     if (!this.ending || this.ended) return;
+    if (!this.floorElapsed) {
+      this.drainPending = true;
+      return;
+    }
     this.finishEnd();
   }
 
@@ -164,6 +172,7 @@ export class VoiceEndCall {
     this.ended = true;
     for (const off of this.offs.splice(0)) off();
     this.lapse();
+    if (this.floorTimer !== null) { this.clearTimer(this.floorTimer); this.floorTimer = null; }
     if (this.endTimer !== null) { this.clearTimer(this.endTimer); this.endTimer = null; }
   }
 
@@ -182,10 +191,7 @@ export class VoiceEndCall {
       const yes = isConfirmYes(this.heard);
       this.decision(yes ? 'consumed' : 'refused', yes ? 'person_confirmed' : 'confirmation_not_yes');
       this.lapse();
-      if (yes && !this.ending) {
-        if (this.deps.onGoodbyeStarted) this.endAfterGoodbye();
-        else { this.ending = true; this.finishEnd(); }
-      }
+      if (yes && !this.ending) { this.ending = true; this.finishEnd(); }
     }, GOODBYE_GRACE_MS);
   }
 
@@ -208,27 +214,42 @@ export class VoiceEndCall {
     this.endAfterGoodbye();
   }
 
-  /** The one end: once, after playback drains (capped at GOODBYE_CAP_MS), or after GOODBYE_GRACE_MS without a drain hook. */
+  /**
+   * The one end: once, after playback drains (floored at GOODBYE_GRACE_MS and
+   * capped at GOODBYE_CAP_MS), or after GOODBYE_GRACE_MS without a drain hook.
+   */
   private endAfterGoodbye(): void {
     if (this.ending || this.ended) return;
     this.ending = true;
-    const waitMs = this.deps.onGoodbyeStarted ? GOODBYE_CAP_MS : GOODBYE_GRACE_MS;
     if (this.deps.onGoodbyeStarted) {
+      this.floorElapsed = false;
+      this.drainPending = false;
       try {
         this.deps.onGoodbyeStarted();
       } catch {
         // telemetry-exempt: the safety cap still ends the call.
       }
+      this.floorTimer = this.setTimer(() => {
+        this.floorTimer = null;
+        this.floorElapsed = true;
+        if (this.drainPending) this.finishEnd();
+      }, GOODBYE_GRACE_MS);
+      this.endTimer = this.setTimer(() => {
+        this.endTimer = null;
+        this.finishEnd();
+      }, GOODBYE_CAP_MS);
+      return;
     }
     this.endTimer = this.setTimer(() => {
       this.endTimer = null;
       this.finishEnd();
-    }, waitMs);
+    }, GOODBYE_GRACE_MS);
   }
 
   private finishEnd(): void {
     if (this.ended) return;
     this.ended = true;
+    if (this.floorTimer !== null) { this.clearTimer(this.floorTimer); this.floorTimer = null; }
     if (this.endTimer !== null) { this.clearTimer(this.endTimer); this.endTimer = null; }
     this.deps.end();
   }
