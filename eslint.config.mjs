@@ -354,7 +354,8 @@ export default tseslint.config(
     // It comes after the OpenTelemetry block and repeats its restriction: a
     // later no-restricted-imports entry replaces an earlier one for the same
     // files, so this block must be last to apply at all.
-    files: ['src/main/services/voice/**/*.ts'],
+    // The phone voice broker drives the same voice code from Annex, so the same block holds it.
+    files: ['src/main/services/voice/**/*.ts', 'src/main/services/annex-voice-broker.ts'],
     ignores: ['**/*.test.ts'],
     rules: {
       'no-restricted-imports': [

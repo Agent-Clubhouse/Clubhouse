@@ -113,7 +113,7 @@ export interface VoiceStarted {
  * the caller; the backend checks its shape before using any of it.
  */
 export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
-  if (active || starting) throw new VoiceServiceError('busy', 'Voice is already on.');
+  if (active || starting || otherVoiceBusy()) throw new VoiceServiceError('busy', 'Voice is already on.');
   const port = createDispatcherPort();
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
   if (!isVoiceDisclosureAccepted()) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
@@ -193,5 +193,22 @@ export async function onVoiceSettingsChanged(): Promise<void> {
 
 export function isVoiceSessionActive(): boolean {
   return active !== null;
+}
+
+/** A desktop call is on or starting. */
+export function isVoiceSessionBusy(): boolean {
+  return active !== null || starting;
+}
+
+let otherVoiceBusy: () => boolean = () => false;
+
+/**
+ * Another voice front end on this computer (the phone voice broker) says
+ * whether it has a call on or starting. Only one voice talks with the
+ * Dispatcher at a time, so a desktop start is refused as busy meanwhile.
+ * Null forgets it.
+ */
+export function setOtherVoiceBusy(check: (() => boolean) | null): void {
+  otherVoiceBusy = check ?? (() => false);
 }
 

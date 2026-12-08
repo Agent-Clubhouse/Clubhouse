@@ -1,0 +1,167 @@
+/**
+ * Clubhouse Go phone voice, brokered by the Mac (experimental, behind the
+ * voice flag). The wire contract between a paired phone and the desktop
+ * broker (src/main/services/annex-voice-broker.ts), served under
+ * /api/v1/mobile/voice/session with the phone's paired mTLS auth.
+ *
+ * The phone makes its own WebRTC offer and sends only its SDP. The Mac does
+ * the backend's SDP exchange with its own key and returns the answer SDP.
+ * The key and every provider credential stay on the Mac; audio flows between
+ * the phone and the backend, never through the Mac. The Mac holds the
+ * control connection, so delegation reaches the Mac's Dispatcher the way
+ * desktop voice does, and voice never answers an approval: it only tells the
+ * phone one is waiting (voice.attention), and a person answers it.
+ *
+ * Every refusal is a fixed code with fixed text, and every event carries text
+ * only: never SDP, a key, a provider token or a provider's error text.
+ */
+import { VOICE_OFFER_MAX_CHARS } from './voice';
+
+/** Longest offer SDP the phone may send. The same limit as the desktop window's. */
+export const VOICE_BROKER_OFFER_MAX_CHARS = VOICE_OFFER_MAX_CHARS;
+
+/** The phone's own id for one start: 16–64 of A–Z a–z 0–9 _ -. Never reused. */
+export const VOICE_BROKER_CLIENT_SESSION_ID = /^[A-Za-z0-9_-]{16,64}$/;
+
+/** The broker's session ids: `vb_` and 32 lowercase hex digits. */
+export const VOICE_BROKER_SESSION_ID = /^vb_[0-9a-f]{32}$/;
+
+/** POST …/session. */
+export interface VoiceBrokerStartRequest {
+  offerSdp: string;
+  clientSessionId: string;
+  /** The voice disclosure version the person accepted on the phone. Must be the current VOICE_DISCLOSURE_VERSION. */
+  disclosureVersion: number;
+  /**
+   * After a network switch: the session this start replaces. The old one
+   * ends with voice.ended {reason: 'replaced'}; the new one talks with the
+   * same Dispatcher chat.
+   */
+  resumeOf?: string;
+}
+
+export interface VoiceBrokerStartAnswer {
+  sessionId: string;
+  answerSdp: string;
+  /** When the Mac ends the session at the latest (the hard lifetime cap), ISO 8601 UTC. */
+  expiresAt: string;
+}
+
+/** DELETE …/session/{id}. */
+export interface VoiceBrokerHangUpRequest {
+  sessionId: string;
+}
+
+/** PUT …/session/{id}/offer: an ICE restart on the same session. */
+export interface VoiceBrokerRenegotiateRequest {
+  sessionId: string;
+  offerSdp: string;
+}
+
+export interface VoiceBrokerRenegotiateAnswer {
+  answerSdp: string;
+}
+
+/**
+ * Why a request was refused. The first six are the agreed contract, then
+ * session_gone and renegotiate_unsupported from its second round; the rest
+ * are added with fixed text where a refusal needed its own code.
+ */
+export const VOICE_BROKER_REFUSAL_CODES = [
+  'voice_off',
+  'key_missing',
+  'disclosure_required',
+  'busy',
+  'rate_limited',
+  'not_paired',
+  /** No live session with that id for this device and pairing (or a resume of one that can't be resumed). */
+  'session_gone',
+  /** The backend can't renegotiate media on an existing session; start a new one with resumeOf. */
+  'renegotiate_unsupported',
+  /** Paired, but the device has no grant to use voice. */
+  'not_allowed',
+  /** The body was not the expected shape, or a field was out of bounds. */
+  'bad_request',
+  /** This clientSessionId already started a session. */
+  'replayed',
+  /** The Mac's Dispatcher is off, or its chat isn't running. */
+  'dispatcher_off',
+  /** The backend refused or failed. Its own text is never passed on. */
+  'failed',
+] as const;
+export type VoiceBrokerRefusalCode = (typeof VOICE_BROKER_REFUSAL_CODES)[number];
+
+/** The fixed text for each refusal. Nothing else is ever sent with one. */
+export const VOICE_BROKER_REFUSAL_TEXT: Readonly<Record<VoiceBrokerRefusalCode, string>> = Object.freeze({
+  voice_off: 'Voice is turned off on this computer.',
+  key_missing: 'This computer has no voice key set.',
+  disclosure_required: 'Read and accept how voice works before starting it.',
+  busy: 'Voice is already on.',
+  rate_limited: 'Too many voice starts. Wait a minute and try again.',
+  not_paired: 'This device is not paired with this computer.',
+  session_gone: 'That voice session is no longer on.',
+  renegotiate_unsupported: 'This voice service cannot switch networks mid-call. Start the call again.',
+  not_allowed: 'This device is not allowed to use voice on this computer.',
+  bad_request: 'The voice request was not valid.',
+  replayed: 'That voice start was already used.',
+  dispatcher_off: 'Turn on the Dispatcher on this computer to talk with it.',
+  failed: "Voice couldn't start.",
+});
+
+/** The HTTP status for each refusal. */
+export const VOICE_BROKER_REFUSAL_STATUS: Readonly<Record<VoiceBrokerRefusalCode, number>> = Object.freeze({
+  voice_off: 409,
+  key_missing: 409,
+  disclosure_required: 412,
+  busy: 409,
+  rate_limited: 429,
+  not_paired: 401,
+  session_gone: 410,
+  renegotiate_unsupported: 501,
+  not_allowed: 403,
+  bad_request: 400,
+  replayed: 409,
+  dispatcher_off: 409,
+  failed: 502,
+});
+
+export interface VoiceBrokerRefusal {
+  code: VoiceBrokerRefusalCode;
+  message: string;
+}
+
+/** A refusal with its fixed text and status: the only form one is ever sent in. */
+export function voiceBrokerRefusal(code: VoiceBrokerRefusalCode): { status: number; body: VoiceBrokerRefusal } {
+  return { status: VOICE_BROKER_REFUSAL_STATUS[code], body: { code, message: VOICE_BROKER_REFUSAL_TEXT[code] } };
+}
+
+/**
+ * Why a brokered session ended, exactly the agreed set:
+ *
+ * - hangup: the phone hung up;
+ * - lifetime_cap: the Mac's hard cap, the backend's own session time, or a
+ *   call left in standby too long;
+ * - revoked: unpaired or re-paired, access withdrawn, the voice flag turned
+ *   off, the key gone, the Dispatcher turned off, or the Mac sleeping or
+ *   quitting;
+ * - provider_error: the backend ended the call, failed, or its connection
+ *   dropped;
+ * - replaced: a resume (start with resumeOf) took over.
+ */
+export const VOICE_BROKER_END_REASONS = ['hangup', 'lifetime_cap', 'revoked', 'provider_error', 'replaced'] as const;
+export type VoiceBrokerEndReason = (typeof VOICE_BROKER_END_REASONS)[number];
+
+/** Events to the device that started the session, on its paired event stream. Text only. */
+export type VoiceBrokerEvent =
+  | { type: 'voice.transcript'; sessionId: string; speaker: 'person' | 'voice'; delta: string }
+  | { type: 'voice.mode'; sessionId: string; mode: 'active' | 'standby' }
+  /**
+   * The Dispatcher asked a person something (a permission or a question).
+   * The phone says it needs a tap and shows the normal card; voice never
+   * answers it. Only the agent's id: never the question or its options.
+   */
+  | { type: 'voice.attention'; sessionId: string; kind: 'approval'; agentId: string }
+  | { type: 'voice.ended'; sessionId: string; reason: VoiceBrokerEndReason };
+
+/** A transcript delta longer than this is cut before it is sent. */
+export const VOICE_BROKER_DELTA_MAX_CHARS = 4_000;
