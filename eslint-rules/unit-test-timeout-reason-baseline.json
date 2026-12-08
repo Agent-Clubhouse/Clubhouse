@@ -34,7 +34,7 @@
     "src/main/services/annex-project-files-contract.test.ts": 1,
     "src/main/services/annex-project-files.test.ts": 1,
     "src/main/services/annex-server-snapshot-frames.test.ts": 36,
-    "src/main/services/annex-server.test.ts": 113,
+    "src/main/services/annex-server.test.ts": 89,
     "src/main/services/annex-tls.test.ts": 9,
     "src/main/services/chat-tip-inputs.test.ts": 1,
     "src/main/services/connection-sources.test.ts": 1,
