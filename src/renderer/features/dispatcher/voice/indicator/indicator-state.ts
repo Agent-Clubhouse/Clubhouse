@@ -16,7 +16,7 @@
 
 export const COSMIC_CONTRACT_VERSION = 'cosmic-v1-1208';
 
-export const INDICATOR_STATES = ['idle', 'think', 'listen', 'speak'] as const;
+export const INDICATOR_STATES = ['idle', 'think', 'listen', 'speak', 'connecting'] as const;
 export type IndicatorState = (typeof INDICATOR_STATES)[number];
 
 /** Contract §1 picture: a caller-supplied stable key and the local image (a data: or blob: URL). */
@@ -89,7 +89,7 @@ const TAU = Math.PI * 2;
 
 /** [idle, listen, think, speak], as the contract orders them. */
 export type StateWeights = [number, number, number, number];
-const WEIGHT_INDEX: Record<IndicatorState, number> = { idle: 0, listen: 1, think: 2, speak: 3 };
+const WEIGHT_INDEX: Record<IndicatorState, number> = { idle: 0, listen: 1, think: 2, speak: 3, connecting: 0 };
 
 export function oneHot(state: IndicatorState): StateWeights {
   const w: StateWeights = [0, 0, 0, 0];
@@ -109,6 +109,9 @@ export interface IndicatorClock {
   /** 0..1 toward muted listening: dims the corona. Speaking never counts as muted. */
   mutedWeight: number;
   approvalWeight: number;
+  connectingWeight: number;
+  connectingTime: number;
+  connectingFade: number;
   /** 1 normal, 0.22 under Reduce Motion, smoothed: scales the curl push. */
   motionAmp: number;
   silenceSeconds: number;
@@ -123,7 +126,7 @@ export interface IndicatorClock {
 export function createClock(state: IndicatorState = 'idle', reducedMotion = false): IndicatorClock {
   return {
     lastMs: null, realClock: 0, visualTime: 0, envFast: 0, envSlow: 0, weights: oneHot(state),
-    mutedWeight: 0, approvalWeight: 0, motionAmp: reducedMotion ? REDUCED_MOTION_AMP : 1,
+    mutedWeight: 0, approvalWeight: 0, connectingWeight: state === 'connecting' ? 1 : 0, connectingTime: 0, connectingFade: 0, motionAmp: reducedMotion ? REDUCED_MOTION_AMP : 1,
     silenceSeconds: 0, inSilenceHold: false,
     yawPhase: 0, orbitPhase: 0, fluidPhase: 0, thinkPhase: 0, pulsePhase: 0,
   };
@@ -187,6 +190,9 @@ export function stepClock(clock: IndicatorClock, nowMs: number, p: Pick<Indicato
     realClock: clock.realClock + realDt,
     visualTime: clock.visualTime + visualDt,
     envFast, envSlow, weights, mutedWeight, approvalWeight, motionAmp,
+    connectingWeight: approach(clock.connectingWeight, p.state === 'connecting' ? 1 : 0, realDt, 1.2),
+    connectingTime: clock.connectingTime + (p.state === 'connecting' ? visualDt : 0),
+    connectingFade: approach(clock.connectingFade, 1, realDt, 2.4),
     silenceSeconds,
     inSilenceHold: silenceSeconds >= SILENCE_HOLD_S,
     yawPhase: (clock.yawPhase + visualDt * rates.yaw) % TAU,

@@ -18,7 +18,7 @@ function run(clock: IndicatorClock, fromMs: number, frames: number, fps: number,
 
 describe('§1 state mapping and §2.1 raw level', () => {
   it('has the contract states', () => {
-    expect(INDICATOR_STATES).toEqual(['idle', 'think', 'listen', 'speak']);
+    expect(INDICATOR_STATES).toEqual(['idle', 'think', 'listen', 'speak', 'connecting']);
     expect(isIndicatorState('think')).toBe(true);
     expect(isIndicatorState('talking')).toBe(false);
   });
