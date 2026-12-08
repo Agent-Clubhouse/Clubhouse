@@ -531,7 +531,7 @@ describe('per-call data-port relay (Azure Voice Live)', () => {
   it.each([
     ['peer failed', (peer: FakePeer) => peer.fail()],
     ['data channel closed', (peer: FakePeer) => peer.dataChannels[0].fireClose()],
-    ['data channel errored', (peer: FakePeer) => peer.dataChannels[0].fireError()],
+    ['data channel errored', (peer: FakePeer) => peer.dataChannels[0].onerror?.()],
   ])('closes dataPort BEFORE stopSession when the window detects connection loss (%s) (#5274)', async (_label, triggerLoss) => {
     const { main, dataPort } = azureHarness();
     const call = new VoiceCall(main.deps);
