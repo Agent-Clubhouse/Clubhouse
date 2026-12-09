@@ -1,0 +1,500 @@
+/**
+ * End-to-end delivery ledger, pre-send reservation, per-postId fence,
+ * settlement, restart recovery, and explicit retry tests.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fsp from 'fs/promises';
+import * as os from 'os';
+import * as path from 'path';
+import { removeTestTempDir } from '../../../test/temp-dir';
+import { ChatNonAdmissionError, type ActionQueueSettlement, type ActionQueueSettlementMeta } from '../../shared/chat';
+import type { GroupProject } from '../../shared/group-project-types';
+
+type MockRuntime = {
+  kind: 'chat';
+  state: string;
+  runtimeGeneration: number;
+  isRunning: () => boolean;
+  getState: () => string;
+  sendMessage: ReturnType<typeof vi.fn>;
+};
+
+const fx = vi.hoisted(() => ({
+  home: '',
+  alive: new Set<string>(),
+  runtimes: new Map<string, MockRuntime>(),
+  connected: new Set<(agentId: string) => void>(),
+  durableConfig: null as { agentConfig: { id: string; name: string; lastSessionId?: string } } | null,
+  wakeWired: vi.fn(),
+  grants: new Map<string, unknown>(),
+}));
+
+vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.home } }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./project-store', () => ({ list: async () => [], onProjectsChanged: () => () => undefined }));
+vi.mock('./annex-identity', () => ({ getIdentity: () => null }));
+vi.mock('./annex-settings', () => ({ networkEnabled: () => false }));
+vi.mock('./agent-config', () => ({
+  listDurableChecked: async () => ({ agents: [], source: 'disk' as const }),
+  peekDurableConfigsChecked: async () => ({ readable: true, agents: [] }),
+  onAgentConfigChanged: () => () => undefined,
+  projectKey: async (p: string) => p,
+}));
+vi.mock('./agent-grants-store', () => ({
+  getAgentGrantChanges: (id: string) => fx.grants.get(id),
+  listAgentsWithGrantChanges: () => [...fx.grants.keys()],
+  updateAgentGrantChanges: async (id: string, fn: (c: unknown) => unknown) => {
+    const next = fn(fx.grants.get(id));
+    if (next) fx.grants.set(id, next);
+    else fx.grants.delete(id);
+    return next;
+  },
+}));
+vi.mock('./group-project-tool-members', () => ({ groupProjectMentionMembers: async () => [{ address: 'dev', name: 'dev' }] }));
+vi.mock('./group-project-lifecycle', () => ({ isAgentAlive: (id: string) => fx.alive.has(id), setRecordDecidesMembers: vi.fn() }));
+vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => fx.runtimes.get(id) }));
+vi.mock('./clubhouse-mcp/connection-events', () => ({
+  onAgentMcpConnected: (fn: (agentId: string) => void) => { fx.connected.add(fn); return () => { fx.connected.delete(fn); }; },
+}));
+vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({
+  findDurableAgentConfig: async () => fx.durableConfig,
+  wakeWiredAgent: (...args: unknown[]) => fx.wakeWired(...args),
+}));
+
+import { groupProjectHost } from './group-project-host';
+import { groupProjectRegistry } from './group-project-registry';
+import { _resetAllBoardsForTesting } from './group-project-bulletin';
+import { _resetLocalMachineIdForTesting } from './local-machine-id';
+import { lastNotified, initializeNotified } from './group-project-notification-store';
+import {
+  _setDeliveryLedgerWriteHookForTesting,
+  listDeliveryAttempts,
+  type DeliveryAttemptRecord,
+} from './group-project-delivery-ledger';
+import {
+  _resetDeliveryForTesting,
+  COALESCE_MS,
+  getGroupProjectDeliveryHold,
+  retryUncertainDeliveryAttempt,
+  WAKE_SUMMARY_DELAY_MS,
+  watchGroupProjectDelivery,
+} from './group-project-delivery';
+
+const ledgerFile = () => path.join(fx.home, 'group-project-delivery-ledger.json');
+
+function makeRuntime(agentId: string, state = 'idle', runtimeGeneration = 1): MockRuntime {
+  const r: MockRuntime = {
+    kind: 'chat',
+    state,
+    runtimeGeneration,
+    isRunning: () => true,
+    getState: () => r.state,
+    sendMessage: vi.fn(async () => ({ delivery: 'prompt' as 'prompt' | 'queued', messageId: 'qm-1' })),
+  };
+  fx.runtimes.set(agentId, r);
+  fx.alive.add(agentId);
+  return r;
+}
+
+async function readLedgerFromDisk(): Promise<{ version: number; attempts: DeliveryAttemptRecord[] }> {
+  return JSON.parse(await fsp.readFile(ledgerFile(), 'utf8')) as { version: number; attempts: DeliveryAttemptRecord[] };
+}
+
+async function restartProcess(): Promise<void> {
+  _resetDeliveryForTesting();
+  await groupProjectRegistry.flush();
+  await groupProjectHost.flushBoards();
+  groupProjectRegistry._resetForTesting();
+  _resetAllBoardsForTesting();
+  groupProjectHost._resetForTesting();
+  _resetLocalMachineIdForTesting();
+  vi.spyOn(groupProjectHost, 'resolveMembers').mockResolvedValue([{ address: 'dev', name: 'dev' }]);
+}
+
+/** Deterministically wait for a specific timer delay (never polls vi.getTimerCount() > 0). */
+async function waitForScheduledDelay(spy: { mock: { calls: unknown[][] } }, delayMs: number, countBefore: number): Promise<void> {
+  await vi.waitFor(() => {
+    const matching = spy.mock.calls.filter((call) => call[1] === delayMs).length;
+    expect(matching).toBeGreaterThan(countBefore);
+  }, { timeout: 2000, interval: 5 });
+}
+
+async function createGroupWithDev(): Promise<GroupProject> {
+  const gp = await groupProjectHost.create('LedgerBoard');
+  await groupProjectHost.updateMembership(gp.id, (m) => {
+    m.explicit.push({ address: 'dev', kind: 'durable', addedAt: new Date().toISOString() });
+  });
+  vi.spyOn(groupProjectHost, 'resolveMembers').mockResolvedValue([{ address: 'dev', name: 'dev' }]);
+  return (await groupProjectHost.get(gp.id))!;
+}
+
+beforeEach(async () => {
+  fx.home = await fsp.mkdtemp(path.join(os.tmpdir(), 'gp-fences-'));
+  fx.alive.clear();
+  fx.runtimes.clear();
+  fx.connected.clear();
+  fx.grants.clear();
+  fx.durableConfig = { agentConfig: { id: 'dev', name: 'dev', lastSessionId: 'sess-1' } };
+  fx.wakeWired.mockReset();
+  _setDeliveryLedgerWriteHookForTesting(null);
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  _setDeliveryLedgerWriteHookForTesting(null);
+  await restartProcess();
+  if (fx.home) {
+    await removeTestTempDir(fx.home);
+    fx.home = '';
+  }
+});
+
+describe('pre-send durable reservation', () => {
+  it('persists reserved batch BEFORE runtime.sendMessage for idle, immediate fallback, and busy latestOnly replacement', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    watchGroupProjectDelivery();
+
+    // 1. Idle send: reserved record is already on disk inside sendMessage.
+    const dev = makeRuntime('dev', 'idle', 1);
+    let sawReservedOnDisk: DeliveryAttemptRecord | undefined;
+    dev.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId?: string }) => {
+      const disk = await readLedgerFromDisk();
+      sawReservedOnDisk = disk.attempts.find((a) => a.attemptId === opts.attemptId);
+      return { delivery: 'prompt' };
+    });
+
+    const before1 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'one');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(1));
+
+    expect(sawReservedOnDisk?.state).toBe('reserved');
+    expect(sawReservedOnDisk?.postIds).toEqual([p1.id]);
+    expect(sawReservedOnDisk?.runtimeGeneration).toBe(1);
+    await vi.waitFor(async () => {
+      const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
+      expect(attempts[0]?.state).toBe('confirmed');
+    });
+
+    // 2. Busy immediate fallback (result.delivery !== 'queued'): reserved before send, confirmed after.
+    dev.state = 'running';
+    let sawFallbackReserved: DeliveryAttemptRecord | undefined;
+    dev.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId?: string }) => {
+      const disk = await readLedgerFromDisk();
+      sawFallbackReserved = disk.attempts.find((a) => a.attemptId === opts.attemptId);
+      return { delivery: 'prompt' };
+    });
+    const before2 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'two');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
+
+    expect(sawFallbackReserved?.state).toBe('reserved');
+    expect(sawFallbackReserved?.postIds).toEqual([p2.id]);
+    await vi.waitFor(async () => {
+      const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === sawFallbackReserved?.attemptId);
+      expect(rec?.state).toBe('confirmed');
+    });
+
+    // 3. Busy latestOnly replacement: second attempt reserves BOTH [p3, p4] BEFORE sendMessage.
+    const callbacks: Array<{ attemptId: string; onSettled: (s: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => Promise<void> | void }> = [];
+    let replacementDiskRecord: DeliveryAttemptRecord | undefined;
+    dev.sendMessage.mockImplementation(async (_text: string, opts: { attemptId: string; actionQueue?: { onSettled: (s: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => Promise<void> | void } }) => {
+      const disk = await readLedgerFromDisk();
+      if (callbacks.length === 1) replacementDiskRecord = disk.attempts.find((a) => a.attemptId === opts.attemptId);
+      callbacks.push({ attemptId: opts.attemptId, onSettled: opts.actionQueue!.onSettled });
+      return { delivery: 'queued', messageId: `qm-${callbacks.length}` };
+    });
+
+    const before3 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p3 = await groupProjectHost.post(gp.id, 'qa', 'general', 'three');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before3);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(callbacks).toHaveLength(1));
+
+    const before4 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p4 = await groupProjectHost.post(gp.id, 'qa', 'general', 'four');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before4);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(callbacks).toHaveLength(2));
+
+    expect(replacementDiskRecord?.state).toBe('reserved');
+    expect(replacementDiskRecord?.postIds).toEqual([p3.id, p4.id].sort());
+
+    await callbacks[0].onSettled('replaced', { attemptId: callbacks[0].attemptId, runtimeGeneration: 1 });
+    await callbacks[1].onSettled('delivered', { attemptId: callbacks[1].attemptId, runtimeGeneration: 1 });
+
+    const all = await listDeliveryAttempts({ groupProjectId: gp.id });
+    expect(all.find((a) => a.attemptId === callbacks[0].attemptId)?.state).toBe('replaced_unsent');
+    expect(all.find((a) => a.attemptId === callbacks[1].attemptId)?.state).toBe('confirmed');
+  });
+
+  it('reserves EVERY rendered post before wakeForGroupPost and maps pre-write refusal vs ambiguous wake', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    watchGroupProjectDelivery();
+
+    let reservedBeforeWake: DeliveryAttemptRecord | undefined;
+    fx.wakeWired.mockImplementationOnce(async () => {
+      const disk = await readLedgerFromDisk();
+      reservedBeforeWake = disk.attempts.find((a) => a.state === 'reserved');
+      // Ambiguous: provider opened/returned without messageDelivered: true.
+      return { content: [{ type: 'text', text: JSON.stringify({ status: 'woken', messageDelivered: false }) }], isError: false };
+    });
+
+    const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const generalPost = await groupProjectHost.post(gp.id, 'qa', 'general', 'context');
+    const directPost = await groupProjectHost.post(gp.id, 'qa', 'inbox-dev', 'please check');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(fx.wakeWired).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(reservedBeforeWake).toBeDefined());
+
+    // BOTH non-direct and direct posts were reserved before wake ran!
+    expect(reservedBeforeWake?.postIds).toEqual([generalPost.id, directPost.id].sort());
+    await vi.waitFor(async () => {
+      const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
+      expect(attempts[0]?.state).toBe('uncertain');
+    });
+
+    // Definite pre-write wake refusal (no resumable session) releases the fence.
+    fx.durableConfig = { agentConfig: { id: 'dev', name: 'dev' } };
+    const before2 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const directPost2 = await groupProjectHost.post(gp.id, 'qa', 'inbox-dev', 'retryable');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(async () => {
+      const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(directPost2.id));
+      expect(rec?.state).toBe('replaced_unsent');
+    });
+  });
+
+  it('aborts send and surfaces unreadable_ledger hold when reservation write fails', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    watchGroupProjectDelivery();
+    const dev = makeRuntime('dev', 'idle', 1);
+
+    const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    await groupProjectHost.post(gp.id, 'qa', 'general', 'will abort');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+
+    _setDeliveryLedgerWriteHookForTesting(() => { throw new Error('EIO disk full'); });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('unreadable_ledger'));
+    expect(dev.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('settlement, stale callbacks, restart recovery, per-postId fences, and explicit retry', () => {
+  it('rejects late callbacks after terminal uncertain and rejects stale runtimeGeneration callbacks', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    watchGroupProjectDelivery();
+    const dev = makeRuntime('dev', 'running', 5);
+
+    let onSettled!: (s: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => Promise<void> | void;
+    let attemptId = '';
+    dev.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId: string; actionQueue: { onSettled: typeof onSettled } }) => {
+      attemptId = opts.attemptId;
+      onSettled = opts.actionQueue.onSettled;
+      return { delivery: 'queued', messageId: 'q-1' };
+    });
+
+    const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'queued post');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(attemptId).not.toBe(''));
+
+    // Stale runtimeGeneration callback is ignored.
+    await onSettled('delivered', { attemptId, runtimeGeneration: 4 });
+    expect((await listDeliveryAttempts({ groupProjectId: gp.id }))[0].state).toBe('reserved');
+
+    // Terminal uncertain settles durably.
+    await onSettled('uncertain', { attemptId, runtimeGeneration: 5 });
+    expect((await listDeliveryAttempts({ groupProjectId: gp.id }))[0].state).toBe('uncertain');
+
+    // Late delivered and late dropped after uncertain produce ZERO side effects.
+    const notifiedBefore = await lastNotified(gp.id, 'dev');
+    await onSettled('delivered', { attemptId, runtimeGeneration: 5 });
+    await onSettled('dropped', { attemptId, runtimeGeneration: 5 });
+    expect((await listDeliveryAttempts({ groupProjectId: gp.id }))[0].state).toBe('uncertain');
+    expect(await lastNotified(gp.id, 'dev')).toBe(notifiedBefore);
+
+    // Foreign-attemptId ChatNonAdmissionError is treated as ambiguous (uncertain), never released.
+    dev.state = 'idle';
+    dev.sendMessage.mockImplementationOnce(async () => {
+      throw new ChatNonAdmissionError('foreign attempt', { stage: 'before_write', code: 'session_not_open', attemptId: 'wrong-attempt' });
+    });
+    const before2 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'foreign error');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(async () => {
+      const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p2.id));
+      expect(rec?.state).toBe('uncertain');
+    });
+    expect(p1.id).not.toBe(p2.id);
+  });
+
+  it('settles in-flight reserved attempt as uncertain on restart, never replays fenced posts, and never hides unfenced lower-seq posts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+
+    // 1. p1 fails definite pre-write refusal (unfenced, seq N+1).
+    const dev = makeRuntime('dev', 'idle', 1);
+    dev.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId?: string }) => {
+      throw new ChatNonAdmissionError('not open yet', { stage: 'before_write', code: 'session_not_open', attemptId: opts?.attemptId });
+    });
+    const before1 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'lower seq refused');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(async () => {
+      const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p1.id));
+      expect(rec?.state).toBe('replaced_unsent');
+    });
+
+    // 2. Restart so in-memory asleep state is cleared; post p2 (higher seq) and confirm it while p1 is unfenced.
+    await restartProcess();
+    watchGroupProjectDelivery();
+    const dev2 = makeRuntime('dev', 'idle', 2);
+    const before2 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'higher seq confirmed');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(dev2.sendMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(async () => {
+      const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p2.id));
+      expect(rec?.state).toBe('confirmed');
+    });
+
+    // Cursor MUST NOT have jumped past unfenced p1!
+    expect(await lastNotified(gp.id, 'dev')).toBeLessThan(p1.seq!);
+
+    // 3. p3 is left queued ('reserved') when the process crashes/restarts.
+    dev2.state = 'running';
+    dev2.sendMessage.mockResolvedValueOnce({ delivery: 'queued', messageId: 'q-crash' });
+    const before3 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p3 = await groupProjectHost.post(gp.id, 'qa', 'general', 'in flight at crash');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before3);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(async () => {
+      const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p3.id));
+      expect(rec?.state).toBe('reserved');
+    });
+
+    // Simulate process restart + new post p4 while dev reconnects.
+    await restartProcess();
+    watchGroupProjectDelivery();
+    const p4 = await groupProjectHost.post(gp.id, 'qa', 'general', 'fresh after restart');
+    const dev3 = makeRuntime('dev', 'idle', 3);
+
+    const wakeBefore = setTimeoutSpy.mock.calls.filter((c) => c[1] === WAKE_SUMMARY_DELAY_MS).length;
+    for (const fn of fx.connected) fn('dev');
+    await waitForScheduledDelay(setTimeoutSpy, WAKE_SUMMARY_DELAY_MS, wakeBefore);
+    await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
+    await vi.waitFor(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
+
+    // Reconnect delivered ONLY unfenced [p1, p4] — NEVER replayed confirmed p2 or crashed-uncertain p3!
+    const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
+    const crashed = attempts.find((a) => a.postIds.includes(p3.id));
+    expect(crashed?.state).toBe('uncertain');
+    const reconnectAttempt = attempts.find((a) => a.postIds.includes(p4.id));
+    expect(reconnectAttempt?.postIds).toEqual([p1.id, p4.id].sort());
+    expect(reconnectAttempt?.state).toBe('confirmed');
+  });
+
+  it('handles a concurrent post during reconnect without duplicating or dropping it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'missed while offline');
+    watchGroupProjectDelivery();
+
+    makeRuntime('dev', 'idle', 1);
+    let releaseRead!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const origReadRecent = groupProjectHost.readRecentBySeq.bind(groupProjectHost);
+    const spyRead = vi.spyOn(groupProjectHost, 'readRecentBySeq').mockImplementationOnce(async (...args) => {
+      const res = await origReadRecent(...args);
+      await gate;
+      return res;
+    });
+
+    const wakeBefore = setTimeoutSpy.mock.calls.filter((c) => c[1] === WAKE_SUMMARY_DELAY_MS).length;
+    for (const fn of fx.connected) fn('dev');
+    await waitForScheduledDelay(setTimeoutSpy, WAKE_SUMMARY_DELAY_MS, wakeBefore);
+    await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
+
+    // Concurrent post arrives while onConnected's board read is in flight.
+    const coalesceBefore = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'concurrent during reconnect');
+    releaseRead();
+    spyRead.mockRestore();
+
+    // Wait deterministically for p2's coalesce timer (armed either by onPost or preserved by onConnected), then flush.
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, coalesceBefore);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(async () => {
+      const confirmed = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
+      expect(confirmed).toContain(p1.id);
+      expect(confirmed).toContain(p2.id);
+    });
+    const allConfirmedIds = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
+    expect(allConfirmedIds.filter((id) => id === p1.id)).toHaveLength(1);
+    expect(allConfirmedIds.filter((id) => id === p2.id)).toHaveLength(1);
+  });
+
+  it('supports explicit person retry via retryOfAttemptId with grant/membership checks and immutable original', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    watchGroupProjectDelivery();
+    const dev = makeRuntime('dev', 'idle', 1);
+
+    dev.sendMessage.mockRejectedValueOnce(new Error('socket dropped mid-write'));
+    const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'ambiguous post');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(async () => {
+      expect((await listDeliveryAttempts({ groupProjectId: gp.id, state: 'uncertain' })).length).toBe(1);
+    });
+    const original = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'uncertain' }))[0];
+
+    // Refused without duplicate-risk confirmation.
+    expect(await retryUncertainDeliveryAttempt(gp.id, original.attemptId, { confirmedDuplicateRisk: false }))
+      .toEqual({ ok: false, reason: 'duplicate_risk_confirmation_required' });
+
+    // Refused when deliver grant is turned off.
+    await groupProjectHost.update(gp.id, { metadata: { grants: { deliver: 'off' } } });
+    expect(await retryUncertainDeliveryAttempt(gp.id, original.attemptId, { confirmedDuplicateRisk: true }))
+      .toEqual({ ok: false, reason: 'delivery_not_permitted' });
+
+    // Permitted retry creates linked attempt while keeping original immutable.
+    await groupProjectHost.update(gp.id, { metadata: { grants: { deliver: 'allow' } } });
+    const retryRes = await retryUncertainDeliveryAttempt(gp.id, original.attemptId, { confirmedDuplicateRisk: true });
+    expect(retryRes.ok).toBe(true);
+    expect(retryRes.attemptId).not.toBe(original.attemptId);
+
+    const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
+    expect(attempts.find((a) => a.attemptId === original.attemptId)?.state).toBe('uncertain');
+    const linked = attempts.find((a) => a.attemptId === retryRes.attemptId);
+    expect(linked?.retryOfAttemptId).toBe(original.attemptId);
+    expect(linked?.postIds).toEqual([p1.id]);
+    expect(linked?.state).toBe('confirmed');
+  });
+});
