@@ -20,15 +20,20 @@ import {
   type VoiceChoiceUpdate,
   type VoiceSettingsState,
 } from '../../../shared/voice';
+import type {
+  AzureVoiceResourceList,
+  AzureVoiceResourceUpdate,
+} from '../../../shared/voice-azure-resource';
 import type { VoiceBackend } from './backend';
 import { gptLiveBackend } from './gpt-live-backend';
 import {
-  _resetAzureObservedAuthStatusForTesting,
   azureVoiceLiveBackend,
   checkAzureEntraSignIn,
+  forgetObservedAzureAuthStatus,
   getObservedAzureAuthStatus,
 } from './azure-voice-wiring';
-import { readVoiceChoices, saveAzureVoiceEndpoint, savedVoiceFor, saveVoiceChoice } from './voice-settings';
+import { readVoiceChoices, saveAzureVoiceEndpoint, saveAzureVoiceResource, savedVoiceFor, saveVoiceChoice } from './voice-settings';
+import { listAzureVoiceResources, resolveAzureVoiceResource } from './azure-voice-resources';
 import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled } from './voice-credentials';
 import {
   buildVoiceDisclosureContext,
@@ -51,9 +56,13 @@ export function _setDisclosureNoticeOverrideForTesting(fn?: (providerId: string)
   invalidatePendingVoiceDisclosures();
 }
 
-export function _resetAzureSignInStatusForTesting(): void {
+function forgetAzureSignInStatus(): void {
   lastAzureSignInCheck = undefined;
-  _resetAzureObservedAuthStatusForTesting();
+  forgetObservedAzureAuthStatus();
+}
+
+export function _resetAzureSignInStatusForTesting(): void {
+  forgetAzureSignInStatus();
 }
 
 /** The backends this build can use right now, in the order settings lists them. */
@@ -145,6 +154,7 @@ export function voiceSettingsState(): VoiceSettingsState {
           supportsPreview: info.supportsAnnounce,
           voice: selectedVoice(info),
           azureEndpoint,
+          ...(choices.azureResource ? { azureResource: choices.azureResource } : {}),
           azureAuthStatus: authStatus,
           needsConfig: !azureHostValid,
           supportsSample: false,
@@ -202,6 +212,35 @@ export async function saveVoiceSettingsChoice(update: VoiceChoiceUpdate): Promis
 export async function saveAzureVoiceSettingsConfig(update: VoiceAzureConfigUpdate): Promise<VoiceSettingsState> {
   if (!isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off in Experimental settings.');
   await saveAzureVoiceEndpoint(update.endpoint);
+  invalidatePendingVoiceDisclosures();
+  return voiceSettingsState();
+}
+
+const AZURE_OFF = 'Azure Voice Live is turned off in Experimental settings.';
+
+/** The Settings picker's list. Runs `az` only when both flags are on and the person asked. */
+export async function listAzureVoiceResourceChoices(refresh: boolean): Promise<AzureVoiceResourceList> {
+  if (!isVoiceAzureEnabled()) return { ok: false, message: AZURE_OFF };
+  return listAzureVoiceResources(refresh);
+}
+
+/**
+ * Use a resource (picked or pasted), checked with Azure first, or stop using
+ * one with ''. Refused (writes nothing) unless both flags are on.
+ */
+export async function selectAzureVoiceResource(update: AzureVoiceResourceUpdate): Promise<VoiceSettingsState> {
+  if (!isVoiceAzureEnabled()) throw new Error(AZURE_OFF);
+  let choice: Parameters<typeof saveAzureVoiceResource>[0] = null;
+  if (update.resourceId.trim() !== '') {
+    const resolved = await resolveAzureVoiceResource(update.resourceId);
+    if (resolved.ok === false) throw new Error(resolved.message);
+    // The flag can be turned off while Azure answers.
+    if (!isVoiceAzureEnabled()) throw new Error(AZURE_OFF);
+    choice = { resource: resolved.resource, endpoint: resolved.endpoint };
+  }
+  await saveAzureVoiceResource(choice);
+  // The last sign-in check was for the tenant before.
+  forgetAzureSignInStatus();
   invalidatePendingVoiceDisclosures();
   return voiceSettingsState();
 }

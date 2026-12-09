@@ -34,6 +34,8 @@ const forbiddenName = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_P
 const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/chat',
   'src/shared/voice',
+  // The Azure resource ID's shape and the picker's types (#5296). Pure: no I/O, no approval path.
+  'src/shared/voice-azure-resource',
   // The phone broker's wire contract (types, limits and fixed refusals).
   'src/shared/voice-broker',
   // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.

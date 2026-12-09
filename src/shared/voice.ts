@@ -9,6 +9,7 @@
  * main) is separate from the Dispatcher that thinks. Everything a person is
  * told about the backend comes from its descriptor (VoiceBackendInfo).
  */
+import type { AzureVoiceResourceRef } from './voice-azure-resource';
 
 /** The preview-only experimental flag. Off unless turned on. */
 export const VOICE_DISPATCHER_FLAG = 'voiceDispatcher';
@@ -650,6 +651,8 @@ export interface VoiceProviderStatus {
   voice: string;
   /** Non-secret configured Foundry endpoint (Azure Voice Live only). */
   azureEndpoint?: string;
+  /** The chosen Azure resource and its tenant, if one is chosen (Azure Voice Live only). */
+  azureResource?: AzureVoiceResourceRef;
   /** Distinct Azure CLI / Entra sign-in status (Azure Voice Live only). */
   azureAuthStatus?: VoiceAzureAuthStatus;
   /** Whether the Azure endpoint is missing or invalid (Azure Voice Live only). */

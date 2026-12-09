@@ -1078,6 +1078,10 @@ export const IPC = {
     SAVE_CHOICE: 'voice:save-choice',
     /** Renderer → main: save Azure Voice Live non-secret endpoint config. Answers the new VoiceSettingsState. */
     SAVE_AZURE_CONFIG: 'voice:save-azure-config',
+    /** Renderer → main: ({ refresh }), list Voice Live-capable Azure resources, read-only. Answers an AzureVoiceResourceList. */
+    LIST_AZURE_RESOURCES: 'voice:list-azure-resources',
+    /** Renderer → main: ({ resourceId }), use that Azure resource, or '' to stop. Answers the new VoiceSettingsState. */
+    SELECT_AZURE_RESOURCE: 'voice:select-azure-resource',
     /** Renderer → main: per-call data port opened on the WebRTC peer connection. */
     DATA_PORT_OPEN: 'voice:data-port-open',
     /** Renderer → main: one ordered text frame from the per-call WebRTC data channel (<= 1 MiB). */

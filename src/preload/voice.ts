@@ -25,6 +25,7 @@ import {
   type VoiceTranscriptChanged,
   type VoiceUsageToday,
 } from '../shared/voice';
+import type { AzureVoiceResourceList, AzureVoiceResourceUpdate } from '../shared/voice-azure-resource';
 
 /**
  * Experimental voice with the Dispatcher. No call takes or returns a key or
@@ -91,6 +92,12 @@ export const voice = {
     /** Save non-secret Azure Foundry resource endpoint (only when both voiceDispatcher and voiceAzureLive are on). */
     saveAzureConfig: (update: VoiceAzureConfigUpdate): Promise<VoiceSettingsState> =>
       ipcRenderer.invoke(IPC.VOICE.SAVE_AZURE_CONFIG, { endpoint: String(update?.endpoint ?? '') }),
+    /** The Azure resources the Azure CLI sign-in can use for Voice Live (read-only); `refresh` skips the short cache. */
+    listAzureResources: (refresh: boolean): Promise<AzureVoiceResourceList> =>
+      ipcRenderer.invoke(IPC.VOICE.LIST_AZURE_RESOURCES, { refresh: refresh === true }),
+    /** Use an Azure resource by its ID, or stop using one with ''. Main checks it with Azure first. */
+    selectAzureResource: (update: AzureVoiceResourceUpdate): Promise<VoiceSettingsState> =>
+      ipcRenderer.invoke(IPC.VOICE.SELECT_AZURE_RESOURCE, { resourceId: String(update?.resourceId ?? '') }),
     /** Per-call WebRTC data-port relay (Azure Voice Live). */
     dataPortOpen: (portId: string): Promise<boolean> =>
       ipcRenderer.invoke(IPC.VOICE.DATA_PORT_OPEN, { portId: String(portId) }),

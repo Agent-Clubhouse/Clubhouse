@@ -21,9 +21,11 @@ import {
   type VoiceSettingsState,
   type VoiceUsageToday,
 } from '../../../shared/voice';
+import { azureLoginCommand } from '../../../shared/voice-azure-resource';
 import { Button } from '../../components/Button';
 import { useUIStore } from '../../stores/uiStore';
 import { VoiceDisclosure } from '../dispatcher/voice/VoiceDisclosure';
+import { AzureVoiceResourceField } from './AzureVoiceResourceField';
 import { SettingsField, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { SetupSteps } from './VoiceKeySection';
 import { browserSampleDeps, startVoiceSample, type PlayingSample, type VoiceSampleDeps } from './voice-sample';
@@ -279,6 +281,19 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       </SettingsField>
 
       {isAzure && (
+        <AzureVoiceResourceField
+          resource={provider.azureResource}
+          disabled={controlsLocked}
+          onChanged={(next) => {
+            setState(next);
+            syncAzureDraft(next);
+            setAzureConfigError(null);
+            setError(null);
+          }}
+        />
+      )}
+
+      {isAzure && (
         <SettingsField label="Foundry resource endpoint" htmlFor={endpointId}>
           <div className="flex flex-col gap-2 w-72 min-w-0" data-testid="voice-azure-config">
             <div className="flex items-center gap-2">
@@ -299,6 +314,9 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
             <p className={settingsHelp}>
               Custom-subdomain https endpoint only. Auth uses your existing Azure CLI sign-in ({keyName}) with no API keys stored in Clubhouse.
             </p>
+            {provider.azureResource && (
+              <p className={settingsHelp}>Filled in from the resource above. Saving a different endpoint stops using that resource.</p>
+            )}
             <p className={settingsHelp} data-testid="voice-azure-phone-note">
               Paired-device (phone) calls are not available for Azure Voice Live in this preview.
             </p>
@@ -326,7 +344,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           )}
           {reason === 'no_key' && provider.keySource.source === 'entra' && (
             <div className="flex items-center gap-3">
-              <p className={settingsHelp}>Sign in to Azure with {keyName} in your terminal, then check again. Clubhouse never uses Azure API keys.</p>
+              <p className={settingsHelp}>Sign in to Azure with {provider.azureResource ? azureLoginCommand(provider.azureResource.tenantId) : keyName} in your terminal, then check again. Clubhouse never uses Azure API keys.</p>
               <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>
             </div>
           )}

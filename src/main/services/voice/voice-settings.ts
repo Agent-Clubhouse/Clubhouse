@@ -7,6 +7,7 @@
  */
 import { createSettingsStore } from '../settings-store';
 import { normalizeAzureVoiceEndpoint } from '../../../shared/voice';
+import { isAzureGuid, parseAzureResourceId, type AzureVoiceResourceRef } from '../../../shared/voice-azure-resource';
 
 export interface VoiceChoices {
   /** The chosen provider's id, or '' for none chosen. */
@@ -15,11 +16,19 @@ export interface VoiceChoices {
   voices: Record<string, string>;
   /** Non-secret Azure Foundry resource endpoint (`https://<resource>.<host>`), or '' when unset. */
   azureEndpoint?: string;
+  /** The chosen Azure resource and its tenant, when `azureEndpoint` came from one. IDs only. */
+  azureResource?: AzureVoiceResourceRef;
 }
 
 const PROVIDER_TOKEN = /^[a-z0-9_-]{1,64}$/;
 const VOICE_TOKEN = /^[A-Za-z0-9_:-]{1,64}$/;
 const MAX_PROVIDERS = 16;
+
+function cleanResource(raw: unknown): AzureVoiceResourceRef | null {
+  const { resourceId, tenantId } = (raw ?? {}) as { resourceId?: unknown; tenantId?: unknown };
+  const parsed = parseAzureResourceId(resourceId);
+  return parsed && isAzureGuid(tenantId) ? { resourceId: parsed.resourceId, tenantId: tenantId.toLowerCase() } : null;
+}
 
 function clean(raw: Record<string, unknown>): VoiceChoices {
   const provider = typeof raw.provider === 'string' && PROVIDER_TOKEN.test(raw.provider) ? raw.provider : '';
@@ -31,10 +40,13 @@ function clean(raw: Record<string, unknown>): VoiceChoices {
     }
   }
   const normalizedEndpoint = typeof raw.azureEndpoint === 'string' ? normalizeAzureVoiceEndpoint(raw.azureEndpoint) : null;
+  // A resource is only meaningful with the endpoint derived from it.
+  const resource = normalizedEndpoint ? cleanResource(raw.azureResource) : null;
   return {
     provider,
     voices: Object.fromEntries(kept),
     ...(normalizedEndpoint ? { azureEndpoint: normalizedEndpoint } : {}),
+    ...(resource ? { azureResource: resource } : {}),
   };
 }
 
@@ -59,6 +71,7 @@ export function readVoiceChoices(): VoiceChoices {
     provider: saved.provider,
     voices: { ...saved.voices },
     ...(saved.azureEndpoint ? { azureEndpoint: saved.azureEndpoint } : {}),
+    ...(saved.azureResource ? { azureResource: { ...saved.azureResource } } : {}),
   };
 }
 
@@ -70,6 +83,7 @@ export async function saveVoiceChoice(provider: string, voice?: string): Promise
     provider,
     voices: voice === undefined ? current.voices : Object.fromEntries([...others, [provider, voice]]),
     ...(current.azureEndpoint ? { azureEndpoint: current.azureEndpoint } : {}),
+    ...(current.azureResource ? { azureResource: current.azureResource } : {}),
   });
   await disk().save(next);
   return next;
@@ -87,6 +101,27 @@ export async function saveAzureVoiceEndpoint(endpoint: string): Promise<VoiceCho
     provider: current.provider,
     voices: current.voices,
     ...(normalized ? { azureEndpoint: normalized } : {}),
+    // A different endpoint typed by hand is no longer the chosen resource's.
+    ...(current.azureResource && normalized === current.azureEndpoint ? { azureResource: current.azureResource } : {}),
+  });
+  await disk().save(next);
+  return next;
+}
+
+/**
+ * Save the chosen Azure resource with its derived endpoint, already checked
+ * with Azure by the caller. Null stops using a resource and keeps the endpoint.
+ */
+export async function saveAzureVoiceResource(
+  choice: { resource: AzureVoiceResourceRef; endpoint: string } | null,
+): Promise<VoiceChoices> {
+  const current = readVoiceChoices();
+  const endpoint = choice ? choice.endpoint : current.azureEndpoint;
+  const next = clean({
+    provider: current.provider,
+    voices: current.voices,
+    ...(endpoint ? { azureEndpoint: endpoint } : {}),
+    ...(choice ? { azureResource: choice.resource } : {}),
   });
   await disk().save(next);
   return next;

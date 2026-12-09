@@ -1074,6 +1074,8 @@ export function createBridgeMock() {
       getSettings: async () => ({ enabled: false, disclosureAccepted: false, provider: 'gpt-live', providers: [] }),
       saveChoice: async () => ({ enabled: false, disclosureAccepted: false, provider: 'gpt-live', providers: [] }),
       saveAzureConfig: async () => ({ enabled: false, disclosureAccepted: false, provider: 'gpt-live', providers: [] }),
+      listAzureResources: async () => ({ ok: false as const, message: 'Azure Voice Live is turned off in Experimental settings.' }),
+      selectAzureResource: async () => ({ enabled: false, disclosureAccepted: false, provider: 'gpt-live', providers: [] }),
       dataPortOpen: async () => false,
       dataPortFrame: async () => false,
       dataPortAck: async () => false,

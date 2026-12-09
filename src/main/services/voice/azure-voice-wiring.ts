@@ -6,8 +6,8 @@
  * - Voices: exposes ONLY the default AvaNeural and MAI Harper (MAI-Voice-2-Flash),
  *   verbatim from AZURE_VOICE_LIVE_VOICES.
  * - Auth: injected Entra credential only via Azure CLI v2
- *   (`az account get-access-token --scope https://ai.azure.com/.default --output json`)
- *   with binary resolution through Clubhouse's existing PATH/shell helpers.
+ *   (`az account get-access-token --scope https://ai.azure.com/.default --output json`,
+ *   plus `--tenant` for a chosen resource's tenant) with binary resolution through Clubhouse's existing PATH/shell helpers.
  *   NO API keys anywhere; tokens stay strictly in main memory, wrapped in
  *   AzureVoiceCredential.entraToken, never logged, stored, or sent over IPC.
  * - Pricing: explicit pricingMode `'token'` with null per-minute rates (never $0 or free).
@@ -25,6 +25,7 @@ import {
   type VoiceMediaOffer,
   type VoiceOption,
 } from '../../../shared/voice';
+import { azureLoginCommand } from '../../../shared/voice-azure-resource';
 import { appLog } from '../log-service';
 import { fetchAzureCliAccessToken } from '../../util/azure-cli-token';
 import type { VoiceBackend, VoiceBackendSession, VoiceSessionSettings } from './backend';
@@ -33,6 +34,7 @@ import {
   AZURE_VOICE_LIVE_FACTS,
   AZURE_VOICE_LIVE_VOICES,
   AzureVoiceCredential,
+  AzureVoiceLiveError,
   createAzureVoiceLiveBackend,
   type AzureVoiceLiveConfig,
   type AzureVoiceLiveDataChannel,
@@ -84,7 +86,8 @@ export function _setAzureCredentialProviderForTesting(provider?: CredentialProvi
   credentialOverride = provider;
 }
 
-export function _resetAzureObservedAuthStatusForTesting(): void {
+/** Drop what was last observed, e.g. when the chosen tenant changes. */
+export function forgetObservedAzureAuthStatus(): void {
   observedAuthStatus = undefined;
 }
 
@@ -103,7 +106,8 @@ export async function resolveAzureEntraCredential(): Promise<AzureVoiceCredentia
     observedAuthStatus = cred ? 'ready' : 'sign_in_required';
     return cred;
   }
-  const result = await fetchAzureCliAccessToken();
+  const tenantId = readVoiceChoices().azureResource?.tenantId;
+  const result = await fetchAzureCliAccessToken(tenantId ? { tenantId } : {});
   if (result.ok === false) {
     observedAuthStatus = result.code === 'not_found' ? 'cli_missing' : 'sign_in_required';
     appLog(NS, 'warn', 'Azure Entra token unavailable', { meta: { code: result.code } });
@@ -153,11 +157,25 @@ const FILTERED_AZURE_INFO: VoiceBackendInfo = Object.freeze({
   requiresDataChannel: true,
 });
 
+/** What to do about a missing sign-in, for the tenant the token is requested for. */
+function azureSignInMessage(): string {
+  if (observedAuthStatus === 'cli_missing') return 'Azure CLI (az) was not found on this computer. Install it, then try again.';
+  const tenantId = readVoiceChoices().azureResource?.tenantId;
+  return tenantId
+    ? `Azure CLI has no usable session for this resource’s tenant. Run ${azureLoginCommand(tenantId)}, then try again.`
+    : 'Azure CLI isn’t signed in. Run az login, then try again.';
+}
+
 /** MBP-owned Azure Voice Live VoiceBackend wrapper with restricted voice set and Entra-only auth. */
 export const azureVoiceLiveBackend: VoiceBackend = Object.freeze({
   info: FILTERED_AZURE_INFO,
   async create(media: VoiceMediaOffer, settings: VoiceSessionSettings): Promise<VoiceBackendSession> {
     const voice = resolveVoice(FILTERED_AZURE_INFO, settings.voice);
-    return innerBackend.create(media, { ...settings, voice });
+    try {
+      return await innerBackend.create(media, { ...settings, voice });
+    } catch (err) {
+      if (err instanceof AzureVoiceLiveError && err.code === 'no_key') throw new AzureVoiceLiveError('no_key', azureSignInMessage());
+      throw err;
+    }
   },
 });

@@ -43,6 +43,11 @@ import {
   type VoiceStartResult,
   type VoiceUsageToday,
 } from '../../shared/voice';
+import {
+  isAzureVoiceResourceUpdate,
+  type AzureVoiceResourceList,
+  type AzureVoiceResourceUpdate,
+} from '../../shared/voice-azure-resource';
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled } from '../services/voice/voice-credentials';
 import { recheckAnnexVoice } from '../services/annex-voice-lifecycle';
 import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
@@ -540,6 +545,34 @@ export function registerVoiceHandlers(): void {
       return (await voiceBackends()).saveAzureVoiceSettingsConfig({ endpoint: update.endpoint });
     },
     IPC.VOICE.SAVE_AZURE_CONFIG,
+  ));
+  // Read-only discovery with the person's Azure CLI sign-in, on their click.
+  ipcMain.handle(IPC.VOICE.LIST_AZURE_RESOURCES, withHostValidatedArgs(
+    [objectArg<{ refresh: boolean }>({
+      validate: (value, argName) => {
+        const v = value as Record<string, unknown>;
+        if (!value || typeof value !== 'object' || Object.keys(v).length !== 1 || typeof v.refresh !== 'boolean') {
+          throw new Error(`${argName} must say whether to refresh`);
+        }
+      },
+    })],
+    async (_event, request): Promise<AzureVoiceResourceList> =>
+      (await voiceBackends()).listAzureVoiceResourceChoices(request.refresh),
+    IPC.VOICE.LIST_AZURE_RESOURCES,
+  ));
+  // A resource ID only: main checks it with Azure and derives the tenant and endpoint itself.
+  ipcMain.handle(IPC.VOICE.SELECT_AZURE_RESOURCE, withHostValidatedArgs(
+    [objectArg<AzureVoiceResourceUpdate>({
+      validate: (value, argName) => {
+        if (!isAzureVoiceResourceUpdate(value)) throw new Error(`${argName} must be an Azure resource ID`);
+      },
+    })],
+    async (_event, update): Promise<VoiceSettingsState> => {
+      const next = await (await voiceBackends()).selectAzureVoiceResource({ resourceId: update.resourceId });
+      preparedConsent.clear();
+      return next;
+    },
+    IPC.VOICE.SELECT_AZURE_RESOURCE,
   ));
   // Per-call data-port IPC: sender, window and session checked on every message.
   ipcMain.handle(IPC.VOICE.DATA_PORT_OPEN, withHostValidatedArgs(
