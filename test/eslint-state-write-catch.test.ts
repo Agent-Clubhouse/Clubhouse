@@ -78,26 +78,22 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
       .sort();
   }
 
-  const enforcedDispatcherFiles = [
+  const enforcedFiles = [
+    'src/main/services/auto-update-service.ts',
     'src/main/services/dispatcher/dispatcher-instruction-cleanup.ts',
     'src/main/services/dispatcher/dispatcher-memory-migration.ts',
     'src/main/services/dispatcher/dispatcher-memory.ts',
     'src/main/services/dispatcher/dispatcher-news.ts',
+    'src/main/services/plugin-storage.ts',
   ];
 
-  it.each(['src/main/services/auto-update-service.ts', 'src/main/services/plugin-storage.ts'])(
-    'warns in %s and leaves the telemetry rule as it was', async file => {
-      expect(await lint(probe(''), file)).toEqual([[ruleId, 1], [telemetryRuleId, 1]]);
-      expect(await lint(probe(exempt), file)).toEqual([[ruleId, 1]]);
-    });
-
-  it.each(enforcedDispatcherFiles)(
+  it.each(enforcedFiles)(
     'enforces at error severity in %s while keeping telemetry warning severity unchanged', async file => {
       expect(await lint(probe(''), file)).toEqual([[ruleId, 2], [telemetryRuleId, 1]]);
       expect(await lint(probe(exempt), file)).toEqual([[ruleId, 2]]);
     });
 
-  it.each(enforcedDispatcherFiles)(
+  it.each(enforcedFiles)(
     'lints real file %s with zero state-write-catch findings', async file => {
       const [result] = await eslint.lintFiles([path.join(root, file)]);
       expect(result.fatalErrorCount).toBe(0);
