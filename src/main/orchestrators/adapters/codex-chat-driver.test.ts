@@ -1180,6 +1180,45 @@ describe('CodexChatDriver', () => {
     expect(await rest()).toEqual([{ type: 'session_ended', data: { reason: 'error', exitCode: 1 } }]);
   });
 
+  it('stamps provider-correlated turnId on main-thread turn and prompt events while leaving subagent and untagged prompts without parent turnId (#5261)', async () => {
+    const { take } = await startSession();
+    await skipStart(take);
+
+    server.send(fx.completedTurnNotifications[1]); // turn/started with id: fx.TURN_ID
+    server.send(fx.commandApprovalRequest); // main-thread request with turnId: fx.TURN_ID
+    server.send({
+      method: 'item/tool/requestUserInput',
+      id: 41,
+      params: {
+        threadId: fx.THREAD_ID, turnId: fx.TURN_ID, itemId: 'q-main', isBlocking: true, autoResolutionMs: null,
+        questions: [{ id: 'q1', header: '', question: 'Main Q?', isOther: true, isSecret: false, options: null }],
+      },
+    });
+    // Subagent request on another thread must NOT carry parent turnId.
+    server.send({
+      ...fx.commandApprovalRequest,
+      id: 42,
+      params: { ...fx.commandApprovalRequest.params, threadId: 'subagent-thread', turnId: 'sub-turn' },
+    });
+    // Out-of-turn main-thread request without turnId omits turnId.
+    server.send({
+      ...fx.commandApprovalRequest,
+      id: 43,
+      params: { ...fx.commandApprovalRequest.params, turnId: '' },
+    });
+    server.send(fx.interruptedTurnCompleted); // turn/completed with id: fx.TURN_ID
+
+    const events = await take(6);
+    expect(events[0]).toMatchObject({ type: 'turn_started', turnId: fx.TURN_ID });
+    expect(events[1]).toMatchObject({ type: 'permission_request', turnId: fx.TURN_ID, data: { requestId: '0' } });
+    expect(events[2]).toMatchObject({ type: 'question', turnId: fx.TURN_ID, data: { requestId: '41' } });
+    expect(events[3]).toMatchObject({ type: 'permission_request', data: { requestId: '42', subagentId: 'subagent-thread' } });
+    expect(events[3].turnId).toBeUndefined();
+    expect(events[4]).toMatchObject({ type: 'permission_request', data: { requestId: '43' } });
+    expect(events[4].turnId).toBeUndefined();
+    expect(events[5]).toMatchObject({ type: 'turn_ended', turnId: fx.TURN_ID, data: { stopReason: 'cancelled' } });
+  });
+
   // ── Probe ────────────────────────────────────────────────────────────────
 
   it('probe completes the handshake only and reports the CLI version', async () => {

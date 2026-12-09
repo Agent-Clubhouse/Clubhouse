@@ -8,6 +8,7 @@ import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
 import { useRemoteProjectStore, satellitePrefix, parseNamespacedId } from '../stores/remoteProjectStore';
+import { usePendingPermissionStore } from '../stores/pendingPermissionStore';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useOrderedShallow } from '../hooks/useOrderedShallow';
@@ -28,6 +29,7 @@ import { HelpNav } from './sidebar/HelpNav';
 import { SidebarBreadcrumb } from './sidebar/SidebarBreadcrumb';
 import { useSidebarMode } from './listTabs';
 import { SCOPE_FOLLOWING_TABS } from './scope';
+import type { NeedsAttentionItem } from './sidebar/treeModel';
 import { useEveryHostNeedsAttention, useLocalNeedsAttention } from './sidebar/useNeedsAttention';
 import { useHelperDisposeRequestStore } from '../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
@@ -723,16 +725,55 @@ export function ChromeSidebar() {
     useUIStore.getState().setExplorerTab('plugin:terminal', agent.projectId);
   }, [openAgent]);
 
-  const selectNeedsYou = useCallback((agent: Agent) => {
-    // An agent asking for a Clubhouse permission opens the review dialog (#2970),
-    // unless a dispose request comes first: Needs you lists that one, and one dialog opens at a time.
-    // The Dispatcher's row stands for the id its requests are under (#3036).
-    const asking = grantRequestsByAgent(
-      useGrantRequestStore.getState().requests,
-      (id) => visibleRequestAgentId(id, useDispatcherStore.getState().state),
-    )[agent.id]?.[0];
-    const disposing = !!useHelperDisposeRequestStore.getState().requests[agent.id];
-    if (asking && !disposing) useGrantRequestStore.getState().review(asking.agentId);
+  const selectNeedsYou = useCallback((item: NeedsAttentionItem) => {
+    const { agent, reason, requestId, chatRequestId, requestSource, unlinkedQueueSource, controllerHelper } = item;
+    // Route only the chosen dialog/card for this specific Needs you item (#5261).
+    if (reason === 'grant_request') {
+      const asking = grantRequestsByAgent(
+        useGrantRequestStore.getState().requests,
+        (id) => visibleRequestAgentId(id, useDispatcherStore.getState().state),
+      )[agent.id]?.[0];
+      if (asking) useGrantRequestStore.getState().review(asking.agentId);
+      if (isDispatcherAgent(agent)) {
+        openDispatcher({ approvalsOnly: true });
+        reportChromeFeature('needs_you_select');
+        return;
+      }
+      const remote = hostOf(agent.projectId) !== null;
+      openAgent(agent, false);
+      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      return;
+    }
+    if (reason === 'dispose_request') {
+      const remote = hostOf(agent.projectId) !== null;
+      useHelperDisposeRequestStore.getState().review(agent.id);
+      openAgent(agent, false);
+      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      return;
+    }
+    if (reason === 'start_request') {
+      const remote = hostOf(agent.projectId) !== null;
+      openAgent(agent, false);
+      if (Object.values(useHelperStartRequestStore.getState().requests).some((r) => r.orchestratorId === agent.id)) {
+        useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'helpers' });
+      }
+      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      return;
+    }
+    if (reason === 'permission' && (requestId || chatRequestId)) {
+      usePendingPermissionStore.getState().selectTarget({
+        agentId: agent.id,
+        source: requestSource ?? (chatRequestId ? 'chat' : 'queue'),
+        requestId,
+        chatRequestId,
+        unlinkedQueueSource,
+      });
+    }
+    if (controllerHelper || (agent.projectId === DISPATCHER_PROJECT_ID && dispatcherHelpers.some((h) => h.agentId === agent.id))) {
+      openDispatcher({ helper: agent.id });
+      reportChromeFeature('needs_you_select');
+      return;
+    }
     if (isDispatcherAgent(agent)) {
       openDispatcher({ approvalsOnly: true });
       reportChromeFeature('needs_you_select');
@@ -744,20 +785,10 @@ export function ChromeSidebar() {
       reportChromeFeature('needs_you_remote_select');
       return;
     }
-    // needs_you_remote_select: the agent runs on a satellite, whichever host is shown.
     const remote = hostOf(agent.projectId) !== null;
-    // Selecting a helper's dispose request shows the helper and opens the
-    // dispose confirmation, where the user disposes or declines (#2232).
-    useHelperDisposeRequestStore.getState().review(agent.id);
     openAgent(agent, false);
-    // An orchestrator waiting to start a helper opens its Helpers card,
-    // where the user approves or declines (#2234).
-    const starts = useHelperStartRequestStore.getState().requests;
-    if (Object.values(starts).some((r) => r.orchestratorId === agent.id)) {
-      useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'helpers' });
-    }
     reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
-  }, [openAgent, satellites]);
+  }, [openAgent, satellites, dispatcherHelpers]);
 
   const openDispatcherRow = useCallback(() => {
     openDispatcher({ local: true });
@@ -992,7 +1023,7 @@ export function ChromeSidebar() {
       {mode !== 'tree' && (
         <>
           <SidebarBreadcrumb current={breadcrumbLabel} onBack={backToAgents} />
-          <NeedsYouStrip items={needs} onSelect={selectNeedsYou} onReview={reviewEnabled ? openNeedsYouReview : undefined} />
+          <NeedsYouStrip items={needs} onSelectItem={selectNeedsYou} onReview={reviewEnabled ? openNeedsYouReview : undefined} />
           {mode === 'settings' ? <SettingsNav />
             : mode === 'help' ? <HelpNav />
               : mode === 'agent-settings' ? <AgentSettingsNav />
@@ -1024,8 +1055,8 @@ export function ChromeSidebar() {
         <NeedsYou
           items={needs}
           projectNames={projectNames}
-          activeAgentId={dispatcherShown ? dispatcherAgentId : activeAgentId}
-          onSelect={selectNeedsYou}
+          activeAgentId={dispatcherShown ? (selectedDispatcherHelper ?? dispatcherAgentId) : activeAgentId}
+          onSelectItem={selectNeedsYou}
           onReview={reviewEnabled ? openNeedsYouReview : undefined}
         />
       )}

@@ -1216,7 +1216,15 @@ describe('initAppEventBridge', () => {
       });
     });
 
-    it('drops a request when the settled broadcast fires', () => {
+    it('drops a request when the settled broadcast fires and clears status-only needs_permission ghost when none remain', () => {
+      useAgentStore.setState({
+        agents: {
+          'agent-1': { id: 'agent-1', projectId: 'p1', name: 'Agent 1', kind: 'durable', status: 'running', color: 'blue' } as never,
+        },
+        agentDetailedStatus: {
+          'agent-1': { state: 'needs_permission', message: 'Needs permission', toolName: 'Skill', timestamp: 1_000 },
+        },
+      });
       usePendingPermissionStore.setState({
         byRequestId: {
           'req-gone': {
@@ -1230,6 +1238,26 @@ describe('initAppEventBridge', () => {
       callback('agent-1', { requestId: 'req-gone', agentId: 'agent-1', decision: 'ask' });
 
       expect(usePendingPermissionStore.getState().byRequestId['req-gone']).toBeUndefined();
+      expect(useAgentStore.getState().agentDetailedStatus['agent-1']).toBeUndefined();
+    });
+
+    it('clears pending permissions when a local agent transitions to sleeping', () => {
+      useAgentStore.setState({
+        agents: {
+          'agent-stop': { id: 'agent-stop', projectId: 'p1', name: 'Helper', kind: 'durable', status: 'running', color: 'blue' } as never,
+        },
+      });
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'req-stop': {
+            requestId: 'req-stop', agentId: 'agent-stop', toolName: 'Bash',
+            createdAt: 1_000, timeoutMs: 110_000,
+          },
+        },
+      });
+      const onSleeping = vi.mocked(window.clubhouse.agent.onAgentSleeping).mock.calls[0][0];
+      onSleeping('agent-stop');
+      expect(usePendingPermissionStore.getState().byRequestId['req-stop']).toBeUndefined();
     });
 
     it('removes the listeners on cleanup', () => {

@@ -599,9 +599,9 @@ function usageSnapshot(data: { tokens?: TokenUsage; usage?: TokenUsage; costUsd?
   return snap;
 }
 
-/** An item of turn `itemTurn` ends with turn `ended` (either unknown counts as the same turn). */
-function endsWithTurn(itemTurn: string | undefined, ended: string | undefined): boolean {
-  return itemTurn === undefined || ended === undefined || itemTurn === ended;
+/** A prompt explicitly owned by `itemTurn` retires when that exact turn ends (#5261). */
+function retiredByTurn(itemTurn: string | undefined, ended: string | undefined): boolean {
+  return itemTurn !== undefined && ended !== undefined && itemTurn === ended;
 }
 
 /**
@@ -798,6 +798,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         runs: withLastRun(state.runs, { endedAt: event.ts }),
         items: expireQuestions(stopStreaming(state.items, undefined), (q) => q.sessionId === sid),
         pendingQuestions: [],
+        pendingPermissions: [],
       };
 
     case 'turn_started': {
@@ -833,14 +834,23 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       if (tokens !== undefined) end.usage = tokens;
       if (costUsd !== undefined) end.costUsd = costUsd;
       if (turnUsage?.costIsEstimate !== undefined) end.costIsEstimate = turnUsage.costIsEstimate;
+      // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
+      const pendingPermissions = state.pendingPermissions.filter((p) => !retiredByTurn(p.turnId, event.turnId));
+      const pendingQuestions = state.pendingQuestions.filter((q) => !retiredByTurn(q.turnId, event.turnId));
+      const nextState: ChatSessionState = pendingPermissions.length > 0
+        ? 'waiting_permission'
+        : pendingQuestions.length > 0
+          ? 'waiting_input'
+          : d.stopReason === 'error' ? 'error' : 'idle';
       return {
         ...state,
         turnId: null,
         turnStartedAt: null,
-        state: d.stopReason === 'error' ? 'error' : 'idle',
-        // A question still open when its turn ends will never be answered.
-        items: appendItems(expireQuestions(stopStreaming(state.items, event.turnId), (q) => q.sessionId === sid && endsWithTurn(q.turnId, event.turnId)), end),
-        pendingQuestions: state.pendingQuestions.filter((q) => !endsWithTurn(q.turnId, event.turnId)),
+        state: nextState,
+        // A question explicitly owned by the ended turn will never be answered.
+        items: appendItems(expireQuestions(stopStreaming(state.items, event.turnId), (q) => q.sessionId === sid && retiredByTurn(q.turnId, event.turnId)), end),
+        pendingPermissions,
+        pendingQuestions,
         usage: {
           ...state.usage,
           ...(hasUsage && { turn: usageSnapshot(d) }),
@@ -1650,6 +1660,17 @@ export function useChatStatuses(): Record<string, { state: ChatSessionState | nu
   const states = useChatStore(useShallow((s) => mapAgents(liveAgents(s), (a) => a.state)));
   const turns = useChatStore(useShallow((s) => mapAgents(liveAgents(s), (a) => a.turnStartedAt)));
   return useMemo(() => mapAgents(states, (state, id) => ({ state, turnStartedAt: turns[id] ?? null })), [states, turns]);
+}
+
+/** Pending chat permissions for each live chat agent (empty entries omitted), selector-safe across streamed chunks (#5261). */
+export function useLiveChatPendingPermissions(): Record<string, PendingPermission[]> {
+  return useChatStore(useShallow((s) => {
+    const out: Record<string, PendingPermission[]> = {};
+    for (const [id, a] of Object.entries(s.agents)) {
+      if (s.live[id] === true && a.pendingPermissions.length > 0) out[id] = a.pendingPermissions;
+    }
+    return out;
+  }));
 }
 
 /** The chat view state of agents a chat runtime runs now (ChatStoreState.live). */
