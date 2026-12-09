@@ -31,8 +31,11 @@ describe('project git remotes as keys (#3066)', () => {
 
   it('a snapshot never waits: it takes what is known and reads the rest for next time', async () => {
     const projects = [{ id: 'a', path: '/a' }];
-    expect(cachedRepoKeys(projects, 1000)).toEqual({});
-    await new Promise((r) => setTimeout(r, 20));
+    // The module calls this once the background read has published its key.
+    let published!: () => void;
+    const publication = new Promise<void>((resolve) => { published = resolve; });
+    expect(cachedRepoKeys(projects, 1000, published)).toEqual({});
+    await publication;
     expect(cachedRepoKeys(projects, 2000)).toEqual({ a: 'github.com/org/app' });
     expect(calls).toEqual(['/a']);
   });
