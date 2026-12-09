@@ -28,8 +28,7 @@ import { HelpNav } from './sidebar/HelpNav';
 import { SidebarBreadcrumb } from './sidebar/SidebarBreadcrumb';
 import { useSidebarMode } from './listTabs';
 import { SCOPE_FOLLOWING_TABS } from './scope';
-import { selectRemoteNeedsAttention, mergeNeedsAttention } from './sidebar/treeModel';
-import { useLocalNeedsAttention } from './sidebar/useNeedsAttention';
+import { useEveryHostNeedsAttention, useLocalNeedsAttention } from './sidebar/useNeedsAttention';
 import { useHelperDisposeRequestStore } from '../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
 import { grantRequestsByAgent, useGrantRequestStore } from '../stores/grantRequestStore';
@@ -600,13 +599,10 @@ export function ChromeSidebar() {
   const ordered = useSidebarOrder(treeProjects, agentsByProject, network.members);
 
   // This computer's queue: agents' prompts plus dispose (#2229), start (#2234) and Clubhouse
-  // permission (#2970) requests. The voice call screen reads the same hook (useNeedsAttention).
+  // permission (#2970) requests. The voice call screen reads the same hooks (useNeedsAttention).
   const localNeeds = useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId);
   // Needs you covers every host, so a blocked agent anywhere is one click away.
-  const needs = useMemo(() => mergeNeedsAttention(
-    localNeeds,
-    selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed),
-  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed]);
+  const needs = useEveryHostNeedsAttention(localNeeds);
   const needsByHost = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const item of needs) counts[item.hostId ?? LOCAL_HOST] = (counts[item.hostId ?? LOCAL_HOST] ?? 0) + 1;

@@ -1,6 +1,6 @@
 import { useUIStore } from '../../stores/uiStore';
 import { GrantRequestList } from '../../features/agents/GrantRequestList';
-import { useGrantRequestStore } from '../../stores/grantRequestStore';
+import { useAppGrantRequests } from './useNeedsAttention';
 import { isDispatcherAgent } from '../../features/dispatcher/dispatcherStore';
 import { RemoteApprovals } from '../../features/dispatcher/RemoteApprovals';
 import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/leadStore';
@@ -21,7 +21,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
   onReview?: () => void;
 }) {
   const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);
-  const appRequests = Object.values(useGrantRequestStore((s) => s.requests)).filter((request) => request.agentId === '__app__' && request.projectPath === '__app__');
+  const appRequests = useAppGrantRequests();
   const approvals = useFollowerApprovals();
   const hostOnly = approvals.filter((item) => !item.request);
   const reviews = approvals.filter((item) => item.request);
