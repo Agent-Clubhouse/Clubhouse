@@ -311,21 +311,16 @@ export default tseslint.config(
     rules: { 'clubhouse-telemetry/catch-must-report': 'error' },
   },
   {
-    // A failed persistent write must be logged, reported or rethrown (#4524
-    // Part A step 5), separately from the telemetry rule above. Staged: warn,
-    // and only on the two files with the first known cases.
-    files: ['src/main/services/auto-update-service.ts', 'src/main/services/plugin-storage.ts'],
-    plugins: { 'clubhouse-state': clubhouseStatePlugin },
-    rules: { 'clubhouse-state/state-write-catch': 'warn' },
-  },
-  {
-    // Clean Dispatcher files with verified direct filesystem-write catches
-    // (#4524 Part A step 5), enforced separately from catch-must-report.
+    // Clean files with verified direct filesystem-write catches (#4524 Part A
+    // step 5): a failed persistent write must be logged, reported or
+    // rethrown, enforced separately from catch-must-report.
     files: [
+      'src/main/services/auto-update-service.ts',
       'src/main/services/dispatcher/dispatcher-instruction-cleanup.ts',
       'src/main/services/dispatcher/dispatcher-memory-migration.ts',
       'src/main/services/dispatcher/dispatcher-memory.ts',
       'src/main/services/dispatcher/dispatcher-news.ts',
+      'src/main/services/plugin-storage.ts',
     ],
     plugins: { 'clubhouse-state': clubhouseStatePlugin },
     rules: { 'clubhouse-state/state-write-catch': 'error' },
