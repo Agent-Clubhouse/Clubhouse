@@ -282,7 +282,7 @@ describe('renderer recovery (#4507)', () => {
 
     it('does not reload a window that is closing', () => {
       const wc = fakeWc(1);
-      wins.get(1)!.emit('close');
+      wins.get(1)!.emit('close', { defaultPrevented: false });
       gone(wc, 'killed');
       expect(wc.reload).not.toHaveBeenCalled();
       expect(takeRendererRecoveryNotice(1)).toBe(false);

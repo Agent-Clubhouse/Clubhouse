@@ -58,7 +58,7 @@ function track(win: BrowserWindow): void {
   trackedWindows.add(win);
   const wc = win.webContents;
   const id = wc.id;
-  win.on('close', (event: { defaultPrevented?: boolean }) => { closeEvents.set(id, event); });
+  win.on('close', (event: { defaultPrevented?: boolean }) => { closeEvents.set(id, event ?? {}); });
   wc.once('destroyed', () => forget(id));
 }
 
