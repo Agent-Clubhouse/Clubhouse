@@ -303,6 +303,7 @@ export default tseslint.config(
       'src/main/services/canvas-layout/**/*.ts',
       'src/main/services/framebriar/**/*.ts',
       'src/main/services/group-project-notice-ledger/**/*.ts',
+      'src/main/services/helper-ownership/**/*.ts',
       'src/main/services/scribe/**/*.ts',
     ],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
