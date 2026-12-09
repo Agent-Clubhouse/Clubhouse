@@ -140,8 +140,9 @@ export function structuredTreeCleanupError(error: unknown): Error {
 export function treeCleanupDiagnostics(error: unknown): Record<string, string | number> {
   for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = (error as Error & { cause?: unknown }).cause) {
     if (error instanceof WindowsTreeCleanupError) {
+      const discoveryPhase = error.cleanupDiscoveryPhase;
       const phase = error.cleanupStep === 'discovery'
-        ? WINDOWS_TREE_DISCOVERY_PHASES.find(candidate => candidate === error.cleanupDiscoveryPhase) : undefined;
+        ? WINDOWS_TREE_DISCOVERY_PHASES.find(candidate => candidate === discoveryPhase) : undefined;
       return {
         cleanupStep: error.cleanupStep,
         cleanupOutcome: error.cleanupOutcome,
