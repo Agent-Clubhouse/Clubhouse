@@ -65,7 +65,7 @@ it('a real Ask first write after the decision read: the gate sees it and creates
   // ...then the person's change is written through the real writer and its lock.
   const write = setOrchestrationPolicy(root, ID, { control: 'ask-before-start' });
   const create = vi.fn(async () => 'helper');
-  const gated = await createUnderCurrentPolicy(root, ID, undefined, create);
+  const gated = await createUnderCurrentPolicy(root, ID, undefined, undefined, create);
   expect(await write).toMatchObject({ ok: true });
   expect(gated).toMatchObject({ kind: 'ask' });
   expect(create).not.toHaveBeenCalled();
@@ -74,7 +74,7 @@ it('a real Ask first write after the decision read: the gate sees it and creates
 it('a real orchestration-off write after the decision read: the gate refuses and creates nothing', async () => {
   const write = setOrchestrationPolicy(root, ID, { orchestrate: false });
   const create = vi.fn(async () => 'helper');
-  const gated = await createUnderCurrentPolicy(root, ID, root, create);
+  const gated = await createUnderCurrentPolicy(root, ID, root, undefined, create);
   expect(await write).toMatchObject({ ok: true });
   expect(gated).toEqual({ kind: 'off' });
   expect(create).not.toHaveBeenCalled();
@@ -94,7 +94,7 @@ function heldCreation() {
 
 it('a real write during a held creation preflight completes, and the creation then refuses with no record', async () => {
   const held = heldCreation();
-  const gated = createUnderCurrentPolicy(root, ID, undefined, held.create);
+  const gated = createUnderCurrentPolicy(root, ID, undefined, undefined, held.create);
   await held.atPreflight;
   // The policy lock is free while the creation is stalled: the real writer completes.
   expect(await setOrchestrationPolicy(root, ID, { control: 'ask-before-start' })).toMatchObject({ ok: true });
@@ -106,7 +106,7 @@ it('a real write during a held creation preflight completes, and the creation th
 
 it('a real orchestration-off write during a held preflight completes; an approved creation then refuses', async () => {
   const held = heldCreation();
-  const gated = createUnderCurrentPolicy(root, ID, root, held.create);
+  const gated = createUnderCurrentPolicy(root, ID, root, undefined, held.create);
   await held.atPreflight;
   expect(await setOrchestrationPolicy(root, ID, { orchestrate: false })).toMatchObject({ ok: true });
   held.release();
@@ -116,7 +116,7 @@ it('a real orchestration-off write during a held preflight completes; an approve
 
 it('the real registry stopping the orchestrator during a held preflight: no record', async () => {
   const held = heldCreation();
-  const gated = createUnderCurrentPolicy(root, ID, undefined, held.create);
+  const gated = createUnderCurrentPolicy(root, ID, undefined, undefined, held.create);
   await held.atPreflight;
   agentRegistry.untrack(ID);
   held.release();
@@ -130,23 +130,23 @@ it('the fence sees a real Ask first write through the stored policy, with no pol
   const { startAdmissionFence } = await import('./helper-start-gate');
   const write = setOrchestrationPolicy(root, ID, { control: 'ask-everything' });
   // Poll the fence (synchronous, lock-free) until the real write is visible to it.
-  await vi.waitFor(() => expect(() => startAdmissionFence(root, ID, undefined).check()).toThrow('asks first'), { timeout: 2000, interval: 0 });
+  await vi.waitFor(() => expect(() => startAdmissionFence(root, ID, undefined).check()).toThrow('admission: ask'), { timeout: 2000, interval: 0 });
   expect(await write).toMatchObject({ ok: true });
 });
 
 it('an approved start still runs under a real Ask first setting, and is refused once orchestration is off', async () => {
   await writeAgents('ask-before-start');
   clearAgentConfigCache();
-  expect(await createUnderCurrentPolicy(root, ID, root, async () => 'helper')).toEqual({ kind: 'created', value: 'helper' });
+  expect(await createUnderCurrentPolicy(root, ID, root, undefined, async () => 'helper')).toEqual({ kind: 'created', value: 'helper' });
   setOrchestrationEnabled(ID, false);
   const create = vi.fn(async () => 'helper');
-  expect(await createUnderCurrentPolicy(root, ID, root, create)).toEqual({ kind: 'off' });
+  expect(await createUnderCurrentPolicy(root, ID, root, undefined, create)).toEqual({ kind: 'off' });
   expect(create).not.toHaveBeenCalled();
 });
 
 it('control: steady hands-off creates exactly once', async () => {
   const create = vi.fn(async () => 'helper');
-  expect(await createUnderCurrentPolicy(root, ID, undefined, create)).toEqual({ kind: 'created', value: 'helper' });
+  expect(await createUnderCurrentPolicy(root, ID, undefined, undefined, create)).toEqual({ kind: 'created', value: 'helper' });
   expect(create).toHaveBeenCalledTimes(1);
   expect(fixture.deny).not.toHaveBeenCalled();
 });

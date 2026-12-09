@@ -68,7 +68,7 @@ import {
   isCrossProjectAllowed,
   resolveHelperLaunchSettings,
 } from '../../orchestration-policy';
-import { createUnderCurrentPolicy } from './helper-start-gate';
+import { createUnderCurrentPolicy, dispatcherHelperCreate, startApprovalBinding, type StartApprovalBinding } from './helper-start-gate';
 import { getAllProviders, getProvider } from '../../../orchestrators';
 import type { OrchestratorId } from '../../../orchestrators';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
@@ -121,7 +121,7 @@ import { contextWindowCheck } from '../../context-window';
 import { helperAutoRefused, helperRouted } from '../../../telemetry/feature-events';
 import { managedAgents } from '../../managed-agents';
 import { helperTemplateModel, managedHelperSetup } from '../../managed-agents/helpers';
-import { capToHolder, checkToolGrant, decideGrant } from '../grant-check';
+import { capToHolder, checkToolGrant } from '../grant-check';
 import { mcpCallAccess } from '../mcp-call-gate';
 import { getAgentGrantRevision } from '../../agent-grants-store';
 import { forwardProjectRead, canContinueProjectRead, currentRemoteCaller } from '../../annex-agent-calls';
@@ -786,7 +786,7 @@ function noticeApprovalNeeded(orchestrator: DurableAgentConfig, args: HelperStar
  * held request and the launch access. The helper's project (`target.path`)
  * gets the creation, with `parentProjectPath` when it is another project.
  */
-async function runHelperStart(orchestratorId: string, args: HelperStartArgs, approvedIn?: string): Promise<StartOutcome> {
+async function runHelperStart(orchestratorId: string, args: HelperStartArgs, approvedIn?: string, binding?: StartApprovalBinding): Promise<StartOutcome> {
   const causalInputs = structuredClone(hasFederationInputScope() ? captureFederationInputs() : localCallInputs());
   validateStartArgs(args);
   // Clubhouse-managed helpers (#2899): every helper is built from a template
@@ -803,7 +803,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     }
   }
   if (!isOrchestrationEnabled(orchestratorId) && !isDispatcherAgent(orchestratorId)) return refused('orchestration is off for its orchestrator.');
-  if (isDispatcherAgent(orchestratorId) && decideGrant(orchestratorId, 'agent.create', { kind: 'agent', relations: ['my_helper'] }).outcome === 'refuse') {
+  if (isDispatcherAgent(orchestratorId) && dispatcherHelperCreate(orchestratorId) === 'refuse') {
     return refused("You don't have the Clubhouse permission agent.create on your helpers. Only the user can grant it; ask them if you need it.");
   }
   // A level asked for above the orchestrator's own is refused (D126). One that comes from its
@@ -932,6 +932,8 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       const recorded = recordStartRequest(homePath, orchestratorId, orchestrator.name, held, undefined, quotaWarning);
       if (recorded.ok === false) return { kind: 'too_many', waiting: recorded.waiting };
       if (!recorded.reused) heldCausalInputs.set(recorded.request.requestId, causalInputs);
+      // A Dispatcher's approval answers this request under the permissions as they are now; the latest ask sets them.
+      if (isDispatcherAgent(orchestratorId)) heldBindings.set(recorded.request.requestId, startApprovalBinding(orchestratorId));
       noticeApprovalNeeded(orchestrator, args, target);
       appLog('core:mcp', 'info', 'start_helper needs user approval', {
         meta: { agentId: orchestratorId, control, requestId: recorded.request.requestId, reused: recorded.reused, crossProject: target.cross },
@@ -943,6 +945,8 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
     };
 
     if (approvedIn === undefined) {
+      // The Dispatcher's own "agent.create on my helpers" set to Ask first asks for each start, like an orchestrator asking before starts.
+      if (isDispatcherAgent(orchestratorId) && dispatcherHelperCreate(orchestratorId) === 'ask') return askForApproval('ask-before-start');
       const policy = await getOrchestrationPolicy(homePath, orchestratorId);
       if (policy && policy.control !== 'hands-off') return askForApproval(policy.control);
     }
@@ -1007,7 +1011,7 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       // The approval setting and orchestration can change while this start
       // waits above: they are read again under the policy lock, and checked
       // once more, synchronously, as the helper's first record is accepted.
-      const gated = await createUnderCurrentPolicy(homePath, orchestratorId, approvedIn, (writePrecondition) => startDurableCreation(target.path, params, {
+      const gated = await createUnderCurrentPolicy(homePath, orchestratorId, approvedIn, binding, (writePrecondition) => startDurableCreation(target.path, params, {
         inject: async (created) => {
           await managedAgents().saveSetup(target.path, created.id, setup, { helperChanges });
           if (Object.keys(executionPolicy).length) await agentConfig.updateDurableConfig(target.path, created.id, executionPolicy);
@@ -1021,7 +1025,10 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
         // its first record (.clubhouse, the local exclude) stay, as on any
         // refused creation; no worktree was made yet.
         abandonDecision();
-        return gated.kind === 'off' ? refused('orchestration is off for its orchestrator.') : askForApproval(gated.control);
+        if (gated.kind === 'off') return refused('orchestration is off for its orchestrator.');
+        if (gated.kind === 'denied') return refused("You don't have the Clubhouse permission agent.create on your helpers. Only the user can grant it; ask them if you need it.");
+        if (gated.kind === 'changed') return refused('the Dispatcher\'s permissions changed after the start was approved. Ask again.');
+        return askForApproval(gated.control);
       }
       started = gated.value;
     } catch (err) {
@@ -1083,8 +1090,10 @@ const PENDING_NOTE =
 
 // Approval requests themselves are memory-only. Their provenance is main-only too.
 const heldCausalInputs = new Map<string, readonly FederatedRequest[]>();
+/** A Dispatcher's held start: its permissions when asked, which an approval must still find (main-only). */
+const heldBindings = new Map<string, StartApprovalBinding>();
 onStartRequestsChanged((change) => {
-  if (change.kind === 'closed') for (const id of change.requestIds) heldCausalInputs.delete(id);
+  if (change.kind === 'closed') for (const id of change.requestIds) { heldCausalInputs.delete(id); heldBindings.delete(id); }
 });
 
 /** Said in start_helper's result when an orchestrator passes a persona, which managed helpers don't take (#2901). */
@@ -1201,12 +1210,13 @@ export async function approveHelperStart(projectPath: string, requestId: string)
   const blocker = approvalBlocker(waiting);
   if (blocker) return { ok: false, message: blocker };
   const causalInputs = heldCausalInputs.get(requestId) ?? [];
+  const binding = heldBindings.get(requestId);
   const request = takeStartRequest(projectPath, requestId);
   if (!request) return { ok: false, message: NOT_WAITING };
   const { orchestratorId, args } = request;
   let outcome: StartOutcome;
   try {
-    outcome = await withFederationInputs(causalInputs, () => runHelperStart(orchestratorId, args, request.projectPath));
+    outcome = await withFederationInputs(causalInputs, () => runHelperStart(orchestratorId, args, request.projectPath, binding));
   } catch (err) {
     // telemetry-exempt: the reason reaches the user and the orchestrator
     outcome = refused(errorText(err));
@@ -2087,5 +2097,6 @@ export function _resetHelperToolsForTesting(): void {
   startChain = Promise.resolve();
   lastApprovalNotice.clear();
   heldCausalInputs.clear();
+  heldBindings.clear();
   _resetHelperDeliveryForTesting();
 }
