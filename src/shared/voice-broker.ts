@@ -10,7 +10,8 @@
  * the phone and the backend, never through the Mac. The Mac holds the
  * control connection, so delegation reaches the Mac's Dispatcher the way
  * desktop voice does, and voice never answers an approval: it only tells the
- * phone one is waiting (voice.attention), and a person answers it.
+ * phone one is waiting (voice.attention) and says what kind, and a person
+ * answers it.
  *
  * Every refusal is a fixed code with fixed text, and every event carries text
  * only: never SDP, a key, a provider token or a provider's error text.
@@ -209,16 +210,26 @@ export function voiceBrokerRefusal(
 export const VOICE_BROKER_END_REASONS = ['hangup', 'lifetime_cap', 'revoked', 'provider_error', 'replaced'] as const;
 export type VoiceBrokerEndReason = (typeof VOICE_BROKER_END_REASONS)[number];
 
+/**
+ * Which card answers a request a voice.attention names: a chat permission or
+ * question, a Clubhouse permission request (grant), a terminal permission
+ * prompt, or a helper start or dispose request. A receiver that doesn't know
+ * one still shows the notice and opens its approval list.
+ */
+export const VOICE_BROKER_CARD_KINDS = ['chat_permission', 'chat_question', 'grant', 'permission', 'helper_start', 'helper_dispose'] as const;
+export type VoiceBrokerCardKind = (typeof VOICE_BROKER_CARD_KINDS)[number];
+
 /** Events to the device that started the session, on its paired event stream. Text only. */
 export type VoiceBrokerEvent =
   | { type: 'voice.transcript'; sessionId: string; speaker: 'person' | 'voice'; delta: string }
   | { type: 'voice.mode'; sessionId: string; mode: 'active' | 'standby' }
   /**
-   * The Dispatcher asked a person something (a permission or a question).
-   * The phone says it needs a tap and shows the normal card; voice never
-   * answers it. Only the agent's id: never the question or its options.
+   * Something waits on the person, from any agent. The phone says it needs a
+   * tap and shows the normal card; voice never answers it. Ids and the card's
+   * kind only: never the question, its title or its options. requestId and
+   * cardKind come with 'approval' from newer hosts.
    */
-  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string }
+  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string; requestId?: string; cardKind?: VoiceBrokerCardKind }
   | { type: 'voice.ended'; sessionId: string; reason: VoiceBrokerEndReason }
   /**
    * The person hung up by voice and the goodbye has begun. The call is still
