@@ -87,7 +87,19 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
   const byProvider = rollupUsage(records, { groupBy: ['provider'], alsoGroupBy: [['role']], since });
   const roleRows = byProvider.also[0] ?? [];
   // `refreshQuota` is the page just opened: ask each CLI now, and wait longer for the answer.
-  const readQuota = deps.readQuota ?? (deps.refreshQuota ? async (id: string) => (await forceProviderQuota(id)).quota : readProviderQuota);
+  const readQuota = deps.readQuota ?? (deps.refreshQuota ? async (id: string): Promise<QuotaView> => {
+    const { quota, outcome } = await forceProviderQuota(id);
+    // The service retains recent evidence for its other consumers even when
+    // this read fails or times out. Those numbers aren't this refresh's answer:
+    // Settings keeps its dated bars and marks the refresh as missed instead.
+    if (outcome === 'failed' || outcome === 'timed_out') {
+      return {
+        state: 'unknown', unknownReason: outcome === 'failed' ? 'read_failed' : 'not_read',
+        source: quota.source, asOf: quota.asOf,
+      };
+    }
+    return quota;
+  } : readProviderQuota);
   const history = deps.history ?? quotaHistory;
   const windowTimes = deps.windowTimes ?? peekQuotaWindowTimes;
   const known = new Set<string>();

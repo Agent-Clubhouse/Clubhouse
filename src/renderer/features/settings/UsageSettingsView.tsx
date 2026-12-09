@@ -4,7 +4,8 @@
  * Opening the page shows the limits it last showed and asks each CLI again;
  * nothing is sent anywhere.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button } from '../../components/Button';
 import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
 import { isProjectionCurrent, pacePercent } from '../../../shared/quota-pace';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
@@ -105,9 +106,11 @@ function PlanBars({ provider, shown, now }: { provider: string; shown: ShownQuot
 }
 
 function usePlanLimits() {
+  const [refreshId, setRefreshId] = useState(0);
   const [quotas, setQuotas] = useState(loadShownQuotas);
   const [refreshing, setRefreshing] = useState(true);
   const [missed, setMissed] = useState<ReadonlySet<string>>(new Set());
+  const missedAt = useRef(new Map<string, number>());
 
   const take = useCallback((summary: UsageSummary) => {
     const now = Date.now();
@@ -120,7 +123,10 @@ function usePlanLimits() {
       }
       return next;
     });
-    setMissed((before) => new Set([...before].filter((id) => !answered.some((p) => p.id === id))));
+    // A late cached summary cannot turn a missed refresh into a success.
+    // Only evidence read after that failure can clear its warning here.
+    setMissed((before) => new Set([...before].filter((id) => !answered.some((p) => p.id === id
+      && Date.parse(p.quota?.asOf ?? '') > (missedAt.current.get(id) ?? -Infinity)))));
   }, []);
 
   useEffect(() => { saveShownQuotas(quotas); }, [quotas]);
@@ -132,27 +138,30 @@ function usePlanLimits() {
         if (!alive) return;
         take(summary);
         const unread = summary.providers.filter((p) => p.quotaKind === 'reader' && !isQuotaAnswer(p.quota)).map((p) => p.id);
+        missedAt.current = new Map(unread.map((id) => [id, Date.now()]));
         setMissed(new Set(unread));
         setRefreshing(false);
       },
       // The page says the limits couldn’t be refreshed.
       () => {
         if (!alive) return;
+        missedAt.current = new Map(PLAN_PROVIDERS.map((p) => [p.id, Date.now()]));
         setMissed(new Set(PLAN_PROVIDERS.map((p) => p.id)));
         setRefreshing(false);
       },
     );
     return () => { alive = false; };
-  }, [take]);
+  }, [take, refreshId]);
 
-  return { quotas, refreshing, missed, take };
+  const refresh = () => { setRefreshing(true); setRefreshId((id) => id + 1); };
+  return { quotas, refreshing, missed, take, refresh };
 }
 
 export function UsageSettingsView() {
   const [days, setDays] = useState<UsageSummaryDays>(1);
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { quotas, refreshing, missed, take } = usePlanLimits();
+  const { quotas, refreshing, missed, take, refresh } = usePlanLimits();
   const now = useNow();
 
   useEffect(() => {
@@ -186,6 +195,7 @@ export function UsageSettingsView() {
   return (
     <SettingsPage
       title="Usage"
+      actions={<Button kind="ghost" onClick={refresh} disabled={refreshing}>Refresh</Button>}
       description="Plan limits as each CLI reports them, and the tokens your agents used. Read from this computer only."
       testId="usage-settings"
     >

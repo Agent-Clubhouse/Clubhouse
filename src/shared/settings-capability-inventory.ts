@@ -298,7 +298,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/TelemetryConfirmDialog.tsx","sha256":"3e673c168549d8300b14a250c0898097bb0d098621d7cbf4f0b61a2cef1fda72"},
     {"file":"src/renderer/features/settings/TelemetrySettingsSection.tsx","sha256":"1f02cd30b6b673a44c17744490f0b1f4b6a666b37e4a6301117bae1bd08959ea"},
     {"file":"src/renderer/features/settings/UpdateSettingsView.tsx","sha256":"c7278d5cb5032ca623c827bb96a62720b635dbfffef48f1b02a3891aea52c904"},
-    {"file":"src/renderer/features/settings/UsageSettingsView.tsx","sha256":"8d34413723b3b02a5eec8d24f63432e1de1d71ce59d8d16c3a14598ddf4c30ea"},
+    {"file":"src/renderer/features/settings/UsageSettingsView.tsx","sha256":"809dcc8eaca2bf62d4957058bc60d3e54b6689112b2e59015d091428dec2ac89"},
     {"file":"src/renderer/features/settings/VoiceKeySection.tsx","sha256":"bacb39fb941258c6e2f87ca6d240a9be03026ecde3f43acc1772996862e095e0"},
     {"file":"src/renderer/features/settings/WhatsNewSettingsView.tsx","sha256":"76b9a054ac0cf82282c9cc3b048110cdc6e380b71407f6f03112899874b8853f"},
     {"file":"src/renderer/features/settings/annexStatusFixtures.test-helper.ts","sha256":"5e48b60d825c32c4e63175822d93cdeefcac37157c1978cb2c86f28df69ac84b"},
@@ -329,7 +329,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "contractSources": [
     {"file":"src/shared/provider-usage.ts","sha256":"b30242ce11b6ba7ef2fc27fb9c1732a99f26dc5747dd2a0ec7927dcc2a658047"},
     {"file":"src/main/services/provider-usage.ts","sha256":"602c9e4531f24aaf8702511f75d836cad97df4c2ea79b9fa4e4f14370aefe2ec"},
-    {"file":"src/main/services/usage-summary.ts","sha256":"110ea1435a9386065379157caae9988a38c6e3cf263619b5ffd6ff1f7f7a1893"},
+    {"file":"src/main/services/usage-summary.ts","sha256":"6f5a97ecacd4110f48b2c21bab24b391479bb75990f84a48cd2357020c290110"},
     {"file":"src/main/services/provider-quota.ts","sha256":"32831968784cd8abc66b7abc00dc939536557d5b71a2b84eb9f31235180c3d97"},
     {"file":"src/main/services/helper-routing.ts","sha256":"be67e8f3143e1daf7db9c35d42237871bef1fa20e87134e46b622ca854ae657b"},
     {"file":"src/main/services/clubhouse-mcp/tools/provider-usage-tools.ts","sha256":"e5e961216955b807319f69b684a7d15a90b97b4cda82e312e3f46859d8698920"},
