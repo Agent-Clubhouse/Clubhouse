@@ -49,8 +49,9 @@ function deferred<T>() {
 let records: StoredHandoffArtifact[];
 let listener: ((records: StoredHandoffArtifact[]) => void) | undefined;
 let host: FileOfferHost & { saveUnattended: ReturnType<typeof vi.fn>; decline: ReturnType<typeof vi.fn> };
-let refresh: ReturnType<typeof vi.fn>;
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+let refresh: ReturnType<typeof vi.fn<() => void>>;
+/** Drains queued promise work (answers, listings) without a timer. */
+const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
 const commit = (next: StoredHandoffArtifact[]) => { records = next; listener?.(next); };
 
 function grantAnswer(requestId: string, answer: 'allow_once' | 'decline'): Extract<MobileCommand, { type: 'grant.answer' }> {
@@ -67,7 +68,7 @@ beforeEach(async () => {
   _resetFileOfferRequestsForTesting();
   records = [record()];
   listener = undefined;
-  refresh = vi.fn();
+  refresh = vi.fn<() => void>();
   host = {
     // Like the service: the journal commits the settled state before the answer resolves.
     saveUnattended: vi.fn(async () => { commit([record('saved')]); return { offer: { ...record().offer, state: 'saved' as const }, cleanupFailed: false, savedAs: 'report (1).pdf' }; }),
