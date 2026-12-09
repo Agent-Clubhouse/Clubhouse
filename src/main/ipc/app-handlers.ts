@@ -27,6 +27,7 @@ import * as fsp from 'fs/promises';
 import * as logSettings from '../services/log-settings';
 import { isPreviewEligible } from '../services/preview-eligible';
 import { takeRemovedProfilesNotice } from '../services/provider-profiles-removed';
+import { takeRendererRecoveryNotice } from '../renderer-recovery';
 import { ExperimentalSettings, SoundEvent, SoundSettings } from '../../shared/types';
 import * as annexServer from '../services/annex-server';
 import * as experimentalSettings from '../services/experimental-settings';
@@ -109,6 +110,8 @@ export function registerAppHandlers(): void {
   }, IPC.APP.IS_PREVIEW_ELIGIBLE));
 
   ipcMain.handle(IPC.APP.TAKE_REMOVED_PROFILES_NOTICE, withHostSender(() => takeRemovedProfilesNotice(), IPC.APP.TAKE_REMOVED_PROFILES_NOTICE));
+
+  ipcMain.handle(IPC.APP.TAKE_RENDERER_RECOVERY_NOTICE, withHostSender((event) => takeRendererRecoveryNotice(event.sender.id), IPC.APP.TAKE_RENDERER_RECOVERY_NOTICE));
 
   ipcMain.handle(IPC.APP.GET_CLI_INSTALL_STATUS, withHostSender(() => getCliInstallStatus(), IPC.APP.GET_CLI_INSTALL_STATUS));
   ipcMain.handle(IPC.APP.INSTALL_CLI, withHostSender(() => installCli(), IPC.APP.INSTALL_CLI));
