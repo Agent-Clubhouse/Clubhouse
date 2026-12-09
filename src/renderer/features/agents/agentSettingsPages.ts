@@ -86,7 +86,9 @@ export const useAgentSettingsPages = create<AgentSettingsPagesState>((set, get) 
   setDirtyPages: (pages) => {
     const prev = get().dirtyPages;
     if (prev.length === pages.length && prev.every((p, i) => p === pages[i])) return;
-    set({ dirtyPages: pages });
+    // Nothing unsaved any more (the pane went away, or its edits did): what was
+    // queued behind the question has no owner to ask it, so it is dropped.
+    set(pages.length === 0 ? { dirtyPages: pages, pendingLeave: null } : { dirtyPages: pages });
   },
   setCount: (page, count) => {
     if (get().counts[page] === count) return;
@@ -129,6 +131,7 @@ function settingsHoldUnsavedEdits(): boolean {
  */
 registerNavigationGuard({
   blocks: settingsHoldUnsavedEdits,
+  pending: () => useAgentSettingsPages.getState().pendingLeave !== null,
   ask: (proceed) => {
     const { pendingLeave, setPendingLeave } = useAgentSettingsPages.getState();
     setPendingLeave(pendingLeave ? () => { pendingLeave(); proceed(); } : proceed);

@@ -51,8 +51,7 @@ export function createUISlice(set: SetAgentState, get: GetAgentState): AgentUISl
         }
       };
       // Opening the settings that are already open changes nothing, so it never asks.
-      if (get().agentSettingsOpenFor === agentId) open();
-      else guarded(open);
+      guarded(open, () => get().agentSettingsOpenFor === agentId);
     },
 
     closeAgentSettings: () => guarded(() => set({ agentSettingsOpenFor: null })),

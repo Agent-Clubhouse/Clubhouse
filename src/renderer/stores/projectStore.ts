@@ -48,8 +48,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     };
     // Switching away unmounts the agent settings pane, so it asks first when
     // that holds unsaved edits (#4509). Choosing the current project doesn't.
-    if (get().activeProjectId === id) switchTo();
-    else guarded(switchTo);
+    guarded(switchTo, () => get().activeProjectId === id);
   },
 
   loadProjects: async () => {

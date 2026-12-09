@@ -82,11 +82,10 @@ export const useUIStore = create<UIState>((set, get) => ({
   activeHostId: loadActiveHost(),
   dispatcherOpen: false,
 
-  setDispatcherOpen: (open) => {
-    if (get().dispatcherOpen !== open) set({ dispatcherOpen: open });
-  },
+  // The Dispatcher's view and a host switch replace the pane, so opening or switching asks first (#4509).
+  setDispatcherOpen: (open) => guarded(() => set({ dispatcherOpen: open }), () => get().dispatcherOpen === open),
 
-  setActiveHost: (id) => {
+  setActiveHost: (id) => guarded(() => {
     set({ activeHostId: id });
     try {
       if (id) {
@@ -99,7 +98,7 @@ export const useUIStore = create<UIState>((set, get) => ({
         meta: { key: ACTIVE_HOST_KEY, error: err instanceof Error ? err.message : String(err) },
       });
     }
-  },
+  }, () => get().activeHostId === id),
 
   // Leaving the Agents tab unmounts the agent settings pane, so the actions
   // that change tabs ask first when it holds unsaved edits (#4509). Staying on
@@ -112,16 +111,14 @@ export const useUIStore = create<UIState>((set, get) => ({
         set((s) => ({ projectExplorerTab: { ...s.projectExplorerTab, [projectId]: tab } }));
       }
     };
-    if (get().explorerTab === tab) change();
-    else guarded(change);
+    guarded(change, () => get().explorerTab === tab);
   },
 
   restoreProjectView: (projectId) => {
     const saved = get().projectExplorerTab[projectId];
     const tab = saved ? resolveExplorerTab(saved) : 'agents';
     const change = () => set({ explorerTab: tab });
-    if (get().explorerTab === tab) change();
-    else guarded(change);
+    guarded(change, () => get().explorerTab === tab);
   },
   // A focus target belongs to the page it was opened for; moving on drops it.
   setSettingsSubPage: (page) => set({ settingsSubPage: page, settingsFocus: null }),

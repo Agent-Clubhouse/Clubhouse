@@ -12,6 +12,8 @@ export interface NavigationGuard {
   blocks: () => boolean;
   /** Ask the person; call `proceed` if they agree. Dropping it is Cancel. */
   ask: (proceed: () => void) => void;
+  /** True while a question is open, or answered navigations are queued behind it. */
+  pending?: () => boolean;
 }
 
 const guards = new Set<NavigationGuard>();
@@ -28,11 +30,16 @@ export function registerNavigationGuard(guard: NavigationGuard): () => void {
  * Several guarded calls in one navigation (switch project, then tab, then
  * agent) are each handed over in order, and the guard runs them together on
  * "Leave".
+ *
+ * `isNoop` says the action changes nothing right now (the project is already
+ * the active one). It runs at once, unless a guard already holds queued
+ * navigation: then it queues too, so the latest request wins (#5329).
  */
-export function guarded(action: () => void): void {
+export function guarded(action: () => void, isNoop?: () => boolean): void {
   if (unguardedDepth === 0) {
     for (const guard of guards) {
       if (!guard.blocks()) continue;
+      if (isNoop?.() && !guard.pending?.()) continue;
       guard.ask(() => runUnguarded(action));
       return;
     }

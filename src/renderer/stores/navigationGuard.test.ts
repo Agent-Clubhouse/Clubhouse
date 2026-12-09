@@ -59,4 +59,17 @@ describe('navigationGuard', () => {
     expect(action).toHaveBeenCalledTimes(1);
     expect(ask).not.toHaveBeenCalled();
   });
+
+  it('runs a no-op at once, but queues it behind a pending question so the latest request wins', () => {
+    const queue: Array<() => void> = [];
+    removers.push(registerNavigationGuard({ blocks: () => true, pending: () => queue.length > 0, ask: (p) => { queue.push(p); } }));
+    const order: string[] = [];
+    guarded(() => order.push('noop-first'), () => true);
+    expect(order).toEqual(['noop-first']);
+    guarded(() => order.push('move'));
+    guarded(() => order.push('noop-after'), () => true);
+    expect(order).toEqual(['noop-first']);
+    queue.forEach((p) => p());
+    expect(order).toEqual(['noop-first', 'move', 'noop-after']);
+  });
 });

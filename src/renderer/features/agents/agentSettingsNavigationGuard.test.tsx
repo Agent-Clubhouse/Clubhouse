@@ -3,10 +3,15 @@
  * the pane (#4509). The check lives in the store actions, so these drive the
  * real stores and the real leave dialog, not each call site.
  */
+import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../shared/types';
+import { useChromeFlagStore } from '../../chrome/chromeFlag';
+import { useChromeStore } from '../../chrome/chromeStore';
+import { useChromeScope } from '../../chrome/scope';
 import { useAgentStore } from '../../stores/agentStore';
+import { useQuickAgentStore } from '../../stores/quickAgentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useAgentSettingsPages, requestLeaveAgentSettings } from './agentSettingsPages';
@@ -50,7 +55,10 @@ describe('agent settings navigation guard (#4509)', () => {
       activeProjectId: 'p1',
       gitStatus: { p1: true, p2: true },
     });
-    useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, projectExplorerTab: {} });
+    useUIStore.setState({ explorerTab: 'agents', previousExplorerTab: null, projectExplorerTab: {}, dispatcherOpen: false, activeHostId: null });
+    useChromeFlagStore.setState({ enabled: true });
+    useChromeStore.setState({ projectScopeId: null, newAgent: null });
+    useQuickAgentStore.setState({ selectedCompletedId: null });
     render(<Harness />);
   });
   afterEach(() => {
@@ -197,6 +205,100 @@ describe('agent settings navigation guard (#4509)', () => {
       expect(dialogShown()).toBe(false);
       expect(agents().agents.a1).toBeUndefined();
       expect(agents().activeAgentId).not.toBe('a1');
+    });
+  });
+
+  describe('navigation made of several store calls (#5329 review)', () => {
+    beforeEach(() => {
+      settingsOpenOn('a1');
+      dirty();
+    });
+
+    function notification(projectId: string, agentId: string) {
+      useProjectStore.getState().setActiveProject(projectId);
+      useUIStore.getState().setExplorerTab('agents', projectId);
+      useAgentStore.getState().setActiveAgent(agentId, projectId);
+    }
+
+    it('keeps request order when a later request is a no-op against the current state', () => {
+      act(() => { notification('p2', 'b1'); notification('p1', 'a2'); });
+      expect(dialogShown()).toBe(true);
+      act(() => leave());
+      expect(agents().activeAgentId).toBe('a2');
+      expect(useProjectStore.getState().activeProjectId).toBe('p1');
+    });
+
+    it('still runs a no-op at once when nothing is queued', () => {
+      act(() => {
+        useProjectStore.getState().setActiveProject('p1');
+        useUIStore.getState().setExplorerTab('agents', 'p1');
+      });
+      expect(dialogShown()).toBe(false);
+      expect(useUIStore.getState().projectExplorerTab.p1).toBe('agents');
+    });
+
+    it('holds the project scope change behind the prompt, so the pane and its prompt stay (project header click)', () => {
+      function SettingsPane() {
+        useEffect(() => () => useAgentSettingsPages.getState().setDirtyPages([]), []);
+        return <LeaveSettingsDialog dirtyPages={['instructions']} />;
+      }
+      function ScopedRoute() {
+        const scope = useChromeScope('p1');
+        return scope?.kind === 'project' ? <div data-testid="project-home" /> : <SettingsPane />;
+      }
+      cleanup();
+      render(<ScopedRoute />);
+      act(() => {
+        useProjectStore.getState().setActiveProject('p1');
+        agents().setActiveAgent(null, 'p1');
+        useChromeStore.getState().setProjectScope('p1');
+      });
+      expect(screen.queryByTestId('project-home')).toBeNull();
+      expect(dialogShown()).toBe(true);
+
+      act(() => cancel());
+      expect(useChromeStore.getState().projectScopeId).toBeNull();
+      expect(agents().agentSettingsOpenFor).toBe('a1');
+
+      act(() => {
+        agents().setActiveAgent(null, 'p1');
+        useChromeStore.getState().setProjectScope('p1');
+      });
+      act(() => leave());
+      expect(useChromeStore.getState().projectScopeId).toBe('p1');
+      expect(agents().activeAgentId).toBeNull();
+    });
+
+    it('asks before the Dispatcher view, the New agent page or a finished quick agent replaces the pane', () => {
+      act(() => useUIStore.getState().setDispatcherOpen(true));
+      expect(dialogShown()).toBe(true);
+      expect(useUIStore.getState().dispatcherOpen).toBe(false);
+      cancel();
+
+      act(() => useChromeStore.getState().openNewAgent('durable', 'p1'));
+      expect(dialogShown()).toBe(true);
+      expect(useChromeStore.getState().newAgent).toBeNull();
+      cancel();
+
+      act(() => useQuickAgentStore.getState().selectCompleted('done-1'));
+      expect(dialogShown()).toBe(true);
+      expect(useQuickAgentStore.getState().selectedCompletedId).toBeNull();
+      act(() => leave());
+      expect(useQuickAgentStore.getState().selectedCompletedId).toBe('done-1');
+    });
+
+    it('drops the queued navigation when the dialog goes away (the agent was removed)', () => {
+      act(() => agents().setActiveAgent('a2', 'p1'));
+      expect(useAgentSettingsPages.getState().pendingLeave).not.toBeNull();
+      cleanup();
+      expect(useAgentSettingsPages.getState().pendingLeave).toBeNull();
+    });
+
+    it('drops the queued navigation when the settings owner clears its dirty pages', () => {
+      act(() => agents().setActiveAgent('a2', 'p1'));
+      expect(useAgentSettingsPages.getState().pendingLeave).not.toBeNull();
+      act(() => useAgentSettingsPages.getState().setDirtyPages([]));
+      expect(useAgentSettingsPages.getState().pendingLeave).toBeNull();
     });
   });
 
