@@ -5,14 +5,22 @@
  * terminal `queue_state` `delivery_unknown`. It resolves only after the record
  * is on disk: written to a temp file, flushed (`FileHandle.sync()`, F_FULLFSYNC
  * on macOS), renamed over the agent's ledger and the folder flushed. Any I/O
- * failure rejects with `DeliveryUnknownPersistError`; the ledger is then as it
- * was. Use `publishDeliveryUnknown` (shared/chat/queue-state.ts) to tie the
- * two together: it publishes only on a durable commit, never on a failure or
- * a commit that didn't finish in time.
+ * failure rejects with `DeliveryUnknownPersistError`, whose `step` says how far
+ * it got:
+ *
+ * - `read`, `write`, `rename`: the ledger is as it was (a rename either
+ *   happens or doesn't), and no temp file is left.
+ * - `flush`: the rename happened, so the record is in the ledger file and a
+ *   read (or a restart) may find it, but the folder entry may not survive a
+ *   power loss. The call still fails: nothing is durable until the flush.
+ *   A restart that finds the record replays it as `delivery_unknown`, which is
+ *   safe: unknown never reads as delivered and never causes a resend. Use `publishDeliveryUnknown` (shared/chat/queue-state.ts) to tie the
+ * two together: it publishes the unknown as non-durable at once, and as
+ * durable only on this commit, never on a failure or one that didn't finish in time.
  *
  * The chat transcript is appended without a flush, so it is not this record.
- * After a restart `deliveryUnknownReplayFor` combines the ledger with the
- * transcript to give the terminal transition to re-emit.
+ * After a restart `deliveryUnknownReplayFor` gives the terminal transition to
+ * re-emit for the ids this ledger holds.
  *
  * Records are permanent: marking an id again keeps its first record, and
  * nothing here removes one, so a late callback can't overwrite or undo it.
@@ -20,7 +28,7 @@
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
-import { deliveryUnknownMessageIds, type ChatEvent, type DurableCommit, type QueueStateData } from '../../../shared/chat';
+import type { DurableCommit, QueueStateData } from '../../../shared/chat';
 
 export interface DeliveryUnknownRecord {
   messageId: string;
@@ -49,7 +57,7 @@ export interface LedgerIo {
 
 /** The persist failed: nothing new is on disk, so nothing may be published as durable. */
 export class DeliveryUnknownPersistError extends Error {
-  constructor(readonly step: 'read' | 'write' | 'rename', readonly error: unknown) {
+  constructor(readonly step: 'read' | 'write' | 'rename' | 'flush', readonly error: unknown) {
     super(`Delivery-unknown record could not be saved (${step}): ${error instanceof Error ? error.message : String(error)}`);
     this.name = 'DeliveryUnknownPersistError';
   }
@@ -160,10 +168,15 @@ export function persistDeliveryUnknown(
       }
       try {
         await io.rename(temp, file);
-        await io.syncDirectory(root);
       } catch (error) {
         await io.unlink(temp).catch((): undefined => undefined);
         throw new DeliveryUnknownPersistError('rename', error);
+      }
+      try {
+        await io.syncDirectory(root);
+      } catch (error) {
+        // The record is visible now; it just isn't durable. Fail, and leave it (see above).
+        throw new DeliveryUnknownPersistError('flush', error);
       }
     }
     return { durable: true, messageIds: [...new Set(input.messageIds)] };
@@ -176,15 +189,16 @@ export async function readDeliveryUnknown(agentId: string, opts: LedgerOptions =
 }
 
 /**
- * After a restart: the terminal transition to re-emit for a session, from the
- * ledger and the session's transcript together. Ids in either are unknown.
+ * After a restart: the durable terminal transition to re-emit for a session,
+ * for the ids the ledger holds and only those. An id whose record was never
+ * committed (published `durable: false`) isn't re-emitted: it stays as the
+ * transcript shows it, which the fence keeps from ever reading as delivered.
  */
 export async function deliveryUnknownReplayFor(
-  input: { agentId: string; sessionId: string; transcript: readonly ChatEvent[]; queuedMessageIds?: readonly string[] },
+  input: { agentId: string; sessionId: string; queuedMessageIds?: readonly string[] },
   opts: LedgerOptions = {},
 ): Promise<QueueStateData | null> {
-  const ledgerIds = (await readDeliveryUnknown(input.agentId, opts)).filter((r) => r.sessionId === input.sessionId).map((r) => r.messageId);
-  const messageIds = [...new Set([...ledgerIds, ...deliveryUnknownMessageIds(input.transcript.filter((e) => e.sessionId === input.sessionId))])];
+  const messageIds = [...new Set((await readDeliveryUnknown(input.agentId, opts)).filter((r) => r.sessionId === input.sessionId).map((r) => r.messageId))];
   if (!messageIds.length) return null;
   const terminal = new Set(messageIds);
   return {

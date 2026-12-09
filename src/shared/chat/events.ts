@@ -510,7 +510,17 @@ export interface ChatEventDataMap {
    */
   queue_state: {
     queuedMessageIds: string[];
-    transition: { messageIds: string[]; status: QueueTransitionStatus; reason?: QueueTransitionReason };
+    transition: {
+      messageIds: string[];
+      status: QueueTransitionStatus;
+      reason?: QueueTransitionReason;
+      /**
+       * `false` on a `delivery_unknown` (or its wire form) no durable store holds:
+       * published before the record's commit, or after it failed or timed out.
+       * Absent means durable. A durable unknown may replace a non-durable one, never the reverse.
+       */
+      durable?: false;
+    };
   };
   /** `subagentId` is set when the text comes from a subagent (Claude parent_tool_use_id, Codex child thread). */
   agent_message_chunk: { messageId: string; text: string; subagentId?: string };

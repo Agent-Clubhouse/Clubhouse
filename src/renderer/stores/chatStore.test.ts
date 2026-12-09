@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ChatEvent, ChatEventDataMap, ChatEventType } from '../../shared/chat';
-import { COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
+import { COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES, publishDeliveryUnknown, type DurableCommit } from '../../shared/chat';
 import {
   createChatViewState,
   foldChatEvents,
@@ -721,6 +721,82 @@ describe('reduceChatEvent', () => {
           ]);
           expect(s.queued).toEqual([]);
           expect(users(s).map((u) => [u.messageId, u.sendState, u.turnId])).toEqual([['q1', 'not_delivered', undefined]]);
+        });
+
+        describe('durability (session end, upgrade, late events)', () => {
+          const unknownEv = (ids: string[], durable: boolean) =>
+            ev('queue_state', { queuedMessageIds: [], transition: { messageIds: ids, status: 'delivery_unknown', ...(!durable && { durable: false as const }) } });
+          const sendStates = (s: ChatViewState) => users(s).map((u) => [u.messageId, u.sendState, u.sendDurable]);
+          /** Runs the shared publish gate with `persist`, collecting what it publishes as events. */
+          const gate = (persist: () => Promise<DurableCommit>, startTimer?: (fire: () => void) => () => void) => {
+            const published: ChatEvent[] = [];
+            const result = publishDeliveryUnknown({
+              messageIds: ['q1'], persist,
+              publish: (durable) => { published.push(unknownEv(['q1'], durable)); },
+              startTimer: startTimer ?? (() => () => undefined),
+            });
+            return { published, result };
+          };
+          /** The row is dispatching when the writer finds delivery unknown; the gate runs, then the session ends. */
+          const sessionEndAfter = async (start: () => ReturnType<typeof gate>, settle: (run: ReturnType<typeof gate>) => Promise<unknown>) => {
+            const before = [sessionStarted(ev), ...held('q1', 'q2'), transition('dispatching', 'q1', ['q2'])];
+            const run = start();
+            await settle(run);
+            return { run, s: fold([...before, ...run.published, ev('session_ended', { reason: 'process_exit' })]) };
+          };
+
+          it('a failed persist, then session end: unknown and unsaved, never Not delivered', async () => {
+            const { run, s } = await sessionEndAfter(() => gate(() => Promise.reject(new Error('EIO'))), (r) => r.result);
+            expect((await run.result).state).toBe('failed');
+            expect(sendStates(s)).toEqual([['q1', 'delivery_unknown', false], ['q2', 'not_delivered', undefined]]);
+          });
+
+          it('a timed-out persist, then session end: unknown and unsaved, never Not delivered', async () => {
+            let fire!: () => void;
+            const { run, s } = await sessionEndAfter(
+              () => gate(() => new Promise<DurableCommit>(() => undefined), (f) => { fire = f; return () => undefined; }),
+              async (r) => { await vi.waitFor(() => expect(fire).toBeDefined()); fire(); return r.result; },
+            );
+            expect((await run.result).state).toBe('not_awaited');
+            expect(sendStates(s)[0]).toEqual(['q1', 'delivery_unknown', false]);
+          });
+
+          it('a persist still pending at session end: unknown and unsaved, never Not delivered', async () => {
+            // The non-durable unknown is published before the persist starts, so it is already out.
+            const { run, s } = await sessionEndAfter(() => gate(() => new Promise<DurableCommit>(() => undefined)), () => Promise.resolve());
+            expect(run.published).toHaveLength(1);
+            expect(sendStates(s)[0]).toEqual(['q1', 'delivery_unknown', false]);
+          });
+
+          it('a durable commit replaces the unsaved unknown; an unsaved one never replaces a durable one', () => {
+            let s = fold([sessionStarted(ev), ...held('q1'), transition('dispatching', 'q1'), unknownEv(['q1'], false)]);
+            expect(sendStates(s)).toEqual([['q1', 'delivery_unknown', false]]);
+            s = fold([unknownEv(['q1'], true)], s);
+            expect(sendStates(s)).toEqual([['q1', 'delivery_unknown', undefined]]);
+            s = fold([unknownEv(['q1'], false)], s);
+            expect(sendStates(s)).toEqual([['q1', 'delivery_unknown', undefined]]);
+          });
+
+          it('after a terminal unknown: a late ack, delivered and a second settle are all ignored', () => {
+            for (const durable of [true, false]) {
+              const terminal = fold([sessionStarted(ev), ...held('q1'), transition('dispatching', 'q1'), unknownEv(['q1'], durable)]);
+              const row = users(terminal)[0];
+              let s = terminal;
+              for (const late of [
+                transition('dispatching', 'q1'), // a late ack of the hand-over
+                transition('delivered', 'q1'),
+                transition('failed', 'q1'),
+                ev('queue_state', { queuedMessageIds: [], transition: { messageIds: ['q1'], status: 'failed', reason: 'delivery_unknown', durable: false } }),
+                ...(durable ? [unknownEv(['q1'], false)] : []), // a second, unsaved settle can't undo a durable one
+                ev('turn_started', { trigger: 'prompt' }, { turnId: 't9' }),
+                ev('session_ended', { reason: 'process_exit' }),
+              ]) {
+                s = fold([late], s);
+                expect(users(s)).toEqual([row]);
+              }
+              expect(users(s).some((u) => u.sendState === undefined || u.sendState === 'not_delivered')).toBe(false);
+            }
+          });
         });
 
         it('replays from a persisted transcript as terminal, in one fold or event by event', () => {

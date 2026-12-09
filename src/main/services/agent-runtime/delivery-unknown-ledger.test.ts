@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { CHAT_CONTRACT_VERSION, publishDeliveryUnknown, type ChatEvent, type ChatEventDataMap } from '../../../shared/chat';
+import { publishDeliveryUnknown } from '../../../shared/chat';
 
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
 
@@ -42,9 +42,6 @@ const opts = (extra: Partial<LedgerOptions> = {}): LedgerOptions => ({ root, now
 const mark = (messageIds: string[], extra: Partial<LedgerOptions> = {}, sessionId = 's1', attemptId?: string) =>
   persistDeliveryUnknown({ agentId: AGENT, sessionId, messageIds, ...(attemptId && { attemptId }) }, opts(extra));
 
-let seq = 0;
-const qs = (status: ChatEventDataMap['queue_state']['transition']['status'], ids: string[], sessionId = 's1'): ChatEvent =>
-  ({ v: CHAT_CONTRACT_VERSION, agentId: AGENT, sessionId, seq: ++seq, ts: seq, type: 'queue_state', data: { queuedMessageIds: [], transition: { messageIds: ids, status } } } as ChatEvent);
 
 beforeEach(() => {
   root = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'delivery-unknown-'))), 'ledger');
@@ -87,8 +84,21 @@ describe('persistDeliveryUnknown (#5187)', () => {
     expect(fs.readdirSync(root)).toEqual(['durable_1%2Eagent.json']);
   });
 
-  it('rejects when the folder flush fails: the rename may not survive a power loss', async () => {
-    await expect(mark(['q1'], { io: io({ syncDirectory: new Error('EIO') }) })).rejects.toMatchObject({ step: 'rename' });
+  it('a folder flush failing after the rename fails the call, though the record is visible and a restart may replay it', async () => {
+    const recorded: boolean[] = [];
+    const result = await publishDeliveryUnknown({
+      messageIds: ['q1'],
+      persist: () => mark(['q1'], { io: io({ syncDirectory: new Error('EIO') }) }),
+      publish: (durable) => { recorded.push(durable); },
+    });
+    // Never durable without the flush: the call failed and only the unsaved unknown went out.
+    expect(result.state).toBe('failed');
+    expect((result as { error: unknown }).error).toMatchObject({ name: 'DeliveryUnknownPersistError', step: 'flush' });
+    expect(recorded).toEqual([false]);
+    // The rename happened, so the record is there; replaying it as unknown is safe (never delivered, never resent).
+    expect((await readDeliveryUnknown(AGENT, opts())).map((r) => r.messageId)).toEqual(['q1']);
+    expect(await deliveryUnknownReplayFor({ agentId: AGENT, sessionId: 's1' }, opts()))
+      .toEqual({ queuedMessageIds: [], transition: { messageIds: ['q1'], status: 'delivery_unknown' } });
   });
 
   it('rejects on an unreadable or damaged ledger without overwriting it', async () => {
@@ -99,16 +109,17 @@ describe('persistDeliveryUnknown (#5187)', () => {
     expect(fs.readFileSync(ledgerPath(), 'utf-8')).toBe('{"version":1,"rec');
   });
 
-  it('a failed persist publishes nothing through publishDeliveryUnknown', async () => {
+  it('a failed persist publishes nothing durable through publishDeliveryUnknown, and leaves nothing to replay', async () => {
     for (const fail of [{ writeDurable: new Error('ENOSPC') }, { rename: new Error('EXDEV') }]) {
       const publish = vi.fn();
       const result = await publishDeliveryUnknown({ messageIds: ['q1'], persist: () => mark(['q1'], { io: io(fail) }), publish });
       expect(result.state).toBe('failed');
-      expect(publish).not.toHaveBeenCalled();
+      expect(publish.mock.calls).toEqual([[false]]);
+      expect(await deliveryUnknownReplayFor({ agentId: AGENT, sessionId: 's1' }, opts())).toBeNull();
     }
     const publish = vi.fn();
     expect((await publishDeliveryUnknown({ messageIds: ['q1'], persist: () => mark(['q1']), publish })).state).toBe('durable');
-    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish.mock.calls).toEqual([[false], [true]]);
   });
 
   it('a late mark after settlement keeps the first record: nothing is overwritten', async () => {
@@ -133,28 +144,24 @@ describe('persistDeliveryUnknown (#5187)', () => {
 });
 
 describe('deliveryUnknownReplayFor (#5187)', () => {
-  it('after a restart re-emits ledger and transcript ids as terminal, whatever came after', async () => {
+  it('after a restart re-emits the session\'s ledger ids, and only those, as durable terminal', async () => {
     await mark(['q1', 'q2']);
     await mark(['other'], {}, 's0');
-    // The process "restarts": nothing is cached, everything comes from disk.
-    const transcript = [
-      qs('dispatching', ['q1']), qs('delivery_unknown', ['q1']), qs('delivered', ['q1']),
-      // q2's transcript event was lost with the process; the ledger still has it.
-      qs('delivery_unknown', ['q3']), qs('dispatching', ['q3']),
-      qs('delivery_unknown', ['elsewhere'], 's9'),
-    ];
-    const replay = await deliveryUnknownReplayFor({ agentId: AGENT, sessionId: 's1', transcript, queuedMessageIds: ['q2', 'q4'] }, opts());
-    expect(replay).toEqual({ queuedMessageIds: ['q4'], transition: { messageIds: ['q1', 'q2', 'q3'], status: 'delivery_unknown' } });
+    // The process "restarts": nothing is cached, everything comes from disk. q3 was only
+    // ever published unsaved (durable: false), so it isn't in the ledger and isn't re-emitted.
+    const replay = await deliveryUnknownReplayFor({ agentId: AGENT, sessionId: 's1', queuedMessageIds: ['q2', 'q3', 'q4'] }, opts());
+    expect(replay).toEqual({ queuedMessageIds: ['q3', 'q4'], transition: { messageIds: ['q1', 'q2'], status: 'delivery_unknown' } });
+    expect(replay!.transition.durable).toBeUndefined();
   });
 
-  it('has nothing to re-emit for a session with no unknown messages', async () => {
+  it('has nothing to re-emit for a session with no records', async () => {
     await mark(['q1'], {}, 's0');
-    expect(await deliveryUnknownReplayFor({ agentId: AGENT, sessionId: 's1', transcript: [qs('failed', ['q5'])] }, opts())).toBeNull();
+    expect(await deliveryUnknownReplayFor({ agentId: AGENT, sessionId: 's1' }, opts())).toBeNull();
   });
 
   it('rejects when the ledger can\'t be read, rather than replaying less than it holds', async () => {
     fs.mkdirSync(root, { recursive: true });
     fs.writeFileSync(ledgerPath(), 'not json');
-    await expect(deliveryUnknownReplayFor({ agentId: AGENT, sessionId: 's1', transcript: [] }, opts())).rejects.toThrow();
+    await expect(deliveryUnknownReplayFor({ agentId: AGENT, sessionId: 's1' }, opts())).rejects.toThrow();
   });
 });

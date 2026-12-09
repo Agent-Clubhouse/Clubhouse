@@ -83,6 +83,8 @@ export interface UserMessageItem extends ChatItemBase {
    * (terminal: no later status changes it, #5187). Absent for every other message.
    */
   sendState?: 'sending' | 'not_delivered' | 'delivery_unknown';
+  /** `false` while a `delivery_unknown` has no saved record (the runtime's save failed, timed out or is still running). */
+  sendDurable?: false;
 }
 
 export interface AgentMessageItem extends ChatItemBase {
@@ -636,7 +638,7 @@ function stopStreaming(items: ChatItem[], turnId: string | undefined): ChatItem[
     && (turnId === undefined || item.turnId === undefined || item.turnId === turnId) ? { ...item, streaming: false } : item));
 }
 
-function queuedToItem(q: QueuedMessage, event: Pick<ChatEvent, 'ts' | 'turnId'>, sendState?: UserMessageItem['sendState']): UserMessageItem {
+function queuedToItem(q: QueuedMessage, event: Pick<ChatEvent, 'ts' | 'turnId'>, sendState?: UserMessageItem['sendState'], sendDurable?: false): UserMessageItem {
   const item: UserMessageItem = {
     id: `user:${q.sessionId}:${q.messageId}`,
     sessionId: q.sessionId,
@@ -650,6 +652,7 @@ function queuedToItem(q: QueuedMessage, event: Pick<ChatEvent, 'ts' | 'turnId'>,
     delivery: 'queued',
     ...(q.routed && { routed: q.routed }),
     ...(sendState && { sendState }),
+    ...(sendState === 'delivery_unknown' && sendDurable === false && { sendDurable }),
   };
   if (event.turnId) item.turnId = event.turnId;
   return item;
@@ -897,10 +900,11 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
     case 'queue_state': {
       const { queuedMessageIds } = event.data;
       // An older peer's form of a terminal unknown (`failed` + reason) folds as the unknown it is (#5187).
-      const { messageIds, status } = normalizeQueueTransition(event.data.transition);
+      const { messageIds, status, durable } = normalizeQueueTransition(event.data.transition);
       const named = new Set([...queuedMessageIds, ...messageIds]);
       const transitioned = new Set(messageIds);
       // Fence: a message already `delivery_unknown` never goes back to sending, delivered or failed.
+      // Only another unknown gets through, and it can only make a non-durable one durable (below).
       if (isFencedAfterDeliveryUnknown(status)) {
         someLiveItem(state.items, (i) => {
           if (i.kind === 'user_message' && i.sendState === 'delivery_unknown') transitioned.delete(i.messageId);
@@ -918,12 +922,20 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       // The row normally left at `dispatching`: a later status only updates it.
       const items = mapLiveItems(state.items, (i): ChatItem => {
         if (i.kind !== 'user_message' || !i.sendState || !transitioned.has(i.messageId)) return i;
+        if (i.sendState === 'delivery_unknown') {
+          // Already unknown: a durable record replaces a missing one, never the reverse.
+          if (i.sendDurable !== false || durable === false) return i;
+          const saved: UserMessageItem = { ...i };
+          delete saved.sendDurable;
+          return saved;
+        }
         const updated: UserMessageItem = { ...i };
+        if (sendState === 'delivery_unknown' && durable === false) updated.sendDurable = false;
         if (sendState) updated.sendState = sendState;
         else delete updated.sendState;
         return updated;
       });
-      const left = queued.filter((q) => transitioned.has(q.messageId)).map((q) => queuedToItem(q, event, sendState));
+      const left = queued.filter((q) => transitioned.has(q.messageId)).map((q) => queuedToItem(q, event, sendState, durable));
       return { ...state, queued: remaining, items: left.length ? appendItems(items, ...left) : items };
     }
 

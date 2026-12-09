@@ -8,15 +8,16 @@
  *   `dispatching`, `delivered` or `failed` for it is ignored. It never goes back
  *   to sending and never becomes delivered. `removed` (and clearing the queue)
  *   still applies, since it only takes the id out of the queue list.
- * - Durable before publish. The writer awaits a durable commit (main's
- *   `persistDeliveryUnknown`, an fsync'd ledger) and publishes through
- *   `publishDeliveryUnknown`, which publishes only on that commit. A failed
- *   persist, a void result or one still pending at the timeout publishes
- *   nothing terminal; the message keeps its non-terminal state.
- * - Replay. After a restart the ledger and the transcript still hold it;
- *   folding the transcript shows the row as unknown again, and
- *   `deliveryUnknownReplay` (main: `deliveryUnknownReplayFor`, which adds the
- *   ledger) gives the terminal transition to re-emit.
+ * - Durable before publish. A writer publishes through `publishDeliveryUnknown`:
+ *   the unknown goes out at once marked `durable: false`, then, only on a
+ *   durable commit (main's `persistDeliveryUnknown`, an fsync'd ledger),
+ *   as durable. A failed persist, a void result or one still pending at the
+ *   timeout leaves it non-durable. Nothing is published as durable without a
+ *   commit, and a message whose record is unsaved or still saving never shows
+ *   as "Not delivered" when its session ends.
+ * - Replay. After a restart main's `deliveryUnknownReplayFor` re-emits the
+ *   ids the ledger holds, and only those. A non-durable id comes back as the
+ *   transcript shows it (unknown, if that event was written), never as delivered.
  * - Old peers. Over Annex the status travels as `failed` with
  *   `reason: 'delivery_unknown'` (`queueStateEventForWire`), so a peer whose
  *   validator only knows the older statuses accepts it. A current receiver maps
@@ -38,23 +39,32 @@ export function isDeliveryUnknownTransition(transition: Pick<QueueTransition, 's
 /** A transition as a current receiver folds it: the wire form of an unknown becomes `delivery_unknown` again. */
 export function normalizeQueueTransition(transition: QueueTransition): QueueTransition {
   if (transition.status === 'failed' && transition.reason === 'delivery_unknown') {
-    return { messageIds: transition.messageIds, status: 'delivery_unknown' };
+    return { messageIds: transition.messageIds, status: 'delivery_unknown', ...(transition.durable === false && { durable: false as const }) };
   }
   return transition;
 }
 
 /**
  * Whether a status arriving for an id already `delivery_unknown` is ignored.
- * Only `removed` gets through, and it only touches queue membership.
+ * `removed` gets through (it only touches queue membership), and so does
+ * `delivery_unknown` itself, which can only make a non-durable unknown durable.
  */
 export function isFencedAfterDeliveryUnknown(status: QueueTransitionStatus): boolean {
-  return status !== 'removed';
+  return status !== 'removed' && status !== 'delivery_unknown';
+}
+
+/** True for an unknown no durable store holds (`durable: false`). */
+export function isNonDurableDeliveryUnknown(transition: Pick<QueueTransition, 'status' | 'reason' | 'durable'>): boolean {
+  return isDeliveryUnknownTransition(transition) && transition.durable === false;
 }
 
 /** `queue_state` data as it crosses Annex: never the new status, which older validators reject. */
 export function queueStateForWire(data: QueueStateData): QueueStateData {
   if (data.transition.status !== 'delivery_unknown') return data;
-  return { ...data, transition: { messageIds: data.transition.messageIds, status: 'failed', reason: 'delivery_unknown' } };
+  return { ...data, transition: {
+    messageIds: data.transition.messageIds, status: 'failed', reason: 'delivery_unknown',
+    ...(data.transition.durable === false && { durable: false as const }),
+  } };
 }
 
 /** An event as it crosses Annex. Only `queue_state` with `delivery_unknown` changes. */
@@ -63,9 +73,11 @@ export function queueStateEventForWire<E extends ChatEvent>(event: E): E {
   return { ...event, data: queueStateForWire(event.data) };
 }
 
-/** An event the writer must have in the transcript before it is published. */
+/** An event that may be published only after a durable commit: a durable `delivery_unknown`. */
 export function mustPersistBeforePublish(event: Pick<ChatEvent, 'type' | 'data'>): boolean {
-  return event.type === 'queue_state' && isDeliveryUnknownTransition((event.data as QueueStateData).transition);
+  if (event.type !== 'queue_state') return false;
+  const { transition } = event.data as QueueStateData;
+  return isDeliveryUnknownTransition(transition) && transition.durable !== false;
 }
 
 /** Proof a durable store committed these ids (see main's `persistDeliveryUnknown`). */
@@ -77,7 +89,7 @@ export interface DurableCommit {
 /**
  * How a delivery-unknown persist ended, as the writer sees it:
  * `durable` committed; `failed` rejected, or resolved without a commit for
- * every id (a void callback proves nothing); `not_awaited` hadn't finished
+ * exactly these ids (a void callback proves nothing); `not_awaited` hadn't finished
  * when the wait ran out, so it is unknown whether it ever will.
  */
 export type DeliveryUnknownCommitResult =
@@ -88,28 +100,36 @@ export type DeliveryUnknownCommitResult =
 /** How long a writer waits for the durable commit before giving up on publishing. */
 export const DELIVERY_UNKNOWN_COMMIT_TIMEOUT_MS = 10_000;
 
+/** A commit for exactly these ids: a missing, extra or different id is no commit. */
 function isCommitFor(commit: unknown, messageIds: readonly string[]): commit is DurableCommit {
   const c = commit as Partial<DurableCommit> | null | undefined;
-  return !!c && c.durable === true && Array.isArray(c.messageIds) && messageIds.every((id) => c.messageIds!.includes(id));
+  if (!c || c.durable !== true || !Array.isArray(c.messageIds)) return false;
+  const wanted = new Set(messageIds);
+  const got = new Set(c.messageIds);
+  return wanted.size === got.size && [...wanted].every((id) => got.has(id));
 }
 
 /**
- * Durable before publish. Awaits `persist` and calls `publish` (the terminal
- * `delivery_unknown` event) only when it resolved with a commit naming every
- * id, within `timeoutMs`. On `failed` or `not_awaited` nothing is published:
- * the message stays in its non-terminal state rather than showing a terminal
- * unknown no store holds. A persist that settles after the wait ran out is
- * ignored, so it can't publish late or change the result. `publish` runs at
- * most once.
+ * Durable before publish. First publishes the unknown as non-durable
+ * (`publish(false)`, the event with `durable: false`), so the message is never
+ * left looking in flight: a session that ends while the record is being saved
+ * shows it as unknown, not "Not delivered". Then awaits `persist` and
+ * publishes the durable unknown (`publish(true)`) only when it resolved with
+ * a commit naming every id, within `timeoutMs`. On `failed` or `not_awaited`
+ * the non-durable unknown stands and nothing durable is published. A persist
+ * that settles after the wait ran out is ignored, so it can't publish late or
+ * change the result. Each of `publish(false)` and `publish(true)` runs at most once.
  */
-export function publishDeliveryUnknown(input: {
+export async function publishDeliveryUnknown(input: {
   messageIds: readonly string[];
   persist: () => Promise<DurableCommit>;
-  publish: () => void | Promise<void>;
+  /** Publishes `queue_state` `delivery_unknown` for the ids, with `durable: false` when `durable` is false. */
+  publish: (durable: boolean) => void | Promise<void>;
   timeoutMs?: number;
   /** Starts a timer and returns a way to cancel it; replaceable in tests. */
   startTimer?: (fire: () => void, ms: number) => () => void;
 }): Promise<DeliveryUnknownCommitResult> {
+  await input.publish(false);
   const startTimer = input.startTimer ?? ((fire, ms) => {
     const t = setTimeout(fire, ms);
     (t as { unref?: () => void }).unref?.();
@@ -129,10 +149,10 @@ export function publishDeliveryUnknown(input: {
       settled = true;
       cancel();
       if (!isCommitFor(commit, input.messageIds)) {
-        resolve({ state: 'failed', error: new Error('The persist resolved without a durable commit for every message') });
+        resolve({ state: 'failed', error: new Error('The persist resolved without a durable commit for exactly these messages') });
         return;
       }
-      Promise.resolve().then(input.publish).then(() => resolve({ state: 'durable', commit }), reject);
+      Promise.resolve().then(() => input.publish(true)).then(() => resolve({ state: 'durable', commit }), reject);
     }, (error: unknown) => {
       if (settled) return;
       settled = true;
@@ -143,16 +163,17 @@ export function publishDeliveryUnknown(input: {
 }
 
 /**
- * Message ids a transcript left as `delivery_unknown`, in first-seen order.
- * Later statuses don't undo it (the fence), so replay gets the same answer
- * however the events after it went.
+ * Message ids a transcript left as durable `delivery_unknown`, in first-seen
+ * order. Non-durable ones are left out: replay re-emits only what a durable
+ * store committed. Later statuses don't undo it (the fence), so replay gets
+ * the same answer however the events after it went.
  */
 export function deliveryUnknownMessageIds(events: readonly ChatEvent[]): string[] {
   const unknown = new Set<string>();
   for (const event of events) {
     if (event.type !== 'queue_state') continue;
     const transition = normalizeQueueTransition(event.data.transition);
-    if (transition.status !== 'delivery_unknown') continue;
+    if (transition.status !== 'delivery_unknown' || transition.durable === false) continue;
     for (const id of transition.messageIds) unknown.add(id);
   }
   return [...unknown];

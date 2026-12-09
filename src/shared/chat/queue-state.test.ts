@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { ChatEvent, ChatEventDataMap } from './events';
 import { LEGACY_QUEUE_TRANSITION_STATUSES, QUEUE_TRANSITION_STATUSES } from './events';
 import {
-  deliveryUnknownMessageIds, deliveryUnknownReplay, isDeliveryUnknownTransition, isFencedAfterDeliveryUnknown,
+  deliveryUnknownMessageIds, deliveryUnknownReplay, isDeliveryUnknownTransition, isFencedAfterDeliveryUnknown, isNonDurableDeliveryUnknown,
   mustPersistBeforePublish, normalizeQueueTransition, publishDeliveryUnknown, queueStateEventForWire, queueStateForWire,
   type DurableCommit,
 } from './queue-state';
@@ -72,18 +72,45 @@ describe('queue_state delivery_unknown contract (#5187)', () => {
     });
   });
 
-  it('fences every status but removed', () => {
-    expect(QUEUE_TRANSITION_STATUSES.filter((s) => !isFencedAfterDeliveryUnknown(s))).toEqual(['removed']);
+  it('fences every status but removed, and an unknown that can only make an unsaved one durable', () => {
+    expect(QUEUE_TRANSITION_STATUSES.filter((s) => !isFencedAfterDeliveryUnknown(s))).toEqual(['removed', 'delivery_unknown']);
+  });
+
+  it('never presents durable: false as durable: wire, mapping back, persist rule, replay', () => {
+    const local = qs('delivery_unknown', ['q1']);
+    local.transition.durable = false;
+    expect(isNonDurableDeliveryUnknown(local.transition)).toBe(true);
+    const wire = queueStateForWire(local);
+    expect(wire.transition).toEqual({ messageIds: ['q1'], status: 'failed', reason: 'delivery_unknown', durable: false });
+    expect(legacyQueueStateValid(wire)).toBe(true);
+    expect(normalizeQueueTransition(wire.transition)).toEqual({ messageIds: ['q1'], status: 'delivery_unknown', durable: false });
+    expect(isNonDurableDeliveryUnknown(wire.transition)).toBe(true);
+    // Unsaved needs no commit to be published, and is never what replay re-emits.
+    expect(mustPersistBeforePublish(ev(local))).toBe(false);
+    expect(deliveryUnknownMessageIds([ev(local), ev(wire)])).toEqual([]);
+    expect(deliveryUnknownReplay([ev(local), ev(wire)])).toBeNull();
+    // A durable one stays durable through the same steps.
+    const durable = normalizeQueueTransition(queueStateForWire(qs('delivery_unknown', ['q1'])).transition);
+    expect(durable.durable).toBeUndefined();
+    expect(isNonDurableDeliveryUnknown(durable)).toBe(false);
   });
 
   describe('durable before publish', () => {
-    /** A timer the test fires by hand. */
+    /** A timer the test fires by hand, once the gate has started it. */
     const manualTimer = () => {
       let fire: (() => void) | undefined;
       let cancelled = false;
-      return { start: (f: () => void) => { fire = f; return () => { cancelled = true; }; }, fire: () => fire?.(), cancelled: () => cancelled };
+      return {
+        start: (f: () => void) => { fire = f; return () => { cancelled = true; }; },
+        fire: async () => { await vi.waitFor(() => expect(fire).toBeDefined()); fire!(); },
+        cancelled: () => cancelled,
+      };
     };
     const commit = (ids: string[]): DurableCommit => ({ durable: true, messageIds: ids });
+    const recorder = () => {
+      const calls: string[] = [];
+      return { calls, publish: (durable: boolean) => { calls.push(durable ? 'durable' : 'unsaved'); } };
+    };
 
     it('names the events that need it', () => {
       expect(mustPersistBeforePublish(ev(qs('delivery_unknown', ['q1'])))).toBe(true);
@@ -91,67 +118,73 @@ describe('queue_state delivery_unknown contract (#5187)', () => {
       expect(mustPersistBeforePublish(ev(qs('failed', ['q1'])))).toBe(false);
     });
 
-    it('publishes only after the durable commit resolves', async () => {
-      const calls: string[] = [];
+    it('publishes unsaved at once, and durable only after the commit resolves', async () => {
+      const { calls, publish } = recorder();
       const timer = manualTimer();
       const result = await publishDeliveryUnknown({
-        messageIds: ['q1'],
-        persist: async () => { await Promise.resolve(); calls.push('commit'); return commit(['q1']); },
-        publish: () => { calls.push('publish'); },
+        messageIds: ['q1', 'q2'],
+        persist: async () => { await Promise.resolve(); calls.push('commit'); return commit(['q2', 'q1']); },
+        publish,
         startTimer: timer.start,
       });
-      expect(result).toEqual({ state: 'durable', commit: commit(['q1']) });
-      expect(calls).toEqual(['commit', 'publish']);
+      expect(result).toEqual({ state: 'durable', commit: commit(['q2', 'q1']) });
+      expect(calls).toEqual(['unsaved', 'commit', 'durable']);
       expect(timer.cancelled()).toBe(true);
     });
 
-    it('publishes nothing when the persist rejects or throws', async () => {
+    it('publishes nothing durable when the persist rejects or throws', async () => {
       for (const persist of [() => Promise.reject(new Error('EIO')), () => { throw new Error('EACCES'); }]) {
-        const publish = vi.fn();
+        const { calls, publish } = recorder();
         const result = await publishDeliveryUnknown({ messageIds: ['q1'], persist: persist as () => Promise<DurableCommit>, publish, startTimer: manualTimer().start });
         expect(result.state).toBe('failed');
-        expect(publish).not.toHaveBeenCalled();
+        expect(calls).toEqual(['unsaved']);
       }
     });
 
-    it('treats a void result, or a commit missing an id, as no commit', async () => {
-      const publish = vi.fn();
+    it('treats a void result, or a commit for a different id set, as no commit', async () => {
       // The shape of the production Actions onSettled: it returns nothing.
       const voidCallback = (() => Promise.resolve(undefined)) as unknown as () => Promise<DurableCommit>;
-      expect((await publishDeliveryUnknown({ messageIds: ['q1'], persist: voidCallback, publish, startTimer: manualTimer().start })).state).toBe('failed');
-      expect((await publishDeliveryUnknown({ messageIds: ['q1', 'q2'], persist: async () => commit(['q1']), publish, startTimer: manualTimer().start })).state).toBe('failed');
-      expect(publish).not.toHaveBeenCalled();
+      const cases: Array<[string[], () => Promise<DurableCommit>]> = [
+        [['q1'], voidCallback],
+        [['q1', 'q2'], async () => commit(['q1'])],             // missing an id
+        [['q1'], async () => commit(['q1', 'q2'])],             // an extra id
+        [['q1'], async () => commit(['q9'])],                   // a different id
+        [['q1', 'q2'], async () => commit(['q1', 'q1'])],       // the right count, not the right set
+        [['q1'], async () => ({ durable: false, messageIds: ['q1'] }) as unknown as DurableCommit],
+      ];
+      for (const [messageIds, persist] of cases) {
+        const { calls, publish } = recorder();
+        expect((await publishDeliveryUnknown({ messageIds, persist, publish, startTimer: manualTimer().start })).state).toBe('failed');
+        expect(calls).toEqual(['unsaved']);
+      }
     });
 
     it('gives up at the timeout as not awaited, and a late commit or failure after that changes nothing', async () => {
       for (const late of ['resolve', 'reject'] as const) {
         const timer = manualTimer();
-        const publish = vi.fn();
+        const { calls, publish } = recorder();
         let settle!: { resolve: (c: DurableCommit) => void; reject: (e: unknown) => void };
         const persisting = new Promise<DurableCommit>((resolve, reject) => { settle = { resolve, reject }; });
-        const pending = publishDeliveryUnknown({
-          messageIds: ['q1'],
-          persist: () => persisting,
-          publish,
-          startTimer: timer.start,
-        });
-        timer.fire();
+        const pending = publishDeliveryUnknown({ messageIds: ['q1'], persist: () => persisting, publish, startTimer: timer.start });
+        await timer.fire();
         expect(await pending).toEqual({ state: 'not_awaited' });
         if (late === 'resolve') settle.resolve(commit(['q1'])); else settle.reject(new Error('EIO'));
-        // The helper's own handlers on `persisting` were attached first, so they have run once this settles.
+        // The gate's own handlers on `persisting` were attached first, so they have run once this settles.
         await persisting.catch((): undefined => undefined);
-        expect(publish).not.toHaveBeenCalled();
+        expect(calls).toEqual(['unsaved']);
         expect(await pending).toEqual({ state: 'not_awaited' });
       }
     });
 
-    it('a timer firing after the commit settled changes nothing either', async () => {
+    it('a timer firing after the commit settled changes nothing either: no second settlement', async () => {
       const timer = manualTimer();
-      const publish = vi.fn();
-      const result = await publishDeliveryUnknown({ messageIds: ['q1'], persist: async () => commit(['q1']), publish, startTimer: timer.start });
-      timer.fire();
+      const { calls, publish } = recorder();
+      const pending = publishDeliveryUnknown({ messageIds: ['q1'], persist: async () => commit(['q1']), publish, startTimer: timer.start });
+      const result = await pending;
+      await timer.fire();
       expect(result.state).toBe('durable');
-      expect(publish).toHaveBeenCalledTimes(1);
+      expect(await pending).toBe(result);
+      expect(calls).toEqual(['unsaved', 'durable']);
     });
   });
 
