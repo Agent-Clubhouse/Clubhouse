@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { ChatEvent, ChatEventDataMap } from './events';
 import { LEGACY_QUEUE_TRANSITION_STATUSES, QUEUE_TRANSITION_STATUSES } from './events';
 import {
   deliveryUnknownMessageIds, deliveryUnknownReplay, isDeliveryUnknownTransition, isFencedAfterDeliveryUnknown,
-  mustPersistBeforePublish, normalizeQueueTransition, persistThenPublish, queueStateEventForWire, queueStateForWire,
+  mustPersistBeforePublish, normalizeQueueTransition, publishDeliveryUnknown, queueStateEventForWire, queueStateForWire,
+  type DurableCommit,
 } from './queue-state';
 
 type QueueState = ChatEventDataMap['queue_state'];
@@ -76,33 +77,81 @@ describe('queue_state delivery_unknown contract (#5187)', () => {
   });
 
   describe('durable before publish', () => {
-    it('publishes an unknown only after it is persisted', async () => {
-      const calls: string[] = [];
-      const event = ev(qs('delivery_unknown', ['q1']));
-      expect(mustPersistBeforePublish(event)).toBe(true);
-      const ok = await persistThenPublish(event, {
-        append: async () => { await Promise.resolve(); calls.push('append'); },
-        publish: () => { calls.push('publish'); },
-      });
-      expect(ok).toBe(true);
-      expect(calls).toEqual(['append', 'publish']);
+    /** A timer the test fires by hand. */
+    const manualTimer = () => {
+      let fire: (() => void) | undefined;
+      let cancelled = false;
+      return { start: (f: () => void) => { fire = f; return () => { cancelled = true; }; }, fire: () => fire?.(), cancelled: () => cancelled };
+    };
+    const commit = (ids: string[]): DurableCommit => ({ durable: true, messageIds: ids });
+
+    it('names the events that need it', () => {
+      expect(mustPersistBeforePublish(ev(qs('delivery_unknown', ['q1'])))).toBe(true);
+      expect(mustPersistBeforePublish(ev(qs('failed', ['q1'], [], 'delivery_unknown')))).toBe(true);
+      expect(mustPersistBeforePublish(ev(qs('failed', ['q1'])))).toBe(false);
     });
 
-    it('publishes nothing when persisting an unknown fails (wire form included)', async () => {
-      for (const event of [ev(qs('delivery_unknown', ['q1'])), ev(qs('failed', ['q1'], [], 'delivery_unknown'))]) {
-        const published: ChatEvent[] = [];
-        const ok = await persistThenPublish(event, { append: () => { throw new Error('disk full'); }, publish: (e) => published.push(e) });
-        expect(ok).toBe(false);
-        expect(published).toEqual([]);
+    it('publishes only after the durable commit resolves', async () => {
+      const calls: string[] = [];
+      const timer = manualTimer();
+      const result = await publishDeliveryUnknown({
+        messageIds: ['q1'],
+        persist: async () => { await Promise.resolve(); calls.push('commit'); return commit(['q1']); },
+        publish: () => { calls.push('publish'); },
+        startTimer: timer.start,
+      });
+      expect(result).toEqual({ state: 'durable', commit: commit(['q1']) });
+      expect(calls).toEqual(['commit', 'publish']);
+      expect(timer.cancelled()).toBe(true);
+    });
+
+    it('publishes nothing when the persist rejects or throws', async () => {
+      for (const persist of [() => Promise.reject(new Error('EIO')), () => { throw new Error('EACCES'); }]) {
+        const publish = vi.fn();
+        const result = await publishDeliveryUnknown({ messageIds: ['q1'], persist: persist as () => Promise<DurableCommit>, publish, startTimer: manualTimer().start });
+        expect(result.state).toBe('failed');
+        expect(publish).not.toHaveBeenCalled();
       }
     });
 
-    it('keeps publishing other events when an append fails, as before', async () => {
-      const event = ev(qs('failed', ['q1']));
-      expect(mustPersistBeforePublish(event)).toBe(false);
-      const published: ChatEvent[] = [];
-      expect(await persistThenPublish(event, { append: () => Promise.reject(new Error('disk full')), publish: (e) => published.push(e) })).toBe(true);
-      expect(published).toEqual([event]);
+    it('treats a void result, or a commit missing an id, as no commit', async () => {
+      const publish = vi.fn();
+      // The shape of the production Actions onSettled: it returns nothing.
+      const voidCallback = (() => Promise.resolve(undefined)) as unknown as () => Promise<DurableCommit>;
+      expect((await publishDeliveryUnknown({ messageIds: ['q1'], persist: voidCallback, publish, startTimer: manualTimer().start })).state).toBe('failed');
+      expect((await publishDeliveryUnknown({ messageIds: ['q1', 'q2'], persist: async () => commit(['q1']), publish, startTimer: manualTimer().start })).state).toBe('failed');
+      expect(publish).not.toHaveBeenCalled();
+    });
+
+    it('gives up at the timeout as not awaited, and a late commit or failure after that changes nothing', async () => {
+      for (const late of ['resolve', 'reject'] as const) {
+        const timer = manualTimer();
+        const publish = vi.fn();
+        let settle!: { resolve: (c: DurableCommit) => void; reject: (e: unknown) => void };
+        const persisting = new Promise<DurableCommit>((resolve, reject) => { settle = { resolve, reject }; });
+        const pending = publishDeliveryUnknown({
+          messageIds: ['q1'],
+          persist: () => persisting,
+          publish,
+          startTimer: timer.start,
+        });
+        timer.fire();
+        expect(await pending).toEqual({ state: 'not_awaited' });
+        if (late === 'resolve') settle.resolve(commit(['q1'])); else settle.reject(new Error('EIO'));
+        // The helper's own handlers on `persisting` were attached first, so they have run once this settles.
+        await persisting.catch((): undefined => undefined);
+        expect(publish).not.toHaveBeenCalled();
+        expect(await pending).toEqual({ state: 'not_awaited' });
+      }
+    });
+
+    it('a timer firing after the commit settled changes nothing either', async () => {
+      const timer = manualTimer();
+      const publish = vi.fn();
+      const result = await publishDeliveryUnknown({ messageIds: ['q1'], persist: async () => commit(['q1']), publish, startTimer: timer.start });
+      timer.fire();
+      expect(result.state).toBe('durable');
+      expect(publish).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -8,12 +8,15 @@
  *   `dispatching`, `delivered` or `failed` for it is ignored. It never goes back
  *   to sending and never becomes delivered. `removed` (and clearing the queue)
  *   still applies, since it only takes the id out of the queue list.
- * - Durable before publish. The writer persists the event to the transcript
- *   before anyone sees it (`persistThenPublish`). If the write fails nothing is
- *   published, so no client shows an unknown the transcript can't replay.
- * - Replay. After a restart the transcript still holds the event; folding it
- *   shows the row as unknown again, and `deliveryUnknownReplay` gives a writer
- *   the terminal transition to re-emit for ids it still remembers.
+ * - Durable before publish. The writer awaits a durable commit (main's
+ *   `persistDeliveryUnknown`, an fsync'd ledger) and publishes through
+ *   `publishDeliveryUnknown`, which publishes only on that commit. A failed
+ *   persist, a void result or one still pending at the timeout publishes
+ *   nothing terminal; the message keeps its non-terminal state.
+ * - Replay. After a restart the ledger and the transcript still hold it;
+ *   folding the transcript shows the row as unknown again, and
+ *   `deliveryUnknownReplay` (main: `deliveryUnknownReplayFor`, which adds the
+ *   ledger) gives the terminal transition to re-emit.
  * - Old peers. Over Annex the status travels as `failed` with
  *   `reason: 'delivery_unknown'` (`queueStateEventForWire`), so a peer whose
  *   validator only knows the older statuses accepts it. A current receiver maps
@@ -65,26 +68,78 @@ export function mustPersistBeforePublish(event: Pick<ChatEvent, 'type' | 'data'>
   return event.type === 'queue_state' && isDeliveryUnknownTransition((event.data as QueueStateData).transition);
 }
 
+/** Proof a durable store committed these ids (see main's `persistDeliveryUnknown`). */
+export interface DurableCommit {
+  durable: true;
+  messageIds: string[];
+}
+
 /**
- * Durable before publish. `append` writes the event to the transcript and
- * `publish` hands it to clients. For an event `mustPersistBeforePublish`
- * names, a failed or rejected append means nothing is published and the
- * result is false. Any other event is published even if the append fails,
- * as the runtime does today.
+ * How a delivery-unknown persist ended, as the writer sees it:
+ * `durable` committed; `failed` rejected, or resolved without a commit for
+ * every id (a void callback proves nothing); `not_awaited` hadn't finished
+ * when the wait ran out, so it is unknown whether it ever will.
  */
-export async function persistThenPublish<E extends ChatEvent>(
-  event: E,
-  io: { append: (event: E) => Promise<void> | void; publish: (event: E) => void },
-): Promise<boolean> {
-  const required = mustPersistBeforePublish(event);
-  try {
-    await io.append(event);
-  } catch {
-    // The caller logs its own append failures; an unknown the transcript lacks is never shown.
-    if (required) return false;
-  }
-  io.publish(event);
-  return true;
+export type DeliveryUnknownCommitResult =
+  | { state: 'durable'; commit: DurableCommit }
+  | { state: 'failed'; error: unknown }
+  | { state: 'not_awaited' };
+
+/** How long a writer waits for the durable commit before giving up on publishing. */
+export const DELIVERY_UNKNOWN_COMMIT_TIMEOUT_MS = 10_000;
+
+function isCommitFor(commit: unknown, messageIds: readonly string[]): commit is DurableCommit {
+  const c = commit as Partial<DurableCommit> | null | undefined;
+  return !!c && c.durable === true && Array.isArray(c.messageIds) && messageIds.every((id) => c.messageIds!.includes(id));
+}
+
+/**
+ * Durable before publish. Awaits `persist` and calls `publish` (the terminal
+ * `delivery_unknown` event) only when it resolved with a commit naming every
+ * id, within `timeoutMs`. On `failed` or `not_awaited` nothing is published:
+ * the message stays in its non-terminal state rather than showing a terminal
+ * unknown no store holds. A persist that settles after the wait ran out is
+ * ignored, so it can't publish late or change the result. `publish` runs at
+ * most once.
+ */
+export function publishDeliveryUnknown(input: {
+  messageIds: readonly string[];
+  persist: () => Promise<DurableCommit>;
+  publish: () => void | Promise<void>;
+  timeoutMs?: number;
+  /** Starts a timer and returns a way to cancel it; replaceable in tests. */
+  startTimer?: (fire: () => void, ms: number) => () => void;
+}): Promise<DeliveryUnknownCommitResult> {
+  const startTimer = input.startTimer ?? ((fire, ms) => {
+    const t = setTimeout(fire, ms);
+    (t as { unref?: () => void }).unref?.();
+    return () => clearTimeout(t);
+  });
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cancel = startTimer(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ state: 'not_awaited' });
+    }, input.timeoutMs ?? DELIVERY_UNKNOWN_COMMIT_TIMEOUT_MS);
+    let pending: Promise<DurableCommit>;
+    try { pending = input.persist(); } catch (error) { pending = Promise.reject(error); }
+    Promise.resolve(pending).then((commit) => {
+      if (settled) return;
+      settled = true;
+      cancel();
+      if (!isCommitFor(commit, input.messageIds)) {
+        resolve({ state: 'failed', error: new Error('The persist resolved without a durable commit for every message') });
+        return;
+      }
+      Promise.resolve().then(input.publish).then(() => resolve({ state: 'durable', commit }), reject);
+    }, (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cancel();
+      resolve({ state: 'failed', error });
+    });
+  });
 }
 
 /**
