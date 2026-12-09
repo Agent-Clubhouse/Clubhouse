@@ -50,13 +50,14 @@ function fakeSampleDeps() {
     createPeer: () => {
       calls.createPeer++;
       return {
-        addTransceiver: vi.fn(), close: vi.fn(), set ontrack(_v: unknown) { /* ignored */ },
+        addTrack: vi.fn(), close: vi.fn(), set ontrack(_v: unknown) { /* ignored */ },
         createOffer: async () => ({ type: 'offer', sdp: 'v=0\r\noffer' }),
         setLocalDescription: async () => undefined,
         localDescription: { sdp: 'v=0\r\noffer' },
         setRemoteDescription: async () => undefined,
       } as unknown as RTCPeerConnection;
     },
+    createSilence: () => ({ track: {} as MediaStreamTrack, stream: {} as MediaStream, close: () => undefined }),
     playSample: () => { calls.playSample++; return new Promise((r) => { resolvePlay = r as never; }) as never; },
     stopSample: async (id) => { calls.stopSample.push(id); },
     playRemote: () => undefined,
@@ -470,7 +471,7 @@ it('explains unsupported previews before clicking and never opens a session', as
 
 it('reports refused audio playback and stops the sample', async () => {
   const peer = {
-    addTransceiver: vi.fn(), close: vi.fn(), ontrack: null as null | ((event: RTCTrackEvent) => void),
+    addTrack: vi.fn(), close: vi.fn(), ontrack: null as null | ((event: RTCTrackEvent) => void),
     createOffer: async () => ({ type: 'offer', sdp: 'offer' }),
     setLocalDescription: async () => undefined, localDescription: { sdp: 'offer' },
     setRemoteDescription: async () => undefined,
@@ -478,12 +479,15 @@ it('reports refused audio playback and stops the sample', async () => {
   const audio = document.createElement('audio');
   vi.spyOn(audio, 'play').mockRejectedValue(new Error('autoplay denied'));
   const stopSample = vi.fn(async () => undefined);
+  const silence = { track: {} as MediaStreamTrack, stream: {} as MediaStream, close: vi.fn() };
   const playing = await startVoiceSample({
-    ...browserSampleDeps(audio), createPeer: () => peer as unknown as RTCPeerConnection,
+    ...browserSampleDeps(audio), createPeer: () => peer as unknown as RTCPeerConnection, createSilence: () => silence,
     playSample: async () => ({ ok: true, sampleId: 'test', answerSdp: 'answer', maxMs: 5000 }), stopSample,
   });
   peer.ontrack?.({ streams: [{}] } as unknown as RTCTrackEvent);
   await expect(playing.done).rejects.toThrow("couldn't play audio");
   expect(peer.close).toHaveBeenCalled();
   expect(stopSample).toHaveBeenCalledWith('test');
+  expect(peer.addTrack).toHaveBeenCalledWith(silence.track, silence.stream);
+  expect(silence.close).toHaveBeenCalled();
 });

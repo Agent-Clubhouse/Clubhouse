@@ -312,7 +312,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/usage-quota-cache.ts","sha256":"89d52fbca63219f2ecf1d0a03b853978fe6057e4ebee8c0c8a044272c37a74ef"},
     {"file":"src/renderer/features/settings/useAnnexStatusRead.ts","sha256":"25fa72b18d74acbf70e2b2089aba3c724a2339567bcecb6fe2a97bd404a05cb7"},
     {"file":"src/renderer/features/settings/useRemoteAppSettings.tsx","sha256":"e4abe5d99172d4dbc942e64d7ad552bdd5cd1c5ce4c55e50abffebe04ac7cba1"},
-    {"file":"src/renderer/features/settings/voice-sample.ts","sha256":"f27785b57af47b66b613aef170a82115736ce6f3695cac7264889fa7c918b8c0"},
+    {"file":"src/renderer/features/settings/voice-sample.ts","sha256":"b5e30d02ab83f8b2ed8db3058cdfb8fcb3d8f8da756916b9819c3b6f99546cd0"},
     {"file":"src/renderer/panels/AccessoryPanel.tsx","sha256":"6e66288d19429ed66d99b4233453d0b7719a4851d6c4ab146cabea1908223ff8"},
     {"file":"src/renderer/plugins/builtin/browser/manifest.ts","sha256":"d8865ceedf6a8632f35212ca63ccbe5d18f28404c353a1720c8c6e7277b63ff5"},
     {"file":"src/renderer/plugins/builtin/canvas/manifest.ts","sha256":"f84397cc109dea93675fadfbbe27d5a5c3d72831f7d23095329865ed500e5681"},

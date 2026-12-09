@@ -19,11 +19,12 @@ import {
   type VoiceBrokerEvent,
 } from '../../shared/voice-broker';
 import { appLog } from './log-service';
+import { CALL_GREETING_TRIGGER } from './voice/voice-greeting';
 import { CHECKING_LINE } from './voice/dispatcher-bridge';
 import type { DispatcherRole, VoiceDispatcherPort } from './voice/dispatcher-port';
 import { GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE, WAITING_REQUEST_LINE } from './voice/voice-end-call';
 import type { VoiceDayUsage } from './voice/usage';
-import { FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
+import { FAKE_OPENING_PROMPT_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
 import * as preview from './voice/voice-preview';
 import * as reservation from './voice/voice-reservation';
 import type { VoiceBrokerAuth, VoiceBrokerCaller, VoiceBrokerEndReason } from '../../shared/voice-broker';
@@ -204,6 +205,25 @@ beforeEach(() => {
   clock.now = START_MS;
   clock.timers = [];
   vi.mocked(appLog).mockClear();
+});
+
+describe('the opening greeting on a phone call', () => {
+  it('is asked for once on a new call, and never on a resume', async () => {
+    const sessions: FakeVoiceSession[] = [];
+    const create = vi.fn(async () => {
+      const s = new FakeVoiceSession(`live_${sessions.length + 1}`);
+      sessions.push(s);
+      return s;
+    });
+    const env = setup({ backend: fakeVoiceBackend(create, FAKE_OPENING_PROMPT_VOICE_INFO) });
+    const { sessionId } = await okStart(env);
+    expect(sessions[0].startPrompts).toEqual([CALL_GREETING_TRIGGER]);
+    sessions[0].end('connection_lost');
+    await flush();
+    await okStart(env, PHONE, { resumeOf: sessionId });
+    expect(sessions[1].startPrompts).toEqual([]);
+    expect(sessions[0].startPrompts).toHaveLength(1);
+  });
 });
 
 describe('happy path and events', () => {

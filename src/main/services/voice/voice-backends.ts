@@ -164,9 +164,9 @@ export function voiceSettingsState(): VoiceSettingsState {
           : 'missing',
         voices: info.voices,
         defaultVoice: info.defaultVoice,
-        supportsPreview: info.supportsAnnounce,
+        supportsPreview: info.supportsAnnounce || info.supportsOpeningPrompt === true,
         voice: selectedVoice(info),
-        supportsSample: info.supportsAnnounce,
+        supportsSample: info.supportsAnnounce || info.supportsOpeningPrompt === true,
         pairedDevicesUnavailable: false,
       };
     }),

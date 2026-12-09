@@ -37,6 +37,7 @@ import { isOtherVoiceBusy, setDesktopVoiceBusy } from './voice-busy';
 export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
 export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
 import { voiceInstructions } from './voice-instructions';
+import { triggerCallGreeting } from './voice-greeting';
 
 const NS = 'voice:bridge';
 
@@ -326,6 +327,8 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       await session.close();
       throw new VoiceServiceError('cancelled', 'Voice ended while it started.');
     }
+    // Fire the one-shot opening greeting once right after attach on a fresh live call.
+    triggerCallGreeting(session, backend.info);
     return { sessionId: session.id, answerSdp: session.answerSdp };
   } finally {
     cancelContext?.();
