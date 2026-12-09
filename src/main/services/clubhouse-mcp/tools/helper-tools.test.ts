@@ -37,6 +37,8 @@ function memoryLocalWork(read: () => LocalWorkFile, write: (file: LocalWorkFile)
 // ── Mocks: no CLI, git or disk is touched ──────────────────────────────────
 
 const agents = new Map<string, DurableAgentConfig>();
+/** What the native agent cache holds for an orchestrator, for the start admission fence; unset reads as not loaded. */
+const cachedPeek = new Map<string, DurableAgentConfig>();
 /**
  * The project an agent's row is in, for agents in another project (#2515).
  * Reads and writes for those agents only find them at that path.
@@ -58,6 +60,7 @@ vi.mock('../../../telemetry/helper-usage', () => ({
 
 const mockCheckDurableCreation = vi.fn(async (_projectPath: string, _params: Record<string, unknown>) => {});
 vi.mock('../../agent-config', () => ({
+  peekCachedDurableConfig: (_project: string, id: string) => cachedPeek.get(id) ?? null,
   updateDurableConfig: vi.fn(async (_project: string, id: string, patch: object) => {
     const agent = agents.get(id);
     if (agent) agents.set(id, { ...agent, ...patch });
@@ -242,11 +245,13 @@ const mockCheckLimit = vi.fn();
 const mockGetPolicy = vi.fn();
 const mockResolveLaunch = vi.fn();
 const mockCrossAllowed = vi.fn();
-vi.mock('../../orchestration-policy', () => ({
+vi.mock('../../orchestration-policy', async (original) => ({
   isCrossProjectAllowed: (...args: unknown[]) => mockCrossAllowed(...args),
   checkHelperLimitFor: (...args: unknown[]) => mockCheckLimit(...args),
   getOrchestrationPolicy: (...args: unknown[]) => mockGetPolicy(...args),
   resolveHelperLaunchSettings: (...args: unknown[]) => mockResolveLaunch(...args),
+  // The real per-agent policy lock, which setOrchestrationPolicy takes.
+  withAgentLock: (await original<typeof import('../../orchestration-policy')>()).withAgentLock,
 }));
 
 /** Model lists per provider id (#2569); a provider without one can't list models. */
@@ -349,10 +354,17 @@ function parse(result: McpToolResult): Record<string, unknown> {
 }
 
 /** A creation the test finishes by hand. */
-function controllableCreation() {
+/**
+ * A mocked creation shaped like beginDurableCreation: `preflight` stands for
+ * its awaited reads and directories, then the writePrecondition is checked
+ * synchronously right before the first record is added.
+ */
+function controllableCreation(options: { preflight?: () => Promise<void> } = {}) {
   let finish!: (outcome: 'ready' | 'failed' | 'cancelled') => void;
   const done = new Promise<'ready' | 'failed' | 'cancelled'>((resolve) => { finish = resolve; });
-  mockStartDurableCreation.mockImplementation(async (projectPath: string, params: { name: string; folderName?: string; parentAgentId: string; parentProjectPath?: string }) => {
+  mockStartDurableCreation.mockImplementation(async (projectPath: string, params: { name: string; folderName?: string; parentAgentId: string; parentProjectPath?: string }, creation?: { writePrecondition?: { check(): void } }) => {
+    if (options.preflight) await options.preflight();
+    creation?.writePrecondition?.check();
     const folder = params.folderName ?? params.name;
     if (projectPath !== PROJECT) where.set(`helper_${params.name}`, projectPath);
     const config = addAgent({
@@ -397,6 +409,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   modelLists.clear();
   agents.clear();
+  cachedPeek.clear();
   where.clear();
   gitDirs.clear();
   projects.splice(0, projects.length,
@@ -3652,5 +3665,237 @@ describe('helpers in another project', () => {
         { name: 'plain', path: plain, defaultBranch: null, notGit: true },
       ]);
     });
+  });
+});
+
+/**
+ * The approval setting can change
+ * between the control decision and the creation. The start is held at its
+ * first launch resolution, which runs under the start lock after the control
+ * read. The setting changes there, as setControlRow would through
+ * setOrchestrationPolicy, which takes withAgentLock rather than the start lock.
+ */
+describe('start_helper when the approval setting changes after the control decision', () => {
+  const HANDS_OFF = { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5 } as const;
+
+  /** Hold the first launch resolution of the start; the default implementation runs afterwards. */
+  function holdLaunch() {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reached: () => void = () => undefined;
+    const atHold = new Promise<void>((resolve) => { reached = resolve; });
+    const fallback = mockResolveLaunch.getMockImplementation()!;
+    mockResolveLaunch.mockImplementationOnce(async (...args: unknown[]) => { reached(); await gate; return fallback(...(args as Parameters<typeof fallback>)); });
+    return { atHold, release: () => release() };
+  }
+
+  async function changeWhileHeld(change: () => Promise<void> | void) {
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    controllableCreation();
+    const hold = holdLaunch();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atHold;
+    // The control decision is already made: the policy was read, nothing was created yet.
+    expect(mockGetPolicy).toHaveBeenCalled();
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    const policyReads = mockGetPolicy.mock.calls.length;
+    await change();
+    hold.release();
+    const result = await call;
+    return { result, policyReadsAfterHold: mockGetPolicy.mock.calls.length - policyReads };
+  }
+
+  it('a policy write can land while the start waits, and the start re-checks under the policy lock', async () => {
+    const { withAgentLock } = await import('../../orchestration-policy');
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    controllableCreation();
+    const hold = holdLaunch();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atHold;
+    // The writer's lock is free while the start waits; the write lands, as setControlRow's would.
+    await withAgentLock(PROJECT, 'orch', async () => { mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' }); });
+    hold.release();
+    expect(parse(await call)).toMatchObject({ state: 'needs_approval' });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  /** Hold the creation in its preflight (before its first record); `atPreflight` resolves once it is there. */
+  function holdPreflight() {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reached: () => void = () => undefined;
+    const atPreflight = new Promise<void>((resolve) => { reached = resolve; });
+    controllableCreation({ preflight: async () => { reached(); await gate; } });
+    return { atPreflight, release: () => release() };
+  }
+  /** A policy write as setOrchestrationPolicy makes it: the stored policy in the agent cache, then the gate. */
+  function storePolicy(policy: { orchestrate: boolean; control: 'hands-off' | 'ask-before-start' | 'ask-everything' }) {
+    cachedPeek.set('orch', { ...agents.get('orch')!, orchestration: { orchestrate: policy.orchestrate, control: policy.control } });
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, ...policy });
+    setOrchestrationEnabled('orch', policy.orchestrate, { control: policy.control });
+  }
+
+  it('a policy write during a held creation preflight is not blocked, and the creation then refuses with no record', async () => {
+    const { withAgentLock } = await import('../../orchestration-policy');
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    const hold = holdPreflight();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atPreflight;
+    // The creation is stalled before its first record; the writer's lock is free and the write completes.
+    let written = false;
+    await withAgentLock(PROJECT, 'orch', async () => { storePolicy({ orchestrate: true, control: 'ask-before-start' }); }).then(() => { written = true; });
+    expect(written).toBe(true);
+    hold.release();
+    expect(parse(await call)).toMatchObject({ state: 'needs_approval' });
+    expect(agents.has('helper_h')).toBe(false);
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('turning orchestration off during a held creation preflight completes, and no record is made', async () => {
+    const { withAgentLock } = await import('../../orchestration-policy');
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    const hold = holdPreflight();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atPreflight;
+    await withAgentLock(PROJECT, 'orch', async () => { storePolicy({ orchestrate: false, control: 'hands-off' }); });
+    hold.release();
+    expect((await call).isError).toBe(true);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('the orchestrator stops (untrack, no policy lock) during the creation preflight: no record', async () => {
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    const hold = holdPreflight();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atPreflight;
+    agentRegistry.untrack('orch');
+    hold.release();
+    expect((await call).isError).toBe(true);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('approved, then the orchestrator stops during the creation preflight: no record', async () => {
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' });
+    expect(parse(await callTool('orch', 'start_helper', { name: 'h', task: 't' }))).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const hold = holdPreflight();
+    const approving = approveHelperStart(PROJECT, request.requestId);
+    await hold.atPreflight;
+    agentRegistry.untrack('orch');
+    hold.release();
+    expect((await approving).ok).toBe(false);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('approved, then Ask first changes level during the preflight: the approval still answers it, one record', async () => {
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' });
+    expect(parse(await callTool('orch', 'start_helper', { name: 'h', task: 't' }))).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const hold = holdPreflight();
+    const approving = approveHelperStart(PROJECT, request.requestId);
+    await hold.atPreflight;
+    storePolicy({ orchestrate: true, control: 'ask-everything' });
+    hold.release();
+    expect((await approving).ok).toBe(true);
+    expect(agents.has('helper_h')).toBe(true);
+  });
+
+  it('control: a steady hands-off start with a preflight makes exactly one record', async () => {
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    const hold = holdPreflight();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atPreflight;
+    hold.release();
+    expect((await call).isError).toBeFalsy();
+    expect(agents.has('helper_h')).toBe(true);
+  });
+
+  it('Allow then Ask first (ask-before-start): creates nothing and asks the user', async () => {
+    const { result } = await changeWhileHeld(() => { mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' }); });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('Allow then Ask first (ask-everything): creates nothing and asks the user', async () => {
+    const { result } = await changeWhileHeld(() => { mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-everything' }); });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+  });
+
+  it('Allow then orchestration off (the Off/revoke of starting helpers): creates nothing', async () => {
+    const { result } = await changeWhileHeld(() => {
+      mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, orchestrate: false });
+      setOrchestrationEnabled('orch', false);
+    });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+  });
+
+  it('the orchestration gate alone closing while the start waits: creates nothing', async () => {
+    const { result } = await changeWhileHeld(() => { setOrchestrationEnabled('orch', false); });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+  });
+
+  /** A held start the user approves; the approved run is held at its launch resolution while the setting changes. */
+  async function approvedThen(change: () => Promise<void> | void) {
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' });
+    expect(parse(await callTool('orch', 'start_helper', { name: 'h', task: 't' }))).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    controllableCreation();
+    const hold = holdLaunch();
+    const approving = approveHelperStart(PROJECT, request.requestId);
+    await hold.atHold;
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    await change();
+    hold.release();
+    return approving;
+  }
+
+  it('approved, then orchestration off before creation: refused, nothing created', async () => {
+    const outcome = await approvedThen(() => {
+      mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start', orchestrate: false });
+      setOrchestrationEnabled('orch', false);
+    });
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  it('approved, then the gate revoked before creation: refused, nothing created', async () => {
+    const outcome = await approvedThen(() => { setOrchestrationEnabled('orch', false); });
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('approved, then the setting changes between Ask first levels: the approval still answers it, one creation', async () => {
+    const outcome = await approvedThen(() => { mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-everything' }); });
+    expect(outcome.ok).toBe(true);
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  // Steady settings.
+  it('control: steady hands-off creates exactly one helper', async () => {
+    const { result } = await changeWhileHeld(() => undefined);
+    expect(result.isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  it('control: ask-before-start at the decision creates nothing and records one request', async () => {
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' });
+    const result = await callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('control: orchestration off before the call creates nothing', async () => {
+    setOrchestrationEnabled('orch', false);
+    const result = await callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    expect(result.isError).toBe(true);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
   });
 });

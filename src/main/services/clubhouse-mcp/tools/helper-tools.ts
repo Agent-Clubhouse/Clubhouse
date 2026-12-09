@@ -68,6 +68,7 @@ import {
   isCrossProjectAllowed,
   resolveHelperLaunchSettings,
 } from '../../orchestration-policy';
+import { createUnderCurrentPolicy } from './helper-start-gate';
 import { getAllProviders, getProvider } from '../../../orchestrators';
 import type { OrchestratorId } from '../../../orchestrators';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
@@ -913,33 +914,36 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       ...(branchFrom && { branchFrom }),
     };
 
+    /** Hold this start for the user's approval in Needs you: nothing is created. */
+    const askForApproval = async (control: OrchestrationControl): Promise<StartOutcome> => {
+      // Refuse now what the start would refuse after approval (a bad or taken
+      // name, folder or branch), so the user is never
+      // asked about one that can't start. Approving runs every check again.
+      try {
+        await agentConfig.checkDurableCreation(target.path, creation);
+      } catch (err) {
+        // telemetry-exempt: the refusal reaches the calling agent as the tool result
+        return { kind: 'refused', message: `Could not start helper "${name}": ${errorText(err)}`, reason: asReason(errorText(err)) };
+      }
+      // The project is held by path, so an approval finds the same one.
+      const { project: _asked, ...rest } = args;
+      const held: HelperStartArgs = target.cross ? { ...rest, project: target.targetProjectPath ?? target.path } : rest;
+      const recorded = recordStartRequest(homePath, orchestratorId, orchestrator.name, held, undefined, quotaWarning);
+      if (recorded.ok === false) return { kind: 'too_many', waiting: recorded.waiting };
+      if (!recorded.reused) heldCausalInputs.set(recorded.request.requestId, causalInputs);
+      noticeApprovalNeeded(orchestrator, args, target);
+      appLog('core:mcp', 'info', 'start_helper needs user approval', {
+        meta: { agentId: orchestratorId, control, requestId: recorded.request.requestId, reused: recorded.reused, crossProject: target.cross },
+      });
+      return {
+        kind: 'needs_approval', control, request: recorded.request, reused: recorded.reused,
+        ...(modelWarning && { modelWarning }), ...(effortWarning && { effortWarning }), ...(quotaWarning && { quotaWarning }),
+      };
+    };
+
     if (approvedIn === undefined) {
       const policy = await getOrchestrationPolicy(homePath, orchestratorId);
-      if (policy && policy.control !== 'hands-off') {
-        // Refuse now what the start would refuse after approval (a bad or taken
-        // name, folder or branch), so the user is never
-        // asked about one that can't start. Approving runs every check again.
-        try {
-          await agentConfig.checkDurableCreation(target.path, creation);
-        } catch (err) {
-          // telemetry-exempt: the refusal reaches the calling agent as the tool result
-          return { kind: 'refused', message: `Could not start helper "${name}": ${errorText(err)}`, reason: asReason(errorText(err)) };
-        }
-        // The project is held by path, so an approval finds the same one.
-        const { project: _asked, ...rest } = args;
-        const held: HelperStartArgs = target.cross ? { ...rest, project: target.targetProjectPath ?? target.path } : rest;
-        const recorded = recordStartRequest(homePath, orchestratorId, orchestrator.name, held, undefined, quotaWarning);
-        if (recorded.ok === false) return { kind: 'too_many', waiting: recorded.waiting };
-        if (!recorded.reused) heldCausalInputs.set(recorded.request.requestId, causalInputs);
-        noticeApprovalNeeded(orchestrator, args, target);
-        appLog('core:mcp', 'info', 'start_helper needs user approval', {
-          meta: { agentId: orchestratorId, control: policy.control, requestId: recorded.request.requestId, reused: recorded.reused, crossProject: target.cross },
-        });
-        return {
-          kind: 'needs_approval', control: policy.control, request: recorded.request, reused: recorded.reused,
-          ...(modelWarning && { modelWarning }), ...(effortWarning && { effortWarning }), ...(quotaWarning && { quotaWarning }),
-        };
-      }
+      if (policy && policy.control !== 'hands-off') return askForApproval(policy.control);
     }
 
     // Auto decides here, under the lock, so a burst of starts sees each other's choices.
@@ -999,14 +1003,26 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
       assertExecutionPolicy(helperProvider, 'chat', executionPolicy);
       // The helper template's Clubhouse permissions, capped by what the orchestrator holds (#2971).
       const helperGrants = capToHolder(orchestratorId, templateSettings?.grants ?? [], { elsewhere: target.cross });
-      started = await startDurableCreation(target.path, params, {
+      // The approval setting and orchestration can change while this start
+      // waits above: they are read again under the policy lock, and checked
+      // once more, synchronously, as the helper's first record is accepted.
+      const gated = await createUnderCurrentPolicy(homePath, orchestratorId, approvedIn, (writePrecondition) => startDurableCreation(target.path, params, {
         inject: async (created) => {
           await managedAgents().saveSetup(target.path, created.id, setup, { helperChanges });
           if (Object.keys(executionPolicy).length) await agentConfig.updateDurableConfig(target.path, created.id, executionPolicy);
           if (helperGrants.length > 0) await applyTemplateGrants(created.id, helperGrants);
         },
         injectRequired: true,
-      });
+        writePrecondition,
+      }));
+      if (gated.kind !== 'created') {
+        // No helper record was accepted. Directories the creation made before
+        // its first record (.clubhouse, the local exclude) stay, as on any
+        // refused creation; no worktree was made yet.
+        abandonDecision();
+        return gated.kind === 'off' ? refused('orchestration is off for its orchestrator.') : askForApproval(gated.control);
+      }
+      started = gated.value;
     } catch (err) {
       // telemetry-exempt: the refusal reaches the calling agent as the tool result
       // Refused up front: a bad or taken name, folder, branch or base.
