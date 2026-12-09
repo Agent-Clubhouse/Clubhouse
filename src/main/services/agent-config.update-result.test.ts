@@ -8,7 +8,12 @@ vi.mock('child_process', () => ({
   exec: vi.fn((_cmd: string, _opts: unknown, cb: (...args: unknown[]) => void) => { cb(null, '', ''); return {}; }),
   execFile: vi.fn((_file: string, _args: string[], _opts: unknown, cb: (...args: unknown[]) => void) => { cb(null, '', ''); return {}; }),
 }));
-vi.mock('fs', () => ({ watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })) }));
+vi.mock('fs', () => ({
+  existsSync: vi.fn(), readFileSync: vi.fn(), writeFileSync: vi.fn(), appendFileSync: vi.fn(), mkdirSync: vi.fn(),
+  rmSync: vi.fn(), readdirSync: vi.fn(() => []), unlinkSync: vi.fn(),
+  watch: vi.fn(() => ({ on: vi.fn().mockReturnThis(), close: vi.fn() })),
+  promises: { readFile: vi.fn(async () => '{}'), writeFile: vi.fn(async () => undefined), mkdir: vi.fn(async () => undefined), readdir: vi.fn(async () => []), rm: vi.fn(async () => undefined), unlink: vi.fn(async () => undefined), access: vi.fn(async () => undefined) },
+}));
 vi.mock('fs/promises', () => ({
   readFile: vi.fn(), writeFile: vi.fn(), appendFile: vi.fn(), mkdir: vi.fn(), rm: vi.fn(),
   readdir: vi.fn(() => []), unlink: vi.fn(), stat: vi.fn(), copyFile: vi.fn(), rename: vi.fn(),
@@ -64,7 +69,7 @@ describe('updateDurableConfigResult (#5335)', () => {
   });
 
   it.each([
-    [{ effort: 'enormous' }, 'effort', 'effort must be an effort level such as low, medium or high'],
+    [{ effort: 'Not A Level' }, 'effort', 'effort must be an effort level such as low, medium or high'],
     [{ sandbox: 'nowhere' }, 'sandbox', 'Unknown sandbox policy'],
     [{ approvalPolicy: 'whenever' }, 'approvalPolicy', 'Unknown approval policy'],
     [{ helperTemplateId: 'x'.repeat(200) }, 'helperTemplateId', 'helperTemplateId must be a template id'],

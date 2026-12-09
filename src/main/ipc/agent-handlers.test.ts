@@ -464,7 +464,7 @@ describe('agent-handlers', () => {
 
     it('refuses a non-boolean typed flag before saving', async () => {
       const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
-      await expect(handler({}, '/project', 'agent-1', { model: 'opus' }, 'yes')).rejects.toThrow();
+      await expect(Promise.resolve().then(() => handler({}, '/project', 'agent-1', { model: 'opus' }, 'yes'))).rejects.toThrow('arg4 must be a boolean');
       expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled();
       expect(agentConfig.updateDurableConfigResult).not.toHaveBeenCalled();
     });
