@@ -35,6 +35,7 @@ vi.mock('./group-project-notification-store', () => ({
   },
   reserveUrgent: async (s: string, a: string) => { const k = s + a; const n = urgentCounts.get(k) ?? 0; urgentCounts.set(k, n + 1); return n < 20; },
   markNotified: async (g: string, a: string, n: number) => { receipts.set(g + a, n); },
+  resetGroupNotificationReceipts: async (g: string) => { for (const k of receipts.keys()) if (k.startsWith(g)) receipts.delete(k); },
 }));
 const grants = vi.hoisted(() => ({ changes: new Map<string, unknown>() }));
 vi.mock('./agent-grants-store', () => ({

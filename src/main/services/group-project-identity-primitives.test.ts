@@ -10,6 +10,7 @@ import type { BulletinMessage } from '../../shared/group-project-types';
 
 const FP_HOST = Array.from({ length: 32 }, () => 'aa').join(':');
 const FP_REPLICA = Array.from({ length: 32 }, () => 'bb').join(':');
+const FP_OTHER = Array.from({ length: 32 }, () => 'cc').join(':');
 
 const fx = vi.hoisted(() => ({
   home: '',
@@ -20,6 +21,8 @@ const fx = vi.hoisted(() => ({
   quickRuns: new Map<string, { name: string; projectPath: string; startedAt: number; finishedAt?: number }>(),
   alive: new Set<string>(),
   sent: [] as Array<{ agentId: string; text: string }>,
+  agentConfigListeners: new Set<() => void>(),
+  wake: vi.fn(async () => false),
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.home } }));
@@ -30,18 +33,18 @@ vi.mock('./project-store', () => ({ list: async () => fx.projects, onProjectsCha
 vi.mock('./agent-config', () => ({
   listDurableChecked: async (p: string) => (fx.unreadableProjects.has(p) ? { agents: [], source: 'uncertain' as const } : { agents: fx.agents[p] ?? [], source: 'disk' as const }),
   peekDurableConfigsChecked: async (p: string) => (fx.unreadableProjects.has(p) ? { readable: false, agents: [] } : { readable: true, agents: fx.agents[p] ?? [] }),
-  onAgentConfigChanged: () => () => undefined,
+  onAgentConfigChanged: (fn: () => void) => { fx.agentConfigListeners.add(fn); return () => fx.agentConfigListeners.delete(fn); },
   projectKey: async (p: string) => p,
 }));
 vi.mock('./quick-agent-events', () => ({ knownQuickAgents: () => fx.quickRuns }));
-vi.mock('./group-project-tool-members', () => ({ groupProjectMentionMembers: async () => [] }));
+vi.mock('./group-project-tool-members', () => ({ groupProjectMentionMembers: async () => [{ name: 'dev', address: 'dev' }] }));
 vi.mock('./group-project-lifecycle', () => ({ isAgentAlive: (id: string) => fx.alive.has(id), setRecordDecidesMembers: vi.fn() }));
 vi.mock('./agent-runtime', () => ({
   getAgentRuntime: (id: string) => (fx.alive.has(id)
     ? { kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage: async (text: string) => { fx.sent.push({ agentId: id, text }); return { delivery: 'prompt' as const }; } }
     : undefined),
 }));
-vi.mock('./group-project-wake', () => ({ wakeForGroupPost: vi.fn(async () => false) }));
+vi.mock('./group-project-wake', () => ({ wakeForGroupPost: fx.wake }));
 vi.mock('./clubhouse-mcp/connection-events', () => ({ onAgentMcpConnected: () => () => undefined }));
 vi.mock('./canvas-store-reader', () => ({ readAllCanvasStores: async () => ({ stores: [], unreadable: [] }) }));
 vi.mock('./group-project-linked-agents', () => ({
@@ -92,14 +95,15 @@ function legacySnapshotValidator(raw: unknown, host: string): boolean {
     && Array.isArray(board.protectedTopics) && !!board.inboxOwners && typeof board.inboxOwners === 'object';
 }
 
-function makeSnapshot(opts: { id?: string; seq?: number; boardIncarnation?: string; messages?: BulletinMessage[] } = {}): ReplicaSnapshot {
+function makeSnapshot(opts: { id?: string; seq?: number; host?: string; boardIncarnation?: string; messages?: BulletinMessage[]; ids?: Record<string, string[]> } = {}): ReplicaSnapshot {
   const id = opts.id ?? 'gp_remote_1';
   const seq = opts.seq ?? 2;
+  const host = opts.host ?? FP_HOST;
   const messages = opts.messages ?? [{ id: 'msg_1', sender: 'alice', topic: 'general', body: 'hi', timestamp: '2026-01-01T00:00:00.000Z', seq }];
   return {
     record: {
       id, name: 'Remote Board', description: '', instructions: '', createdAt: '2026-01-01T00:00:00.000Z',
-      scope: { level: 'app', reach: 'network' }, host: { machine: FP_HOST }, metadata: {},
+      scope: { level: 'app', reach: 'network' }, host: { machine: host }, metadata: {},
     },
     seq,
     ...(opts.boardIncarnation !== undefined ? { boardIncarnation: opts.boardIncarnation } : {}),
@@ -108,7 +112,7 @@ function makeSnapshot(opts: { id?: string; seq?: number; boardIncarnation?: stri
       explicit: [{ address: `dev@${FP_REPLICA}`, kind: 'durable', addedAt: '2026-01-01T00:00:00.000Z' }],
       excluded: [],
     },
-    board: { messages, ids: { general: messages.map((m) => m.id) }, protectedTopics: [], inboxOwners: {} },
+    board: { messages, ids: opts.ids ?? { general: messages.map((m) => m.id) }, protectedTopics: [], inboxOwners: {} },
   };
 }
 
@@ -131,6 +135,9 @@ describe('delivery identity primitives (slice A)', () => {
     fx.quickRuns.clear();
     fx.alive.clear();
     fx.sent.length = 0;
+    fx.agentConfigListeners.clear();
+    fx.wake.mockReset();
+    fx.wake.mockResolvedValue(false);
     bindingManager._resetForTesting();
     await restart();
   });
@@ -234,7 +241,7 @@ describe('delivery identity primitives (slice A)', () => {
       stopWatch();
     });
 
-    it('holds fail-closed on mismatched boardIncarnation or seq rollback without overwriting persisted incarnation', async () => {
+    it('adopts a new incarnation from the authoritative host as a clear, while holding on non-host mismatch, missing incarnation, or rollback', async () => {
       fx.fingerprint = FP_REPLICA;
       const incA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
       const incB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -242,28 +249,44 @@ describe('delivery identity primitives (slice A)', () => {
       setReplicaSync(() => response);
       await groupProjectHost.syncFrom(FP_HOST);
 
-      response = { v: 1, projects: [makeSnapshot({ seq: 6, boardIncarnation: incB })], unchanged: [], tombstones: [] };
+      // Authoritative host rotated incarnation (e.g. clearAll): replica adopts it and shows hostNotice.
+      response = { v: 1, projects: [makeSnapshot({ seq: 6, boardIncarnation: incB, messages: [] })], unchanged: [], tombstones: [] };
+      await groupProjectHost.syncFrom(FP_HOST);
+      expect(await groupProjectHost.boardIncarnationOf('gp_remote_1')).toBe(incB);
+      expect((await groupProjectHost.get('gp_remote_1'))?.hostNotice).toBe('Board was cleared on the host.');
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold).toBeNull();
+
+      // Snapshot from a different (non-host) peer holds fail-closed without overwriting persisted incarnation.
+      response = { v: 1, projects: [makeSnapshot({ seq: 7, host: FP_OTHER, boardIncarnation: incA })], unchanged: [], tombstones: [] };
+      await groupProjectHost.syncFrom(FP_OTHER);
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold?.code).toBe('incarnation_mismatch');
+      expect((JSON.parse(await fsp.readFile(hostStateFile('gp_remote_1'), 'utf-8')) as { boardIncarnation?: string }).boardIncarnation).toBe(incB);
+
+      // Missing incarnation from host after incarnation was persisted stays held without stripping incB.
+      response = { v: 1, projects: [makeSnapshot({ seq: 7 })], unchanged: [], tombstones: [] };
       await groupProjectHost.syncFrom(FP_HOST);
       expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold?.code).toBe('incarnation_mismatch');
-      expect((JSON.parse(await fsp.readFile(hostStateFile('gp_remote_1'), 'utf-8')) as { boardIncarnation?: string }).boardIncarnation).toBe(incA);
+      expect((JSON.parse(await fsp.readFile(hostStateFile('gp_remote_1'), 'utf-8')) as { boardIncarnation?: string }).boardIncarnation).toBe(incB);
 
-      response = { v: 1, projects: [makeSnapshot({ seq: 6, boardIncarnation: incA })], unchanged: [], tombstones: [] };
+      // Recover back to incB, then verify seq rollback on same incarnation holds fail-closed.
+      response = { v: 1, projects: [makeSnapshot({ seq: 7, boardIncarnation: incB })], unchanged: [], tombstones: [] };
       await groupProjectHost.syncFrom(FP_HOST);
       expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold).toBeNull();
 
-      response = { v: 1, projects: [makeSnapshot({ seq: 4, boardIncarnation: incA })], unchanged: [], tombstones: [] };
+      response = { v: 1, projects: [makeSnapshot({ seq: 4, boardIncarnation: incB })], unchanged: [], tombstones: [] };
       await groupProjectHost.syncFrom(FP_HOST);
       expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold?.code).toBe('board_rollback');
     });
   });
 
   describe('(b) postId format, board-wide uniqueness, and remote replay equivalence', () => {
-    it('skips invalid and cross-topic duplicate ids on disk load and replica ingress without crashing, and rejects them on post', async () => {
+    it('preserves invalid-id records and non-array topics across load and rewrite, rejects invalid/dup posts, and holds on invalid replica ingress', async () => {
       const gp = await groupProjectHost.create('PostId Board');
       await restart();
       await fsp.mkdir(path.dirname(bulletinFile(gp.id)), { recursive: true });
-      await fsp.writeFile(bulletinFile(gp.id), JSON.stringify({
+      const rawDisk = {
         topics: {
+          corrupt_topic: 'not-an-array',
           general: [
             { id: '', sender: 'a', topic: 'general', body: 'empty', timestamp: '2026-01-01T00:00:00Z' },
             { id: '../evil', sender: 'a', topic: 'general', body: 'bad', timestamp: '2026-01-01T00:00:01Z' },
@@ -271,32 +294,70 @@ describe('delivery identity primitives (slice A)', () => {
             { id: 'valid_1', sender: 'a', topic: 'general', body: 'ok', timestamp: '2026-01-01T00:00:03Z' },
           ],
           updates: [
-            { id: 'valid_1', sender: 'b', topic: 'updates', body: 'dup', timestamp: '2026-01-01T00:00:04Z' },
             { id: 'valid_2', sender: 'b', topic: 'updates', body: 'ok 2', timestamp: '2026-01-01T00:00:05Z' },
           ],
         },
         protectedTopics: [], inboxOwners: {},
-      }), 'utf-8');
+      };
+      const beforeText = JSON.stringify(rawDisk);
+      await fsp.writeFile(bulletinFile(gp.id), beforeText, 'utf-8');
 
       const board = getBulletinBoard(gp.id);
       expect((await board.getAllMessages()).map((m) => m.id)).toEqual(['valid_1', 'valid_2']);
+      // Load alone must NOT mark dirty or overwrite invalid records on disk.
+      await board.flush();
+      expect(await fsp.readFile(bulletinFile(gp.id), 'utf-8')).toBe(beforeText);
+
+      // Even after a subsequent valid write + flush, invalid records and non-array topics survive intact on disk.
+      await board.postMessage('c', 'general', 'new valid post', 5, 'valid_3');
+      await board.flush();
+      const rewritten = JSON.parse(await fsp.readFile(bulletinFile(gp.id), 'utf-8')) as { topics: Record<string, unknown> };
+      expect(rewritten.topics.corrupt_topic).toBe('not-an-array');
+      expect(rewritten.topics.general).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: '', body: 'empty' }),
+        expect.objectContaining({ id: '../evil', body: 'bad' }),
+        expect.objectContaining({ id: 'valid_1' }),
+        expect.objectContaining({ id: 'valid_3' }),
+      ]));
+
       await expect(board.postMessage('a', 'general', 'bad', 1, 'bad id!')).rejects.toThrow('Invalid bulletin message id');
       await expect(board.postMessage('a', 'updates', 'dup', 2, 'valid_1')).rejects.toThrow('Duplicate bulletin message id');
 
-      const missing = await board.applyReplica({
-        messages: [
-          { id: '', sender: 'a', topic: 'general', body: 'bad', timestamp: '2026-01-01T00:00:00Z' },
-          { id: 'r1', sender: 'a', topic: 'general', body: 'first', timestamp: '2026-01-01T00:00:01Z' },
-          { id: 'r1', sender: 'b', topic: 'updates', body: 'dup', timestamp: '2026-01-01T00:00:02Z' },
-          { id: 'r2', sender: 'b', topic: 'updates', body: 'second', timestamp: '2026-01-01T00:00:03Z' },
-        ],
-        ids: { general: ['', 'r1'], updates: ['r1', 'r2'] }, protectedTopics: [], inboxOwners: {},
-      });
-      expect(missing).toBe(0);
-      expect((await board.getAllMessages()).map((m) => m.id)).toEqual(['r1', 'r2']);
+      // Replica ingress containing duplicate/invalid ids holds delivery on that board with a visible reason.
+      fx.fingerprint = FP_REPLICA;
+      const validInc = '0123456789abcdef0123456789abcdef';
+      let response: SyncResponse = {
+        v: 1,
+        projects: [makeSnapshot({
+          seq: 3, boardIncarnation: validInc,
+          messages: [
+            { id: 'r1', sender: 'a', topic: 'general', body: 'first', timestamp: '2026-01-01T00:00:01Z', seq: 2 },
+            { id: 'r1', sender: 'b', topic: 'updates', body: 'dup', timestamp: '2026-01-01T00:00:02Z', seq: 3 },
+          ],
+          ids: { general: ['r1'], updates: ['r1'] },
+        })],
+        unchanged: [], tombstones: [],
+      };
+      setReplicaSync(() => response);
+      await groupProjectHost.syncFrom(FP_HOST);
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold?.code).toBe('invalid_post_id');
+      expect((await groupProjectHost.get('gp_remote_1'))?.deliveryHold?.code).toBe('invalid_post_id');
+
+      // A subsequent clean snapshot clears the replica integrity hold automatically.
+      response = {
+        v: 1,
+        projects: [makeSnapshot({
+          seq: 4, boardIncarnation: validInc,
+          messages: [{ id: 'r1', sender: 'a', topic: 'general', body: 'first', timestamp: '2026-01-01T00:00:01Z', seq: 2 }],
+          ids: { general: ['r1'] },
+        })],
+        unchanged: [], tombstones: [],
+      };
+      await groupProjectHost.syncFrom(FP_HOST);
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold).toBeNull();
     });
 
-    it('verifies topic, body, and author equivalence on remote replay hits', async () => {
+    it('verifies topic, body, and author equivalence on remote replay hits including legacy posts without senderAddress', async () => {
       const gp = await groupProjectHost.create('Replay Board');
       const first = await groupProjectHost.post(gp.id, 'dev@App', 'general', 'exact body', { messageId: 'replay_1', author: { agentId: 'dev', label: 'dev' } });
       const same = await groupProjectHost.post(gp.id, 'dev@App', 'general', 'exact body', { messageId: 'replay_1', author: { agentId: 'dev', label: 'dev' } });
@@ -305,10 +366,21 @@ describe('delivery identity primitives (slice A)', () => {
       await expect(groupProjectHost.post(gp.id, 'dev@App', 'other', 'exact body', { messageId: 'replay_1', author: { agentId: 'dev', label: 'dev' } })).rejects.toMatchObject({ code: 'refused' });
       await expect(groupProjectHost.post(gp.id, 'dev@App', 'general', 'different', { messageId: 'replay_1', author: { agentId: 'dev', label: 'dev' } })).rejects.toMatchObject({ code: 'refused' });
       await expect(groupProjectHost.post(gp.id, 'other@App', 'general', 'exact body', { messageId: 'replay_1', author: { agentId: 'other', label: 'other' } })).rejects.toMatchObject({ code: 'refused' });
+
+      // Legacy post persisted with no senderAddress matches replay on topic, body, and sender.
+      const legacy = await groupProjectHost.post(gp.id, 'dev@App', 'general', 'legacy body', { messageId: 'legacy_replay' });
+      expect(legacy.senderAddress).toBeUndefined();
+      const matchedLegacy = await groupProjectHost.post(gp.id, 'dev@App', 'general', 'legacy body', {
+        messageId: 'legacy_replay', author: { agentId: 'dev', label: 'dev' },
+      });
+      expect(matchedLegacy).toMatchObject({ id: legacy.id, seq: legacy.seq });
+      await expect(groupProjectHost.post(gp.id, 'other@App', 'general', 'legacy body', {
+        messageId: 'legacy_replay', author: { agentId: 'other', label: 'other' },
+      })).rejects.toMatchObject({ code: 'refused' });
     });
   });
 
-  describe('(c) recipient identity kinds, unverified hold, and localMachineId failure hold', () => {
+  describe('(c) recipient identity kinds, unverified hold, auto-resume, dedupe, and wake path', () => {
     it('exposes durable/helper/quick kinds and flags unverified agents when a project is unreadable', async () => {
       const stopMembership = watchGroupProjectMembership();
       fx.quickRuns.set('quick_1', { name: 'runner', projectPath: '/repo/app', startedAt: 1700000000000 });
@@ -335,19 +407,67 @@ describe('delivery identity primitives (slice A)', () => {
       stopMembership();
     });
 
-    it('holds delivery fail-closed when localMachineId is unreadable', async () => {
-      const gp = await groupProjectHost.create('Machine Id Hold');
+    it('queues posts for unverified recipients, keeps hold across posts, resumes on agent-config change, and dedupes window messages', async () => {
+      const stopMembership = watchGroupProjectMembership();
+      const stopDelivery = watchGroupProjectDelivery();
+      fx.projects.push({ id: 'proj_2', name: 'Other', path: '/repo/other' });
+      fx.agents['/repo/other'] = [{ id: 'qa', name: 'qa' }];
       fx.alive.add('dev');
-      vi.spyOn(groupProjectHost, 'resolveMembers').mockResolvedValue([{ address: 'dev', name: 'dev', projectId: 'proj_1' }]);
-      await fsp.writeFile(path.join(fx.home, 'local-machine-id.json'), '{broken', 'utf-8');
-      _resetLocalMachineIdForTesting();
+      fx.alive.add('qa');
+      const gp = await groupProjectHost.create('Unverified Resume', { scope: { level: 'app', reach: 'local' } });
+      await groupProjectHost.updateMembership(gp.id, (draft) => {
+        draft.autoJoin = true;
+      });
+      bindingManager.bind('dev', { targetId: gp.id, targetKind: 'group-project', label: gp.name });
+      fx.unreadableProjects.add('/repo/app');
+
+      // Use fake timers so qa's window stays open across the hold + resume replay (exercising state.window dedupe).
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await groupProjectHost.post(gp.id, 'alice', 'general', 'first held');
+      await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'));
+      await groupProjectHost.post(gp.id, 'alice', 'general', 'second held');
+      await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'));
+
+      // Inventory becomes readable again before COALESCE_MS; agent-config change resumes and replays held posts without duplicating qa's window.
+      fx.unreadableProjects.delete('/repo/app');
+      for (const listener of fx.agentConfigListeners) listener();
+      await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)).toBeNull());
+      await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
+      await vi.waitFor(() => expect(fx.sent).toHaveLength(2));
+      vi.useRealTimers();
+
+      const devNotice = fx.sent.find((s) => s.agentId === 'dev');
+      const qaNotice = fx.sent.find((s) => s.agentId === 'qa');
+      expect(devNotice?.text).toContain('2 new messages');
+      expect(qaNotice?.text).toContain('2 new messages');
+      stopDelivery();
+      stopMembership();
+    });
+
+    it('uses wakeForGroupPost when resuming asleep direct mentions after a hold clears', async () => {
+      const gp = await groupProjectHost.create('Wake On Resume');
+      const resolveSpy = vi.spyOn(groupProjectHost, 'resolveMembers').mockResolvedValue([{ address: 'dev', name: 'dev', projectId: 'proj_1' }]);
+      fx.wake.mockResolvedValue(true);
 
       const stopDelivery = watchGroupProjectDelivery();
-      await groupProjectHost.post(gp.id, 'alice', 'general', 'should hold');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      // Post enters state.window while machine id is valid; wait until onPost + initializeNotified finish before corrupting machine id.
+      await groupProjectHost.post(gp.id, 'alice', 'general', 'hey @dev please check');
+      await vi.waitFor(() => expect(resolveSpy.mock.calls.length).toBeGreaterThanOrEqual(2));
+      await fsp.writeFile(path.join(fx.home, 'local-machine-id.json'), '{broken', 'utf-8');
+      _resetLocalMachineIdForTesting();
+      await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
       await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('unreadable_machine_id'));
-
-      expect(fx.sent).toHaveLength(0);
+      expect(fx.wake).not.toHaveBeenCalled();
       expect((await groupProjectHost.get(gp.id))?.deliveryHold?.code).toBe('unreadable_machine_id');
+
+      // Repair localMachineId and trigger recheck -> resumeHeldDelivery routes state.asleep through flush/wakeForGroupPost!
+      await fsp.unlink(path.join(fx.home, 'local-machine-id.json'));
+      _resetLocalMachineIdForTesting();
+      for (const listener of fx.agentConfigListeners) listener();
+      await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)).toBeNull());
+      await vi.waitFor(() => expect(fx.wake).toHaveBeenCalledTimes(1));
+      vi.useRealTimers();
       stopDelivery();
     });
   });

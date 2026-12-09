@@ -25,6 +25,11 @@ export function GroupProjectDeliverySection({ groupProjectId, onOpenPermissions 
               {project.deliveryHold.reason}
             </p>
           )}
+          {project.hostNotice && (
+            <p role="status" data-testid="group-project-host-notice" className={settingsHelp}>
+              {project.hostNotice}
+            </p>
+          )}
           <p className={settingsHelp}>
             {copy ? `This is a copy. ${project.hostName ?? 'Another computer'} holds this group project. ${project.network?.state === 'host-removed' ? `${project.hostName ?? 'That computer'} left your network, so changes cannot be sent.` : `Changes wait for ${host} to apply them.`}` : 'This computer holds this group project.'}
             {' '}This is the saved configuration, not confirmation that messages have reached members on other computers.

@@ -204,6 +204,11 @@ function RefusalsBand({ project }: { project: GroupProject }) {
           <p className={settingsError}>{project.deliveryHold.reason}</p>
         </div>
       )}
+      {project.hostNotice && (
+        <div role="status" data-testid="group-project-host-notice" className="border-b border-surface-0 bg-ctp-mantle px-6 py-2">
+          <p className={settingsHelp}>{project.hostNotice}</p>
+        </div>
+      )}
       <GroupProjectRefusals project={project} />
     </div>
   );

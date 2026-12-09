@@ -6,6 +6,7 @@
  * Fails closed for automatic delivery only if unreadable, corrupt, or ephemeral.
  */
 import * as crypto from 'crypto';
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { app } from 'electron';
@@ -52,16 +53,40 @@ async function readExisting(filePath: string): Promise<{ status: 'valid'; machin
   }
 }
 
+function syncParentDirectory(dir: string): void {
+  if (process.platform === 'win32') return;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(dir, 'r');
+    fs.fsyncSync(fd);
+  } catch (err) {
+    // telemetry-exempt: ignore filesystems that do not support directory fsync
+    const code = errorCode(err);
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EBADF') throw err;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 async function createAtomically(filePath: string): Promise<string> {
-  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  const dir = path.dirname(filePath);
+  await fsp.mkdir(dir, { recursive: true });
   const machineId = crypto.randomBytes(16).toString('hex');
   const payload: PersistedLocalMachineId = { version: 1, machineId, createdAt: new Date().toISOString() };
+  const body = JSON.stringify(payload, null, 2);
   const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-  await fsp.writeFile(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  const handle = await fsp.open(tmpPath, 'wx', 0o600);
+  try {
+    await handle.writeFile(body, 'utf-8');
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
   try {
     try {
       await fsp.link(tmpPath, filePath);
       await fsp.unlink(tmpPath).catch((): undefined => undefined);
+      syncParentDirectory(dir);
       return machineId;
     } catch (linkErr) {
       if (errorCode(linkErr) === 'EEXIST') {
@@ -72,6 +97,7 @@ async function createAtomically(filePath: string): Promise<string> {
       }
       // telemetry-exempt: filesystems without hard-link support fall back to atomic rename
       await fsp.rename(tmpPath, filePath);
+      syncParentDirectory(dir);
       return machineId;
     }
   } catch (err) {

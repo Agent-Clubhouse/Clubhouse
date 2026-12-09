@@ -83,6 +83,8 @@ export interface GroupProject {
   scopeProjectKey?: string;
   /** Local-only delivery hold status shown to the person; never persisted or sent over the network. */
   deliveryHold?: GroupProjectDeliveryHold;
+  /** Local-only informational notice from replica sync (e.g., board cleared on host); never persisted or sent over the network. */
+  hostNotice?: string;
   metadata: Record<string, unknown>;
 }
 
@@ -247,6 +249,8 @@ export interface GroupProjectChange {
   part: GroupProjectChangePart;
   /** Confirmed explicit removals/new exclusions, never inferred from a missing roster row. */
   departed?: string[];
+  /** True when a replica adopted a new board incarnation after the host cleared the board. */
+  cleared?: true;
   /** On `deleted`: the group project as it was when its delete began. */
   project?: GroupProject;
 }

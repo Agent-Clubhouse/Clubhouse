@@ -102,6 +102,10 @@ class BulletinBoard {
   private topics = new Map<string, BulletinMessage[]>();
   private protectedTopics = new Set<string>();
   private inboxOwners = new Map<string, string>();
+  /** Raw non-array topic entries preserved on load so later flushes never delete persisted data. */
+  private preservedRawTopics = new Map<string, unknown>();
+  /** Raw invalid-id messages preserved per topic on load so later flushes never delete persisted data. */
+  private preservedInvalidMessages = new Map<string, unknown[]>();
   private pendingProtectionChanges = new Map<string, boolean>();
   private loaded = false;
   private loadPromise: Promise<void> | null = null;
@@ -149,20 +153,24 @@ class BulletinBoard {
           let migrated = false;
           const sourceTopics = new Map<string, string>();
           const seenIds = new Set<string>();
+          const preservedRawTopics = new Map<string, unknown>();
+          const preservedInvalidMessages = new Map<string, unknown[]>();
           for (const [topic, messages] of Object.entries(data.topics || {})) {
             if (!Array.isArray(messages)) {
-              migrated = true;
-              appLog('core:group-project', 'warn', 'Skipped non-array bulletin topic on load', { meta: { projectId: this.projectId, topic } });
+              preservedRawTopics.set(topic, messages);
+              appLog('core:group-project', 'warn', 'Skipped non-array bulletin topic on load; preserving raw record', { meta: { projectId: this.projectId, topic } });
               continue;
             }
             const key = normalizeChannelName(topic);
             if (key !== topic) migrated = true;
-            // Rewrite each message's stored topic to the canonical form too, skipping invalid or duplicate ids.
+            // Rewrite each valid message's stored topic to the canonical form; skip invalid ids in memory only without deleting them on disk.
             const unique: BulletinMessage[] = [];
             for (const m of messages) {
               if (!m || typeof m !== 'object' || !isValidPostId(m.id)) {
-                migrated = true;
-                appLog('core:group-project', 'warn', 'Skipped bulletin message with invalid id on load', { meta: { projectId: this.projectId, topic: key } });
+                const kept = preservedInvalidMessages.get(key) ?? [];
+                kept.push(m);
+                preservedInvalidMessages.set(key, kept);
+                appLog('core:group-project', 'warn', 'Skipped bulletin message with invalid id on load; preserving raw record', { meta: { projectId: this.projectId, topic: key } });
                 continue;
               }
               if (seenIds.has(m.id)) {
@@ -212,6 +220,8 @@ class BulletinBoard {
           }
           this.topics = topics;
           this.protectedTopics = protectedTopics;
+          this.preservedRawTopics = preservedRawTopics;
+          this.preservedInvalidMessages = preservedInvalidMessages;
           // Persist the canonical form once so the migration is durable rather than
           // re-run on every load.
           if (migrated) {
@@ -261,16 +271,22 @@ class BulletinBoard {
     }
     if (!this.dirty) return;
 
-    const data: BulletinData = { topics: {} };
+    const topicsOut: Record<string, unknown> = {};
+    for (const [topic, raw] of this.preservedRawTopics) {
+      topicsOut[topic] = raw;
+    }
     for (const [topic, messages] of this.topics) {
-      data.topics[topic] = messages;
+      const preserved = this.preservedInvalidMessages.get(topic);
+      topicsOut[topic] = preserved && preserved.length > 0 ? [...messages, ...preserved] : messages;
     }
-    if (this.protectedTopics.size > 0) {
-      data.protectedTopics = [...this.protectedTopics];
+    for (const [topic, preserved] of this.preservedInvalidMessages) {
+      if (!(topic in topicsOut) && preserved.length > 0) topicsOut[topic] = preserved;
     }
-    if (this.inboxOwners.size > 0) {
-      data.inboxOwners = Object.fromEntries(this.inboxOwners);
-    }
+    const data = {
+      topics: topicsOut,
+      ...(this.protectedTopics.size > 0 && { protectedTopics: [...this.protectedTopics] }),
+      ...(this.inboxOwners.size > 0 && { inboxOwners: Object.fromEntries(this.inboxOwners) }),
+    };
     const revision = this.revision;
     const contents = JSON.stringify(data, null, 2);
     const precondition = this.creationPrecondition;
@@ -525,16 +541,22 @@ class BulletinBoard {
   /**
    * Bring a cached copy in line with its host: keep what the host still holds,
    * add what is new. Returns how many held messages the copy couldn't fill in,
-   * so the caller can ask for everything next time.
+   * plus `invalidReason` if the incoming snapshot contained invalid or duplicate
+   * message ids so the caller can hold delivery with a visible reason.
    */
-  async applyReplica(board: { messages: BulletinMessage[]; ids: Record<string, string[]>; protectedTopics: string[]; inboxOwners: Record<string, string> }, current: () => boolean = () => true): Promise<number> {
+  async applyReplica(
+    board: { messages: BulletinMessage[]; ids: Record<string, string[]>; protectedTopics: string[]; inboxOwners: Record<string, string> },
+    current: () => boolean = () => true,
+  ): Promise<{ missing: number; invalidReason?: string }> {
     await this.ensureLoaded();
     // The answer it came from no longer holds: the copy's board stays as it is.
     if (!current()) throw new StaleAnswerError();
+    let invalidReason: string | undefined;
     const incoming = new Map<string, BulletinMessage[]>();
     for (const m of board.messages) {
       if (!m || typeof m !== 'object' || !isValidPostId(m.id)) {
-        appLog('core:group-project', 'warn', 'Skipped replica bulletin message with invalid id', { meta: { projectId: this.projectId } });
+        invalidReason ??= 'Automatic delivery is held because the host snapshot contained an invalid message id.';
+        appLog('core:group-project', 'warn', 'Replica bulletin snapshot contained message with invalid id', { meta: { projectId: this.projectId } });
         continue;
       }
       const topic = normalizeChannelName(m.topic);
@@ -550,11 +572,13 @@ class BulletinBoard {
       const wantedIds: string[] = [];
       for (const id of keepIds) {
         if (!isValidPostId(id)) {
-          appLog('core:group-project', 'warn', 'Skipped replica bulletin id with invalid format', { meta: { projectId: this.projectId, topic } });
+          invalidReason ??= 'Automatic delivery is held because the host snapshot contained an invalid message id.';
+          appLog('core:group-project', 'warn', 'Replica bulletin snapshot contained invalid message id in topic list', { meta: { projectId: this.projectId, topic } });
           continue;
         }
         if (seenBoardIds.has(id)) {
-          appLog('core:group-project', 'warn', 'Skipped duplicate replica bulletin message id across topics', { meta: { projectId: this.projectId, topic, messageId: id } });
+          invalidReason ??= 'Automatic delivery is held because the host snapshot contained a duplicate message id across topics.';
+          appLog('core:group-project', 'warn', 'Replica bulletin snapshot contained duplicate message id across topics', { meta: { projectId: this.projectId, topic, messageId: id } });
           continue;
         }
         seenBoardIds.add(id);
@@ -573,7 +597,7 @@ class BulletinBoard {
     this.protectedTopics = new Set(board.protectedTopics.map(normalizeChannelName));
     this.inboxOwners = new Map(Object.entries(board.inboxOwners).map(([c, o]) => [normalizeChannelName(c), o]));
     this.markDirty();
-    return missing;
+    return { missing, ...(invalidReason && { invalidReason }) };
   }
 
   // ── Inbox ownership (#1646) ─────────────────────────────────────────────

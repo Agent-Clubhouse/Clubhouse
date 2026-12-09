@@ -444,6 +444,7 @@ export function onMembershipChanged(listener: (groupProjectId: string) => void):
 }
 
 function notify(groupProjectId: string): void {
+  groupProjectHost.notifyMembershipInventoryChanged(groupProjectId);
   for (const fn of [...listeners]) {
     try { fn(groupProjectId); } catch (err) {
       // telemetry-exempt: one listener failing must not stop the others; logged

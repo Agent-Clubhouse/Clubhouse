@@ -42,8 +42,9 @@ import { parseAgentAddress, formatAgentAddress } from '../../shared/agent-addres
 import { resolveMentions } from '../../shared/group-project-mentions';
 import { groupProjectMentionMembers } from './group-project-tool-members';
 import { isLocalGroupPost } from './group-project-local-origin';
-import { lastNotified, markNotified, initializeNotified, pruneNotificationReceipts, reserveUrgent } from './group-project-notification-store';
+import { lastNotified, markNotified, initializeNotified, pruneNotificationReceipts, reserveUrgent, resetGroupNotificationReceipts } from './group-project-notification-store';
 import { getLocalMachineId } from './local-machine-id';
+import { onAgentConfigChanged } from './agent-config';
 import { wakeForGroupPost } from './group-project-wake';
 import { groupProjectHost } from './group-project-host';
 import { isAgentAlive } from './group-project-lifecycle';
@@ -172,7 +173,15 @@ function ambiguousRecipientHold(): GroupProjectDeliveryHold {
   };
 }
 
-async function checkGroupDeliveryReady(gp: GroupProject): Promise<GroupProjectDeliveryHold | null> {
+function hasAmbiguousRecipients(gp: GroupProject, deliveryMembers: GroupProjectDeliveryMembers): boolean {
+  if (deliveryMembers.unverified.length > 0) return true;
+  return deliveryMembers.members.some((member) => {
+    const agentId = groupProjectHost.localAgentId(gp, member.address);
+    return !!agentId && isAmbiguousLocalRecipient(member, deliveryMembers.verified);
+  });
+}
+
+async function checkGroupIdentityReady(gp: GroupProject): Promise<GroupProjectDeliveryHold | null> {
   const identity = await groupProjectHost.deliveryIdentity(gp.id);
   if (identity.hold) return identity.hold;
   if (!isValidBoardIncarnation(identity.boardIncarnation)) {
@@ -189,6 +198,23 @@ async function checkGroupDeliveryReady(gp: GroupProject): Promise<GroupProjectDe
   return null;
 }
 
+async function checkGroupDeliveryReadiness(
+  gp: GroupProject,
+  preResolved?: GroupProjectDeliveryMembers,
+): Promise<{ hold: GroupProjectDeliveryHold | null; deliveryMembers?: GroupProjectDeliveryMembers }> {
+  const identityHold = await checkGroupIdentityReady(gp);
+  if (identityHold) return { hold: identityHold };
+  const deliveryMembers = preResolved ?? await resolveMembersForDelivery(gp);
+  if (hasAmbiguousRecipients(gp, deliveryMembers)) {
+    return { hold: ambiguousRecipientHold(), deliveryMembers };
+  }
+  return { hold: null, deliveryMembers };
+}
+
+async function checkGroupDeliveryReady(gp: GroupProject, preResolved?: GroupProjectDeliveryMembers): Promise<GroupProjectDeliveryHold | null> {
+  return (await checkGroupDeliveryReadiness(gp, preResolved)).hold;
+}
+
 async function resumeHeldDelivery(gp: GroupProject): Promise<void> {
   clearDeliveryHold(gp.id);
   const queued = heldPosts.get(gp.id);
@@ -200,7 +226,9 @@ async function resumeHeldDelivery(gp: GroupProject): Promise<void> {
     if (state.groupProjectId !== gp.id || !state.asleep) continue;
     const held = state.asleep;
     state.asleep = null;
-    void serialize(state, () => send(state, held)).catch(logReceiptFailure);
+    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+    state.window = merge(state.window, held);
+    void flush(state).catch(logReceiptFailure);
   }
 }
 
@@ -313,19 +341,23 @@ async function onPost(gp: GroupProject, message: BulletinMessage): Promise<void>
     appLog('core:group-project', 'debug', 'Post notices are off for this group project', { meta: { groupProjectId: gp.id } });
     return;
   }
-  const groupHold = await checkGroupDeliveryReady(gp);
-  if (groupHold) {
-    recordDeliveryHold(gp.id, groupHold);
+  const identityHold = await checkGroupIdentityReady(gp);
+  if (identityHold) {
+    recordDeliveryHold(gp.id, identityHold);
     enqueueHeldPost(gp.id, message);
     return;
   }
-  if (deliveryHolds.has(gp.id)) clearDeliveryHold(gp.id);
   const [deliveryMembers, membership, mentionMembers] = await Promise.all([
     resolveMembersForDelivery(gp), groupProjectHost.getMembership(gp.id), groupProjectMentionMembers(gp.id),
   ]);
   const resolved = deliveryMembers.members;
   const unverified = new Set(deliveryMembers.unverified);
-  if (unverified.size > 0) recordDeliveryHold(gp.id, ambiguousRecipientHold());
+  let heldAnyRecipient = false;
+  if (unverified.size > 0) {
+    heldAnyRecipient = true;
+    recordDeliveryHold(gp.id, ambiguousRecipientHold());
+    enqueueHeldPost(gp.id, message);
+  }
   const mentionedAddresses = resolveMentions(message.body, mentionMembers).addresses;
   forgetFormerMembers(gp, resolved, unverified);
   for (const member of resolved) {
@@ -334,6 +366,7 @@ async function onPost(gp: GroupProject, message: BulletinMessage): Promise<void>
     const agentId = groupProjectHost.localAgentId(gp, member.address);
     if (!agentId) continue;
     if (unverified.has(agentId) || isAmbiguousLocalRecipient(member, deliveryMembers.verified)) {
+      heldAnyRecipient = true;
       recordDeliveryHold(gp.id, ambiguousRecipientHold());
       enqueueHeldPost(gp.id, message);
       continue;
@@ -355,12 +388,15 @@ async function onPost(gp: GroupProject, message: BulletinMessage): Promise<void>
       state.window = { messages: [] };
       state.timer = setTimeout(() => { void flush(state).catch(logReceiptFailure); }, COALESCE_MS);
     }
-    state.window.messages.push({ id: message.id, topic: message.topic, sender: message.sender, senderAddress: message.senderAddress, mentioned, seq: message.seq, urgent, direct: mentioned || message.topic === inbox });
+    if (!state.window.messages.some((m) => m.id === message.id)) {
+      state.window.messages.push({ id: message.id, topic: message.topic, sender: message.sender, senderAddress: message.senderAddress, mentioned, seq: message.seq, urgent, direct: mentioned || message.topic === inbox });
+    }
     if (urgent) {
       if (state.timer) clearTimeout(state.timer);
       void flush(state).catch(logReceiptFailure);
     }
   }
+  if (!heldAnyRecipient && deliveryHolds.has(gp.id)) clearDeliveryHold(gp.id);
 }
 
 // ── Delivery ────────────────────────────────────────────────────────────────
@@ -433,7 +469,7 @@ async function flushNow(state: MemberState): Promise<void> {
     state.asleep = merge(state.asleep, batch);
     return;
   }
-  const groupHold = await checkGroupDeliveryReady(gp);
+  const groupHold = await checkGroupIdentityReady(gp);
   if (groupHold) {
     recordDeliveryHold(gp.id, groupHold);
     state.asleep = merge(state.asleep, batch);
@@ -523,7 +559,7 @@ async function deliver(state: MemberState, batch: Batch): Promise<void> {
     state.asleep = merge(state.asleep, safeBatch);
     return;
   }
-  const groupHold = await checkGroupDeliveryReady(gp);
+  const groupHold = await checkGroupIdentityReady(gp);
   if (groupHold) {
     recordDeliveryHold(gp.id, groupHold);
     state.asleep = merge(state.asleep, safeBatch);
@@ -635,12 +671,12 @@ function onConnected(agentId: string): void {
   void (async () => {
     for (const gp of await groupProjectHost.list()) {
       if (!groupProjectMay(gp, 'deliver')) continue;
-      const groupHold = await checkGroupDeliveryReady(gp);
-      if (groupHold) {
-        recordDeliveryHold(gp.id, groupHold);
+      const readiness = await checkGroupDeliveryReadiness(gp);
+      if (readiness.hold && readiness.hold.code !== 'ambiguous_recipient') {
+        recordDeliveryHold(gp.id, readiness.hold);
         continue;
       }
-      const deliveryMembers = await resolveMembersForDelivery(gp);
+      const deliveryMembers = readiness.deliveryMembers ?? await resolveMembersForDelivery(gp);
       if (deliveryMembers.unverified.includes(agentId)) {
         recordDeliveryHold(gp.id, ambiguousRecipientHold());
         continue;
@@ -656,7 +692,7 @@ function onConnected(agentId: string): void {
       state.wakeTimer = setTimeout(() => {
         state.wakeTimer = null;
         void serialize(state, async () => {
-          const holdNow = await checkGroupDeliveryReady(gp);
+          const holdNow = await checkGroupIdentityReady(gp);
           if (holdNow) {
             recordDeliveryHold(gp.id, holdNow);
             return;
@@ -715,6 +751,21 @@ let changes: Promise<void> = Promise.resolve();
 export function watchGroupProjectDelivery(): () => void {
   if (stop) return stop;
   groupProjectHost.setDeliveryHoldProvider?.(getGroupProjectDeliveryHold);
+  const recheckHeldGroup = (groupProjectId: string): void => {
+    if (!deliveryHolds.has(groupProjectId) && !heldPosts.has(groupProjectId)) return;
+    changes = changes.catch(logReceiptFailure).then(async () => {
+      if (!deliveryHolds.has(groupProjectId) && !heldPosts.has(groupProjectId)) return;
+      const gp = await groupProjectHost.get(groupProjectId);
+      if (!gp || !groupProjectMay(gp, 'deliver')) return;
+      const hold = await checkGroupDeliveryReady(gp);
+      if (hold) recordDeliveryHold(gp.id, hold);
+      else await resumeHeldDelivery(gp);
+    }).catch(logReceiptFailure);
+  };
+  const recheckAllHeldGroups = (): void => {
+    const ids = new Set([...deliveryHolds.keys(), ...heldPosts.keys()]);
+    for (const id of ids) recheckHeldGroup(id);
+  };
   const offChange = groupProjectHost.onChange((change) => {
     if (change.part === 'deleted') {
       deliveryHolds.delete(change.groupProjectId);
@@ -728,8 +779,17 @@ export function watchGroupProjectDelivery(): () => void {
       return;
     }
     if (change.part === 'membership' || change.part === 'record') {
-      // Members left, the group project stopped delivering, or a valid board incarnation arrived.
+      // Members left, the group project stopped delivering, a valid incarnation arrived, or host cleared the board.
+      if (change.cleared) {
+        deliveryHolds.delete(change.groupProjectId);
+        heldPosts.delete(change.groupProjectId);
+        for (const state of [...members.values()]) if (state.groupProjectId === change.groupProjectId) forget(state);
+      }
       changes = changes.catch(logReceiptFailure).then(async () => {
+        if (change.cleared) {
+          for (const state of [...members.values()]) if (state.groupProjectId === change.groupProjectId) forget(state);
+          await resetGroupNotificationReceipts(change.groupProjectId);
+        }
         const gp = await groupProjectHost.get(change.groupProjectId);
         const deliveryMembers = gp && groupProjectMay(gp, 'deliver')
           ? await resolveMembersForDelivery(gp)
@@ -748,9 +808,9 @@ export function watchGroupProjectDelivery(): () => void {
             }
           }
           if (groupProjectMay(gp, 'deliver') && (deliveryHolds.has(gp.id) || heldPosts.has(gp.id))) {
-            const hold = await checkGroupDeliveryReady(gp);
+            const hold = await checkGroupDeliveryReady(gp, deliveryMembers);
             if (hold) recordDeliveryHold(gp.id, hold);
-            else if (unverified.size === 0) await resumeHeldDelivery(gp);
+            else await resumeHeldDelivery(gp);
           }
         }
         else for (const state of [...members.values()]) if (state.groupProjectId === change.groupProjectId) forget(state);
@@ -765,7 +825,8 @@ export function watchGroupProjectDelivery(): () => void {
       const gp = await groupProjectHost.get(change.groupProjectId);
       if (gp && groupProjectMay(gp, 'deliver') && (deliveryHolds.has(gp.id) || heldPosts.has(gp.id))) {
         const hold = await checkGroupDeliveryReady(gp);
-        if (!hold) await resumeHeldDelivery(gp);
+        if (hold) recordDeliveryHold(gp.id, hold);
+        else await resumeHeldDelivery(gp);
       }
       const message = await postedMessage(change.groupProjectId, change.seq);
       if (message && gp) await onPost(gp, message);
@@ -777,9 +838,13 @@ export function watchGroupProjectDelivery(): () => void {
     });
   });
   const offConnected = onAgentMcpConnected(onConnected);
+  const offMembership = groupProjectHost.onMembershipInventoryChanged?.(recheckHeldGroup) ?? (() => undefined);
+  const offAgentConfig = onAgentConfigChanged(recheckAllHeldGroups);
   stop = () => {
     offChange();
     offConnected();
+    offMembership();
+    offAgentConfig();
     groupProjectHost.setDeliveryHoldProvider?.(null);
     for (const state of members.values()) clearTimers(state);
     members.clear();
