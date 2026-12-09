@@ -947,6 +947,7 @@ export const REMOTE_APPROVAL_CLASSES: Record<ApprovalClass, { channel: string; c
   browserEvaluateReview: { channel: 'agent:answer-grant-request', command: 'grant.answer', projection: 'browserEvaluateReview' },
   importReview: { channel: 'agent:answer-grant-request', command: 'grant.answer', projection: 'importReview' },
   agentReview: { channel: 'agent:answer-grant-request', command: 'grant.answer', projection: 'agentReview' },
+  fileOfferReview: { channel: 'agent:answer-grant-request', command: 'grant.answer', projection: 'fileOfferReview' },
   'helper-start': { channel: 'agent:approve-helper-start', command: 'helper.approve' },
   'helper-dispose': { channel: 'agent:dispose-helper', command: 'helper.approve' },
   'chat-permission': { channel: 'chat:respond-permission', command: 'chat.permission' },

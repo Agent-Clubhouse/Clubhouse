@@ -20,6 +20,8 @@ export interface ArtifactDestinationReview { readonly overwrite: boolean }
 interface Destination {
   folder: string; name: string; manifest: string; original?: string;
   parents: Map<string, string>;
+  /** Unattended save (#5167): never replaces; a taken name becomes "name (1).ext", "name (2).ext" and so on. */
+  numbered?: true;
 }
 const reviewed = new WeakMap<ArtifactDestinationReview, Destination>();
 function captureParents(folder: string): Map<string, string> {
@@ -41,6 +43,7 @@ function assertFolder(destination: Destination): void {
 }
 function assertDestination(destination: Destination): void {
   assertFolder(destination);
+  if (destination.numbered) return; // publication picks a free name with an exclusive link
   const names = fs.readdirSync(destination.folder).filter(name => portable(name) === portable(destination.name));
   if (names.some(name => name !== destination.name) || names.length > 1) return fail('unsafe_entry');
   const value = lstat(path.join(destination.folder, destination.name));
@@ -80,6 +83,49 @@ export async function reviewArtifactDestination(
   const result = Object.freeze({ overwrite: !!old }); reviewed.set(result, destination); return result;
 }
 
+export const RECEIVED_FILE_NAME_MAX = 200;
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+/**
+ * The sender's file name reduced to one safe basename (#5167): only the part after the last
+ * path separator, no `..`, control characters, characters Windows refuses, or leading dots,
+ * and at most RECEIVED_FILE_NAME_MAX characters, keeping a short extension. Never empty.
+ */
+export function safeReceivedFileName(raw: string): string {
+  let name = String(raw).split(/[\\/]/).pop() ?? '';
+  name = Array.from(name.normalize('NFC')).filter(character => { const code = character.charCodeAt(0); return code >= 32 && code !== 127 && !(code >= 0x80 && code < 0xa0); }).join('');
+  name = name.replace(/[<>:"|?*]/g, '_').replace(/\.{2,}/g, '.').replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
+  if (WINDOWS_RESERVED.test(name)) name = `_${name}`;
+  if (Array.from(name).length > RECEIVED_FILE_NAME_MAX) {
+    const dot = name.lastIndexOf('.'), extension = dot > 0 && name.length - dot <= 16 ? name.slice(dot) : '';
+    name = Array.from(name.slice(0, name.length - extension.length)).slice(0, RECEIVED_FILE_NAME_MAX - extension.length).join('').replace(/[.\s]+$/, '') + extension;
+  }
+  return name || 'received-file';
+}
+/** "name.ext", then "name (1).ext", "name (2).ext": the browser convention. */
+export function numberedFileName(name: string, attempt: number): string {
+  if (attempt === 0) return name;
+  const dot = name.lastIndexOf('.'), base = dot > 0 ? name.slice(0, dot) : name, extension = dot > 0 ? name.slice(dot) : '';
+  return `${base} (${attempt})${extension}`;
+}
+export const NUMBERED_SAVE_ATTEMPTS = 1000;
+
+/**
+ * A main-chosen folder with no human prompt (#5167): a paired device's Accept saves into this
+ * computer's Downloads. It never replaces a file; publication links exclusively under the first free name.
+ */
+export async function unattendedArtifactDestination(
+  artifact: FrozenHandoffArtifact, authority: ArtifactSaveAuthority, selected: string,
+): Promise<ArtifactDestinationReview> {
+  await authority.authorize(); authority.current(); artifact.assertCurrent();
+  if (!path.isAbsolute(selected)) return fail('invalid');
+  const leaf = fs.lstatSync(selected, { bigint: true });
+  if (!leaf.isDirectory() || leaf.isSymbolicLink()) return fail('unsafe_entry');
+  const folder = fs.realpathSync(selected);
+  const destination: Destination = { folder, name: safeReceivedFileName(artifact.manifest.file.name), manifest: artifact.manifest.manifest_sha256, parents: captureParents(folder), numbered: true };
+  assertFolder(destination);
+  const result = Object.freeze({ overwrite: false }); reviewed.set(result, destination); return result;
+}
+
 /**
  * Copies and re-hashes the received bytes on the chosen volume before publication.
  * Existing-file replacement has the native check/rename boundary; it is not a
@@ -89,12 +135,12 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
   artifact: FrozenHandoffArtifact; destination: ArtifactDestinationReview;
   /** Durably records the save intent before dispatch. A failed/unknown intent must not replay. */
   beforeCommit(): Promise<void>;
-}): Promise<{ receipt: NonNullable<HandoffArtifactOffer['result']>; cleanupFailed: boolean }> {
+}): Promise<{ receipt: NonNullable<HandoffArtifactOffer['result']>; cleanupFailed: boolean; savedAs: string }> {
   const destination = reviewed.get(options.destination);
   reviewed.delete(options.destination); // human review is one use, even on refusal or uncertain publication
   if (!destination || destination.manifest !== options.artifact.manifest.manifest_sha256) return fail('invalid');
   let allocated: string | undefined, ownedIdentity: string | undefined, dispatched = false;
-  let receipt: NonNullable<HandoffArtifactOffer['result']> | undefined, failure: HandoffArtifactError | undefined;
+  let receipt: NonNullable<HandoffArtifactOffer['result']> | undefined, failure: HandoffArtifactError | undefined, savedAs = destination?.name ?? '';
   const current = () => {
     options.current(); options.artifact.assertCurrent(); assertDestination(destination);
     if (allocated && ownedIdentity) {
@@ -142,9 +188,18 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
     if (identity(fs.lstatSync(temporary, { bigint: true })) !== ownedIdentity || stamp(fs.lstatSync(outputName, { bigint: true })) !== expected) return fail('changed');
     // No await between the last original human/file/folder check and publication.
     dispatched = true;
-    const target = path.join(destination.folder, destination.name);
+    let target = path.join(destination.folder, destination.name);
     if (destination.original) fs.renameSync(outputName, target);
-    else {
+    else if (destination.numbered) {
+      // link(2) creates the name exclusively, like O_EXCL: an existing or racing file is never replaced.
+      let linked = false;
+      for (let attempt = 0; attempt < NUMBERED_SAVE_ATTEMPTS && !linked; attempt++) {
+        const name = numberedFileName(destination.name, attempt);
+        try { fs.linkSync(outputName, path.join(destination.folder, name)); linked = true; savedAs = name; target = path.join(destination.folder, name); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; } // telemetry-exempt: a taken name moves to the next number
+      }
+      if (!linked) { dispatched = false; return fail('changed'); }
+    } else {
       try { fs.linkSync(outputName, target); } // atomic refusal if a different file appeared
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') { dispatched = false; return fail('changed'); }
@@ -169,5 +224,5 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
   }
   if (failure) { failure.cleanupFailed = cleanupFailed; throw failure; }
   if (!receipt) return fail('filesystem_failed');
-  return { receipt, cleanupFailed };
+  return { receipt, cleanupFailed, savedAs };
 }
