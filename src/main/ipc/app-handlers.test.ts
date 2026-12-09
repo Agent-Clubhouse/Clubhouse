@@ -173,6 +173,9 @@ vi.mock('../services/dispatcher/dispatcher-service', () => ({
 vi.mock('../services/voice/voice-session-service', () => ({
   onVoiceSettingsChanged: vi.fn(async () => undefined),
 }));
+vi.mock('../services/voice/group/group-call-service', () => ({
+  onGroupCallSettingsChanged: vi.fn(async () => undefined),
+}));
 
 vi.mock('../services/provider-profiles-removed', () => ({ takeRemovedProfilesNotice: vi.fn(async () => null) }));
 vi.mock('../services/preview-eligible', () => ({
@@ -470,16 +473,25 @@ describe('app-handlers', () => {
     expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
   });
 
+  it('SAVE_EXPERIMENTAL_SETTINGS lets a group call end when voice or group calls are turned off (#5189)', async () => {
+    const group = await import('../services/voice/group/group-call-service');
+    await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { voiceGroupCalls: false });
+    expect(group.onGroupCallSettingsChanged).toHaveBeenCalled();
+  });
+
   it.each([
     ['dispatcher'],
     ['voice'],
+    ['voice-group'],
     ['voice-flag'],
   ])('SAVE_EXPERIMENTAL_SETTINGS: a failing %s follow-up after the save returns normally, logging only the error kind (#5104)', async (failing) => {
     const dispatcher = await import('../services/dispatcher/dispatcher-service');
     const voice = await import('../services/voice/voice-session-service');
+    const group = await import('../services/voice/group/group-call-service');
     const error = new TypeError('private detail /Users/someone/project');
     if (failing === 'dispatcher') vi.mocked(dispatcher.onExperimentalSettingsChanged).mockRejectedValueOnce(error);
     if (failing === 'voice') vi.mocked(voice.onVoiceSettingsChanged).mockRejectedValueOnce(error);
+    if (failing === 'voice-group') vi.mocked(group.onGroupCallSettingsChanged).mockRejectedValueOnce(error);
     if (failing === 'voice-flag') orchestrationBroadcast.mockImplementationOnce(() => { throw error; });
 
     await expect(handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { chat: false })).resolves.toBeUndefined();
@@ -487,6 +499,7 @@ describe('app-handlers', () => {
     // The other follow-ups still run.
     expect(dispatcher.onExperimentalSettingsChanged).toHaveBeenCalled();
     expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
+    expect(group.onGroupCallSettingsChanged).toHaveBeenCalled();
     expect(orchestrationBroadcast).toHaveBeenCalledWith(IPC.VOICE.FLAG_CHANGED, false);
     expect(logService.appLog).toHaveBeenCalledWith('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
       meta: { followUp: failing, errorType: 'TypeError' },

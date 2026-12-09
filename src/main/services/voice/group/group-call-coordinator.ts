@@ -25,7 +25,7 @@
 import { isVoiceMediaOffer, type VoiceMediaOffer } from '../../../../shared/voice';
 import {
   GROUP_CALL_DEFAULT_CAP_S, GROUP_CALL_MAX_PARTICIPANTS,
-  type GroupCallCandidate, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot,
+  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot,
   type GroupParticipantStatus, type GroupParticipantView,
 } from '../../../../shared/voice-group';
 import { appLog } from '../../log-service';
@@ -35,8 +35,6 @@ import { FloorGatedSession, type GroupLegEvent, type GroupLegSource } from './gr
 import { GroupTranscript } from './group-transcript';
 
 const NS = 'voice:group';
-
-export type GroupCallErrorCode = 'off' | 'busy' | 'too_many' | 'unknown_host' | 'no_consent' | 'consent_changed' | 'bad_media' | 'not_active' | 'not_paused';
 
 export class GroupCallError extends Error {
   constructor(readonly code: GroupCallErrorCode, message: string) {
@@ -50,14 +48,49 @@ export interface GroupLegBridge {
   stop(): Promise<void>;
 }
 
+/** Which leg, and which (re)join of it, a bridge serves. */
+export interface GroupLegKey {
+  legId: string;
+  hostId: string;
+  epoch: number;
+  /** `legId#epoch`: unique for the call's life. */
+  key: string;
+}
+
+/** Default drain watchdog: the floor is freed after this long with no words from its holder. */
+export const GROUP_DRAIN_WATCHDOG_MS = 15_000;
+
+/**
+ * The longest an ended call holds the voice slot for its teardown (bridges
+ * stopping, opens and drains still in flight). Past it the slot is released
+ * anyway; a session that arrives later is still closed, never attached or heard.
+ */
+export const GROUP_TEARDOWN_BOUND_MS = 15_000;
+
 export interface GroupCallDeps {
   isEnabled: () => boolean;
   /** The Dispatchers that can join now, one source per host. */
   sources: () => readonly GroupLegSource[];
-  /** Run the host's Dispatcher bridge on a leg's gated session. */
-  bridge: (legId: string, hostId: string, session: VoiceBackendSession) => GroupLegBridge;
+  /**
+   * Run the host's Dispatcher bridge on a leg's gated session. `key` is unique
+   * per (re)join, so a bridge keyed by it never collides with the one a fast
+   * rejoin replaces; the replaced one has finished stopping before this runs.
+   */
+  bridge: (leg: GroupLegKey, session: VoiceBackendSession) => GroupLegBridge;
+  /**
+   * How long the floor may stay with a participant with no words heard from it
+   * before it counts as drained. Covers a drain report the renderer never sent.
+   */
+  drainWatchdogMs?: number;
+  /** Override GROUP_TEARDOWN_BOUND_MS (tests). */
+  teardownBoundMs?: number;
   /** Hold the one voice slot for the call (no other voice session meanwhile). Null when voice is busy. */
   reserve?: () => (() => void) | null;
+  /**
+   * After the slot is held and before any leg's backend is opened: wait for
+   * whatever else still holds audio or billing to drain (a voice sample).
+   */
+  drainBeforeOpen?: () => Promise<void>;
   capS?: number;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -79,13 +112,12 @@ interface Leg {
   unsubscribe: Array<() => void>;
   /** Bumped on every (re)join, so a late event from an old session is ignored. */
   epoch: number;
+  /** The last stop of this leg's session and bridge; a rejoin waits for it. */
+  stopping?: Promise<void>;
 }
 
-export interface GroupCallStarted {
-  callId: string;
-  /** Per leg: its id and media answer, or failed when that leg could not connect. */
-  legs: Array<{ id: string; hostId: string; answerSdp?: string; failed?: true }>;
-}
+/** Per leg: its id and media answer, or failed when that leg could not connect. */
+export type GroupCallStarted = GroupCallStartedView;
 
 let idCounter = 0;
 const defaultId = (): string => `g${Date.now().toString(36)}${(++idCounter).toString(36)}`;
@@ -107,6 +139,10 @@ export class GroupCallCoordinator {
   private startedAt = 0;
   private capS: number;
   private capTimer: unknown;
+  private watchdog: { legId: string; handle: unknown } | null = null;
+  /** Drains and opens still in flight; endAll keeps the voice slot until they settle. */
+  /** This call's opens and drains still in flight. A new set per call: one left past the bound never delays the next. */
+  private inflight = new Set<Promise<unknown>>();
   private release: (() => void) | null = null;
   private readonly listeners = new Set<(snapshot: GroupCallSnapshot) => void>();
   private readonly now: () => number;
@@ -155,7 +191,11 @@ export class GroupCallCoordinator {
    * Step 2: the person confirmed. Makes each leg's session from its media
    * offer, in parallel. One leg failing leaves the other.
    */
-  async start(consentId: string, media: Readonly<Record<string, unknown>>): Promise<GroupCallStarted> {
+  async start(
+    consentId: string,
+    media: Readonly<Record<string, unknown>>,
+    options: { onAdmitted?: () => void } = {},
+  ): Promise<GroupCallStarted> {
     this.assertEnabled();
     if (this.state === 'active') throw new GroupCallError('busy', 'A group call is already on.');
     const consent = this.pending;
@@ -177,6 +217,7 @@ export class GroupCallCoordinator {
 
     this.release = release;
     this.callId = this.newId();
+    this.inflight = new Set();
     this.state = 'active';
     this.endReason = undefined;
     this.floor = new GroupFloor();
@@ -191,11 +232,26 @@ export class GroupCallCoordinator {
     });
     this.legs = joining.map(({ leg }) => leg);
     this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+    // Admitted: only now may a caller take ownership of this call (and its snapshots).
+    // If taking it fails, the just-admitted call ends and frees the slot before the error goes up.
+    try {
+      options.onAdmitted?.();
+    } catch (err) {
+      await this.endAll('failed');
+      throw err;
+    }
     this.emit();
 
     const callId = this.callId;
+    // Nothing is opened until what else held audio has drained.
+    if (this.deps.drainBeforeOpen) {
+      await this.track(this.deps.drainBeforeOpen()).catch((): undefined => undefined);
+    }
+    if (this.callId !== callId || this.state !== 'active') {
+      return { callId, legs: joining.map(({ leg }) => ({ id: leg.id, hostId: leg.candidate.hostId, failed: true as const })) };
+    }
     const opened = await Promise.all(joining.map(async ({ leg, offer }) => {
-      const answerSdp = await this.openLeg(leg, offer);
+      const answerSdp = await this.track(this.openLeg(leg, offer));
       return answerSdp !== null
         ? { id: leg.id, hostId: leg.candidate.hostId, answerSdp }
         : { id: leg.id, hostId: leg.candidate.hostId, failed: true as const };
@@ -215,7 +271,7 @@ export class GroupCallCoordinator {
     }
     if (!isVoiceMediaOffer(media)) throw new GroupCallError('bad_media', 'The voice connection offer was not valid.');
     leg.source = source;
-    const answer = await this.openLeg(leg, media);
+    const answer = await this.track(this.openLeg(leg, media));
     if (answer === null) {
       if (this.state === 'active' && this.legs.every((l) => l.phase === 'ended')) await this.endAll('failed');
       throw new GroupCallError('not_active', 'That Dispatcher could not reconnect.');
@@ -272,8 +328,23 @@ export class GroupCallCoordinator {
     this.state = 'ended';
     this.endReason = reason;
     (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
-    await Promise.all(this.legs.map((leg) => this.finishLeg(leg, 'ended')));
-    // Transient by default: the call's words go with the call.
+    // Transient by default: the call's words go with the call, at once, not after teardown.
+    this.transcript.clear();
+    // The slot is held until the legs have stopped and every open still in flight has settled
+    // (openLeg closes any session that arrives after the end) - but only up to the bound, so one
+    // dependency that never settles can't hold voice for good. Past it, a late session is still
+    // closed when it arrives: it is never attached, bridged or heard.
+    const inflight = this.inflight;
+    const teardown = (async (): Promise<void> => {
+      await Promise.all(this.legs.map((leg) => this.finishLeg(leg, 'ended')));
+      // A leg already ended (endLeg) or paused may still be stopping: its session's close is
+      // awaited here too, so the slot never frees while an old billed session is open.
+      await Promise.all(this.legs.map((leg) => leg.stopping));
+      while (inflight.size > 0) await Promise.allSettled([...inflight]);
+    })();
+    if (!(await this.within(teardown, this.deps.teardownBoundMs ?? GROUP_TEARDOWN_BOUND_MS))) {
+      this.log(NS, 'warn', 'group call teardown passed its bound; releasing voice', { meta: { reason, pending: inflight.size } });
+    }
     this.transcript.clear();
     this.release?.();
     this.release = null;
@@ -317,6 +388,25 @@ export class GroupCallCoordinator {
     };
   }
 
+  /** True when work settled within ms; false when the bound passed first. */
+  private async within(work: Promise<void>, ms: number): Promise<boolean> {
+    let handle: unknown;
+    const bound = new Promise<false>((resolve) => { handle = (this.deps.setTimer ?? setTimeout)(() => resolve(false), ms); });
+    try {
+      return await Promise.race([work.then((): true => true, (): true => true), bound]);
+    } finally {
+      (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(handle);
+    }
+  }
+
+  private track<T>(work: Promise<T>): Promise<T> {
+    const inflight = this.inflight;
+    inflight.add(work);
+    const done = (): void => { inflight.delete(work); };
+    work.then(done, done);
+    return work;
+  }
+
   private statusOf(leg: Leg): GroupParticipantStatus {
     if (leg.phase !== 'live') return leg.phase;
     if (this.floor.isMuted(leg.id)) return 'muted';
@@ -331,15 +421,25 @@ export class GroupCallCoordinator {
     leg.phase = 'connecting';
     this.emit();
     let inner: VoiceBackendSession | undefined;
+    // Read through a function: the phase changes across the awaits below (a lost connection pauses it).
+    const paused = (): boolean => leg.phase === 'paused';
     const stale = (): boolean => this.callId !== callId || this.state !== 'active' || leg.epoch !== epoch || leg.phase !== 'connecting';
     try {
+      // A fast rejoin: the replaced session's bridge finishes stopping first.
+      if (leg.stopping) await leg.stopping;
+      if (stale()) return null;
       inner = await leg.source.open(offer);
       if (stale()) {
         await inner.close();
         return null;
       }
       const gated = new FloorGatedSession(leg.id, inner, {
-        request: (id, wait) => this.floor.request(id, wait),
+        request: (id, wait) => {
+          const answer = this.floor.request(id, wait);
+          // Taking a free floor changes who is heard: the renderer and the watchdog follow.
+          if (answer === 'go') this.emit();
+          return answer;
+        },
         changed: () => this.emit(),
       }, leg.source.supportsAnnounce);
       leg.gated = gated;
@@ -349,10 +449,11 @@ export class GroupCallCoordinator {
       );
       await gated.attach();
       if (stale()) {
-        await this.finishLeg(leg, 'ended');
+        // Lost during attach: it stays paused (rejoinable); anything else ends it.
+        if (leg.epoch === epoch && !paused()) await this.finishLeg(leg, 'ended');
         return null;
       }
-      leg.bridge = this.deps.bridge(leg.id, leg.candidate.hostId, gated);
+      leg.bridge = this.deps.bridge({ legId: leg.id, hostId: leg.candidate.hostId, epoch, key: `${leg.id}#${epoch}` }, gated);
       leg.phase = 'live';
       this.floor.join(leg.id);
       this.emit();
@@ -360,8 +461,9 @@ export class GroupCallCoordinator {
     } catch (err) {
       // telemetry-exempt: logged by code only below; the leg shows as ended and the other leg is unaffected.
       this.log(NS, 'warn', 'group call leg failed to connect', { meta: { code: err instanceof Error ? err.name : 'unknown' } });
-      if (leg.epoch === epoch) await this.finishLeg(leg, 'ended');
-      else if (inner && !inner.isClosed) await inner.close().catch((): undefined => undefined);
+      // A connection lost during attach already paused the leg: it stays paused, per the pause rule.
+      if (leg.epoch === epoch && !paused()) await this.finishLeg(leg, 'ended');
+      else if (leg.epoch !== epoch && inner && !inner.isClosed) await inner.close().catch((): undefined => undefined);
       return null;
     }
   }
@@ -378,6 +480,7 @@ export class GroupCallCoordinator {
           this.transcript.personWords(leg.id, event.delta, event.utterance);
         } else if (this.floor.heard(leg.id)) {
           this.transcript.voiceWords(leg.id, leg.candidate.label, event.delta);
+          this.armWatchdog(leg.id);
         } else {
           // Talking without the floor: it is not played, not kept, and stopped where the backend can.
           leg.gated?.cancelSpeech?.();
@@ -413,10 +516,39 @@ export class GroupCallCoordinator {
     gated?.dropHeld();
     this.transcript.closeLeg(leg.id);
     this.apply(this.floor.leave(leg.id));
-    await Promise.all([
+    const stopping = Promise.all([
       bridge?.stop().catch((): undefined => undefined),
       gated && !gated.isClosed ? gated.close().then((): undefined => undefined, (): undefined => undefined) : undefined,
-    ]);
+    ]).then((): void => undefined);
+    leg.stopping = stopping;
+    await stopping;
+  }
+
+  /**
+   * The floor's holder has a watchdog: with no words from it for a while, its
+   * turn counts as drained, so a drain the renderer never reported (or a reply
+   * that never played) can't hold the floor. Re-armed by every word it says.
+   */
+  private armWatchdog(legId: string | null): void {
+    const clear = this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    if (this.watchdog) clear(this.watchdog.handle);
+    this.watchdog = null;
+    if (legId === null || this.state !== 'active') return;
+    const ms = this.deps.drainWatchdogMs ?? GROUP_DRAIN_WATCHDOG_MS;
+    const handle = (this.deps.setTimer ?? setTimeout)(() => {
+      if (this.watchdog?.handle !== handle) return;
+      this.watchdog = null;
+      if (this.state !== 'active' || this.floor.audible !== legId) return;
+      this.log(NS, 'info', 'group call floor freed by the drain watchdog', { meta: { ms } });
+      this.playbackDrained(legId);
+    }, ms);
+    this.watchdog = { legId, handle };
+  }
+
+  /** Keep the watchdog on whoever holds the floor now. */
+  private syncWatchdog(): void {
+    const audible = this.state === 'active' ? this.floor.audible : null;
+    if ((this.watchdog?.legId ?? null) !== audible) this.armWatchdog(audible);
   }
 
   private apply(effects: FloorEffects): void {
@@ -449,6 +581,7 @@ export class GroupCallCoordinator {
   }
 
   private emit(): void {
+    this.syncWatchdog();
     const snapshot = this.snapshot();
     if (!snapshot) return;
     for (const listener of this.listeners) {

@@ -1,0 +1,184 @@
+/**
+ * Group voice IPC (#5189): a call belongs to the window that started it; only
+ * it controls the call and hears snapshots, and its page leaving ends the
+ * call. Runs the real coordinator on scripted fake backends: nothing is billed.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('electron', () => ({
+  ipcMain: { handle: vi.fn() },
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+}));
+vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
+
+const h = vi.hoisted(() => ({ coordinator: null as unknown }));
+vi.mock('../services/voice/group/group-call-service', () => ({ groupCallCoordinator: () => h.coordinator }));
+
+import { ipcMain } from 'electron';
+import { IPC } from '../../shared/ipc-channels';
+import { FakeVoiceBackend, fakeInfo, fakeOffer } from '../../../test/fake-voice-backend';
+import { GroupCallCoordinator } from '../services/voice/group/group-call-coordinator';
+import { localLegSource } from '../services/voice/group/group-leg';
+import { _resetVoiceGroupHandlersForTesting, registerVoiceGroupHandlers } from './voice-group-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
+
+type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
+const handlers = new Map<string, Handler>();
+installTestHostEntryUrl();
+
+let enabled: boolean;
+let backend: FakeVoiceBackend;
+let coordinator: GroupCallCoordinator;
+
+beforeEach(() => {
+  handlers.clear();
+  vi.mocked(ipcMain.handle).mockImplementation(((channel: string, handler: Handler) => { handlers.set(channel, handler); }) as never);
+  _resetVoiceGroupHandlersForTesting();
+  enabled = true;
+  backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
+  coordinator = new GroupCallCoordinator({
+    isEnabled: () => enabled,
+    sources: () => [localLegSource(backend, { hostId: 'this-computer', label: 'Atlas', instructions: () => 'rules', voice: () => 'gpt-live-voice-a' })],
+    bridge: () => ({ stop: async () => undefined }),
+    setTimer: () => 0,
+    clearTimer: () => undefined,
+  });
+  h.coordinator = coordinator;
+  registerVoiceGroupHandlers();
+});
+
+const call = (channel: string, event: unknown, ...args: unknown[]) => handlers.get(channel)!(event, ...args);
+
+async function startCall(id = 41) {
+  const event = createMockHostEvent({ id });
+  const sent: unknown[] = [];
+  (event.sender as unknown as { send: (c: string, p: unknown) => void }).send = (c, p) => { if (c === IPC.VOICE_GROUP.SNAPSHOT) sent.push(p); };
+  const prepared = await call(IPC.VOICE_GROUP.PREPARE, event, ['this-computer']) as { ok: true; value: { id: string } };
+  expect(prepared.ok).toBe(true);
+  const started = await call(IPC.VOICE_GROUP.START, event, prepared.value.id, { 'this-computer': fakeOffer('x') });
+  return { event, sent, started: started as { ok: boolean; value?: { legs: Array<{ id: string; answerSdp?: string }> } } };
+}
+
+describe('group voice IPC', () => {
+  it('registers a handler for every request channel', () => {
+    const requests = Object.entries(IPC.VOICE_GROUP).filter(([k]) => k !== 'SNAPSHOT').map(([, v]) => v);
+    expect(requests.every((c) => handlers.has(c))).toBe(true);
+    expect(handlers.has(IPC.VOICE_GROUP.SNAPSHOT)).toBe(false);
+  });
+
+  it('off: no candidates and a fixed refusal, with no session made', async () => {
+    enabled = false;
+    const event = createMockHostEvent({ id: 41 });
+    expect(await call(IPC.VOICE_GROUP.CANDIDATES, event)).toEqual([]);
+    expect(await call(IPC.VOICE_GROUP.PREPARE, event, ['this-computer'])).toMatchObject({ ok: false, code: 'off' });
+    expect(backend.sessions).toHaveLength(0);
+  });
+
+  it('starts only with the confirmation, answers each leg\'s media answer, and sends snapshots to the owner', async () => {
+    const event = createMockHostEvent({ id: 41 });
+    expect(await call(IPC.VOICE_GROUP.START, event, 'nope', { 'this-computer': fakeOffer('x') })).toMatchObject({ ok: false, code: 'no_consent' });
+    const { started, sent } = await startCall();
+    expect(started.ok).toBe(true);
+    expect(started.value!.legs[0].answerSdp).toBe(backend.last.answerSdp);
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.at(-1)).toMatchObject({ state: 'active' });
+  });
+
+  it('refuses a malformed offer map before main sees it', async () => {
+    const event = createMockHostEvent({ id: 41 });
+    const attempt = (offers: unknown) => Promise.resolve().then(() => call(IPC.VOICE_GROUP.START, event, 'id', offers));
+    await expect(attempt({ 'this-computer': { transport: 'webrtc', offerSdp: 'nope' } })).rejects.toThrow(/media offers/);
+    await expect(attempt({})).rejects.toThrow(/one offer per Dispatcher/);
+    await expect(attempt({ a: fakeOffer('a'), b: fakeOffer('b'), c: fakeOffer('c') })).rejects.toThrow(/one offer per Dispatcher/);
+    expect(backend.sessions).toHaveLength(0);
+  });
+
+  it('only the owning window can control the call or read it', async () => {
+    const { started } = await startCall();
+    const legId = started.value!.legs[0].id;
+    const other = createMockHostEvent({ id: 99 });
+    expect(await call(IPC.VOICE_GROUP.END_ALL, other)).toMatchObject({ ok: false, code: 'not_owner' });
+    expect(await call(IPC.VOICE_GROUP.MUTE, other, legId, true)).toMatchObject({ ok: false, code: 'not_owner' });
+    expect(await call(IPC.VOICE_GROUP.GET_SNAPSHOT, other)).toBeNull();
+    expect(await call(IPC.VOICE_GROUP.PREPARE, other, ['this-computer'])).toMatchObject({ ok: false, code: 'not_owner' });
+    expect(backend.last.isClosed).toBe(false);
+  });
+
+  it('the owner controls the call: mute, end all', async () => {
+    const { event, started } = await startCall();
+    const legId = started.value!.legs[0].id;
+    expect(await call(IPC.VOICE_GROUP.MUTE, event, legId, true)).toEqual({ ok: true, value: null });
+    expect(coordinator.snapshot()!.participants[0].status).toBe('muted');
+    expect(await call(IPC.VOICE_GROUP.END_ALL, event)).toEqual({ ok: true, value: null });
+    expect(backend.last.isClosed).toBe(true);
+  });
+
+  it('the owner\'s page leaving ends the call', async () => {
+    const { event } = await startCall();
+    (event.sender as unknown as NodeJS.EventEmitter).emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    await vi.waitFor(() => expect(backend.last.isClosed).toBe(true));
+    expect(coordinator.snapshot()).toMatchObject({ state: 'ended' });
+  });
+
+  it('a same-document navigation keeps the call', async () => {
+    const { event } = await startCall();
+    (event.sender as unknown as NodeJS.EventEmitter).emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+    await Promise.resolve();
+    expect(backend.last.isClosed).toBe(false);
+  });
+
+  it('a confirmation listed for one window cannot be started from another', async () => {
+    const mine = createMockHostEvent({ id: 41 });
+    const other = createMockHostEvent({ id: 99 });
+    const prepared = await call(IPC.VOICE_GROUP.PREPARE, mine, ['this-computer']) as { value: { id: string } };
+    expect(await call(IPC.VOICE_GROUP.START, other, prepared.value.id, { 'this-computer': fakeOffer('x') })).toMatchObject({ ok: false, code: 'no_consent' });
+    expect(backend.sessions).toHaveLength(0);
+    // The other window's attempt left this window's confirmation in place; it is used once.
+    expect(await call(IPC.VOICE_GROUP.START, mine, prepared.value.id, { 'this-computer': fakeOffer('x') })).toMatchObject({ ok: true });
+    await call(IPC.VOICE_GROUP.END_ALL, mine);
+    expect(await call(IPC.VOICE_GROUP.START, mine, prepared.value.id, { 'this-computer': fakeOffer('x') })).toMatchObject({ ok: false, code: 'no_consent' });
+  });
+
+  it('a second start while a call is on is refused as busy', async () => {
+    await startCall();
+    const other = createMockHostEvent({ id: 99 });
+    expect(await call(IPC.VOICE_GROUP.START, other, 'x', { 'this-computer': fakeOffer('y') })).toMatchObject({ ok: false, code: 'busy' });
+    expect(backend.sessions).toHaveLength(1);
+  });
+});
+
+describe('review of #5345: ownership moves only on admission', () => {
+  it('a start refused while the previous call tears down neither takes ownership nor reads that call', async () => {
+    let drain!: () => void;
+    const stopped = new Promise<void>((resolve) => { drain = resolve; });
+    let reserved = false;
+    coordinator = new GroupCallCoordinator({
+      isEnabled: () => enabled,
+      sources: () => [localLegSource(backend, { hostId: 'this-computer', label: 'Atlas', instructions: () => 'rules', voice: () => 'gpt-live-voice-a' })],
+      bridge: () => ({ stop: () => stopped }),
+      reserve: () => { if (reserved) return null; reserved = true; return () => { reserved = false; }; },
+      setTimer: () => 0,
+      clearTimer: () => undefined,
+    });
+    h.coordinator = coordinator;
+    const { event } = await startCall();
+    backend.last.emit({ type: 'speech_started' });
+    backend.last.emit({ type: 'transcript', speaker: 'person', delta: 'owner-only words' });
+    const ending = call(IPC.VOICE_GROUP.END_ALL, event);
+    await vi.waitFor(() => expect(coordinator.active).toBe(false));
+    const other = createMockHostEvent({ id: 99 });
+    const sentToOther: unknown[] = [];
+    (other.sender as unknown as { send: (c: string, p: unknown) => void }).send = (_c, p) => { sentToOther.push(p); };
+    const prepared = await call(IPC.VOICE_GROUP.PREPARE, other, ['this-computer']) as { ok: boolean; value: { id: string } };
+    expect(prepared.ok).toBe(true);
+    const result = await call(IPC.VOICE_GROUP.START, other, prepared.value.id, { 'this-computer': fakeOffer('other') });
+    expect(result).toMatchObject({ ok: false, code: 'busy' });
+    expect(await call(IPC.VOICE_GROUP.GET_SNAPSHOT, other)).toBeNull();
+    expect(await call(IPC.VOICE_GROUP.END_ALL, other)).toMatchObject({ ok: false, code: 'not_owner' });
+    drain();
+    await ending;
+    expect(JSON.stringify(sentToOther)).not.toContain('owner-only words');
+    // The previous owner still owns its (ended) call, whose words are gone.
+    expect(JSON.stringify(await call(IPC.VOICE_GROUP.GET_SNAPSHOT, event))).not.toContain('owner-only words');
+  });
+});
