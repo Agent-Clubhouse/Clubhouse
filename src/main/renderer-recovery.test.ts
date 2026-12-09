@@ -221,6 +221,23 @@ describe('renderer recovery (#4507)', () => {
       expect(h.quit).not.toHaveBeenCalled();
     });
 
+    it('lets a Reload answer that arrives after the window was destroyed touch nothing', async () => {
+      let resolve!: (v: { response: number }) => void;
+      h.showMessageBox.mockReturnValue(new Promise((r) => { resolve = r; }));
+      const wc = fakeWc(1);
+      for (let i = 0; i <= MAX_RELOADS; i++) gone(wc, 'crashed');
+      destroy(wc);
+      resolve({ response: 0 });
+      await flush();
+      expect(wc.reload).toHaveBeenCalledTimes(MAX_RELOADS);
+      expect(takeRendererRecoveryNotice(1)).toBe(false);
+      expect(h.quit).not.toHaveBeenCalled();
+      // The count was not reset by the stale answer: a window reusing the id starts clean either way.
+      const next = fakeWc(1);
+      gone(next, 'crashed');
+      expect(next.reload).toHaveBeenCalledTimes(1);
+    });
+
     it('does not reload a window that is closing', () => {
       const wc = fakeWc(1);
       wins.get(1)!.emit('close');
