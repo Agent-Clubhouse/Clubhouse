@@ -194,8 +194,11 @@ export interface VoiceBridgeOptions {
   /** Keeps unspoken delivery counts in the call log, including while the call is live. */
   onPendingUpdates?: (count: number) => void;
   log?: typeof appLog;
-  /** Offered each delegation first (voice-end-call.ts); true consumes it, and it is never sent on. */
-  endCall?: (delegationId: string, request: string) => boolean;
+  /**
+   * Offered each delegation first (voice-end-call.ts); true consumes it, and it is never sent on.
+   * A string is sent on instead of the request: the earlier words of a declined unclear hang-up.
+   */
+  endCall?: (delegationId: string, request: string) => boolean | string;
   /** Optional override for port.waitingItems() snapshot reads (#5270). */
   waitingItems?: () => PersonWaitingSnapshot;
   /** UTC epoch milliseconds wall clock for item expiry checks (default Date.now). */
@@ -321,7 +324,7 @@ export class VoiceDispatcherBridge {
   /** The person is speaking: from speech_started until the voice speaks or delegates. */
   private personSpeaking = false;
   private readonly log: typeof appLog;
-  private readonly endCall?: (delegationId: string, request: string) => boolean;
+  private readonly endCall?: (delegationId: string, request: string) => boolean | string;
   private readonly call: VoiceCallRef | undefined;
   private readonly consent: VoiceBridgeOptions['consent'];
   private readonly consentDelivery: VoiceBridgeOptions['consentDelivery'];
@@ -440,11 +443,14 @@ export class VoiceDispatcherBridge {
       this.answerTaken(delegationId);
       return;
     }
-    const request = this.heard.trim();
+    const heard = this.heard.trim();
     this.heard = '';
     this.heardComplete = false;
     // Hanging up by voice: a consumed delegation is dropped here; nothing is sent, queued or answered for it.
-    if (this.endCall?.(delegationId, request)) return;
+    const handled = this.endCall?.(delegationId, heard);
+    if (handled === true) return;
+    // A declined unclear hang-up: its earlier words go on as the request, instead of the "no".
+    const request = typeof handled === 'string' ? handled : heard;
     const d: Delegation = {
       id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null,
       progress: 0, nextProgressAt: this.now() + PROGRESS_FIRST_MS, work: null, tick: null,

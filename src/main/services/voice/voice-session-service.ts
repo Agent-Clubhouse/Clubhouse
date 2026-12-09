@@ -297,7 +297,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
-      endCall: (id: string, request: string): boolean => endCall.delegated(id, request),
+      endCall: (id: string, request: string): boolean | string => endCall.delegated(id, request),
       call: { callId: session.id, startedAt: callLog.startedAt },
       ...(consent ? { consent, consentDelivery: consent } : {}),
       onPendingUpdates: callLog.setUnspokenUpdates,
