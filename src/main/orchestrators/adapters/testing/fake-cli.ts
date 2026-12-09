@@ -41,8 +41,8 @@ export function fakeCliAgentReportPath(reportPath: string, agentId: string | nul
 }
 
 /**
- * The fake CLI's progress report. It is written before CLI lines go out and
- * before the fake waits, so it can run ahead of a driver but never behind it.
+ * The fake CLI's progress report. It counts at most one line not yet sent, and
+ * is current before the last line of each run and whenever the fake waits.
  */
 export interface FakeCliReport {
   /** The fake's own process id (under a Windows .cmd shim, not the cmd.exe one). */

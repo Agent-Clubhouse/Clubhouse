@@ -215,6 +215,109 @@ describe('committed fixtures', () => {
   });
 });
 
+describe('fake-cli report publication', () => {
+  const tick = (tag: string) => ({ from: 'cli', msg: { method: 'tick', params: { tag: `L:${tag}` } } });
+
+  /**
+   * A replay with a spy preloaded into the fake. The spy logs, in order, each
+   * `consumed` written to the latest report and each tagged line sent, and can
+   * break one send or one publication.
+   */
+  async function spied(faults: { throwAt?: string; exitAt?: string; refuse?: 'latest' | 'sidecar' } = {}) {
+    const fixture = await writeFixture('mixed.jsonl', [
+      header('codex-app-server'),
+      { from: 'client', msg: { id: 1, method: 'initialize' } },
+      tick('a'), tick('b'), tick('c'), tick('d'),
+      { from: 'cli', stderr: 'L:s' },
+      { from: 'cli', raw: 'L:r' },
+      tick('e'),
+      { from: 'client', msg: { method: 'initialized' } },
+      tick('f'),
+    ]);
+    const report = path.join(tmp, 'report.json');
+    const sidecar = `${report}.no-agent.json`;
+    const log = path.join(tmp, 'order.log');
+    const spy = path.join(tmp, 'spy.cjs');
+    const refused = faults.refuse && (faults.refuse === 'latest' ? report : sidecar);
+    await fs.promises.writeFile(spy, `
+      const fs = require('node:fs');
+      const faults = ${JSON.stringify(faults)};
+      const note = (entry) => fs.appendFileSync(${JSON.stringify(log)}, entry + '\\n');
+      const consumed = (file) => JSON.parse(fs.readFileSync(file, 'utf8')).consumed;
+      const rename = fs.renameSync;
+      let refusals = 21; // one whole publication: the first try and its 20 retries
+      fs.renameSync = (from, to) => {
+        if (to === ${JSON.stringify(refused ?? null)} && refusals > 0 && consumed(from) === 8) {
+          refusals--;
+          throw new Error('refused');
+        }
+        rename(from, to);
+        if (to === ${JSON.stringify(report)}) note(consumed(to));
+      };
+      require('node:module').syncBuiltinESMExports();
+      for (const stream of [process.stdout, process.stderr]) {
+        const write = stream.write.bind(stream);
+        stream.write = (chunk, ...rest) => {
+          const tag = /L:(\\w)/.exec(String(chunk))?.[1];
+          if (tag && tag === faults.exitAt) process.exit(9);
+          if (tag && tag === faults.throwAt) throw new Error('send failed');
+          if (tag) note(tag);
+          return write(chunk, ...rest);
+        };
+      }
+    `);
+    return {
+      args: ['--require', spy, FAKE_CLI, '--fake-fixture', fixture, '--fake-report', report],
+      report,
+      sidecar,
+      order: async () => (await fs.promises.readFile(log, 'utf8')).trim().split('\n'),
+    };
+  }
+
+  const messages = [{ id: 1, method: 'initialize' }, { method: 'initialized' }];
+  const readJson = async (file: string) => JSON.parse(await fs.promises.readFile(file, 'utf8'));
+
+  it('skips only the middle of a protocol run, and publishes the last line before sending it', async () => {
+    const { args, order } = await spied();
+    expect((await run(args, messages)).code).toBe(0);
+    const log = await order();
+    const replay = ['0', '2', 'a', 'b', 'c', '5', 'd', '6', 's', '7', 'r', '8', 'e', '10', 'f'];
+    expect(log.slice(0, replay.length)).toEqual(replay);
+    // Then stdin closing and the exit.
+    expect(new Set(log.slice(replay.length))).toEqual(new Set(['10']));
+  });
+
+  it('never counts the unsent rest of a run when the fake dies inside it', async () => {
+    const { args, report } = await spied({ exitAt: 'c' });
+    expect((await run(args, messages)).code).toBe(9);
+    expect(await readJson(report)).toMatchObject({ consumed: 2, complete: false });
+  });
+
+  it('counts the one line whose send threw, and no more', async () => {
+    const { args, report } = await spied({ throwAt: 'c' });
+    expect((await run(args, messages)).code).toBe(1);
+    expect(await readJson(report)).toMatchObject({ consumed: 4, complete: false });
+  });
+
+  it.each(['latest', 'sidecar'] as const)('retries a %s report it could not write once it waits', async (refuse) => {
+    const { args, report, sidecar } = await spied({ refuse });
+    const child = spawn(process.execPath, args, { stdio: ['pipe', 'ignore', 'ignore'], env: { ...process.env, CLUBHOUSE_AGENT_ID: '' } });
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    try {
+      // Only the first message: the fake replays up to `e` and waits, state unchanged.
+      child.stdin.write(JSON.stringify(messages[0]) + '\n');
+      await vi.waitFor(async () => {
+        expect((await readJson(report)).consumed).toBe(8);
+        expect((await readJson(sidecar)).consumed).toBe(8);
+      }, { timeout: 10_000 });
+      child.stdin.end(JSON.stringify(messages[1]) + '\n');
+      expect(await exited).toBe(0);
+    } finally {
+      child.kill();
+    }
+  });
+});
+
 describe('fake-cli', () => {
   const echo = () => writeFixture('echo.jsonl', [
     header('codex-app-server', { cli: { name: 'codex', version: '0.1.0', versionOutput: 'codex-cli 0.1.0' } }),
@@ -237,46 +340,6 @@ describe('fake-cli', () => {
     expect(out.stderr).toContain('warming up');
     const r = JSON.parse(await fs.promises.readFile(report, 'utf8'));
     expect(r).toMatchObject({ complete: true, consumed: 5, total: 5, mismatch: null, argv: ['app-server'] });
-  });
-
-  it('publishes one report for a run of CLI lines, before sending any of them', async () => {
-    const ticks = Array.from({ length: 20 }, (_, n) => ({ from: 'cli', msg: { method: 'tick', params: { n } } }));
-    const fixture = await writeFixture('burst.jsonl', [
-      header('codex-app-server'),
-      { from: 'client', msg: { id: 1, method: 'initialize' } },
-      ...ticks,
-      { from: 'client', msg: { method: 'initialized' } },
-    ]);
-    const report = path.join(tmp, 'report.json');
-    // Preloaded into the fake: logs, in order, each report it publishes and each line it sends.
-    const log = path.join(tmp, 'order.log');
-    const spy = path.join(tmp, 'spy.cjs');
-    await fs.promises.writeFile(spy, `
-      const fs = require('node:fs');
-      const note = (line) => fs.appendFileSync(${JSON.stringify(log)}, line + '\\n');
-      const rename = fs.renameSync;
-      fs.renameSync = (from, to) => {
-        rename(from, to);
-        if (to === ${JSON.stringify(report)}) note(JSON.parse(fs.readFileSync(to, 'utf8')).consumed);
-      };
-      require('node:module').syncBuiltinESMExports();
-      const write = process.stdout.write.bind(process.stdout);
-      process.stdout.write = (chunk, ...rest) => {
-        if (String(chunk).includes('"tick"')) note('sent');
-        return write(chunk, ...rest);
-      };
-    `);
-
-    const out = await run(['--require', spy, FAKE_CLI, '--fake-fixture', fixture, '--fake-report', report], [
-      { id: 1, method: 'initialize' },
-      { method: 'initialized' },
-    ]);
-
-    expect(out.code).toBe(0);
-    const order = (await fs.promises.readFile(log, 'utf8')).trim().split('\n');
-    expect(order.slice(0, 22)).toEqual(['0', '21', ...Array<string>(20).fill('sent')]);
-    // What follows is the last client line, stdin closing and the exit.
-    expect(new Set(order.slice(22))).toEqual(new Set(['22']));
   });
 
   it('exits 3 with a diagnostic when the client sends something else', async () => {

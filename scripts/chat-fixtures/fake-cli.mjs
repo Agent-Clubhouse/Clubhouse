@@ -151,9 +151,10 @@ let published;
 
 /**
  * Publish the report if it changed. Writes are synchronous and slow on Windows,
- * so not every line gets one: replay publishes before sending CLI lines, before
- * waiting (for the client or a recorded gap), on a mismatch or an unexpected
- * message, and on exit. The report never lags what a driver has read.
+ * so a run of protocol messages doesn't get one per line (see replay). The
+ * report counts at most one line that hasn't been sent; inside such a run it
+ * can trail what a driver has read until the run's last line. A destination
+ * that couldn't be written is tried again at the next call.
  */
 function writeReport() {
   if (!opts.report) return;
@@ -387,10 +388,13 @@ async function replay() {
     }
   }
 
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
+  // True while the entry before was a protocol message sent with no wait since.
+  let inRun = false;
+
+  for (const [index, entry] of entries.entries()) {
     const gap = gapBefore(entry);
     if (gap > 0) {
+      inRun = false;
       writeReport();
       await new Promise((resolve) => setTimeout(resolve, gap));
     }
@@ -399,28 +403,28 @@ async function replay() {
     if (entry.from === 'client' || 'msg' in entry) await wire.ready();
 
     if (entry.from === 'cli') {
+      // Count the line before writing it: a driver may kill the CLI the
+      // moment it reads the last line, before this process gets another turn.
+      consume(1);
       if ('exit' in entry) {
-        consume(1);
         finish(entry.exit.code ?? 0);
         return;
       }
-      // The CLI lines that go out together, with no wait between them. A `msg`
-      // joins only a run that is already past wire.ready().
-      const run = [entry];
-      while (i + 1 < entries.length) {
-        const next = entries[i + 1];
-        if (next.from !== 'cli' || 'exit' in next || ('msg' in next && !('msg' in entry)) || gapBefore(next) > 0) break;
-        if (typeof next.t === 'number') lastT = next.t;
-        run.push(next);
-        i++;
+      // An unbroken run of protocol messages publishes before its first and
+      // last lines only. `raw` and `stderr` use other streams: one each.
+      const next = entries[index + 1];
+      const interior = inRun && 'msg' in entry && next?.from === 'cli' && 'msg' in next && gapBefore(next) === 0;
+      if (!interior) writeReport();
+      try {
+        send(entry);
+      } catch (err) {
+        writeReport();
+        throw err;
       }
-      // Count the run before writing it: a driver may kill the CLI the moment
-      // it reads the last line, before this process gets another turn.
-      consume(run.length);
-      writeReport();
-      for (const line of run) send(line);
+      inRun = 'msg' in entry;
       continue;
     }
+    inRun = false;
 
     // Client entry: wait for the driver to send the matching message.
     for (;;) {
