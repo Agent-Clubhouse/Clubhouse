@@ -1113,6 +1113,39 @@ export const IPC = {
     /** Main → the window that owns a call: a RemoteVoiceEventNotice. */
     EVENT: 'voice-remote:event',
   },
+  /**
+   * Experimental group voice calls (#5189), behind voiceGroupCalls. Only the
+   * window that started a call controls it and hears its snapshots. No channel
+   * takes or returns a key; only media offers come from the renderer.
+   */
+  VOICE_GROUP: {
+    /** Renderer → main: the Dispatchers that can join. Answers GroupCallCandidate[] (empty while off). */
+    CANDIDATES: 'voice-group:candidates',
+    /** Renderer → main: (hostIds). Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>. */
+    PREPARE: 'voice-group:prepare',
+    /** Renderer → main: the person backed out of the confirmation. */
+    CANCEL_PREPARED: 'voice-group:cancel-prepared',
+    /** Renderer → main: (consentId, { [hostId]: media offer }). Answers GroupCallResult<GroupCallStartedView>. */
+    START: 'voice-group:start',
+    /** Renderer → main: (legId, media offer). A fresh session for a paused leg. Answers GroupCallResult<string> (the media answer). */
+    REJOIN: 'voice-group:rejoin',
+    /** Renderer → main: (legId). That participant's playback finished. */
+    PLAYBACK_DRAINED: 'voice-group:playback-drained',
+    /** Renderer → main: stop whoever is speaking. */
+    INTERRUPT: 'voice-group:interrupt',
+    /** Renderer → main: (legId). Talk to that participant; it speaks next. */
+    PICK: 'voice-group:pick',
+    /** Renderer → main: (legId, muted). */
+    MUTE: 'voice-group:mute',
+    /** Renderer → main: (legId). End that participant only. */
+    END_LEG: 'voice-group:end-leg',
+    /** Renderer → main: end the call for everyone. */
+    END_ALL: 'voice-group:end-all',
+    /** Renderer → main: the current GroupCallSnapshot, or null. */
+    GET_SNAPSHOT: 'voice-group:get-snapshot',
+    /** Main → the window that started the call: a GroupCallSnapshot. */
+    SNAPSHOT: 'voice-group:snapshot',
+  },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',
     VALIDATE_ROOT: 'goobers:validate-root',

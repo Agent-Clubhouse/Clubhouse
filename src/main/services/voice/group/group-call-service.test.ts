@@ -1,0 +1,145 @@
+/**
+ * The group call service's production wiring (#5189), with every collaborator
+ * faked: no backend is reached and nothing is billed. Pins INFO 1 from #5325:
+ * the real host bridge runs with no consent arbiter, end-call handler or call
+ * log, and a settings change ends a call once its flag is off.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeVoiceBackend, fakeInfo, fakeOffer } from '../../../../../test/fake-voice-backend';
+
+const h = vi.hoisted(() => ({
+  enabled: true,
+  dispatcherOn: true,
+  disclosure: true,
+  otherBusy: false,
+  reserved: false,
+  backend: null as unknown,
+  bridgeOptions: [] as unknown[],
+  stopSample: vi.fn(async () => undefined),
+}));
+
+vi.mock('./group-call-flag', () => ({ isVoiceGroupCallsEnabled: () => h.enabled }));
+vi.mock('../dispatcher-port', () => ({
+  createDispatcherPort: () => ({ available: () => h.dispatcherOn, displayName: () => 'Atlas' }),
+}));
+vi.mock('../dispatcher-bridge', () => ({
+  VoiceDispatcherBridge: class {
+    constructor(_session: unknown, _port: unknown, options: unknown) { h.bridgeOptions.push(options); }
+    stop = vi.fn(async () => undefined);
+  },
+}));
+vi.mock('../disclosure', () => ({ isVoiceDisclosureAccepted: () => h.disclosure }));
+vi.mock('../voice-backends', () => ({
+  selectedVoiceBackend: () => h.backend,
+  selectedVoice: () => 'gpt-live-voice-b',
+  disclosureContextForBackend: () => ({}),
+}));
+vi.mock('../voice-busy', () => ({ isOtherVoiceBusy: () => h.otherBusy }));
+vi.mock('../voice-preview', () => ({ stopVoiceSample: h.stopSample }));
+vi.mock('../voice-reservation', () => ({
+  reserveVoiceCall: () => {
+    if (h.reserved) return null;
+    h.reserved = true;
+    return () => { h.reserved = false; };
+  },
+}));
+vi.mock('../voice-instructions', () => ({ voiceInstructions: (_info: unknown, name: string) => `rules for ${name}` }));
+vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
+
+import {
+  LOCAL_GROUP_HOST_ID, _setGroupCallDepsForTesting, groupCallCoordinator, onGroupCallSettingsChanged,
+} from './group-call-service';
+
+let backend: FakeVoiceBackend;
+
+beforeEach(() => {
+  Object.assign(h, { enabled: true, dispatcherOn: true, disclosure: true, otherBusy: false, reserved: false, bridgeOptions: [] });
+  h.stopSample.mockClear();
+  backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
+  h.backend = backend;
+  _setGroupCallDepsForTesting();
+});
+
+async function start() {
+  const c = groupCallCoordinator();
+  const consent = c.prepare([LOCAL_GROUP_HOST_ID]);
+  return c.start(consent.id, { [LOCAL_GROUP_HOST_ID]: fakeOffer('x') });
+}
+
+describe('group call service', () => {
+  it('offers this computer\'s Dispatcher on its selected backend and voice', () => {
+    expect(groupCallCoordinator().candidates()).toEqual([expect.objectContaining({
+      hostId: LOCAL_GROUP_HOST_ID, label: 'Atlas', providerId: 'gpt-live', voice: 'gpt-live-voice-b',
+    })]);
+  });
+
+  it('offers nothing while the Dispatcher is off or the provider disclosure is not accepted', () => {
+    h.dispatcherOn = false;
+    expect(groupCallCoordinator().candidates()).toEqual([]);
+    h.dispatcherOn = true;
+    h.disclosure = false;
+    expect(groupCallCoordinator().candidates()).toEqual([]);
+  });
+
+  it('INFO 1: runs the real bridge with no consent arbiter, end-call handler or call log', async () => {
+    await start();
+    expect(backend.last.settings).toMatchObject({ voice: 'gpt-live-voice-b', instructions: 'rules for Atlas' });
+    expect(h.bridgeOptions).toHaveLength(1);
+    const options = h.bridgeOptions[0] as Record<string, unknown>;
+    expect(Object.keys(options).sort()).toEqual(['supportsAnnounce', 'supportsCancelSpeech']);
+  });
+
+  it('holds the one voice slot, stops a playing sample, and refuses while another voice call is on', async () => {
+    await start();
+    expect(h.reserved).toBe(true);
+    expect(h.stopSample).toHaveBeenCalledTimes(1);
+    await groupCallCoordinator().endAll();
+    expect(h.reserved).toBe(false);
+
+    h.otherBusy = true;
+    await expect(start()).rejects.toMatchObject({ code: 'busy' });
+    expect(backend.sessions).toHaveLength(1);
+  });
+
+  it('INFO 1: a settings change ends the call once group calls are off, and is a no-op before any call', async () => {
+    await expect(onGroupCallSettingsChanged()).resolves.toBeUndefined();
+    await start();
+    await onGroupCallSettingsChanged();
+    expect(backend.last.isClosed).toBe(false);
+    h.enabled = false;
+    await onGroupCallSettingsChanged();
+    expect(backend.last.isClosed).toBe(true);
+    expect(groupCallCoordinator().snapshot()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
+  });
+});
+
+describe('review of #5345: admission drains first', () => {
+  it('waits for a playing sample to drain before opening a group backend', async () => {
+    let drained!: () => void;
+    h.stopSample.mockImplementationOnce(() => new Promise<void>((resolve) => { drained = resolve; }));
+    const starting = start();
+    await vi.waitFor(() => expect(h.stopSample).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(backend.sessions).toHaveLength(0);
+    drained();
+    await starting;
+    expect(backend.sessions).toHaveLength(1);
+    await groupCallCoordinator().endAll();
+  });
+
+  it('a call ended while the sample drains opens nothing, and frees the slot only after the drain', async () => {
+    let drained!: () => void;
+    h.stopSample.mockImplementationOnce(() => new Promise<void>((resolve) => { drained = resolve; }));
+    const starting = start();
+    await vi.waitFor(() => expect(h.stopSample).toHaveBeenCalled());
+    const ending = groupCallCoordinator().endAll();
+    await Promise.resolve();
+    expect(h.reserved).toBe(true);
+    drained();
+    const result = await starting;
+    await ending;
+    expect(result.legs.every((l) => l.failed)).toBe(true);
+    expect(backend.sessions).toHaveLength(0);
+    expect(h.reserved).toBe(false);
+  });
+});

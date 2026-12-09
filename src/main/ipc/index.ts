@@ -26,6 +26,7 @@ import { registerSettingsHandlers } from './settings-handlers';
 import { registerGoobersHandlers } from './goobers-handlers';
 import { registerVoiceHandlers } from './voice-handlers';
 import { registerVoiceRemoteHandlers } from './voice-remote-handlers';
+import { registerVoiceGroupHandlers } from './voice-group-handlers';
 import { registerTelemetrySettingsHandlers } from './telemetry-settings-handlers';
 import { registerFeedbackHandlers } from './feedback-handlers';
 import { registerDispatcherHandlers } from './dispatcher-handlers';
@@ -115,6 +116,7 @@ export function registerAllHandlers(): void {
   registerGoobersHandlers();
   registerVoiceHandlers();
   registerVoiceRemoteHandlers();
+  registerVoiceGroupHandlers();
   registerTelemetrySettingsHandlers();
   registerFeedbackHandlers();
 

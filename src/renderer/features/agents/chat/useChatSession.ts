@@ -138,12 +138,7 @@ export function useChatDraft(agentId: string): [string, (text: string) => void] 
   return [text, set];
 }
 
-/**
- * Every chat view reads only the end of the transcript, its last this many
- * events; "Show earlier" loads the rest (#4463). A jump to something older
- * (Show in session, a subagent) loads the rest first.
- */
-export const CHAT_TRANSCRIPT_TAIL = 1500;
+export { CHAT_TRANSCRIPT_TAIL } from '../../../stores/chatTranscriptTail';
 
 export function useChatState(agentId: string): ChatViewState | undefined {
   return useChatStore((s) => s.agents[agentId]);

@@ -102,3 +102,20 @@ export interface GroupCallSnapshot {
   /** Seconds left before the cap ends the call. */
   remainingS: number;
 }
+
+/** Why a group call request was refused. Fixed codes; messages are fixed text. */
+export const GROUP_CALL_ERROR_CODES = [
+  'off', 'busy', 'too_many', 'unknown_host', 'no_consent', 'consent_changed', 'bad_media', 'not_active', 'not_paused', 'not_owner', 'failed',
+] as const;
+export type GroupCallErrorCode = (typeof GROUP_CALL_ERROR_CODES)[number];
+
+export type GroupCallResult<T> = { ok: true; value: T } | { ok: false; code: GroupCallErrorCode; message: string };
+
+/** What a started call answers: each leg's id and media answer, or that it could not connect. */
+export interface GroupCallStartedView {
+  callId: string;
+  legs: Array<{ id: string; hostId: string; answerSdp?: string; failed?: true }>;
+}
+
+/** The most media offers one start takes: one per participant. */
+export const GROUP_CALL_MAX_OFFERS = GROUP_CALL_MAX_PARTICIPANTS;

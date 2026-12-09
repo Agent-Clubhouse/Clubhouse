@@ -81,6 +81,8 @@ export async function runExperimentalSettingsFollowUps(): Promise<void> {
   await followUp('voice', async () => (await import('../services/voice/voice-session-service')).onVoiceSettingsChanged());
   // Paired-device calls are checked now too: "Allow calls from paired devices" may have been turned off.
   await followUp('voice-paired', async () => (await import('../services/annex-voice-lifecycle')).recheckAnnexVoice());
+  // A group call ends if voice or group calls were turned off (a no-op when no group call was ever made).
+  await followUp('voice-group', async () => (await import('../services/voice/group/group-call-service')).onGroupCallSettingsChanged());
   await followUp('voice-flag', () => broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED, experimentalSettings.getSettings()[VOICE_DISPATCHER_FLAG] === true));
 }
 
