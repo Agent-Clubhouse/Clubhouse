@@ -507,7 +507,7 @@ it('retains expired turn-end notices and blocks automatic replay after ambiguous
   dev.state = 'running';
   dev.sendMessage.mockResolvedValueOnce({ delivery: 'queued' });
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
-  const droppedOpts = dev.sendMessage.mock.calls.at(-1)![1] as { actionQueue: { onSettled: (s: string) => void } };
+  const droppedOpts = (dev.sendMessage.mock.calls.at(-1) as unknown[])[1] as { actionQueue: { onSettled: (s: string) => void } };
   droppedOpts.actionQueue.onSettled('dropped');
   dev.state = 'idle';
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
