@@ -22,7 +22,7 @@ import { satellitePrefix } from './remoteProjectStore';
 import { onRemoteChatEvent, onSatelliteSnapshot, useAnnexClientStore } from './annexClientStore';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
-import { COMPACTION_SETTLED, COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES, coalesceUpdateContent, parseRoutedText } from '../../shared/chat';
+import { COMPACTION_SETTLED, COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES, coalesceUpdateContent, isFencedAfterDeliveryUnknown, normalizeQueueTransition, parseRoutedText } from '../../shared/chat';
 import { VOICE_CALL_CARD_CODE } from '../../shared/chat/events';
 import type {
   AvailableCommand,
@@ -78,10 +78,11 @@ export interface UserMessageItem extends ChatItemBase {
   routed?: RoutedMessagePart[];
   /**
    * Left a queue without word that it got through: `sending` while the runtime
-   * sends it, `not_delivered` once the send failed or the session ended first.
-   * Absent for every other message.
+   * sends it, `not_delivered` once the send failed or the session ended first,
+   * `delivery_unknown` when the runtime can't tell whether it reached the agent
+   * (terminal: no later status changes it, #5187). Absent for every other message.
    */
-  sendState?: 'sending' | 'not_delivered';
+  sendState?: 'sending' | 'not_delivered' | 'delivery_unknown';
 }
 
 export interface AgentMessageItem extends ChatItemBase {
@@ -894,14 +895,26 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
     }
 
     case 'queue_state': {
-      const { queuedMessageIds, transition: { messageIds, status } } = event.data;
+      const { queuedMessageIds } = event.data;
+      // An older peer's form of a terminal unknown (`failed` + reason) folds as the unknown it is (#5187).
+      const { messageIds, status } = normalizeQueueTransition(event.data.transition);
       const named = new Set([...queuedMessageIds, ...messageIds]);
       const transitioned = new Set(messageIds);
+      // Fence: a message already `delivery_unknown` never goes back to sending, delivered or failed.
+      if (isFencedAfterDeliveryUnknown(status)) {
+        someLiveItem(state.items, (i) => {
+          if (i.kind === 'user_message' && i.sendState === 'delivery_unknown') transitioned.delete(i.messageId);
+          return false;
+        });
+      }
       const queued = state.queued.map((q) => (named.has(q.messageId) ? { ...q, runtimeOwned: true } : q));
       if (status === 'queued') return { ...state, queued };
       const remaining = queued.filter((q) => !transitioned.has(q.messageId));
       if (status === 'removed') return { ...state, queued: remaining };
-      const sendState = status === 'delivered' ? undefined : status === 'failed' ? 'not_delivered' : 'sending';
+      if (transitioned.size === 0) return { ...state, queued };
+      const sendState = status === 'delivered' ? undefined
+        : status === 'failed' ? 'not_delivered'
+          : status === 'delivery_unknown' ? 'delivery_unknown' : 'sending';
       // The row normally left at `dispatching`: a later status only updates it.
       const items = mapLiveItems(state.items, (i): ChatItem => {
         if (i.kind !== 'user_message' || !i.sendState || !transitioned.has(i.messageId)) return i;

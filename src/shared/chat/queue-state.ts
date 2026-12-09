@@ -19,8 +19,8 @@
  *   validator only knows the older statuses accepts it. A current receiver maps
  *   it back (`normalizeQueueTransition`). An older peer that ignores the reason
  *   shows a plain failure: that is a compatibility limit, not a safe unknown
- *   receipt. `failed` never means delivered, and nothing in Clubhouse resends a
- *   queue message because it failed.
+ *   receipt. `failed` never means delivered, and the desktop runtime and chat
+ *   store never resend a queue message because it failed.
  */
 import type { ChatEvent, ChatEventDataMap, QueueTransitionStatus } from './events';
 

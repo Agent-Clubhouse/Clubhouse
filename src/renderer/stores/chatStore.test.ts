@@ -664,6 +664,78 @@ describe('reduceChatEvent', () => {
         expect(users(s)).toEqual([]);
       });
 
+      describe('delivery_unknown (#5187)', () => {
+        const unknownWire = (id: string, left: string[] = []) =>
+          ev('queue_state', { queuedMessageIds: left, transition: { messageIds: [id], status: 'failed', reason: 'delivery_unknown' } });
+
+        it('is terminal: later queued, dispatching, delivered and failed for the id are ignored', () => {
+          let s = fold([sessionStarted(ev), ...held('q1', 'q2'), transition('dispatching', 'q1', ['q2']), transition('delivery_unknown', 'q1', ['q2'])]);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+          s = fold([
+            transition('queued', 'q1', ['q1', 'q2']),
+            transition('dispatching', 'q1', ['q2']),
+            transition('delivered', 'q1', ['q2']),
+            transition('failed', 'q1', ['q2']),
+            ev('turn_started', { trigger: 'prompt' }, { turnId: 't2' }),
+            ev('turn_ended', { stopReason: 'end_turn' }, { turnId: 't2' }),
+            ev('session_ended', { reason: 'process_exit' }),
+          ], s);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown'], ['q2', 'not_delivered']]);
+        });
+
+        it('takes a row still in the queue straight to unknown', () => {
+          const s = fold([sessionStarted(ev), ...held('q1', 'q2'), transition('delivery_unknown', 'q1', ['q2'])]);
+          expect(s.queued.map((q) => q.messageId)).toEqual(['q2']);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+        });
+
+        it('still lets removal and clearing through', () => {
+          const s = fold([
+            sessionStarted(ev), ...held('q1', 'q2'),
+            transition('delivery_unknown', 'q1', ['q2']),
+            ev('queue_state', { queuedMessageIds: [], transition: { messageIds: ['q1', 'q2'], status: 'removed' } }),
+          ]);
+          expect(s.queued).toEqual([]);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+        });
+
+        it('folds the older-peer wire form (failed + reason) as unknown, with the same fence', () => {
+          const s = fold([
+            sessionStarted(ev), ...held('q1'),
+            transition('dispatching', 'q1'),
+            unknownWire('q1'),
+            transition('delivered', 'q1'),
+            ev('turn_started', { trigger: 'prompt' }, { turnId: 't2' }),
+          ]);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+        });
+
+        it('an older peer that ignores the reason shows a plain failure: never delivered, never queued or sent again', () => {
+          // What a peer from before #5187 folds: the wire form without the reason it doesn't read.
+          const s = fold([
+            sessionStarted(ev), ...held('q1'),
+            transition('dispatching', 'q1'),
+            transition('failed', 'q1'),
+            ev('turn_started', { trigger: 'prompt' }, { turnId: 't2' }),
+            ev('turn_ended', { stopReason: 'end_turn' }, { turnId: 't2' }),
+          ]);
+          expect(s.queued).toEqual([]);
+          expect(users(s).map((u) => [u.messageId, u.sendState, u.turnId])).toEqual([['q1', 'not_delivered', undefined]]);
+        });
+
+        it('replays from a persisted transcript as terminal, in one fold or event by event', () => {
+          const transcript = [
+            sessionStarted(ev), ...held('q1'),
+            transition('dispatching', 'q1'),
+            transition('delivery_unknown', 'q1'),
+            transition('delivered', 'q1'),
+          ];
+          const whole = fold(transcript);
+          const stepped = transcript.reduce<ChatViewState | undefined>((acc, e) => fold([e], acc), undefined)!;
+          for (const s of [whole, stepped]) expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+        });
+      });
+
       it('keeps a merged row whole through dispatching', () => {
         const s = fold([
           sessionStarted(ev),

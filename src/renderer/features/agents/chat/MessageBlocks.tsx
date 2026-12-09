@@ -162,7 +162,8 @@ export function CopyButton({ text, label }: { text: () => string; label: string 
 
 function metaLabels(item: UserMessageItem): string[] {
   const label = SOURCE_LABELS[item.source];
-  return [label, item.delivery === 'steer' ? 'Steered into the running turn' : null, item.sendState === 'not_delivered' ? 'Not delivered' : null].filter((l): l is string => !!l);
+  const sendLabel = item.sendState === 'not_delivered' ? 'Not delivered' : item.sendState === 'delivery_unknown' ? 'Delivery unknown' : null;
+  return [label, item.delivery === 'steer' ? 'Steered into the running turn' : null, sendLabel].filter((l): l is string => !!l);
 }
 
 /**

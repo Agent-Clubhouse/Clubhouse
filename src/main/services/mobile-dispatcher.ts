@@ -195,5 +195,6 @@ export function phoneChatEvent(event: ChatEvent): ChatEvent | null {
 /** An agent's chat history as Annex pages it: the Dispatcher's as its group chat shows it, every other agent's whole. */
 export function phoneChatEvents(agentId: string, events: ChatEvent[]): ChatEvent[] {
   const ctx = groupChatContextFor(agentId);
-  return (ctx ? groupChatEvents(events, ctx) : events).map(queueStateEventForWire);
+  const shown = ctx ? groupChatEvents(events, ctx) : events;
+  return shown.some((e) => queueStateEventForWire(e) !== e) ? shown.map(queueStateEventForWire) : shown;
 }
