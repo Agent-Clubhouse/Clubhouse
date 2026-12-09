@@ -1601,7 +1601,7 @@ describe('nothing leaves but the call', () => {
     await caught(call.session.attach());
     sync(() => call.session.answer(PROVIDER_TEXT, PROVIDER_TEXT, 'final'));
     delegate(call, 'call_1');
-    call.socket.takes = 1;
+    call.socket.takes = call.socket.sent.length + 1;
     sync(() => call.session.answer('call_1', PROVIDER_TEXT, 'final'));
     sync(() => call.session.answer('call_1', PROVIDER_TEXT, 'final'));
     const sent = await attachedCall();
