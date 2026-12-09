@@ -102,7 +102,9 @@ import {
   VOICE_DISPATCHER_FLAG,
   formatVoiceProviderPricing,
   formatVoiceUsage,
+  isVoiceAzureConfigUpdate,
   isVoiceUsageToday,
+  normalizeAzureTenantId,
   normalizeAzureVoiceEndpoint,
 } from '../../../shared/voice';
 import {
@@ -111,6 +113,7 @@ import {
   _setAzureCliExecForTesting,
   _setAzureCliResolverForTesting,
   azureCliExtraPaths,
+  azureCliTokenArgs,
   fetchAzureCliAccessToken,
 } from '../../util/azure-cli-token';
 import { _resetVoiceSettingsForTesting, readVoiceChoices } from './voice-settings';
@@ -140,7 +143,7 @@ import {
   readAzureVoiceConfig,
   resolveAzureEntraCredential,
 } from './azure-voice-wiring';
-import { _resetVoiceDataPortsForTesting } from './voice-data-port';
+import { _resetVoiceDataPortsForTesting, claimVoiceDataPort, createVoiceDataPort } from './voice-data-port';
 import { VoiceUsageMeter, readVoiceUsageToday } from './usage';
 import {
   VoiceServiceError,
@@ -695,5 +698,84 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     const started = await gptStarting;
     expect(started.sessionId).toBe('gpt_inflight_azure_off');
     await stopVoiceSession('stopped');
+  });
+});
+
+describe('9. Optional tenant ID (#5306)', () => {
+  const TENANT = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const savedTenant = () => voiceSettingsState().providers.find((p) => p.id === AZURE_VOICE_LIVE_PROVIDER_ID)?.azureTenantId;
+
+  beforeEach(() => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+  });
+
+  it('accepts only a GUID or nothing', () => {
+    expect(normalizeAzureTenantId(` ${TENANT.toUpperCase()} `)).toBe(TENANT);
+    expect(normalizeAzureTenantId('  ')).toBe('');
+    for (const bad of ['contoso.onmicrosoft.com', `${TENANT} --debug`, '$(whoami)', TENANT.slice(1), undefined]) {
+      expect(normalizeAzureTenantId(bad), String(bad)).toBeNull();
+    }
+    expect(isVoiceAzureConfigUpdate({ endpoint: ENDPOINT_1, tenantId: TENANT })).toBe(true);
+    expect(isVoiceAzureConfigUpdate({ endpoint: ENDPOINT_1, tenantId: 5 })).toBe(false);
+    expect(isVoiceAzureConfigUpdate({ endpoint: ENDPOINT_1, subscription: TENANT })).toBe(false);
+  });
+
+  it('adds --tenant only when one is set, and never puts anything else in argv', async () => {
+    expect(azureCliTokenArgs()).toEqual([...AZURE_CLI_TOKEN_ARGS]);
+    expect(azureCliTokenArgs('')).toEqual([...AZURE_CLI_TOKEN_ARGS]);
+    expect(azureCliTokenArgs(TENANT)).toEqual([...AZURE_CLI_TOKEN_ARGS, '--tenant', TENANT]);
+    const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_TOKEN }));
+    _setAzureCliExecForTesting(execSpy);
+    expect(await fetchAzureCliAccessToken(`${TENANT} --debug`)).toEqual({ ok: false, code: 'exec_failed' });
+    expect(execSpy).not.toHaveBeenCalled();
+  });
+
+  it('round-trips the tenant and requests the token for it, never running account set', async () => {
+    const calls: string[][] = [];
+    _setAzureCliExecForTesting(async (_file, args) => {
+      calls.push([...args]);
+      return JSON.stringify({ accessToken: FAKE_TOKEN });
+    });
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1, tenantId: TENANT.toUpperCase() });
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    // A save that doesn't mention the tenant leaves it alone.
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_2 });
+    _resetVoiceSettingsForTesting();
+    expect(readVoiceChoices()).toMatchObject({ azureEndpoint: ENDPOINT_2, azureTenantId: TENANT });
+    expect(savedTenant()).toBe(TENANT);
+    await resolveAzureEntraCredential();
+
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_2, tenantId: '' });
+    expect(readVoiceChoices().azureTenantId).toBeUndefined();
+    expect(savedTenant()).toBeUndefined();
+    await resolveAzureEntraCredential();
+
+    expect(calls).toEqual([[...AZURE_CLI_TOKEN_ARGS, '--tenant', TENANT], [...AZURE_CLI_TOKEN_ARGS]]);
+    expect(calls.some((args) => args.includes('set'))).toBe(false);
+    expect(JSON.stringify([...h.disk.values(), h.appLogCalls])).not.toContain('AZURETESTLEAKSENTINEL');
+  });
+
+  it('saves neither value when the tenant is not a GUID', async () => {
+    await expect(saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1, tenantId: 'contoso' })).rejects.toThrow(/GUID/);
+    expect(h.disk.size).toBe(0);
+  });
+
+  it('says to az login --tenant when that tenant has no session, and forgets that result for a new tenant', async () => {
+    _setAzureCliExecForTesting(async () => { throw new Error(`AADSTS ${FAKE_TOKEN}`); });
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1, tenantId: TENANT });
+    const { portId } = createVoiceDataPort({ senderId: 1, windowId: 1, isDestroyed: () => false, sendFrame: vi.fn(), sendClose: vi.fn() });
+    expect(claimVoiceDataPort(portId, { senderId: 1, windowId: 1 }, OFFER_NO_PORT.offerSdp)).toBe(true);
+    const refused = await azureVoiceLiveBackend
+      .create({ ...OFFER_NO_PORT, dataPortId: portId }, { instructions: 'x', voice: 'en-US-AvaNeural', idleTimeoutS: 60 })
+      .then(() => null, (err: unknown) => err as AzureVoiceLiveError);
+    expect(refused).toBeInstanceOf(AzureVoiceLiveError);
+    expect(refused?.code).toBe('no_key');
+    expect(refused?.message).toContain(`Run az login --tenant ${TENANT}`);
+    expect(refused?.message).not.toContain('AZURETESTLEAKSENTINEL');
+    expect(JSON.stringify(h.appLogCalls)).not.toContain('AZURETESTLEAKSENTINEL');
+
+    expect(await checkAzureVoiceSignInAgain()).toBe('sign_in_required');
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1, tenantId: '' });
+    expect(voiceSettingsState().providers.find((p) => p.id === AZURE_VOICE_LIVE_PROVIDER_ID)?.azureAuthStatus).toBe('ready');
   });
 });

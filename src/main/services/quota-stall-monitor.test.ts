@@ -696,6 +696,111 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
   });
 });
 
+describe('quota reset seen first by a session event (#5294)', () => {
+  const OLD_RESET = 1_797_180_003_000;
+  const NEW_RESET = 1_797_390_523_000;
+  const BEFORE = Date.parse('2026-12-09T02:31:38.184Z');
+  const AFTER = Date.parse('2026-12-09T03:14:46.419Z');
+  const usage = (utilization: number, resetsAt: number) => H.chatListener!({
+    v: 2, type: 'usage', agentId: 'a-codex', sessionId: 's1', seq: 1, ts: Date.now(),
+    data: { scope: 'session', limits: [{ window: 'week', utilization, resetsAt }] },
+  });
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(200);
+    await flushQuotaStallAlerts();
+  };
+
+  it('the old window at 100% then a new window at 0% notifies and alerts nothing new, and re-arms', async () => {
+    vi.setSystemTime(BEFORE);
+    H.providers.set('codex-cli', {
+      readPlanQuota: async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 100, resetsAt: OLD_RESET, limitReached: true, asOf: Date.now() }] }),
+    });
+    H.registrations.set('a-codex', { projectPath: '/repo', orchestrator: 'codex-cli', runtime: 'chat' });
+    const h = createHarness();
+    _setQuotaStallMonitorDepsForTesting({
+      now: () => Date.now(),
+      selfMachine: () => ({ id: 'fp-self', name: 'Studio' }),
+      runningLocalDurableAgents: () => [{ id: 'a-codex', name: 'Codex-Agent', provider: 'codex-cli' }],
+      peekProviderQuota,
+      isSyntheticQuotaReset,
+      onProviderQuotaSignal,
+      onAppEvent: () => () => {},
+      publishAppEvent: () => {},
+      onRemoteHelperRoutingRead: () => () => {},
+      dispatcherEnabled: () => true,
+      dispatcherAgentId: () => 'disp-1',
+      dispatcherInboxId: (id) => id,
+      dispatcherDisplayName: () => 'Dispatcher',
+      deliverToDispatcher: async (req) => { h.delivered.push(req); return { delivered: true, woke: false }; },
+      noteBackgroundWork: vi.fn(),
+      clearBackgroundWork: vi.fn(),
+      isFollowingLead: () => false,
+      getAutoBudgetSetting: () => undefined,
+      getNotificationSettings: () => ({ enabled: true, playSound: true }),
+      sendNotification: (title, body, silent) => { h.notifications.push({ title, body, silent }); },
+      recordQuotaAlertTelemetry: () => {},
+    });
+    const stop = watchSessionQuota();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    try {
+      await readProviderQuota('codex-cli');
+      await settle();
+      expect(h.notifications).toHaveLength(1);
+      expect(h.delivered).toHaveLength(1);
+
+      vi.setSystemTime(AFTER);
+      usage(0, NEW_RESET);
+      usage(1, OLD_RESET);
+      await settle();
+      expect(h.notifications).toHaveLength(1);
+      expect(h.delivered).toHaveLength(1);
+      expect(getActiveQuotaStallAlerts(Date.now())).toEqual([]);
+      expect(peekProviderQuota('codex-cli')).toMatchObject({ state: 'known', weekly: { usedPercent: 0 } });
+
+      // The new window filling up is a new alert, to the person and the Dispatcher.
+      usage(0.97, NEW_RESET);
+      await settle();
+      expect(h.notifications).toHaveLength(2);
+      expect(h.delivered).toHaveLength(2);
+      expect(parseBatch(h.delivered[1].text).alerts[0]).toMatchObject({ state: 'near_limit', usedPercent: 97 });
+    } finally {
+      stop();
+    }
+  });
+
+  const view = (usedPercent: number): QuotaView => ({
+    state: usedPercent >= 95 ? 'near_limit' : 'known',
+    source: 'session_event',
+    asOf: new Date(BASE_NOW).toISOString(),
+    limitingWindow: 'weekly',
+    resetsAt: IN_7D_ISO,
+    weekly: { usedPercent, resetsAt: IN_7D_ISO },
+  });
+
+  it('re-arms the desktop notification when usage drops under an unchanged reset time', () => {
+    const h = createHarness();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    for (const percent of [97, 0, 97]) {
+      h.setQuota('codex-cli', view(percent));
+      h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'session_event', now: BASE_NOW });
+    }
+    expect(h.notifications).toHaveLength(2);
+  });
+
+  it('does not deliver a queued alert that a newer reading has overtaken', async () => {
+    const h = createHarness();
+    h.setAgents([{ id: 'codex-1', name: 'Codex-Agent', provider: 'codex-cli' }]);
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    for (const percent of [97, 0]) {
+      h.setQuota('codex-cli', view(percent));
+      h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'session_event', now: BASE_NOW });
+    }
+    await settle();
+    expect(h.delivered).toHaveLength(0);
+    expect(getActiveQuotaStallAlerts(BASE_NOW)).toEqual([]);
+  });
+});
+
 describe('regression tests for #4820 review blockers', () => {
   const twoWindowView = (fivePercent: number, weekPercent = 40): QuotaView => ({
     state: fivePercent >= 95 || weekPercent >= 95 ? 'near_limit' : 'known',

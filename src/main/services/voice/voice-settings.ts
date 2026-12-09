@@ -6,7 +6,7 @@
  * available provider and that provider's default voice.
  */
 import { createSettingsStore } from '../settings-store';
-import { normalizeAzureVoiceEndpoint } from '../../../shared/voice';
+import { normalizeAzureTenantId, normalizeAzureVoiceEndpoint } from '../../../shared/voice';
 
 export interface VoiceChoices {
   /** The chosen provider's id, or '' for none chosen. */
@@ -15,6 +15,8 @@ export interface VoiceChoices {
   voices: Record<string, string>;
   /** Non-secret Azure Foundry resource endpoint (`https://<resource>.<host>`), or '' when unset. */
   azureEndpoint?: string;
+  /** Optional tenant ID (GUID) the Azure token is requested for. */
+  azureTenantId?: string;
 }
 
 const PROVIDER_TOKEN = /^[a-z0-9_-]{1,64}$/;
@@ -31,10 +33,12 @@ function clean(raw: Record<string, unknown>): VoiceChoices {
     }
   }
   const normalizedEndpoint = typeof raw.azureEndpoint === 'string' ? normalizeAzureVoiceEndpoint(raw.azureEndpoint) : null;
+  const tenantId = normalizeAzureTenantId(raw.azureTenantId);
   return {
     provider,
     voices: Object.fromEntries(kept),
     ...(normalizedEndpoint ? { azureEndpoint: normalizedEndpoint } : {}),
+    ...(tenantId ? { azureTenantId: tenantId } : {}),
   };
 }
 
@@ -59,6 +63,7 @@ export function readVoiceChoices(): VoiceChoices {
     provider: saved.provider,
     voices: { ...saved.voices },
     ...(saved.azureEndpoint ? { azureEndpoint: saved.azureEndpoint } : {}),
+    ...(saved.azureTenantId ? { azureTenantId: saved.azureTenantId } : {}),
   };
 }
 
@@ -70,23 +75,33 @@ export async function saveVoiceChoice(provider: string, voice?: string): Promise
     provider,
     voices: voice === undefined ? current.voices : Object.fromEntries([...others, [provider, voice]]),
     ...(current.azureEndpoint ? { azureEndpoint: current.azureEndpoint } : {}),
+    ...(current.azureTenantId ? { azureTenantId: current.azureTenantId } : {}),
   });
   await disk().save(next);
   return next;
 }
 
-/** Save the validated non-secret Azure Foundry resource endpoint (or clear it with ''). */
-export async function saveAzureVoiceEndpoint(endpoint: string): Promise<VoiceChoices> {
+/**
+ * Save the validated non-secret Azure Foundry resource endpoint (or clear it
+ * with ''), and the tenant ID when given ('' clears it). Nothing is saved if
+ * either is invalid.
+ */
+export async function saveAzureVoiceEndpoint(endpoint: string, tenantId?: string): Promise<VoiceChoices> {
   const trimmed = endpoint.trim();
   const normalized = trimmed === '' ? '' : normalizeAzureVoiceEndpoint(trimmed);
   if (trimmed !== '' && !normalized) {
     throw new Error('Enter a valid https Azure Foundry resource endpoint (e.g. https://<your-resource>.cognitiveservices.azure.com).');
   }
   const current = readVoiceChoices();
+  const tenant = tenantId === undefined ? current.azureTenantId ?? '' : normalizeAzureTenantId(tenantId);
+  if (tenant === null) {
+    throw new Error('Enter the tenant ID as a GUID (00000000-0000-0000-0000-000000000000), or leave it empty.');
+  }
   const next = clean({
     provider: current.provider,
     voices: current.voices,
     ...(normalized ? { azureEndpoint: normalized } : {}),
+    ...(tenant ? { azureTenantId: tenant } : {}),
   });
   await disk().save(next);
   return next;

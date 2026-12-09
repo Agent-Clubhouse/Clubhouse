@@ -13,6 +13,7 @@ import {
   formatVoiceProviderPricing,
   formatVoiceUsage,
   isVoiceUsageToday,
+  normalizeAzureTenantId,
   normalizeAzureVoiceEndpoint,
   type VoiceDisclosureBinding,
   type VoiceDisclosurePrompt,
@@ -71,6 +72,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const [reviewing, setReviewing] = useState(false);
   const [reviewPrompt, setReviewPrompt] = useState<VoiceDisclosurePrompt | null>(null);
   const [azureEndpointDraft, setAzureEndpointDraft] = useState('');
+  const [azureTenantDraft, setAzureTenantDraft] = useState('');
   const [azureConfigError, setAzureConfigError] = useState<string | null>(null);
   const [sample, setSample] = useState<PlayingSample | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
@@ -81,11 +83,14 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const live = useRef(true);
   const listId = useId();
   const endpointId = useId();
+  const tenantInputId = useId();
   const platform = window.clubhouse.platform;
 
   const syncAzureDraft = (next: VoiceSettingsState) => {
     const azure = next.providers.find((p) => p.id === AZURE_VOICE_LIVE_PROVIDER_ID);
-    if (azure) setAzureEndpointDraft(azure.azureEndpoint ?? '');
+    if (!azure) return;
+    setAzureEndpointDraft(azure.azureEndpoint ?? '');
+    setAzureTenantDraft(azure.azureTenantId ?? '');
   };
 
   const reload = async () => {
@@ -162,11 +167,16 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       setAzureConfigError('Enter a valid https Azure Foundry resource endpoint (e.g. https://<your-resource>.cognitiveservices.azure.com).');
       return;
     }
+    const tenantId = normalizeAzureTenantId(azureTenantDraft);
+    if (tenantId === null) {
+      setAzureConfigError('Enter the tenant ID as a GUID (00000000-0000-0000-0000-000000000000), or leave it empty.');
+      return;
+    }
     setBusy(true);
     setAzureConfigError(null);
     setError(null);
     try {
-      const next = await window.clubhouse.voice.saveAzureConfig({ endpoint: trimmed });
+      const next = await window.clubhouse.voice.saveAzureConfig({ endpoint: trimmed, tenantId });
       if (live.current) {
         setState(next);
         syncAzureDraft(next);
@@ -281,16 +291,27 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       {isAzure && (
         <SettingsField label="Foundry resource endpoint" htmlFor={endpointId}>
           <div className="flex flex-col gap-2 w-72 min-w-0" data-testid="voice-azure-config">
+            <input
+              id={endpointId}
+              type="url"
+              className={settingsInput}
+              placeholder="https://<your-resource>.cognitiveservices.azure.com"
+              aria-label="Foundry resource endpoint"
+              disabled={controlsLocked}
+              value={azureEndpointDraft}
+              onChange={(e) => { setAzureEndpointDraft(e.target.value); setAzureConfigError(null); }}
+            />
+            <label htmlFor={tenantInputId} className={settingsHelp}>Tenant ID (optional)</label>
             <div className="flex items-center gap-2">
               <input
-                id={endpointId}
-                type="url"
-                className={settingsInput}
-                placeholder="https://<your-resource>.cognitiveservices.azure.com"
-                aria-label="Foundry resource endpoint"
+                id={tenantInputId}
+                type="text"
+                className={`${settingsInput} flex-1 min-w-0`}
+                placeholder="Your az default tenant"
+                spellCheck={false}
                 disabled={controlsLocked}
-                value={azureEndpointDraft}
-                onChange={(e) => { setAzureEndpointDraft(e.target.value); setAzureConfigError(null); }}
+                value={azureTenantDraft}
+                onChange={(e) => { setAzureTenantDraft(e.target.value); setAzureConfigError(null); }}
               />
               <Button kind="ghost" disabled={controlsLocked} onClick={() => void saveAzureEndpoint()} data-testid="voice-azure-save-endpoint">
                 Save
@@ -326,7 +347,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           )}
           {reason === 'no_key' && provider.keySource.source === 'entra' && (
             <div className="flex items-center gap-3">
-              <p className={settingsHelp}>Sign in to Azure with {keyName} in your terminal, then check again. Clubhouse never uses Azure API keys.</p>
+              <p className={settingsHelp}>Sign in to Azure with {provider.azureTenantId ? `${keyName} --tenant ${provider.azureTenantId}` : keyName} in your terminal, then check again. Clubhouse never uses Azure API keys.</p>
               <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>
             </div>
           )}

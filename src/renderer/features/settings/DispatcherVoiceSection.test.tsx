@@ -50,13 +50,14 @@ function fakeSampleDeps() {
     createPeer: () => {
       calls.createPeer++;
       return {
-        addTransceiver: vi.fn(), close: vi.fn(), set ontrack(_v: unknown) { /* ignored */ },
+        addTrack: vi.fn(), close: vi.fn(), set ontrack(_v: unknown) { /* ignored */ },
         createOffer: async () => ({ type: 'offer', sdp: 'v=0\r\noffer' }),
         setLocalDescription: async () => undefined,
         localDescription: { sdp: 'v=0\r\noffer' },
         setRemoteDescription: async () => undefined,
       } as unknown as RTCPeerConnection;
     },
+    createSilence: () => ({ track: {} as MediaStreamTrack, stream: {} as MediaStream, close: () => undefined }),
     playSample: () => { calls.playSample++; return new Promise((r) => { resolvePlay = r as never; }) as never; },
     stopSample: async (id) => { calls.stopSample.push(id); },
     playRemote: () => undefined,
@@ -382,7 +383,34 @@ describe('DispatcherVoiceSection', () => {
     // Valid custom-subdomain https endpoint saves through IPC.
     fireEvent.change(screen.getByLabelText('Foundry resource endpoint'), { target: { value: 'https://sample-res.cognitiveservices.azure.com' } });
     fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
-    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: 'https://sample-res.cognitiveservices.azure.com' }));
+    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: 'https://sample-res.cognitiveservices.azure.com', tenantId: '' }));
+  });
+
+  it('saves an optional Azure tenant ID, refuses a non-GUID, and names it in the sign-in command', async () => {
+    const tenant = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const azure: VoiceProviderStatus = {
+      id: 'azure-voice-live', label: 'Azure Voice Live', provider: 'Microsoft Azure', pricingMode: 'token', activePerMin: null,
+      keySource: { source: 'entra', command: 'az login' }, key: 'missing', voices: [{ id: 'en-US-AvaNeural' }],
+      defaultVoice: 'en-US-AvaNeural', voice: 'en-US-AvaNeural', azureEndpoint: 'https://sample-res.services.ai.azure.com',
+      azureAuthStatus: 'sign_in_required', needsConfig: false,
+    };
+    const state: VoiceSettingsState = { enabled: true, disclosureAccepted: true, provider: 'azure-voice-live', providers: [azure] };
+    getSettings.mockResolvedValue(state);
+    saveAzureConfig.mockResolvedValue({ ...state, providers: [{ ...azure, azureTenantId: tenant }] });
+    render(<DispatcherVoiceSection name="Navi" />);
+    const input = await screen.findByLabelText('Tenant ID (optional)');
+    expect(screen.getByTestId('voice-unavailable')).toHaveTextContent('Sign in to Azure with az login in your terminal');
+
+    fireEvent.change(input, { target: { value: 'contoso.onmicrosoft.com' } });
+    fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
+    expect(await screen.findByTestId('voice-azure-config-error')).toHaveTextContent(/tenant ID as a GUID/);
+    expect(saveAzureConfig).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: ` ${tenant.toUpperCase()} ` } });
+    fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
+    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: azure.azureEndpoint, tenantId: tenant }));
+    await waitFor(() => expect(screen.getByTestId('voice-unavailable')).toHaveTextContent(`az login --tenant ${tenant}`));
+    expect(input).toHaveValue(tenant);
   });
 
   it('shows distinct Azure CLI not found state vs sign in with az login', async () => {
@@ -470,7 +498,7 @@ it('explains unsupported previews before clicking and never opens a session', as
 
 it('reports refused audio playback and stops the sample', async () => {
   const peer = {
-    addTransceiver: vi.fn(), close: vi.fn(), ontrack: null as null | ((event: RTCTrackEvent) => void),
+    addTrack: vi.fn(), close: vi.fn(), ontrack: null as null | ((event: RTCTrackEvent) => void),
     createOffer: async () => ({ type: 'offer', sdp: 'offer' }),
     setLocalDescription: async () => undefined, localDescription: { sdp: 'offer' },
     setRemoteDescription: async () => undefined,
@@ -478,12 +506,15 @@ it('reports refused audio playback and stops the sample', async () => {
   const audio = document.createElement('audio');
   vi.spyOn(audio, 'play').mockRejectedValue(new Error('autoplay denied'));
   const stopSample = vi.fn(async () => undefined);
+  const silence = { track: {} as MediaStreamTrack, stream: {} as MediaStream, close: vi.fn() };
   const playing = await startVoiceSample({
-    ...browserSampleDeps(audio), createPeer: () => peer as unknown as RTCPeerConnection,
+    ...browserSampleDeps(audio), createPeer: () => peer as unknown as RTCPeerConnection, createSilence: () => silence,
     playSample: async () => ({ ok: true, sampleId: 'test', answerSdp: 'answer', maxMs: 5000 }), stopSample,
   });
   peer.ontrack?.({ streams: [{}] } as unknown as RTCTrackEvent);
   await expect(playing.done).rejects.toThrow("couldn't play audio");
   expect(peer.close).toHaveBeenCalled();
   expect(stopSample).toHaveBeenCalledWith('test');
+  expect(peer.addTrack).toHaveBeenCalledWith(silence.track, silence.stream);
+  expect(silence.close).toHaveBeenCalled();
 });

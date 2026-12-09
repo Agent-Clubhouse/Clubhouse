@@ -59,7 +59,7 @@ export function AutoSleepRow({ idle, onChange }: {
     try {
       await onChange(next);
     } catch {
-      // telemetry-exempt: the row says it couldn't save and goes back to the saved value.
+      // telemetry-exempt: local durable saves report in useAutoSleep; the row preserves rollback and shows the inline error.
       setError(true);
     } finally {
       setSaving(false);

@@ -63,6 +63,70 @@ describe('the recorder', () => {
   });
 });
 
+describe('the recorder: order by when an utterance started (#5301)', () => {
+  const lines = (log: { turns: { speaker: string; text: string }[] }) => log.turns.map((t) => `${t.speaker}:${t.text}`);
+  function clock() {
+    let t = 1_000;
+    _setVoiceCallLogDepsForTesting({ enabled: () => true, now: () => new Date(t) });
+    return (ms: number) => { t = ms; };
+  }
+
+  it('puts a late person transcript before the voice reply that began after the person started speaking', () => {
+    const at = clock();
+    const recorder = new CallTranscriptRecorder('c');
+    recorder.onEvent({ type: 'speech_started', utterance: 'u1' });
+    at(1_500);
+    recorder.onEvent({ type: 'transcript', speaker: 'voice', delta: 'Reply.' });
+    at(1_552);
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'Question.', utterance: 'u1' });
+    expect(lines(recorder.end('stopped')!)).toEqual(['person:Question.', 'voice:Reply.']);
+  });
+
+  it('keeps one utterance whose deltas arrive after the reply in one turn', () => {
+    const at = clock();
+    const recorder = new CallTranscriptRecorder('c');
+    recorder.onEvent({ type: 'speech_started', utterance: 'u1' });
+    at(1_500);
+    recorder.onEvent({ type: 'transcript', speaker: 'voice', delta: 'Reply.' });
+    at(1_552);
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'Ques', utterance: 'u1' });
+    at(1_600);
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'tion.', utterance: 'u1' });
+    at(1_700);
+    recorder.onEvent({ type: 'transcript', speaker: 'voice', delta: ' More.' });
+    expect(lines(recorder.end('stopped')!)).toEqual(['person:Question.', 'voice:Reply. More.']);
+  });
+
+  it('does not give a start that never had words to the next utterance', () => {
+    const at = clock();
+    at(500);
+    const recorder = new CallTranscriptRecorder('c');
+    recorder.onEvent({ type: 'speech_started', utterance: 'noise' });
+    at(3_000);
+    recorder.onEvent({ type: 'transcript', speaker: 'voice', delta: 'Reply.' });
+    at(5_000);
+    recorder.onEvent({ type: 'speech_started', utterance: 'real' });
+    at(5_100);
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'Next question.', utterance: 'real' });
+    expect(lines(recorder.end('stopped')!)).toEqual(['voice:Reply.', 'person:Next question.']);
+  });
+
+  it('leaves a sequential exchange as it arrived', () => {
+    const at = clock();
+    const recorder = new CallTranscriptRecorder('c');
+    recorder.onEvent({ type: 'speech_started', utterance: 'a' });
+    at(1_100);
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'One.', utterance: 'a' });
+    at(1_200);
+    recorder.onEvent({ type: 'transcript', speaker: 'voice', delta: 'Two.' });
+    at(5_000);
+    recorder.onEvent({ type: 'speech_started', utterance: 'b' });
+    at(5_100);
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'Three.', utterance: 'b' });
+    expect(lines(recorder.end('stopped')!)).toEqual(['person:One.', 'voice:Two.', 'person:Three.']);
+  });
+});
+
 describe('followCall', () => {
   it('records unspoken updates even on a silent call, without attributing them to a speaker', async () => {
     const follow = followCall('unspoken');

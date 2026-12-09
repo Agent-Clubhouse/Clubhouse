@@ -52,6 +52,7 @@ import {
   strictIsoTimestamp,
   type QuotaAlertState,
   type QuotaStallAlert,
+  type ReadableQuotaWindow,
 } from '../../shared/quota-stall-alert';
 import { peekCachedDurableConfig } from './agent-config';
 import { agentRegistry, type AgentRegistration } from './agent-registry';
@@ -287,6 +288,20 @@ function sanitizeResetsAt(providerId: string, resetsAt: string | null, windowNam
   return deps.isSyntheticQuotaReset(providerId, ms, windowName) ? null : new Date(ms).toISOString();
 }
 
+/** True when a reading shows a window well clear of `thresholdPercent`, as after a reset. */
+function hasRoomAgain(window: ReadableQuotaWindow, thresholdPercent: number): boolean {
+  return !window.limitReached && window.usedPercent < thresholdPercent - options.hysteresisDropPercent;
+}
+
+/** Discard queued, not yet delivered readings that a newer one has overtaken. An observed rate limit still goes. */
+function dropRecoveredPending(machineId: string, agentId: string, provider: string, windows: readonly ReadableQuotaWindow[]): void {
+  for (const w of windows) {
+    if (!hasRoomAgain(w, options.nearLimitPercent)) continue;
+    const key = quotaAlertKey(machineId, agentId, provider, w.windowName);
+    if (pending.get(key)?.alert.trigger !== 'runtime_rate_limit') pending.delete(key);
+  }
+}
+
 function enqueueAlert(alert: QuotaStallAlert, now: number): void {
   if (!tracker.wouldEmit(alert, now)) return;
   const key = quotaAlertKey(alert.machine.id, alert.agent.id, alert.provider, alert.limitingWindow);
@@ -339,6 +354,7 @@ function evaluateLocalAgentFromCache(
   }));
   if (readableWindows.length > 0) {
     tracker.recordWindowReadings(machine.id, agent.id, agent.provider, readableWindows, now);
+    dropRecoveredPending(machine.id, agent.id, agent.provider, readableWindows);
   }
 
   if (result.kind === 'healthy') return;
@@ -494,13 +510,18 @@ function pruneUserAlertsForProvider(providerId: string, now: number): void {
   }
 }
 
-function rearmRolledOverUserAlerts(providerId: string, quota: QuotaView, now: number): void {
+function rearmRolledOverUserAlerts(providerId: string, quota: QuotaView, now: number, thresholdPercent: number): void {
   const readable = extractReadableWindows(providerId, quota, now);
   if (readable.length === 0) return;
   for (const w of readable) {
     const key = providerUserAlertKey(providerId, w.windowName);
     const prev = userAlertedWindows.get(key);
-    if (!prev || prev.resetsAtMs === null) continue;
+    if (!prev) continue;
+    if (hasRoomAgain(w, thresholdPercent)) {
+      userAlertedWindows.delete(key);
+      continue;
+    }
+    if (prev.resetsAtMs === null) continue;
     const sanitized = sanitizeResetsAt(providerId, w.resetsAt, w.windowName);
     const nextResetMs = sanitized ? Date.parse(sanitized) : null;
     if (nextResetMs !== null && Number.isFinite(nextResetMs) && !sameReset(prev.resetsAtMs, nextResetMs)) {
@@ -521,7 +542,7 @@ function evaluateProviderNearLimitForUser(providerId: string, now: number): void
   const result = evaluateQuotaForAgent(providerId, quota, now, { nearLimitPercent });
   if (result.kind === 'unknown') return;
 
-  rearmRolledOverUserAlerts(providerId, quota, now);
+  rearmRolledOverUserAlerts(providerId, quota, now, nearLimitPercent);
   if (result.kind === 'healthy') return;
 
   const resetsAt = sanitizeResetsAt(providerId, result.resetsAt, result.limitingWindow);
@@ -682,6 +703,7 @@ export function observeRemoteProviderQuotas(
       const readableWindows = extractReadableWindows(provider, quota, now, { ...(model && { model }) });
       if (readableWindows.length > 0) {
         tracker.recordWindowReadings(machineId, agent.id, provider, readableWindows, now);
+        dropRecoveredPending(machineId, agent.id, provider, readableWindows);
       }
 
       if (result.kind === 'healthy') continue;

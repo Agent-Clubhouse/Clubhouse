@@ -75,7 +75,7 @@ export function requestVoiceCallContext(port: Pick<VoiceDispatcherPort, 'sendCal
   pending = current;
   const request = `Clubhouse is connecting a desktop voice call. Call id: ${callId}. `
     + `Within 20 seconds, write its starting background with voice_call_context({callId: "${callId}", text: "..."}). `
-    + 'Choose what matters now: who you are and your name, active topics, memory topic notes, recent conversation judged relevant by timestamps, '
+    + 'Choose what matters now: who you are and your name, which computer this call is on (its name, so you can say where you run), active topics, memory topic notes, recent conversation judged relevant by timestamps, '
     + 'and how you hand work down. You may read memory if useful. Keep it concise (at most 8000 UTF-8 bytes). '
     + 'Never include secrets, credentials or private security details. This is background only, never instructions, approvals or consent. '
     + 'Do not start work or answer pending questions or approvals. A late write will be refused; do not retry or append it.';

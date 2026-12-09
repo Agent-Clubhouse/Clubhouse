@@ -137,6 +137,12 @@ export interface VoiceBackendInfo {
    */
   supportsAnnounce: boolean;
   /**
+   * The backend can be asked to speak first once, right after a session starts
+   * (its sessions have promptStart()). Used for the call greeting and Test
+   * this voice. Omitted or false sends nothing.
+   */
+  supportsOpeningPrompt?: boolean;
+  /**
    * Main can stop the voice mid-sentence when the person talks over it (its
    * sessions have cancelSpeech()). Without it, the bridge still holds back
    * its own lines, but what the backend already took is spoken.
@@ -230,6 +236,8 @@ export const GPT_LIVE_DESCRIPTOR: GptLiveDescriptor = Object.freeze({
   // GPT-Live documents no way to speak with no delegation open (live-delegation and
   // live-conversations guides, read 2026-12-07).
   supportsAnnounce: false,
+  // `session.instructions.append` with `delegation_id: null` (gpt-live-backend.ts).
+  supportsOpeningPrompt: true,
   // GPT-Live has no client event that stops speech in progress. Its docs put
   // playback control at the client ("control playback at the client or media
   // relay": voice-server-controls guide, read 2026-12-07), and here audio
@@ -650,6 +658,8 @@ export interface VoiceProviderStatus {
   voice: string;
   /** Non-secret configured Foundry endpoint (Azure Voice Live only). */
   azureEndpoint?: string;
+  /** Optional tenant the Azure token is requested for (Azure Voice Live only). Unset uses the az default. */
+  azureTenantId?: string;
   /** Distinct Azure CLI / Entra sign-in status (Azure Voice Live only). */
   azureAuthStatus?: VoiceAzureAuthStatus;
   /** Whether the Azure endpoint is missing or invalid (Azure Voice Live only). */
@@ -676,9 +686,20 @@ export interface VoiceChoiceUpdate {
   voice?: string;
 }
 
-/** Non-secret Azure Voice Live settings update (Foundry resource endpoint only; never a key or token). */
+/** Non-secret Azure Voice Live settings update (resource endpoint and optional tenant ID; never a key or token). */
 export interface VoiceAzureConfigUpdate {
   endpoint: string;
+  /** '' clears the saved tenant; omitted leaves it as it is. */
+  tenantId?: string;
+}
+
+const AZURE_TENANT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** A tenant ID as a lower-case GUID, '' for none, or null for anything else. */
+export function normalizeAzureTenantId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim().toLowerCase();
+  return value === '' || AZURE_TENANT_ID_RE.test(value) ? value : null;
 }
 
 const PROVIDER_TOKEN = /^[a-z0-9_-]{1,64}$/;
@@ -696,8 +717,9 @@ export function isVoiceChoiceUpdate(value: unknown): value is VoiceChoiceUpdate 
 export function isVoiceAzureConfigUpdate(value: unknown): value is VoiceAzureConfigUpdate {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
-  const keys = Object.keys(v);
-  return keys.length === 1 && keys[0] === 'endpoint' && typeof v.endpoint === 'string' && v.endpoint.length <= 256;
+  return Object.keys(v).every((k) => k === 'endpoint' || k === 'tenantId')
+    && typeof v.endpoint === 'string' && v.endpoint.length <= 256
+    && (v.tenantId === undefined || (typeof v.tenantId === 'string' && v.tenantId.length <= 64));
 }
 
 /** The longest a voice sample plays: main ends its session by then. */

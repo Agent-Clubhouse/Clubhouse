@@ -374,3 +374,27 @@ describe('the call state and controls', () => {
     expect(log.scrollTop).toBe(700);
   });
 });
+
+describe('getting ready (#5302)', () => {
+  it('says so while the voice has not spoken, calmly under Reduce Motion, and then says On call', () => {
+    const view = show({ gettingReady: true });
+    expect(screen.getByTestId('voice-call-status')).toHaveTextContent('Getting ready');
+    expect(screen.getByTestId('voice-call-status')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('voice-call-getting-ready-dot').className).toContain('animate-pulse');
+    view.rerender(<VoiceCallOverlay status="active" agent={AGENT} name="Dispatcher" remote={REMOTE} transcript={[]} reducedMotion gettingReady onHangUp={vi.fn()} onHide={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId('voice-call-getting-ready-dot').className).not.toContain('animate-pulse');
+    view.rerender(<VoiceCallOverlay status="active" agent={AGENT} name="Dispatcher" remote={REMOTE} transcript={[]} reducedMotion={false} onHangUp={vi.fn()} onHide={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId('voice-call-status')).toHaveTextContent('On call');
+    expect(screen.queryByTestId('voice-call-getting-ready-dot')).toBeNull();
+  });
+
+  it('offers the ready sound as a switch', () => {
+    const onToggleChime = vi.fn();
+    show({ chime: true, onToggleChime });
+    const toggle = screen.getByTestId('voice-call-chime');
+    expect(toggle).toHaveTextContent('Ready sound on');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(toggle);
+    expect(onToggleChime).toHaveBeenCalledTimes(1);
+  });
+});
