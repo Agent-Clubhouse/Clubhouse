@@ -179,6 +179,7 @@ describe('pre-send durable reservation', () => {
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(sawReservedOnDisk).toBeDefined());
 
     expect(sawReservedOnDisk?.state).toBe('reserved');
     expect(sawReservedOnDisk?.postIds).toEqual([p1.id]);
@@ -201,6 +202,7 @@ describe('pre-send durable reservation', () => {
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(sawFallbackReserved).toBeDefined());
 
     expect(sawFallbackReserved?.state).toBe('reserved');
     expect(sawFallbackReserved?.postIds).toEqual([p2.id]);
@@ -423,6 +425,11 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     await vi.waitFor(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
 
     // Reconnect delivered ONLY unfenced [p1, p4] — NEVER replayed confirmed p2 or crashed-uncertain p3!
+    await vi.waitFor(async () => {
+      const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
+      const reconnectAttempt = attempts.find((a) => a.postIds.includes(p4.id));
+      expect(reconnectAttempt?.state).toBe('confirmed');
+    });
     const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
     const crashed = attempts.find((a) => a.postIds.includes(p3.id));
     expect(crashed?.state).toBe('uncertain');
@@ -669,9 +676,11 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     expect(dev.removeQueued).toHaveBeenCalledWith(['q-third']);
     expect(dev.sendMessage.mock.calls[3][0]).toContain('1 new message');
     await thirdCallback('delivered', { attemptId: thirdAttemptId, runtimeGeneration: 1 });
-    const finalConfirmed = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
-    expect(finalConfirmed.filter((id) => id === p3.id)).toHaveLength(1);
-    expect(finalConfirmed.filter((id) => id === p4.id)).toHaveLength(1);
+    await vi.waitFor(async () => {
+      const finalConfirmed = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
+      expect(finalConfirmed.filter((id) => id === p3.id)).toHaveLength(1);
+      expect(finalConfirmed.filter((id) => id === p4.id)).toHaveLength(1);
+    });
   });
 
   it('compaction scenario (A): evicting replaced_unsent after restart never loses the gap or hides p1', async () => {
