@@ -50,12 +50,33 @@ export interface GroupLegBridge {
   stop(): Promise<void>;
 }
 
+/** Which leg, and which (re)join of it, a bridge serves. */
+export interface GroupLegKey {
+  legId: string;
+  hostId: string;
+  epoch: number;
+  /** `legId#epoch`: unique for the call's life. */
+  key: string;
+}
+
+/** Default drain watchdog: the floor is freed after this long with no words from its holder. */
+export const GROUP_DRAIN_WATCHDOG_MS = 15_000;
+
 export interface GroupCallDeps {
   isEnabled: () => boolean;
   /** The Dispatchers that can join now, one source per host. */
   sources: () => readonly GroupLegSource[];
-  /** Run the host's Dispatcher bridge on a leg's gated session. */
-  bridge: (legId: string, hostId: string, session: VoiceBackendSession) => GroupLegBridge;
+  /**
+   * Run the host's Dispatcher bridge on a leg's gated session. `key` is unique
+   * per (re)join, so a bridge keyed by it never collides with the one a fast
+   * rejoin replaces; the replaced one has finished stopping before this runs.
+   */
+  bridge: (leg: GroupLegKey, session: VoiceBackendSession) => GroupLegBridge;
+  /**
+   * How long the floor may stay with a participant with no words heard from it
+   * before it counts as drained. Covers a drain report the renderer never sent.
+   */
+  drainWatchdogMs?: number;
   /** Hold the one voice slot for the call (no other voice session meanwhile). Null when voice is busy. */
   reserve?: () => (() => void) | null;
   capS?: number;
@@ -79,6 +100,8 @@ interface Leg {
   unsubscribe: Array<() => void>;
   /** Bumped on every (re)join, so a late event from an old session is ignored. */
   epoch: number;
+  /** The last stop of this leg's session and bridge; a rejoin waits for it. */
+  stopping?: Promise<void>;
 }
 
 export interface GroupCallStarted {
@@ -107,6 +130,7 @@ export class GroupCallCoordinator {
   private startedAt = 0;
   private capS: number;
   private capTimer: unknown;
+  private watchdog: { legId: string; handle: unknown } | null = null;
   private release: (() => void) | null = null;
   private readonly listeners = new Set<(snapshot: GroupCallSnapshot) => void>();
   private readonly now: () => number;
@@ -333,13 +357,21 @@ export class GroupCallCoordinator {
     let inner: VoiceBackendSession | undefined;
     const stale = (): boolean => this.callId !== callId || this.state !== 'active' || leg.epoch !== epoch || leg.phase !== 'connecting';
     try {
+      // A fast rejoin: the replaced session's bridge finishes stopping first.
+      if (leg.stopping) await leg.stopping;
+      if (stale()) return null;
       inner = await leg.source.open(offer);
       if (stale()) {
         await inner.close();
         return null;
       }
       const gated = new FloorGatedSession(leg.id, inner, {
-        request: (id, wait) => this.floor.request(id, wait),
+        request: (id, wait) => {
+          const answer = this.floor.request(id, wait);
+          // Taking a free floor changes who is heard: the renderer and the watchdog follow.
+          if (answer === 'go') this.emit();
+          return answer;
+        },
         changed: () => this.emit(),
       }, leg.source.supportsAnnounce);
       leg.gated = gated;
@@ -349,10 +381,11 @@ export class GroupCallCoordinator {
       );
       await gated.attach();
       if (stale()) {
-        await this.finishLeg(leg, 'ended');
+        // Lost during attach: it stays paused (rejoinable); anything else ends it.
+        if (leg.epoch === epoch && leg.phase !== 'paused') await this.finishLeg(leg, 'ended');
         return null;
       }
-      leg.bridge = this.deps.bridge(leg.id, leg.candidate.hostId, gated);
+      leg.bridge = this.deps.bridge({ legId: leg.id, hostId: leg.candidate.hostId, epoch, key: `${leg.id}#${epoch}` }, gated);
       leg.phase = 'live';
       this.floor.join(leg.id);
       this.emit();
@@ -360,8 +393,9 @@ export class GroupCallCoordinator {
     } catch (err) {
       // telemetry-exempt: logged by code only below; the leg shows as ended and the other leg is unaffected.
       this.log(NS, 'warn', 'group call leg failed to connect', { meta: { code: err instanceof Error ? err.name : 'unknown' } });
-      if (leg.epoch === epoch) await this.finishLeg(leg, 'ended');
-      else if (inner && !inner.isClosed) await inner.close().catch((): undefined => undefined);
+      // A connection lost during attach already paused the leg: it stays paused, per the pause rule.
+      if (leg.epoch === epoch && leg.phase !== 'paused') await this.finishLeg(leg, 'ended');
+      else if (leg.epoch !== epoch && inner && !inner.isClosed) await inner.close().catch((): undefined => undefined);
       return null;
     }
   }
@@ -378,6 +412,7 @@ export class GroupCallCoordinator {
           this.transcript.personWords(leg.id, event.delta, event.utterance);
         } else if (this.floor.heard(leg.id)) {
           this.transcript.voiceWords(leg.id, leg.candidate.label, event.delta);
+          this.armWatchdog(leg.id);
         } else {
           // Talking without the floor: it is not played, not kept, and stopped where the backend can.
           leg.gated?.cancelSpeech?.();
@@ -413,10 +448,39 @@ export class GroupCallCoordinator {
     gated?.dropHeld();
     this.transcript.closeLeg(leg.id);
     this.apply(this.floor.leave(leg.id));
-    await Promise.all([
+    const stopping = Promise.all([
       bridge?.stop().catch((): undefined => undefined),
       gated && !gated.isClosed ? gated.close().then((): undefined => undefined, (): undefined => undefined) : undefined,
-    ]);
+    ]).then((): void => undefined);
+    leg.stopping = stopping;
+    await stopping;
+  }
+
+  /**
+   * The floor's holder has a watchdog: with no words from it for a while, its
+   * turn counts as drained, so a drain the renderer never reported (or a reply
+   * that never played) can't hold the floor. Re-armed by every word it says.
+   */
+  private armWatchdog(legId: string | null): void {
+    const clear = this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    if (this.watchdog) clear(this.watchdog.handle);
+    this.watchdog = null;
+    if (legId === null || this.state !== 'active') return;
+    const ms = this.deps.drainWatchdogMs ?? GROUP_DRAIN_WATCHDOG_MS;
+    const handle = (this.deps.setTimer ?? setTimeout)(() => {
+      if (this.watchdog?.handle !== handle) return;
+      this.watchdog = null;
+      if (this.state !== 'active' || this.floor.audible !== legId) return;
+      this.log(NS, 'info', 'group call floor freed by the drain watchdog', { meta: { ms } });
+      this.playbackDrained(legId);
+    }, ms);
+    this.watchdog = { legId, handle };
+  }
+
+  /** Keep the watchdog on whoever holds the floor now. */
+  private syncWatchdog(): void {
+    const audible = this.state === 'active' ? this.floor.audible : null;
+    if ((this.watchdog?.legId ?? null) !== audible) this.armWatchdog(audible);
   }
 
   private apply(effects: FloorEffects): void {
@@ -449,6 +513,7 @@ export class GroupCallCoordinator {
   }
 
   private emit(): void {
+    this.syncWatchdog();
     const snapshot = this.snapshot();
     if (!snapshot) return;
     for (const listener of this.listeners) {

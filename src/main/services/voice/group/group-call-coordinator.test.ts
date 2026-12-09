@@ -20,7 +20,8 @@ function setup(overrides: Partial<GroupCallDeps> = {}) {
     localLegSource(azure, { hostId: 'desk', label: 'Atlas', instructions: () => 'atlas rules', voice: () => voices.desk }),
     localLegSource(gpt, { hostId: 'laptop', label: 'Nova', instructions: () => 'nova rules', voice: () => voices.laptop }),
   ];
-  const bridged: Array<{ legId: string; hostId: string; session: VoiceBackendSession; stop: ReturnType<typeof vi.fn> }> = [];
+  const bridged: Array<{ legId: string; hostId: string; key: string; session: VoiceBackendSession; stop: ReturnType<typeof vi.fn> }> = [];
+  const bridgeStop: { impl: () => Promise<void> } = { impl: async () => undefined };
   let clock = 1_000;
   const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
   let enabled = true;
@@ -29,9 +30,9 @@ function setup(overrides: Partial<GroupCallDeps> = {}) {
   const deps: GroupCallDeps = {
     isEnabled: () => enabled,
     sources,
-    bridge: (legId, hostId, session) => {
-      const stop = vi.fn(async () => undefined);
-      bridged.push({ legId, hostId, session, stop });
+    bridge: ({ legId, hostId, key }, session) => {
+      const stop = vi.fn(() => bridgeStop.impl());
+      bridged.push({ legId, hostId, key, session, stop });
       return { stop };
     },
     reserve: () => released,
@@ -46,7 +47,7 @@ function setup(overrides: Partial<GroupCallDeps> = {}) {
   const snaps: GroupCallSnapshot[] = [];
   call.onSnapshot((s) => snaps.push(s));
   return {
-    call, azure, gpt, voices, bridged, timers, snaps, released,
+    call, azure, gpt, voices, bridged, bridgeStop, timers, snaps, released,
     setEnabled: (on: boolean) => { enabled = on; },
     tick: (ms: number) => { clock += ms; },
     last: () => call.snapshot()!,
@@ -368,5 +369,91 @@ describe('nothing approves', () => {
       ...Object.getOwnPropertyNames(Object.getPrototypeOf(t.bridged[0].session)),
     ];
     expect(names.filter((n) => /approv|permission|consent|grant|respond/i.test(n))).toEqual([]);
+  });
+});
+
+describe('review follow-ups (#5325)', () => {
+  it('LOW 1: a drain the renderer never reports is covered by the watchdog, re-armed by each word', async () => {
+    const t = setup({ drainWatchdogMs: 5_000 });
+    const { a, b, sa, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas', 'final');
+    t.bridged[1].session.answer('d2', 'Nova', 'final');
+    expect(t.last().audibleId).toBe(a);
+    const first = t.timers.at(-1)!;
+    expect(first.ms).toBe(5_000);
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'still talking' });
+    expect(first.cleared).toBe(true);
+    const rearmed = t.timers.at(-1)!;
+    first.fn();
+    expect(t.last().audibleId).toBe(a);
+    rearmed.fn();
+    expect(t.last().audibleId).toBe(b);
+    expect(sb.spoken.map((x) => x.text)).toEqual(['Nova']);
+  });
+
+  it('LOW 1: the watchdog stops with the call and moves with the floor', async () => {
+    const t = setup({ drainWatchdogMs: 5_000 });
+    const { a } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas', 'final');
+    const dog = t.timers.at(-1)!;
+    t.call.playbackDrained(a);
+    expect(dog.cleared).toBe(true);
+    t.bridged[0].session.answer('d2', 'again', 'final');
+    const next = t.timers.at(-1)!;
+    await t.call.endAll();
+    expect(next.cleared).toBe(true);
+  });
+
+  it('LOW 2: a connection lost during the first attach pauses the leg instead of ending it', async () => {
+    const t = setup();
+    const origCreate = t.gpt.create.bind(t.gpt);
+    t.gpt.create = async (media, settings) => {
+      const session = await origCreate(media, settings) as FakeVoiceSession;
+      session.attach = async () => {
+        session.end({ reason: 'connection_lost' });
+        throw new Error('attach_failed');
+      };
+      return session;
+    };
+    const { result } = await started(t);
+    expect(status(t)).toEqual({ Atlas: 'listening', Nova: 'paused' });
+    expect(result.legs[1].failed).toBe(true);
+    t.gpt.create = origCreate;
+    await t.call.rejoin(result.legs[1].id, fakeOffer('again'));
+    expect(status(t).Nova).toBe('waiting');
+  });
+
+  it('LOW 2: a connection lost during a rejoin attach leaves the leg paused', async () => {
+    const t = setup();
+    const { b, sb } = await started(t);
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    const origCreate = t.gpt.create.bind(t.gpt);
+    t.gpt.create = async (media, settings) => {
+      const session = await origCreate(media, settings) as FakeVoiceSession;
+      session.attach = async () => { session.end({ reason: 'connection_lost' }); };
+      return session;
+    };
+    await expect(t.call.rejoin(b, fakeOffer('x'))).rejects.toMatchObject({ code: 'not_active' });
+    expect(status(t).Nova).toBe('paused');
+    expect(t.last().state).toBe('active');
+  });
+
+  it('LOW 3: a fast rejoin gets a new bridge key, after the old bridge finished stopping', async () => {
+    const t = setup();
+    const { b, sb } = await started(t);
+    let finishStop!: () => void;
+    t.bridgeStop.impl = () => new Promise<void>((resolve) => { finishStop = resolve; });
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    const rejoining = t.call.rejoin(b, fakeOffer('fast'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(t.gpt.sessions).toHaveLength(1);
+    expect(t.bridged).toHaveLength(2);
+    finishStop();
+    await rejoining;
+    expect(t.bridged.map((x) => x.key)).toEqual([`${t.bridged[0].legId}#1`, `${b}#1`, `${b}#2`]);
+    expect(new Set(t.bridged.map((x) => x.key)).size).toBe(3);
   });
 });
