@@ -141,6 +141,17 @@ it('reduces a sender file name to one safe basename', () => {
   expect(safeReceivedFileName('re\u0000po\u001frt\u007f.pdf')).toBe('report.pdf');
   expect(safeReceivedFileName('x/..\\..')).toBe('received-file');
   expect(safeReceivedFileName('CON.txt')).toBe('_CON.txt');
+  expect(safeReceivedFileName('console.txt')).toBe('console.txt');
+  expect(safeReceivedFileName('nul .txt')).toBe('_nul .txt');
+  // Superscript-digit ports are reserved too.
+  expect(safeReceivedFileName('COM\u00b9.txt')).toBe('_COM\u00b9.txt');
+  expect(safeReceivedFileName('lpt\u00b3')).toBe('_lpt\u00b3');
+  // Truncation and trimming can't bring a reserved name back.
+  expect(safeReceivedFileName(`nul${' '.repeat(200)}.txt`)).toBe('_nul.txt');
+  expect(safeReceivedFileName(`com1${' '.repeat(300)}.pdf`)).toBe('_com1.pdf');
+  expect(safeReceivedFileName(`aux${'.'.repeat(250)}`)).toBe('_aux');
+  const reservedLong = safeReceivedFileName(`con.${'x'.repeat(400)}`);
+  expect(reservedLong.startsWith('_con.')).toBe(true); expect(Buffer.byteLength(reservedLong)).toBeLessThanOrEqual(RECEIVED_FILE_NAME_MAX);
   expect(safeReceivedFileName('a:b?.txt')).toBe('a_b_.txt');
   const long = safeReceivedFileName(`${'n'.repeat(500)}.tar.gz`);
   expect(long.length).toBeLessThanOrEqual(RECEIVED_FILE_NAME_MAX); expect(long.endsWith('.gz')).toBe(true);

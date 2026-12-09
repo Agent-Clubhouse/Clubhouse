@@ -84,7 +84,8 @@ export async function reviewArtifactDestination(
 }
 
 export const RECEIVED_FILE_NAME_MAX = 200;
-const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+/** Windows device names, with or without an extension, including the superscript-digit ports and trailing spaces or dots before it. */
+const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])[\s.]*(\..*)?$/i;
 /**
  * The sender's file name reduced to one safe basename (#5167): only the part after the last
  * path separator, no `..`, control characters, characters Windows refuses, or leading dots,
@@ -94,19 +95,27 @@ export function safeReceivedFileName(raw: string): string {
   let name = String(raw).split(/[\\/]/).pop() ?? '';
   // Control characters, and format characters (bidi overrides, zero-width) that can disguise an extension.
   name = name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '').normalize('NFC');
-  name = name.replace(/[<>:"|?*]/g, '_').replace(/\.{2,}/g, '.').replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
-  if (WINDOWS_RESERVED.test(name)) name = `_${name}`;
-  // Bytes, not characters: file systems limit names to 255 bytes, and numbering adds a few more.
-  if (Buffer.byteLength(name) > RECEIVED_FILE_NAME_MAX) {
-    const dot = name.lastIndexOf('.'), extension = dot > 0 && Buffer.byteLength(name.slice(dot)) <= 16 ? name.slice(dot) : '';
-    let base = '';
-    for (const character of name.slice(0, name.length - extension.length)) {
-      if (Buffer.byteLength(base + character) + Buffer.byteLength(extension) > RECEIVED_FILE_NAME_MAX) break;
-      base += character;
-    }
-    name = base.replace(/[.\s]+$/, '') + extension;
+  name = name.replace(/[<>:"|?*]/g, '_').replace(/\.{2,}/g, '.');
+  // Truncating and trimming can expose a reserved name ("nul" + spaces + ".txt" becomes "nul.txt"),
+  // and the reserved-name prefix adds a byte: repeat all three until the name stops changing.
+  for (let pass = 0; pass < 8; pass++) {
+    const before = name;
+    name = truncateReceivedFileName(name).replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
+    if (WINDOWS_RESERVED.test(name)) name = `_${name}`;
+    if (name === before) break;
   }
   return name || 'received-file';
+}
+/** Bytes, not characters: file systems limit names to 255 bytes, and numbering adds a few more. Keeps a short extension. */
+function truncateReceivedFileName(name: string): string {
+  if (Buffer.byteLength(name) <= RECEIVED_FILE_NAME_MAX) return name;
+  const dot = name.lastIndexOf('.'), extension = dot > 0 && Buffer.byteLength(name.slice(dot)) <= 16 ? name.slice(dot) : '';
+  let base = '';
+  for (const character of name.slice(0, name.length - extension.length)) {
+    if (Buffer.byteLength(base + character) + Buffer.byteLength(extension) > RECEIVED_FILE_NAME_MAX) break;
+    base += character;
+  }
+  return base.replace(/[.\s]+$/, '') + extension;
 }
 const COMPOUND_EXTENSION = /\.tar\.[a-z0-9]{1,5}$/i;
 /** "name.ext", then "name (1).ext", "name (2).ext": the browser convention. */
