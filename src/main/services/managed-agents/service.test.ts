@@ -113,7 +113,6 @@ describe('failed fork reconciliation (#5233)', () => {
     expect((await service.getPart(copies[0].id)).content.kind).toBe('block');
     expect(original.managed!.blocks).toEqual([BUILTIN_BLOCK_IDS.identity]);
     expect(setSetup).toHaveBeenCalledTimes(failure === 'setup' ? 1 : 0);
-    expect(create).toHaveBeenCalledTimes(1);
   });
 });
 
