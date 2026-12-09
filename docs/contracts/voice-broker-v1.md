@@ -50,7 +50,7 @@ record, never from the body or the path.
 
 | Method and path | Broker call | 200 body |
 |---|---|---|
-| `POST /session` | `start(caller, {offerSdp, clientSessionId, disclosureVersion, resumeOf?})` | `{sessionId, answerSdp, expiresAt}` |
+| `POST /session` | `start(caller, {offerSdp, clientSessionId, disclosureVersion, resumeOf?, capabilities?})` | `{sessionId, answerSdp, expiresAt}` |
 | `DELETE /session/{id}` | `hangUp(caller, {sessionId})` | `{ended: true}` |
 | `PUT /session/{id}/offer` | `renegotiate(caller, {sessionId, offerSdp})` | always refused with `renegotiate_unsupported` ([§6](#renegotiate)) |
 | `GET /session/{id}/summary` | `summary(caller, {sessionId})` | `VoiceBrokerSummaryAnswer` ([§8](#retrieval)) |
@@ -70,7 +70,8 @@ record, never from the body or the path.
   no control characters other than tab, CR and LF. `clientSessionId`:
   `[A-Za-z0-9_-]{16,64}`. Session ids: `vb_` followed by 32 hex digits.
   `disclosureVersion`: an integer that must equal the host's current
-  version. The cursor is at most 512 characters.
+  version. The cursor is at most 512 characters. `capabilities`: an
+  optional array of at most 16 strings, each at most 64 characters ([§3a](#capabilities)).
 
 <a id="refusals"></a>
 ## 3. Refusals
@@ -98,6 +99,32 @@ carries no ids and is never given for another device's session.
 | `renegotiate_unsupported` | 501 | see [§6](#renegotiate) |
 | `cursor_expired` | 410 | the transcript cursor expired, was forged, or isn't this caller's |
 | `failed` | 502 | the backend failed. Its text is never passed on. |
+| `provider_unsupported_for_paired_calls` | 409 | the host's voice provider is desktop-only and can't take calls from other devices (Azure Voice Live). **Only sent to a caller that sent `capabilities: ["provider_reason"]`**; every other caller gets `failed` (502) as before. See [§3a](#capabilities). |
+
+<a id="capabilities"></a>
+### 3a. Capabilities
+
+A caller that understands newer answers says so. `POST /session` takes an
+optional `capabilities: string[]`, and the catalog takes the same tokens as
+`?capabilities=a,b` (repeating the parameter also works). Absent, empty, or
+only tokens the host doesn't know: the caller is an older one and every
+answer is byte for byte what it was. An unknown token is ignored, never
+refused. A `capabilities` that isn't an array of short strings is a
+`bad_request`.
+
+- `provider_reason`: the caller can show the provider reason (§3 and
+  [§10](#catalog)). Without it:
+  - the catalog says `calls_from_devices_off` with `providerAvailable:
+    false` for this case, as it always has;
+  - `POST /session` says `failed` (502).
+- Order of checks on `POST /session` is unchanged. This refusal comes where
+  `failed` did: after `not_paired`, `bad_request` and
+  `disclosure_required`, and before any key or credential lookup. Nothing
+  about the provider is returned beyond the fixed text; the catalog's
+  `provider` is the label.
+- Which providers take paired calls: GPT-Live does. Azure Voice Live does
+  not: its session needs a renderer WebRTC data channel, and a host-side
+  version would be a new media path. No other provider exists.
 
 <a id="events"></a>
 ## 4. Events
@@ -456,7 +483,8 @@ When the goodbye begins:
   `{dispatcherId, voice: {enabled, provider, providerAvailable,
   allowPairedCalls, disclosureVersion, reasons}}`.
   - `reasons` ⊆ `voice_off`, `calls_from_devices_off`, `key_missing`,
-    `dispatcher_off` and `not_allowed`.
+    `dispatcher_off`, `not_allowed` and (opted-in callers only)
+    `provider_unsupported_for_paired_calls`.
   - It is computed on the host and read fresh each time, never kept as a
     flag on the caller.
   - It is **advisory**: `POST /session` enforces everything again.
@@ -485,6 +513,13 @@ When the goodbye begins:
       `allowPairedCalls: true` and `providerAvailable: false` explain that
       the host's voice provider cannot take paired-device calls rather than
       asking to turn the setting on.
+    - A caller that sent `provider_reason` ([§3a](#capabilities)) gets the
+      explicit reason instead: `provider_unsupported_for_paired_calls`, with
+      `providerAvailable: false` and `provider` set to the label (for
+      example "Azure Voice Live"). It is not accompanied by
+      `calls_from_devices_off` unless that setting really is off too, since
+      turning it on can't fix this one. `voice_off` still stands alone, and
+      `key_missing` is still omitted for such a host.
     - `dispatcher_off` and `not_allowed` are the same codes as their POST
       refusals.
     - Callers show these reasons as they are and never infer them locally.

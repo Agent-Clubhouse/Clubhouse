@@ -61,7 +61,7 @@ import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import {
   VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_DELTA_MAX_CHARS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_SESSION_ID,
   isVoiceBrokerHeartbeat, voiceBrokerRefusal,
-  type VoiceBrokerAuth, type VoiceBrokerAvailability, type VoiceBrokerCaller, type VoiceBrokerUnavailableReason, type VoiceBrokerEndReason, type VoiceBrokerEvent, type VoiceBrokerHangUpAnswer,
+  type VoiceBrokerAuth, type VoiceBrokerAvailability, type VoiceBrokerCapability, type VoiceBrokerCaller, type VoiceBrokerUnavailableReason, type VoiceBrokerEndReason, type VoiceBrokerEvent, type VoiceBrokerHangUpAnswer,
   type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer, type VoiceBrokerResult, type VoiceBrokerResumeReason,
   type VoiceBrokerStartAnswer, type VoiceBrokerSummaryAnswer, type VoiceBrokerTranscriptPage, type VoiceBrokerTranscriptTurn,
   VOICE_BROKER_CURSOR_MAX_CHARS, VOICE_BROKER_CURSOR_TTL_MS, VOICE_BROKER_END_REASONS, VOICE_BROKER_PAGE_MAX_BYTES, VOICE_BROKER_PAGE_MAX_TURNS,
@@ -213,7 +213,7 @@ export interface AnnexVoiceBroker {
   /** GET /api/v1/mobile/voice/session/{id}/transcript?cursor=, as body {sessionId, cursor?}. */
   transcript(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerTranscriptPage>>;
   /** The per-Dispatcher block of GET /api/v1/mobile/voice/catalog. Advisory; computed fresh. */
-  availability(caller: VoiceBrokerCaller): VoiceBrokerResult<VoiceBrokerAvailability>;
+  availability(caller: VoiceBrokerCaller, options?: { capabilities?: readonly string[] }): VoiceBrokerResult<VoiceBrokerAvailability>;
   /**
    * A `voice.heartbeat` frame (VoiceBrokerHeartbeat) arrived from this caller
    * on its paired event connection. Not a route of its own, and never
@@ -324,12 +324,19 @@ interface StartBody {
   clientSessionId: string;
   disclosureVersion: number;
   resumeOf: string | null;
+  /** The caller said it can show the provider reason (the `provider_reason` capability). */
+  providerReason: boolean;
+}
+
+/** Whether a capability list names `provider_reason`. Unknown tokens are ignored. */
+function namesProviderReason(list: readonly unknown[]): boolean {
+  return list.includes('provider_reason' satisfies VoiceBrokerCapability);
 }
 
 /** The start body, or the refusal for it. */
 function parseStart(body: unknown): StartBody | VoiceBrokerRefusalCode {
   const v = plainObject(body);
-  if (!v || !hasKeys(v, ['offerSdp', 'clientSessionId', 'disclosureVersion'], ['resumeOf'])) return 'bad_request';
+  if (!v || !hasKeys(v, ['offerSdp', 'clientSessionId', 'disclosureVersion'], ['resumeOf', 'capabilities'])) return 'bad_request';
   if (!isBrokerOfferSdp(v.offerSdp)) return 'bad_request';
   if (typeof v.clientSessionId !== 'string' || !VOICE_BROKER_CLIENT_SESSION_ID.test(v.clientSessionId)) return 'bad_request';
   const version = v.disclosureVersion;
@@ -339,7 +346,13 @@ function parseStart(body: unknown): StartBody | VoiceBrokerRefusalCode {
     if (!isSessionId(v.resumeOf)) return 'bad_request';
     resumeOf = v.resumeOf;
   }
-  return { offerSdp: v.offerSdp, clientSessionId: v.clientSessionId, disclosureVersion: version, resumeOf };
+  let providerReason = false;
+  if (v.capabilities !== undefined) {
+    const list = v.capabilities;
+    if (!Array.isArray(list) || list.length > 16 || !list.every((c) => typeof c === 'string' && c.length <= 64)) return 'bad_request';
+    providerReason = namesProviderReason(list);
+  }
+  return { offerSdp: v.offerSdp, clientSessionId: v.clientSessionId, disclosureVersion: version, resumeOf, providerReason };
 }
 
 /** Start attempts per device, in a sliding hour. */
@@ -613,14 +626,14 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
    * NOT in recheck(), so switching the host's settings to Azure mid-call never revokes an
    * already-live paired GPT-Live call (#5273).
    */
-  function hostRefusal({ checkProvider = false }: { checkProvider?: boolean } = {}): VoiceBrokerRefusalCode | null {
+  function hostRefusal({ checkProvider = false, explainProvider = false }: { checkProvider?: boolean; explainProvider?: boolean } = {}): VoiceBrokerRefusalCode | null {
     if (!callsAllowed()) return 'voice_off';
     if (checkProvider) {
       // D1(a): desktop-only data-channel backends (Azure Voice Live) fail closed before key or credential checks.
       // If selecting the backend throws, let start()'s failStart path handle and log it cleanly.
       let backend: VoiceBackend | null = null;
       try { backend = deps.backend ?? selectedVoiceBackend(); } catch { /* telemetry-exempt: handled in start() failStart. */ }
-      if (backend && !ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) return 'failed';
+      if (backend && !ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) return explainProvider ? 'provider_unsupported_for_paired_calls' : 'failed';
     }
     if (!hasKey()) return 'key_missing';
     if (!portFor().available()) return 'dispatcher_off';
@@ -754,7 +767,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const parsed = parseStart(body);
     if (typeof parsed === 'string') return voiceBrokerRefusal(parsed);
     if (parsed.disclosureVersion !== VOICE_DISCLOSURE_VERSION) return voiceBrokerRefusal('disclosure_required');
-    const host = hostRefusal({ checkProvider: true });
+    const host = hostRefusal({ checkProvider: true, explainProvider: parsed.providerReason });
     if (host) return voiceBrokerRefusal(host);
     if (usedClientIds.get(caller.deviceId)?.has(parsed.clientSessionId)) return voiceBrokerRefusal('replayed');
 
@@ -862,7 +875,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       if (call.cancelled) throw new Refused(call.cancelled);
       const denied = authorize(call.caller);
       if (denied) throw new Refused(denied);
-      const host = hostRefusal({ checkProvider: true });
+      const host = hostRefusal({ checkProvider: true, explainProvider: parsed.providerReason });
       if (host) throw new Refused(host);
       // The person hung up by voice while this resume was starting: it doesn't bring the call back.
       if (old?.endCall?.isEnding) throw new Refused('session_gone');
@@ -870,7 +883,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     try {
       backend = deps.backend ?? selectedVoiceBackend();
       // D1(a): fail closed before create() so no Azure credential or network call is ever attempted.
-      if (!ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) throw new Refused('failed');
+      if (!ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) throw new Refused(parsed.providerReason ? 'provider_unsupported_for_paired_calls' : 'failed');
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: brokerInstructions(voiceInstructions(backend.info, '', { greeting: old === null }), dispatcherName()),
@@ -1085,7 +1098,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     return { status: 200, body: { sessionId, turns, ...(consumed > 0 && next < stored.total && { nextCursor: makeCursor(caller, sessionId, next) }) } };
   }
 
-  function availability(caller: VoiceBrokerCaller): VoiceBrokerResult<VoiceBrokerAvailability> {
+  function availability(caller: VoiceBrokerCaller, options: { capabilities?: readonly string[] } = {}): VoiceBrokerResult<VoiceBrokerAvailability> {
     // An unpaired caller learns nothing about this host.
     if (disposed || !isCaller(caller) || deps.authorize(caller) === 'not_paired') return voiceBrokerRefusal('not_paired');
     const allowed = deps.authorize(caller) === 'ok';
@@ -1095,9 +1108,14 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const backend = deps.backend ?? selectedVoiceBackend();
     // D1(a): desktop-only data-channel backends are declined with no new wire reason enum value.
     const pairedSupported = ALLOW_PAIRED_DATA_CHANNEL_BACKENDS || !backend.info.requiresDataChannel;
+    // Only a caller that opted in sees the provider reason; any other gets the encoding it always has.
+    const explainProvider = namesProviderReason(options.capabilities ?? []);
     const reasons: VoiceBrokerUnavailableReason[] = [];
     if (!voiceOn) reasons.push('voice_off');
-    else if (!pairedCalls || !pairedSupported) reasons.push('calls_from_devices_off');
+    else {
+      if (!pairedCalls || (!pairedSupported && !explainProvider)) reasons.push('calls_from_devices_off');
+      if (!pairedSupported && explainProvider) reasons.push('provider_unsupported_for_paired_calls');
+    }
     // Only report key_missing when the selected provider supports paired calls (an Azure host without OPENAI_API_KEY
     // is unavailable because of its provider, not a missing OpenAI key).
     if (pairedSupported && !keyFound) reasons.push('key_missing');

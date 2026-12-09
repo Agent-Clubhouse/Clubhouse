@@ -119,6 +119,23 @@ describe('answerVoiceRoute', () => {
     expect(refused).toEqual({ status: 401, body: { code: 'not_paired', message: 'pair' } });
   });
 
+  it('the catalog route takes a query, and `capabilities` (repeated or comma-separated) reaches the broker; none reaches it as nothing (#5311)', async () => {
+    expect(route('GET', '/api/v1/mobile/voice/catalog?capabilities=provider_reason')?.kind).toBe('catalog');
+    expect(route('GET', '/api/v1/mobile/voice/catalog?other=1')).toBeNull();
+    const cases: Array<[string, unknown]> = [
+      ['/api/v1/mobile/voice/catalog', undefined],
+      ['/api/v1/mobile/voice/catalog?capabilities=', undefined],
+      ['/api/v1/mobile/voice/catalog?capabilities=provider_reason', { capabilities: ['provider_reason'] }],
+      ['/api/v1/mobile/voice/catalog?capabilities=a,provider_reason', { capabilities: ['a', 'provider_reason'] }],
+      ['/api/v1/mobile/voice/catalog?capabilities=a&capabilities=provider_reason', { capabilities: ['a', 'provider_reason'] }],
+    ];
+    for (const [url, expected] of cases) {
+      const broker = fakeBroker();
+      await answerVoiceRoute(() => broker, caller, 'catalog', url, [''] as unknown as RegExpMatchArray);
+      expect(mock(broker.availability)).toHaveBeenCalledWith(caller, expected);
+    }
+  });
+
   it.each(['summary', 'transcript'] as const)('a %s read still pending when the admission ends publishes nothing', async (kind) => {
     const broker = fakeBroker();
     let release!: () => void;

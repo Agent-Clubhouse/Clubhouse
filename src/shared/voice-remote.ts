@@ -287,6 +287,7 @@ export function remoteVoiceWhyNot(availability: VoiceBrokerAvailability, peer: R
           return `${computer}'s voice provider can't take calls from paired devices.`;
         }
         return remoteVoiceErrorMessage('voice_off', peer);
+      case 'provider_unsupported_for_paired_calls': return `${computer}'s voice provider can't take calls from paired devices.`;
       case 'key_missing': return remoteVoiceErrorMessage('key_missing', peer);
       case 'dispatcher_off': return remoteVoiceErrorMessage('dispatcher_off', peer);
       case 'not_allowed': return remoteVoiceErrorMessage('not_allowed', peer);

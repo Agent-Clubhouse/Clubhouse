@@ -1807,6 +1807,149 @@ describe('a broker call and a voice sample never run at once (the shared voice r
       }
     });
 
+    describe('the provider reason (#5311): opted-in callers are told why, others see today\'s encoding', () => {
+      const azureInfo = { ...FAKE_VOICE_INFO, id: 'azure-voice-live', label: 'Azure Voice Live', requiresDataChannel: true };
+      const host = { voiceOn: true };
+      beforeEach(() => { host.voiceOn = true; });
+      const azureEnv = () => {
+        const create = vi.fn(async () => { throw new Error('must not be called for a data-channel backend'); });
+        return { env: setup({ backend: { info: azureInfo, create }, voiceEnabled: () => host.voiceOn }), create };
+      };
+      const voiceOf = (r: ReturnType<Env['broker']['availability']>) => {
+        if (r.status !== 200 || !('voice' in r.body)) throw new Error('expected 200 availability response');
+        return r.body.voice;
+      };
+
+      it('catalog, Azure selected: an opted-in caller gets the explicit reason and the provider label, no secrets', async () => {
+        const { env } = azureEnv();
+        try {
+          const voice = voiceOf(env.broker.availability(PHONE, { capabilities: ['provider_reason'] }));
+          expect(voice).toEqual({
+            enabled: false,
+            provider: 'Azure Voice Live',
+            providerAvailable: false,
+            allowPairedCalls: true,
+            disclosureVersion: VOICE_DISCLOSURE_VERSION,
+            reasons: ['provider_unsupported_for_paired_calls'],
+          });
+        } finally { await env.broker.dispose(); }
+      });
+
+      it('catalog, Azure selected: a caller that did not opt in sees exactly today\'s encoding, whatever else it sends', async () => {
+        const { env } = azureEnv();
+        try {
+          const old = voiceOf(env.broker.availability(PHONE));
+          expect(old.reasons).toEqual(['calls_from_devices_off']);
+          expect(old.providerAvailable).toBe(false);
+          expect(voiceOf(env.broker.availability(PHONE, { capabilities: [] })).reasons).toEqual(['calls_from_devices_off']);
+          expect(voiceOf(env.broker.availability(PHONE, { capabilities: ['something_new'] })).reasons).toEqual(['calls_from_devices_off']);
+          expect(JSON.stringify(old)).not.toContain('provider_unsupported_for_paired_calls');
+        } finally { await env.broker.dispose(); }
+      });
+
+      it('catalog, Azure selected with calls from devices off: an opted-in caller is told both truths; voice off says only voice_off', async () => {
+        const { env } = azureEnv();
+        try {
+          env.flags.voice = false;
+          expect(voiceOf(env.broker.availability(PHONE, { capabilities: ['provider_reason'] })).reasons)
+            .toEqual(['calls_from_devices_off', 'provider_unsupported_for_paired_calls']);
+          expect(voiceOf(env.broker.availability(PHONE)).reasons).toEqual(['calls_from_devices_off']);
+          host.voiceOn = false;
+          expect(voiceOf(env.broker.availability(PHONE, { capabilities: ['provider_reason'] })).reasons).toEqual(['voice_off']);
+        } finally { await env.broker.dispose(); }
+      });
+
+      it('catalog, Azure host with no OpenAI key: the provider reason, never key_missing, for both kinds of caller', async () => {
+        const { env } = azureEnv();
+        try {
+          env.flags.key = false;
+          expect(voiceOf(env.broker.availability(PHONE, { capabilities: ['provider_reason'] })).reasons).toEqual(['provider_unsupported_for_paired_calls']);
+          expect(voiceOf(env.broker.availability(PHONE)).reasons).toEqual(['calls_from_devices_off']);
+        } finally { await env.broker.dispose(); }
+      });
+
+      it('catalog, GPT-Live selected: the opt-in changes nothing (available; key missing is key_missing)', async () => {
+        const env = setup({ voiceEnabled: () => true });
+        try {
+          const same = voiceOf(env.broker.availability(PHONE));
+          expect(same.reasons).toEqual([]);
+          expect(same.enabled).toBe(true);
+          expect(voiceOf(env.broker.availability(PHONE, { capabilities: ['provider_reason'] }))).toEqual(same);
+          env.flags.key = false;
+          expect(voiceOf(env.broker.availability(PHONE, { capabilities: ['provider_reason'] })).reasons).toEqual(['key_missing']);
+          expect(voiceOf(env.broker.availability(PHONE)).reasons).toEqual(['key_missing']);
+        } finally { await env.broker.dispose(); }
+      });
+
+      it('POST /session, Azure selected: an opted-in caller gets 409 with its own code and fixed text; create is never called', async () => {
+        const { env, create } = azureEnv();
+        try {
+          const refused = await env.broker.start(PHONE, startBody({ capabilities: ['provider_reason'] }));
+          expect(refused.status).toBe(409);
+          expect(refused.body).toEqual({
+            code: 'provider_unsupported_for_paired_calls',
+            message: "This computer's voice provider can't take calls from other devices.",
+          });
+          expect(create).not.toHaveBeenCalled();
+          expect(env.broker.liveSessionIds()).toHaveLength(0);
+          // Unknown tokens beside it are ignored.
+          expect(codeOf(await env.broker.start(PHONE, startBody({ capabilities: ['x', 'provider_reason'] })))).toBe('provider_unsupported_for_paired_calls');
+        } finally { await env.broker.dispose(); }
+      });
+
+      it('POST /session, Azure selected: a caller that did not opt in still gets 502 failed (old peers)', async () => {
+        const { env, create } = azureEnv();
+        try {
+          for (const extra of [{}, { capabilities: [] }, { capabilities: ['something_new'] }]) {
+            const refused = await env.broker.start(PHONE, startBody(extra));
+            expect(refused.status).toBe(502);
+            expect(refused.body).toEqual({ code: 'failed', message: "Voice couldn't start." });
+          }
+          expect(create).not.toHaveBeenCalled();
+        } finally { await env.broker.dispose(); }
+      });
+
+      it('POST /session: an invalid capabilities field is a bad_request, and the earlier checks keep their order', async () => {
+        const { env } = azureEnv();
+        try {
+          for (const capabilities of ['provider_reason', {}, [1], new Array(17).fill('a'), ['a'.repeat(65)]]) {
+            expect(codeOf(await env.broker.start(PHONE, startBody({ capabilities })))).toBe('bad_request');
+          }
+          expect(codeOf(await env.broker.start(PHONE, startBody({ capabilities: ['provider_reason'], disclosureVersion: VOICE_DISCLOSURE_VERSION + 1 })))).toBe('disclosure_required');
+          expect(codeOf(await env.broker.start({ deviceId: 'phone-x', pairingIncarnation: 'unpaired' }, startBody({ capabilities: ['provider_reason'] })))).toBe('not_paired');
+        } finally { await env.broker.dispose(); }
+      });
+
+      it('POST /session, GPT-Live selected: the opt-in starts a call as usual', async () => {
+        const env = setup({ voiceEnabled: () => true });
+        try {
+          const started = await env.broker.start(PHONE, startBody({ capabilities: ['provider_reason'] }));
+          expect(started.status).toBe(200);
+          expect(env.broker.liveSessionIds()).toHaveLength(1);
+        } finally { await env.broker.dispose(); }
+      });
+
+      it('an opted-in start that finds Azure selected while it waits is refused with the provider code (the in-flight check)', async () => {
+        let currentInfo = FAKE_VOICE_INFO;
+        let finish!: (s: FakeVoiceSession) => void;
+        const backend = {
+          get info() { return currentInfo; },
+          create: vi.fn(() => new Promise<FakeVoiceSession>((resolve) => { finish = resolve; })),
+        };
+        const env = setup({ backend, voiceEnabled: () => true });
+        try {
+          const pending = env.broker.start(PHONE, startBody({ capabilities: ['provider_reason'] }));
+          await vi.waitFor(() => expect(finish).toBeDefined());
+          currentInfo = azureInfo;
+          const session = new FakeVoiceSession('late');
+          finish(session);
+          expect(codeOf(await pending)).toBe('provider_unsupported_for_paired_calls');
+          expect(session.closeCalls).toBe(1);
+          expect(env.broker.liveSessionIds()).toEqual([]);
+        } finally { await env.broker.dispose(); }
+      });
+    });
+
     it('keeps a live paired GPT-Live call running on recheck if the host switches to Azure mid-call, while refusing new or in-flight starts (#5273)', async () => {
       let currentInfo = FAKE_VOICE_INFO;
       const azureInfo = {
