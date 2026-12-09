@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { normalizeIdleSleep, type AgentIdleSleep } from '../../../../shared/idle-sleep';
+import { reportChromeActionFailed } from '../../../chrome/telemetry';
 import type { ChatSessionView } from '../../../stores/chatStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { useChatFlag } from '../chat/chat-flag';
@@ -39,6 +40,15 @@ export function useAutoSleep(agent: Agent, chat: ChatSessionView | undefined, pr
   return {
     config, loaded, update, runsIn, showAutoSleep, idle, chatFlag, nextRuntime,
     summary: showAutoSleep && idle !== null ? autoSleepSummary(idle, appMinutes) : null,
-    onChange: (next: AgentIdleSleep) => update({ idleSleep: next === 'inherit' ? null : next }),
+    onChange: async (next: AgentIdleSleep) => {
+      try {
+        await update({ idleSleep: next === 'inherit' ? null : next });
+      } catch (err) {
+        if (local) {
+          reportChromeActionFailed('agent_settings_save', err);
+        }
+        throw err;
+      }
+    },
   };
 }
