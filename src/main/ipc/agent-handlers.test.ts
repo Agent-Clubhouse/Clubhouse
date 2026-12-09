@@ -431,10 +431,10 @@ describe('agent-handlers', () => {
   });
 
   describe('typed UPDATE_DURABLE_CONFIG results (#5335)', () => {
-    it('resolves the plain save with how far it got, and still rejects its failures', async () => {
+    it('keeps the plain save as it was: resolves with nothing, rejects its failures', async () => {
       const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
-      vi.mocked(agentConfig.updateDurableConfig).mockResolvedValueOnce('flushed');
-      expect(await handler({}, '/project', 'agent-1', { access: 'auto' })).toEqual({ ok: true, persistence: 'flushed' });
+      vi.mocked(agentConfig.updateDurableConfig).mockResolvedValueOnce(undefined);
+      expect(await handler({}, '/project', 'agent-1', { access: 'auto' })).toBeUndefined();
       vi.mocked(agentConfig.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic disk full'));
       await expect(handler({}, '/project', 'agent-1', { access: 'auto' })).rejects.toThrow('synthetic disk full');
       expect(agentConfig.updateDurableConfigResult).not.toHaveBeenCalled();
@@ -453,7 +453,7 @@ describe('agent-handlers', () => {
       const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
       const target = ['remote||aa:bb||proj-1', 'remote||aa:bb||agent-1'] as const;
       expect(await handler({}, ...target, { effort: 'high' }, true)).toEqual({ ok: true, persistence: 'unknown' });
-      expect(await handler({}, ...target, { effort: 'high' })).toEqual({ ok: true, persistence: 'unknown' });
+      expect(await handler({}, ...target, { effort: 'high' })).toBeUndefined();
       remoteDurable.update.mockRejectedValueOnce(new Error('host offline'));
       expect(await handler({}, ...target, { effort: 'high' }, true)).toEqual({ ok: false, kind: 'unclassified', message: 'host offline' });
       remoteDurable.update.mockRejectedValueOnce(new Error('host offline'));

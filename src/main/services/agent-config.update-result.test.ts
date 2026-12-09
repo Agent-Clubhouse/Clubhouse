@@ -65,7 +65,7 @@ describe('updateDurableConfigResult (#5335)', () => {
 
   it('says not_written for an agent that is not in the project, as the plain call resolves', async () => {
     expect(await updateDurableConfigResult(PROJECT_PATH, 'gone', { mission: 'x' })).toEqual({ ok: true, persistence: 'not_written' });
-    await expect(updateDurableConfig(PROJECT_PATH, 'gone', { mission: 'x' })).resolves.toBe('not_written');
+    await expect(updateDurableConfig(PROJECT_PATH, 'gone', { mission: 'x' })).resolves.toBeUndefined();
   });
 
   it.each([

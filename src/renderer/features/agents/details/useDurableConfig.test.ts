@@ -44,13 +44,13 @@ describe('useDurableConfig typed results', () => {
     expect(result.current.config?.mission).toBe('old');
   });
 
-  it('update resolves with the result and still throws the original error on failure', async () => {
+  it('update still resolves with nothing and throws the original error on failure', async () => {
     const failure = new Error('synthetic disk full');
     window.clubhouse.agent.updateDurableConfig = vi.fn()
-      .mockResolvedValueOnce({ ok: true, persistence: 'cached' })
+      .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(failure);
     const { result } = await loaded();
-    await act(async () => { expect(await result.current.update({ model: 'sonnet' })).toEqual({ ok: true, persistence: 'cached' }); });
+    await act(async () => { expect(await result.current.update({ model: 'sonnet' })).toBeUndefined(); });
     expect(result.current.config?.model).toBe('sonnet');
     await act(async () => { await expect(result.current.update({ model: 'haiku' })).rejects.toBe(failure); });
     expect(result.current.config?.model).toBe('sonnet');

@@ -188,8 +188,7 @@ export const agent = {
   },
   getDurableConfig: (projectPath: string, agentId: string, forLaunch?: boolean) =>
     ipcRenderer.invoke(IPC.AGENT.GET_DURABLE_CONFIG, projectPath, agentId, ...(forLaunch === undefined ? [] : [forLaunch])),
-  /** Resolves with how far the save got; a failure rejects, as it always has. */
-  updateDurableConfig: (projectPath: string, agentId: string, updates: DurableConfigUpdates): Promise<DurableConfigUpdateResult> =>
+  updateDurableConfig: (projectPath: string, agentId: string, updates: DurableConfigUpdates) =>
     ipcRenderer.invoke(IPC.AGENT.UPDATE_DURABLE_CONFIG, projectPath, agentId, updates),
   /** The same save, resolving with a typed result for every outcome, failures included (#5335). */
   updateDurableConfigResult: (projectPath: string, agentId: string, updates: DurableConfigUpdates): Promise<DurableConfigUpdateResult> =>

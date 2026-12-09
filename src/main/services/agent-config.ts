@@ -5499,7 +5499,8 @@ async function setOrchestrationConfigInner(
 ): Promise<void> {
   if (identity && (!settingsUpdates || !precondition)) throw new Error('Guarded mixed settings required');
   if (settingsUpdates) {
-    return updateDurableConfigInner(projectPath, agentId, settingsUpdates, undefined, precondition, { config }, undefined, identity);
+    await updateDurableConfigInner(projectPath, agentId, settingsUpdates, undefined, precondition, { config }, undefined, identity);
+    return;
   }
   const scope = currentCreationGit();
   // Authority preparation can let a watcher invalidate a clean cache. Read
@@ -6543,7 +6544,12 @@ export async function auditRecovery(
   return result;
 }
 
-export async function updateDurableConfig(projectPath: string, agentId: string, updates: DurableConfigUpdates, beforeCommit?: () => void | Promise<void>, precondition?: ManagedSetupCommitPrecondition, onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void, identity?: DurableSettingsIdentityPatch, writePrecondition?: AgentConfigWritePrecondition): Promise<DurableConfigPersistence> {
+export async function updateDurableConfig(projectPath: string, agentId: string, updates: DurableConfigUpdates, beforeCommit?: () => void | Promise<void>, precondition?: ManagedSetupCommitPrecondition, onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void, identity?: DurableSettingsIdentityPatch, writePrecondition?: AgentConfigWritePrecondition): Promise<void> {
+  await updateDurableConfigPersisting(projectPath, agentId, updates, beforeCommit, precondition, onPersisted, identity, writePrecondition);
+}
+
+/** updateDurableConfig, resolving with how far the save got (#5335). */
+function updateDurableConfigPersisting(...[projectPath, agentId, updates, beforeCommit, precondition, onPersisted, identity, writePrecondition]: Parameters<typeof updateDurableConfig>): Promise<DurableConfigPersistence> {
   if (!identity && Object.keys(updates).every((key) => key === 'lastSessionId' || key === 'lastSleep')) return updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted, undefined, writePrecondition);
   return withAgentActivity(agentId, () => updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted, identity, writePrecondition));
 }
@@ -6555,8 +6561,9 @@ export async function updateDurableConfig(projectPath: string, agentId: string, 
  */
 export async function updateDurableConfigResult(projectPath: string, agentId: string, updates: DurableConfigUpdates): Promise<DurableConfigUpdateResult> {
   try {
-    return { ok: true, persistence: await updateDurableConfig(projectPath, agentId, updates) };
+    return { ok: true, persistence: await updateDurableConfigPersisting(projectPath, agentId, updates) };
   } catch (error) {
+    // telemetry-exempt: not swallowed; the failure goes back to the caller as the typed result.
     return durableConfigFailure(error);
   }
 }
