@@ -10,7 +10,7 @@ import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
 import { getIdentity } from './annex-identity';
 import { appLog } from './log-service';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
-import { bindCreatedRecords, capturePairing, onPairingRetired, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
+import { bindCreatedRecords, capturePairing, onPairingRetired, PairingNotCurrentError, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
 
 interface Saved { version: 1; records: ProjectLinkRecord[]; migrated: string[] }
 export interface ProjectLinksChange { source?: string; recordsChanged: boolean }
@@ -180,7 +180,7 @@ function bindProjectLinks(created: readonly ProjectLinkRecord[], relinked: reado
     if (!peers.length) continue;
     try { rebindRecord('project-link', linkKey(record), peers); }
     catch (error) {
-      if (error instanceof Error && error.message === 'pairing_not_current') throw new Error(NOT_PAIRED);
+      if (error instanceof PairingNotCurrentError) throw new Error(NOT_PAIRED);
       throw error;
     }
   }
