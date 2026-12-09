@@ -40,7 +40,7 @@ import {
   type MotePose as MotePoseV2,
   type OrbitFamily,
 } from '../indicator-v2/indicator-v2-orbit';
-import { MAX_PLANE_PUSH_NDC, type IndicatorV3Layout } from './indicator-v3-state';
+import { MAX_PLANE_PUSH_NDC, steadyRingPhase, type IndicatorV3Layout } from './indicator-v3-state';
 
 export {
   DEFAULT_SEED,
@@ -233,8 +233,10 @@ export interface OrbitalMoteV3 {
   readonly ring: number;
   /** Initial orbital angle in radians. */
   readonly theta0: number;
-  /** Keplerian angular rate, integrated with orbitPhase. */
+  /** Keplerian angular rate, integrated with orbitPhase (idle/think). */
   readonly kepler: number;
+  /** Angular rate on its ring in the call states, integrated with the morph ring phase (= kepler off-ring). */
+  readonly ringKepler: number;
   /** Orbit direction (+1 prograde, -1 retrograde). */
   readonly dir: 1 | -1;
   /** Integer libration frequency multiplier on yawPhase (keeps 2pi wrap continuous). */
@@ -683,9 +685,8 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
     }
 
     const kr = rand();
-    const kepler = ringSpec
-      ? ringSpec.speed * (0.92 + 0.16 * kr)
-      : (0.14 / Math.pow(Math.max(0.35, idleA), 1.5)) * (0.85 + 0.3 * kr);
+    const kepler = (0.14 / Math.pow(Math.max(0.35, idleA), 1.5)) * (0.85 + 0.3 * kr);
+    const ringKepler = ringSpec ? ringSpec.speed * (0.92 + 0.16 * kr) : kepler;
 
     motes.push({
       index: idx,
@@ -696,6 +697,7 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
       ring: ringIdx,
       theta0,
       kepler,
+      ringKepler,
       dir,
       librationFreq,
       librationPhase,
@@ -759,6 +761,7 @@ export function motePoseV3(
   corona = 1,
   morphWeights: StateWeights = clock.weights,
   out: MotePose = createEmptyPose(),
+  ringPhase: number = steadyRingPhase(clock, morphWeights),
 ): MotePose {
   const [wI, wL, wT, wS] = morphWeights;
   const amp = clock.motionAmp;
@@ -772,7 +775,8 @@ export function motePoseV3(
   if (m.ring >= 0) b.scatter *= 1 - 0.6 * clock.mutedWeight;
 
   // Integrated orbital angle + interpolated per-state spiral phase offset.
-  const theta = m.theta0 + b.phaseOffset + m.dir * m.kepler * clock.orbitPhase;
+  // Keplerian everywhere, plus the ring-speed difference over the phase spent in the call states.
+  const theta = m.theta0 + b.phaseOffset + m.dir * (m.kepler * clock.orbitPhase + (m.ringKepler - m.kepler) * ringPhase);
 
   // Elliptical orbital radius with subtle voice-driven eccentricity flex in `speak`.
   const eccEff = clamp(b.ecc + wS * (m.crossing ? 0.015 : 0.048) * clock.envFast * amp, 0, 0.22);
@@ -939,8 +943,9 @@ export function evaluatePosesV3(
   clock: IndicatorClock,
   corona: number,
   morphWeights: StateWeights = clock.weights,
+  ringPhase: number = steadyRingPhase(clock, morphWeights),
 ): void {
   for (let i = 0; i < dust.length; i++) {
-    motePoseV3(dust[i], layout, clock, corona, morphWeights, poses[i]);
+    motePoseV3(dust[i], layout, clock, corona, morphWeights, poses[i], ringPhase);
   }
 }

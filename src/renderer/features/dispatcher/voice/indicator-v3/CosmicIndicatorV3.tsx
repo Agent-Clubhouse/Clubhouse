@@ -260,7 +260,7 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
       },
       draw: (scene, clock, _bars, p) => {
         morphRef.current = stepMorphState(morphRef.current, clock);
-        drawFrameV3(ctx, scene, clock, p, entry.current, image.current, morphRef.current.weights);
+        drawFrameV3(ctx, scene, clock, p, entry.current, image.current, morphRef.current.weights, morphRef.current.ringPhase);
       },
       props: () => {
         const p = latest.current;
@@ -425,6 +425,7 @@ export function drawFrameV3(
   entry: PaletteEntryV3 | PaletteEntryV2 | null,
   img: HTMLImageElement | null,
   morphWeights: StateWeights = clock.weights,
+  ringPhase?: number,
 ): void {
   const { layout: L, scale } = scene;
   const pal = entry?.palette ?? paletteV2FromColor(p.fallbackColor, p.highContrast);
@@ -435,7 +436,7 @@ export function drawFrameV3(
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.clearRect(0, 0, ctx.canvas.width / scale, ctx.canvas.height / scale);
 
-  evaluatePosesV3(scene.dust, scene.poses, L, clock, corona, morphWeights);
+  evaluatePosesV3(scene.dust, scene.poses, L, clock, corona, morphWeights, ringPhase);
 
   // No rim glow: a lit band around the picture read as a flat halo on the picture's plane (and is decoration).
   // Depth comes from the dust itself: rear arcs pass behind the opaque disc, front arcs pass over it.

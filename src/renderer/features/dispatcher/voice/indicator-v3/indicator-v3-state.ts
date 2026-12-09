@@ -38,13 +38,26 @@ export const MORPH_TAU_S = 1.15;
 export interface MorphState {
   weights: StateWeights;
   lastVisualTime: number | null;
+  /**
+   * Orbit phase accumulated only while in the call states (listen + speak weight), so ring motes
+   * orbit at their ring speed there and at their Keplerian speed in idle/think, with no jump between.
+   */
+  ringPhase: number;
+  lastOrbitPhase: number | null;
 }
 
 export function createMorphState(state: IndicatorState = 'idle'): MorphState {
   return {
     weights: oneHot(state),
     lastVisualTime: null,
+    ringPhase: 0,
+    lastOrbitPhase: null,
   };
+}
+
+/** The ring phase a clock that has held these weights since t = 0 would have (the default when none is tracked). */
+export function steadyRingPhase(clock: IndicatorClock, weights: StateWeights = clock.weights): number {
+  return clock.orbitPhase * (weights[1] + weights[3]);
 }
 
 /**
@@ -53,22 +66,29 @@ export function createMorphState(state: IndicatorState = 'idle'): MorphState {
  */
 export function stepMorphState(morph: MorphState, clock: IndicatorClock): MorphState {
   if (morph.lastVisualTime === null) {
+    const weights: StateWeights = [clock.weights[0], clock.weights[1], clock.weights[2], clock.weights[3]];
     return {
-      weights: [clock.weights[0], clock.weights[1], clock.weights[2], clock.weights[3]],
+      weights,
       lastVisualTime: clock.visualTime,
+      ringPhase: steadyRingPhase(clock, weights),
+      lastOrbitPhase: clock.orbitPhase,
     };
   }
   const dt = Math.max(0, clock.visualTime - morph.lastVisualTime);
   if (dt <= 0) return morph;
+  const dOrbit = Math.max(0, clock.orbitPhase - (morph.lastOrbitPhase ?? clock.orbitPhase));
 
   const w0 = approach(morph.weights[0], clock.weights[0], dt, MORPH_TAU_S);
   const w1 = approach(morph.weights[1], clock.weights[1], dt, MORPH_TAU_S);
   const w2 = approach(morph.weights[2], clock.weights[2], dt, MORPH_TAU_S);
   const w3 = approach(morph.weights[3], clock.weights[3], dt, MORPH_TAU_S);
   const sum = w0 + w1 + w2 + w3 || 1;
+  const weights: StateWeights = [w0 / sum, w1 / sum, w2 / sum, w3 / sum];
   return {
-    weights: [w0 / sum, w1 / sum, w2 / sum, w3 / sum],
+    weights,
     lastVisualTime: clock.visualTime,
+    ringPhase: morph.ringPhase + dOrbit * (weights[1] + weights[3]),
+    lastOrbitPhase: clock.orbitPhase,
   };
 }
 

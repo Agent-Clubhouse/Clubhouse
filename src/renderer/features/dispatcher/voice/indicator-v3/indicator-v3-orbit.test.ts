@@ -411,7 +411,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
       let morph = createMorphState('idle');
       clock = stepClock(clock, 0, sequence(0, reducedMotion));
       morph = stepMorphState(morph, clock);
-      evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights);
+      evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
 
       let maxStepPx = 0;
       let maxAlphaDelta = 0;
@@ -421,7 +421,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
         if (next === clock) continue;
         clock = next;
         morph = stepMorphState(morph, clock);
-        evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights);
+        evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
         for (let i = 0; i < dust.length; i++) {
           const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
           const dAlpha = Math.abs(curr[i].alpha - prev[i].alpha);
@@ -453,7 +453,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
       clock = stepClock(clock, (f * 1000) / 60, props);
       morph = stepMorphState(morph, clock);
     }
-    evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights);
+    evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
 
     let wraps = 0;
     let maxStepPx = 0;
@@ -464,7 +464,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
       clock = stepClock(clock, (f * 1000) / 60, props);
       if (clock.pulsePhase < beforePulse) wraps++;
       morph = stepMorphState(morph, clock);
-      evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights);
+      evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
       for (let i = 0; i < dust.length; i++) {
         const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
         const dAlpha = Math.abs(curr[i].alpha - prev[i].alpha);
@@ -499,7 +499,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
       let morph = createMorphState('connecting');
       clock = stepClock(clock, 0, sequence(0, reducedMotion));
       morph = stepMorphState(morph, clock);
-      evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights);
+      evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
 
       let maxStepPx = 0;
       let maxAlphaDelta = 0;
@@ -509,7 +509,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
         if (next === clock) continue;
         clock = next;
         morph = stepMorphState(morph, clock);
-        evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights);
+        evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
         for (let i = 0; i < dust.length; i++) {
           const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
           const dAlpha = Math.abs(curr[i].alpha - prev[i].alpha);

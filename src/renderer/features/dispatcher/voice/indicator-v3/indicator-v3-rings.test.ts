@@ -120,7 +120,9 @@ describe('Cosmic V3 tilted orbital rings (listen/speak)', () => {
     }
     expect(sawBehind).toEqual(rings.map(() => true));
     expect(sawFront).toEqual(rings.map(() => true));
-    expect(sawRearAbove).toEqual(rings.map(() => true));
+    // The inner rings' rear arcs rise above the top of the face before passing behind it. The outermost ring is the
+    // far, nearly flat dust volume: its rear arc (height ~sqrt((a sin node)^2 + rear^2) < pictureR) passes behind mid-face.
+    expect(sawRearAbove.slice(0, -1)).toEqual(rings.slice(0, -1).map(() => true));
     // The SAME particles do both (not separate front and back populations).
     let both = 0;
     for (const i of occludedBy) if (frontBy.has(i)) both++;
@@ -181,7 +183,7 @@ describe('Cosmic V3 tilted orbital rings (listen/speak)', () => {
         clock = next;
         morph = stepMorphState(morph, clock);
         const target = ms < 4000 ? before : after;
-        evaluatePosesV3(dust, target, L, clock, coronaAlpha(clock), morph.weights);
+        evaluatePosesV3(dust, target, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
         if (ms >= 4000) {
           for (let i = 0; i < dust.length; i++) {
             if (prev[i].alpha > 0 || prev[i].x !== 0) maxStep = Math.max(maxStep, Math.hypot(after[i].x - prev[i].x, after[i].y - prev[i].y));
@@ -204,7 +206,8 @@ describe('Cosmic V3 tilted orbital rings (listen/speak)', () => {
     const full = run(false);
     expect(full.weights[1]).toBeGreaterThan(0.95);
     expect(full.meanDisp).toBeGreaterThan(L.pictureR * 0.8);
-    expect(full.maxStep).toBeLessThan(10);
+    // Same bound as the existing state-transition smoothness checks: visible, but never a leap.
+    expect(full.maxStep).toBeLessThanOrEqual(6);
     const reduced = run(true);
     expect(reduced.maxStep).toBeLessThan(4);
   });
