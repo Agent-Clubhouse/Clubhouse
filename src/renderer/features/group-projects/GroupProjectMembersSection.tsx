@@ -101,14 +101,15 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
       const result = await run();
       if (current()) setView(result);
     } catch (err) {
-      // telemetry-exempt: shown inline; nothing was changed.
-      if (current()) setActionError(`${ipcErrorMessage(err)} ${failed}`);
+      // telemetry-exempt: the error is shown inline. A membership write may already have applied before the view refresh or remote reply failed.
+      const reason = ipcErrorMessage(err);
+      if (current()) setActionError(`${reason} ${failed}`);
       try {
         const latest = await window.clubhouse.groupProject.listMembers(groupProjectId);
         if (current()) setView(latest);
       } catch {
         // telemetry-exempt: said inline; the list below may be out of date.
-        if (current()) setActionError(`${ipcErrorMessage(err)} ${failed} The list could not be read again, so it may be out of date.`);
+        if (current()) setActionError(`${reason} ${failed} The list could not be read again, so it may be out of date.`);
       }
     } finally {
       if (current()) setBusy(false);

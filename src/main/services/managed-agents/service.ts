@@ -865,18 +865,22 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         // telemetry-exempt: rethrown as a ManagedError with a code the caller shows.
         mapCatalogError(err);
       }
-      const s0 = await state.read();
-      const description = entry.source.kind === 'builtin' ? BUILTINS.get(entry.id)?.description : s0.parts[entry.id]?.description;
-      await state.update((s) => {
-        const actor = actorOf(input.actor);
-        s.parts[copy.id] = { ...(description && { description }), forkedFrom: entry.id, ...(actor && { updatedBy: actor }) };
-      }, precondition?.metadata);
-      await auditManaged('managed.part.created', copy.id);
-      if (agent && input.agent) {
-        await writeAgentSetup(input.agent.projectPath, input.agent.agentId, replaceIn(agent.managed!, entry.id, copy.id), { before: agent, actor: input.actor, ...(precondition?.setup && { precondition: precondition.setup }) });
+      try {
+        const s0 = await state.read();
+        const description = entry.source.kind === 'builtin' ? BUILTINS.get(entry.id)?.description : s0.parts[entry.id]?.description;
+        await state.update((s) => {
+          const actor = actorOf(input.actor);
+          s.parts[copy.id] = { ...(description && { description }), forkedFrom: entry.id, ...(actor && { updatedBy: actor }) };
+        }, precondition?.metadata);
+        await auditManaged('managed.part.created', copy.id);
+        if (agent && input.agent) {
+          await writeAgentSetup(input.agent.projectPath, input.agent.agentId, replaceIn(agent.managed!, entry.id, copy.id), { before: agent, actor: input.actor, ...(precondition?.setup && { precondition: precondition.setup }) });
+        }
+        return summarize(copy);
+      } finally {
+        // The catalog copy survives a later failure. Refresh libraries so it can be used or deleted.
+        changed();
       }
-      changed();
-      return summarize(copy);
     },
 
     /** Put an agent back on the part a fork came from. The fork stays in the library. */
