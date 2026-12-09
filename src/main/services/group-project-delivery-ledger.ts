@@ -659,9 +659,9 @@ function applySidecarRecord(compacted: Map<string, MutableCompactedSummary>, rec
 
 /**
  * Quarantine a torn (unterminated, unparseable) trailing sidecar fragment to a
- * sibling `.torn-*` file (fsynced), then truncate the sidecar back to the last
- * committed `\n` boundary and fsync both the file and parent directory before
- * any subsequent append or migration can occur.
+ * sibling `.torn-*` file (fsynced + parent directory flushed), then truncate
+ * the sidecar back to the last committed `\n` boundary and fsync both the file
+ * and parent directory before any subsequent append or migration can occur.
  */
 async function quarantineAndTruncateTornTail(
   sidecarPath: string,
@@ -678,6 +678,7 @@ async function quarantineAndTruncateTornTail(
     } finally {
       await qHandle.close();
     }
+    await directoryFlusher.flush(dir);
     const sHandle = await fsp.open(sidecarPath, 'r+');
     try {
       await sHandle.truncate(truncateLength);

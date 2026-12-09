@@ -3,6 +3,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { removeTestTempDir } from '../../../test/temp-dir';
+import { NoticeDirectoryFlusher } from './group-project-notice-ledger/durability';
 
 const fx = vi.hoisted(() => ({ home: '' }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.home } }));
@@ -580,5 +581,73 @@ describe('group-project-delivery-ledger', () => {
     _resetDeliveryLedgerCacheForTesting();
     expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-existing' })).toBe(false);
     expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-post-clear' })).toBe(true);
+  });
+
+  it('flushes the parent directory after quarantining the torn tail and before truncating the sidecar', async () => {
+    const oldLine = `${JSON.stringify({
+      version: 1,
+      kind: 'delta',
+      summaries: [{ groupProjectId: 'gp1', boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', confirmedPostIds: ['m-old'] }],
+    })}\n`;
+    const original = `${oldLine}{"version":1,`;
+    await fsp.writeFile(ledgerFile(), JSON.stringify({ version: 1, attempts: [] }), 'utf8');
+    await fsp.writeFile(sidecarFile(), original, 'utf8');
+
+    const probe = await fsp.open(sidecarFile(), 'r+');
+    const proto = Object.getPrototypeOf(probe) as {
+      sync: () => Promise<void>;
+      truncate: (len?: number) => Promise<void>;
+    };
+    await probe.close();
+
+    const realSync = proto.sync;
+    const realTruncate = proto.truncate;
+    const realFlush = NoticeDirectoryFlusher.prototype.flush;
+
+    const events: string[] = [];
+    let inDirFlush = 0;
+    let sourceAtFirstDirFlush: string | undefined;
+
+    const syncSpy = vi.spyOn(proto, 'sync').mockImplementation(async function (this: unknown) {
+      if (inDirFlush === 0) {
+        const current = await fsp.readFile(sidecarFile(), 'utf8');
+        events.push(current === original ? 'quarantine:sync' : 'sidecar:sync');
+      }
+      return realSync.call(this);
+    });
+    const truncateSpy = vi.spyOn(proto, 'truncate').mockImplementation(async function (this: unknown, len?: number) {
+      events.push('sidecar:truncate');
+      return realTruncate.call(this, len);
+    });
+    const flushSpy = vi.spyOn(NoticeDirectoryFlusher.prototype, 'flush').mockImplementation(
+      async function (this: NoticeDirectoryFlusher, directory: string) {
+        sourceAtFirstDirFlush ??= await fsp.readFile(sidecarFile(), 'utf8');
+        events.push('dir:flush');
+        inDirFlush += 1;
+        try {
+          return await realFlush.call(this, directory);
+        } finally {
+          inDirFlush -= 1;
+        }
+      },
+    );
+
+    try {
+      await ensureDeliveryLedgerReady();
+      expect(sourceAtFirstDirFlush).toBe(original);
+      expect(events).toEqual([
+        'quarantine:sync',
+        'dir:flush',
+        'sidecar:truncate',
+        'sidecar:sync',
+        'dir:flush',
+      ]);
+      expect(await fsp.readFile(sidecarFile(), 'utf8')).toBe(oldLine);
+      expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-old' })).toBe(true);
+    } finally {
+      syncSpy.mockRestore();
+      truncateSpy.mockRestore();
+      flushSpy.mockRestore();
+    }
   });
 });
