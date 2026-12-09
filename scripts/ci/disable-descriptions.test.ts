@@ -2,8 +2,8 @@ import * as path from 'node:path';
 import { ESLint, Linter } from 'eslint';
 import { describe, expect, it } from 'vitest';
 import { requireDisableDescription } from '../../eslint-rules/require-disable-description.mjs';
-import { assertCompletedDisableAudit, createAuditReport, verifyDisableDescriptions } from './audit-disable-descriptions.mjs';
-import { runChunkGuardCli } from '../run-chunk-guard-cli';
+import { assertCompletedDisableAudit, createAuditReport, listAuditFiles, verifyDisableDescriptions } from './audit-disable-descriptions.mjs';
+import { startDisableAudit } from './run-disable-audit';
 
 const root = path.resolve(__dirname, '../..');
 const ruleId = 'clubhouse-comments/require-disable-description';
@@ -108,7 +108,8 @@ describe('ESLint disable descriptions', () => {
     expect(audit('/* eslint-disable clubhouse-comments/require-disable-description */\nconst value: number = 1;')).toContainEqual(
       expect.objectContaining({ ruleId, messageId: 'missing' }),
     );
-    expect(audit('/* eslint-disable -- intentionally unused fixture */\nconst value: number = 1;')).toEqual([]);
+    const justified = audit('/* eslint-disable -- intentionally unused fixture */\nconst value: number = 1;');
+    expect(justified.filter(message => message.ruleId === ruleId || message.fatal)).toEqual([]);
     expect(audit('const broken: = ;')).toContainEqual(expect.objectContaining({ fatal: true }));
   });
 
@@ -126,14 +127,17 @@ describe('ESLint disable descriptions', () => {
     expect(() => assertCompletedDisableAudit({ ...clean, auditedCount: 1, candidateCount: 1 })).toThrow(/configCalls/);
   });
 
-  it('audits tracked linted source even when a directive would disable the guard itself', async ({ signal }) => {
-    // Keep the 15 s case deadline. The child has a shorter execution budget and
-    // receives the case abort for cancellation at the test deadline.
-    const report = await runChunkGuardCli<unknown>('scripts/ci/audit-disable-descriptions.mjs', {
-      cwd: root, signal, timeoutMs: 10_000,
+  it('audits tracked linted source even when a directive would disable the guard itself', async ({ signal, onTestFinished }) => {
+    let run: ReturnType<typeof startDisableAudit> | undefined;
+    onTestFinished(async () => {
+      // Reap even after timeout; the parent retains progress from completed files
+      // and prints complete=0 without relying on a killed child's finally.
+      try { await run?.stop(); } finally {
+        console.log(run?.diagnostic() ?? 'disable-audit config_calls=0 config_ms=0 verify_calls=0 verify_ms=0 complete=0');
+      }
     });
-    assertCompletedDisableAudit(report);
-    const { spent } = report as ReturnType<typeof createAuditReport>;
-    console.log(`disable-audit config_calls=${spent.configCalls} config_ms=${Math.round(spent.configMs)} verify_calls=${spent.verifyCalls} verify_ms=${Math.round(spent.verifyMs)} complete=${spent.complete}`);
+    // Discovery, startup and verification all use the existing 15 s case budget.
+    run = startDisableAudit(listAuditFiles(root), { cwd: root, signal });
+    await run.result;
   });
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ESLint, Linter } from 'eslint';
 import { requireDisableDescription } from '../../eslint-rules/require-disable-description.mjs';
@@ -30,17 +31,24 @@ export function verifyDisableDescriptions(linter, languageOptions, filename, cod
   }], { filename });
 }
 
-export async function auditDisableDescriptions(cwd, report) {
-  const eslint = new ESLint({ cwd });
-  const linter = new Linter({ cwd });
+/** Run candidate discovery in the parent; config loading still owns its Git inventory. */
+export function listAuditFiles(cwd) {
   const listed = spawnSync('git', ['grep', '-l', '-z', '--fixed-strings', 'eslint-disable', '--', '*.js', '*.cjs', '*.mjs', '*.jsx', '*.ts', '*.tsx', '*.cts', '*.mts'], {
     cwd, encoding: 'utf8', maxBuffer: 1024 * 1024,
   });
   if (listed.error) throw listed.error;
   assert([0, 1].includes(listed.status), `git grep failed: ${listed.stderr}`);
   const files = listed.stdout.split('\0').filter(Boolean);
+  assert(files.length <= 10_000, 'Directive audit exceeds 10,000 candidate files');
+  return files;
+}
+
+export async function auditDisableDescriptions(cwd, report, files, progress = () => {}) {
+  const eslint = new ESLint({ cwd });
+  const linter = new Linter({ cwd });
   report.candidateCount = files.length;
   assert(files.length <= 10_000, 'Directive audit exceeds 10,000 candidate files');
+  progress(report);
   for (const file of files) {
     const absolute = path.join(cwd, file);
     if (await eslint.isPathIgnored(absolute)) continue;
@@ -59,6 +67,7 @@ export async function auditDisableDescriptions(cwd, report) {
     report.spent.verifyMs += performance.now() - verifyStart;
     report.spent.verifyCalls += 1;
     report.auditedCount += 1;
+    progress(report);
     for (const message of messages) {
       if (message.fatal) report.fatal.push({ file, line: message.line, message: message.message });
       if (message.ruleId === ruleId) report.missing.push({ file, line: message.line, message: message.message });
@@ -89,17 +98,20 @@ export function assertCompletedDisableAudit(report) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const report = createAuditReport();
-  try {
-    await auditDisableDescriptions(root, report);
-    assertCompletedDisableAudit(report);
-  } catch (error) {
-    report.errors.push(error instanceof Error ? error.message : String(error));
-    console.error(error);
-    process.exitCode = 1;
-  } finally {
-    const spent = report.spent;
-    console.log(`disable-audit config_calls=${spent.configCalls} config_ms=${Math.round(spent.configMs)} verify_calls=${spent.verifyCalls} verify_ms=${Math.round(spent.verifyMs)} complete=${spent.complete}`);
-    console.log(JSON.stringify(report, null, 2));
-  }
+  assert(process.send, 'The directive audit must run through its IPC parent');
+  process.once('message', async ({ files }) => {
+    const report = createAuditReport();
+    try {
+      assert(Array.isArray(files) && files.every(file => typeof file === 'string'), 'Invalid audit file list');
+      await auditDisableDescriptions(root, report, files, ({ candidateCount, auditedCount, totalBytes, spent }) => {
+        process.send({ type: 'progress', candidateCount, auditedCount, totalBytes, spent });
+      });
+      assertCompletedDisableAudit(report);
+    } catch (error) {
+      report.errors.push(error instanceof Error ? error.message : String(error));
+      console.error(error);
+      process.exitCode = 1;
+    }
+    process.send({ type: 'result', report }, () => process.disconnect());
+  });
 }
