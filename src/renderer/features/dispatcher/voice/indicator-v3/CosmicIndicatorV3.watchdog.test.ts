@@ -173,8 +173,8 @@ describe('Cosmic V3 keeps animating on any backend stream (#5365)', () => {
     expect(onFrameError).toHaveBeenCalledTimes(1);
   });
 
-  it('oneHot reads an unknown state as idle', () => {
-    expect(oneHot('weird' as unknown as IndicatorProps['state'])).toEqual([1, 0, 0, 0]);
+  it.each(['weird', 'constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf'])('oneHot reads the unknown state %j as idle', (state) => {
+    expect(oneHot(state as unknown as IndicatorProps['state'])).toEqual([1, 0, 0, 0]);
   });
 
   it('a non-finite morph is re-anchored and a non-finite clock is held, never spread into the poses', () => {

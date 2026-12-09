@@ -214,6 +214,41 @@ describe('one bad frame never stops the loop (#5365)', () => {
     expect(h.pending.size).toBe(0);
   });
 
+  it('keeps exactly one frame pending when the error callback hides and shows the loop, and draws nothing after dispose', () => {
+    let hideShow = () => {};
+    const draw = vi.fn(() => { throw new Error('bad frame'); });
+    const h = crank({ draw, onFrameError: () => hideShow() });
+    hideShow = () => { h.loop.setHidden(true); h.loop.setHidden(false); };
+    h.loop.resize();
+    h.frame();
+    expect(h.pending.size).toBe(1);
+    h.frame(); h.frame();
+    expect(h.pending.size).toBe(1);
+    h.loop.dispose();
+    expect(h.pending.size).toBe(0);
+    const drawn = draw.mock.calls.length;
+    h.frame(); h.frame();
+    expect(draw).toHaveBeenCalledTimes(drawn);
+  });
+
+  it('a frame that was already handed out does nothing once the loop stopped', () => {
+    const draw = vi.fn();
+    const pending: Array<(now: number) => void> = [];
+    const loop = createIndicatorLoop({
+      // A host whose cancel can't reach a callback already in flight.
+      requestFrame: (cb) => { pending.push(cb); return pending.length; },
+      cancelFrame: () => {},
+      measure: () => ({ layout: { bars: 9 }, profile: Array(9).fill(1) }),
+      draw,
+      props: () => props,
+    });
+    loop.resize();
+    loop.dispose();
+    for (const cb of pending.splice(0)) cb(16);
+    expect(draw).not.toHaveBeenCalled();
+    expect(pending).toHaveLength(0);
+  });
+
   it('reads an unknown state as idle, so the phases keep advancing for minutes', () => {
     const odd = { ...props, state: 'responding' as unknown as IndicatorProps['state'] };
     const h = crank({ props: () => odd });
