@@ -379,6 +379,8 @@ export const IPC = {
     IS_PREVIEW_ELIGIBLE: 'app:is-preview-eligible',
     /** The one-time notice that provider profiles were removed (#2749); null once shown or when there were none. */
     TAKE_REMOVED_PROFILES_NOTICE: 'app:take-removed-profiles-notice',
+    /** Renderer→main: true once after main reloaded this window because its renderer process died (#4507). */
+    TAKE_RENDERER_RECOVERY_NOTICE: 'app:take-renderer-recovery-notice',
     GET_ARCH_INFO: 'app:get-arch-info',
     GET_CLI_INSTALL_STATUS: 'app:get-cli-install-status',
     INSTALL_CLI: 'app:install-cli',

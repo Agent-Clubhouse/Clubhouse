@@ -67,6 +67,7 @@ import { removeSavedChatCliDenylist } from './services/retired-chat-cli-denylist
 import * as projectStore from './services/project-store';
 import { initTelemetry, recordAppSession, flushBeforeExit, tel, ATTR } from './telemetry';
 import { installCrashTelemetry } from './telemetry/crash-handlers';
+import { installRendererRecovery } from './renderer-recovery';
 import { installHealthTelemetry } from './telemetry/health';
 import { installWorkspaceTelemetry } from './telemetry/workspace-gauges';
 import {
@@ -137,6 +138,8 @@ registerTelemetryRendererHandlers({
   getConfiguredLevel: () => configuredRecordingLevel(),
 });
 installCrashTelemetry();
+// A renderer that dies is logged and the window reloaded (#4507).
+installRendererRecovery();
 installLifecycleTelemetry();
 // OS shutdown, restart and logoff skip before-quit on Windows: flush synchronously then.
 installOsSessionEndFlush();

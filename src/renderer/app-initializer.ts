@@ -27,6 +27,7 @@ import { cleanupRemovedOnboardingState } from './removed-onboarding-cleanup';
 import { initializePluginSystem } from './plugins/plugin-loader';
 import { rendererLog } from './plugins/renderer-logger';
 import { showRemovedProfilesNotice } from './profiles-removed-notice';
+import { showRendererRecoveryNotice } from './renderer-recovery-notice';
 import { useToastStore } from './stores/toastStore';
 import { processResumeQueue } from './services/resume-queue';
 import type { RestartSessionState } from '../shared/types';
@@ -137,6 +138,9 @@ export async function initApp(): Promise<() => void> {
 
   // 7b. Provider profiles were removed (#2749): a one-time notice for anyone who had saved some.
   void showRemovedProfilesNotice();
+
+  // 7c. Main reloaded this window after its renderer process died (#4507).
+  void showRendererRecoveryNotice();
 
   // 8. Tell main the app is ready: the end of the startup span (spec §4.1).
   markRendererReady({ initStartMs, settingsLoadedMs, pluginsReadyMs });

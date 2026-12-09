@@ -16,7 +16,7 @@ export const VOICE_ROUTES = {
   renegotiate: { method: 'PUT', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/offer$/ },
   summary: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/summary$/ },
   transcript: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/transcript(\?.*)?$/ },
-  catalog: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/catalog$/ },
+  catalog: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/catalog(\?capabilities=[A-Za-z0-9_,&=%.-]*)?$/ },
 } as const;
 
 export type VoiceRouteKind = keyof typeof VOICE_ROUTES;
@@ -200,7 +200,10 @@ async function brokerAnswer(
       return answerOf(await broker().transcript(caller, { sessionId, ...(cursor !== null && { cursor }) }));
     }
     case 'catalog': {
-      const availability = broker().availability(caller);
+      // `?capabilities=provider_reason` (repeatable or comma-separated) is the caller opting in to the provider reason.
+      const params = new URL(url, 'http://annex').searchParams;
+      const capabilities = params.getAll('capabilities').flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean);
+      const availability = broker().availability(caller, capabilities.length > 0 ? { capabilities } : undefined);
       // A refusal (not paired by now) goes out whole, with no providers.
       if (availability.status !== 200) return answerOf(availability);
       // The provider list is the desktop voice catalog's. Until it is on this host the list is empty, and
