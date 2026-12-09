@@ -64,7 +64,7 @@
     "src/main/services/managed-agents/auto-migrate.test.ts": 1,
     "src/main/services/managed-template-source.test.ts": 1,
     "src/main/services/operation-receipts.test.ts": 1,
-    "src/main/services/orchestration-policy.test.ts": 10,
+    "src/main/services/orchestration-policy.test.ts": 9,
     "src/main/services/project-links-network.test.ts": 1,
     "src/main/services/project-repo-keys.test.ts": 2,
     "src/main/services/remote-icon-fetch.test.ts": 1,

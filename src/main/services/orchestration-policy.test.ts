@@ -660,19 +660,34 @@ describe('setOrchestrationPolicy', () => {
 
   it('applies concurrent patches one after another, losing none', async () => {
     setAgents(PROJECT, [agent('orch')]);
-    // Every read yields to the event loop, so unlocked patches would interleave.
+    // Hold reads at the same boundary so unlocked patches would share stale state.
     const real = vi.mocked(agentConfig.getDurableConfig).getMockImplementation()!;
+    let entered!: () => void;
+    let release!: () => void;
+    const readEntered = new Promise<void>((resolve) => { entered = resolve; });
+    const readRelease = new Promise<void>((resolve) => { release = resolve; });
     vi.mocked(agentConfig.getDurableConfig).mockImplementation(async (p, id) => {
-      await new Promise((r) => setTimeout(r, 5));
-      return real(p, id);
+      const config = await real(p, id);
+      entered();
+      await readRelease;
+      return config;
     });
-    const results = await Promise.all([
+    const pending = [
       setOrchestrationPolicy(PROJECT, 'orch', { orchestrate: true }),
       setOrchestrationPolicy(PROJECT, 'orch', { control: 'ask-everything' }),
       setOrchestrationPolicy(PROJECT, 'orch', { maxHelpers: 2 }),
-    ]);
-    expect(results.every((r) => r.ok)).toBe(true);
-    expect(find('orch').orchestration).toEqual({ orchestrate: true, control: 'ask-everything', maxHelpers: 2 });
+    ];
+    try {
+      await readEntered;
+      release();
+      const results = await Promise.all(pending);
+      expect(results.every((r) => r.ok)).toBe(true);
+      expect(find('orch').orchestration).toEqual({ orchestrate: true, control: 'ask-everything', maxHelpers: 2 });
+    } finally {
+      release();
+      await Promise.allSettled(pending);
+      vi.mocked(agentConfig.getDurableConfig).mockImplementation(real);
+    }
   });
 
   it('rejects an invalid patch without writing', async () => {
