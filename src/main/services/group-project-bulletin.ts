@@ -8,6 +8,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomBytes } from 'crypto';
 import type { BulletinMessage, TopicDigest, DigestSince } from '../../shared/group-project-types';
+import { isValidPostId } from '../../shared/group-project-identity';
 import { appLog } from './log-service';
 import { persist } from '../telemetry/persist';
 import { tel } from '../telemetry/facade';
@@ -149,16 +150,29 @@ class BulletinBoard {
           const sourceTopics = new Map<string, string>();
           const seenIds = new Set<string>();
           for (const [topic, messages] of Object.entries(data.topics || {})) {
+            if (!Array.isArray(messages)) {
+              migrated = true;
+              appLog('core:group-project', 'warn', 'Skipped non-array bulletin topic on load', { meta: { projectId: this.projectId, topic } });
+              continue;
+            }
             const key = normalizeChannelName(topic);
             if (key !== topic) migrated = true;
-            // Rewrite each message's stored topic to the canonical form too.
-            const canonical = messages.map(m => (m.topic === key ? m : { ...m, topic: key }));
-            const unique = canonical.filter(message => {
-              if (seenIds.has(message.id)) return false;
-              seenIds.add(message.id);
-              return true;
-            });
-            if (unique.length !== canonical.length) migrated = true;
+            // Rewrite each message's stored topic to the canonical form too, skipping invalid or duplicate ids.
+            const unique: BulletinMessage[] = [];
+            for (const m of messages) {
+              if (!m || typeof m !== 'object' || !isValidPostId(m.id)) {
+                migrated = true;
+                appLog('core:group-project', 'warn', 'Skipped bulletin message with invalid id on load', { meta: { projectId: this.projectId, topic: key } });
+                continue;
+              }
+              if (seenIds.has(m.id)) {
+                migrated = true;
+                appLog('core:group-project', 'warn', 'Skipped duplicate bulletin message id on load', { meta: { projectId: this.projectId, topic: key, messageId: m.id } });
+                continue;
+              }
+              seenIds.add(m.id);
+              unique.push(m.topic === key ? m : { ...m, topic: key });
+            }
             const existing = topics.get(key);
             const existingTopic = sourceTopics.get(key);
             if (existing && existingTopic !== undefined && existingTopic !== topic) {
@@ -285,8 +299,21 @@ class BulletinBoard {
     }
 
     const canonicalTopic = normalizeChannelName(topic);
+    if (id !== undefined) {
+      if (!isValidPostId(id)) {
+        recordBulletinPost('rejected');
+        throw new Error('Invalid bulletin message id');
+      }
+      for (const existing of this.topics.values()) {
+        if (existing.some((m) => m.id === id)) {
+          recordBulletinPost('rejected');
+          throw new Error(`Duplicate bulletin message id: ${id}`);
+        }
+      }
+    }
+    const nextId = id ?? `msg_${Date.now()}_${randomBytes(6).toString('hex')}`;
     const message: BulletinMessage = {
-      id: id ?? `msg_${Date.now()}_${randomBytes(6).toString('hex')}`,
+      id: nextId,
       sender,
       ...(senderAddress && { senderAddress }),
       ...(urgent && { urgent: true }),
@@ -506,22 +533,40 @@ class BulletinBoard {
     if (!current()) throw new StaleAnswerError();
     const incoming = new Map<string, BulletinMessage[]>();
     for (const m of board.messages) {
+      if (!m || typeof m !== 'object' || !isValidPostId(m.id)) {
+        appLog('core:group-project', 'warn', 'Skipped replica bulletin message with invalid id', { meta: { projectId: this.projectId } });
+        continue;
+      }
       const topic = normalizeChannelName(m.topic);
       const list = incoming.get(topic) ?? [];
       list.push({ ...m, topic });
       incoming.set(topic, list);
     }
     const topics = new Map<string, BulletinMessage[]>();
+    const seenBoardIds = new Set<string>();
     let missing = 0;
     for (const [rawTopic, keepIds] of Object.entries(board.ids)) {
       const topic = normalizeChannelName(rawTopic);
-      const keep = new Set(keepIds);
+      const wantedIds: string[] = [];
+      for (const id of keepIds) {
+        if (!isValidPostId(id)) {
+          appLog('core:group-project', 'warn', 'Skipped replica bulletin id with invalid format', { meta: { projectId: this.projectId, topic } });
+          continue;
+        }
+        if (seenBoardIds.has(id)) {
+          appLog('core:group-project', 'warn', 'Skipped duplicate replica bulletin message id across topics', { meta: { projectId: this.projectId, topic, messageId: id } });
+          continue;
+        }
+        seenBoardIds.add(id);
+        wantedIds.push(id);
+      }
+      const keep = new Set(wantedIds);
       const byId = new Map<string, BulletinMessage>();
-      for (const m of this.topics.get(topic) ?? []) if (keep.has(m.id)) byId.set(m.id, m);
-      for (const m of incoming.get(topic) ?? []) if (keep.has(m.id)) byId.set(m.id, m);
-      // The host's order: the ids it listed.
-      const ordered = keepIds.map((id) => byId.get(id)).filter((m): m is BulletinMessage => !!m);
-      missing += keepIds.length - ordered.length;
+      for (const m of this.topics.get(topic) ?? []) if (isValidPostId(m.id) && keep.has(m.id)) byId.set(m.id, m);
+      for (const m of incoming.get(topic) ?? []) if (keep.has(m.id) && !byId.has(m.id)) byId.set(m.id, m);
+      // The host's order: the valid, unique ids it listed.
+      const ordered = wantedIds.map((id) => byId.get(id)).filter((m): m is BulletinMessage => !!m);
+      missing += wantedIds.length - ordered.length;
       if (ordered.length > 0) topics.set(topic, ordered);
     }
     this.topics = topics;

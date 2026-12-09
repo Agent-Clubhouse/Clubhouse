@@ -9,6 +9,8 @@ const fx = vi.hoisted(() => ({
   gp: null as unknown as GroupProject,
   membership: { version: 1, autoJoin: true, explicit: [], excluded: [] } as GroupProjectMembership,
   members: [] as Array<{ address: string; name: string }>,
+  deliveryIdentity: { boardIncarnation: 'a'.repeat(32) as string | null, hold: null as import('../../shared/group-project-types').GroupProjectDeliveryHold | null },
+  machineId: { ok: true as const, machineId: 'b'.repeat(32) } as import('./local-machine-id').LocalMachineIdResult,
   messages: [] as BulletinMessage[],
   changeListeners: new Set<(c: GroupProjectChange) => void>(),
   connected: new Set<(agentId: string) => void>(),
@@ -41,12 +43,16 @@ vi.mock('./agent-grants-store', () => ({
   updateAgentGrantChanges: async (id: string, fn: (c: unknown) => unknown) => { const n = fn(grants.changes.get(id)); if (n) grants.changes.set(id, n); else grants.changes.delete(id); return n; },
 }));
 vi.mock('../telemetry/facade', () => ({ tel: { count: fx.telCount } }));
+vi.mock('./local-machine-id', () => ({ getLocalMachineId: async () => fx.machineId }));
 vi.mock('./group-project-host', () => ({
   groupProjectHost: {
     onChange: (fn: (c: GroupProjectChange) => void) => { fx.changeListeners.add(fn); return () => fx.changeListeners.delete(fn); },
     get: async () => fx.gp,
     list: async () => [fx.gp],
     resolveMembers: async () => fx.members,
+    deliveryIdentity: async () => fx.deliveryIdentity,
+    setDeliveryHoldProvider: vi.fn(),
+    notifyDeliveryHoldChanged: vi.fn(),
     getMembership: async () => structuredClone(fx.membership),
     inboxFor: async (_id: string, name: string) => `inbox-${name}`,
     // Host-relative (#3363): a bare address is an agent here; one qualified with another machine isn't.
@@ -113,6 +119,8 @@ beforeEach(() => {
   fx.gp = { id: 'gp1', name: 'Release', description: '', instructions: '', createdAt: '', metadata: {} };
   fx.membership = { version: 1, autoJoin: true, explicit: [], excluded: [] };
   fx.members = [{ address: 'lead', name: 'lead' }, { address: 'dev', name: 'dev' }, { address: 'qa', name: 'qa' }];
+  fx.deliveryIdentity = { boardIncarnation: 'a'.repeat(32), hold: null };
+  fx.machineId = { ok: true, machineId: 'b'.repeat(32) };
   fx.messages = [];
   fx.alive.clear();
   fx.runtimes.clear();

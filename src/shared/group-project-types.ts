@@ -2,6 +2,8 @@
  * Shared types for the Group Project system — a coordination space
  * where multiple agents collaborate via a shared bulletin board.
  */
+import type { GroupProjectDeliveryHold } from './group-project-identity';
+export type { GroupProjectDeliveryHold, GroupProjectDeliveryHoldCode } from './group-project-identity';
 
 export type GroupProjectScope =
   | { level: 'project'; projectId: string; reach: 'local' | 'network' }
@@ -79,6 +81,8 @@ export interface GroupProject {
    * computers can tell which of their projects it covers (#3363).
    */
   scopeProjectKey?: string;
+  /** Local-only delivery hold status shown to the person; never persisted or sent over the network. */
+  deliveryHold?: GroupProjectDeliveryHold;
   metadata: Record<string, unknown>;
 }
 
@@ -254,6 +258,21 @@ export interface GroupProjectMemberView {
   projectId?: string;
 }
 
+/** Internal delivery-side member resolution carrying member kind and quick run id. */
+export interface GroupProjectDeliveryMember extends GroupProjectMemberView {
+  kind: GroupProjectMemberKind;
+  runId?: string;
+}
+
+/** Result of internal delivery-member resolution, including any local agents whose identity is unverified. */
+export interface GroupProjectDeliveryMembers {
+  members: GroupProjectDeliveryMember[];
+  /** Local agent ids whose durable/helper/quick identity could not be verified (e.g., unreadable project config). */
+  unverified: string[];
+  /** True when produced by the membership inventory resolver rather than legacy wire-only fallback. */
+  verified: boolean;
+}
+
 /** Whether network reach can be chosen now, and why not (#3355). */
 export interface GroupProjectScopeOptions {
   network: { available: boolean; reason?: string };
@@ -312,6 +331,8 @@ export interface ResolvedGroupProjectMember {
   via: 'auto' | 'explicit';
   projectId?: string;
   projectName?: string;
+  /** Live run identifier for quick agents. */
+  runId?: string;
 }
 
 /** One agent's lead and admin grants on a group project (#3360): Allow, Ask first or Off. */
