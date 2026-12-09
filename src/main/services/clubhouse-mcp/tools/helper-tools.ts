@@ -110,6 +110,7 @@ import { McpArgError, optionalString } from './validation';
 import { accessCeilingRefusal } from '../access-ceiling';
 import { _resetHelperDeliveryForTesting, deliverHelperUpdate, deliverNow } from './helper-delivery';
 import { deliverToOwner, keepForOwner, resolveFrom } from '../../helper-ownership/owner-delivery';
+import { noteRerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 import { checkHelperEffort, checkHelperModel } from '../../model-check';
 import { AUTO_CLI, autoOffRefusal, decideAutoPlan, evaluateAutoHelperWake, planHelperStart, readHelperAuto, startDecisionRecord, type AutoLoad, type StartPlan } from '../../helper-routing';
 import { commitAutoDecision, reservedLoad, settleAutoDecision } from '../../helper-auto-state';
@@ -1539,6 +1540,10 @@ export async function rerouteAutoHelperOnWake(options: {
   if (result.action === 'rerouted') {
     if (result.decision) recordHelperDecision({ ...result.decision, helperId: helper.id });
     helperRouted(result.routing);
+    // A prompt soon after this wake tells the parent at once (#5235).
+    if (result.cliChanged && helper.orchestrator) {
+      noteRerouteOnWake(helper.id, { from: helper.orchestrator, to: result.provider, decidedAt: result.routing.decidedAt, at: Date.now() });
+    }
     appLog('core:mcp', 'info', 'Auto helper re-routed on wake', {
       meta: {
         helperId: helper.id,
