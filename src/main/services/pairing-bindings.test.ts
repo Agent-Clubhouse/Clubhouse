@@ -12,7 +12,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import {
-  PAIRING_BINDINGS_FILE, _resetPairingBindingsForTesting, _setPairingBindingsLimitForTesting, announceEndedPairings, bindingState, configurePairingBindings, onPairingRetired, rebindRecord, retireAllPairings, retireEndedPairings,
+  PAIRING_BINDINGS_FILE, PairingNotCurrentError, _resetPairingBindingsForTesting, _setPairingBindingsLimitForTesting, announceEndedPairings, bindingState, configurePairingBindings, onPairingRetired, rebindRecord, recordBound, retireAllPairings, retireEndedPairings,
 } from './pairing-bindings';
 import {
   connectionAuthority, connectionDirectionActive, getConnectionDirection, listConnectionDirectionsForInspection, putConnectionDirection, reenableRemoteConnection, setConnectionLink, setConnectionTools,
@@ -207,6 +207,67 @@ describe('turning a connection back on', () => {
     setPeers([]);
     expect(() => withSettingsSurface('ui', undefined, () => reenableRemoteConnection('here', OTHER, 'there'))).toThrow('pairing_not_current');
     expect(connectionDirectionActive(getConnectionDirection(local, remote)!)).toBe(false);
+  });
+});
+
+describe('the nominal current-pairing refusal (#4524)', () => {
+  it.each(['missing', 'unapproved', 'retired'] as const)('keeps the legacy Error contract for a %s pairing without writing', async (condition) => {
+    const original = member();
+    peers = [original];
+    await setConnectionLink(local, remote, true);
+    if (condition === 'missing') setPeers([]);
+    if (condition === 'unapproved') peers = [{ ...original, networkPending: true }];
+    if (condition === 'retired') { setPeers([]); peers = [original]; }
+    const saved = fs.readFileSync(ledgerFile(), 'utf8');
+
+    const attempt = vi.fn(() => rebindRecord('connection', 'refused', [OTHER]));
+    expect(attempt).toThrow(PairingNotCurrentError);
+    expect(attempt.mock.results[0].value).toMatchObject({ name: 'Error', message: 'pairing_not_current' });
+    expect(fs.readFileSync(ledgerFile(), 'utf8')).toBe(saved);
+    expect(recordBound('connection', 'refused', [OTHER])).toBe(false);
+    expect(bindingState('connection', 'refused', OTHER)).toBe('inactive');
+  });
+
+  it('does not commit an earlier peer when a later peer refuses the same rebind', async () => {
+    peers = [member()];
+    await setConnectionLink(local, remote, true);
+    const absent = Array(16).fill('cc').join(':');
+    const saved = fs.readFileSync(ledgerFile(), 'utf8');
+    expect(() => rebindRecord('connection', 'mixed', [OTHER, absent])).toThrow(PairingNotCurrentError);
+    expect(recordBound('connection', 'mixed', [OTHER])).toBe(false);
+    expect(recordBound('connection', 'mixed', [absent])).toBe(false);
+    expect(fs.readFileSync(ledgerFile(), 'utf8')).toBe(saved);
+  });
+
+  it('still skips unavailable peers only when wherePaired was requested', () => {
+    peers = [member()];
+    const absent = Array(16).fill('cc').join(':');
+    rebindRecord('connection', 'mixed', [OTHER, absent], { wherePaired: true });
+    expect(recordBound('connection', 'mixed', [OTHER])).toBe(true);
+    expect(recordBound('connection', 'mixed', [absent])).toBe(false);
+    expect(bindingState('connection', 'mixed', OTHER)).toBe('active');
+    expect(bindingState('connection', 'mixed', absent)).toBe('inactive');
+  });
+
+  it('still does nothing without a configured binding host', () => {
+    _resetPairingBindingsForTesting();
+    expect(() => rebindRecord('connection', 'unconfigured', [OTHER])).not.toThrow();
+    expect(fs.existsSync(ledgerFile())).toBe(false);
+  });
+
+  it.each(['unreadable', 'full', 'write'] as const)('does not classify a %s ledger failure as an absent pairing', async (failure) => {
+    peers = [member()];
+    await setConnectionLink(local, remote, true);
+    if (failure === 'unreadable') { fs.writeFileSync(ledgerFile(), '{ not json'); configure(); }
+    const saved = fs.readFileSync(ledgerFile(), 'utf8');
+    if (failure === 'full') _setPairingBindingsLimitForTesting(Buffer.byteLength(saved));
+    if (failure === 'write') failWrites = true;
+
+    const attempt = vi.fn(() => rebindRecord('connection', 'another-record', [OTHER]));
+    const messages = { unreadable: 'pairing_bindings_unreadable', full: 'pairing_bindings_full', write: 'disk full' };
+    expect(attempt).toThrow(messages[failure]);
+    expect(attempt.mock.results[0].value).not.toBeInstanceOf(PairingNotCurrentError);
+    expect(fs.readFileSync(ledgerFile(), 'utf8')).toBe(saved);
   });
 });
 

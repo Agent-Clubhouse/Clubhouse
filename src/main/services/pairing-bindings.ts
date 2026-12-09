@@ -26,6 +26,13 @@ import { createHash } from 'crypto';
 import { replaceFileSync } from './settings-store';
 import { appLog } from './log-service';
 
+/** Main-only refusal; preserve the legacy message and Error name for other callers. */
+export class PairingNotCurrentError extends Error {
+  constructor(message = 'pairing_not_current') {
+    super(message);
+  }
+}
+
 export const PAIRING_BINDINGS_FILE = 'pairing-bindings.json';
 /** A record made after this file began, while its computer had no saved pairing. */
 const UNBOUND = '-';
@@ -279,7 +286,7 @@ export function rebindRecord(store: BindingStore, key: string, peers: readonly s
     if (!value || incarnationEnded(current, peer, value)) {
       // `wherePaired`: a computer not paired now keeps its old binding, so that half stays off.
       if (options.wherePaired) continue;
-      throw new Error('pairing_not_current');
+      throw new PairingNotCurrentError();
     }
     bindings[entryKey(store, key, peer)] = value;
   }
