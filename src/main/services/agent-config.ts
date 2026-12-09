@@ -3556,6 +3556,11 @@ export async function beginDurableCreation(
   const parentAgentId = params.parentAgentId;
   const problem = creationProblem(projectPath, plan, agents, folderOnDisk, parentAgentId, parentAgents ?? agents, repoAgents);
   if (problem) throw problem;
+  // `agents` is the cache's own list: a refusal after the push below would
+  // leave the record in it (though not in agentsById), and a later write would
+  // save it. Check here, with nothing reserved or pushed yet and no await
+  // between this check and the record's acceptance in writeAgents.
+  options.writePrecondition?.check();
   let folderKey: string | undefined;
   let branchReservation: string | undefined;
   if (plan) {

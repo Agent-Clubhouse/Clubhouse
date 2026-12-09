@@ -934,3 +934,26 @@ describe('a creation that removes its record tells every window (#3246)', () => 
     expect(events[0].agentId).toBe(id);
   });
 });
+
+describe('startDurableCreation write precondition (helper start admission)', () => {
+  it('a refusing precondition accepts no record, leaves none in the cache for a later write, and makes no worktree', async () => {
+    const refusal = new Error('orchestration is off for its orchestrator.');
+    await expect(startDurableCreation(PROJECT_PATH, { name: 'ghost', color: 'indigo' }, { writePrecondition: { check: () => { throw refusal; } } }))
+      .rejects.toBe(refusal);
+    expect(await listDurable(PROJECT_PATH)).toEqual([]);
+    expect(gitArgv().some(isWorktreeAdd)).toBe(false);
+    // An unrelated later creation writes the agents file: only its own record is in it.
+    const other = await createDurable(PROJECT_PATH, 'kept', 'indigo');
+    await flushAgentConfig(PROJECT_PATH);
+    expect((await listDurable(PROJECT_PATH)).map((a) => a.name)).toEqual(['kept']);
+    expect(diskAgents().map((a) => a.id)).toEqual([other.id]);
+  });
+
+  it('a precondition that admits is checked before the first record and the creation proceeds', async () => {
+    const check = vi.fn();
+    const started = await startDurableCreation(PROJECT_PATH, { name: 'admitted', color: 'indigo' }, { writePrecondition: { check } });
+    expect(check).toHaveBeenCalled();
+    expect(await started.done).toBe('ready');
+    expect((await listDurable(PROJECT_PATH)).map((a) => a.name)).toEqual(['admitted']);
+  });
+});
