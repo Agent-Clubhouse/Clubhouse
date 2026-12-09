@@ -1291,7 +1291,7 @@ it('ChatView inline question navigation supersedes an absent permission target u
   });
   const pinned = screen.getByTestId('chat-pinned-approval');
   expect(within(pinned).getByTestId('chat-question')).toHaveTextContent('Question C');
-  await act(async () => { fireEvent.click(within(pinned).getByRole('button', { name: 'Yes' })); });
+  await act(async () => { fireEvent.click(within(pinned).getByRole('button', { name: /Yes/ })); });
   expect(answer).toHaveBeenCalledExactlyOnceWith(agent.id, 'question-c', { choice: 'yes' });
   act(() => { usePendingPermissionStore.getState().selectTarget(target); });
   expect(within(pinned).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-b');
