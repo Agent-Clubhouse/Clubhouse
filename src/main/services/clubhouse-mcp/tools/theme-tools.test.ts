@@ -16,10 +16,11 @@ vi.mock('../../annex-server', () => ({ broadcastThemeChanged: data.annexBroadcas
 import { registerThemeTools } from './theme-tools';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
-import { getSettings } from '../../theme-service';
+import { getSettings, saveSettings } from '../../theme-service';
 import { resetAllSettingsStoresForTests } from '../../settings-store';
 import { syncPluginThemes } from '../../plugin-theme-store';
-import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest } from '../../grant-requests';
+import { _resetGrantRequestsForTesting, callKey, dropCallApprovalsFor, hasCallApproval, listGrantRequests, takeGrantRequest } from '../../grant-requests';
+import { GRANT_REQUEST_TTL_MS } from '../../../../shared/grant-requests';
 import { updateAgentGrantChanges } from '../../agent-grants-store';
 import { IPC } from '../../../../shared/ipc-channels';
 
@@ -35,8 +36,10 @@ beforeEach(() => {
   registerThemeTools();
   for (const id of ['dispatcher', 'plain']) agentRegistry.register(id, { projectPath: data.dir, orchestrator: 'claude-code', runtime: 'chat' });
 });
-afterEach(() => {
+afterEach(async () => {
+  vi.useRealTimers();
   _resetGrantRequestsForTesting();
+  await updateAgentGrantChanges('plain', () => undefined);
   for (const id of ['dispatcher', 'plain']) agentRegistry.untrack(id);
   syncPluginThemes([]);
   removeTestTempDirSync(data.dir);
@@ -98,5 +101,179 @@ describe('set_theme', () => {
     syncPluginThemes([]);
     expect((await invoke('dispatcher', 'plugin:test:ocean')).isError).toBe(true);
     expect(getSettings().themeId).toBe('catppuccin-mocha');
+  });
+});
+
+const setWrite = (mode: 'allow' | 'ask' | 'off') => updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'settings.app.write', target: { kind: 'app' }, mode }] }));
+const onDisk = () => JSON.parse(fs.readFileSync(path.join(data.dir, 'theme-settings.json'), 'utf-8')).themeId as string;
+const asksPerson = (result: unknown) => JSON.stringify(result).includes('Needs you');
+const broadcasts = () => data.annexBroadcast.mock.calls.length;
+
+/** Hold the settings write queue behind another save, queue set_theme behind it, change the grant, then release. */
+async function behindHeldSave(change: () => Promise<unknown> | void, agent = 'plain', theme = 'nord') {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const blocker = saveSettings({ themeId: 'dracula' }, { prepare: () => gate, check: () => undefined });
+  const call = invoke(agent, theme);
+  // The call has passed its entry checks and is waiting in the queue.
+  await vi.waitFor(() => expect(getSettings().themeId).toBe(theme));
+  await change();
+  release();
+  await blocker;
+  return call;
+}
+
+async function approveWaiting(agent = 'plain', theme = 'nord') {
+  expect(asksPerson(await invoke(agent, theme))).toBe(true);
+  const request = listGrantRequests().find((r) => r.agentId === agent && r.argumentsText === JSON.stringify({ theme_id: theme }, null, 2))!;
+  takeGrantRequest(request.requestId, true);
+}
+
+describe('set_theme when the grant changes while the save waits', () => {
+  it('Allow then Ask first: writes nothing and asks in Needs you', async () => {
+    await setWrite('allow');
+    const result = await behindHeldSave(() => setWrite('ask'));
+    expect(asksPerson(result)).toBe(true);
+    expect(onDisk()).toBe('dracula');
+    expect(getSettings().themeId).toBe('dracula');
+    expect(broadcasts()).toBe(0);
+    expect(listGrantRequests()).toMatchObject([{ toolName: 'set_theme', agentId: 'plain', argumentsText: JSON.stringify({ theme_id: 'nord' }, null, 2) }]);
+  });
+
+  it('Allow then Ask first, then approved: the same call writes exactly once', async () => {
+    await setWrite('allow');
+    await behindHeldSave(() => setWrite('ask'));
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    expect((await invoke('plain')).isError).toBeFalsy();
+    expect(onDisk()).toBe('nord');
+    expect(broadcasts()).toBe(1);
+    expect(asksPerson(await invoke('plain'))).toBe(true);
+    expect(broadcasts()).toBe(1);
+  });
+
+  it('Allow then Ask first, then declined: nothing written', async () => {
+    await setWrite('allow');
+    await behindHeldSave(() => setWrite('ask'));
+    takeGrantRequest(listGrantRequests()[0].requestId, false);
+    expect(asksPerson(await invoke('plain'))).toBe(true);
+    expect(onDisk()).toBe('dracula');
+    expect(broadcasts()).toBe(0);
+  });
+
+  it('Allow then Deny: refused, nothing written, nothing asked', async () => {
+    await setWrite('allow');
+    const result = await behindHeldSave(() => setWrite('off'));
+    expect(result.isError).toBe(true);
+    expect(onDisk()).toBe('dracula');
+    expect(listGrantRequests()).toEqual([]);
+    expect(broadcasts()).toBe(0);
+  });
+
+  it('Allow then revoked: refused, nothing written, nothing asked', async () => {
+    await setWrite('allow');
+    const result = await behindHeldSave(() => updateAgentGrantChanges('plain', () => undefined));
+    expect(result.isError).toBe(true);
+    expect(onDisk()).toBe('dracula');
+    expect(listGrantRequests()).toEqual([]);
+  });
+
+  it('an approval this call holds still writes when the grant stays Ask first', async () => {
+    await setWrite('ask');
+    await approveWaiting();
+    const result = await behindHeldSave(() => undefined);
+    expect(result.isError).toBeFalsy();
+    expect(onDisk()).toBe('nord');
+    expect(broadcasts()).toBe(1);
+  });
+
+  it('an approval this call holds does not survive a permission change while it waits', async () => {
+    await setWrite('ask');
+    await approveWaiting();
+    expect(asksPerson(await behindHeldSave(() => setWrite('ask')))).toBe(true);
+    expect(onDisk()).toBe('dracula');
+    await approveWaiting();
+    expect(asksPerson(await behindHeldSave(() => dropCallApprovalsFor('plain')))).toBe(true);
+    expect(onDisk()).toBe('dracula');
+    expect(broadcasts()).toBe(0);
+  });
+  it('asks again in Needs you, and writes nothing, when the permission changes again after a second-round approval', async () => {
+    await setWrite('allow');
+    const hold = () => { let release: () => void = () => undefined; const gate = new Promise<void>((resolve) => { release = resolve; }); return { gate, release: () => release() }; };
+    const first = hold(), second = hold();
+    const blocker1 = saveSettings({ themeId: 'dracula' }, { prepare: () => first.gate, check: () => undefined });
+    const call = invoke('plain');
+    await vi.waitFor(() => expect(getSettings().themeId).toBe('nord'));
+    // A second held save, so the call's retry waits behind it.
+    const blocker2 = saveSettings({ themeId: 'dracula' }, { prepare: () => second.gate, check: () => undefined });
+    await setWrite('ask');
+    // The person approves this exact call (raised by an identical call) while the first one waits.
+    expect(asksPerson(await invoke('plain'))).toBe(true);
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    first.release();
+    await blocker1;
+    // The waiting call used that approval and queued its retry behind the second save.
+    await vi.waitFor(() => expect(getSettings().themeId).toBe('nord'));
+    expect(hasCallApproval(callKey('plain', 'set_theme', { theme_id: 'nord' }))).toBe(false);
+    // The permission changes again before the retry writes.
+    await setWrite('ask');
+    second.release();
+    await blocker2;
+    const result = await call;
+    expect(asksPerson(result)).toBe(true);
+    expect(onDisk()).toBe('dracula');
+    expect(getSettings().themeId).toBe('dracula');
+    expect(broadcasts()).toBe(0);
+    expect(listGrantRequests()).toMatchObject([{ toolName: 'set_theme', agentId: 'plain', argumentsText: JSON.stringify({ theme_id: 'nord' }, null, 2) }]);
+    // Asking created no approval: only the person's answer can.
+    expect(hasCallApproval(callKey('plain', 'set_theme', { theme_id: 'nord' }))).toBe(false);
+  });
+});
+
+describe('set_theme approvals', () => {
+  it('an unanswered request does not let the call write', async () => {
+    await setWrite('ask');
+    expect(asksPerson(await invoke('plain'))).toBe(true);
+    expect(asksPerson(await invoke('plain'))).toBe(true);
+    expect(listGrantRequests()).toHaveLength(1);
+    expect(getSettings().themeId).toBe('catppuccin-mocha');
+  });
+
+  it('an expired approval does not count', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await setWrite('ask');
+    await approveWaiting();
+    vi.setSystemTime(Date.now() + GRANT_REQUEST_TTL_MS + 1000);
+    expect(asksPerson(await invoke('plain'))).toBe(true);
+    expect(getSettings().themeId).toBe('catppuccin-mocha');
+    expect(broadcasts()).toBe(0);
+  });
+
+  it('an approval for another call or another agent does not count', async () => {
+    await setWrite('ask');
+    await approveWaiting('plain', 'dracula');
+    expect(asksPerson(await invoke('plain', 'nord'))).toBe(true);
+    await approveWaiting('dispatcher', 'nord');
+    expect(asksPerson(await invoke('plain', 'nord'))).toBe(true);
+    expect(getSettings().themeId).toBe('catppuccin-mocha');
+    expect(broadcasts()).toBe(0);
+  });
+
+  it('one approval lets only one of two identical calls write', async () => {
+    await setWrite('ask');
+    await approveWaiting();
+    const results = await Promise.all([invoke('plain'), invoke('plain')]);
+    expect(results.filter((r) => !r.isError && !asksPerson(r))).toHaveLength(1);
+    expect(results.filter(asksPerson)).toHaveLength(1);
+    expect(onDisk()).toBe('nord');
+    expect(broadcasts()).toBe(1);
+  });
+
+  it('reports a saved theme as saved when notifying windows fails afterwards', async () => {
+    await setWrite('allow');
+    data.annexBroadcast.mockImplementationOnce(() => { throw new Error('annex down'); });
+    const result = await invoke('plain');
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse((result.content[0] as { text: string }).text)).toMatchObject({ theme_id: 'nord', saved: true });
+    expect(onDisk()).toBe('nord');
   });
 });
