@@ -26,6 +26,8 @@ type Kind = 'main' | 'popout' | 'guest';
 const reloadTimes = new Map<number, number[]>();
 const dialogOpen = new Set<number>();
 const pendingNotice = new Set<number>();
+const closing = new Set<number>();
+let quitting = false;
 let installed = false;
 
 function kindOf(wc: WebContents): Kind {
@@ -33,6 +35,28 @@ function kindOf(wc: WebContents): Kind {
   try { type = wc.getType(); } catch { /* treated as a guest below */ }
   if (type !== 'window') return 'guest';
   return windowKindFor(wc);
+}
+
+function forget(id: number): void {
+  reloadTimes.delete(id);
+  dialogOpen.delete(id);
+  pendingNotice.delete(id);
+  closing.delete(id);
+}
+
+/** Note when a window starts closing and drop its state once its webContents is destroyed. */
+function track(win: BrowserWindow): void {
+  const wc = win.webContents;
+  const id = wc.id;
+  win.once('close', () => closing.add(id));
+  wc.once('destroyed', () => forget(id));
+}
+
+/** The window that owns `wc`, or null once the app is quitting or that window is closing or gone. */
+function liveWindow(wc: WebContents, id: number): BrowserWindow | null {
+  if (quitting || closing.has(id) || wc.isDestroyed()) return null;
+  const win = BrowserWindow.fromWebContents(wc);
+  return win && !win.isDestroyed() ? win : null;
 }
 
 function reloadSafely(wc: WebContents, id: number): void {
@@ -49,21 +73,21 @@ function reloadSafely(wc: WebContents, id: number): void {
 
 async function offerReloadOrQuit(wc: WebContents, id: number): Promise<void> {
   if (dialogOpen.has(id)) return;
+  const parent = liveWindow(wc, id);
+  if (!parent) return;
   dialogOpen.add(id);
   try {
-    const parent = BrowserWindow.fromWebContents(wc);
-    const options = {
-      type: 'error' as const,
+    const { response } = await dialog.showMessageBox(parent, {
+      type: 'error',
       buttons: ['Reload', 'Quit'],
       defaultId: 0,
       cancelId: 1,
       title: 'Clubhouse window stopped',
       message: 'This window keeps stopping unexpectedly.',
       detail: 'Your agents are still running. Reload the window to try again, or quit Clubhouse (which stops them).',
-    };
-    const { response } = parent && !parent.isDestroyed()
-      ? await dialog.showMessageBox(parent, options)
-      : await dialog.showMessageBox(options);
+    });
+    // The answer may arrive after the window closed or the app began to quit: it no longer applies.
+    if (!liveWindow(wc, id)) return;
     if (response === 0) {
       reloadTimes.delete(id);
       if (kindOf(wc) === 'main') pendingNotice.add(id);
@@ -94,6 +118,8 @@ export function handleRendererGone(wc: WebContents, details: GoneDetails): void 
     // Recovery must not depend on logging.
   }
   if (clean || kind === 'guest') return;
+  // Shutting down, or the window is closing or gone: nothing to recover.
+  if (!liveWindow(wc, id)) return;
 
   const now = Date.now();
   const recent = (reloadTimes.get(id) ?? []).filter((t) => now - t < RELOAD_WINDOW_MS);
@@ -119,6 +145,9 @@ export function takeRendererRecoveryNotice(webContentsId: number): boolean {
 export function installRendererRecovery(): void {
   if (installed) return;
   installed = true;
+  app.on('browser-window-created', (_event, win) => track(win));
+  app.on('before-quit', () => { quitting = true; });
+  app.on('will-quit', () => { quitting = true; });
   app.on('render-process-gone', (_event, wc, details) => {
     try {
       handleRendererGone(wc, details);
@@ -134,4 +163,6 @@ export function _resetRendererRecoveryForTests(): void {
   reloadTimes.clear();
   dialogOpen.clear();
   pendingNotice.clear();
+  closing.clear();
+  quitting = false;
 }

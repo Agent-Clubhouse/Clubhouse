@@ -23,8 +23,30 @@ import {
   MAX_RELOADS, RELOAD_WINDOW_MS, _resetRendererRecoveryForTests, installRendererRecovery, takeRendererRecoveryNotice,
 } from './renderer-recovery';
 
-function fakeWc(id: number, type = 'window') {
-  return { id, getType: () => type, isDestroyed: () => false, reload: vi.fn() };
+const { EventEmitter } = require('node:events') as typeof import('node:events');
+
+type FakeWc = InstanceType<typeof EventEmitter> & { id: number; getType: () => string; isDestroyed: () => boolean; reload: ReturnType<typeof vi.fn>; destroyed: boolean };
+type FakeWin = InstanceType<typeof EventEmitter> & { webContents: FakeWc; isDestroyed: () => boolean; gone: boolean };
+const wins = new Map<number, FakeWin>();
+
+/** A fake webContents with an owning fake window (not for guests), announced as `browser-window-created`. */
+function fakeWc(id: number, type = 'window'): FakeWc {
+  const wc = Object.assign(new EventEmitter(), {
+    id, getType: () => type, isDestroyed: () => wc.destroyed, reload: vi.fn(), destroyed: false,
+  }) as FakeWc;
+  if (type === 'window') {
+    const win = Object.assign(new EventEmitter(), { webContents: wc, isDestroyed: () => win.gone, gone: false }) as FakeWin;
+    wins.set(id, win);
+    h.appEvents.emit('browser-window-created', {}, win);
+  }
+  return wc;
+}
+/** The window is destroyed: gone, then its webContents emits `destroyed`. */
+function destroy(wc: FakeWc): void {
+  const win = wins.get(wc.id);
+  if (win) win.gone = true;
+  wc.destroyed = true;
+  wc.emit('destroyed');
 }
 const gone = (wc: unknown, reason: string, exitCode = 1) => h.appEvents.emit('render-process-gone', {}, wc, { reason, exitCode });
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
@@ -35,7 +57,8 @@ beforeEach(() => {
   vi.mocked(appLog).mockClear();
   h.quit.mockClear();
   h.showMessageBox.mockReset();
-  h.fromWebContents.mockReset().mockReturnValue(null);
+  wins.clear();
+  h.fromWebContents.mockReset().mockImplementation((wc: { id: number }) => wins.get(wc.id) ?? null);
   _resetBreadcrumbsForTests();
   installRendererRecovery();
 });
@@ -151,5 +174,90 @@ describe('renderer recovery (#4507)', () => {
     wc.reload.mockImplementation(() => { throw new Error('gone'); });
     expect(() => gone(wc, 'crashed')).not.toThrow();
     expect(takeRendererRecoveryNotice(1)).toBe(false);
+  });
+
+  describe('shutdown, closing and destroyed windows', () => {
+    it('does not reload a crash after before-quit, but still logs it', () => {
+      const wc = fakeWc(1);
+      h.appEvents.emit('before-quit', { preventDefault: vi.fn() });
+      gone(wc, 'crashed');
+      expect(wc.reload).not.toHaveBeenCalled();
+      expect(h.showMessageBox).not.toHaveBeenCalled();
+      expect(takeRendererRecoveryNotice(1)).toBe(false);
+      expect(vi.mocked(appLog).mock.calls.some((c) => c[2] === 'Renderer process gone')).toBe(true);
+    });
+
+    it('does not show the cap dialog during shutdown (will-quit)', () => {
+      const wc = fakeWc(1);
+      for (let i = 0; i < MAX_RELOADS; i++) gone(wc, 'crashed');
+      h.appEvents.emit('will-quit');
+      gone(wc, 'crashed');
+      expect(h.showMessageBox).not.toHaveBeenCalled();
+      expect(wc.reload).toHaveBeenCalledTimes(MAX_RELOADS);
+    });
+
+    it('ignores a pending dialog answered after before-quit', async () => {
+      let resolve!: (v: { response: number }) => void;
+      h.showMessageBox.mockReturnValue(new Promise((r) => { resolve = r; }));
+      const wc = fakeWc(1);
+      for (let i = 0; i <= MAX_RELOADS; i++) gone(wc, 'crashed');
+      expect(h.showMessageBox).toHaveBeenCalledTimes(1);
+      expect(takeRendererRecoveryNotice(1)).toBe(true); // from the three earlier reloads
+      h.appEvents.emit('before-quit', { preventDefault: vi.fn() });
+      resolve({ response: 0 });
+      await flush();
+      expect(wc.reload).toHaveBeenCalledTimes(MAX_RELOADS);
+      expect(takeRendererRecoveryNotice(1)).toBe(false);
+    });
+
+    it('ignores a Quit answer that arrives after the window was destroyed', async () => {
+      let resolve!: (v: { response: number }) => void;
+      h.showMessageBox.mockReturnValue(new Promise((r) => { resolve = r; }));
+      const wc = fakeWc(1);
+      for (let i = 0; i <= MAX_RELOADS; i++) gone(wc, 'crashed');
+      destroy(wc);
+      resolve({ response: 1 });
+      await flush();
+      expect(h.quit).not.toHaveBeenCalled();
+    });
+
+    it('does not reload a window that is closing', () => {
+      const wc = fakeWc(1);
+      wins.get(1)!.emit('close');
+      gone(wc, 'killed');
+      expect(wc.reload).not.toHaveBeenCalled();
+      expect(takeRendererRecoveryNotice(1)).toBe(false);
+    });
+
+    it('does not reload or show a dialog for destroyed contents', () => {
+      const wc = fakeWc(1);
+      for (let i = 0; i < MAX_RELOADS; i++) gone(wc, 'crashed');
+      wc.destroyed = true;
+      gone(wc, 'crashed');
+      expect(wc.reload).toHaveBeenCalledTimes(MAX_RELOADS);
+      expect(h.showMessageBox).not.toHaveBeenCalled();
+    });
+
+    it('shows no dialog and does not use an unparented one when the window is gone', () => {
+      const wc = fakeWc(1);
+      for (let i = 0; i < MAX_RELOADS; i++) gone(wc, 'crashed');
+      wins.get(1)!.gone = true;
+      gone(wc, 'crashed');
+      wins.delete(1);
+      gone(wc, 'crashed');
+      expect(h.showMessageBox).not.toHaveBeenCalled();
+    });
+
+    it('drops crash counts and the unread notice when the window is destroyed', () => {
+      const wc = fakeWc(1);
+      for (let i = 0; i < MAX_RELOADS; i++) gone(wc, 'crashed');
+      destroy(wc);
+      expect(takeRendererRecoveryNotice(1)).toBe(false);
+      // A new window reusing the id starts with a clean count.
+      const next = fakeWc(1);
+      gone(next, 'crashed');
+      expect(next.reload).toHaveBeenCalledTimes(1);
+      expect(h.showMessageBox).not.toHaveBeenCalled();
+    });
   });
 });
