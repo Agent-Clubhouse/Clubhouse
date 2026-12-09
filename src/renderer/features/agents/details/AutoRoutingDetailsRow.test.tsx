@@ -74,6 +74,19 @@ describe('AutoRoutingDetailsRow (#4766 PR 2)', () => {
     });
   });
 
+  it('reports failed updates and retains the saved state', async () => {
+    const onUpdate = vi.fn().mockRejectedValue(new Error('save failed'));
+    render(<AutoRoutingDetailsRow config={makeConfig()} onUpdate={onUpdate} />);
+
+    for (const name of ['Pause', 'Pin']) {
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t save that change');
+      await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled());
+      expect(screen.getByText(/On · Claude Code → Codex/i)).toBeInTheDocument();
+    }
+    expect(onUpdate).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps Pause and Pin disabled while an update is pending and ignores clicks until it settles (#4596)', async () => {
     let settle: () => void = () => undefined;
     const onUpdate = vi.fn(() => new Promise<void>((resolve) => { settle = resolve; }));
