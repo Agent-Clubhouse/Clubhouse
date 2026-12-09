@@ -271,5 +271,72 @@ describe('group-project-delivery-ledger', () => {
     expect(afterReload.filter((a) => a.state === 'confirmed')).toHaveLength(0);
     expect(afterReload.map((a) => a.attemptId).sort()).toEqual([reserved.attemptId, unc.attemptId].sort());
     expect(afterReload.every((a) => a.state === 'uncertain')).toBe(true);
+
+    // Every evicted confirmed postId MUST remain fenced even after age compaction and restart!
+    for (const postId of ['m-ok-1', 'm-ok-2', 'm-ok-3']) {
+      expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId })).toBe(true);
+    }
+  });
+
+  it('preserves identical fence index and lowestUnfencedPostSeq before and after compaction across mixed states and restart', async () => {
+    const recipient = { machineId: MACHINE_A, agentId: 'dev', kind: 'durable' as const };
+    const allPostIds = ['m-res', 'm-unc', 'm-gap', 'm-retried', 'm-ok-1', 'm-ok-2', 'm-ok-3', 'm-unseen'];
+    const snapshotFences = async () => Object.fromEntries(
+      await Promise.all(allPostIds.map(async (postId) => [
+        postId,
+        await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId }),
+      ])),
+    );
+
+    // Build mixed ledger before compaction.
+    const res = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-res'], postSeqs: { 'm-res': 1 }, runtimeGeneration: 1 }))!;
+    const unc = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-unc'], postSeqs: { 'm-unc': 2 }, runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: unc.attemptId, expectedRuntimeGeneration: 1, outcome: 'uncertain' });
+
+    // Still-unfenced gap at seq 3.
+    const gap = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-gap'], postSeqs: { 'm-gap': 3 }, runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: gap.attemptId, expectedRuntimeGeneration: 1, outcome: 'replaced_unsent', reason: 'session_not_open' });
+
+    // Refused once at seq 4, then retried and confirmed (redundant replaced_unsent).
+    const retried1 = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-retried'], postSeqs: { 'm-retried': 4 }, runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: retried1.attemptId, expectedRuntimeGeneration: 1, outcome: 'replaced_unsent', reason: 'session_not_open' });
+    const retried2 = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-retried'], postSeqs: { 'm-retried': 4 }, runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: retried2.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' });
+
+    for (const [id, seq] of [['m-ok-1', 5], ['m-ok-2', 6]] as const) {
+      const a = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: [id], postSeqs: { [id]: seq }, runtimeGeneration: 1 }))!;
+      await settleDeliveryAttempt({ attemptId: a.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' });
+    }
+
+    const fencesBefore = await snapshotFences();
+    const lowestBefore = await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' });
+    expect(lowestBefore).toBe(3);
+
+    // Trigger count-cap compaction by setting maxSettled=1 and settling m-ok-3.
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 1, retentionMs: 60_000 });
+    const ok3 = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-ok-3'], postSeqs: { 'm-ok-3': 7 }, runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: ok3.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' });
+
+    // Detailed attempts were compacted, leaving reserved + uncertain + only 1 settled record.
+    const remaining = await listDeliveryAttempts();
+    expect(remaining.filter((a) => a.state === 'confirmed' || a.state === 'replaced_unsent')).toHaveLength(1);
+    expect(remaining.some((a) => a.attemptId === gap.attemptId)).toBe(false);
+    expect(remaining.some((a) => a.attemptId === res.attemptId)).toBe(true);
+    expect(remaining.some((a) => a.attemptId === unc.attemptId)).toBe(true);
+
+    // Fence index (plus newly confirmed m-ok-3) and lowestUnfencedPostSeq MUST match before compaction!
+    expect(await snapshotFences()).toEqual({ ...fencesBefore, 'm-ok-3': true });
+    expect(await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' })).toBe(lowestBefore);
+
+    // Across a restart, evicted confirmed fences and evicted unfenced gap proofs MUST survive intact!
+    _resetDeliveryLedgerCacheForTesting();
+    expect(await snapshotFences()).toEqual({ ...fencesBefore, 'm-ok-3': true });
+    expect(await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' })).toBe(3);
+
+    // Once m-gap is later confirmed, lowestUnfencedPostSeq clears to undefined and m-gap becomes fenced.
+    const gapRetry = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-gap'], postSeqs: { 'm-gap': 3 }, runtimeGeneration: 2 }))!;
+    await settleDeliveryAttempt({ attemptId: gapRetry.attemptId, expectedRuntimeGeneration: 2, outcome: 'confirmed' });
+    expect(await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' })).toBeUndefined();
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-gap' })).toBe(true);
   });
 });

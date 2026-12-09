@@ -68,6 +68,7 @@ import { _resetAllBoardsForTesting } from './group-project-bulletin';
 import { _resetLocalMachineIdForTesting } from './local-machine-id';
 import { lastNotified, initializeNotified } from './group-project-notification-store';
 import {
+  _setDeliveryLedgerRetentionForTesting,
   _setDeliveryLedgerWriteHookForTesting,
   listDeliveryAttempts,
   type DeliveryAttemptRecord,
@@ -658,5 +659,136 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const finalConfirmed = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
     expect(finalConfirmed.filter((id) => id === p3.id)).toHaveLength(1);
     expect(finalConfirmed.filter((id) => id === p4.id)).toHaveLength(1);
+  });
+
+  it('compaction scenario (A): evicting replaced_unsent after restart never loses the gap or hides p1', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+
+    // 1. p1 fails pre-write refusal -> persisted replaced_unsent gap proof.
+    const dev1 = makeRuntime('dev', 'idle', 1);
+    dev1.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId?: string }) => {
+      throw new ChatNonAdmissionError('not open', { stage: 'before_write', code: 'session_not_open', attemptId: opts?.attemptId });
+    });
+    const before1 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'unread gap post p1');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(async () => {
+      const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p1.id));
+      expect(rec?.state).toBe('replaced_unsent');
+    });
+
+    // 2. Restart clears in-memory state.asleep; only the ledger knows about the gap at p1.
+    await restartProcess();
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 1, retentionMs: 60_000 });
+    watchGroupProjectDelivery();
+    const dev2 = makeRuntime('dev', 'idle', 2);
+
+    // 3. p2 arrives and confirms, crossing maxSettled=1 so compaction evicts p1's detailed replaced_unsent record.
+    const before2 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'later post p2');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(dev2.sendMessage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(async () => {
+      const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
+      expect(attempts.some((a) => a.postIds.includes(p2.id) && a.state === 'confirmed')).toBe(true);
+      expect(attempts.some((a) => a.postIds.includes(p1.id))).toBe(false);
+    });
+
+    // acknowledge MUST still see the compacted gap proof and MUST NOT advance lastNotified past p1!
+    expect(await lastNotified(gp.id, 'dev')).toBeLessThan(p1.seq!);
+
+    // 4. Restart again and reconnect: p1 MUST be delivered, and p2 MUST NOT be replayed!
+    await restartProcess();
+    watchGroupProjectDelivery();
+    const dev3 = makeRuntime('dev', 'idle', 3);
+    const wakeBefore = setTimeoutSpy.mock.calls.filter((c) => c[1] === WAKE_SUMMARY_DELAY_MS).length;
+    for (const fn of fx.connected) fn('dev');
+    await waitForScheduledDelay(setTimeoutSpy, WAKE_SUMMARY_DELAY_MS, wakeBefore);
+    await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
+    await vi.waitFor(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
+
+    expect(dev3.sendMessage.mock.calls[0][0]).toContain('1 new message');
+    await vi.waitFor(async () => {
+      const attempts = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' });
+      expect(attempts.some((a) => a.postIds.includes(p1.id))).toBe(true);
+    });
+    const replayedP2 = (await listDeliveryAttempts({ groupProjectId: gp.id })).filter((a) => a.postIds.includes(p2.id));
+    expect(replayedP2).toHaveLength(1);
+  });
+
+  it('compaction scenario (B): evicted confirmed posts are never re-sent on reconnect after restart when cursor lags', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+
+    // 1. p0 fails pre-write so lastNotified stays behind p1..p3.
+    const dev1 = makeRuntime('dev', 'idle', 1);
+    dev1.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId?: string }) => {
+      throw new ChatNonAdmissionError('not open', { stage: 'before_write', code: 'session_not_open', attemptId: opts?.attemptId });
+    });
+    const before0 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p0 = await groupProjectHost.post(gp.id, 'qa', 'general', 'gap p0');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before0);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(async () => {
+      const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p0.id));
+      expect(rec?.state).toBe('replaced_unsent');
+    });
+
+    // 2. Restart to clear state.asleep, set maxSettled=1, and confirm p1, p2, p3 so p1 & p2 are evicted from attempts.
+    await restartProcess();
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 1, retentionMs: 60_000 });
+    watchGroupProjectDelivery();
+    const dev2 = makeRuntime('dev', 'idle', 2);
+
+    const postAndConfirm = async (body: string) => {
+      const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+      const callsBefore = dev2.sendMessage.mock.calls.length;
+      const msg = await groupProjectHost.post(gp.id, 'qa', 'general', body);
+      await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      await vi.waitFor(() => expect(dev2.sendMessage).toHaveBeenCalledTimes(callsBefore + 1));
+      await vi.waitFor(async () => {
+        const attempts = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' });
+        expect(attempts.some((a) => a.postIds.includes(msg.id))).toBe(true);
+      });
+      return msg;
+    };
+
+    const p1 = await postAndConfirm('confirmed and evicted p1');
+    const p2 = await postAndConfirm('confirmed and evicted p2');
+    const p3 = await postAndConfirm('latest confirmed p3');
+
+    // Verify p1 & p2 were evicted from detailed attempts AND cursor is still behind p1!
+    const beforeRestartAttempts = await listDeliveryAttempts({ groupProjectId: gp.id });
+    expect(beforeRestartAttempts.some((a) => a.postIds.includes(p1.id))).toBe(false);
+    expect(beforeRestartAttempts.some((a) => a.postIds.includes(p2.id))).toBe(false);
+    expect(beforeRestartAttempts.some((a) => a.postIds.includes(p3.id))).toBe(true);
+    expect(await lastNotified(gp.id, 'dev')).toBeLessThan(p1.seq!);
+
+    // 3. Restart and reconnect: ONLY unfenced p0 is delivered; evicted confirmed p1 & p2 MUST NEVER replay!
+    await restartProcess();
+    watchGroupProjectDelivery();
+    const dev3 = makeRuntime('dev', 'idle', 3);
+    const wakeBefore = setTimeoutSpy.mock.calls.filter((c) => c[1] === WAKE_SUMMARY_DELAY_MS).length;
+    for (const fn of fx.connected) fn('dev');
+    await waitForScheduledDelay(setTimeoutSpy, WAKE_SUMMARY_DELAY_MS, wakeBefore);
+    await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
+    await vi.waitFor(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
+
+    expect(dev3.sendMessage.mock.calls[0][0]).toContain('1 new message');
+    await vi.waitFor(async () => {
+      const attempts = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' });
+      const p0Attempt = attempts.find((a) => a.postIds.includes(p0.id));
+      expect(p0Attempt?.postIds).toEqual([p0.id]);
+    });
   });
 });

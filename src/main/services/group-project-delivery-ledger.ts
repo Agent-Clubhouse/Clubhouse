@@ -24,6 +24,7 @@ import { appLog } from './log-service';
 
 const LEDGER_FILENAME = 'group-project-delivery-ledger.json';
 const LEDGER_VERSION = 1 as const;
+const COMPACTED_FENCE_MARKER = '__compacted__';
 const VALID_STATES = new Set<DeliveryAttemptState>(['reserved', 'confirmed', 'uncertain', 'replaced_unsent']);
 const VALID_KINDS = new Set<GroupProjectMemberKind>(['durable', 'helper', 'quick']);
 const FENCING_STATES = new Set<DeliveryAttemptState>(['reserved', 'confirmed', 'uncertain']);
@@ -60,9 +61,25 @@ export interface DeliveryAttemptRecord {
   reason?: string;
 }
 
+/**
+ * Compact per-recipient summary preserving confirmed postId fences and
+ * still-unfenced sequence gap proofs from evicted settled attempts.
+ */
+export interface CompactedRecipientSummary {
+  groupProjectId: string;
+  boardIncarnation: string;
+  machineId: string;
+  agentId: string;
+  /** Canonical sorted unique confirmed postIds folded from evicted confirmed attempts. */
+  confirmedPostIds: string[];
+  /** Still-unfenced (postId -> seq) gap proofs folded from evicted replaced_unsent attempts. */
+  unfencedSeqs?: Record<string, number>;
+}
+
 interface PersistedDeliveryLedger {
   version: 1;
   attempts: DeliveryAttemptRecord[];
+  compacted?: CompactedRecipientSummary[];
 }
 
 export class DeliveryLedgerUnavailableError extends Error {
@@ -142,12 +159,30 @@ function attemptTimestampMs(attempt: DeliveryAttemptRecord): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function summaryKey(groupProjectId: string, boardIncarnation: string, machineId: string, agentId: string): string {
+  return `${groupProjectId}\u0000${boardIncarnation}\u0000${machineId}\u0000${agentId}`;
+}
+
+function withOptionalCompacted(
+  attempts: DeliveryAttemptRecord[],
+  compacted?: CompactedRecipientSummary[],
+): PersistedDeliveryLedger {
+  return compacted && compacted.length > 0
+    ? { version: LEDGER_VERSION, attempts, compacted }
+    : { version: LEDGER_VERSION, attempts };
+}
+
 /**
  * Compact settled non-uncertain attempts ('confirmed' and 'replaced_unsent')
- * by retention age and count cap. Unsettled ('reserved') and terminal
- * ('uncertain') attempts are NEVER evicted.
+ * by retention age and count cap while preserving EVERY confirmed fence and
+ * EVERY still-unfenced sequence gap proof in `compacted`.
+ * Unsettled ('reserved') and terminal ('uncertain') attempts are NEVER evicted.
  */
-function compactAttempts(attempts: DeliveryAttemptRecord[], nowMs = Date.now()): { attempts: DeliveryAttemptRecord[]; compacted: boolean } {
+function compactLedgerData(
+  attempts: DeliveryAttemptRecord[],
+  existingCompacted: readonly CompactedRecipientSummary[] = [],
+  nowMs = Date.now(),
+): { data: PersistedDeliveryLedger; compacted: boolean } {
   const { maxSettled, retentionMs } = effectiveRetention();
   const cutoff = nowMs - retentionMs;
   const evictable: Array<{ index: number; attempt: DeliveryAttemptRecord; ts: number }> = [];
@@ -177,9 +212,111 @@ function compactAttempts(attempts: DeliveryAttemptRecord[], nowMs = Date.now()):
     for (let i = 0; i < excess; i++) drop.add(evictable[i].index);
   }
 
-  if (drop.size === 0) return { attempts, compacted: false };
+  // Track all permanently fenced posts (confirmed or uncertain attempts, plus existing compacted confirmedPostIds)
+  // so resolved unfenced gap proofs can be pruned safely without ever losing an active gap.
+  const permanentFences = new Set<string>();
+  for (const summary of existingCompacted) {
+    for (const postId of summary.confirmedPostIds) {
+      permanentFences.add(deliveryFenceKey(summary.boardIncarnation, postId, summary.machineId, summary.agentId));
+    }
+  }
+  for (const attempt of attempts) {
+    if (attempt.state === 'confirmed' || attempt.state === 'uncertain') {
+      for (const postId of attempt.postIds) {
+        permanentFences.add(deliveryFenceKey(attempt.boardIncarnation, postId, attempt.recipient.machineId, attempt.recipient.agentId));
+      }
+    }
+  }
+
+  const hasPrunableGap = existingCompacted.some((summary) => (
+    summary.unfencedSeqs !== undefined
+    && Object.keys(summary.unfencedSeqs).some((postId) => (
+      permanentFences.has(deliveryFenceKey(summary.boardIncarnation, postId, summary.machineId, summary.agentId))
+    ))
+  ));
+
+  if (drop.size === 0 && !hasPrunableGap) {
+    return { data: withOptionalCompacted(attempts, [...existingCompacted]), compacted: false };
+  }
+
+  const summaries = new Map<string, {
+    groupProjectId: string;
+    boardIncarnation: string;
+    machineId: string;
+    agentId: string;
+    confirmed: Set<string>;
+    unfenced: Map<string, number>;
+  }>();
+
+  const ensureSummary = (groupProjectId: string, boardIncarnation: string, machineId: string, agentId: string) => {
+    const key = summaryKey(groupProjectId, boardIncarnation, machineId, agentId);
+    let entry = summaries.get(key);
+    if (!entry) {
+      entry = { groupProjectId, boardIncarnation, machineId, agentId, confirmed: new Set(), unfenced: new Map() };
+      summaries.set(key, entry);
+    }
+    return entry;
+  };
+
+  for (const summary of existingCompacted) {
+    const entry = ensureSummary(summary.groupProjectId, summary.boardIncarnation, summary.machineId, summary.agentId);
+    for (const postId of summary.confirmedPostIds) entry.confirmed.add(postId);
+    if (summary.unfencedSeqs) {
+      for (const [postId, seq] of Object.entries(summary.unfencedSeqs)) {
+        entry.unfenced.set(postId, seq);
+      }
+    }
+  }
+
+  // Fold evicted attempts into summaries before dropping detailed records.
+  for (const idx of drop) {
+    const attempt = attempts[idx];
+    if (attempt.state === 'confirmed') {
+      const entry = ensureSummary(attempt.groupProjectId, attempt.boardIncarnation, attempt.recipient.machineId, attempt.recipient.agentId);
+      for (const postId of attempt.postIds) entry.confirmed.add(postId);
+    } else if (attempt.state === 'replaced_unsent' && attempt.postSeqs) {
+      for (const postId of attempt.postIds) {
+        const fence = deliveryFenceKey(attempt.boardIncarnation, postId, attempt.recipient.machineId, attempt.recipient.agentId);
+        if (permanentFences.has(fence)) continue;
+        const seq = attempt.postSeqs[postId];
+        if (seq === undefined) continue;
+        const entry = ensureSummary(attempt.groupProjectId, attempt.boardIncarnation, attempt.recipient.machineId, attempt.recipient.agentId);
+        const prev = entry.unfenced.get(postId);
+        if (prev === undefined || seq < prev) entry.unfenced.set(postId, seq);
+      }
+    }
+  }
+
+  // Prune any unfenced gap entry whose postId is now permanently fenced.
+  const nextCompacted: CompactedRecipientSummary[] = [];
+  for (const entry of summaries.values()) {
+    for (const postId of [...entry.unfenced.keys()]) {
+      const fence = deliveryFenceKey(entry.boardIncarnation, postId, entry.machineId, entry.agentId);
+      if (permanentFences.has(fence)) entry.unfenced.delete(postId);
+    }
+    const confirmedPostIds = [...entry.confirmed].sort();
+    const unfencedEntries = [...entry.unfenced.entries()].sort(([a], [b]) => a.localeCompare(b));
+    if (confirmedPostIds.length === 0 && unfencedEntries.length === 0) continue;
+    const unfencedSeqs: Record<string, number> | undefined = unfencedEntries.length > 0
+      ? Object.fromEntries(unfencedEntries)
+      : undefined;
+    nextCompacted.push({
+      groupProjectId: entry.groupProjectId,
+      boardIncarnation: entry.boardIncarnation,
+      machineId: entry.machineId,
+      agentId: entry.agentId,
+      confirmedPostIds,
+      ...(unfencedSeqs ? { unfencedSeqs } : {}),
+    });
+  }
+  nextCompacted.sort((a, b) => (
+    summaryKey(a.groupProjectId, a.boardIncarnation, a.machineId, a.agentId)
+      .localeCompare(summaryKey(b.groupProjectId, b.boardIncarnation, b.machineId, b.agentId))
+  ));
+
+  const keptAttempts = drop.size === 0 ? attempts : attempts.filter((_, i) => !drop.has(i));
   return {
-    attempts: attempts.filter((_, i) => !drop.has(i)),
+    data: withOptionalCompacted(keptAttempts, nextCompacted),
     compacted: true,
   };
 }
@@ -284,6 +421,41 @@ function validateRecord(raw: unknown): DeliveryAttemptRecord {
   };
 }
 
+function validateCompactedSummary(raw: unknown): CompactedRecipientSummary {
+  if (!isPlainRecord(raw)) throw new DeliveryLedgerUnavailableError('Invalid compacted summary in delivery ledger.');
+  if (typeof raw.groupProjectId !== 'string' || !raw.groupProjectId.trim()) throw new DeliveryLedgerUnavailableError('Invalid groupProjectId in compacted summary.');
+  if (!isValidBoardIncarnation(raw.boardIncarnation)) throw new DeliveryLedgerUnavailableError('Invalid boardIncarnation in compacted summary.');
+  if (!isValidLocalMachineId(raw.machineId)) throw new DeliveryLedgerUnavailableError('Invalid machineId in compacted summary.');
+  if (typeof raw.agentId !== 'string' || !raw.agentId.trim()) throw new DeliveryLedgerUnavailableError('Invalid agentId in compacted summary.');
+  if (!Array.isArray(raw.confirmedPostIds)) throw new DeliveryLedgerUnavailableError('Invalid confirmedPostIds in compacted summary.');
+  for (const id of raw.confirmedPostIds) {
+    if (!isValidPostId(id)) throw new DeliveryLedgerUnavailableError('Invalid confirmedPostId in compacted summary.');
+  }
+  const normalizedIds = canonicalPostIds(raw.confirmedPostIds as string[]);
+  if (normalizedIds.length !== raw.confirmedPostIds.length) throw new DeliveryLedgerUnavailableError('Duplicate confirmedPostIds in compacted summary.');
+
+  let unfencedSeqs: Record<string, number> | undefined;
+  if (raw.unfencedSeqs !== undefined) {
+    if (!isPlainRecord(raw.unfencedSeqs)) throw new DeliveryLedgerUnavailableError('Invalid unfencedSeqs in compacted summary.');
+    unfencedSeqs = {};
+    for (const [k, v] of Object.entries(raw.unfencedSeqs)) {
+      if (!isValidPostId(k) || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) {
+        throw new DeliveryLedgerUnavailableError('Invalid unfencedSeqs entry in compacted summary.');
+      }
+      unfencedSeqs[k] = v;
+    }
+  }
+
+  return {
+    groupProjectId: raw.groupProjectId,
+    boardIncarnation: raw.boardIncarnation,
+    machineId: raw.machineId,
+    agentId: raw.agentId,
+    confirmedPostIds: normalizedIds,
+    ...(unfencedSeqs && Object.keys(unfencedSeqs).length > 0 ? { unfencedSeqs } : {}),
+  };
+}
+
 function validateLedger(raw: unknown): PersistedDeliveryLedger {
   if (!isPlainRecord(raw) || raw.version !== LEDGER_VERSION || !Array.isArray(raw.attempts)) {
     throw new DeliveryLedgerUnavailableError('Invalid or unsupported delivery ledger format.');
@@ -296,12 +468,40 @@ function validateLedger(raw: unknown): PersistedDeliveryLedger {
     seenIds.add(rec.attemptId);
     attempts.push(rec);
   }
-  return { version: LEDGER_VERSION, attempts };
+  let compacted: CompactedRecipientSummary[] | undefined;
+  if (raw.compacted !== undefined) {
+    if (!Array.isArray(raw.compacted)) throw new DeliveryLedgerUnavailableError('Invalid compacted summaries in delivery ledger.');
+    const seenKeys = new Set<string>();
+    compacted = [];
+    for (const item of raw.compacted) {
+      const summary = validateCompactedSummary(item);
+      const key = summaryKey(summary.groupProjectId, summary.boardIncarnation, summary.machineId, summary.agentId);
+      if (seenKeys.has(key)) throw new DeliveryLedgerUnavailableError('Duplicate compacted summary key in delivery ledger.');
+      seenKeys.add(key);
+      compacted.push(summary);
+    }
+  }
+  return withOptionalCompacted(attempts, compacted);
+}
+
+function addFenceKey(fences: Map<string, Set<string>>, key: string, marker: string): void {
+  let set = fences.get(key);
+  if (!set) {
+    set = new Set();
+    fences.set(key, set);
+  }
+  set.add(marker);
 }
 
 function buildIndex(filePath: string, data: PersistedDeliveryLedger): LoadedLedger {
   const fences = new Map<string, Set<string>>();
   const byId = new Map<string, DeliveryAttemptRecord>();
+  for (const summary of data.compacted ?? []) {
+    for (const postId of summary.confirmedPostIds) {
+      const key = deliveryFenceKey(summary.boardIncarnation, postId, summary.machineId, summary.agentId);
+      addFenceKey(fences, key, COMPACTED_FENCE_MARKER);
+    }
+  }
   for (const attempt of data.attempts) {
     byId.set(attempt.attemptId, attempt);
     if (FENCING_STATES.has(attempt.state)) addAttemptToFences(fences, attempt);
@@ -312,12 +512,7 @@ function buildIndex(filePath: string, data: PersistedDeliveryLedger): LoadedLedg
 function addAttemptToFences(fences: Map<string, Set<string>>, attempt: DeliveryAttemptRecord): void {
   for (const postId of attempt.postIds) {
     const key = deliveryFenceKey(attempt.boardIncarnation, postId, attempt.recipient.machineId, attempt.recipient.agentId);
-    let set = fences.get(key);
-    if (!set) {
-      set = new Set();
-      fences.set(key, set);
-    }
-    set.add(attempt.attemptId);
+    addFenceKey(fences, key, attempt.attemptId);
   }
 }
 
@@ -403,8 +598,8 @@ async function loadLedger(): Promise<LoadedLedger> {
       recoveredCount++;
     }
   }
-  const { attempts: compactedAttempts, compacted } = compactAttempts(data.attempts);
-  if (compacted) data = { version: LEDGER_VERSION, attempts: compactedAttempts };
+  const { data: compactedData, compacted } = compactLedgerData(data.attempts, data.compacted);
+  if (compacted) data = compactedData;
   if (recoveredCount > 0 || compacted) {
     await writeLedgerAtomic(filePath, data);
     if (recoveredCount > 0) {
@@ -491,6 +686,15 @@ export function lowestUnfencedPostSeq(input: {
         if (isPostFencedInState(state, input.boardIncarnation, input.machineId, input.agentId, postId)) continue;
         const seq = attempt.postSeqs[postId];
         if (seq !== undefined && (minSeq === undefined || seq < minSeq)) minSeq = seq;
+      }
+    }
+    for (const summary of state.data.compacted ?? []) {
+      if (summary.boardIncarnation !== input.boardIncarnation) continue;
+      if (summary.machineId !== input.machineId || summary.agentId !== input.agentId) continue;
+      if (!summary.unfencedSeqs) continue;
+      for (const [postId, seq] of Object.entries(summary.unfencedSeqs)) {
+        if (isPostFencedInState(state, input.boardIncarnation, input.machineId, input.agentId, postId)) continue;
+        if (minSeq === undefined || seq < minSeq) minSeq = seq;
       }
     }
     return minSeq;
@@ -581,11 +785,7 @@ export function reserveDeliveryAttempt(input: ReserveAttemptInput): Promise<Deli
       createdAt: new Date().toISOString(),
     };
 
-    const { attempts: compactedAttempts, compacted } = compactAttempts([...state.data.attempts, record]);
-    const nextData: PersistedDeliveryLedger = {
-      version: LEDGER_VERSION,
-      attempts: compactedAttempts,
-    };
+    const { data: nextData, compacted } = compactLedgerData([...state.data.attempts, record], state.data.compacted);
     await writeLedgerAtomic(state.filePath, nextData);
     if (compacted) {
       loaded = buildIndex(state.filePath, nextData);
@@ -604,10 +804,10 @@ export function attachQueuedMessageId(attemptId: string, queuedMessageId: string
     const attempt = state.byId.get(attemptId);
     if (!attempt || attempt.state !== 'reserved' || attempt.queuedMessageId === queuedMessageId) return;
     const updated: DeliveryAttemptRecord = { ...attempt, queuedMessageId };
-    const nextData: PersistedDeliveryLedger = {
-      version: LEDGER_VERSION,
-      attempts: state.data.attempts.map((a) => (a.attemptId === attemptId ? updated : a)),
-    };
+    const nextData = withOptionalCompacted(
+      state.data.attempts.map((a) => (a.attemptId === attemptId ? updated : a)),
+      state.data.compacted,
+    );
     await writeLedgerAtomic(state.filePath, nextData);
     state.data = nextData;
     state.byId.set(attemptId, updated);
@@ -664,11 +864,7 @@ export function settleDeliveryAttempt(input: SettleAttemptInput): Promise<Settle
       ...(input.reason ? { reason: input.reason } : {}),
     };
     const replaced = state.data.attempts.map((a) => (a.attemptId === input.attemptId ? updated : a));
-    const { attempts: compactedAttempts, compacted } = compactAttempts(replaced);
-    const nextData: PersistedDeliveryLedger = {
-      version: LEDGER_VERSION,
-      attempts: compactedAttempts,
-    };
+    const { data: nextData, compacted } = compactLedgerData(replaced, state.data.compacted);
     await writeLedgerAtomic(state.filePath, nextData);
     if (compacted) {
       loaded = buildIndex(state.filePath, nextData);
@@ -683,12 +879,18 @@ export function settleDeliveryAttempt(input: SettleAttemptInput): Promise<Settle
   });
 }
 
-/** Remove all ledger entries for a group project that was deleted or cleared on its host. */
+/** Remove all ledger entries and compacted summaries for a group project that was deleted or cleared on its host. */
 export function clearGroupDeliveryLedger(groupProjectId: string): Promise<void> {
   return serializeLedger(async (state) => {
-    const remaining = state.data.attempts.filter((a) => a.groupProjectId !== groupProjectId);
-    if (remaining.length === state.data.attempts.length) return;
-    const nextData: PersistedDeliveryLedger = { version: LEDGER_VERSION, attempts: remaining };
+    const remainingAttempts = state.data.attempts.filter((a) => a.groupProjectId !== groupProjectId);
+    const remainingCompacted = (state.data.compacted ?? []).filter((s) => s.groupProjectId !== groupProjectId);
+    if (
+      remainingAttempts.length === state.data.attempts.length
+      && remainingCompacted.length === (state.data.compacted ?? []).length
+    ) {
+      return;
+    }
+    const nextData = withOptionalCompacted(remainingAttempts, remainingCompacted);
     await writeLedgerAtomic(state.filePath, nextData);
     loaded = buildIndex(state.filePath, nextData);
   });
