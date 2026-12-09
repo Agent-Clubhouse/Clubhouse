@@ -45,6 +45,7 @@ export function AutoRoutingDetailsRow({
     try {
       await onUpdate(patch);
     } catch {
+      // telemetry-exempt: shown inline in the row.
       setError(true);
     } finally {
       setBusy(false);
