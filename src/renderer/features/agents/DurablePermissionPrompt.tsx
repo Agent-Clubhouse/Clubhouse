@@ -85,6 +85,11 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     }
   }, [selectedTarget, agentId, pending]);
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.requestId === selectedRequestId));
+  const selectManually = (requestId: string) => {
+    const target = usePendingPermissionStore.getState().selectedTarget;
+    if (target?.agentId === agentId) appliedTargetNonce.current = target.nonce;
+    setSelectedRequestId(requestId);
+  };
   const permission = pending[selectedIndex];
   const renderedLogicalId = useMemo(
     () => (permission ? permissionLogicalId(permission) : null),
@@ -205,7 +210,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
             <button
               type="button"
               disabled={selectedIndex === 0}
-              onClick={() => setSelectedRequestId(pending[selectedIndex - 1].requestId)}
+              onClick={() => selectManually(pending[selectedIndex - 1].requestId)}
               className="underline disabled:opacity-40"
             >
               Previous request
@@ -213,7 +218,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
             <button
               type="button"
               disabled={selectedIndex === pending.length - 1}
-              onClick={() => setSelectedRequestId(pending[selectedIndex + 1].requestId)}
+              onClick={() => selectManually(pending[selectedIndex + 1].requestId)}
               className="underline disabled:opacity-40"
             >
               Next request

@@ -342,6 +342,12 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
   const [selectedQueueRequest, setSelectedQueueRequest] = useState<string | null>(null);
   const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
   const appliedTargetNonce = useRef<number | null>(null);
+  const supersedePendingTarget = () => {
+    const target = usePendingPermissionStore.getState().selectedTarget;
+    if (target?.agentId === agentId) appliedTargetNonce.current = target.nonce;
+  };
+  const selectRequestManually = (requestId: string) => { supersedePendingTarget(); selectRequest(requestId); };
+  const selectQueueManually = (requestId: string) => { supersedePendingTarget(); setSelectedQueueRequest(requestId); };
   const pendingQueueById = usePendingPermissionStore((s) => s.byRequestId);
   const unlinkedQueue = useMemo(
     () => selectPendingForAgent({ byRequestId: pendingQueueById }, agentId).filter((p) => !p.chatRequestId),
@@ -357,11 +363,13 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
 
   useEffect(() => {
     if (selectionSession.current.agentId === agentId && selectionSession.current.sessionId === state.sessionId) return;
+    const firstHydration = selectionSession.current.agentId === agentId
+      && selectionSession.current.sessionId === null && state.sessionId !== null;
     selectionSession.current = { agentId, sessionId: state.sessionId };
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
-    setSelectedQueueRequest(null);
+    if (!firstHydration) setSelectedQueueRequest(null);
   }, [agentId, state.sessionId]);
 
   useEffect(() => {
@@ -466,8 +474,8 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
               {unlinkedQueue.length > 1 && (
                 <div className="flex flex-wrap items-center gap-2 text-[12px] text-ctp-subtext0" data-testid="dispatcher-helper-queue-permission-nav">
                   <span role="status">{unlinkedQueue.length} queue pending; showing {selectedQueueIndex + 1} of {unlinkedQueue.length}</span>
-                  <button type="button" disabled={selectedQueueIndex === 0} onClick={() => setSelectedQueueRequest(unlinkedQueue[selectedQueueIndex - 1].requestId)}>Previous queue request</button>
-                  <button type="button" disabled={selectedQueueIndex === unlinkedQueue.length - 1} onClick={() => setSelectedQueueRequest(unlinkedQueue[selectedQueueIndex + 1].requestId)}>Next queue request</button>
+                  <button type="button" disabled={selectedQueueIndex === 0} onClick={() => selectQueueManually(unlinkedQueue[selectedQueueIndex - 1].requestId)}>Previous queue request</button>
+                  <button type="button" disabled={selectedQueueIndex === unlinkedQueue.length - 1} onClick={() => selectQueueManually(unlinkedQueue[selectedQueueIndex + 1].requestId)}>Next queue request</button>
                 </div>
               )}
               <QueuePermissionCard
@@ -484,8 +492,8 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
               {pending.length > 1 && (
                 <div className="flex flex-wrap items-center gap-2 text-[12px] text-ctp-subtext0" data-testid="dispatcher-helper-permission-nav">
                   <span role="status">{pending.length} pending; showing {selectedIndex + 1} of {pending.length}</span>
-                  <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequest(pending[selectedIndex - 1].requestId)}>Previous request</button>
-                  <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequest(pending[selectedIndex + 1].requestId)}>Next request</button>
+                  <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequestManually(pending[selectedIndex - 1].requestId)}>Previous request</button>
+                  <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequestManually(pending[selectedIndex + 1].requestId)}>Next request</button>
                 </div>
               )}
               <PermissionCard

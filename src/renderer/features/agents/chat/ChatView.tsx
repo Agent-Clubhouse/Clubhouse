@@ -219,6 +219,12 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
   const appliedTargetNonce = useRef<number | null>(null);
   const selectionSession = useRef({ agentId: agent.id, sessionId: state.sessionId });
+  const supersedePendingTarget = () => {
+    const target = usePendingPermissionStore.getState().selectedTarget;
+    if (target?.agentId === agent.id) appliedTargetNonce.current = target.nonce;
+  };
+  const selectRequestManually = (requestId: string) => { supersedePendingTarget(); selectRequest(requestId); };
+  const selectQueueManually = (requestId: string) => { supersedePendingTarget(); setSelectedQueueRequest(requestId); };
   const pendingQueueById = usePendingPermissionStore((s) => s.byRequestId);
   const unlinkedQueue = useMemo(
     () => selectPendingForAgent({ byRequestId: pendingQueueById }, agent.id).filter((p) => !p.chatRequestId),
@@ -240,11 +246,13 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const [questionFocus, setQuestionFocus] = useState<{ key: string; nonce: number } | null>(null);
   useEffect(() => {
     if (selectionSession.current.agentId === agent.id && selectionSession.current.sessionId === state.sessionId) return;
+    const firstHydration = selectionSession.current.agentId === agent.id
+      && selectionSession.current.sessionId === null && state.sessionId !== null;
     selectionSession.current = { agentId: agent.id, sessionId: state.sessionId };
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
-    setSelectedQueueRequest(null);
+    if (!firstHydration) setSelectedQueueRequest(null);
     setQuestionDrafts({});
     setQuestionFocus(null);
   }, [agent.id, state.sessionId]);
@@ -491,7 +499,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const inlineQuestion = (item: QuestionItem) => item.sessionId === state.sessionId && state.pendingQuestions.some(request => request.requestId === item.requestId)
     ? <button type="button" aria-controls={pinnedId} className="self-start text-[12px] text-ctp-subtext0 hover:text-ctp-text" onClick={() => {
       if (currentSession.current.agentId !== agent.id || currentSession.current.sessionId !== state.sessionId) return;
-      selectRequest(item.requestId);
+      selectRequestManually(item.requestId);
       setQuestionFocus(previous => ({ key: questionKey(item.requestId), nonce: (previous?.nonce ?? 0) + 1 }));
     }}>Go to question</button> : null;
   useEffect(() => {
@@ -626,8 +634,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                   {unlinkedQueue.length > 1 && (
                     <div className="flex flex-wrap items-center gap-2 py-0.5 text-[12px] text-ctp-subtext0">
                       <span role="status">{unlinkedQueue.length} queue pending; showing {selectedQueueIndex + 1} of {unlinkedQueue.length}</span>
-                      <button type="button" disabled={selectedQueueIndex === 0} onClick={() => setSelectedQueueRequest(unlinkedQueue[selectedQueueIndex - 1].requestId)}>Previous queue request</button>
-                      <button type="button" disabled={selectedQueueIndex === unlinkedQueue.length - 1} onClick={() => setSelectedQueueRequest(unlinkedQueue[selectedQueueIndex + 1].requestId)}>Next queue request</button>
+                      <button type="button" disabled={selectedQueueIndex === 0} onClick={() => selectQueueManually(unlinkedQueue[selectedQueueIndex - 1].requestId)}>Previous queue request</button>
+                      <button type="button" disabled={selectedQueueIndex === unlinkedQueue.length - 1} onClick={() => selectQueueManually(unlinkedQueue[selectedQueueIndex + 1].requestId)}>Next queue request</button>
                     </div>
                   )}
                   <QueuePermissionCard
@@ -647,8 +655,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                   <div className="flex-shrink-0 flex flex-wrap items-center gap-2 py-0.5 text-[12px] text-ctp-subtext0">
                     <span role="status">{pending.length} pending{pending.length > 1 ? `; showing ${selectedIndex + 1} of ${pending.length}` : ''}</span>
                     {pending.length > 1 && <>
-                      <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequest(pending[selectedIndex - 1].request.requestId)}>Previous request</button>
-                      <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequest(pending[selectedIndex + 1].request.requestId)}>Next request</button>
+                      <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequestManually(pending[selectedIndex - 1].request.requestId)}>Previous request</button>
+                      <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequestManually(pending[selectedIndex + 1].request.requestId)}>Next request</button>
                     </>}
                     <button type="button" className="ml-auto" onClick={() => {
                       const item = state.items.find((i) => (i.kind === 'permission' ? i.request.requestId : i.kind === 'question' ? i.requestId : null) === selected.request.requestId);

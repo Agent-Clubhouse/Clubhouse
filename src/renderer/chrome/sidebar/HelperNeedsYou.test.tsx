@@ -1119,6 +1119,33 @@ describe('Needs you selection is consumed once after its request hydrates (#5261
   });
 
   for (const surface of ['terminal', 'chat', 'dispatcher'] as const) {
+    it(`${surface} lets manual C supersede an absent target B, while a fresh target still selects B`, async () => {
+      const respond = seedChat(['a', 'c']);
+      const resolve = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission').mockResolvedValue({ status: 'resolved' });
+      if (surface === 'terminal') usePendingPermissionStore.getState().hydrate([queue('a', 0), queue('c', 2)]);
+      const target = { agentId: 'helper-l', source: surface === 'terminal' ? 'queue' as const : 'chat' as const,
+        ...(surface === 'terminal' ? { requestId: 'queue-b' } : { chatRequestId: 'chat-b' }) };
+      usePendingPermissionStore.getState().selectTarget(target);
+      await renderSidebar(surface === 'terminal' ? <DurablePermissionPrompt agentId="helper-l" />
+        : surface === 'chat' ? <ChatView agent={makeAgent('helper-l', 'proj-l', { parentAgentId: 'lead-l' })} />
+          : <DispatcherHelperView agentId="helper-l" />);
+      const dock = () => screen.getByTestId(surface === 'terminal' ? 'durable-permission-prompt'
+        : surface === 'chat' ? 'chat-pinned-approval' : 'dispatcher-helper-permission');
+      const request = () => surface === 'terminal' ? dock() : within(dock()).getByTestId('chat-permission');
+      await act(async () => { fireEvent.click(within(dock()).getByRole('button', { name: 'Next request' })); });
+      act(() => {
+        if (surface === 'terminal') usePendingPermissionStore.getState().addPending(queue('b', 1));
+        else useChatStore.getState().applyEvent(event('b', 2));
+      });
+      expect(request()).toHaveAttribute('data-request-id', surface === 'terminal' ? 'queue-c' : 'chat-c');
+      await act(async () => { fireEvent.click(surface === 'terminal' ? screen.getByTestId('durable-permission-approve')
+        : within(request()).getByRole('button', { name: /Allow/ })); });
+      if (surface === 'terminal') expect(resolve).toHaveBeenCalledExactlyOnceWith('helper-l', 'queue-c', 'allow');
+      else expect(respond).toHaveBeenCalledExactlyOnceWith('helper-l', 'chat-c', 'allow', undefined);
+      act(() => { usePendingPermissionStore.getState().selectTarget(target); });
+      expect(request()).toHaveAttribute('data-request-id', surface === 'terminal' ? 'queue-b' : 'chat-b');
+    });
+
     it(`${surface} keeps an initially hydrated target through StrictMode effect replay`, async () => {
       seedChat(['a', 'b']);
       usePendingPermissionStore.getState().hydrate([queue('a', 0), queue('b', 1)]);
@@ -1144,6 +1171,31 @@ describe('Needs you selection is consumed once after its request hydrates (#5261
       : <DispatcherHelperView agentId="helper-l" />;
     const dock = () => screen.getByTestId(surface === 'chat' ? 'chat-pinned-approval' : 'dispatcher-helper-permission');
     const selected = () => within(dock()).getByTestId('chat-permission');
+
+    it(`${surface} retains selected queue B through first transcript hydration but resets a real session replacement`, async () => {
+      seedChat([]);
+      useChatStore.setState({ agents: {} });
+      const resolve = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission').mockResolvedValue({ status: 'resolved' });
+      usePendingPermissionStore.getState().hydrate([queue('a', 0), queue('b', 1)]);
+      usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-l', source: 'queue', requestId: 'queue-b' });
+      await renderSidebar(view());
+      expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-b');
+      const start = (sessionId: string) => useChatStore.getState().applyEvent({
+        id: `start-${sessionId}`, agentId: 'helper-l', sessionId, seq: 1, ts: NOW,
+        type: 'session_started', data: { provider: 'claude-code', driver: 'claude_stream_json', capabilities: {}, resumed: false },
+      } as unknown as ChatEvent);
+      act(() => { start('hydration-first'); });
+      expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-b');
+      await act(async () => { fireEvent.click(screen.getByTestId('queue-permission-approve')); });
+      expect(resolve).toHaveBeenCalledExactlyOnceWith('helper-l', 'queue-b', 'allow');
+      act(() => {
+        usePendingPermissionStore.getState().addPending(queue('b', 1));
+        usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-l', source: 'queue', requestId: 'queue-b' });
+      });
+      expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-b');
+      act(() => { start('hydration-replacement'); });
+      expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-a');
+    });
 
     it(`${surface} keeps A after opening B from Needs you, navigating Previous, and adding C; a deliberate answer addresses A`, async () => {
       const respond = seedChat(['a', 'b']);
@@ -1212,4 +1264,35 @@ describe('Needs you selection is consumed once after its request hydrates (#5261
       expect(resolve).toHaveBeenCalledExactlyOnceWith('helper-l', 'queue-a', 'allow');
     });
   }
+});
+
+it('ChatView inline question navigation supersedes an absent permission target until a fresh deliberate selection', async () => {
+  const agent = makeAgent('helper-l', 'proj-l', { parentAgentId: 'lead-l' });
+  const events = [
+    { id: 'inline-start', agentId: agent.id, sessionId: 'inline-session', seq: 1, ts: NOW,
+      type: 'session_started', data: { provider: 'claude-code', driver: 'claude_stream_json', capabilities: {}, resumed: false } },
+    { id: 'inline-a', agentId: agent.id, sessionId: 'inline-session', seq: 2, ts: NOW + 1,
+      type: 'permission_request', data: { requestId: 'chat-a', toolName: 'tool_a', title: 'Request A', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } },
+    { id: 'inline-c', agentId: agent.id, sessionId: 'inline-session', seq: 3, ts: NOW + 2,
+      type: 'question', data: { requestId: 'question-c', questions: [{ id: 'choice', prompt: 'Question C', options: [{ id: 'yes', label: 'Yes' }], allowFreeText: false }] } },
+  ] as unknown as ChatEvent[];
+  const answer = vi.fn(async () => {});
+  useChatStore.setState({
+    agents: { [agent.id]: foldChatEvents(undefined, agent.id, events) }, live: { [agent.id]: true }, loaded: { [agent.id]: true }, loading: {}, partial: {},
+    answerQuestion: answer as unknown as ReturnType<typeof useChatStore.getState>['answerQuestion'],
+  });
+  const target = { agentId: agent.id, source: 'chat' as const, chatRequestId: 'chat-b' };
+  usePendingPermissionStore.getState().selectTarget(target);
+  await renderSidebar(<ChatView agent={agent} />);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Go to question' })); });
+  act(() => {
+    useChatStore.getState().applyEvent({ id: 'inline-b', agentId: agent.id, sessionId: 'inline-session', seq: 4, ts: NOW + 3,
+      type: 'permission_request', data: { requestId: 'chat-b', toolName: 'tool_b', title: 'Request B', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } } as unknown as ChatEvent);
+  });
+  const pinned = screen.getByTestId('chat-pinned-approval');
+  expect(within(pinned).getByTestId('chat-question')).toHaveTextContent('Question C');
+  await act(async () => { fireEvent.click(within(pinned).getByRole('button', { name: 'Yes' })); });
+  expect(answer).toHaveBeenCalledExactlyOnceWith(agent.id, 'question-c', { choice: 'yes' });
+  act(() => { usePendingPermissionStore.getState().selectTarget(target); });
+  expect(within(pinned).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-b');
 });
