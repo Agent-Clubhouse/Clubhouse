@@ -51,6 +51,8 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/main/services/dispatcher/dispatcher-service',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
+  // Read-only lines and card ids for what waits on the person (#5206, #5207).
+  'src/main/services/person-asks',
   // callLogPage only: the memory page a call's log is kept on, named in the transcript header.
   'src/main/services/dispatcher/dispatcher-memory-calls',
 ]);
@@ -58,6 +60,7 @@ const PORT_ONLY = new Set([
   'src/main/services/dispatcher/dispatcher-memory-calls',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
+  'src/main/services/person-asks',
   'src/main/services/agent-runtime',
   'src/main/services/agent-runtime/chat-event-bus',
   'src/main/services/dispatcher/dispatcher-service',
@@ -75,6 +78,11 @@ const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: str
   [`${VOICE_DIR}/voice-call-context.ts`]: {
     imports: ['crypto', './dispatcher-port', './voice-call-log'],
     forbiddenNames: ['ConsentArbiter', 'onEvent', 'addVoiceNote'],
+  },
+  // A paired call's spoken notices: words from the port, and no ears or answers.
+  [`${VOICE_DIR}/tap-notices.ts`]: {
+    imports: ['./dispatcher-port'],
+    forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'onEvent', 'classifyConsent'],
   },
   [VOICE_CONSENT_ARBITER]: {
     imports: ['../log-service', './backend', '../voice-approval-gate'],
@@ -186,7 +194,8 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
     'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'COMPANION_PHRASES', 'PURE_NO_MAX_WORDS', 'isPureNo',
     'AFFIRMATIVE_PHRASES', 'FILLER_WORDS', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
-  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
+  'src/main/services/person-asks.ts': ['CLAUDE_EDIT_TOOLS', 'PersonAsk', 'SPOKEN_DETAIL_MAX', 'agentLabel', 'agentRoots', 'listPersonAsks', 'onPersonAsksChanged', 'spokenDetail'],
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'PersonWaitingItem', 'PersonWaitingOptions', 'PersonWaitingSnapshot', 'personWaitingCount'],
   // Start, renegotiate, hang up and the ends: no export answers anything.
   [BROKER]: [
@@ -201,7 +210,7 @@ const BROKER_MEMBERS = [
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
+const PORT_MEMBERS = ['addVoiceNote', 'available', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },

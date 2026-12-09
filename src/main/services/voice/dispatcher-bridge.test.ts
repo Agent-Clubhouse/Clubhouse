@@ -1299,7 +1299,7 @@ describe('speakable', () => {
 
 describe('the port voice holds', () => {
   it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
-    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
   });
 
   it("says the Dispatcher's configured name, read from the Dispatcher service", () => {

@@ -240,6 +240,8 @@ describe('inside the voice boundary', () => {
       addVoiceNote: vi.fn(async () => undefined),
       waitingOnPerson: vi.fn(() => null),
       waitingItems: vi.fn(() => ({ status: 'fresh' as const, capturedAt: 0, items: [] })),
+      listAsks: vi.fn(() => []),
+      onAsksChanged: vi.fn(() => () => undefined),
       turnCarries: vi.fn(() => false),
       turnIsNews: vi.fn(() => false),
       onDispatcherEvent: vi.fn(() => (): void => undefined),

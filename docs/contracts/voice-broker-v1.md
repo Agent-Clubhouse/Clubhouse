@@ -30,10 +30,10 @@ Code: `src/main/services/annex-voice-broker.ts` (host service),
   member), gated by the host switch below. There is no per-device voice
   grant. Beyond that, the caller's authority is exactly its existing
   grants on the host.
-  **Voice never approves anything.** When the Dispatcher asks a person
-  something, the caller is told (`voice.attention`), and a person taps the
-  normal card through the existing remote-approval path, under the host's
-  rules.
+  **Voice never approves anything.** When anything waits on the person, the
+  caller is told (`voice.attention`), and a person taps the normal card
+  through the existing remote-approval path, under the host's rules. A
+  spoken yes is never taken on a paired-device call.
 - Host settings: the experimental voice flag, and **"Allow calls from
   paired devices"** (`voiceRemoteCalls`, off by default, shown under voice
   in Experimental settings). If either is off, starts are refused with
@@ -112,14 +112,48 @@ On the wire each one is the paired event connection's envelope,
   most 4,000 UTF-16 units. Consecutive deltas from the same speaker
   continue one line.
 - `voice.mode {mode: 'active' | 'standby'}`.
-- `voice.attention {kind: 'approval' | 'cleared', agentId}`. It carries the
-  agent's id only, never the question or its options. Spoken attention notices
-  never include computer names (hostnames, FQDNs, aliases, or device names).
+- `voice.attention {kind: 'approval' | 'cleared', agentId, requestId?, cardKind?}`.
+  It carries ids and the card's kind only, never the question, its title or
+  its options.
+  - `approval` is sent once for each request waiting on the person, from
+    **any** agent, not only the Dispatcher: work shouldn't wait silently while
+    the person is on a call. What already waits when a call starts (or
+    resumes) is sent at the caller's first heartbeat, or sooner if the list
+    changes first.
+  - `agentId` is the asking agent (for a helper start or dispose request, the
+    orchestrator that asked). `requestId` and `cardKind` name the card to
+    open on the paired connection:
+
+    | `cardKind` | the card |
+    |---|---|
+    | `chat_permission` | a chat agent's permission request |
+    | `chat_question` | a chat agent's question |
+    | `grant` | a Clubhouse permission request (for example agent deletion) |
+    | `permission` | a terminal permission prompt |
+    | `helper_start` | a helper start request |
+    | `helper_dispose` | a helper dispose request |
+
+  - `requestId` and `cardKind` are optional. A receiver must ignore keys it
+    doesn't know, so an older receiver reads the event as
+    `{kind, sessionId, agentId}`. Older hosts don't send them, and a receiver
+    that doesn't know a `cardKind` value shows the notice and opens its
+    approval list.
+  - A receiver shows the latest `approval`. If that card is resolved while
+    others still wait, the host sends `approval` again for one of those.
   - A receiver that does not recognize `kind` ignores the event.
-  - `cleared` means nothing of the Dispatcher's is waiting any more, so the
+  - `cleared` means nothing is waiting on the person any more, so the
     receiver drops the whole attention banner (not just that `agentId`; only
-    the last-resolved agent may receive one).
-  - Older hosts only send `approval` and never send `cleared`.
+    the last-resolved agent may receive one). It carries no `requestId`.
+  - Older hosts only send `approval` for the Dispatcher's own chat prompts
+    (and some never send `cleared`).
+- **What the voice says.** A paired call speaks the same description of a
+  waiting request that a desktop call does for a tap-only one: which agent,
+  its project and what kind of request, ending "A spoken yes cannot approve
+  it." (or "…answer this one"). Every chat permission gets that wording, since
+  a paired call takes no spoken approval. No options or button labels are
+  read, and spoken notices never include computer names (hostnames, FQDNs,
+  aliases or device names). A backend that can't speak unprompted says it
+  with its next line.
 - `voice.ending {}` (beyond `sessionId`, nothing). The person hung up by
   voice and the goodbye has begun. The call is **still live**; `voice.ended`
   follows ([§9a](#drain)). Older hosts never send it.
