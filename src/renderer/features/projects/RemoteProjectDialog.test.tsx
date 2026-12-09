@@ -90,7 +90,8 @@ it('keeps Save held when the check itself fails', async () => {
   await screen.findByText(/No confirmed result from Studio/);
   fireEvent.click(screen.getByRole('button', { name: 'Check Studio' }));
   await screen.findByText(/Could not read projects on Studio/);
-  expect(screen.queryByLabelText('Name')).toBeNull();
+  expect(screen.getByLabelText('Name')).toBeDisabled();
+  expect(screen.queryByLabelText('CLI')).toBeNull();
   expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Check Studio' })).toBeInTheDocument();
 });
@@ -117,13 +118,17 @@ it('treats a host indeterminate answer like a lost reply', async () => {
   await screen.findByText('Unknown.');
   expect(screen.getByRole('button', { name: 'Add project' })).toBeDisabled();
 });
-it('never sends changed input under an id that was already sent', async () => {
-  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce({ status: 'unavailable', computer: 'Studio' }).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
+it('uses a new id for corrected input after a refusal', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce({ status: 'refused', computer: 'Studio', message: 'Not a folder.' }).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
   render(<RemoteProjectDialog mode="add" computers={computers} onDismiss={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/one' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
-  await waitFor(() => expect(calls()).toHaveLength(1));
-  expect(screen.queryByRole('button', { name: 'Add project' })).toBeNull();
+  await screen.findByText('Not a folder.');
+  fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/two' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+  await screen.findByText('Completed on Studio.');
+  expect(calls()[1][2].path).toBe('/two');
+  expect(calls()[1][2].operationId).not.toBe(calls()[0][2].operationId);
 });
 it('retries the exact submitted bytes after approval', async () => {
   vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce({ status: 'needs_approval', computer: 'Studio', requestId: 'r' }).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
