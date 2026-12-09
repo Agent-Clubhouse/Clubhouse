@@ -11,7 +11,7 @@ import { watch, type FSWatcher } from 'fs';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import { app } from 'electron';
 import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, WorktreeStatus, DeleteResult, GitStatusFile, GitLogEntry, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, ScratchWorktreeAtRisk, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
 import type { DurableAgentCreation, DurableCreationEvent, DurableCreationStage, DurableWorktreeOptions, StartDurableCreationParams } from '../../shared/types';
@@ -529,7 +529,7 @@ export async function isSameProject(a: string, b: string): Promise<boolean> {
 }
 
 function generateDurableId(): string {
-  return `durable_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return `durable_${Date.now()}_${randomBytes(8).toString('hex')}`;
 }
 
 /** Record `identity` as the owner of exactly the given agent IDs. */

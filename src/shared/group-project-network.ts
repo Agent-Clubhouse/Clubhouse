@@ -15,6 +15,7 @@
 import type {
   BulletinMessage, GroupProject, GroupProjectMembership, GroupProjectTombstone,
 } from './group-project-types';
+import { isValidBoardIncarnation, isValidPostId } from './group-project-identity';
 import { getDefaultGroupProjectDisabledToolsFromMetadata, knownGroupProjectTools } from './group-project-permissions';
 
 export const GROUP_PROJECT_NETWORK_VERSION = 1;
@@ -64,6 +65,8 @@ export interface ReplicaBoard {
 export interface ReplicaSnapshot {
   record: GroupProject;
   seq: number;
+  /** Immutable 128-bit hex identifying this hosted board instance. Absent only from older hosts. */
+  boardIncarnation?: string;
   membership: GroupProjectMembership;
   board: ReplicaBoard;
 }
@@ -278,13 +281,18 @@ export function readSyncRequest(raw: unknown): SyncRequest {
 }
 
 function readMessage(m: unknown): BulletinMessage {
-  if (!isRecord(m) || !isString(m.id) || !isString(m.sender) || !isString(m.topic) || !isString(m.body) || !isString(m.timestamp)
+  if (!isRecord(m) || !isValidPostId(m.id) || !isString(m.sender) || !isString(m.topic) || !isString(m.body) || !isString(m.timestamp)
     || (m.seq !== undefined && !Number.isSafeInteger(m.seq))) fail('message');
   return { id: m.id, ...(m.urgent === true && { urgent: true }), ...(typeof m.senderAddress === 'string' && { senderAddress: m.senderAddress }), sender: m.sender, topic: m.topic, body: m.body, timestamp: m.timestamp, ...(m.seq !== undefined && { seq: m.seq as number }) };
 }
 
 function readSnapshot(raw: unknown, host: string): ReplicaSnapshot {
   if (!isRecord(raw) || !Number.isSafeInteger(raw.seq) || !isRecord(raw.record) || !isRecord(raw.membership) || !isRecord(raw.board)) fail('snapshot');
+  let boardIncarnation: string | undefined;
+  if (raw.boardIncarnation !== undefined) {
+    if (!isValidBoardIncarnation(raw.boardIncarnation)) fail('snapshot boardIncarnation');
+    boardIncarnation = raw.boardIncarnation;
+  }
   const record = raw.record as unknown as GroupProject;
   if (!isString(record.id) || !SAFE_ID.test(record.id) || !isString(record.name) || !isRecord(record.metadata)
     || !isRecord(record.scope) || record.scope.reach !== 'network') fail('snapshot record');
@@ -305,6 +313,7 @@ function readSnapshot(raw: unknown, host: string): ReplicaSnapshot {
   return {
     record: { ...record, host: { machine: host } },
     seq: raw.seq as number,
+    ...(boardIncarnation !== undefined && { boardIncarnation }),
     membership: raw.membership as unknown as GroupProjectMembership,
     board: {
       messages: board.messages.map(readMessage),
