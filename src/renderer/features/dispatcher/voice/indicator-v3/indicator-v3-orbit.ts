@@ -40,6 +40,7 @@ import {
   type MotePose as MotePoseV2,
   type OrbitFamily,
 } from '../indicator-v2/indicator-v2-orbit';
+import { COSMIC_ORBITAL_SPEC, type CosmicRingSpec } from '../../../../../shared/voice/cosmic-orbital-spec';
 import { MAX_PLANE_PUSH_NDC, steadyRingPhase, type IndicatorV3Layout } from './indicator-v3-state';
 
 export {
@@ -75,72 +76,40 @@ export function allocatePoses(count: number): MotePose[] {
 }
 
 /**
- * One tilted orbital ring volume used by the call states (listen and speak).
- *
- * Every ring is a genuinely inclined 3D orbit centred on the avatar. Its rear arc
- * (z < 0) rises above the face and passes BEHIND it (occluded by the opaque disc);
- * its front arc (z > 0) sweeps beneath the face, clear of it. The same motes travel
- * both arcs every orbit. Values here are the hand-off table for the phone port.
+ * One tilted orbital ring volume used by the call states (listen and speak). Values come from the shared
+ * desktop/phone spec (`src/shared/voice/cosmic-orbital-spec.ts`); see its `intent` and `frontBack` notes.
  */
-export interface OrbitalRingSpec {
-  id: 'A' | 'B' | 'C';
-  /** Ring centre radius as a fraction of the ring span [1.12 × minOrbit, 0.86 × maxReachX]. */
-  radiusFrac: number;
-  /** Radial half-thickness of the dust volume, as a fraction of the span. */
-  thicknessFrac: number;
-  /** Screen-plane tilt of the line of nodes in degrees (+ = clockwise); capped so node tips stay in the stage. */
-  nodeDeg: number;
-  /** Rear-arc projected minor half-axis target as a fraction of pictureR (< 1 = passes behind the face). */
-  rearFrac: number;
-  /** +1 prograde, −1 retrograde. */
-  dir: 1 | -1;
-  /** Angular speed in rad per orbitPhase unit (listen ≈ 0.72 orbitPhase/s, speak ≈ 0.95–1.6). */
-  speed: number;
-  /** Curl/turbulence coupling in listen (speak adds a little). */
-  scatter: number;
-  /** Luminance multiplier in listen (speak × 1.08), before density normalisation. */
-  alpha: number;
-  /** Front-arc clearance multiplier on the face clearance, so the rings' front arcs pass at different heights. */
-  frontLift: number;
-}
+export type OrbitalRingSpec = CosmicRingSpec;
 
-export const ORBITAL_RINGS: readonly OrbitalRingSpec[] = Object.freeze([
-  { id: 'A', radiusFrac: 0.26, thicknessFrac: 0.07, nodeDeg: -24, rearFrac: 0.62, dir: 1, speed: 0.3, scatter: 0.42, alpha: 1.0, frontLift: 1.0 },
-  { id: 'B', radiusFrac: 0.52, thicknessFrac: 0.08, nodeDeg: 16, rearFrac: 0.5, dir: -1, speed: 0.22, scatter: 0.48, alpha: 0.95, frontLift: 1.18 },
-  { id: 'C', radiusFrac: 0.86, thicknessFrac: 0.12, nodeDeg: -7, rearFrac: 0.4, dir: 1, speed: 0.13, scatter: 0.72, alpha: 0.85, frontLift: 1.36 },
-] as const);
+const RINGS = COSMIC_ORBITAL_SPEC.rings;
+const CUES = COSMIC_ORBITAL_SPEC.depthCues;
 
-/** Rings per tier: the 56 px pill keeps two (A and C) so each still reads as an arc. */
+export const ORBITAL_RINGS: readonly OrbitalRingSpec[] = RINGS.list;
+
+/** Rings per tier (the 56 px pill keeps two, A and C, so each still reads as an arc). */
 export function ringsForTier(tier: IndicatorV3Layout['tier']): readonly OrbitalRingSpec[] {
-  return tier === 'S' ? [ORBITAL_RINGS[0], ORBITAL_RINGS[2]] : ORBITAL_RINGS;
+  return RINGS.byTier[tier].map((id) => ORBITAL_RINGS.find((r) => r.id === id)!);
 }
 
 /** Radius growth of a fully defocused mote (bokeh), 1 + DEFOCUS_GROW at blur 1. */
-export const DEFOCUS_GROW = 0.7;
+export const DEFOCUS_GROW = CUES.focus.defocusGrow;
 /** Maximum dimming of a rear mote right at the avatar silhouette (its shadow). */
-export const REAR_SHADOW = 0.35;
-
-/**
- * Reference linear density (motes per CSS px of ring circumference) at which a ring draws at full
- * luminance. Denser rings (small or narrow stages) dim in proportion so overlapping arcs never add
- * up to an opaque hoop under 'lighter' compositing.
- */
-export const RING_REF_DENSITY = 0.45;
-
+export const REAR_SHADOW = CUES.light.rearShadow;
+/** Ring luminance reference density (motes per CSS px of circumference); denser rings dim so arcs never stack into a hoop. */
+export const RING_REF_DENSITY = RINGS.refDensity;
 /** Arc length (NDC) each ring mote sweeps along its orbit while the swirl settles into the rings. */
-export const RING_SWEEP_NDC = 0.5;
-
+export const RING_SWEEP_NDC = COSMIC_ORBITAL_SPEC.states.callStartSweepNdc;
 /** Share of the near-rim halo that stays loose fluid dust (not ring-bound) in the call states. */
-export const FLUID_HALO_SHARE = 0.35;
+export const FLUID_HALO_SHARE = COSMIC_ORBITAL_SPEC.families.fluidHaloShare;
 /** Front arcs clear the face by this multiple of pictureR plus one sprite radius (the face-safety zone ends at 1.24×). */
-export const RING_FRONT_CLEAR = 1.3;
+export const RING_FRONT_CLEAR = COSMIC_ORBITAL_SPEC.frontBack.frontClear;
 /** Front arcs stay inside this NDC height so they never reach the containment fade. */
-export const RING_FRONT_MAX_NDC = 0.6;
+export const RING_FRONT_MAX_NDC = COSMIC_ORBITAL_SPEC.frontBack.frontMaxNdc;
 
 /** Ring radial span in isotropic NDC for a layout. */
 export function ringSpan(layout: IndicatorV3Layout): { lo: number; hi: number } {
-  const lo = layout.minOrbitNdc * 1.12;
-  const hi = Math.max(lo + 0.18, layout.maxReachX * 0.86);
+  const lo = layout.minOrbitNdc * RINGS.span.spanLoMul;
+  const hi = Math.max(lo + RINGS.span.minWidth, layout.maxReachX * RINGS.span.spanHiMul);
   return { lo, hi };
 }
 
@@ -151,11 +120,22 @@ export function ringSpan(layout: IndicatorV3Layout): { lo: number; hi: number } 
  */
 export function ringFocalNdc(layout: IndicatorV3Layout): number {
   const { hi } = ringSpan(layout);
-  const aMax = hi * (1 + ORBITAL_RINGS[2].thicknessFrac);
-  return Math.max(aMax * 1.7, aMax + 0.9);
+  const aMax = hi * (1 + ORBITAL_RINGS[ORBITAL_RINGS.length - 1].thicknessFrac);
+  return Math.max(aMax * RINGS.focal.focalMul, aMax + RINGS.focal.focalAdd);
 }
 
 const perspAt = (F: number, z: number) => F / Math.max(0.5, F - z);
+
+// One-entry cache: every mote of a frame shares the same layout object.
+let focalLayout: IndicatorV3Layout | null = null;
+let focalValue = 0;
+function ringFocalCached(layout: IndicatorV3Layout): number {
+  if (layout !== focalLayout) {
+    focalLayout = layout;
+    focalValue = ringFocalNdc(layout);
+  }
+  return focalValue;
+}
 
 /** Projected rear (z < 0) and front (z > 0) minor half-axes of a circular orbit of radius `a` at inclination `inc`. */
 export function ringMinorAxes(a: number, inc: number, F: number): { rear: number; front: number } {
@@ -412,7 +392,7 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
   ringCount[rings.length - 1] += counts.beltB + counts.outer;
   const ringGain = rings.map((r, i) => {
     const circumferencePx = TAU * (ringSpan(layout).lo + r.radiusFrac * (span.hi - span.lo)) * layout.unit;
-    return clamp(RING_REF_DENSITY / Math.max(1e-6, ringCount[i] / circumferencePx), 0.32, 1);
+    return clamp(RING_REF_DENSITY / Math.max(1e-6, ringCount[i] / circumferencePx), RINGS.densityGainMin, 1);
   });
 
   const motes: OrbitalMoteV3[] = [];
@@ -542,33 +522,33 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
       const nodeCap = Math.asin(clamp(0.5 / Math.max(0.05, aRing), 0, 1)) / DEG;
       const nodeDeg = Math.sign(ringSpec.nodeDeg) * Math.min(Math.abs(ringSpec.nodeDeg), nodeCap) + (u3 - 0.5) * 4;
       const omega = unwrapNear(nodeDeg * DEG, idleOmega);
-      const listenA = Math.max(minA * 1.06, aRing * 0.97);
-      const speakA = Math.max(minA * 1.06, aRing * 1.05);
+      const listenA = Math.max(minA * 1.06, aRing * RINGS.listenRadiusMul);
+      const speakA = Math.max(minA * 1.06, aRing * RINGS.speakRadiusMul);
       // Spiral sweep into the ring at call start: a constant arc length (not angle), so outer rings don't whip.
       const sweep = ringSpec.dir * clamp((RING_SWEEP_NDC * (0.85 + 0.3 * ur3)) / Math.max(0.3, aRing), 0.15, 0.9);
       listenTarget = {
         a: listenA,
         inc: solveRingInc(listenA, ringF, rearNdc, Math.max(frontMin, ringFrontMin), RING_FRONT_MAX_NDC),
         omega,
-        ecc: 0.015,
+        ecc: RINGS.listenEcc,
         argPeri: u4 * Math.PI,
         phaseOffset: sweep,
         scatter: ringSpec.scatter,
         alphaScale: ringSpec.alpha * gain,
         sizeScale: 1.0,
-        librationAmp: 3 * DEG,
+        librationAmp: RINGS.librationDeg.listen * DEG,
       };
       speakRingTarget = {
         a: speakA,
         inc: solveRingInc(speakA, ringF, rearNdc, Math.max(frontMin * 1.08, ringFrontMin), RING_FRONT_MAX_NDC),
         omega,
-        ecc: 0.03,
+        ecc: RINGS.speakEcc,
         argPeri: u4 * Math.PI,
         phaseOffset: sweep + ringSpec.dir * 0.1,
         scatter: Math.min(1, ringSpec.scatter + 0.06),
         alphaScale: ringSpec.alpha * gain * 1.08,
         sizeScale: 1.04,
-        librationAmp: 5 * DEG,
+        librationAmp: RINGS.librationDeg.speak * DEG,
       };
     } else if (crossing) {
       // Keep crossing semi-major axis generous so simultaneous over-face count stays well below FACE_COUNT_CAP.
@@ -772,7 +752,7 @@ export function motePoseV3(
   // Interpolate this mote's own orbital parameters across the active state weights.
   const b = blendedTarget(m, morphWeights, blendScratch);
   // Muted: ring dust calms (less turbulence) on top of the corona dimming, so mute reads as "still", not just "dim".
-  if (m.ring >= 0) b.scatter *= 1 - 0.6 * clock.mutedWeight;
+  if (m.ring >= 0) b.scatter *= 1 - COSMIC_ORBITAL_SPEC.states.muted.ringScatterCalm * clock.mutedWeight;
 
   // Integrated orbital angle + interpolated per-state spiral phase offset.
   // Keplerian everywhere, plus the ring-speed difference over the phase spent in the call states.
@@ -854,7 +834,7 @@ export function motePoseV3(
 
   // 3) True isotropic perspective projection: s = F / (F - z). The call states (listen/speak) use the
   // shorter ring focal for stronger parallax; the blend follows the morph weights, so it is continuous.
-  const focal = (wI + wT) * L.focalNdc + (wL + wS) * ringFocalNdc(L);
+  const focal = (wI + wT) * L.focalNdc + (wL + wS) * ringFocalCached(L);
   const persp = focal / Math.max(0.5, focal - z);
   const sx = L.cx + x2 * persp * L.unit;
   const sy = L.cy + y2 * persp * L.unit;
@@ -865,13 +845,15 @@ export function motePoseV3(
   //    light - near motes catch more light, far motes are dimmer but stay legible (rear floor ~0.6).
   const zRef = Math.max(0.65, 0.55 * L.maxReachX);
   const zCue = Math.tanh(z / zRef);
-  const sizeDepth = clamp(Math.pow(persp, 0.6), 0.62, 1.55) * (1 + 0.05 * zCue);
-  const alphaDepth = 0.84 + 0.16 * zCue;
-  const frontEmit = zCue > 0 ? 0.16 * Math.pow(zCue, 1.5) : 0;
-  const blur = z >= 0 ? clamp(Math.pow(zCue, 1.4) * 0.95, 0, 1) : clamp(Math.pow(-zCue, 1.6) * 0.3, 0, 1);
+  const sizeDepth = clamp(Math.pow(persp, CUES.size.perspExp), CUES.size.min, CUES.size.max) * (1 + CUES.size.zTilt * zCue);
+  const alphaDepth = CUES.light.base + CUES.light.zSlope * zCue;
+  const frontEmit = zCue > 0 ? CUES.light.frontEmit * Math.pow(zCue, CUES.light.frontEmitExp) : 0;
+  const blur = z >= 0
+    ? clamp(Math.pow(zCue, CUES.focus.frontExp) * CUES.focus.frontGain, 0, 1)
+    : clamp(Math.pow(-zCue, CUES.focus.rearExp) * CUES.focus.rearGain, 0, 1);
   const defocusGrow = 1 + DEFOCUS_GROW * blur;
   // Spread the same light over the larger disc (partial energy conservation keeps bokeh readable).
-  const defocusDim = 1 / Math.pow(defocusGrow, 1.4);
+  const defocusDim = 1 / Math.pow(defocusGrow, CUES.focus.defocusDimExp);
 
   let drawR = m.baseRadiusPx * b.sizeScale * sizeDepth * defocusGrow;
 
@@ -906,7 +888,9 @@ export function motePoseV3(
 
   // Light cue: rear motes dim as they slip into the avatar's shadow just before it occludes them.
   if (z < 0) {
-    const shade = (1 - smoothstep(L.pictureR, L.pictureR * 1.35, dist)) * smoothstep(0, 0.12, -z);
+    const shade =
+      (1 - smoothstep(L.pictureR * CUES.light.rearShadowFromR, L.pictureR * CUES.light.rearShadowToR, dist)) *
+      smoothstep(0, CUES.light.rearShadowZRamp, -z);
     alpha *= 1 - REAR_SHADOW * shade;
   }
 

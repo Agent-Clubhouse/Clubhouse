@@ -25,6 +25,7 @@ import {
   type IndicatorV2Layout,
   type IndicatorV2Tier,
 } from '../indicator-v2/indicator-v2-state';
+import { COSMIC_ORBITAL_SPEC } from '../../../../../shared/voice/cosmic-orbital-spec';
 
 export const COSMIC_V3_CONTRACT_VERSION = 'cosmic-v3-1208';
 
@@ -33,7 +34,7 @@ export const COSMIC_V3_CONTRACT_VERSION = 'cosmic-v3-1208';
  * morphing between states. Driven by `visualDt` so Reduce Motion (0.22x)
  * glides smoothly without per-frame leaps.
  */
-export const MORPH_TAU_S = 1.15;
+export const MORPH_TAU_S = COSMIC_ORBITAL_SPEC.states.morphTauS;
 
 export interface MorphState {
   weights: StateWeights;

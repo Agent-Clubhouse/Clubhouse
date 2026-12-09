@@ -20,6 +20,7 @@ import {
   type SpritesV2,
 } from '../indicator-v2/indicator-v2-palette';
 import type { CreateCanvas, SpriteCanvas } from '../indicator/indicator-resources';
+import { COSMIC_ORBITAL_SPEC } from '../../../../../shared/voice/cosmic-orbital-spec';
 
 /** A V2 palette entry plus its defocus sprites (null when offscreen canvases are unavailable). */
 export interface PaletteEntryV3 extends PaletteEntryV2 {
@@ -27,8 +28,8 @@ export interface PaletteEntryV3 extends PaletteEntryV2 {
 }
 
 /** Blur at which a mote starts cross-fading to its defocus sprite, and where it is fully soft. */
-export const SOFT_FROM = 0.3;
-export const SOFT_TO = 0.7;
+export const SOFT_FROM = COSMIC_ORBITAL_SPEC.depthCues.focus.softFrom;
+export const SOFT_TO = COSMIC_ORBITAL_SPEC.depthCues.focus.softTo;
 
 function makeSoftSprite(create: CreateCanvas, color: IndicatorV2Palette['primary'], mode: BackdropMode): SpriteCanvas {
   const c = create(SPRITE_PX, SPRITE_PX);

@@ -81,14 +81,24 @@ describe('Cosmic V3 tilted orbital rings (listen/speak)', () => {
         }
         behind.set(m.ring, tally);
       }
-      // Nearly every ring mote's rear arc passes behind the face (the rest skim just above it).
-      for (const { n, hidden } of behind.values()) expect(hidden / n).toBeGreaterThan(0.85);
+      // Most ring motes' rear arcs pass behind the face. Where face clearance binds (the inner ring, whose inner edge
+      // has the weakest perspective, on the shortest 208 px overlay), the innermost motes skim just above it instead.
+      let sum = 0;
+      for (const [ring, { n, hidden }] of behind) {
+        expect(hidden / n, `${w}x${h} ring ${ring}`).toBeGreaterThan(ring === 0 ? 0.65 : 0.85);
+        sum += hidden / n;
+      }
+      expect(sum / behind.size, `${w}x${h} mean`).toBeGreaterThan(0.85);
     }
-    // The solver itself is monotone and bounded.
-    const inc = solveRingInc(1.4, 3.5, 0.15, 0.45, 0.68);
-    const ax = ringMinorAxes(1.4, inc, 3.5);
-    expect(ax.rear).toBeLessThanOrEqual(0.15 + 1e-6);
-    expect(ax.front).toBeGreaterThanOrEqual(0.45 - 1e-6);
+    // The solver: a compatible rear target is met exactly with the front arc inside its band ...
+    const ok = ringMinorAxes(1.4, solveRingInc(1.4, 3.5, 0.25, 0.45, 0.68), 3.5);
+    expect(ok.rear).toBeCloseTo(0.25, 4);
+    expect(ok.front).toBeGreaterThanOrEqual(0.45);
+    expect(ok.front).toBeLessThanOrEqual(0.68);
+    // ... and when the rear target would push the front arc into the face, face clearance wins.
+    const clash = ringMinorAxes(1.4, solveRingInc(1.4, 3.5, 0.15, 0.45, 0.68), 3.5);
+    expect(clash.front).toBeCloseTo(0.45, 4);
+    expect(clash.rear).toBeGreaterThan(0.15);
   });
 
   it.each(VIEWPORTS)('in %i x %i the same ring motes travel behind the face (occluded) and in front of it, never over the face', (w, h) => {
@@ -149,7 +159,8 @@ describe('Cosmic V3 tilted orbital rings (listen/speak)', () => {
         swapAlpha = Math.max(swapAlpha, q.alpha);
       }
       if (q.z > 1.2 && q.r > near.r) near = { r: q.r, blur: q.blur, alpha: q.alpha, speed };
-      if (q.z < -1.2 && !q.insideDisc && q.r < far.r) far = { r: q.r, blur: q.blur, alpha: q.alpha, speed };
+      // Far sample away from the avatar's shadow zone (<= 1.35 R), which dims on purpose.
+      if (q.z < -1.2 && Math.hypot(q.x - L.cx, q.y - L.cy) > L.pictureR * 1.4 && q.r < far.r) far = { r: q.r, blur: q.blur, alpha: q.alpha, speed };
       prev = q;
     }
     // Size: near motes are clearly larger than far ones.
