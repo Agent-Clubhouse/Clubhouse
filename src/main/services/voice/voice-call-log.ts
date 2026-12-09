@@ -323,7 +323,7 @@ export class CallTranscriptRecorder {
     const turn: VoiceCallTurn = { speaker, at: new Date(began).toISOString(), text: delta };
     this.opened.set(turn, ++this.openedCount);
     let index = this.turns.length;
-    while (index > 0 && this.turns[index - 1].at > turn.at) index--;
+    while (index > 0 && (this.turns.at(index - 1)?.at ?? '') > turn.at) index--;
     this.turns.splice(index, 0, turn);
     if (speaker === 'person') this.lastPerson = turn; else this.lastVoice = turn;
   }
