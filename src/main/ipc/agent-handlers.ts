@@ -17,6 +17,7 @@ import { ipcMain, dialog, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { ICON_DATA_URL_MAX_LENGTH } from '../../shared/icon-limits';
 import { MAX_QUICK_RUN_CHANGES, SpawnAgentParams } from '../../shared/types';
+import type { DurableConfigUpdateResult } from '../../shared/durable-config-result';
 import { isSessionCapable, type OrchestratorId, type TranscriptReadStats } from '../orchestrators';
 import * as agentConfig from '../services/agent-config';
 import * as agentSystem from '../services/agent-system';
@@ -408,15 +409,25 @@ export function registerAgentHandlers(): void {
     IPC.AGENT.GET_DURABLE_CONFIG,
   ));
 
+  // `typed` (#5335): resolve with a DurableConfigUpdateResult for every outcome. Without it a
+  // failure rejects with the original error, as before, and success resolves with the result.
   ipcMain.handle(IPC.AGENT.UPDATE_DURABLE_CONFIG, withHostValidatedArgs(
-    [stringArg(), stringArg(), objectArg<DurableConfigUpdates>()],
-    async (_event, projectPath, agentId, updates) => {
-      const remote = remoteDurableTarget(projectPath, agentId);
-      if (remote) {
-        await (await import('../services/annex-client')).remoteDurableConfig.update(remote.machine, remote.projectId, remote.agentId, updates as RemoteDurableConfigPatch);
-        return;
-      }
-      return agentConfig.updateDurableConfig(projectPath, agentId, updates);
+    [stringArg(), stringArg(), objectArg<DurableConfigUpdates>(), booleanArg({ optional: true })],
+    async (_event, projectPath, agentId, updates, typed): Promise<DurableConfigUpdateResult> => {
+      const save = async (): Promise<DurableConfigUpdateResult> => {
+        const remote = remoteDurableTarget(projectPath, agentId);
+        if (remote) {
+          await (await import('../services/annex-client')).remoteDurableConfig.update(remote.machine, remote.projectId, remote.agentId, updates as RemoteDurableConfigPatch);
+          // The paired host's reply says nothing about its disk.
+          return { ok: true, persistence: 'unknown' };
+        }
+        if (typed === true) return agentConfig.updateDurableConfigResult(projectPath, agentId, updates);
+        return { ok: true, persistence: await agentConfig.updateDurableConfig(projectPath, agentId, updates) };
+      };
+      if (typed !== true) return save();
+      // Returned to the caller, not swallowed. Remote and target failures carry no classification of their own.
+      return save().catch((error: unknown): DurableConfigUpdateResult =>
+        ({ ok: false, kind: 'unclassified', message: error instanceof Error ? error.message : String(error) }));
     },
     IPC.AGENT.UPDATE_DURABLE_CONFIG,
   ));

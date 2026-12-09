@@ -143,6 +143,7 @@ export function createBridgeMock() {
       readQuickSummary: async () => null,
       getDurableConfig: asyncNoop,
       updateDurableConfig: asyncNoop,
+      updateDurableConfigResult: async () => ({ ok: true, persistence: 'cached' }),
       spawnAgent: asyncNoop,
       killAgent: asyncNoop,
       getModelOptions: async () => [],

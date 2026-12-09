@@ -2,6 +2,7 @@ import type { AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runt
 import type { ContextWindowOptions } from '../shared/context-window';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { durableConfigInvokeFailure, type DurableConfigUpdateResult } from '../shared/durable-config-result';
 import type { AgentDeleteMode, AgentDeleteResult, AgentHookEvent, AgentSleepInfo, DurableConfigUpdates, DurableCreationEvent, DurableWorktreeOptions, DeleteResult, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperDisposeDecision, HelperDisposeRequest, HelperDisposeResult, HelperInProject, HelperStartDecisionResult, HelperStartRequest, RemoveDisposedManyResult } from '../shared/types';
 import type { HelperAccessResolution, OrchestrationOffChoice, OrchestrationPolicyPatch, ResolvedOrchestrationPolicy, SetOrchestrationPolicyResult, TurnOffOrchestrationResult } from '../shared/orchestration-policy';
 import type { AccessLevel } from '../shared/agent-access';
@@ -187,8 +188,16 @@ export const agent = {
   },
   getDurableConfig: (projectPath: string, agentId: string, forLaunch?: boolean) =>
     ipcRenderer.invoke(IPC.AGENT.GET_DURABLE_CONFIG, projectPath, agentId, ...(forLaunch === undefined ? [] : [forLaunch])),
-  updateDurableConfig: (projectPath: string, agentId: string, updates: DurableConfigUpdates) =>
+  /** Resolves with how far the save got; a failure rejects, as it always has. */
+  updateDurableConfig: (projectPath: string, agentId: string, updates: DurableConfigUpdates): Promise<DurableConfigUpdateResult> =>
     ipcRenderer.invoke(IPC.AGENT.UPDATE_DURABLE_CONFIG, projectPath, agentId, updates),
+  /** The same save, resolving with a typed result for every outcome, failures included (#5335). */
+  updateDurableConfigResult: (projectPath: string, agentId: string, updates: DurableConfigUpdates): Promise<DurableConfigUpdateResult> =>
+    ipcRenderer.invoke(IPC.AGENT.UPDATE_DURABLE_CONFIG, projectPath, agentId, updates, true).then(
+      (result: DurableConfigUpdateResult) => result,
+      // Only the sender guard and the argument checks reject a typed save.
+      (error: unknown) => durableConfigInvokeFailure(error),
+    ),
 
   // New orchestrator-based methods
   spawnAgent: (params: {

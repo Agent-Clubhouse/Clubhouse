@@ -15,6 +15,7 @@ import { createHash, randomBytes, randomUUID } from 'crypto';
 import { app } from 'electron';
 import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, WorktreeStatus, DeleteResult, GitStatusFile, GitLogEntry, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, ScratchWorktreeAtRisk, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
 import type { DurableAgentCreation, DurableCreationEvent, DurableCreationStage, DurableWorktreeOptions, StartDurableCreationParams } from '../../shared/types';
+import { DURABLE_CONFIG_LOCK_CODES, type DurableConfigFailureStage, type DurableConfigPersistence, type DurableConfigUpdateFailure, type DurableConfigUpdateResult } from '../../shared/durable-config-result';
 import { isDisposedAgent, isEffortValue, parentLinkError } from '../../shared/agent-helpers';
 import { appLog } from './log-service';
 import { forgetAutoHelper } from './helper-auto-state';
@@ -990,6 +991,42 @@ class ImportedBackupGuardError extends AgentConfigBackupGuardError {
   }
 }
 
+/** A durable-config update refused for one field's value (#5335). Keeps the plain Error name, so messages read as before. */
+export class DurableConfigValidationError extends Error {
+  constructor(readonly field: string, message: string) { super(message); }
+}
+
+function validatingField(field: string, check: () => void): void {
+  try { check(); } catch (error) {
+    throw new DurableConfigValidationError(field, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** Where a write failed, recorded by the write path itself. The first record wins. */
+const failureStages = new WeakMap<object, DurableConfigFailureStage>();
+
+function noteFailureStage(error: unknown, stage: DurableConfigFailureStage): unknown {
+  if (error !== null && typeof error === 'object' && !failureStages.has(error)) failureStages.set(error, stage);
+  return error;
+}
+
+/**
+ * The typed failure for an error from the durable-config write path (#5335).
+ * Only the write path's own signals count: a field refusal, a filesystem
+ * error code, and the stage the write path recorded. Anything else is
+ * `unclassified`, never a guess.
+ */
+export function durableConfigFailure(error: unknown): DurableConfigUpdateFailure {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof DurableConfigValidationError) return { ok: false, kind: 'validation', field: error.field, message };
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) {
+    const stage = (error !== null && typeof error === 'object' && failureStages.get(error)) || 'unknown';
+    return { ok: false, kind: 'operational', cause: DURABLE_CONFIG_LOCK_CODES.has(code) ? 'lock' : 'io', code, stage, message };
+  }
+  return { ok: false, kind: 'unclassified', message };
+}
+
 async function writeAgentsToDiskWithOptions(
   projectPath: string,
   agents: DurableAgentConfig[],
@@ -1565,7 +1602,7 @@ async function writeAgents(projectPath: string, agents: DurableAgentConfig[], de
   notifyAgentConfigChanged(projectPath, writePrecondition?.origin);
   // The remote tool must keep its bounded scope until its own accepted revision
   // reaches disk. Shared/unscoped flushes retain every original row precondition.
-  if (remote) await flushEntry(projectPath, entry);
+  if (remote) await flushEntry(projectPath, entry).catch((error: unknown) => { throw noteFailureStage(error, 'flush'); });
 }
 
 /** Main-only cache-acceptance fence. Origins are opaque and never persisted or sent over IPC. */
@@ -2362,7 +2399,7 @@ async function preflightContextWindow(projectPath: string, agentId: string, upda
   const cli = updates.orchestrator ?? agent.orchestrator;
   if (updates.contextWindow) {
     const check = await contextWindowCheck(projectPath, cli, model, updates.contextWindow);
-    if (check.state !== 'ok') throw new Error(check.message);
+    if (check.state !== 'ok') throw new DurableConfigValidationError('contextWindow', check.message);
     return preflight;
   }
   // A new CLI clears the choice without asking; see updateDurableConfig.
@@ -2442,25 +2479,27 @@ async function updateDurableConfigInner(
   onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void,
   identity?: DurableSettingsIdentityPatch,
   writePrecondition?: AgentConfigWritePrecondition,
-): Promise<void> {
+): Promise<DurableConfigPersistence> {
   // Checked before anything changes, so a bad value never half-applies.
-  validateExecutionPolicy(updates);
+  // Each refusal names its field, for the typed result (#5335).
+  validatingField('sandbox', () => validateExecutionPolicy({ sandbox: updates.sandbox }));
+  validatingField('approvalPolicy', () => validateExecutionPolicy({ approvalPolicy: updates.approvalPolicy }));
   if (updates.autoRouting !== undefined && updates.autoRouting !== null) {
-    validateDurableAgentAutoRouting(updates.autoRouting);
+    validatingField('autoRouting', () => validateDurableAgentAutoRouting(updates.autoRouting));
   }
   if (identity !== undefined && (!precondition || !identity || Array.isArray(identity)
     || Object.keys(identity).some(key => !['name', 'color', 'emoji'].includes(key))
     || identity.name !== undefined && typeof identity.name !== 'string'
     || identity.color !== undefined && typeof identity.color !== 'string'
-    || identity.emoji !== undefined && identity.emoji !== null && typeof identity.emoji !== 'string')) throw new Error('Invalid guarded identity patch');
+    || identity.emoji !== undefined && identity.emoji !== null && typeof identity.emoji !== 'string')) throw new DurableConfigValidationError('identity', 'Invalid guarded identity patch');
   if (onPersisted && (!beforeCommit || updates.orchestrator === undefined)) throw new Error('A persistence receipt requires a guided durable commit');
-  if (updates.providerTransition !== undefined && !beforeCommit) throw new Error('providerTransition requires a guided commit');
+  if (updates.providerTransition !== undefined && !beforeCommit) throw new DurableConfigValidationError('providerTransition', 'providerTransition requires a guided commit');
   if (updates.effort !== undefined && updates.effort !== null && !isEffortValue(updates.effort)) {
-    throw new Error('effort must be an effort level such as low, medium or high');
+    throw new DurableConfigValidationError('effort', 'effort must be an effort level such as low, medium or high');
   }
   if (updates.helperTemplateId !== undefined && updates.helperTemplateId !== null
     && (typeof updates.helperTemplateId !== 'string' || updates.helperTemplateId.length > 128)) {
-    throw new Error('helperTemplateId must be a template id');
+    throw new DurableConfigValidationError('helperTemplateId', 'helperTemplateId must be a template id');
   }
   if ('lastSessionId' in updates) await getDurableConfig(projectPath, agentId, { forLaunch: true });
   const preflight = await preflightContextWindow(projectPath, agentId, updates);
@@ -2475,7 +2514,7 @@ async function updateDurableConfigInner(
   let agent = entry.agentsById.get(agentId);
   if (!agent) {
     if (precondition || orchestration) throw new Error('Agent not found');
-    return;
+    return 'not_written';
   }
   if (!precondition) {
     if (beforeCommit) await beforeCommit();
@@ -2493,7 +2532,7 @@ async function updateDurableConfigInner(
     const marker = updates.providerTransition;
     if (!beforeCommit || marker.version !== 2 || marker.provider !== 'codex-cli' || marker.agentId !== agentId
       || marker.delivery !== 'read_only_managed' || marker.provider !== (updates.orchestrator ?? agent.orchestrator)
-      || !/^[a-f0-9]{64}$/.test(marker.composition) || !/^[a-f0-9]{64}$/.test(marker.nativeFingerprint)) throw new Error('Invalid provider transition');
+      || !/^[a-f0-9]{64}$/.test(marker.composition) || !/^[a-f0-9]{64}$/.test(marker.nativeFingerprint)) throw new DurableConfigValidationError('providerTransition', 'Invalid provider transition');
   }
   // Access/Context acknowledgements are durable save results (#4259), not cache acceptance.
   // Reuse the canonical flush and field-wise rollback path used for creation mutations.
@@ -2718,7 +2757,7 @@ async function updateDurableConfigInner(
   try {
     await writeCreationMutation(projectPath, agents, agent, importedBefore, false, precondition?.accepted, precondition?.persistence, persistenceBefore, [...writtenFields], writePrecondition);
     // Guided Save acknowledges durable persistence, not just the debounced cache.
-    if (rollbackProvider) await flushAgentConfig(projectPath);
+    if (rollbackProvider) await flushAgentConfig(projectPath).catch((error: unknown) => { throw noteFailureStage(error, 'flush'); });
   } catch (err) {
     // writeCreationMutation already retires only this operation's field receipts.
     // A whole-record provider restore here would erase later accepted writers.
@@ -2751,6 +2790,8 @@ async function updateDurableConfigInner(
   if (identityAuditBefore) await auditChanges('agent', 'agent', agentId, identityAuditBefore, pickAudited(agent, AGENT_IDENTITY_AUDIT_CATALOG), AGENT_IDENTITY_AUDIT_CATALOG);
   // A running chat session picks the new timeout up now.
   if (updates.idleSleep !== undefined) setAgentIdleSleep(agentId, agent.idleSleep);
+  // writeCreationMutation awaits the disk write exactly when it has a `before` record.
+  return importedBefore ? 'flushed' : 'cached';
 }
 
 /** Persist the last CLI session ID for a durable agent */
@@ -3174,15 +3215,19 @@ async function writeCreationMutation(
     }
     accepted?.(cloneAgent(agent));
   };
+  let stage: DurableConfigFailureStage = 'before_cache';
   try {
     currentCreationGit()?.assertConsent();
     currentCreationGit()?.assertFilesystem();
     await writeAgents(projectPath, agents, deferFlush, before || accepted ? acceptedWrite : undefined,
       boundary && boundaryBefore ? { precondition: boundary, before: boundaryBefore, after: cloneAgent(agent) } : undefined,
       writtenFields ? { agentId: agent.id, fields: writtenFields } : undefined, writePrecondition);
+    stage = 'flush';
     if (before) await flushAgentConfig(projectPath);
     writePrecondition?.committed?.();
   } catch (error) {
+    // writeAgents tags its own post-acceptance flush failures first.
+    noteFailureStage(error, stage);
     if (error instanceof AgentConfigBackupGuardError) writePrecondition?.committed?.();
     if (before && attempted && !(error instanceof AgentConfigBackupGuardError)) {
       if (owned && ownedEntry && configCache.get(projectPath) === ownedEntry) {
@@ -6498,9 +6543,22 @@ export async function auditRecovery(
   return result;
 }
 
-export async function updateDurableConfig(projectPath: string, agentId: string, updates: DurableConfigUpdates, beforeCommit?: () => void | Promise<void>, precondition?: ManagedSetupCommitPrecondition, onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void, identity?: DurableSettingsIdentityPatch, writePrecondition?: AgentConfigWritePrecondition): Promise<void> {
+export async function updateDurableConfig(projectPath: string, agentId: string, updates: DurableConfigUpdates, beforeCommit?: () => void | Promise<void>, precondition?: ManagedSetupCommitPrecondition, onPersisted?: (snapshot: Readonly<DurableAgentConfig> | null) => void, identity?: DurableSettingsIdentityPatch, writePrecondition?: AgentConfigWritePrecondition): Promise<DurableConfigPersistence> {
   if (!identity && Object.keys(updates).every((key) => key === 'lastSessionId' || key === 'lastSleep')) return updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted, undefined, writePrecondition);
   return withAgentActivity(agentId, () => updateDurableConfigInner(projectPath, agentId, updates, beforeCommit, precondition, undefined, onPersisted, identity, writePrecondition));
+}
+
+/**
+ * `updateDurableConfig` for a caller that branches on the outcome (#5335):
+ * it resolves with a typed result instead of throwing. Same write path and
+ * the same checks, so it accepts and refuses exactly what that does.
+ */
+export async function updateDurableConfigResult(projectPath: string, agentId: string, updates: DurableConfigUpdates): Promise<DurableConfigUpdateResult> {
+  try {
+    return { ok: true, persistence: await updateDurableConfig(projectPath, agentId, updates) };
+  } catch (error) {
+    return durableConfigFailure(error);
+  }
 }
 
 export async function updateDurable(projectPath: string, agentId: string, updates: { name?: string; color?: string; icon?: string | null; emoji?: string | null }, writePrecondition?: AgentConfigWritePrecondition): Promise<void> {
