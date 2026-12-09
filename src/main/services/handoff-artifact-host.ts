@@ -79,3 +79,10 @@ export function artifactHost(): HumanArtifactService {
     computerName: machine => annexClient.machineAlias(machine) || annexPeers.getPeer(machine)?.alias });
   return service;
 }
+
+/** At startup: offers waiting in the journal reach Needs you without opening File offers (#5167). Never creates an identity. */
+export function restorePendingFileOffers(): void {
+  const settings = annexSettings.getSettings();
+  if (!annexIdentity.getIdentity()?.fingerprint || !settings.enableServer || !annexSettings.networkEnabled(settings)) return;
+  artifactHost();
+}

@@ -144,6 +144,11 @@ it('reduces a sender file name to one safe basename', () => {
   expect(safeReceivedFileName('a:b?.txt')).toBe('a_b_.txt');
   const long = safeReceivedFileName(`${'n'.repeat(500)}.tar.gz`);
   expect(long.length).toBeLessThanOrEqual(RECEIVED_FILE_NAME_MAX); expect(long.endsWith('.gz')).toBe(true);
+  const wide = safeReceivedFileName(`${'\u6587'.repeat(200)}.pdf`);
+  expect(Buffer.byteLength(wide)).toBeLessThanOrEqual(RECEIVED_FILE_NAME_MAX); expect(wide.endsWith('.pdf')).toBe(true);
+  // Bidi overrides and zero-width characters can't disguise an extension.
+  expect(safeReceivedFileName('photo\u202egnp.exe')).toBe('photognp.exe');
+  expect(safeReceivedFileName('a\u200bb.txt')).toBe('ab.txt');
   for (const raw of ['../x', 'a/b', 'C:\\x', '', '..', '/', '\\\\server\\share\\f']) {
     const name = safeReceivedFileName(raw);
     expect(name).not.toMatch(/[\\/]/); expect(name.startsWith('.')).toBe(false); expect(path.basename(name)).toBe(name); expect(name).not.toBe('');
@@ -152,7 +157,8 @@ it('reduces a sender file name to one safe basename', () => {
 it('numbers names like a browser', () => {
   expect(numberedFileName('report.pdf', 0)).toBe('report.pdf');
   expect(numberedFileName('report.pdf', 1)).toBe('report (1).pdf');
-  expect(numberedFileName('archive.tar.gz', 2)).toBe('archive.tar (2).gz');
+  expect(numberedFileName('archive.tar.gz', 2)).toBe('archive (2).tar.gz');
+  expect(numberedFileName('photo.png', 1)).toBe('photo (1).png');
   expect(numberedFileName('README', 3)).toBe('README (3)');
 });
 it('saves unattended under the first free name and never replaces an existing file', async () => {

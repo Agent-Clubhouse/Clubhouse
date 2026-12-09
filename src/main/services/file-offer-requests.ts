@@ -68,6 +68,10 @@ const claimed = new Set<string>();
 const outcomes = new Map<string, FileOfferOutcome>();
 /** Offers recorded once from the journal, to know whose request to withdraw. */
 const known = new Map<string, StoredHandoffArtifact>();
+/** Only the latest listing applies, so a slow one can't bring back an offer answered meanwhile. */
+let generation = 0;
+/** Fires when the soonest waiting offer expires: nothing is committed then, so look again. */
+let expiryTimer: ReturnType<typeof setTimeout> | null = null;
 
 function machineName(machine: string): string {
   return deps?.computerName(machine)?.trim() || 'Another computer';
@@ -108,6 +112,13 @@ export function reconcileFileOffers(records: readonly StoredHandoffArtifact[], n
     if (recorded.ok) requests.set(offerId, recorded.request.requestId);
   }
   for (const id of [...known.keys()]) if (!records.some((r) => r.offer.id === id)) known.delete(id);
+  if (expiryTimer) clearTimeout(expiryTimer);
+  expiryTimer = null;
+  const soonest = Math.min(...[...pending.values()].map((r) => r.offer.expiresAt));
+  if (Number.isFinite(soonest)) {
+    expiryTimer = setTimeout(() => { expiryTimer = null; void resync(); }, Math.max(0, soonest - Date.now()) + 1);
+    expiryTimer.unref?.();
+  }
 }
 
 function remember(outcome: FileOfferOutcome): void {
@@ -132,7 +143,11 @@ function outcomeFor(record: Pick<StoredHandoffArtifact, 'offer'>, base: Pick<Fil
 
 async function resync(): Promise<void> {
   if (!deps) return;
-  try { reconcileFileOffers(await deps.host.pendingReceived(deps.current)); }
+  const mine = ++generation, active = deps;
+  try {
+    const records = await active.host.pendingReceived(active.current);
+    if (mine === generation && deps === active) reconcileFileOffers(records);
+  }
   catch (error) {
     // telemetry-exempt: logged with a bounded code; File offers still lists the offer on this computer.
     appLog('core:handoff', 'warn', 'File offers could not be listed for Needs you', { meta: { code: artifactFailure(error).code } });
@@ -145,7 +160,8 @@ export function attachFileOfferRequests(next: FileOfferDeps): void {
   for (const requestId of requests.values()) withdrawGrantRequest(requestId);
   requests.clear(); known.clear();
   deps = next;
-  const off = next.host.onRecordsChanged((records) => reconcileFileOffers(records));
+  // Each commit: list again through the service, which applies File offers' own sender and setting checks.
+  const off = next.host.onRecordsChanged(() => { void resync(); });
   detach = () => { off(); if (deps === next) deps = null; };
   void resync();
 }
@@ -190,7 +206,7 @@ export async function answerFileOfferRequest(requestId: string, allow: boolean, 
       appLog('core:handoff', 'warn', 'File offer answer from Needs you failed', { meta: { requestId, code: failure.code } });
     } finally {
       claimed.delete(offerId);
-      if (deps === active) await resync();
+      await resync();
     }
   })();
   return { ok: true };
@@ -230,6 +246,8 @@ export function pendingFileOfferRequests(): GrantRequest[] {
 
 export function _resetFileOfferRequestsForTesting(): void {
   detach?.();
-  detach = null; deps = null;
+  detach = null; deps = null; generation = 0;
+  if (expiryTimer) clearTimeout(expiryTimer);
+  expiryTimer = null;
   requests.clear(); claimed.clear(); outcomes.clear(); known.clear();
 }

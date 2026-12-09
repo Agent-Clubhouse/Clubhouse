@@ -142,6 +142,10 @@ export function registerAllHandlers(): void {
 
   // Conditionally start Annex LAN server if enabled in settings
   maybeStartAnnex();
+  // Incoming file offers still waiting from before a restart go back into Needs you (#5167).
+  void import('../services/handoff-artifact-host').then((host) => host.restorePendingFileOffers()).catch((err) => {
+    logService.appLog('core:handoff', 'warn', 'Waiting file offers were not restored to Needs you', { meta: { error: err?.message ?? String(err) } });
+  });
 
   // Conditionally start Annex client (Bonjour discovery) for satellite detection
   maybeStartAnnexClient();

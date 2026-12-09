@@ -92,19 +92,29 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
  */
 export function safeReceivedFileName(raw: string): string {
   let name = String(raw).split(/[\\/]/).pop() ?? '';
-  name = Array.from(name.normalize('NFC')).filter(character => { const code = character.charCodeAt(0); return code >= 32 && code !== 127 && !(code >= 0x80 && code < 0xa0); }).join('');
+  // Control characters, and format characters (bidi overrides, zero-width) that can disguise an extension.
+  name = name.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
   name = name.replace(/[<>:"|?*]/g, '_').replace(/\.{2,}/g, '.').replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
   if (WINDOWS_RESERVED.test(name)) name = `_${name}`;
-  if (Array.from(name).length > RECEIVED_FILE_NAME_MAX) {
-    const dot = name.lastIndexOf('.'), extension = dot > 0 && name.length - dot <= 16 ? name.slice(dot) : '';
-    name = Array.from(name.slice(0, name.length - extension.length)).slice(0, RECEIVED_FILE_NAME_MAX - extension.length).join('').replace(/[.\s]+$/, '') + extension;
+  // Bytes, not characters: file systems limit names to 255 bytes, and numbering adds a few more.
+  if (Buffer.byteLength(name) > RECEIVED_FILE_NAME_MAX) {
+    const dot = name.lastIndexOf('.'), extension = dot > 0 && Buffer.byteLength(name.slice(dot)) <= 16 ? name.slice(dot) : '';
+    let base = '';
+    for (const character of name.slice(0, name.length - extension.length)) {
+      if (Buffer.byteLength(base + character) + Buffer.byteLength(extension) > RECEIVED_FILE_NAME_MAX) break;
+      base += character;
+    }
+    name = base.replace(/[.\s]+$/, '') + extension;
   }
   return name || 'received-file';
 }
+const COMPOUND_EXTENSION = /\.tar\.[a-z0-9]{1,5}$/i;
 /** "name.ext", then "name (1).ext", "name (2).ext": the browser convention. */
 export function numberedFileName(name: string, attempt: number): string {
   if (attempt === 0) return name;
-  const dot = name.lastIndexOf('.'), base = dot > 0 ? name.slice(0, dot) : name, extension = dot > 0 ? name.slice(dot) : '';
+  const compound = COMPOUND_EXTENSION.exec(name);
+  const dot = compound && compound.index > 0 ? compound.index : name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name, extension = dot > 0 ? name.slice(dot) : '';
   return `${base} (${attempt})${extension}`;
 }
 export const NUMBERED_SAVE_ATTEMPTS = 1000;
@@ -196,7 +206,10 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
       for (let attempt = 0; attempt < NUMBERED_SAVE_ATTEMPTS && !linked; attempt++) {
         const name = numberedFileName(destination.name, attempt);
         try { fs.linkSync(outputName, path.join(destination.folder, name)); linked = true; savedAs = name; target = path.join(destination.folder, name); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; } // telemetry-exempt: a taken name moves to the next number
+        catch (error) {
+          // A refused link published nothing, so this is a known failure, not an unknown outcome.
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { dispatched = false; throw error; }
+        } // telemetry-exempt: a taken name moves to the next number
       }
       if (!linked) { dispatched = false; return fail('changed'); }
     } else {

@@ -500,7 +500,11 @@ export class HumanArtifactService {
   /** Received offers still waiting on an answer, after restoring the private journal. */
   async pendingReceived(current: () => void): Promise<StoredHandoffArtifact[]> {
     current(); await this.init(); current();
-    return this.store.list().filter(value => value.direction === 'received' && pendingReceivedState(value.offer.state));
+    return this.store.list().filter(value => {
+      if (value.direction !== 'received' || !pendingReceivedState(value.offer.state)) return false;
+      // The same offers File offers lists: a changed or unpaired sender, or receiving turned off, hides them.
+      try { this.previewCheck(value, current)(); return true; } catch (error) { if (error instanceof HandoffArtifactError && error.code === 'refused') return false; throw error; }
+    });
   }
   /** Every committed journal change, for Needs you (#5167). Listeners get offers only through their own projection. */
   onRecordsChanged(listener: (records: StoredHandoffArtifact[]) => void): () => void { return this.store.onCommit(listener); }

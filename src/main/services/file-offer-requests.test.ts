@@ -101,10 +101,35 @@ describe('an incoming file offer in Needs you', () => {
     expect(pendingFileOfferRequests()).toHaveLength(1);
   });
 
-  it('asks once per offer, and withdraws the request when the offer is settled or cancelled elsewhere', () => {
+  it('asks once per offer, and withdraws the request when the offer is settled or cancelled elsewhere', async () => {
     reconcileFileOffers(records); reconcileFileOffers(records);
     expect(pendingFileOfferRequests()).toHaveLength(1);
     commit([record('cancelled')]);
+    await settle();
+    expect(pendingFileOfferRequests()).toHaveLength(0);
+  });
+
+  it('withdraws the request when the offer expires, though nothing is committed then', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const soon = record(); soon.offer.expiresAt = Date.now() + 5_000;
+      records = [soon];
+      reconcileFileOffers(records);
+      expect(pendingFileOfferRequests()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_002);
+      expect(pendingFileOfferRequests()).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('lists only through the service, so a stale listing cannot bring back an answered offer', async () => {
+    const slow = deferred<StoredHandoffArtifact[]>();
+    const original = host.pendingReceived;
+    host.pendingReceived = vi.fn().mockReturnValueOnce(slow.promise).mockImplementation(original);
+    listener?.(records); // starts the slow listing
+    commit([record('declined')]); // a newer listing sees it answered
+    await settle();
+    slow.resolve([record()]);
+    await settle();
     expect(pendingFileOfferRequests()).toHaveLength(0);
   });
 
@@ -118,7 +143,6 @@ describe('an incoming file offer in Needs you', () => {
     expect(listGrantRequests()).toHaveLength(0);
     expect(buildMobileGrantRequests(places).filter((r) => r.fileOfferReview)).toHaveLength(0);
     expect(host.saveUnattended).toHaveBeenCalledWith(expect.anything(), OFFER, '/Users/me/Downloads');
-    commit([record('saved')]);
     await settle();
     expect(listFileOfferOutcomes()).toEqual([expect.objectContaining({ offerId: OFFER, requestId: id, state: 'received', answeredOn: 'device', savedAs: 'report (1).pdf', folder: 'downloads', fileName: 'report.pdf' })]);
     expect(refresh).toHaveBeenCalled();

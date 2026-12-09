@@ -143,7 +143,7 @@ export function buildMobileGrantRequests(places: GrantRequestPlaces): MobileGran
 export function describeFileOfferOutcome(outcome: FileOfferOutcome): string {
   const file = `"${outcome.fileName}" from ${outcome.machineName}`;
   if (outcome.state === 'declined') return `Declined ${file}.`;
-  if (outcome.state === 'failed') return `Couldn't receive ${file}. It is still in File offers on this computer if it can be tried again.`;
+  if (outcome.state === 'failed') return outcome.reason === 'cancelled' ? `Receiving ${file} was cancelled.` : `Couldn't receive ${file}.`;
   const renamed = outcome.savedAs && outcome.savedAs !== outcome.fileName ? ` as "${outcome.savedAs}"` : '';
   return outcome.folder === 'downloads' ? `Received ${file}${renamed} in Downloads.` : `Received ${file}${renamed}.`;
 }
