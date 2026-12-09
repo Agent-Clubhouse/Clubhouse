@@ -88,7 +88,11 @@ async function build(spec: ReturnType<typeof specification>): Promise<Seed> {
       GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_SYSTEM: emptyConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
       // Add these after filtering ambient GIT_* variables. XDG attributes
       // otherwise remain active even when system/global config is isolated.
-      GIT_ATTR_NOSYSTEM: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.attributesFile', GIT_CONFIG_VALUE_0: emptyConfig,
+      // Only these seed commands see maintenance.auto: after the seed's commit,
+      // Git would otherwise start background maintenance that can still hold
+      // objects/maintenance.lock while the walk below reads that directory.
+      GIT_ATTR_NOSYSTEM: '1', GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.attributesFile', GIT_CONFIG_VALUE_0: emptyConfig,
+      GIT_CONFIG_KEY_1: 'maintenance.auto', GIT_CONFIG_VALUE_1: 'false',
     });
     const git = (...args: string[]) => exec('git', args, { cwd: repository, env, windowsHide: true, timeout: 30_000 });
     await git('init', '-b', 'main', '--template=');
