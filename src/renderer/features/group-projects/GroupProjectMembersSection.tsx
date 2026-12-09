@@ -90,7 +90,7 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
       const result = await run();
       if (currentScope.current === targetScope && scopeGen.current === gen) setView(result);
     } catch (err) {
-      // telemetry-exempt: shown inline; nothing was changed.
+      // telemetry-exempt: the error is shown inline. A membership write may already have applied before the view refresh or remote reply failed.
       if (currentScope.current === targetScope && scopeGen.current === gen) setActionError(`${failed} ${ipcErrorMessage(err)}`);
     } finally {
       if (currentScope.current === targetScope && scopeGen.current === gen) setBusy(false);
