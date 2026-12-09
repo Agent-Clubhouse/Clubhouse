@@ -60,6 +60,13 @@ export interface GroupLegKey {
 /** Default drain watchdog: the floor is freed after this long with no words from its holder. */
 export const GROUP_DRAIN_WATCHDOG_MS = 15_000;
 
+/**
+ * The longest an ended call holds the voice slot for its teardown (bridges
+ * stopping, opens and drains still in flight). Past it the slot is released
+ * anyway; a session that arrives later is still closed, never attached or heard.
+ */
+export const GROUP_TEARDOWN_BOUND_MS = 15_000;
+
 export interface GroupCallDeps {
   isEnabled: () => boolean;
   /** The Dispatchers that can join now, one source per host. */
@@ -75,6 +82,8 @@ export interface GroupCallDeps {
    * before it counts as drained. Covers a drain report the renderer never sent.
    */
   drainWatchdogMs?: number;
+  /** Override GROUP_TEARDOWN_BOUND_MS (tests). */
+  teardownBoundMs?: number;
   /** Hold the one voice slot for the call (no other voice session meanwhile). Null when voice is busy. */
   reserve?: () => (() => void) | null;
   /**
@@ -132,7 +141,8 @@ export class GroupCallCoordinator {
   private capTimer: unknown;
   private watchdog: { legId: string; handle: unknown } | null = null;
   /** Drains and opens still in flight; endAll keeps the voice slot until they settle. */
-  private readonly inflight = new Set<Promise<unknown>>();
+  /** This call's opens and drains still in flight. A new set per call: one left past the bound never delays the next. */
+  private inflight = new Set<Promise<unknown>>();
   private release: (() => void) | null = null;
   private readonly listeners = new Set<(snapshot: GroupCallSnapshot) => void>();
   private readonly now: () => number;
@@ -207,6 +217,7 @@ export class GroupCallCoordinator {
 
     this.release = release;
     this.callId = this.newId();
+    this.inflight = new Set();
     this.state = 'active';
     this.endReason = undefined;
     this.floor = new GroupFloor();
@@ -222,7 +233,13 @@ export class GroupCallCoordinator {
     this.legs = joining.map(({ leg }) => leg);
     this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
     // Admitted: only now may a caller take ownership of this call (and its snapshots).
-    options.onAdmitted?.();
+    // If taking it fails, the just-admitted call ends and frees the slot before the error goes up.
+    try {
+      options.onAdmitted?.();
+    } catch (err) {
+      await this.endAll('failed');
+      throw err;
+    }
     this.emit();
 
     const callId = this.callId;
@@ -313,10 +330,18 @@ export class GroupCallCoordinator {
     (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
     // Transient by default: the call's words go with the call, at once, not after teardown.
     this.transcript.clear();
-    await Promise.all(this.legs.map((leg) => this.finishLeg(leg, 'ended')));
-    // The slot is held until every open still in flight has settled, and a late session it made
-    // has been closed (openLeg closes any session that arrives after the end).
-    while (this.inflight.size > 0) await Promise.allSettled([...this.inflight]);
+    // The slot is held until the legs have stopped and every open still in flight has settled
+    // (openLeg closes any session that arrives after the end) - but only up to the bound, so one
+    // dependency that never settles can't hold voice for good. Past it, a late session is still
+    // closed when it arrives: it is never attached, bridged or heard.
+    const inflight = this.inflight;
+    const teardown = (async (): Promise<void> => {
+      await Promise.all(this.legs.map((leg) => this.finishLeg(leg, 'ended')));
+      while (inflight.size > 0) await Promise.allSettled([...inflight]);
+    })();
+    if (!(await this.within(teardown, this.deps.teardownBoundMs ?? GROUP_TEARDOWN_BOUND_MS))) {
+      this.log(NS, 'warn', 'group call teardown passed its bound; releasing voice', { meta: { reason, pending: inflight.size } });
+    }
     this.transcript.clear();
     this.release?.();
     this.release = null;
@@ -360,9 +385,21 @@ export class GroupCallCoordinator {
     };
   }
 
+  /** True when work settled within ms; false when the bound passed first. */
+  private async within(work: Promise<void>, ms: number): Promise<boolean> {
+    let handle: unknown;
+    const bound = new Promise<false>((resolve) => { handle = (this.deps.setTimer ?? setTimeout)(() => resolve(false), ms); });
+    try {
+      return await Promise.race([work.then((): true => true, (): true => true), bound]);
+    } finally {
+      (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(handle);
+    }
+  }
+
   private track<T>(work: Promise<T>): Promise<T> {
-    this.inflight.add(work);
-    const done = (): void => { this.inflight.delete(work); };
+    const inflight = this.inflight;
+    inflight.add(work);
+    const done = (): void => { inflight.delete(work); };
     work.then(done, done);
     return work;
   }

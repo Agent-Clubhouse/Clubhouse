@@ -3,10 +3,10 @@
  * providers (an Azure Voice Live-like leg and a GPT-Live-like leg). No
  * network, audio or paid session: every event is scripted.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
-import { GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
+import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
 import { localLegSource, type GroupLegSource } from './group-leg';
 import type { VoiceBackendSession } from '../backend';
 
@@ -507,5 +507,134 @@ describe('review of #5345: the slot outlives every open in flight', () => {
     expect(t.released).not.toHaveBeenCalled();
     finishers.forEach((finish) => finish());
     await ending;
+  });
+});
+
+describe('delta review of #5345: fault paths still free the slot', () => {
+  const realTimers = () => ({
+    setTimer: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    clearTimer: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('an admission hook that throws ends the just-admitted call and frees the slot before the error goes up', async () => {
+    const t = setup();
+    const consent = t.call.prepare(['desk']);
+    let releasedAtRejection = -1;
+    let activeAtRejection: boolean | null = null;
+    await t.call.start(consent.id, { desk: fakeOffer('x') }, { onAdmitted: () => { throw new Error('owner setup failed'); } })
+      .then(() => { throw new Error('start should have failed'); }, (err: Error) => {
+        releasedAtRejection = t.released.mock.calls.length;
+        activeAtRejection = t.call.active;
+        expect(err.message).toBe('owner setup failed');
+      });
+    expect(releasedAtRejection).toBe(1);
+    expect(activeAtRejection).toBe(false);
+    expect(t.azure.sessions).toHaveLength(0);
+    expect(t.last().endReason).toBe('failed');
+  });
+
+  it('an open that never settles holds the slot only up to the bound; the late session is closed, never attached', async () => {
+    vi.useFakeTimers();
+    const t = setup({ ...realTimers(), teardownBoundMs: 10_000 });
+    let open!: () => void;
+    t.azure.gate = new Promise<void>((resolve) => { open = resolve; });
+    const consent = t.call.prepare(['desk']);
+    const starting = t.call.start(consent.id, { desk: fakeOffer('held') });
+    let ended = false;
+    const ending = t.call.endAll().then(() => { ended = true; });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(ended).toBe(false);
+    expect(t.released).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await ending;
+    expect(ended).toBe(true);
+    expect(t.released).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith('voice:group', 'warn', expect.stringContaining('bound'), expect.anything());
+    // Much later, the create finally answers: that session is closed at once.
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+    open();
+    const result = await starting;
+    expect(result.legs.every((l) => l.failed)).toBe(true);
+    expect(t.azure.last.isClosed).toBe(true);
+    expect(t.azure.last.attached).toBe(false);
+    expect(t.bridged).toHaveLength(0);
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('a sample drain that never settles holds the slot only up to the default bound, and nothing opens after it', async () => {
+    vi.useFakeTimers();
+    let drained!: () => void;
+    const t = setup({ ...realTimers(), drainBeforeOpen: () => new Promise<void>((resolve) => { drained = resolve; }) });
+    const consent = t.call.prepare(['desk']);
+    const starting = t.call.start(consent.id, { desk: fakeOffer('x') });
+    const ending = t.call.endAll();
+    await vi.advanceTimersByTimeAsync(GROUP_TEARDOWN_BOUND_MS - 1);
+    expect(t.released).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await ending;
+    expect(t.released).toHaveBeenCalledTimes(1);
+    drained();
+    const result = await starting;
+    expect(result.legs.every((l) => l.failed)).toBe(true);
+    expect(t.azure.sessions).toHaveLength(0);
+  });
+
+  it('a bridge stop that never settles cannot hold the slot past the bound either', async () => {
+    vi.useFakeTimers();
+    const t = setup({ ...realTimers(), teardownBoundMs: 10_000 });
+    const { sa } = await started(t);
+    t.bridgeStop.impl = () => new Promise<void>(() => undefined);
+    const ending = t.call.endAll();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await ending;
+    expect(t.released).toHaveBeenCalledTimes(1);
+    expect(sa.isClosed).toBe(true);
+  });
+
+  it('late backend events cannot repopulate the cleared transcript during teardown', async () => {
+    const t = setup();
+    const { sa, sb } = await started(t);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'before end' });
+    const finishers: Array<() => void> = [];
+    t.bridgeStop.impl = () => new Promise<void>((resolve) => { finishers.push(resolve); });
+    const ending = t.call.endAll();
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'late person words' });
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'late voice words' });
+    const during = t.call.snapshot()!.transcript;
+    finishers.forEach((finish) => finish());
+    await ending;
+    expect(during).toEqual([]);
+    expect(t.call.snapshot()!.transcript).toEqual([]);
+  });
+});
+
+describe('delta review of #5345: work left past the bound belongs to its own call', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('the next call ends promptly even while the previous call\'s open never settles', async () => {
+    vi.useFakeTimers();
+    const t = setup({
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      teardownBoundMs: 10_000,
+    });
+    t.azure.gate = new Promise<void>(() => undefined);
+    const first = t.call.prepare(['desk']);
+    void t.call.start(first.id, { desk: fakeOffer('stuck') });
+    const endingFirst = t.call.endAll();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await endingFirst;
+    t.azure.gate = null;
+    const second = t.call.prepare(['laptop']);
+    await t.call.start(second.id, { laptop: fakeOffer('next') });
+    let ended = false;
+    const endingSecond = t.call.endAll().then(() => { ended = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    const endedPromptly = ended;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await endingSecond;
+    expect(endedPromptly).toBe(true);
+    expect(t.released).toHaveBeenCalledTimes(2);
   });
 });
