@@ -6,11 +6,12 @@ const h = vi.hoisted(() => ({
   showMessageBox: vi.fn(),
   fromWebContents: vi.fn(),
   mainId: 1 as number | undefined,
+  existing: [] as unknown[],
 }));
 vi.mock('electron', () => ({
   app: Object.assign(h.appEvents, { quit: h.quit }),
   dialog: { showMessageBox: h.showMessageBox },
-  BrowserWindow: { fromWebContents: h.fromWebContents },
+  BrowserWindow: { fromWebContents: h.fromWebContents, getAllWindows: () => h.existing },
 }));
 vi.mock('./services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./telemetry/renderer-bridge', () => ({
@@ -30,14 +31,14 @@ type FakeWin = InstanceType<typeof EventEmitter> & { webContents: FakeWc; isDest
 const wins = new Map<number, FakeWin>();
 
 /** A fake webContents with an owning fake window (not for guests), announced as `browser-window-created`. */
-function fakeWc(id: number, type = 'window'): FakeWc {
+function fakeWc(id: number, type = 'window', announce = true): FakeWc {
   const wc = Object.assign(new EventEmitter(), {
     id, getType: () => type, isDestroyed: () => wc.destroyed, reload: vi.fn(), destroyed: false,
   }) as FakeWc;
   if (type === 'window') {
     const win = Object.assign(new EventEmitter(), { webContents: wc, isDestroyed: () => win.gone, gone: false }) as FakeWin;
     wins.set(id, win);
-    h.appEvents.emit('browser-window-created', {}, win);
+    if (announce) h.appEvents.emit('browser-window-created', {}, win);
   }
   return wc;
 }
@@ -58,6 +59,7 @@ beforeEach(() => {
   h.quit.mockClear();
   h.showMessageBox.mockReset();
   wins.clear();
+  h.existing = [];
   h.fromWebContents.mockReset().mockImplementation((wc: { id: number }) => wins.get(wc.id) ?? null);
   _resetBreadcrumbsForTests();
   installRendererRecovery();
@@ -236,6 +238,30 @@ describe('renderer recovery (#4507)', () => {
       const next = fakeWc(1);
       gone(next, 'crashed');
       expect(next.reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('recovers a window whose close was cancelled', async () => {
+      const wc = fakeWc(1);
+      wins.get(1)!.emit('close', { preventDefault: vi.fn() });
+      await new Promise((r) => setImmediate(r));
+      gone(wc, 'crashed');
+      expect(wc.reload).toHaveBeenCalledTimes(1);
+      expect(takeRendererRecoveryNotice(1)).toBe(true);
+    });
+
+    it('tracks a window created before install: closing blocks recovery, destroy cleans up', () => {
+      h.appEvents.removeAllListeners();
+      _resetRendererRecoveryForTests();
+      const wc = fakeWc(1, 'window', false);
+      h.existing = [wins.get(1)];
+      installRendererRecovery();
+      gone(wc, 'crashed');
+      expect(wc.reload).toHaveBeenCalledTimes(1);
+      wins.get(1)!.emit('close', { preventDefault: vi.fn() });
+      gone(wc, 'crashed');
+      expect(wc.reload).toHaveBeenCalledTimes(1);
+      destroy(wc);
+      expect(takeRendererRecoveryNotice(1)).toBe(false);
     });
 
     it('does not reload a window that is closing', () => {

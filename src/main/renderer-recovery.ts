@@ -44,11 +44,23 @@ function forget(id: number): void {
   closing.delete(id);
 }
 
-/** Note when a window starts closing and drop its state once its webContents is destroyed. */
+const trackedWindows = new WeakSet<BrowserWindow>();
+
+/**
+ * Note when a window is closing and drop its state once its webContents is
+ * destroyed. A close can be cancelled (an unsaved-work prompt), so `closing`
+ * only covers the rest of the tick the close started in: a window that is
+ * still alive after it is open again and recoverable.
+ */
 function track(win: BrowserWindow): void {
+  if (trackedWindows.has(win)) return;
+  trackedWindows.add(win);
   const wc = win.webContents;
   const id = wc.id;
-  win.once('close', () => closing.add(id));
+  win.on('close', () => {
+    closing.add(id);
+    setImmediate(() => closing.delete(id));
+  });
   wc.once('destroyed', () => forget(id));
 }
 
@@ -146,6 +158,7 @@ export function installRendererRecovery(): void {
   if (installed) return;
   installed = true;
   app.on('browser-window-created', (_event, win) => track(win));
+  for (const win of BrowserWindow.getAllWindows()) track(win);
   app.on('before-quit', () => { quitting = true; });
   app.on('will-quit', () => { quitting = true; });
   app.on('render-process-gone', (_event, wc, details) => {
