@@ -34,6 +34,8 @@ const forbiddenName = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_P
 const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/chat',
   'src/shared/voice',
+  // Group calls (#5189): the flag name, limits and the renderer's snapshot shapes. Constants and types only.
+  'src/shared/voice-group',
   // The phone broker's wire contract (types, limits and fixed refusals).
   'src/shared/voice-broker',
   // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.
