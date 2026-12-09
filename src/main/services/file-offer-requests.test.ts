@@ -121,6 +121,17 @@ describe('an incoming file offer in Needs you', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('looks again within a minute, so turning receiving off or unpairing withdraws the request', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      reconcileFileOffers(records);
+      expect(pendingFileOfferRequests()).toHaveLength(1);
+      records = []; // the service now hides it; nothing was committed
+      await vi.advanceTimersByTimeAsync(60_002);
+      expect(pendingFileOfferRequests()).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('lists only through the service, so a stale listing cannot bring back an answered offer', async () => {
     const slow = deferred<StoredHandoffArtifact[]>();
     const original = host.pendingReceived;

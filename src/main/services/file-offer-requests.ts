@@ -35,6 +35,8 @@ import { appLog } from './log-service';
 
 export const FILE_OFFER_OUTCOME_TTL_MS = 60 * 60 * 1000;
 export const FILE_OFFER_OUTCOMES_MAX = 32;
+/** How often a waiting offer is checked against settings and pairing, which change without a journal commit. */
+export const FILE_OFFER_RECHECK_MS = 60_000;
 const APP = '__app__';
 const PENDING = new Set<HandoffArtifactOffer['state']>(['offered', 'transferring', 'verified']);
 const GONE = 'This request has expired or was already answered.';
@@ -114,7 +116,8 @@ export function reconcileFileOffers(records: readonly StoredHandoffArtifact[], n
   for (const id of [...known.keys()]) if (!records.some((r) => r.offer.id === id)) known.delete(id);
   if (expiryTimer) clearTimeout(expiryTimer);
   expiryTimer = null;
-  const soonest = Math.min(...[...pending.values()].map((r) => r.offer.expiresAt));
+  // Also look again each minute while one waits: turning receiving off or unpairing the sender commits nothing either.
+  const soonest = Math.min(...[...pending.values()].map((r) => r.offer.expiresAt), ...(pending.size ? [now + FILE_OFFER_RECHECK_MS] : []));
   if (Number.isFinite(soonest)) {
     expiryTimer = setTimeout(() => { expiryTimer = null; void resync(); }, Math.max(0, soonest - Date.now()) + 1);
     expiryTimer.unref?.();

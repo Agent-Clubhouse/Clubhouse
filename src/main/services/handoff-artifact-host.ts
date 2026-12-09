@@ -83,6 +83,7 @@ export function artifactHost(): HumanArtifactService {
 /** At startup: offers waiting in the journal reach Needs you without opening File offers (#5167). Never creates an identity. */
 export function restorePendingFileOffers(): void {
   const settings = annexSettings.getSettings();
-  if (!annexIdentity.getIdentity()?.fingerprint || !settings.enableServer || !annexSettings.networkEnabled(settings)) return;
+  if (!annexIdentity.getIdentity()?.fingerprint || !settings.enableServer || !annexSettings.networkEnabled(settings)
+    || ('acceptHandoffs' in settings && settings.acceptHandoffs === false)) return;
   artifactHost();
 }

@@ -93,7 +93,7 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 export function safeReceivedFileName(raw: string): string {
   let name = String(raw).split(/[\\/]/).pop() ?? '';
   // Control characters, and format characters (bidi overrides, zero-width) that can disguise an extension.
-  name = name.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
+  name = name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '').normalize('NFC');
   name = name.replace(/[<>:"|?*]/g, '_').replace(/\.{2,}/g, '.').replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
   if (WINDOWS_RESERVED.test(name)) name = `_${name}`;
   // Bytes, not characters: file systems limit names to 255 bytes, and numbering adds a few more.
@@ -207,8 +207,8 @@ export async function saveHandoffArtifact(options: ArtifactSaveAuthority & {
         const name = numberedFileName(destination.name, attempt);
         try { fs.linkSync(outputName, path.join(destination.folder, name)); linked = true; savedAs = name; target = path.join(destination.folder, name); }
         catch (error) {
-          // A refused link published nothing, so this is a known failure, not an unknown outcome.
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') { dispatched = false; throw error; }
+          // Only EEXIST is a known refusal; any other syscall error after dispatch stays ambiguous, as for the picked-folder save.
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         } // telemetry-exempt: a taken name moves to the next number
       }
       if (!linked) { dispatched = false; return fail('changed'); }

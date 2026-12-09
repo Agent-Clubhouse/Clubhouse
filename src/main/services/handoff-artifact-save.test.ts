@@ -149,6 +149,7 @@ it('reduces a sender file name to one safe basename', () => {
   // Bidi overrides and zero-width characters can't disguise an extension.
   expect(safeReceivedFileName('photo\u202egnp.exe')).toBe('photognp.exe');
   expect(safeReceivedFileName('a\u200bb.txt')).toBe('ab.txt');
+  expect(safeReceivedFileName('x\ud800y.txt')).toBe('xy.txt');
   for (const raw of ['../x', 'a/b', 'C:\\x', '', '..', '/', '\\\\server\\share\\f']) {
     const name = safeReceivedFileName(raw);
     expect(name).not.toMatch(/[\\/]/); expect(name.startsWith('.')).toBe(false); expect(path.basename(name)).toBe(name); expect(name).not.toBe('');
