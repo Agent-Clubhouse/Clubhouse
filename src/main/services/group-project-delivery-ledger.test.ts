@@ -10,6 +10,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import {
   _resetDeliveryLedgerCacheForTesting,
+  _setDeliveryLedgerRetentionForTesting,
   _setDeliveryLedgerWriteHookForTesting,
   deliveryFenceKey,
   DeliveryLedgerUnavailableError,
@@ -224,5 +225,51 @@ describe('group-project-delivery-ledger', () => {
     await fsp.writeFile(ledgerFile(), corrupt, 'utf8');
     await expect(ensureDeliveryLedgerReady()).rejects.toBeInstanceOf(DeliveryLedgerUnavailableError);
     expect(await fsp.readFile(ledgerFile(), 'utf8')).toBe(corrupt);
+  });
+
+  it('compacts settled attempts by count cap and retention age while preserving reserved and uncertain attempts', async () => {
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 2, retentionMs: 10_000 });
+    const recipient = { machineId: MACHINE_A, agentId: 'dev', kind: 'durable' as const };
+
+    // Pinned attempts: 1 reserved and 1 uncertain (must NEVER be evicted).
+    const reserved = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-res'], runtimeGeneration: 1 }))!;
+    const unc = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-unc'], runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: unc.attemptId, expectedRuntimeGeneration: 1, outcome: 'uncertain' });
+
+    // Create 2 replaced_unsent and 3 confirmed attempts (> maxSettled=2).
+    for (const id of ['m-rep-1', 'm-rep-2']) {
+      const a = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: [id], runtimeGeneration: 1 }))!;
+      await settleDeliveryAttempt({ attemptId: a.attemptId, expectedRuntimeGeneration: 1, outcome: 'replaced_unsent' });
+    }
+    const confirmedIds: string[] = [];
+    for (const id of ['m-ok-1', 'm-ok-2', 'm-ok-3']) {
+      const a = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: [id], runtimeGeneration: 1 }))!;
+      await settleDeliveryAttempt({ attemptId: a.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' });
+      confirmedIds.push(a.attemptId);
+    }
+
+    const afterCap = await listDeliveryAttempts();
+    expect(afterCap.find((a) => a.attemptId === reserved.attemptId)?.state).toBe('reserved');
+    expect(afterCap.find((a) => a.attemptId === unc.attemptId)?.state).toBe('uncertain');
+    const keptSettled = afterCap.filter((a) => a.state === 'confirmed' || a.state === 'replaced_unsent');
+    expect(keptSettled).toHaveLength(2);
+    expect(keptSettled.map((a) => a.attemptId)).toEqual(confirmedIds.slice(-2));
+
+    // Age retention: backdate kept confirmed + uncertain past retentionMs; reload compacts confirmed only, keeps uncertain.
+    const raw = JSON.parse(await fsp.readFile(ledgerFile(), 'utf8')) as { version: 1; attempts: Array<{ attemptId: string; createdAt: string; settledAt?: string }> };
+    const ancient = new Date(Date.now() - 60_000).toISOString();
+    for (const rec of raw.attempts) {
+      rec.createdAt = ancient;
+      if (rec.settledAt) rec.settledAt = ancient;
+    }
+    await fsp.writeFile(ledgerFile(), JSON.stringify(raw, null, 2), 'utf8');
+    _resetDeliveryLedgerCacheForTesting();
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 2, retentionMs: 10_000 });
+
+    const afterReload = await listDeliveryAttempts();
+    // Expired confirmed entries were pruned; uncertain + restart-recovered reserved survive.
+    expect(afterReload.filter((a) => a.state === 'confirmed')).toHaveLength(0);
+    expect(afterReload.map((a) => a.attemptId).sort()).toEqual([reserved.attemptId, unc.attemptId].sort());
+    expect(afterReload.every((a) => a.state === 'uncertain')).toBe(true);
   });
 });

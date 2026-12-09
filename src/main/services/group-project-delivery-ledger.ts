@@ -28,6 +28,11 @@ const VALID_STATES = new Set<DeliveryAttemptState>(['reserved', 'confirmed', 'un
 const VALID_KINDS = new Set<GroupProjectMemberKind>(['durable', 'helper', 'quick']);
 const FENCING_STATES = new Set<DeliveryAttemptState>(['reserved', 'confirmed', 'uncertain']);
 
+/** Maximum retained settled non-uncertain attempts ('confirmed' | 'replaced_unsent'). */
+export const MAX_SETTLED_ATTEMPTS = 2_000;
+/** Maximum age for settled non-uncertain attempts before compaction. */
+export const SETTLED_ATTEMPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 export type DeliveryAttemptState = 'reserved' | 'confirmed' | 'uncertain' | 'replaced_unsent';
 
 export interface DeliveryAttemptRecipient {
@@ -126,6 +131,58 @@ const directoryFlusher = new NoticeDirectoryFlusher();
 let pending: Promise<unknown> = Promise.resolve();
 let loaded: LoadedLedger | undefined;
 let testWriteHook: ((filePath: string, data: PersistedDeliveryLedger) => Promise<void> | void) | null = null;
+let retentionOverride: { maxSettled: number; retentionMs: number } | null = null;
+
+function effectiveRetention(): { maxSettled: number; retentionMs: number } {
+  return retentionOverride ?? { maxSettled: MAX_SETTLED_ATTEMPTS, retentionMs: SETTLED_ATTEMPT_RETENTION_MS };
+}
+
+function attemptTimestampMs(attempt: DeliveryAttemptRecord): number {
+  const parsed = Date.parse(attempt.settledAt ?? attempt.createdAt);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Compact settled non-uncertain attempts ('confirmed' and 'replaced_unsent')
+ * by retention age and count cap. Unsettled ('reserved') and terminal
+ * ('uncertain') attempts are NEVER evicted.
+ */
+function compactAttempts(attempts: DeliveryAttemptRecord[], nowMs = Date.now()): { attempts: DeliveryAttemptRecord[]; compacted: boolean } {
+  const { maxSettled, retentionMs } = effectiveRetention();
+  const cutoff = nowMs - retentionMs;
+  const evictable: Array<{ index: number; attempt: DeliveryAttemptRecord; ts: number }> = [];
+  const drop = new Set<number>();
+
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    if (attempt.state === 'reserved' || attempt.state === 'uncertain') continue;
+    const ts = attemptTimestampMs(attempt);
+    if (ts < cutoff) {
+      drop.add(i);
+    } else {
+      evictable.push({ index: i, attempt, ts });
+    }
+  }
+
+  if (evictable.length > maxSettled) {
+    // Evict oldest replaced_unsent first, then oldest confirmed.
+    evictable.sort((a, b) => {
+      const priorityA = a.attempt.state === 'replaced_unsent' ? 0 : 1;
+      const priorityB = b.attempt.state === 'replaced_unsent' ? 0 : 1;
+      if (priorityA !== priorityB) return priorityA - priorityB;
+      if (a.ts !== b.ts) return a.ts - b.ts;
+      return a.index - b.index;
+    });
+    const excess = evictable.length - maxSettled;
+    for (let i = 0; i < excess; i++) drop.add(evictable[i].index);
+  }
+
+  if (drop.size === 0) return { attempts, compacted: false };
+  return {
+    attempts: attempts.filter((_, i) => !drop.has(i)),
+    compacted: true,
+  };
+}
 
 function ledgerPath(): string {
   return path.join(app.getPath('userData'), LEDGER_FILENAME);
@@ -346,11 +403,15 @@ async function loadLedger(): Promise<LoadedLedger> {
       recoveredCount++;
     }
   }
-  if (recoveredCount > 0) {
+  const { attempts: compactedAttempts, compacted } = compactAttempts(data.attempts);
+  if (compacted) data = { version: LEDGER_VERSION, attempts: compactedAttempts };
+  if (recoveredCount > 0 || compacted) {
     await writeLedgerAtomic(filePath, data);
-    appLog('core:group-project', 'warn', 'Settled unfinished delivery attempts as uncertain after restart', {
-      meta: { recoveredCount },
-    });
+    if (recoveredCount > 0) {
+      appLog('core:group-project', 'warn', 'Settled unfinished delivery attempts as uncertain after restart', {
+        meta: { recoveredCount },
+      });
+    }
   }
 
   loaded = buildIndex(filePath, data);
@@ -520,14 +581,19 @@ export function reserveDeliveryAttempt(input: ReserveAttemptInput): Promise<Deli
       createdAt: new Date().toISOString(),
     };
 
+    const { attempts: compactedAttempts, compacted } = compactAttempts([...state.data.attempts, record]);
     const nextData: PersistedDeliveryLedger = {
       version: LEDGER_VERSION,
-      attempts: [...state.data.attempts, record],
+      attempts: compactedAttempts,
     };
     await writeLedgerAtomic(state.filePath, nextData);
-    state.data = nextData;
-    state.byId.set(record.attemptId, record);
-    addAttemptToFences(state.fences, record);
+    if (compacted) {
+      loaded = buildIndex(state.filePath, nextData);
+    } else {
+      state.data = nextData;
+      state.byId.set(record.attemptId, record);
+      addAttemptToFences(state.fences, record);
+    }
     return structuredClone(record);
   });
 }
@@ -597,15 +663,21 @@ export function settleDeliveryAttempt(input: SettleAttemptInput): Promise<Settle
       settledAt: new Date().toISOString(),
       ...(input.reason ? { reason: input.reason } : {}),
     };
+    const replaced = state.data.attempts.map((a) => (a.attemptId === input.attemptId ? updated : a));
+    const { attempts: compactedAttempts, compacted } = compactAttempts(replaced);
     const nextData: PersistedDeliveryLedger = {
       version: LEDGER_VERSION,
-      attempts: state.data.attempts.map((a) => (a.attemptId === input.attemptId ? updated : a)),
+      attempts: compactedAttempts,
     };
     await writeLedgerAtomic(state.filePath, nextData);
-    state.data = nextData;
-    state.byId.set(input.attemptId, updated);
-    if (!FENCING_STATES.has(updated.state)) {
-      removeAttemptFromFences(state.fences, updated);
+    if (compacted) {
+      loaded = buildIndex(state.filePath, nextData);
+    } else {
+      state.data = nextData;
+      state.byId.set(input.attemptId, updated);
+      if (!FENCING_STATES.has(updated.state)) {
+        removeAttemptFromFences(state.fences, updated);
+      }
     }
     return { applied: true, currentState: updated.state, attempt: structuredClone(updated) };
   });
@@ -646,6 +718,19 @@ export function _resetDeliveryLedgerCacheForTesting(): void {
   loaded = undefined;
   pending = Promise.resolve();
   testWriteHook = null;
+  retentionOverride = null;
+}
+
+/** For tests: override settled-attempt retention limits without creating thousands of records. */
+export function _setDeliveryLedgerRetentionForTesting(
+  override: { maxSettled?: number; retentionMs?: number } | null,
+): void {
+  retentionOverride = override
+    ? {
+      maxSettled: override.maxSettled ?? MAX_SETTLED_ATTEMPTS,
+      retentionMs: override.retentionMs ?? SETTLED_ATTEMPT_RETENTION_MS,
+    }
+    : null;
 }
 
 /** For tests: drop in-memory cache and remove the ledger file on disk. */

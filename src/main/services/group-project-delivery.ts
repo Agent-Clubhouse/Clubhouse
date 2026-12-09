@@ -116,6 +116,8 @@ interface MemberState {
   queued: Batch | null;
   queuedMessageId?: string;
   queuedAttemptId?: string;
+  /** Attempt id currently being explicitly removed from the runtime queue before dispatch. */
+  reclaimingAttemptId?: string;
   /** Last observed runtime instance and its monotonic generation for stale-callback correlation. */
   runtimeRef?: object;
   runtimeGeneration: number;
@@ -546,6 +548,7 @@ function forget(state: MemberState): void {
   if (state.queued && state.queuedMessageId) {
     const queuedMessageId = state.queuedMessageId;
     const queuedAttemptId = state.queuedAttemptId;
+    if (queuedAttemptId) state.reclaimingAttemptId = queuedAttemptId;
     void getAgentRuntime(state.agentId)?.removeQueued?.([queuedMessageId]).then((removed) => {
       if (queuedAttemptId && removed.includes(queuedMessageId)) {
         return settleDeliveryAttempt({ attemptId: queuedAttemptId, outcome: 'replaced_unsent', reason: 'member_removed' }).then((): undefined => undefined);
@@ -554,10 +557,13 @@ function forget(state: MemberState): void {
     }).catch((err: unknown) => {
       // telemetry-exempt: the notice stays queued and is harmless; logged
       appLog('core:group-project', 'warn', 'Could not take back a queued notice', { meta: { agentId: state.agentId, error: err instanceof Error ? err.message : String(err) } });
+    }).finally(() => {
+      if (queuedAttemptId && state.reclaimingAttemptId === queuedAttemptId) state.reclaimingAttemptId = undefined;
     });
   }
   state.queued = null;
   state.queuedAttemptId = undefined;
+  state.queuedMessageId = undefined;
 }
 
 /** Drop what's held for agents no longer in the group project, keeping unverified agents held safely. */
@@ -767,9 +773,44 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
     count('held_asleep');
     return null;
   }
-  const busy = isBusy(state.agentId);
-  const replacing = !options?.retryOfAttemptId && busy && !!state.queued;
-  const candidate = replacing ? merge(state.queued, safeBatch) : safeBatch;
+  const busyBeforeReserve = isBusy(state.agentId);
+  let replacing = !options?.retryOfAttemptId && busyBeforeReserve && !!state.queued && !!state.queuedAttemptId;
+  let priorNotice = replacing ? state.queued : null;
+  let priorAttemptId = replacing ? state.queuedAttemptId : undefined;
+  let reclaimedPrior = false;
+  if (replacing && priorAttemptId && state.queuedMessageId && typeof runtime.removeQueued === 'function') {
+    const priorMessageId = state.queuedMessageId;
+    state.reclaimingAttemptId = priorAttemptId;
+    let removed: string[] = [];
+    try {
+      removed = await runtime.removeQueued([priorMessageId]);
+    } catch (err) {
+      // telemetry-exempt: could not prove queue removal; keep prior fence and send new posts only
+      appLog('core:group-project', 'warn', 'Could not reclaim queued group project notice before replacement', {
+        meta: { groupProjectId: gp.id, agentId: state.agentId, attemptId: priorAttemptId, error: err instanceof Error ? err.message : String(err) },
+      });
+    } finally {
+      if (state.reclaimingAttemptId === priorAttemptId) state.reclaimingAttemptId = undefined;
+    }
+    if (state.queuedAttemptId === priorAttemptId) {
+      state.queued = null;
+      state.queuedAttemptId = undefined;
+      state.queuedMessageId = undefined;
+    }
+    if (removed.includes(priorMessageId)) {
+      // Provably removed from the runtime queue before dispatch: release prior fence before merging.
+      await settleDeliveryAttempt({ attemptId: priorAttemptId, outcome: 'replaced_unsent', reason: 'replaced' }).catch(logReceiptFailure);
+      reclaimedPrior = true;
+      priorAttemptId = undefined;
+    } else {
+      // Prior notice already started draining or finished: keep its fence and send only new posts.
+      replacing = false;
+      priorNotice = null;
+      priorAttemptId = undefined;
+    }
+  }
+
+  let candidate = replacing && priorNotice ? merge(priorNotice, safeBatch) : safeBatch;
   const runtimeGen = runtimeGenerationFor(state, runtime);
   let reserved: DeliveryAttemptRecord | null;
   try {
@@ -781,13 +822,13 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
       postIds: candidate.messages.map((m) => m.id),
       postSeqs: postSeqMap(candidate.messages),
       runtimeGeneration: runtimeGen,
-      ...(replacing && state.queuedAttemptId ? { supersedeAttemptId: state.queuedAttemptId } : {}),
+      ...(replacing && priorAttemptId ? { supersedeAttemptId: priorAttemptId } : {}),
       ...(options?.retryOfAttemptId ? { retryOfAttemptId: options.retryOfAttemptId } : {}),
     });
   } catch (err) {
     // telemetry-exempt: ledger write failure fails closed and aborts send before any provider write
     if (err instanceof DeliveryLedgerUnavailableError) recordDeliveryHold(gp.id, unreadableLedgerHold());
-    state.asleep = merge(state.asleep, safeBatch);
+    state.asleep = merge(state.asleep, reclaimedPrior ? candidate : safeBatch);
     appLog('core:group-project', 'warn', 'Aborted group project notice because delivery reservation failed', {
       meta: { groupProjectId: gp.id, agentId: state.agentId, error: err instanceof Error ? err.message : String(err) },
     });
@@ -795,78 +836,158 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   }
   if (!reserved) return null;
 
+  // When superseding without removeQueued, re-verify queue ownership AFTER the awaited fsync.
+  // If the prior queued notice drained or lost ownership while reserving, cancel the merged
+  // reservation before sendMessage and reserve only the newly arriving posts.
+  if (replacing && priorAttemptId) {
+    const currentRuntime = getAgentRuntime(state.agentId);
+    const priorRecord = await getDeliveryAttempt(priorAttemptId).catch((): undefined => undefined);
+    const stillOwned = state.queuedAttemptId === priorAttemptId
+      && currentRuntime === runtime
+      && isBusy(state.agentId)
+      && priorRecord?.state === 'reserved';
+    if (!stillOwned) {
+      await settleDeliveryAttempt({
+        attemptId: reserved.attemptId,
+        expectedRuntimeGeneration: runtimeGen,
+        outcome: 'replaced_unsent',
+        reason: 'supersede_raced_with_drain',
+      }).catch(logReceiptFailure);
+      replacing = false;
+      priorNotice = null;
+      priorAttemptId = undefined;
+      candidate = safeBatch;
+      try {
+        reserved = await reserveDeliveryAttempt({
+          groupProjectId: gp.id,
+          boardIncarnation: identity.boardIncarnation,
+          recipient: { machineId: identity.machineId, agentId: state.agentId, kind: check.member.kind },
+          postIds: candidate.messages.map((m) => m.id),
+          postSeqs: postSeqMap(candidate.messages),
+          runtimeGeneration: runtimeGen,
+          ...(options?.retryOfAttemptId ? { retryOfAttemptId: options.retryOfAttemptId } : {}),
+        });
+      } catch (err) {
+        // telemetry-exempt: ledger write failure fails closed and aborts send before any provider write
+        if (err instanceof DeliveryLedgerUnavailableError) recordDeliveryHold(gp.id, unreadableLedgerHold());
+        state.asleep = merge(state.asleep, safeBatch);
+        appLog('core:group-project', 'warn', 'Aborted group project notice because delivery reservation failed', {
+          meta: { groupProjectId: gp.id, agentId: state.agentId, error: err instanceof Error ? err.message : String(err) },
+        });
+        return null;
+      }
+      if (!reserved) return null;
+    }
+  }
+
   const reservedIds = new Set(reserved.postIds);
   const notice: Batch = { messages: candidate.messages.filter((m) => reservedIds.has(m.id)) };
+  const liveRuntime = getAgentRuntime(state.agentId);
+  if (!liveRuntime?.isRunning()) {
+    await settleDeliveryAttempt({
+      attemptId: reserved.attemptId,
+      expectedRuntimeGeneration: runtimeGen,
+      outcome: 'replaced_unsent',
+      reason: 'runtime_stopped_before_send',
+    }).catch(logReceiptFailure);
+    state.asleep = merge(state.asleep, notice);
+    count('held_asleep');
+    return null;
+  }
   if (replacing) count('coalesced');
   const { text, routed } = noticeParts(gp, state, notice);
   if (!replacing && !notice.messages.some((m) => m.urgent)) state.sent.push(Date.now());
   const attemptId = reserved.attemptId;
+  const busyNow = isBusy(state.agentId);
+  let settledByCallback = false;
   try {
-    if (busy) {
-      state.queued = notice;
-      state.queuedAttemptId = attemptId;
-      const result = await runtime.sendMessage(text, {
+    if (liveRuntime.kind === 'chat') {
+      if (busyNow) {
+        state.queued = notice;
+        state.queuedAttemptId = attemptId;
+        state.queuedMessageId = undefined;
+      } else {
+        state.queued = null;
+        state.queuedAttemptId = undefined;
+        state.queuedMessageId = undefined;
+      }
+      const onSettled = (settled: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => {
+        if (meta?.attemptId !== undefined && meta.attemptId !== attemptId) {
+          appLog('core:group-project', 'warn', 'Ignored mismatched attemptId settlement callback', {
+            meta: { groupProjectId: gp.id, agentId: state.agentId, expectedAttemptId: attemptId, receivedAttemptId: meta.attemptId, settled },
+          });
+          return;
+        }
+        const callbackGen = meta?.runtimeGeneration ?? runtimeGen;
+        if (settled === 'dropped' && state.reclaimingAttemptId === attemptId) {
+          // Provably removed from the runtime queue before dispatch by our own removeQueued call.
+          settledByCallback = true;
+          return;
+        }
+        settledByCallback = true;
+        if (settled === 'delivered') {
+          return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'confirmed' })
+            .then(async (res) => {
+              if (!res.applied) return;
+              if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
+              await acknowledge(state, notice, identity);
+            })
+            .catch(logReceiptFailure);
+        }
+        if (settled === 'replaced') {
+          return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'replaced_unsent', reason: 'replaced' })
+            .then((): undefined => undefined)
+            .catch(logReceiptFailure);
+        }
+        if (settled === 'expired') {
+          return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'replaced_unsent', reason: 'expired' })
+            .then((res) => {
+              if (!res.applied) return;
+              if (members.get(keyOf(gp.id, state.agentId)) === state) state.asleep = merge(state.asleep, notice);
+              if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
+            })
+            .catch(logReceiptFailure);
+        }
+        // Ambiguous runtime 'dropped' (emitted for generic/post-write submit failures as well) and 'uncertain'
+        // settle terminally as 'uncertain', preserving the fence and blocking automatic replay.
+        const reason = settled === 'dropped' ? 'runtime_dropped_ambiguous' : 'runtime_uncertain';
+        return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'uncertain', reason })
+          .then((res) => {
+            if (!res.applied) return;
+            if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
+          })
+          .catch(logReceiptFailure);
+      };
+      const result = await liveRuntime.sendMessage(text, {
         source: 'group_project',
-        delivery: 'queued',
+        delivery: busyNow ? 'queued' : 'auto',
         attemptId,
         routed,
         actionQueue: {
           actionId: `group-project:${gp.id}`,
           latestOnly: true,
           attemptId,
-          onSettled: (settled: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => {
-            if (meta?.attemptId !== undefined && meta.attemptId !== attemptId) {
-              appLog('core:group-project', 'warn', 'Ignored mismatched attemptId settlement callback', {
-                meta: { groupProjectId: gp.id, agentId: state.agentId, expectedAttemptId: attemptId, receivedAttemptId: meta.attemptId, settled },
-              });
-              return;
-            }
-            const callbackGen = meta?.runtimeGeneration ?? runtimeGen;
-            if (settled === 'delivered') {
-              return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'confirmed' })
-                .then(async (res) => {
-                  if (!res.applied) return;
-                  if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; }
-                  await acknowledge(state, notice, identity);
-                })
-                .catch(logReceiptFailure);
-            }
-            if (settled === 'replaced') {
-              return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'replaced_unsent', reason: 'replaced' })
-                .then((): undefined => undefined)
-                .catch(logReceiptFailure);
-            }
-            if (settled === 'expired' || settled === 'dropped') {
-              return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'replaced_unsent', reason: settled })
-                .then((res) => {
-                  if (!res.applied) return;
-                  if (members.get(keyOf(gp.id, state.agentId)) === state) state.asleep = merge(state.asleep, notice);
-                  if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; }
-                })
-                .catch(logReceiptFailure);
-            }
-            return settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: callbackGen, outcome: 'uncertain', reason: 'runtime_uncertain' })
-              .then((res) => {
-                if (!res.applied) return;
-                if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; }
-              })
-              .catch(logReceiptFailure);
-          },
+          onSettled,
         },
       });
-      // The turn ended first: the runtime sent it now, and no receipt will come.
-      if (result.delivery !== 'queued') {
-        if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; }
+      // Settle strictly from the actual send result: a turn may have started during reservation fsync.
+      if (result?.delivery === 'queued') {
+        if (!settledByCallback) {
+          state.queued = notice;
+          state.queuedAttemptId = attemptId;
+          state.queuedMessageId = result.messageId;
+          if (result.messageId) void attachQueuedMessageId(attemptId, result.messageId).catch(logReceiptFailure);
+        }
+      } else {
+        if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
         const settled = await settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: runtimeGen, outcome: 'confirmed' });
         if (settled.applied) await acknowledge(state, notice, identity);
-      } else if (state.queuedAttemptId === attemptId) {
-        state.queuedMessageId = result.messageId;
-        if (result.messageId) void attachQueuedMessageId(attemptId, result.messageId).catch(logReceiptFailure);
       }
     } else {
       state.queued = null;
       state.queuedAttemptId = undefined;
-      await runtime.sendMessage(text, { source: 'group_project', attemptId, routed });
+      state.queuedMessageId = undefined;
+      await liveRuntime.sendMessage(text, { source: 'group_project', attemptId, routed });
       const settled = await settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: runtimeGen, outcome: 'confirmed' });
       if (settled.applied) await acknowledge(state, notice, identity);
     }
@@ -874,7 +995,7 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
     return reserved;
   } catch (err) {
     // telemetry-exempt: classified into definite pre-write refusal or terminal uncertain and logged
-    if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; }
+    if (state.queuedAttemptId === attemptId) { state.queued = null; state.queuedAttemptId = undefined; state.queuedMessageId = undefined; }
     if (isChatNonAdmissionError(err, attemptId)) {
       await settleDeliveryAttempt({ attemptId, expectedRuntimeGeneration: runtimeGen, outcome: 'replaced_unsent', reason: err.code }).catch(logReceiptFailure);
       state.asleep = merge(state.asleep, notice);

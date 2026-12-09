@@ -493,15 +493,25 @@ it('a slow wake cannot delay another recipient urgent delivery', async () => {
   await vi.advanceTimersByTimeAsync(0);
 });
 
-it('retains dropped turn-end notices when a later post advances the receipt', async () => {
+it('retains expired turn-end notices and blocks automatic replay after ambiguous dropped settlement', async () => {
   const dev = runtime('dev', 'chat', 'running');
   dev.sendMessage.mockResolvedValueOnce({ delivery: 'queued' });
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   const options = dev.sendMessage.mock.calls[0][1] as { actionQueue: { onSettled: (s: string) => void } };
-  options.actionQueue.onSettled('dropped');
+  options.actionQueue.onSettled('expired');
   dev.state = 'idle';
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   expect(sentTexts(dev).at(-1)).toContain('2 new messages');
+
+  // Ambiguous runtime 'dropped' settles terminally as uncertain and must not replay automatically.
+  dev.state = 'running';
+  dev.sendMessage.mockResolvedValueOnce({ delivery: 'queued' });
+  await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
+  const droppedOpts = dev.sendMessage.mock.calls.at(-1)![1] as { actionQueue: { onSettled: (s: string) => void } };
+  droppedOpts.actionQueue.onSettled('dropped');
+  dev.state = 'idle';
+  await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
+  expect(sentTexts(dev).at(-1)).toContain('1 new message');
 });
 
 it('retains definite pre-write refused sends when a later post arrives, and blocks automatic re-send after ambiguous rejections', async () => {

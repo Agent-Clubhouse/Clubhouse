@@ -17,6 +17,7 @@ type MockRuntime = {
   isRunning: () => boolean;
   getState: () => string;
   sendMessage: ReturnType<typeof vi.fn>;
+  removeQueued?: ReturnType<typeof vi.fn>;
 };
 
 const fx = vi.hoisted(() => ({
@@ -496,5 +497,166 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     expect(linked?.retryOfAttemptId).toBe(original.attemptId);
     expect(linked?.postIds).toEqual([p1.id]);
     expect(linked?.state).toBe('confirmed');
+  });
+
+  it('P1-a: settles ambiguous runtime dropped outcome as terminal uncertain and never auto-replays', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    watchGroupProjectDelivery();
+    const dev = makeRuntime('dev', 'running', 1);
+
+    let onSettled!: (s: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => Promise<void> | void;
+    let attemptId = '';
+    dev.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId: string; actionQueue: { onSettled: typeof onSettled } }) => {
+      attemptId = opts.attemptId;
+      onSettled = opts.actionQueue.onSettled;
+      return { delivery: 'queued', messageId: 'q-drop' };
+    });
+
+    const before1 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'may have reached agent before error');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(attemptId).not.toBe(''));
+
+    // Runtime reports 'dropped' (which chat-runtime also emits after generic/post-write submit failures).
+    await onSettled('dropped', { attemptId, runtimeGeneration: 1 });
+    const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === attemptId);
+    expect(rec?.state).toBe('uncertain');
+
+    // Subsequent post must NOT automatically replay p1.
+    dev.state = 'idle';
+    const before2 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'unrelated follow-up');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
+    expect(dev.sendMessage.mock.calls[1][0]).toContain('1 new message');
+    const second = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p2.id));
+    expect(second?.postIds).toEqual([p2.id]);
+    expect(second?.postIds).not.toContain(p1.id);
+  });
+
+  it('P1-b: does not confirm an idle send that queues because a turn started during reservation fsync', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+
+    // Runtime starts idle, then starts a turn WHILE reserveDeliveryAttempt is awaiting fsync.
+    const dev = makeRuntime('dev', 'idle', 1);
+    let flipped = false;
+    _setDeliveryLedgerWriteHookForTesting(() => {
+      if (!flipped) {
+        flipped = true;
+        dev.state = 'running';
+      }
+    });
+
+    let queuedCallback: ((s: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => Promise<void> | void) | undefined;
+    let sentAttemptId = '';
+    dev.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId: string; actionQueue?: { onSettled: typeof queuedCallback } }) => {
+      sentAttemptId = opts.attemptId;
+      queuedCallback = opts.actionQueue?.onSettled;
+      return { delivery: 'queued', messageId: 'q-turn-started' };
+    });
+
+    const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'raced with turn start');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(1));
+    _setDeliveryLedgerWriteHookForTesting(null);
+
+    // Must supply actionQueue.onSettled, stay 'reserved' (NOT confirmed), and NOT advance lastNotified yet.
+    expect(queuedCallback).toBeTypeOf('function');
+    const whileQueued = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === sentAttemptId);
+    expect(whileQueued?.state).toBe('reserved');
+    expect(await lastNotified(gp.id, 'dev')).toBeLessThan(p1.seq!);
+
+    // Settling delivered later confirms the attempt and advances the receipt cursor.
+    await queuedCallback!('delivered', { attemptId: sentAttemptId, runtimeGeneration: 1 });
+    const afterDeliver = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === sentAttemptId);
+    expect(afterDeliver?.state).toBe('confirmed');
+    expect(await lastNotified(gp.id, 'dev')).toBe(p1.seq);
+  });
+
+  it('P1-c: never duplicates a queued post when the runtime drains during supersede reservation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    watchGroupProjectDelivery();
+
+    // Case 1: without removeQueued, prior attempt drains during the second reservation's awaited fsync.
+    const dev = makeRuntime('dev', 'running', 1);
+    let firstCallback!: (s: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => Promise<void> | void;
+    let firstAttemptId = '';
+    dev.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId: string; actionQueue: { onSettled: typeof firstCallback } }) => {
+      firstAttemptId = opts.attemptId;
+      firstCallback = opts.actionQueue.onSettled;
+      return { delivery: 'queued', messageId: 'q-first' };
+    });
+
+    const before1 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'first queued');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(firstAttemptId).not.toBe(''));
+
+    // While the supersede reservation writes to disk, the runtime drains q-first (turn finishes & delivers p1).
+    let drainedDuringWrite = false;
+    _setDeliveryLedgerWriteHookForTesting(() => {
+      if (!drainedDuringWrite) {
+        drainedDuringWrite = true;
+        dev.state = 'idle';
+        void firstCallback('delivered', { attemptId: firstAttemptId, runtimeGeneration: 1 });
+      }
+    });
+
+    const before2 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'second arriving during drain');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
+    _setDeliveryLedgerWriteHookForTesting(null);
+
+    // Second send MUST contain ONLY p2 ('1 new message'), NEVER duplicating p1!
+    expect(dev.sendMessage.mock.calls[1][0]).toContain('1 new message');
+    await vi.waitFor(async () => {
+      const confirmed = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' });
+      expect(confirmed.flatMap((a) => a.postIds).filter((id) => id === p1.id)).toHaveLength(1);
+      expect(confirmed.flatMap((a) => a.postIds).filter((id) => id === p2.id)).toHaveLength(1);
+    });
+
+    // Case 2: with removeQueued returning [] (already in pendingDispatch), prior post is not re-enqueued.
+    dev.state = 'running';
+    dev.removeQueued = vi.fn(async () => []);
+    let thirdCallback!: (s: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => Promise<void> | void;
+    let thirdAttemptId = '';
+    dev.sendMessage.mockImplementationOnce(async (_text: string, opts: { attemptId: string; actionQueue: { onSettled: typeof thirdCallback } }) => {
+      thirdAttemptId = opts.attemptId;
+      thirdCallback = opts.actionQueue.onSettled;
+      return { delivery: 'queued', messageId: 'q-third' };
+    });
+    const before3 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p3 = await groupProjectHost.post(gp.id, 'qa', 'general', 'already draining');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before3);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(thirdAttemptId).not.toBe(''));
+
+    const before4 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p4 = await groupProjectHost.post(gp.id, 'qa', 'general', 'fresh while third draining');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before4);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(4));
+
+    expect(dev.removeQueued).toHaveBeenCalledWith(['q-third']);
+    expect(dev.sendMessage.mock.calls[3][0]).toContain('1 new message');
+    await thirdCallback('delivered', { attemptId: thirdAttemptId, runtimeGeneration: 1 });
+    const finalConfirmed = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
+    expect(finalConfirmed.filter((id) => id === p3.id)).toHaveLength(1);
+    expect(finalConfirmed.filter((id) => id === p4.id)).toHaveLength(1);
   });
 });
