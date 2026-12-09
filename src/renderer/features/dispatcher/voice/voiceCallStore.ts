@@ -11,6 +11,10 @@ import { create } from 'zustand';
 import type { VoiceDisclosureBinding, VoiceDisclosurePrompt } from '../../../../shared/voice';
 import { VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call';
 import type { VoiceDisclosureStore } from './VoiceDisclosure';
+import { playReadyChime, readyChimeEnabled, setReadyChimeEnabled } from './ready-chime';
+
+/** A live call counts as ready after this long even if the voice has said nothing (a quiet greeting, a backend without one). */
+export const READY_FALLBACK_MS = 6_000;
 
 /**
  * Whether the call screen shows: from the start of a call until the person
@@ -42,11 +46,15 @@ export interface VoiceCallShellState {
   views: number;
   /** Move focus to the pill when it next shows (after Show chat). */
   focusPill: boolean;
+  /** The call is connected and the voice has spoken (or the fallback passed): the person can talk. False while "getting ready". */
+  ready: boolean;
+  /** Play the ready chime (remembered on this computer). */
+  chime: boolean;
 }
 
 const INITIAL: VoiceCallShellState = {
   call: IDLE_CALL, screen: 'closed', since: 0, connectedAt: null, endedAt: null,
-  asking: false, disclosurePrompt: null, disclosureError: null, flag: null, hosted: false, views: 0, focusPill: false,
+  asking: false, disclosurePrompt: null, disclosureError: null, flag: null, hosted: false, views: 0, focusPill: false, ready: false, chime: true,
 };
 
 export const useVoiceCallStore = create<VoiceCallShellState>(() => ({ ...INITIAL }));
@@ -61,6 +69,21 @@ interface Owner {
 }
 
 let owner: Owner | null = null;
+let readyTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearReadyTimer(): void {
+  if (readyTimer !== null) clearTimeout(readyTimer);
+  readyTimer = null;
+}
+
+/** The call is ready: said once per call, with the chime when it is on and the call isn't muted. */
+function markReady(): void {
+  clearReadyTimer();
+  const s = useVoiceCallStore.getState();
+  if (s.ready || s.call.phase !== 'live') return;
+  useVoiceCallStore.setState({ ready: true });
+  if (s.chime && !s.call.muted) playReadyChime();
+}
 /** The person ended this call: no "ended" screen afterwards. */
 let hungUp = false;
 /** Optional external guard (e.g. an active remote voice call) enforcing one live call at a time. */
@@ -89,18 +112,27 @@ export function attachVoiceCall(deps: VoiceCallDeps, disclosure: VoiceDisclosure
       // Transcript lines from this call on; a little slack for main's clock and the start itself.
       Object.assign(patch, { since: now() - 1_000, connectedAt: null, endedAt: null, screen: 'shown' });
     }
-    if (state.phase === 'live' && was !== 'live') patch.connectedAt = now();
+    if (state.phase === 'live' && was !== 'live') {
+      patch.connectedAt = now();
+      patch.ready = false;
+      clearReadyTimer();
+      readyTimer = setTimeout(markReady, READY_FALLBACK_MS);
+    }
     if (was !== 'idle' && state.phase === 'idle') {
+      clearReadyTimer();
+      patch.ready = false;
       patch.endedAt = now();
       // Ended by the person: the screen goes. Ended any other way while it showed: it says so until closed.
       const screen = useVoiceCallStore.getState().screen;
       patch.screen = !hungUp && screen !== 'closed' ? 'ended' : 'closed';
     }
     useVoiceCallStore.setState(patch);
+    // The voice's first words mean it is up and listening.
+    if (state.phase === 'live' && state.heard.some((turn) => turn.speaker === 'voice')) markReady();
   });
   const mine: Owner = { call, disclosure, off };
   owner = mine;
-  useVoiceCallStore.setState({ hosted: true, call: call.getState() });
+  useVoiceCallStore.setState({ hosted: true, call: call.getState(), chime: readyChimeEnabled() });
   return () => { if (owner === mine) detach(mine); };
 }
 
@@ -110,8 +142,9 @@ function detach(o: Owner): void {
   o.off();
   owner = null;
   hungUp = false;
-  const { flag, views } = useVoiceCallStore.getState();
-  useVoiceCallStore.setState({ ...INITIAL, flag, views });
+  clearReadyTimer();
+  const { flag, views, chime } = useVoiceCallStore.getState();
+  useVoiceCallStore.setState({ ...INITIAL, flag, views, chime });
 }
 
 const current = (o: Owner | null): o is Owner => !!o && owner === o;
@@ -222,6 +255,11 @@ export const voiceCall = {
     useVoiceCallStore.setState((s) => ({ views: s.views + 1 }));
     return () => useVoiceCallStore.setState((s) => ({ views: Math.max(0, s.views - 1) }));
   },
+  /** The ready chime on or off, remembered. */
+  setChime(chime: boolean): void {
+    setReadyChimeEnabled(chime);
+    useVoiceCallStore.setState({ chime });
+  },
   setFlag(flag: boolean | null): void {
     useVoiceCallStore.setState({ flag });
   },
@@ -240,5 +278,6 @@ export function callScreenShowing(s: VoiceCallShellState): boolean {
 /** Tests only: forget the window's call. */
 export function resetVoiceCallStoreForTests(): void {
   if (owner) detach(owner);
+  clearReadyTimer();
   useVoiceCallStore.setState({ ...INITIAL });
 }

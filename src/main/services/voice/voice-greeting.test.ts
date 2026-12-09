@@ -3,8 +3,8 @@
  * role or its controller (the same words voice-model-facing-words.test.ts
  * keeps out of every model-facing string).
  */
-import { describe, it, expect } from 'vitest';
-import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
+import { describe, it, expect, vi } from 'vitest';
+import { CALL_GREETING_INSTRUCTION, CALL_GREETING_LINE, CALL_GREETING_TRIGGER, triggerCallGreeting } from './voice-greeting';
 
 /** The words that would make the voice speak of itself in the third person. */
 const THIRD_PERSON = /\bdispatcher\b|\bcontroller\b/i;
@@ -28,5 +28,14 @@ describe('the call greeting', () => {
 
   it('names no one: it uses only what the voice is already told', () => {
     expect(CALL_GREETING_INSTRUCTION).not.toMatch(/\$\{|Navi|Juniper/);
+  });
+});
+
+describe('the greeting trigger hands a backend both the ask and the exact line', () => {
+  it('passes the trigger and the line, once, to a backend that offers opening prompts', () => {
+    const promptStart = vi.fn();
+    expect(triggerCallGreeting({ promptStart, isClosed: false }, { supportsOpeningPrompt: true })).toBe(true);
+    expect(promptStart).toHaveBeenCalledWith(CALL_GREETING_TRIGGER, CALL_GREETING_LINE);
+    expect(CALL_GREETING_LINE).not.toMatch(THIRD_PERSON);
   });
 });
