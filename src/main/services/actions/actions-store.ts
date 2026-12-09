@@ -200,7 +200,7 @@ interface StoredHistory {
 function sanitizeRun(raw: unknown): ActionRun | null {
   if (!isObject(raw) || typeof raw.id !== 'string' || typeof raw.actionId !== 'string' || typeof raw.startedAt !== 'number') return null;
   if (!isObject(raw.trigger) || typeof raw.trigger.kind !== 'string' || typeof raw.trigger.at !== 'number') return null;
-  const outcomes = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired'];
+  const outcomes = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired', 'uncertain'];
   if (typeof raw.outcome !== 'string' || !outcomes.includes(raw.outcome)) return null;
   const steps = Array.isArray(raw.steps)
     ? raw.steps.filter((s): s is ActionRun['steps'][number] => isObject(s) && ACTION_STEP_KINDS.includes(s.kind as never) && (s.outcome === 'done' || s.outcome === 'failed') && typeof s.detail === 'string')
@@ -235,25 +235,52 @@ function sanitizeRun(raw: unknown): ActionRun | null {
   };
 }
 
+/** True when a step recorded a provider handoff/attempt before shutdown, making its outcome unknown. */
+function hasStartedHandoff(step: ActionRun['steps'][number]): boolean {
+  return step.handoffEntered === true || (typeof step.attemptId === 'string' && step.attemptId.trim().length > 0);
+}
+
 /**
  * The client message queue is not restored on relaunch. Settle its orphaned
  * receipts as well as runs interrupted by shutdown.
+ *
+ * A step only queued in memory (no handoff mark or attemptId) was definitely
+ * never sent, so it settles to 'dropped'. Only a step whose provider handoff
+ * or attempt had started settles to 'uncertain'.
  */
 export function settleInterruptedRuns(runs: ActionRun[], now = Date.now()): ActionRun[] {
   return runs.map((run) => {
-    const queued = run.steps.some((step) => step.delivery === 'queued');
+    const hadUncertainQueued = run.steps.some((step) => step.delivery === 'queued' && hasStartedHandoff(step));
+    const hadDroppedQueued = run.steps.some((step) => step.delivery === 'queued' && !hasStartedHandoff(step));
+    const queued = hadUncertainQueued || hadDroppedQueued;
     const interrupted = run.outcome === 'running';
     if (!queued && !interrupted) return run;
-    const reason = 'Clubhouse closed before queued delivery was confirmed';
+    const droppedReason = 'Clubhouse closed before queued delivery was confirmed';
+    const uncertainReason = 'Clubhouse closed after delivery started; outcome is unknown';
+    const hasExistingUncertain = run.steps.some((step) => step.delivery === 'uncertain');
+    const uncertain = hadUncertainQueued || hasExistingUncertain;
     return {
       ...run,
       ...(queued && {
         deliveryUpdatedAt: now,
-        steps: run.steps.map((step) => step.delivery === 'queued' ? { ...step, delivery: 'dropped' as const, detail: reason } : step),
+        steps: run.steps.map((step) => {
+          if (step.delivery !== 'queued') return step;
+          return hasStartedHandoff(step)
+            ? { ...step, delivery: 'uncertain' as const, detail: uncertainReason }
+            : { ...step, delivery: 'dropped' as const, detail: droppedReason };
+        }),
       }),
       ...(interrupted
-        ? { outcome: 'cancelled' as const, endedAt: run.endedAt ?? run.startedAt, reason: 'Clubhouse closed before it finished' }
-        : queued && run.outcome === 'done' ? { outcome: 'cancelled' as const, reason } : {}),
+        ? uncertain
+          ? { outcome: 'uncertain' as const, endedAt: run.endedAt ?? run.startedAt, reason: uncertainReason }
+          : { outcome: 'cancelled' as const, endedAt: run.endedAt ?? run.startedAt, reason: 'Clubhouse closed before it finished' }
+        : run.outcome === 'failed'
+          ? {}
+          : hadUncertainQueued && run.outcome !== 'uncertain'
+            ? { outcome: 'uncertain' as const, reason: uncertainReason }
+            : hadDroppedQueued && run.outcome === 'done'
+              ? { outcome: 'cancelled' as const, reason: droppedReason }
+              : {}),
     };
   });
 }

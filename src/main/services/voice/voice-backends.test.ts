@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const disk = vi.hoisted(() => new Map<string, unknown>());
-const flags = vi.hoisted(() => ({ voice: true, key: 'found' as 'found' | 'missing', disclosure: true }));
+const flags = vi.hoisted(() => ({ voice: true, azure: false, key: 'found' as 'found' | 'missing', disclosure: true }));
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../settings-store', () => ({
@@ -16,9 +16,16 @@ vi.mock('../settings-store', () => ({
 }));
 vi.mock('./voice-credentials', () => ({
   isVoiceEnabled: () => flags.voice,
+  isVoiceAzureEnabled: () => flags.voice && flags.azure,
   getVoiceKeyStatus: () => ({ enabled: flags.voice, key: flags.key, keySource: { source: 'env', name: 'OPENAI_API_KEY' } }),
 }));
-vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
+vi.mock('./disclosure', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./disclosure')>();
+  return {
+    ...actual,
+    isVoiceDisclosureAccepted: () => flags.disclosure,
+  };
+});
 vi.mock('./gpt-live-backend', async () => {
   const { GPT_LIVE_DESCRIPTOR } = await import('../../../shared/voice');
   return { gptLiveBackend: { info: GPT_LIVE_DESCRIPTOR, create: vi.fn() } };
@@ -41,6 +48,7 @@ beforeEach(() => {
   disk.clear();
   _resetVoiceSettingsForTesting();
   flags.voice = true;
+  flags.azure = false;
   flags.key = 'found';
   flags.disclosure = true;
 });
@@ -117,11 +125,18 @@ describe('the settings state', () => {
       disclosureAccepted: true,
       provider: 'gpt-live',
       providers: [{
-        id: 'gpt-live', label: 'GPT-Live', provider: 'OpenAI', activePerMin: GPT_LIVE_DESCRIPTOR.activePerMin,
+        id: 'gpt-live', label: 'GPT-Live', provider: 'OpenAI', pricingMode: 'per-minute', activePerMin: GPT_LIVE_DESCRIPTOR.activePerMin,
         keySource: { source: 'env', name: 'OPENAI_API_KEY' }, key: 'found',
-        voices: GPT_LIVE_VOICES, defaultVoice: 'marin', voice: 'willow', supportsPreview: false,
+        voices: GPT_LIVE_VOICES, defaultVoice: 'marin', voice: 'willow', supportsPreview: true,
+        supportsSample: true, pairedDevicesUnavailable: false,
       }],
     });
+  });
+
+  it('refuses saving any choice when voice is turned off and writes nothing', async () => {
+    flags.voice = false;
+    await expect(saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'cedar' })).rejects.toThrow('turned off');
+    expect(disk.has('voice-settings.json')).toBe(false);
   });
 
   it('says the key is missing, the flag off and the disclosure not accepted, as main reads them', () => {

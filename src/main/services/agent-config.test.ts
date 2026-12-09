@@ -426,9 +426,9 @@ describe('createDurable', () => {
     expect(branchesAfterRevocation).toBe(0);
   });
 
-  it('generates durable_ prefixed ID', async () => {
+  it('generates durable_ prefixed CSPRNG hex ID', async () => {
     const config = await createDurable(PROJECT_PATH, 'my-agent', 'indigo');
-    expect(config.id).toMatch(/^durable_/);
+    expect(config.id).toMatch(/^durable_\d+_[a-f0-9]{16}$/);
   });
 
   it('deferred Dispatcher bootstrap stays off from the first creating record (#3281)', async () => {

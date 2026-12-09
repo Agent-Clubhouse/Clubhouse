@@ -127,6 +127,13 @@ export function registerVoiceRemoteHandlers(deps?: RemoteVoiceDeps): void {
     },
     IPC.VOICE_REMOTE.STOP,
   ));
+  ipcMain.handle(IPC.VOICE_REMOTE.PLAYBACK_DRAINED, withHostValidatedArgs(
+    [stringArg({ maxLength: 128 })],
+    async (event, sessionId): Promise<void> => {
+      (await getCaller()).playbackDrained(event.sender.id, sessionId);
+    },
+    IPC.VOICE_REMOTE.PLAYBACK_DRAINED,
+  ));
   ipcMain.handle(IPC.VOICE_REMOTE.RESTART, withHostValidatedArgs(
     [stringArg({ maxLength: 128 }), offerArg()],
     async (event, sessionId, offer): Promise<RemoteVoiceRestartResult> => (await getCaller()).restart(event.sender.id, sessionId, offer.offerSdp),

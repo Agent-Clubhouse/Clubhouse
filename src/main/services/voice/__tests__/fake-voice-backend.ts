@@ -24,6 +24,7 @@ export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
   delegationInstruction: 'When they ask about their work, hand the request to Clubhouse and read back what it answers.',
   supportsAnnounce: false,
   supportsCancelSpeech: false,
+  supportsVoiceApprovals: true,
 });
 
 /** The same test backend, able to speak with no delegation open. */
@@ -122,6 +123,7 @@ export class FakeVoiceSession implements VoiceBackendSession {
 /** A backend whose create() is `create`, by default a new FakeVoiceSession each time. */
 export function fakeVoiceBackend(
   create: (media: VoiceMediaOffer, settings: VoiceSessionSettings) => Promise<VoiceBackendSession> = async () => new FakeVoiceSession(),
+  info: VoiceBackendInfo = FAKE_VOICE_INFO,
 ): VoiceBackend {
-  return { info: FAKE_VOICE_INFO, create };
+  return { info, create };
 }

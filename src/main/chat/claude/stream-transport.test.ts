@@ -8,7 +8,9 @@ import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import type { ChildProcess } from 'child_process';
 import { describe, expect, it, vi } from 'vitest';
+import { isChatNonAdmissionError } from '../../../shared/chat/runtime';
 import type { ClaudeChatEvent } from './events';
+import { ClaudeSdkTransport } from './sdk-transport';
 import { ClaudeStreamTransport } from './stream-transport';
 import { appliedSettingsFromWire, ClaudeTransportBase } from './transport';
 
@@ -206,5 +208,35 @@ describe('buildStreamJsonArgs: --autocompact (#2660)', () => {
     expect(buildStreamJsonArgs(base)).not.toContain('--autocompact');
     const args = buildStreamJsonArgs({ ...base, autocompact: '300000' });
     expect(args.slice(args.indexOf('--autocompact'), args.indexOf('--autocompact') + 2)).toEqual(['--autocompact', '300000']);
+  });
+});
+
+describe('Claude transport pre-write NonAdmission (#5187)', () => {
+  it('refuses unstarted SDK and stream-json transports and unwritable stream-json stdin before onBeforeWrite', async () => {
+    const onBeforeWrite = vi.fn();
+    const sdk = new ClaudeSdkTransport({ binary: 'claude', cwd: '.', permissionMode: 'default' });
+    let sdkErr: unknown;
+    try { sdk.send({ text: 'hi' }, onBeforeWrite); } catch (err) { sdkErr = err; }
+    expect(isChatNonAdmissionError(sdkErr)).toBe(true);
+    expect(isChatNonAdmissionError(sdkErr) && sdkErr.code).toBe('session_not_open');
+    expect(onBeforeWrite).not.toHaveBeenCalled();
+
+    const child = new ScriptedChild();
+    const { transport: stream, done } = await startWith(child);
+
+    // Writable stdin calls onBeforeWrite once.
+    stream.send({ text: 'ok' }, onBeforeWrite);
+    expect(onBeforeWrite).toHaveBeenCalledTimes(1);
+
+    // Ended/unwritable stdin throws ChatNonAdmissionError('transport_not_writable') before onBeforeWrite.
+    child.stdin.end();
+    let caught: unknown;
+    try { stream.send({ text: 'closed' }, onBeforeWrite); } catch (err) { caught = err; }
+    expect(isChatNonAdmissionError(caught)).toBe(true);
+    expect(isChatNonAdmissionError(caught) && caught.stage).toBe('before_write');
+    expect(isChatNonAdmissionError(caught) && caught.code).toBe('transport_not_writable');
+    expect(onBeforeWrite).toHaveBeenCalledTimes(1);
+    child.emit('close', 0, null);
+    await done;
   });
 });

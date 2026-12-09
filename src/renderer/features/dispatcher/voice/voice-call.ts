@@ -1,20 +1,37 @@
 /**
  * One voice call with the Dispatcher, in this window: the microphone, the
- * WebRTC connection to OpenAI and the session in main.
+ * WebRTC connection to the selected voice backend and the session in main.
  *
  * - The microphone is asked for only when the person starts a call, after
  *   main has let this window ask once (voice:prepare).
- * - Main gets this window's offer SDP and nothing else, and answers the SDP
- *   answer and a session id. The key never reaches the renderer.
- * - Every way a call ends goes through end(), which stops every microphone
- *   track and closes the connection: Stop, main's notice that the session
- *   ended (standby too long, OpenAI closing it, the flag or the Dispatcher turned
- *   off, the window that owns it closing), a connection that fails, an error
- *   while starting, the view unmounting and the window going away.
+ * - Main gets this window's offer SDP (and main-issued per-call dataPortId
+ *   when Azure Voice Live is selected) and answers the SDP answer and a
+ *   session id. No key or token ever reaches the renderer.
+ * - When main returns a per-call dataChannel from voice:prepare (Azure),
+ *   the renderer creates that RTCDataChannel BEFORE createOffer() and relays
+ *   frames strictly in order with size (1 MiB) and backpressure bounds.
+ * - Every way a call ends goes through end(), which tears down the data
+ *   channel, stops every microphone track and closes the peer connection.
  * - micLive is true exactly while a microphone track is live, so the
  *   indicator can't be off while the microphone is on.
  */
-import { VOICE_BACKEND, type VoiceMediaOffer, type VoiceMicStatus, type VoiceMode, type VoiceModeChanged, type VoicePrepareResult, type VoiceSessionEnded, type VoiceStartResult, type VoiceTranscriptChanged, type VoiceTranscriptTurn } from '../../../../shared/voice';
+import {
+  VOICE_BACKEND,
+  VOICE_DATA_PORT_MAX_FRAME_BYTES,
+  type VoiceDataPortClosePayload,
+  type VoiceDataPortSendPayload,
+  type VoiceMediaOffer,
+  type VoiceMicStatus,
+  type VoiceMode,
+  type VoiceModeChanged,
+  type VoicePrepareResult,
+  type VoiceSessionEnded,
+  type VoiceSessionEnding,
+  type VoiceStartResult,
+  type VoiceTranscriptChanged,
+  type VoiceTranscriptTurn,
+} from '../../../../shared/voice';
+import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from './useAudioLevel';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -34,6 +51,16 @@ export interface VoiceCallState {
   heard: VoiceTranscriptTurn[];
 }
 
+/** Bounded per-call data-port IPC bridge (used when prepare returns a dataChannel). */
+export interface VoiceCallDataPortDeps {
+  open(portId: string): Promise<boolean>;
+  sendFrame(portId: string, seq: number, frame: string): Promise<boolean>;
+  ack(portId: string, seq: number): Promise<boolean>;
+  close(portId: string): Promise<boolean>;
+  onSend(listener: (payload: VoiceDataPortSendPayload) => void): () => void;
+  onClose(listener: (payload: VoiceDataPortClosePayload) => void): () => void;
+}
+
 export interface VoiceCallDeps {
   /** Asks main to let this window ask for the microphone once. */
   prepare(): Promise<VoicePrepareResult>;
@@ -46,14 +73,31 @@ export interface VoiceCallDeps {
   startSession(media: VoiceMediaOffer): Promise<VoiceStartResult>;
   /** Ends this window's session: that one only, when its id is given; without one, a start still in progress. */
   stopSession(sessionId?: string): Promise<void>;
+  /** Tells main that goodbye playback on this window's session has drained. Optional: without it main's safety cap ends the call. */
+  playbackDrained?(sessionId: string): Promise<void>;
   onSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void;
+  /** Main's notice that a voice-initiated hang-up began its goodbye and is waiting for playback to drain. */
+  onSessionEnding?(listener: (ending: VoiceSessionEnding) => void): () => void;
   /** Main's notice that this window's session moved between active and standby. Optional: without it a call shows as active. */
   onModeChanged?(listener: (changed: VoiceModeChanged) => void): () => void;
+  /** Per-call data-port IPC for backends that require a WebRTC data channel (Azure Voice Live). */
+  dataPort?: VoiceCallDataPortDeps;
   /** Main's latest words of this window's call. Optional: without it the screen shows only what reaches the chat. */
   onTranscriptChanged?(listener: (changed: VoiceTranscriptChanged) => void): () => void;
+  /** Tests only: the playback-drain meter's WebAudio, timer and clock. */
+  drainDeps?: PlaybackDrainDeps;
 }
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
+
+/** Client-side backpressure bounds on the per-call WebRTC data channel relay. */
+export const VOICE_CLIENT_MAX_INFLIGHT_FRAMES = 64;
+export const VOICE_CLIENT_MAX_DC_BUFFERED_BYTES = 256 * 1024;
+
+function utf8ByteLength(text: string): number {
+  if (typeof TextEncoder === 'function') return new TextEncoder().encode(text).byteLength;
+  return text.length * 3;
+}
 
 /** What a person is told when main ends a call. A Stop, a closed window or an asked-for close needs no message. */
 export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
@@ -69,13 +113,21 @@ export class VoiceCall {
   private readonly listeners = new Set<() => void>();
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
+  private dataChannel: RTCDataChannel | null = null;
+  private dataPortId: string | null = null;
   private sessionId: string | null = null;
   /** Bumped by every end, so a start that is still awaiting sees it was ended. */
   private generation = 0;
   /** Listening for main's notice that the session ended, only while a call is on. */
   private offEnded: (() => void) | null = null;
+  private offEnding: (() => void) | null = null;
   private offMode: (() => void) | null = null;
+  private offDataPortSend: (() => void) | null = null;
+  private offDataPortClose: (() => void) | null = null;
   private offWords: (() => void) | null = null;
+  private drainWatch: PlaybackDrainWatch | null = null;
+  private endingSessionId: string | null = null;
+  private lastVoiceSignature = '';
 
   private finalWordsSessionId: string | null = null;
   private offFinalWords: (() => void) | null = null;
@@ -97,11 +149,17 @@ export class VoiceCall {
     this.set({ phase: 'starting', error: null, muted: false, heard: [] });
     // A session can end before its id has come back to this window: remember those.
     const endedEarly = new Map<string, VoiceSessionEnded>();
+    const endingEarly = new Set<string>();
     const onEnded = (ended: VoiceSessionEnded) => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
     this.offEnded = this.deps.onSessionEnded((ended) => {
       if (this.sessionId === null) endedEarly.set(ended.sessionId, ended);
       else if (ended.sessionId === this.sessionId) onEnded(ended);
     });
+    this.offEnding = this.deps.onSessionEnding?.((ending) => {
+      if (!current()) return;
+      if (this.sessionId === null) endingEarly.add(ending.sessionId);
+      else if (ending.sessionId === this.sessionId) this.beginDrain(ending.sessionId);
+    }) ?? null;
     // Only this call's own session, once its id is known; a notice for any other is ignored.
     this.offMode = this.deps.onModeChanged?.((changed) => {
       if (current() && this.sessionId !== null && changed.sessionId === this.sessionId && changed.mode !== this.state.mode) this.set({ mode: changed.mode });
@@ -114,7 +172,10 @@ export class VoiceCall {
         return;
       }
       if (this.sessionId === null) heardEarly.set(changed.sessionId, changed.turns);
-      else if (changed.sessionId === this.sessionId) this.set({ heard: changed.turns });
+      else if (changed.sessionId === this.sessionId) {
+        this.noteVoiceTranscript(changed.turns);
+        this.set({ heard: changed.turns });
+      }
     }) ?? null;
     const current = () => generation === this.generation;
     try {
@@ -122,6 +183,14 @@ export class VoiceCall {
       const prepared = await this.deps.prepare();
       if (!current()) return;
       if (prepared.ok === false) { this.end({ tellMain: false, error: prepared.message }); return; }
+      const portSpec = prepared.dataChannel;
+      if (portSpec) {
+        this.dataPortId = portSpec.portId;
+        if (!this.deps.dataPort) {
+          this.end({ tellMain: false, error: "Voice couldn't open its data channel in this window." });
+          return;
+        }
+      }
       const stream = await this.deps.getUserMedia(MIC_CONSTRAINTS);
       if (!current()) { stopTracks(stream); return; }
       this.stream = stream;
@@ -135,18 +204,32 @@ export class VoiceCall {
       peer.ontrack = (event) => {
         const remote = event.streams[0] ?? null;
         this.deps.playRemote(remote);
-        if (current()) this.set({ remote });
+        if (current()) {
+          this.set({ remote });
+          if (remote && this.sessionId !== null && this.endingSessionId === this.sessionId) {
+            this.beginDrain(this.sessionId);
+          }
+        }
       };
       peer.onconnectionstatechange = () => {
-        if (peer.connectionState === 'failed') this.end({ tellMain: true, error: 'Voice lost its connection.' });
+        if (peer.connectionState === 'failed') this.end({ tellMain: true, error: 'Voice lost its connection.', closePortFirst: true });
       };
       for (const track of stream.getAudioTracks()) peer.addTrack(track, stream);
+
+      // Per-call data channel MUST be created BEFORE createOffer so the SDP negotiates it.
+      if (portSpec && this.deps.dataPort) {
+        this.attachDataChannel(peer, portSpec.portId, portSpec.label, this.deps.dataPort, current);
+      }
+
       await peer.setLocalDescription(await peer.createOffer());
       if (!current()) return;
       const offer = peer.localDescription?.sdp;
       if (!offer) throw new Error('no offer');
 
-      const result = await this.deps.startSession({ transport: 'webrtc', offerSdp: offer });
+      const media: VoiceMediaOffer = portSpec
+        ? { transport: 'webrtc', offerSdp: offer, dataPortId: portSpec.portId }
+        : { transport: 'webrtc', offerSdp: offer };
+      const result = await this.deps.startSession(media);
       if (result.ok === false) {
         if (current()) this.end({ tellMain: false, error: result.message });
         return;
@@ -158,9 +241,13 @@ export class VoiceCall {
       }
       this.sessionId = result.sessionId;
       const heard = heardEarly.get(result.sessionId);
-      if (heard) this.set({ heard });
+      if (heard) {
+        this.noteVoiceTranscript(heard);
+        this.set({ heard });
+      }
       const early = endedEarly.get(result.sessionId);
       if (early) { onEnded(early); return; }
+      if (endingEarly.has(result.sessionId)) this.beginDrain(result.sessionId);
       await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
       if (current()) this.set({ phase: 'live' });
     } catch (err) {
@@ -173,6 +260,87 @@ export class VoiceCall {
       try { status = await this.deps.micStatus(); } catch { /* telemetry-exempt: the message stays general. */ }
       if (current()) this.end({ tellMain, error: micRefusedMessage(errorName(err), status) });
     }
+  }
+
+  private attachDataChannel(
+    peer: RTCPeerConnection,
+    portId: string,
+    label: string,
+    dataPort: VoiceCallDataPortDeps,
+    current: () => boolean,
+  ): void {
+    const dc = peer.createDataChannel(label);
+    this.dataChannel = dc;
+    let inboundSeq = 0;
+    let inboundInFlight = 0;
+
+    const failPort = () => {
+      if (!current()) return;
+      this.end({ tellMain: true, error: 'Voice lost its connection.', closePortFirst: true });
+    };
+
+    dc.onopen = () => {
+      if (!current() || this.dataPortId !== portId) return;
+      void Promise.resolve(dataPort.open(portId)).then((ok) => {
+        if (!ok && current()) failPort();
+      }, failPort);
+    };
+
+    dc.onmessage = (event: MessageEvent) => {
+      if (!current() || this.dataPortId !== portId) return;
+      const data = event.data;
+      if (typeof data !== 'string' || utf8ByteLength(data) > VOICE_DATA_PORT_MAX_FRAME_BYTES) {
+        failPort();
+        return;
+      }
+      if (inboundInFlight >= VOICE_CLIENT_MAX_INFLIGHT_FRAMES) {
+        // Bounded relay: close fail-closed rather than dropping silently or queuing unboundedly.
+        failPort();
+        return;
+      }
+      const seq = inboundSeq++;
+      inboundInFlight++;
+      void Promise.resolve(dataPort.sendFrame(portId, seq, data)).then((ok) => {
+        inboundInFlight = Math.max(0, inboundInFlight - 1);
+        if (!ok && current()) failPort();
+      }, () => {
+        inboundInFlight = Math.max(0, inboundInFlight - 1);
+        failPort();
+      });
+    };
+
+    dc.onclose = () => {
+      if (!current() || this.dataPortId !== portId) return;
+      failPort();
+    };
+
+    dc.onerror = () => {
+      if (!current() || this.dataPortId !== portId) return;
+      failPort();
+    };
+
+    this.offDataPortSend = dataPort.onSend((payload) => {
+      if (!current() || this.dataPortId !== portId || payload.portId !== portId) return;
+      if (dc.readyState !== 'open') { failPort(); return; }
+      const bytes = utf8ByteLength(payload.frame);
+      if (bytes > VOICE_DATA_PORT_MAX_FRAME_BYTES || dc.bufferedAmount + bytes > VOICE_CLIENT_MAX_DC_BUFFERED_BYTES) {
+        failPort();
+        return;
+      }
+      try {
+        dc.send(payload.frame);
+      } catch {
+        // telemetry-exempt: fail-closed teardown on data channel send error.
+        failPort();
+        return;
+      }
+      void Promise.resolve(dataPort.ack(portId, payload.seq)).catch((): void => undefined);
+    });
+
+    this.offDataPortClose = dataPort.onClose((payload) => {
+      if (!current() || this.dataPortId !== portId || payload.portId !== portId) return;
+      this.end({ tellMain: false, error: 'Voice lost its connection.' });
+    });
   }
 
   /** The person's Stop, or the app ending the call with a reason to show. */
@@ -197,13 +365,41 @@ export class VoiceCall {
     this.end({ tellMain: true, error: null });
   }
 
-  private end({ tellMain, error }: { tellMain: boolean; error: string | null }): void {
-    const wasActive = this.state.phase !== 'idle' || this.stream !== null || this.peer !== null;
+  private end({ tellMain, error, closePortFirst = false }: { tellMain: boolean; error: string | null; closePortFirst?: boolean }): void {
+    const wasActive = this.state.phase !== 'idle' || this.stream !== null || this.peer !== null || this.dataPortId !== null;
+    const portId = this.dataPortId;
     this.generation++;
     this.offEnded?.();
     this.offEnded = null;
+    this.offEnding?.();
+    this.offEnding = null;
+    this.drainWatch?.stop();
+    this.drainWatch = null;
+    this.endingSessionId = null;
+    this.lastVoiceSignature = '';
     this.offMode?.();
     this.offMode = null;
+    this.offDataPortSend?.();
+    this.offDataPortSend = null;
+    this.offDataPortClose?.();
+    this.offDataPortClose = null;
+    this.dataPortId = null;
+    if (this.dataChannel) {
+      this.dataChannel.onopen = null;
+      this.dataChannel.onmessage = null;
+      this.dataChannel.onclose = null;
+      this.dataChannel.onerror = null;
+      try { this.dataChannel.close(); } catch { /* telemetry-exempt: already closed. */ }
+    }
+    this.dataChannel = null;
+    const closePort = () => {
+      if (!portId || !this.deps.dataPort) return;
+      try {
+        void Promise.resolve(this.deps.dataPort.close(portId)).catch((): void => undefined);
+      } catch {
+        // telemetry-exempt: bridge to main may already be gone with the window.
+      }
+    };
     const finalWords = tellMain && wasActive && this.sessionId !== null ? this.offWords : null;
     if (!finalWords) this.offWords?.();
     this.offWords = null;
@@ -221,15 +417,20 @@ export class VoiceCall {
     this.deps.playRemote(null);
     if (tellMain && wasActive) {
       const sessionId = this.sessionId;
-      // Main flushes pending words before acknowledging stop. Media is already
-      // off, but keep this session's final words available on the ended screen.
+      // Window-detected connection loss (peer failed, data channel closed or errored) closes the
+      // data port FIRST so an Azure call logs 'connection_lost' rather than 'stopped' (#5274).
+      // Person hang-up keeps stop-first so main records 'stopped' and flushes final words before closing the port.
       const off = finalWords;
       this.finalWordsSessionId = sessionId;
       this.offFinalWords = off;
-      void this.tellMainToStop(sessionId ?? undefined).then(() => {
+      if (closePortFirst) closePort();
+      void this.tellMainToStop(sessionId ?? undefined).finally(() => {
+        if (!closePortFirst) closePort();
         off?.();
         if (this.offFinalWords === off) this.offFinalWords = null;
       });
+    } else {
+      closePort();
     }
     this.sessionId = null;
     this.set({ phase: 'idle', micLive: false, muted: false, error, mode: 'active', remote: null });
@@ -242,6 +443,36 @@ export class VoiceCall {
     } catch {
       // telemetry-exempt: the bridge to main is gone with the window; main ends the session on window close.
       return Promise.resolve();
+    }
+  }
+
+  private beginDrain(sessionId: string): void {
+    this.endingSessionId = sessionId;
+    if (!this.state.remote || this.drainWatch) return;
+    this.drainWatch = watchPlaybackDrain(
+      this.state.remote,
+      () => { this.tellMainPlaybackDrained(sessionId); },
+      this.deps.drainDeps,
+    );
+  }
+
+  private tellMainPlaybackDrained(sessionId: string): void {
+    if (this.sessionId !== sessionId) return;
+    try {
+      void Promise.resolve(this.deps.playbackDrained?.(sessionId)).catch((): void => undefined);
+    } catch {
+      // telemetry-exempt: main's safety cap still ends the call.
+    }
+  }
+
+  private noteVoiceTranscript(turns: VoiceTranscriptTurn[]): void {
+    let sig = '';
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].speaker === 'voice') { sig = `${turns[i].seq}:${turns[i].text.length}`; break; }
+    }
+    if (sig !== this.lastVoiceSignature) {
+      this.lastVoiceSignature = sig;
+      if (sig) this.drainWatch?.noteOutputActivity();
     }
   }
 

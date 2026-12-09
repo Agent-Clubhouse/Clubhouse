@@ -50,7 +50,7 @@ import {
 import { parseAgentAddress } from '../../../shared/agent-address';
 import type { AnnexDeliveryStatus } from '../../../shared/annex-delivery';
 import type { AppEvent } from '../app-event-bus';
-import type { ActionQueueSettlement } from '../../../shared/chat';
+import type { ActionQueueSettlement, ActionQueueSettlementMeta } from '../../../shared/chat';
 
 // ── Ports ───────────────────────────────────────────────────────────────────
 
@@ -141,7 +141,7 @@ export interface StepContext {
   chain: string[];
   /** What set the run off. An event's detail ("web is pushed (main)") goes into messages. */
   trigger?: ActionRunTrigger;
-  deliveryChanged?: (delivery: ActionQueueSettlement) => void;
+  deliveryChanged?: (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => void;
 }
 
 export interface StepRunner {
@@ -192,7 +192,8 @@ export type RunReasonCode =
   | 'step_threw'
   | 'delivery_expired'
   | 'delivery_replaced'
-  | 'delivery_dropped';
+  | 'delivery_dropped'
+  | 'delivery_uncertain';
 
 /** Every observation names the action and its owner. */
 interface ObservedAction {
@@ -1455,7 +1456,7 @@ export class ActionsEngine {
 
     let failure: string | undefined;
     let failureCode: RunReasonCode | undefined;
-    let deliveryLoss: { outcome: 'expired' | 'cancelled'; reason: string; code: RunReasonCode } | undefined;
+    let deliveryLoss: { outcome: 'uncertain' | 'expired' | 'cancelled'; reason: string; code: RunReasonCode } | undefined;
     // What it watches is checked again on every run too: a mechanical failure, like a step.
     const sourceRefused = this.deps.rights.checkSource(action.owner, action.trigger);
     if (sourceRefused) {
@@ -1489,23 +1490,36 @@ export class ActionsEngine {
       let result: ActionStepResult;
       let threw = false;
       const stepIndex = run.steps.length;
-      let settlement: ActionQueueSettlement | undefined;
-      const deliveryChanged = (delivery: ActionQueueSettlement) => {
-        settlement = delivery;
+      let settlement: { delivery: ActionQueueSettlement; meta?: ActionQueueSettlementMeta } | undefined;
+      const deliveryChanged = (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => {
         const receipt = run.steps[stepIndex];
+        // Terminal 'uncertain' is immutable: ignore any later delivery callback for this step.
+        if (receipt?.delivery === 'uncertain') return;
+        if (settlement?.delivery === 'uncertain' && delivery !== 'uncertain') return;
+        settlement = { delivery, ...(meta && { meta }) };
         if (!receipt) return;
         receipt.delivery = delivery;
+        if (meta?.attemptId && !receipt.attemptId) receipt.attemptId = meta.attemptId;
         receipt.detail = delivery === 'delivered' ? 'Delivered the queued message'
-          : delivery === 'expired' ? 'Queued message expired before delivery'
-            : delivery === 'replaced' ? 'Queued message replaced by a newer message from this action'
-              : 'Queued message dropped before delivery';
+          : delivery === 'uncertain' ? 'Delivery could not be confirmed'
+            : delivery === 'expired' ? 'Queued message expired before delivery'
+              : delivery === 'replaced' ? 'Queued message replaced by a newer message from this action'
+                : 'Queued message dropped before delivery';
         run.deliveryUpdatedAt = this.now();
         if (delivery !== 'delivered') {
-          deliveryLoss = deliveryLoss?.outcome === 'expired' ? deliveryLoss : {
-            outcome: delivery === 'expired' ? 'expired' : 'cancelled',
-            reason: receipt.detail,
-            code: delivery === 'expired' ? 'delivery_expired' : delivery === 'replaced' ? 'delivery_replaced' : 'delivery_dropped',
-          };
+          const nextLoss: { outcome: 'uncertain' | 'expired' | 'cancelled'; reason: string; code: RunReasonCode } = delivery === 'uncertain'
+            ? { outcome: 'uncertain', reason: receipt.detail, code: 'delivery_uncertain' }
+            : delivery === 'expired'
+              ? { outcome: 'expired', reason: receipt.detail, code: 'delivery_expired' }
+              : {
+                outcome: 'cancelled',
+                reason: receipt.detail,
+                code: delivery === 'replaced' ? 'delivery_replaced' : 'delivery_dropped',
+              };
+          const rank = (outcome: 'uncertain' | 'expired' | 'cancelled') => (outcome === 'uncertain' ? 3 : outcome === 'expired' ? 2 : 1);
+          if (!deliveryLoss || rank(nextLoss.outcome) > rank(deliveryLoss.outcome)) {
+            deliveryLoss = nextLoss;
+          }
           if (run.outcome !== 'running' && run.outcome !== 'failed') {
             run.outcome = deliveryLoss.outcome;
             run.reason = deliveryLoss.reason;
@@ -1527,7 +1541,7 @@ export class ActionsEngine {
         result = { kind: step.kind, outcome: 'failed', detail: err instanceof Error ? err.message : String(err) };
       }
       run.steps.push(result);
-      if (settlement) deliveryChanged(settlement);
+      if (settlement) deliveryChanged(settlement.delivery, settlement.meta);
       if (!hidden) this.deps.history.put({ ...run, steps: [...run.steps] });
       if (result.outcome === 'failed') {
         failure = result.detail;

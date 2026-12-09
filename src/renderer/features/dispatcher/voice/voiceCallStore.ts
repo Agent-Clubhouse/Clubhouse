@@ -8,6 +8,7 @@
  * going away does.
  */
 import { create } from 'zustand';
+import type { VoiceDisclosureBinding, VoiceDisclosurePrompt } from '../../../../shared/voice';
 import { VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call';
 import type { VoiceDisclosureStore } from './VoiceDisclosure';
 
@@ -30,6 +31,8 @@ export interface VoiceCallShellState {
   endedAt: number | null;
   /** The disclosure is open, before the first call. */
   asking: boolean;
+  /** The provider-aware v3 disclosure prompt currently shown in the modal. */
+  disclosurePrompt: VoiceDisclosurePrompt | null;
   disclosureError: string | null;
   /** The voice flag as saved, as the host reads it; null until read. */
   flag: boolean | null;
@@ -43,7 +46,7 @@ export interface VoiceCallShellState {
 
 const INITIAL: VoiceCallShellState = {
   call: IDLE_CALL, screen: 'closed', since: 0, connectedAt: null, endedAt: null,
-  asking: false, disclosureError: null, flag: null, hosted: false, views: 0, focusPill: false,
+  asking: false, disclosurePrompt: null, disclosureError: null, flag: null, hosted: false, views: 0, focusPill: false,
 };
 
 export const useVoiceCallStore = create<VoiceCallShellState>(() => ({ ...INITIAL }));
@@ -60,6 +63,13 @@ interface Owner {
 let owner: Owner | null = null;
 /** The person ended this call: no "ended" screen afterwards. */
 let hungUp = false;
+/** Optional external guard (e.g. an active remote voice call) enforcing one live call at a time. */
+let otherCallActive: () => boolean = () => false;
+
+/** Register a check for another call owner (such as remote voice) so only one call runs at once. */
+export function setOtherVoiceCallActiveCheck(check: () => boolean): void {
+  otherCallActive = check;
+}
 
 /**
  * The host's call: one per window. Returns the detach, which ends a call in
@@ -111,30 +121,67 @@ export const voiceCall = {
   /** Start a call: the disclosure first if it hasn't been accepted, then the microphone. */
   begin(): void {
     const o = owner;
-    if (!o || useVoiceCallStore.getState().call.phase !== 'idle') return;
+    if (!o || useVoiceCallStore.getState().call.phase !== 'idle' || otherCallActive()) return;
     useVoiceCallStore.setState({ disclosureError: null });
+    if (typeof o.disclosure.getPrompt === 'function') {
+      Promise.resolve()
+        .then(() => o.disclosure.getPrompt!())
+        .then((prompt) => {
+          if (!current(o)) return;
+          if (prompt.needsConfig || !prompt.intendedHost) {
+            useVoiceCallStore.setState({
+              asking: false,
+              disclosurePrompt: null,
+              disclosureError: 'Set your Azure resource endpoint in Dispatcher settings > Voice before starting voice.',
+            });
+            return;
+          }
+          if (prompt.accepted) void o.call.start();
+          else useVoiceCallStore.setState({ asking: true, disclosurePrompt: prompt });
+        })
+        .catch(() => {
+          if (!current(o)) return;
+          // Never fall back to showing a default provider's notice when the prompt could not load.
+          useVoiceCallStore.setState({
+            asking: false,
+            disclosurePrompt: null,
+            disclosureError: "Voice couldn't load the disclosure for this provider. Try again.",
+          });
+        });
+      return;
+    }
     Promise.resolve()
       .then(() => o.disclosure.isAccepted())
       .catch(() => false)
       .then((accepted) => {
         if (!current(o)) return;
         if (accepted) void o.call.start();
-        else useVoiceCallStore.setState({ asking: true });
+        else useVoiceCallStore.setState({ asking: true, disclosurePrompt: null });
       });
   },
   accept(): void {
     const o = owner;
-    useVoiceCallStore.setState({ asking: false });
+    const shown = useVoiceCallStore.getState().disclosurePrompt;
+    useVoiceCallStore.setState({ asking: false, disclosurePrompt: null });
     if (!o) return;
+    const binding: VoiceDisclosureBinding | undefined = shown
+      ? {
+        provider: shown.provider,
+        version: shown.version,
+        noticeHash: shown.noticeHash,
+        intendedHost: shown.intendedHost,
+        session: shown.session,
+      }
+      : undefined;
     Promise.resolve()
-      .then(() => o.disclosure.accept())
+      .then(() => (binding ? o.disclosure.accept(binding) : o.disclosure.accept()))
       .then(
         () => { if (current(o)) void o.call.start(); },
         () => { if (current(o)) useVoiceCallStore.setState({ disclosureError: "Voice couldn't save your answer. Try again." }); },
       );
   },
   cancelDisclosure(): void {
-    useVoiceCallStore.setState({ asking: false });
+    useVoiceCallStore.setState({ asking: false, disclosurePrompt: null });
   },
   /** The person's Hang up (or Cancel while connecting). */
   hangUp(): void {

@@ -80,7 +80,7 @@ beforeEach(() => {
     onFlagChanged: (l: (on: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
   };
   w.clubhouse.voiceRemote = {
-    start, stop, availability, restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
+    start, stop, playbackDrained: vi.fn(async () => undefined), availability, restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
     onEvent: (l: (n: RemoteVoiceEventNotice) => void) => { eventListeners.add(l); return () => { eventListeners.delete(l); }; },
   };
   w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher, answerRemoteApproval, getLead: vi.fn(async () => LEAD) };
@@ -132,6 +132,8 @@ describe('calling another computer\'s Dispatcher', () => {
     expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('voice-disclosure-accept'));
     await waitFor(() => expect(start).toHaveBeenCalledWith('macmini', { transport: 'webrtc', offerSdp: FAKE_OFFER }, undefined));
+    expect(window.clubhouse.voice.isDisclosureAccepted).toHaveBeenCalledWith('gpt-live');
+    expect(window.clubhouse.voice.acceptDisclosure).toHaveBeenCalledWith('gpt-live');
   });
 
   it('shows the call screen as "Tael · Mac Mini" with the host\'s transcript, and hang-up tells the host', async () => {

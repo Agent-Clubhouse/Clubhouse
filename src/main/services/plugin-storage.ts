@@ -12,6 +12,22 @@ import { persist } from '../telemetry/persist';
 import { withCanvasWriteBarrier } from './canvas-write-barrier';
 import { isGroupProjectCanvasKey, stripDeletedGroupProjectsFromCanvasKey } from '../../shared/group-project-canvas-cascade';
 
+const NS = 'core:plugin-storage';
+
+/**
+ * Filesystem error codes that may appear in a log as they are. Any other code,
+ * or none, is logged as `unknown`, so no free text reaches the log.
+ */
+const LOGGED_ERRNO_CODES: ReadonlySet<string> = new Set([
+  'EACCES', 'EAGAIN', 'EBUSY', 'EDQUOT', 'EEXIST', 'EINVAL', 'EIO', 'EISDIR', 'ELOOP', 'EMFILE',
+  'ENAMETOOLONG', 'ENFILE', 'ENOENT', 'ENOSPC', 'ENOTDIR', 'ENOTEMPTY', 'EPERM', 'EROFS', 'ETIMEDOUT', 'EXDEV',
+]);
+
+function loggedErrnoCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && LOGGED_ERRNO_CODES.has(code) ? code : 'unknown';
+}
+
 // Track which projects have already had .gitignore updated this session
 const gitignoreEnsured = new Set<string>();
 
@@ -26,14 +42,21 @@ async function ensurePluginDataLocalGitignored(projectPath: string): Promise<voi
     let content = '';
     try {
       content = await fs.readFile(gitignorePath, 'utf-8');
-    } catch {
-      // File doesn't exist yet
+    } catch (err) {
+      // Only a missing file starts empty. Any other read failure skips the write,
+      // which would otherwise replace the whole .gitignore with this one line.
+      if (!isMissingFileError(err)) throw err;
     }
     if (content.includes(pattern)) return;
     const separator = content.length > 0 && !content.endsWith('\n') ? '\n' : '';
     await fs.writeFile(gitignorePath, content + separator + pattern + '\n', 'utf-8');
-  } catch {
-    // Best-effort — don't break storage if .gitignore can't be written
+  } catch (err) {
+    // Best-effort — don't break storage if .gitignore can't be written. Logged,
+    // and forgotten so the next write to this project tries again.
+    gitignoreEnsured.delete(projectPath);
+    appLog(NS, 'warn', 'Could not add local plugin data to .gitignore', {
+      meta: { op: 'gitignore_write', code: loggedErrnoCode(err) },
+    });
   }
 }
 
@@ -133,12 +156,21 @@ async function readJsonFileOrQuarantine(file: string): Promise<JsonFileRead> {
     return { found: true, value: JSON.parse(raw) };
   } catch {
     const quarantinePath = getCorruptQuarantinePath(file);
-    persist.recovery('plugin_kv', 'quarantined');
+    let quarantined = false;
     try {
       await fs.rename(file, quarantinePath);
-    } catch {
-      // If the file vanished or is already quarantined, keep the read as absent
+      quarantined = true;
+    } catch (err) {
+      // If the file vanished or is already quarantined, keep the read as absent.
+      // Any other failure leaves the corrupt file in place; the read is still absent.
+      if (!isMissingFileError(err)) {
+        appLog(NS, 'warn', 'Could not quarantine a corrupt plugin storage file', {
+          meta: { op: 'quarantine_rename', code: loggedErrnoCode(err) },
+        });
+      }
     }
+    // Reported only for a file actually moved aside.
+    if (quarantined) persist.recovery('plugin_kv', 'quarantined');
     return { found: false };
   }
 }
@@ -222,11 +254,17 @@ export async function deleteKey(req: PluginStorageDeleteRequest): Promise<void> 
   const file = path.join(dir, `${req.key}.json`);
   await assertSafePath(dir, `${req.key}.json`);
   await Promise.all(
-    [file, getBackupPath(file)].map(async (f) => {
+    [file, getBackupPath(file)].map(async (f, index) => {
       try {
         await fs.unlink(f);
-      } catch {
-        // File doesn't exist, that's fine
+      } catch (err) {
+        // File doesn't exist, that's fine. Anything else leaves a copy behind:
+        // logged, and the delete fails rather than reporting success.
+        if (isMissingFileError(err)) return;
+        appLog(NS, 'warn', 'Could not delete a plugin storage file', {
+          meta: { op: index === 0 ? 'delete_primary' : 'delete_backup', code: loggedErrnoCode(err) },
+        });
+        throw err;
       }
     }),
   );

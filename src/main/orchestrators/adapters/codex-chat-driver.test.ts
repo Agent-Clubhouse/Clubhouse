@@ -20,7 +20,7 @@ import {
 import { getBridgeScriptPath } from '../../services/clubhouse-mcp/injection';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat/capabilities';
 import type { ChatEventDraft } from '../../../shared/chat/events';
-import type { ChatDriverStartOptions } from '../../../shared/chat/runtime';
+import { isChatNonAdmissionError, type ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { CODEX_APP_SERVER_SCHEMA_VERSION } from './codex-protocol';
 import * as fx from './codex-protocol/__fixtures__/app-server-session';
 import { CodexAppServerClient } from './codex-app-server-client';
@@ -1256,6 +1256,128 @@ describe('CodexChatDriver', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('Codex pre-write and narrow RPC NonAdmission contract (#5187)', () => {
+    const expectNonAdmission = async (p: Promise<unknown>, attemptId: string, expected: Record<string, unknown>) => {
+      const err = await p.catch((e) => e);
+      expect(isChatNonAdmissionError(err, attemptId)).toBe(true);
+      expect(err).toMatchObject({ attemptId, ...expected });
+    };
+
+    it('classifies Stage 1 pre-write refusals (invalid/busy command, beforeInput after validation, dead/unwritable stdin) as attempt-bound ChatNonAdmissionError without firing onHandoffEntered', async () => {
+      const { session } = await startSession();
+      const handoff = vi.fn();
+      const beforeInput = vi.fn();
+
+      // Invalid slash command fails BEFORE beforeInput and BEFORE handoff.
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: '/compact extra' }], 'prompt', beforeInput, { attemptId: 'cdx-cmd', onHandoffEntered: handoff }),
+        'cdx-cmd',
+        { stage: 'before_write', code: 'invalid_command' },
+      );
+      expect(beforeInput).not.toHaveBeenCalled();
+      expect(handoff).not.toHaveBeenCalled();
+
+      // Busy slash command fails before handoff.
+      server.send(fx.completedTurnNotifications[1]); // turn/started
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: '/compact' }], 'prompt', beforeInput, { attemptId: 'cdx-busy', onHandoffEntered: handoff }),
+        'cdx-busy',
+        { stage: 'before_write', code: 'command_busy' },
+      );
+      expect(beforeInput).not.toHaveBeenCalled();
+      expect(handoff).not.toHaveBeenCalled();
+      server.send(fx.interruptedTurnCompleted);
+
+      // beforeInput throw fails before write.
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: 'fenced' }], 'prompt', () => { throw new Error('authority retired'); }, { attemptId: 'cdx-fence', onHandoffEntered: handoff }),
+        'cdx-fence',
+        { stage: 'before_write', code: 'before_input_refused' },
+      );
+      expect(handoff).not.toHaveBeenCalled();
+
+      // Unwritable stdin fails before write.
+      server.proc.stdin.writable = false;
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: 'closed pipe' }], 'prompt', undefined, { attemptId: 'cdx-stdin', onHandoffEntered: handoff }),
+        'cdx-stdin',
+        { stage: 'before_write', code: 'transport_not_writable' },
+      );
+      expect(handoff).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [-32700, 'rpc_parse_error'],
+      [-32600, 'rpc_invalid_request'],
+      [-32601, 'rpc_method_not_found'],
+      [-32602, 'rpc_invalid_params'],
+    ] as const)('classifies RequestId-matched JSON-RPC %i on turn/start as rpc_pre_admission (%s)', async (rpcCode, expectedCode) => {
+      useServer({ 'turn/start': () => ({ error: { code: rpcCode, message: 'rejected' } }) });
+      const { session } = await startSession();
+      const handoff = vi.fn();
+
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: 'bad' }], 'prompt', undefined, { attemptId: `cdx-${rpcCode}`, onHandoffEntered: handoff }),
+        `cdx-${rpcCode}`,
+        { stage: 'rpc_pre_admission', code: expectedCode, rpcCode },
+      );
+      expect(handoff).toHaveBeenCalledTimes(1);
+    });
+
+    it('classifies stale expectedTurnId on turn/steer as rpc_pre_admission when a turn stays active', async () => {
+      useServer({ 'turn/steer': () => ({ error: { code: -32000, message: 'expectedTurnId mismatch' } }) });
+      const { session } = await startSession();
+      server.send(fx.completedTurnNotifications[1]); // turn/started
+      const handoff = vi.fn();
+
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: 'steer' }], 'steer', undefined, { attemptId: 'cdx-stale', onHandoffEntered: handoff }),
+        'cdx-stale',
+        { stage: 'rpc_pre_admission', code: 'stale_expected_turn' },
+      );
+      expect(handoff).toHaveBeenCalledTimes(1);
+      expect(server.requests('turn/start')).toHaveLength(0);
+    });
+
+    it.each([
+      [-32603, 'internal error'],
+      [-32603, 'expectedTurnId mismatch inside internal failure'],
+      [-1, 'custom server error'],
+      [-32000, 'server busy'],
+    ] as const)('keeps RPC %i (%s) ambiguous and never falls through from turn/steer to turn/start', async (rpcCode, message) => {
+      useServer({
+        'turn/start': () => ({ error: { code: rpcCode, message } }),
+        'turn/steer': () => {
+          server.send(fx.interruptedTurnCompleted);
+          return { error: { code: rpcCode, message } };
+        },
+      });
+      const { session } = await startSession();
+      const handoff = vi.fn();
+
+      const startErr = await session.sendWithReceipt!([{ type: 'text', text: 'start' }], 'prompt', undefined, { attemptId: 'cdx-amb-start', onHandoffEntered: handoff }).catch((e) => e);
+      expect(handoff).toHaveBeenCalledTimes(1);
+      expect(isChatNonAdmissionError(startErr)).toBe(false);
+
+      server.send(fx.completedTurnNotifications[1]); // turn/started
+      const steerErr = await session.sendWithReceipt!([{ type: 'text', text: 'steer' }], 'steer', undefined, { attemptId: 'cdx-amb-steer', onHandoffEntered: handoff }).catch((e) => e);
+      expect(isChatNonAdmissionError(steerErr)).toBe(false);
+      // Must NOT replay the ambiguous steer as a second turn/start even though the turn ended.
+      expect(server.requests('turn/start')).toHaveLength(1);
+    });
+
+    it('keeps post-write process exit ambiguous (not ChatNonAdmissionError)', async () => {
+      useServer({ 'turn/start': () => null });
+      const { session } = await startSession();
+      const handoff = vi.fn();
+      const pending = session.sendWithReceipt!([{ type: 'text', text: 'in flight' }], 'prompt', undefined, { attemptId: 'cdx-exit', onHandoffEntered: handoff });
+      expect(handoff).toHaveBeenCalledTimes(1);
+      server.exit(1);
+      const err = await pending.catch((e) => e);
+      expect(isChatNonAdmissionError(err)).toBe(false);
+    });
   });
 });
 

@@ -8,6 +8,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomBytes } from 'crypto';
 import type { BulletinMessage, TopicDigest, DigestSince } from '../../shared/group-project-types';
+import { isValidPostId } from '../../shared/group-project-identity';
 import { appLog } from './log-service';
 import { persist } from '../telemetry/persist';
 import { tel } from '../telemetry/facade';
@@ -101,6 +102,8 @@ class BulletinBoard {
   private topics = new Map<string, BulletinMessage[]>();
   private protectedTopics = new Set<string>();
   private inboxOwners = new Map<string, string>();
+  /** Raw invalid-id messages preserved per topic on load so later flushes never delete persisted data. */
+  private preservedInvalidMessages = new Map<string, unknown[]>();
   private pendingProtectionChanges = new Map<string, boolean>();
   private loaded = false;
   private loadPromise: Promise<void> | null = null;
@@ -148,17 +151,31 @@ class BulletinBoard {
           let migrated = false;
           const sourceTopics = new Map<string, string>();
           const seenIds = new Set<string>();
+          const preservedInvalidMessages = new Map<string, unknown[]>();
           for (const [topic, messages] of Object.entries(data.topics || {})) {
+            if (!Array.isArray(messages)) {
+              throw new Error(`Invalid bulletin topic: ${topic}`);
+            }
             const key = normalizeChannelName(topic);
             if (key !== topic) migrated = true;
-            // Rewrite each message's stored topic to the canonical form too.
-            const canonical = messages.map(m => (m.topic === key ? m : { ...m, topic: key }));
-            const unique = canonical.filter(message => {
-              if (seenIds.has(message.id)) return false;
-              seenIds.add(message.id);
-              return true;
-            });
-            if (unique.length !== canonical.length) migrated = true;
+            // Rewrite each valid message's stored topic to the canonical form; skip invalid ids in memory only without deleting them on disk.
+            const unique: BulletinMessage[] = [];
+            for (const m of messages) {
+              if (!m || typeof m !== 'object' || !isValidPostId(m.id)) {
+                const kept = preservedInvalidMessages.get(key) ?? [];
+                kept.push(m);
+                preservedInvalidMessages.set(key, kept);
+                appLog('core:group-project', 'warn', 'Skipped bulletin message with invalid id on load; preserving raw record', { meta: { projectId: this.projectId, topic: key } });
+                continue;
+              }
+              if (seenIds.has(m.id)) {
+                migrated = true;
+                appLog('core:group-project', 'warn', 'Skipped duplicate bulletin message id on load', { meta: { projectId: this.projectId, topic: key, messageId: m.id } });
+                continue;
+              }
+              seenIds.add(m.id);
+              unique.push(m.topic === key ? m : { ...m, topic: key });
+            }
             const existing = topics.get(key);
             const existingTopic = sourceTopics.get(key);
             if (existing && existingTopic !== undefined && existingTopic !== topic) {
@@ -198,12 +215,14 @@ class BulletinBoard {
           }
           this.topics = topics;
           this.protectedTopics = protectedTopics;
+          this.preservedInvalidMessages = preservedInvalidMessages;
           // Persist the canonical form once so the migration is durable rather than
           // re-run on every load.
           if (migrated) {
             this.markDirty();
           }
         } catch (err) {
+          this.preservedInvalidMessages.clear();
           appLog('core:group-project', 'error', 'Failed to parse bulletin board', {
             meta: { projectId: this.projectId, error: err instanceof Error ? err.message : String(err) },
           });
@@ -247,16 +266,19 @@ class BulletinBoard {
     }
     if (!this.dirty) return;
 
-    const data: BulletinData = { topics: {} };
+    const topicsOut: Record<string, unknown> = {};
     for (const [topic, messages] of this.topics) {
-      data.topics[topic] = messages;
+      const preserved = this.preservedInvalidMessages.get(topic);
+      topicsOut[topic] = preserved && preserved.length > 0 ? [...messages, ...preserved] : messages;
     }
-    if (this.protectedTopics.size > 0) {
-      data.protectedTopics = [...this.protectedTopics];
+    for (const [topic, preserved] of this.preservedInvalidMessages) {
+      if (!(topic in topicsOut) && preserved.length > 0) topicsOut[topic] = preserved;
     }
-    if (this.inboxOwners.size > 0) {
-      data.inboxOwners = Object.fromEntries(this.inboxOwners);
-    }
+    const data = {
+      topics: topicsOut,
+      ...(this.protectedTopics.size > 0 && { protectedTopics: [...this.protectedTopics] }),
+      ...(this.inboxOwners.size > 0 && { inboxOwners: Object.fromEntries(this.inboxOwners) }),
+    };
     const revision = this.revision;
     const contents = JSON.stringify(data, null, 2);
     const precondition = this.creationPrecondition;
@@ -285,8 +307,21 @@ class BulletinBoard {
     }
 
     const canonicalTopic = normalizeChannelName(topic);
+    if (id !== undefined) {
+      if (!isValidPostId(id)) {
+        recordBulletinPost('rejected');
+        throw new Error('Invalid bulletin message id');
+      }
+      for (const existing of this.topics.values()) {
+        if (existing.some((m) => m.id === id)) {
+          recordBulletinPost('rejected');
+          throw new Error(`Duplicate bulletin message id: ${id}`);
+        }
+      }
+    }
+    const nextId = id ?? `msg_${Date.now()}_${randomBytes(6).toString('hex')}`;
     const message: BulletinMessage = {
-      id: id ?? `msg_${Date.now()}_${randomBytes(6).toString('hex')}`,
+      id: nextId,
       sender,
       ...(senderAddress && { senderAddress }),
       ...(urgent && { urgent: true }),
@@ -498,37 +533,64 @@ class BulletinBoard {
   /**
    * Bring a cached copy in line with its host: keep what the host still holds,
    * add what is new. Returns how many held messages the copy couldn't fill in,
-   * so the caller can ask for everything next time.
+   * plus `invalidReason` if the incoming snapshot contained invalid or duplicate
+   * message ids so the caller can hold delivery with a visible reason.
    */
-  async applyReplica(board: { messages: BulletinMessage[]; ids: Record<string, string[]>; protectedTopics: string[]; inboxOwners: Record<string, string> }, current: () => boolean = () => true): Promise<number> {
+  async applyReplica(
+    board: { messages: BulletinMessage[]; ids: Record<string, string[]>; protectedTopics: string[]; inboxOwners: Record<string, string> },
+    current: () => boolean = () => true,
+  ): Promise<{ missing: number; invalidReason?: string }> {
     await this.ensureLoaded();
     // The answer it came from no longer holds: the copy's board stays as it is.
     if (!current()) throw new StaleAnswerError();
+    let invalidReason: string | undefined;
     const incoming = new Map<string, BulletinMessage[]>();
     for (const m of board.messages) {
+      if (!m || typeof m !== 'object' || !isValidPostId(m.id)) {
+        invalidReason ??= 'Automatic delivery is held because the host snapshot contained an invalid message id.';
+        appLog('core:group-project', 'warn', 'Replica bulletin snapshot contained message with invalid id', { meta: { projectId: this.projectId } });
+        continue;
+      }
       const topic = normalizeChannelName(m.topic);
       const list = incoming.get(topic) ?? [];
       list.push({ ...m, topic });
       incoming.set(topic, list);
     }
     const topics = new Map<string, BulletinMessage[]>();
+    const seenBoardIds = new Set<string>();
     let missing = 0;
     for (const [rawTopic, keepIds] of Object.entries(board.ids)) {
       const topic = normalizeChannelName(rawTopic);
-      const keep = new Set(keepIds);
+      const wantedIds: string[] = [];
+      for (const id of keepIds) {
+        if (!isValidPostId(id)) {
+          invalidReason ??= 'Automatic delivery is held because the host snapshot contained an invalid message id.';
+          appLog('core:group-project', 'warn', 'Replica bulletin snapshot contained invalid message id in topic list', { meta: { projectId: this.projectId, topic } });
+          continue;
+        }
+        if (seenBoardIds.has(id)) {
+          invalidReason ??= 'Automatic delivery is held because the host snapshot contained a duplicate message id across topics.';
+          appLog('core:group-project', 'warn', 'Replica bulletin snapshot contained duplicate message id across topics', { meta: { projectId: this.projectId, topic, messageId: id } });
+          continue;
+        }
+        seenBoardIds.add(id);
+        wantedIds.push(id);
+      }
+      const keep = new Set(wantedIds);
       const byId = new Map<string, BulletinMessage>();
-      for (const m of this.topics.get(topic) ?? []) if (keep.has(m.id)) byId.set(m.id, m);
-      for (const m of incoming.get(topic) ?? []) if (keep.has(m.id)) byId.set(m.id, m);
-      // The host's order: the ids it listed.
-      const ordered = keepIds.map((id) => byId.get(id)).filter((m): m is BulletinMessage => !!m);
-      missing += keepIds.length - ordered.length;
+      for (const m of this.topics.get(topic) ?? []) if (isValidPostId(m.id) && keep.has(m.id)) byId.set(m.id, m);
+      for (const m of incoming.get(topic) ?? []) if (keep.has(m.id) && !byId.has(m.id)) byId.set(m.id, m);
+      // The host's order: the valid, unique ids it listed.
+      const ordered = wantedIds.map((id) => byId.get(id)).filter((m): m is BulletinMessage => !!m);
+      missing += wantedIds.length - ordered.length;
       if (ordered.length > 0) topics.set(topic, ordered);
     }
     this.topics = topics;
+    this.preservedInvalidMessages.clear();
     this.protectedTopics = new Set(board.protectedTopics.map(normalizeChannelName));
     this.inboxOwners = new Map(Object.entries(board.inboxOwners).map(([c, o]) => [normalizeChannelName(c), o]));
     this.markDirty();
-    return missing;
+    return { missing, ...(invalidReason && { invalidReason }) };
   }
 
   // ── Inbox ownership (#1646) ─────────────────────────────────────────────
@@ -606,6 +668,7 @@ class BulletinBoard {
     }
     beforeGroupWriteEffect(this.projectId, 'clear');
     this.topics.clear();
+    this.preservedInvalidMessages.clear();
     this.protectedTopics.clear();
     this.markDirty();
     return total;
@@ -755,6 +818,7 @@ class BulletinBoard {
     this.pendingFlush = null;
     this.creationPrecondition = undefined;
     this.topics.clear();
+    this.preservedInvalidMessages.clear();
     this.protectedTopics.clear();
     this.inboxOwners.clear();
     this.pendingProtectionChanges.clear();
