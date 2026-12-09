@@ -537,7 +537,10 @@ export class GroupCallCoordinator {
     gated?.dropHeld();
     this.transcript.closeLeg(leg.id);
     this.apply(this.floor.leave(leg.id));
+    // Chained: ending a paused leg keeps waiting for the stop its pause started.
+    const earlier = leg.stopping;
     const stopping = Promise.all([
+      earlier,
       bridge?.stop().catch((): undefined => undefined),
       gated && !gated.isClosed ? gated.close().then((): undefined => undefined, (): undefined => undefined) : undefined,
     ]).then((): void => undefined);
