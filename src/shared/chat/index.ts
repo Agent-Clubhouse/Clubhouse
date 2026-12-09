@@ -6,6 +6,7 @@ export * from './file-attachments';
 export * from './sessions';
 export * from './media';
 export * from './coalesce';
+export * from './queue-state';
 export * from './message-routing';
 export * from './provider-skills';
 export * from './provider-inventory';
