@@ -5,6 +5,8 @@ import {
   accessLevelOf,
   applyOrchestrationPatch,
   checkHelperLimit,
+  effectiveHelperRequestedAccess,
+  helperRequestedAccessFor,
   launchAccessFor,
   launchAccessForChatLevel,
   providerAccessLevel,
@@ -152,6 +154,9 @@ describe('orchestration policy', () => {
       // Copilot: any Free Agent Mode is --yolo; skip-all without it is --allow-all-tools.
       expect(ACCESS_LEVELS.map((l) => providerAccessLevel('copilot-cli', launchAccessFor(l)))).toEqual(['standard', 'bypass', 'bypass']);
       expect(providerAccessLevel('copilot-cli', { freeAgentMode: false, permissionMode: 'skip-all' })).toBe('auto');
+      // Antigravity: no Auto level; FAM off is always Ask first (standard), FAM on ranks as bypass.
+      expect(ACCESS_LEVELS.map((l) => providerAccessLevel('antigravity-cli', launchAccessFor(l)))).toEqual(['standard', 'bypass', 'bypass']);
+      expect(providerAccessLevel('antigravity-cli', { freeAgentMode: false, permissionMode: 'skip-all' })).toBe('standard');
       expect(providerAccessLevel('someday-cli', launchAccessFor('auto'))).toBe('bypass');
     });
 
@@ -297,6 +302,98 @@ describe('rankHelperLaunch', () => {
   it('ranks for the provider: Copilot under an Auto ceiling gets standard', () => {
     const launch = rankHelperLaunch(resolveHelperAccess(launchAccessFor('auto'), 'same', 'copilot-cli'), undefined, 'copilot-cli');
     expect(launch).toMatchObject({ freeAgentMode: false, permissionMode: 'auto', level: 'standard' });
+  });
+
+  describe('Antigravity mapping and canonical saved access reconciliation (#5260)', () => {
+    const fullParent = { ...launchAccessFor('bypass'), access: 'full_access' as const };
+    const autoParent = { ...launchAccessFor('auto'), access: 'auto' as const };
+
+    it('encodes every five-level Access value for requestedAccess', () => {
+      expect(helperRequestedAccessFor('plan')).toBe('plan');
+      expect(helperRequestedAccessFor('ask')).toBe('standard');
+      expect(helperRequestedAccessFor('auto_edit')).toBe('auto_edit');
+      expect(helperRequestedAccessFor('auto')).toBe('auto');
+      expect(helperRequestedAccessFor('full_access')).toBe('bypass');
+    });
+
+    it('enforces canonical saved access over stale requestedAccess, honors lower settings on disagreement, preserves legacy records, and fails closed on malformed records', () => {
+      // Pre-#5260 human upgrade: saved Full access with matching freeAgentMode wins over stale auto.
+      expect(effectiveHelperRequestedAccess({ access: 'full_access', freeAgentMode: true, requestedAccess: 'auto' })).toBe('bypass');
+      // Pre-#5260 human downgrade AND indistinguishable creation-time clamp: saved ask/plan never silently restores bypass/auto.
+      expect(effectiveHelperRequestedAccess({ access: 'ask', freeAgentMode: false, requestedAccess: 'bypass' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ access: 'ask', requestedAccess: 'bypass' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ access: 'ask', freeAgentMode: false, requestedAccess: 'auto' })).toBe('standard');
+      // Plan vs Ask first distinctions stay exact in both directions.
+      expect(effectiveHelperRequestedAccess({ access: 'plan', freeAgentMode: false, requestedAccess: 'bypass' })).toBe('plan');
+      expect(effectiveHelperRequestedAccess({ access: 'plan', requestedAccess: 'standard' })).toBe('plan');
+      expect(effectiveHelperRequestedAccess({ access: 'ask', requestedAccess: 'plan' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ access: 'auto_edit', requestedAccess: 'bypass' })).toBe('auto_edit');
+      // Synced post-edit records keep the saved level.
+      expect(effectiveHelperRequestedAccess({ access: 'full_access', freeAgentMode: true, requestedAccess: 'bypass' })).toBe('bypass');
+      expect(effectiveHelperRequestedAccess({ access: 'plan', freeAgentMode: false, requestedAccess: 'plan' })).toBe('plan');
+      // Disjoint toggle cases (disagreement between canonical access and legacy freeAgentMode): always honor the lower setting.
+      expect(effectiveHelperRequestedAccess({ access: 'full_access', freeAgentMode: false, requestedAccess: 'bypass' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ access: 'full_access', requestedAccess: 'bypass' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ access: 'plan', freeAgentMode: true, requestedAccess: 'bypass' })).toBe('plan');
+      expect(effectiveHelperRequestedAccess({ access: 'ask', freeAgentMode: true, requestedAccess: 'plan' })).toBe('plan');
+      expect(effectiveHelperRequestedAccess({ access: 'auto_edit', freeAgentMode: true, requestedAccess: 'bypass' })).toBe('auto_edit');
+      // Legitimate pre-#2761 legacy helper without canonical access preserves requestedAccess (#2256).
+      expect(effectiveHelperRequestedAccess({ freeAgentMode: true, requestedAccess: 'auto' })).toBe('auto');
+      expect(effectiveHelperRequestedAccess({ freeAgentMode: true })).toBeUndefined();
+      // Explicit legacy freeAgentMode: false without access caps stale higher requestedAccess.
+      expect(effectiveHelperRequestedAccess({ freeAgentMode: false, requestedAccess: 'bypass' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ freeAgentMode: false, requestedAccess: 'plan' })).toBe('plan');
+      // Malformed records fail closed to standard (Ask first) or lower valid plan.
+      expect(effectiveHelperRequestedAccess({ access: 'superadmin', freeAgentMode: true, requestedAccess: 'bypass' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ access: null, freeAgentMode: true, requestedAccess: 'bypass' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ access: 'full_access', freeAgentMode: true, requestedAccess: 'root' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ access: 'full_access', freeAgentMode: 'yes', requestedAccess: 'bypass' })).toBe('standard');
+      expect(effectiveHelperRequestedAccess({ access: 'bogus', freeAgentMode: false, requestedAccess: 'plan' })).toBe('plan');
+      expect(effectiveHelperRequestedAccess({ access: 'plan', freeAgentMode: 'yes' })).toBe('plan');
+    });
+
+    it('preserves Full access on Antigravity within a Full access parent ceiling, and clamps under Auto or unsupported Auto requests', () => {
+      const fullResolved = resolveHelperAccess(fullParent, 'same', 'antigravity-cli');
+      expect(rankHelperLaunch(fullResolved, 'bypass', 'antigravity-cli')).toEqual({
+        freeAgentMode: true,
+        permissionMode: 'skip-all',
+        level: 'bypass',
+        access: 'full_access',
+        clamped: false,
+      });
+      // Unsupported Auto request on Antigravity lowers safely to standard / Ask first rather than escalating.
+      expect(rankHelperLaunch(fullResolved, 'auto', 'antigravity-cli')).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        level: 'standard',
+        access: 'ask',
+        clamped: true,
+      });
+      // Retained explicit lower levels stay exact under a Full access parent.
+      expect(rankHelperLaunch(fullResolved, 'auto_edit', 'antigravity-cli')).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        level: 'standard',
+        access: 'auto_edit',
+        clamped: false,
+      });
+      expect(rankHelperLaunch(fullResolved, 'plan', 'antigravity-cli')).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        level: 'standard',
+        access: 'plan',
+        clamped: false,
+      });
+      // Under an Auto parent, Antigravity never exceeds the parent ceiling.
+      const autoResolved = resolveHelperAccess(autoParent, 'same', 'antigravity-cli');
+      expect(rankHelperLaunch(autoResolved, 'bypass', 'antigravity-cli')).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        level: 'standard',
+        access: 'ask',
+        clamped: true,
+      });
+    });
   });
 });
 

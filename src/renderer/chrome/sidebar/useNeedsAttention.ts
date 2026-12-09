@@ -1,22 +1,25 @@
 /**
- * This computer's Needs you queue: every local agent waiting on the person,
- * oldest first (selectNeedsAttention), with the requests that live in their
+ * The Needs you queue. This computer's part: every local agent waiting on the
+ * person, oldest first (selectNeedsAttention), with the requests that live in their
  * own stores: helpers an orchestrator asked to dispose (#2229),
  * orchestrators waiting to start a helper (#2234) and Clubhouse permission
  * requests (#2970), the Dispatcher's under its chat (#3036).
  *
- * The sidebar's Needs you and the voice call screen both read it here, so
- * the two can't drift.
+ * Needs you also lists agents on connected computers and Clubhouse's own
+ * requests. The sidebar's Needs you and the voice call screen both read all of
+ * it here, so the two can't drift.
  */
 import { useMemo } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
+import type { GrantRequest } from '../../../shared/grant-requests';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { isQuestionStatus } from '../../../shared/chat-agent-status';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { useLiveChatPendingPermissions } from '../../stores/chatStore';
-import { isRemoteAgentId } from '../../stores/remoteProjectStore';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { useRemoteProjectStore, isRemoteAgentId, namespacedAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useHelperDisposeRequestStore, describeHelperDispose } from '../../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore, startRequestsByOrchestrator, describeHelperStarts } from '../../stores/helperStartRequestStore';
 import { describeGrantRequests, grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
@@ -26,7 +29,7 @@ import { dispatcherNeedsYouLine } from '../../features/dispatcher/RemoteApproval
 import { useFollowerApprovals } from '../../features/dispatcher/leadStore';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
 import { useOrderedShallow } from '../../hooks/useOrderedShallow';
-import { mergeQueueAndChatPermissions, permissionRequestMessage, selectNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';
+import { mergeQueueAndChatPermissions, permissionRequestMessage, isWaitingReason, needsAttentionKey, mergeNeedsAttention, selectNeedsAttention, selectRemoteNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';
 
 type Pending = Record<string, { message: string; at: number }>;
 
@@ -142,18 +145,68 @@ export function useLocalNeedsAttention(
   }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState?.agentId]);
 }
 
-/** The same queue, reading the agent, status and project stores itself; with each project's name. */
-export function useNeedsAttentionHere(): { items: NeedsAttentionItem[]; projectNames: Record<string, string> } {
+/** `localNeeds` and the agents waiting on every connected computer, oldest first. */
+export function useEveryHostNeedsAttention(localNeeds: NeedsAttentionItem[]): NeedsAttentionItem[] {
+  const satellites = useAnnexClientStore((s) => s.satellites);
+  const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
+  const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
+  const remoteDetailed = useRemoteProjectStore((s) => s.remoteAgentDetailedStatus);
+  const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
+  const liveChatPending = useLiveChatPendingPermissions();
+  const remotePendingPermissions = useMemo(() => {
+    const remoteQueue = Object.values(pendingPermissionsById).filter((p) => isRemoteAgentId(p.agentId));
+    const remoteChat: typeof liveChatPending = {};
+    for (const [agentId, list] of Object.entries(liveChatPending)) {
+      if (isRemoteAgentId(agentId)) remoteChat[agentId] = list;
+    }
+    return mergeQueueAndChatPermissions(remoteQueue, remoteChat, (nsAgentId, chatId) => {
+      const parsed = parseNamespacedId(nsAgentId);
+      return parsed ? namespacedAgentId(parsed.satelliteId, chatId) : chatId;
+    });
+  }, [pendingPermissionsById, liveChatPending]);
+  return useMemo(() => mergeNeedsAttention(
+    localNeeds,
+    selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions),
+  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions]);
+}
+
+/** Requests that are Clubhouse's own rather than any agent's: Needs you lists each one. */
+export function useAppGrantRequests(): GrantRequest[] {
+  const requests = useGrantRequestStore((s) => s.requests);
+  return useMemo(() => Object.values(requests).filter((r) => r.agentId === '__app__' && r.projectPath === '__app__'), [requests]);
+}
+
+/** One thing waiting on the person: an agent's Needs you row, or one of Clubhouse's own requests. */
+export type WaitingEntry = { key: string; at: number } & (
+  | { item: NeedsAttentionItem; appRequest?: undefined }
+  | { item?: undefined; appRequest: GrantRequest }
+);
+
+/** Everything in Needs you that asks something of the person (errors and failed tools don't), oldest first. */
+export function waitingEntries(items: readonly NeedsAttentionItem[], appRequests: readonly GrantRequest[]): WaitingEntry[] {
+  return [
+    ...items.filter((item) => isWaitingReason(item.reason))
+      .map((item): WaitingEntry => ({ key: needsAttentionKey(item), at: item.at, item })),
+    ...appRequests.map((r): WaitingEntry => ({ key: `app:${r.requestId}`, at: Date.parse(r.createdAt) || 0, appRequest: r })),
+  ].sort((a, b) => a.at - b.at);
+}
+
+/** waitingEntries, reading the stores itself; with each project's name. */
+export function useWaitingQueue(): { queue: WaitingEntry[]; projectNames: Record<string, string> } {
   const agents = useAgentStore(useOrderedShallow((s) => s.agents));
   const detailed = useAgentStatuses();
   const projects = useProjectStore((s) => s.projects);
+  const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
   const dispatcherAgentId = useDispatcherAgentId();
   const localProjectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
   const projectNames = useMemo(() => {
     const names: Record<string, string> = { [DISPATCHER_PROJECT_ID]: 'Dispatcher' };
     for (const p of projects) names[p.id] = p.displayName || p.name;
+    for (const list of Object.values(satelliteProjects)) for (const p of list) names[p.id] = p.displayName || p.name;
     return names;
-  }, [projects]);
-  const items = useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId);
-  return { items, projectNames };
+  }, [projects, satelliteProjects]);
+  const items = useEveryHostNeedsAttention(useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId));
+  const appRequests = useAppGrantRequests();
+  const queue = useMemo(() => waitingEntries(items, appRequests), [items, appRequests]);
+  return { queue, projectNames };
 }

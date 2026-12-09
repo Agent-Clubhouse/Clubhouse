@@ -29,6 +29,11 @@ import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useProjectStore } from '../../stores/projectStore';
 import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
+import { NeedsYou } from '../../chrome/sidebar/NeedsYou';
+import { useEveryHostNeedsAttention, useLocalNeedsAttention } from '../../chrome/sidebar/useNeedsAttention';
+import { useAgentStatuses } from '../agents/agent-status-store';
 
 const CHAT = 'disp_chat';
 const AGENT = { id: CHAT, projectId: DISPATCHER_PROJECT_ID, name: 'Dispatcher', kind: 'durable', status: 'running', color: 'emerald' } as Agent;
@@ -160,6 +165,140 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+/** An agent on a connected computer, waiting on a chat permission since `timestamp`. */
+const REMOTE = { ...HELPER, id: 'remote||s1||a1', projectId: 'remote||s1||p1', name: 'far-lynx' } as Agent;
+
+function remoteWaiting(timestamp: number) {
+  useAnnexClientStore.setState({ satellites: [{ id: 's1', alias: 'Laptop', state: 'connected', fingerprint: 's1' }] as never });
+  useRemoteProjectStore.setState({
+    satelliteProjects: { s1: [{ id: REMOTE.projectId, name: 'docs' }] as never },
+    remoteAgents: { [REMOTE.id]: REMOTE },
+    remoteAgentDetailedStatus: { [REMOTE.id]: { state: 'needs_permission', message: 'Needs permission', toolName: 'Bash', timestamp } },
+  });
+}
+
+/** Reading a chat finds the prompt it raised before this window was listening. */
+function transcriptHolds(agentId: string, request: PendingPermission) {
+  const loadTranscript = vi.fn(async (id: string) => {
+    if (id === agentId) setPending([request], agentId);
+  });
+  useChatStore.setState({ loadTranscript });
+}
+
+function appRequest(requestId: string, createdAt: number): GrantRequest {
+  return {
+    requestId, kind: 'call', agentId: '__app__', agentName: 'Project management', projectPath: '__app__',
+    actions: ['project.manage'], where: 'the app', toolName: 'add_project', detail: 'Add the docs project.',
+    createdAt: new Date(createdAt).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  } as unknown as GrantRequest;
+}
+
+/** The sidebar's Needs you, fed by the hooks ChromeSidebar uses. */
+function Rail() {
+  const agents = useAgentStore((s) => s.agents);
+  const projects = useProjectStore((s) => s.projects);
+  const local = useLocalNeedsAttention(agents, useAgentStatuses(), new Set(projects.map((p) => p.id)), CHAT);
+  return <NeedsYou items={useEveryHostNeedsAttention(local)} projectNames={{}} activeAgentId={null} onSelect={() => undefined} />;
+}
+
+describe('the whole Needs you queue on the call screen', () => {
+  beforeEach(() => { setPending([]); });
+  afterEach(() => {
+    act(() => {
+      useAnnexClientStore.setState({ satellites: [] });
+      useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {} });
+      useGrantRequestStore.setState({ requests: {}, reviewing: null });
+    });
+  });
+
+  it("shows another computer's agent that was waiting before the call, answers it by click, and it leaves", async () => {
+    remoteWaiting(5);
+    transcriptHolds(REMOTE.id, { ...permission('req_r1'), title: 'Push the branch' });
+    await startCall();
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-agent-id', REMOTE.id);
+    expect(screen.getByTestId('voice-call-approval-project')).toHaveTextContent('docs on Laptop');
+    await waitFor(() => expect(card()).toHaveTextContent('Push the branch'));
+    expect(respondPermission).not.toHaveBeenCalled();
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledWith(REMOTE.id, 'req_r1', 'allow', undefined));
+    // Its computer's next status clears the row.
+    act(() => useRemoteProjectStore.setState({ remoteAgentDetailedStatus: {} }));
+    expect(screen.queryByTestId('voice-call-approval')).toBeNull();
+    expectCallGoesOn();
+  });
+
+  it("shows another computer's agent that starts waiting mid-call", async () => {
+    transcriptHolds(REMOTE.id, permission('req_r2'));
+    await startCall();
+    expect(screen.queryByTestId('voice-call-approval')).toBeNull();
+    act(() => remoteWaiting(5));
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-agent-id', REMOTE.id);
+    await waitFor(() => expect(card()).toHaveAttribute('data-request-id', 'req_r2'));
+  });
+
+  it("shows Clubhouse's own request, with the answers Needs you gives it, and it leaves once answered", async () => {
+    const answer = vi.fn(async () => ({ ok: true as const }));
+    window.clubhouse.agent.answerGrantRequest = answer as unknown as typeof window.clubhouse.agent.answerGrantRequest;
+    await startCall();
+    act(() => useGrantRequestStore.getState().add(appRequest('app1', 5)));
+    expect(screen.getByTestId('voice-call-approval-agent')).toHaveTextContent('Clubhouse');
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 1');
+    expect(answer).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByTestId('voice-call-approval')).getByTestId('grant-request-allow'), { detail: 1 });
+    await waitFor(() => expect(screen.queryByTestId('voice-call-approval')).toBeNull());
+    expect(answer).toHaveBeenCalledWith('app1', true);
+    expectCallGoesOn();
+  });
+
+  it('has the same entries and count as Needs you, oldest first', async () => {
+    useAgentStore.setState({ agentDetailedStatus: { [HELPER.id]: { state: 'needs_permission', message: 'Needs permission', toolName: 'Bash', timestamp: 30 } } });
+    remoteWaiting(10);
+    useGrantRequestStore.setState({ requests: { app1: appRequest('app1', 20) } });
+    render(<Rail />);
+    await startCall();
+    const rail = screen.getByTestId('needs-you');
+    const rows = [...rail.querySelectorAll('[data-testid^="needs-you-row-"]')].map((row) => row.getAttribute('data-agent-id'));
+    expect(rows).toEqual([REMOTE.id, HELPER.id]);
+    expect(rail).toHaveTextContent('Needs you3');
+    const seen: (string | null)[] = [];
+    for (let i = 1; i <= 3; i += 1) {
+      expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent(`${i} of 3`);
+      seen.push(screen.getByTestId('voice-call-approval').getAttribute('data-agent-id'));
+      fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    }
+    expect(seen).toEqual([REMOTE.id, '__app__', HELPER.id]);
+  });
+
+  it('keeps distinct remote requests and app approvals in the shared queue and answers only the clicked remote request', async () => {
+    remoteWaiting(5);
+    setPending([
+      { ...permission('remote-a'), ts: 5 },
+      { ...permission('remote-b'), ts: 10 },
+    ], REMOTE.id);
+    useGrantRequestStore.setState({ requests: { app1: appRequest('app1', 20) } });
+    await startCall();
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 3');
+    expect(card()).toHaveAttribute('data-request-id', 'remote-a');
+    fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    expect(card()).toHaveAttribute('data-request-id', 'remote-b');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'remote||s1||remote-b');
+    act(() => {
+      setPending([
+        ...useChatStore.getState().agents[REMOTE.id].pendingPermissions,
+        { ...permission('remote-c'), ts: 15 },
+      ], REMOTE.id);
+    });
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('2 of 4');
+    expect(card()).toHaveAttribute('data-request-id', 'remote-b');
+    expect(respondPermission).not.toHaveBeenCalled();
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledExactlyOnceWith(REMOTE.id, 'remote-b', 'allow', undefined));
+    expect(useChatStore.getState().agents[REMOTE.id].pendingPermissions.map((p) => p.requestId)).toEqual(['remote-a', 'remote-c']);
+    expect(useGrantRequestStore.getState().requests.app1).toBeDefined();
+    expectCallGoesOn();
+  });
 });
 
 describe('approvals on the voice call screen', () => {

@@ -1,8 +1,8 @@
 /**
  * What waits on the person, on the voice call screen, under the Dispatcher's
- * avatar: this computer's whole Needs you queue (useNeedsAttentionHere, the
- * same hook the sidebar's Needs you reads), oldest first, one card at a time
- * with a count. Each card names the agent and its project and answers the
+ * avatar: the whole Needs you queue (useWaitingQueue, from the same hooks the
+ * sidebar's Needs you reads: this computer, connected computers and Clubhouse's
+ * own requests), oldest first, one card at a time with a count. Each card names the agent and its project and answers the
  * way that kind is answered everywhere else:
  *
  * - a chat agent's permission request: its PermissionCard, answered through
@@ -11,6 +11,7 @@
  * - a Clubhouse permission request: Review opens the usual dialog
  *   (GrantRequestDialog); the Dispatcher's own show as PendingApprovals,
  *   with other computers' requests it may answer;
+ * - Clubhouse's own request: its Allow and Decline, as in Needs you;
  * - a helper an orchestrator asked to dispose: Review opens the usual dialog
  *   (HelperDisposeRequestDialog);
  * - anything answered only in its own view (a terminal prompt, a helper start)
@@ -24,8 +25,10 @@
  * a path that answers anything; VoiceCallApprovals.test.tsx proves the
  * behaviour (voice events answer nothing, only a click does).
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../shared/types';
+import type { GrantRequest } from '../../../shared/grant-requests';
+import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useAnswering } from '../../stores/chatStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
@@ -33,47 +36,45 @@ import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestS
 import { Button } from '../../components/Button';
 import { AgentAvatar } from '../agents/AgentAvatar';
 import { QueuePermissionCard } from '../agents/QueuePermissionCard';
+import { GrantRequestActions, GrantRequestBody, GrantRequestError, useGrantAnswering } from '../agents/GrantRequestList';
 import { PermissionCard, QuestionCard, createQuestionDraft, type QuestionDraft } from '../agents/chat/ApprovalDock';
-import { useChatActions, useChatState, type ChatActions } from '../agents/chat/useChatSession';
+import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatState, useChatTranscript, type ChatActions } from '../agents/chat/useChatSession';
 import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
-import { isWaitingReason, needsAttentionKey, type NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
-import { useNeedsAttentionHere } from '../../chrome/sidebar/useNeedsAttention';
+import type { NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
+import { useWaitingQueue } from '../../chrome/sidebar/useNeedsAttention';
 import { isDispatcherAgent, useDispatcherStore, visibleRequestAgentId } from './dispatcherStore';
 import { PendingApprovals } from './PendingApprovals';
 
-/** A stable key for a queue entry: host + agent + authoritative request id (or reason) (#5261). */
-const keyOf = (item: NeedsAttentionItem) => needsAttentionKey(item);
-
 export function VoiceCallApprovals() {
-  const { items, projectNames } = useNeedsAttentionHere();
-  // Errors and failed tools show in Needs you but ask nothing of the person.
-  const queue = useMemo(() => items.filter((item) => isWaitingReason(item.reason)), [items]);
+  const { queue, projectNames } = useWaitingQueue();
   // The card shown stays put as others arrive or go; when it goes, the oldest left shows.
   const [shownKey, setShownKey] = useState<string | null>(null);
-  const index = Math.max(0, queue.findIndex((item) => keyOf(item) === shownKey));
+  const index = Math.max(0, queue.findIndex((entry) => entry.key === shownKey));
   const shown = queue[index];
   useEffect(() => {
-    if (shown && keyOf(shown) !== shownKey) setShownKey(keyOf(shown));
+    if (shown && shown.key !== shownKey) setShownKey(shown.key);
   }, [shown, shownKey]);
   if (!shown) return null;
-  const step = (by: number) => setShownKey(keyOf(queue[(index + by + queue.length) % queue.length]));
-  const project = isDispatcherAgent(shown.agent) ? 'Dispatcher' : projectNames[shown.agent.projectId];
+  const step = (by: number) => setShownKey(queue[(index + by + queue.length) % queue.length].key);
+  const { item, appRequest } = shown;
+  const project = item && (isDispatcherAgent(item.agent) || item.agent.projectId.endsWith(DISPATCHER_PROJECT_ID) ? 'Dispatcher' : projectNames[item.agent.projectId]);
+  const where = item?.hostLabel ? `${project ?? ''} on ${item.hostLabel}`.trim() : project;
 
   return (
     <div
       className="flex flex-col gap-2 rounded-xl border border-surface-1 bg-ctp-mantle px-3.5 py-3"
       data-testid="voice-call-approval"
-      data-reason={shown.reason}
-      data-agent-id={shown.agent.id}
-      data-request-id={shown.requestId}
-      data-chat-request-id={shown.chatRequestId}
-      data-request-source={shown.requestSource}
+      data-reason={item?.reason ?? 'grant_request'}
+      data-agent-id={item?.agent.id ?? appRequest?.agentId}
+      data-request-id={item?.requestId ?? appRequest?.requestId}
+      data-chat-request-id={item?.chatRequestId}
+      data-request-source={item?.requestSource}
     >
       <div className="flex items-center gap-2 min-w-0">
-        <AgentAvatar agent={shown.agent} size="xs" />
+        {item && <AgentAvatar agent={item.agent} size="xs" />}
         <span className="flex flex-col min-w-0">
-          <span className="text-[13px] font-medium text-ctp-text truncate" data-testid="voice-call-approval-agent">{shown.agent.name}</span>
-          {project && <span className="text-xs text-ctp-overlay1 truncate" data-testid="voice-call-approval-project">{project}</span>}
+          <span className="text-[13px] font-medium text-ctp-text truncate" data-testid="voice-call-approval-agent">{item ? item.agent.name : 'Clubhouse'}</span>
+          {where && <span className="text-xs text-ctp-overlay1 truncate" data-testid="voice-call-approval-project">{where}</span>}
         </span>
         <span className="ml-auto flex items-center gap-1 flex-shrink-0">
           {/* Live, so a screen reader hears the count change as requests arrive or are answered. */}
@@ -88,7 +89,19 @@ export function VoiceCallApprovals() {
           )}
         </span>
       </div>
-      <Answer key={keyOf(shown)} item={shown} />
+      {item ? <Answer key={shown.key} item={item} /> : <AppRequest key={shown.key} request={appRequest} />}
+    </div>
+  );
+}
+
+/** One of Clubhouse's own requests, with the answers Needs you gives it. */
+function AppRequest({ request }: { request: GrantRequest }) {
+  const answering = useGrantAnswering();
+  return (
+    <div className="flex flex-col gap-1.5">
+      <GrantRequestBody r={request} />
+      <GrantRequestActions r={request} answering={answering} />
+      <GrantRequestError r={request} answering={answering} />
     </div>
   );
 }
@@ -224,6 +237,8 @@ function ChatPermission({
   chatRequestId?: string;
   fallback: ReactNode;
 }) {
+  // Hydrate a prompt raised before this window read the chat.
+  useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
   const state = useChatState(agent.id);
   // Match only an explicit chatRequestId (or [0] for status-only items that carry no requestId).
   // Never probe chat pendingPermissions with an unlinked queue UUID (#5261).
@@ -232,7 +247,11 @@ function ChatPermission({
     : !requestId
       ? state?.pendingPermissions[0]
       : undefined;
-  const queueRequestId = requestId && permission && requestId !== permission.requestId ? requestId : undefined;
+  const queueEntry = usePendingPermissionStore((s) => requestId ? s.byRequestId[requestId] : undefined);
+  // Uncovered remote chat entries have a namespaced row id, not a queue UUID.
+  // Fence an actual linked queue mapping, without inventing one from unequal ids.
+  const queueRequestId = requestId && queueEntry?.agentId === agent.id && queueEntry.chatRequestId === permission?.requestId
+    ? requestId : undefined;
   const guarded = useGuardedAnswer(
     agent.id,
     state?.sessionId,
@@ -263,6 +282,7 @@ function ChatPermission({
 
 /** A chat agent's oldest question, answered as its chat answers it. */
 function ChatQuestion({ agent, fallback }: { agent: Agent; fallback: ReactNode }) {
+  useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
   const state = useChatState(agent.id);
   const question = state?.pendingQuestions[0];
   const guarded = useGuardedAnswer(agent.id, state?.sessionId, state?.pendingQuestions.map((q) => q.requestId) ?? [], 'question', question?.requestId);

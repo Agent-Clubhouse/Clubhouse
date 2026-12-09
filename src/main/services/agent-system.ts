@@ -38,7 +38,7 @@ import { applyLaunchWrapper, validateWrapperConfig } from '../orchestrators/shar
 import type { DurableAgentConfig, LaunchWrapperConfig, FreeAgentPermissionMode, QuickTemplateChoice } from '../../shared/types';
 import type { AgentRuntime, RoutedMessagePart } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
-import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR } from './agent-registry';
+import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR, type LaunchAccess } from './agent-registry';
 import { assertGroupWakeRegistrationFence, registerGroupWake } from './group-wake-registration';
 import { waitReady as waitMcpBridgeReady, getCurrentAgentConnection } from './clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
@@ -56,6 +56,7 @@ import { resolveHelperLaunchSettings, syncOrchestrationGate } from './orchestrat
 import { findParent } from './helper-index';
 import { isHelperSpawning } from './helper-activity';
 import {
+  effectiveHelperRequestedAccess,
   isLowerAccess,
   launchAccessFor,
   providerAccessLevel,
@@ -181,6 +182,8 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   beforeInput?: () => void;
   /** Told where the start ended up and whether it resumed, once the runtime has started (#4619). */
   onOutcome?: (outcome: SpawnOutcome) => void;
+  /** Main-only: receives this exact launch attempt's resolved access, independent of SpawnOutcome (#5260). */
+  onLaunchAccess?: (launchAccess: LaunchAccess) => void;
   /** Main-only: marks a safe-point Auto failover wake so saved CLI model/effort/context are not bled across providers (#4766). */
   autoFailoverSwitch?: boolean;
   /** Main-only: marks that helper Auto wake re-routing already ran for this launch (e.g. from start_helper or wake_helper). */
@@ -320,8 +323,8 @@ async function capHelperLaunch(
     const parent = await findParent(projectPath, helper);
     if (!parent) throw new Error('Orchestrator not found');
     const resolved = await resolveHelperLaunchSettings(parent.projectPath, helper.parentAgentId, { helperProvider: providerId });
-    cap = rankHelperLaunch(resolved, helper.requestedAccess, providerId);
-    // The five-level ceiling (#3000): the orchestrator's live level, lowered to what start_helper asked.
+    cap = rankHelperLaunch(resolved, effectiveHelperRequestedAccess(helper), providerId);
+    // The five-level ceiling (#3000): the orchestrator's live level, lowered to the helper's effective access ceiling (#5260).
     ceilingAccess = cap.access;
   } catch (err) {
     // telemetry-exempt: fails safe to standard and is logged; the spawn goes on.
@@ -524,6 +527,13 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
   // Why a requested resume became a new session, for the caller (#4619).
   let freshReason: FreshStartReason | undefined;
   const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: { resumed?: boolean; terminalFallback?: string; notStarted?: SpawnOutcome['notStarted']; failure?: string } = {}) => {
+    const launchAccess: LaunchAccess | undefined = runtime !== 'not_started' && params.freeAgentMode !== undefined
+      ? {
+          freeAgentMode: params.freeAgentMode,
+          ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
+          ...(params.access !== undefined && { access: params.access }),
+        }
+      : undefined;
     try {
       inParams.onOutcome?.({
         runtime,
@@ -534,6 +544,11 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         ...(extra.failure && { failure: extra.failure }),
       });
     } catch { /* telemetry-exempt: a report callback never affects the started runtime. */ }
+    if (launchAccess) {
+      try {
+        inParams.onLaunchAccess?.(launchAccess);
+      } catch { /* telemetry-exempt: a launch-access callback never affects the started runtime. */ }
+    }
   };
   assertDispatcherCanStart(params);
   // An agent still being created has no worktree yet, and a failed one never

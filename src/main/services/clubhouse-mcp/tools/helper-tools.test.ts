@@ -69,9 +69,29 @@ vi.mock('../../agent-config', () => ({
   }),
   getDurableConfig: vi.fn(async (projectPath: string, id: string) => (isAt(projectPath, id) ? agents.get(id) ?? null : null)),
   isSameProject: vi.fn(async (a: string, b: string) => path.resolve(a) === path.resolve(b)),
-  setHelperStartFields: vi.fn(async (projectPath: string, id: string, fields: { pendingTask?: string | null; requestedAccess?: string | null; reroute?: { orchestrator: string; model: string | null; effort: string | null; routing: unknown } }) => {
+  setHelperStartFields: vi.fn(async (projectPath: string, id: string, fields: {
+    pendingTask?: string | null;
+    requestedAccess?: string | null;
+    reroute?: { orchestrator: string; model: string | null; effort: string | null; routing: unknown };
+    guard?: {
+      parentAgentId?: string;
+      expectedPendingTask?: string | null;
+      match?: (agent: Readonly<DurableAgentConfig>) => boolean;
+    };
+  }) => {
     const agent = agents.get(id);
-    if (!agent || !isAt(projectPath, id)) return;
+    if (!agent || !isAt(projectPath, id)) return false;
+    if (fields.guard) {
+      if (fields.guard.parentAgentId !== undefined && (agent.parentAgentId !== fields.guard.parentAgentId || Boolean(agent.disposedAt))) {
+        return false;
+      }
+      if (fields.guard.expectedPendingTask !== undefined && (agent.pendingTask ?? null) !== fields.guard.expectedPendingTask) {
+        return false;
+      }
+      if (fields.guard.match && !fields.guard.match(agent)) {
+        return false;
+      }
+    }
     const next: Record<string, unknown> = { ...agent };
     for (const key of ['pendingTask', 'requestedAccess'] as const) {
       if (fields[key] === undefined) continue;
@@ -92,6 +112,7 @@ vi.mock('../../agent-config', () => ({
       }
     }
     agents.set(id, next as unknown as DurableAgentConfig);
+    return true;
   }),
 }));
 
@@ -290,6 +311,7 @@ import { CLUBHOUSE_MCP_PART_ID } from '../../../../shared/managed-agents-types';
 /** The orchestrator's live launch access, the ceiling the policy mock ranks against. */
 let live: AgentLaunchAccess;
 const setLiveAccess = (value: AgentLaunchAccess) => { live = value; };
+const getLiveAccess = () => live;
 
 const PROJECT = path.join(path.sep, 'tmp', 'project');
 /** Another registered project, in another repository (#2515). */
@@ -399,7 +421,28 @@ beforeEach(() => {
   // The real ranking, against the orchestrator's live level in `live`.
   mockResolveLaunch.mockImplementation(async (_p: string, _o: string, options: { helperProvider?: string } = {}) =>
     resolveHelperAccess(live, 'same', options.helperProvider));
-  mockSpawnAgent.mockImplementation(async (params: { agentId: string }) => { running.add(params.agentId); });
+  mockSpawnAgent.mockImplementation(async (params: {
+    agentId: string;
+    resume?: boolean;
+    freeAgentMode?: boolean;
+    permissionMode?: 'auto' | 'skip-all';
+    access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access';
+    onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+    onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+  }) => {
+    running.add(params.agentId);
+    if (params.freeAgentMode !== undefined) {
+      params.onLaunchAccess?.({
+        freeAgentMode: params.freeAgentMode,
+        ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
+        ...(params.access !== undefined && { access: params.access }),
+      });
+    }
+    params.onOutcome?.({
+      runtime: 'chat',
+      resumed: !!params.resume,
+    });
+  });
   // With waitForExit, killAgent resolves once the process is gone.
   mockKillAgent.mockImplementation(async (id: string) => { running.delete(id); });
   mockGetGitInfo.mockResolvedValue({
@@ -1837,6 +1880,634 @@ describe('start_helper cli "auto" (#2671)', () => {
     });
     expect(agents.get('helper_h')?.routing).toBeUndefined();
     expect(reservationSummary().held).toBe(0);
+  });
+
+  it('preserves canonical saved Full access across Auto reroute to Antigravity and aligns launcher with wake receipt (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+      expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
+
+      // Synthetic pre-#5260 diverged state: person saved Full access while requestedAccess remained auto.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      });
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+      mockSpawnAgent.mockClear();
+      mockSpawnAgent.mockImplementationOnce(async (params: {
+        agentId: string;
+        resume?: boolean;
+        freeAgentMode?: boolean;
+        permissionMode?: 'auto' | 'skip-all';
+        access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access';
+        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+        onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+      }) => {
+        running.add(params.agentId);
+        const launchAccess = {
+          freeAgentMode: params.freeAgentMode === true,
+          permissionMode: params.permissionMode,
+          access: params.access,
+        };
+        agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+        agentRegistry.setLaunchCap(params.agentId, launchAccess);
+        params.onLaunchAccess?.(launchAccess);
+        params.onOutcome?.({ runtime: 'chat', resumed: !!params.resume });
+      });
+
+      const woke = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Resume on Antigravity' }));
+      expect(woke).toMatchObject({
+        helperId: 'helper_h',
+        status: 'running',
+        rerouted: true,
+        provider: 'antigravity-cli',
+        access: 'bypass',
+        accessLevel: 'full_access',
+        accessProvenance: 'launched',
+      });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        agentId: 'helper_h',
+        orchestrator: 'antigravity-cli',
+        access: 'full_access',
+        freeAgentMode: true,
+        permissionMode: 'skip-all',
+      }));
+    } finally { agyQuota = null; }
+  });
+
+  it('keeps pre-fix downgrade / creation clamp at Ask first on later Antigravity reroute and fails closed on malformed records (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'full_access' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+
+      // Saved ask + stale bypass (indistinguishable pre-fix human downgrade vs creation clamp): never silently restores full_access.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'ask',
+        freeAgentMode: false,
+        requestedAccess: 'bypass',
+      });
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+      mockSpawnAgent.mockClear();
+
+      const wokeDowngraded = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Downgraded helper' }));
+      expect(wokeDowngraded).toMatchObject({
+        rerouted: true,
+        provider: 'antigravity-cli',
+        access: 'standard',
+        accessLevel: 'ask',
+        accessProvenance: 'launched',
+      });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        orchestrator: 'antigravity-cli',
+        access: 'ask',
+        freeAgentMode: false,
+        permissionMode: 'auto',
+      }));
+
+      // Plan distinction stays Plan (not Ask first) and malformed records fail closed to Ask first.
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'plan',
+        freeAgentMode: false,
+        requestedAccess: 'bypass',
+      });
+      mockSpawnAgent.mockClear();
+      const wokePlan = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Plan helper' }));
+      expect(wokePlan).toMatchObject({ access: 'standard', accessLevel: 'plan', accessProvenance: 'launched' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({ access: 'plan', freeAgentMode: false }));
+
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'superadmin' as never,
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+      });
+      mockSpawnAgent.mockClear();
+      const wokeMalformed = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Malformed helper' }));
+      expect(wokeMalformed).toMatchObject({ access: 'standard', accessLevel: 'ask', accessProvenance: 'launched' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({ access: 'ask', freeAgentMode: false }));
+    } finally { agyQuota = null; }
+  });
+
+  it('preserves concurrent human Access edits across finishHelperStart and wake_helper, refuses deleted/unreadable configs, and reports honest exit-before-receipt provenance (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+
+    // 1. Concurrent human edit during worktree creation is NOT clobbered by finishHelperStart.
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      expect(agents.get('helper_h')?.requestedAccess).toBe('auto');
+      // Person edits Access to Plan while worktree creation is in flight.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'plan',
+        freeAgentMode: undefined,
+        requestedAccess: 'plan',
+      });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      expect(agents.get('helper_h')?.requestedAccess).toBe('plan');
+      expect(mockSpawnAgent).toHaveBeenLastCalledWith(expect.objectContaining({ access: 'plan', freeAgentMode: false }));
+
+      // 2. Concurrent human edit during wake_helper reroute probe aborts stale reroute and launches with edited Access.
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'auto',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      });
+      const { appLog } = await import('../../log-service');
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+      let enteredProbe!: () => void;
+      const probeEntered = new Promise<void>((resolve) => { enteredProbe = resolve; });
+      let releaseProbe!: () => void;
+      const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+      mockGetPolicy.mockImplementationOnce(async () => {
+        enteredProbe();
+        await probeGate;
+        return policy;
+      });
+      mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
+      const wakePromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Concurrent edit' });
+      await probeEntered;
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'plan',
+        freeAgentMode: undefined,
+        requestedAccess: 'plan',
+      });
+      releaseProbe();
+      const wokeConcurrent = parse(await wakePromise);
+      expect(wokeConcurrent.rerouted).toBeUndefined();
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
+      expect(wokeConcurrent).toMatchObject({ access: 'standard', accessLevel: 'plan', accessProvenance: 'launched' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({ access: 'plan', freeAgentMode: false }));
+
+      // 3. Helper deleted during wake_helper fails closed instead of falling back to stale snapshot.
+      running.delete('helper_h');
+      mockResolveLaunch.mockImplementationOnce(async (_p: string, _o: string, options: { helperProvider?: string } = {}) => {
+        agents.delete('helper_h');
+        return resolveHelperAccess(getLiveAccess(), 'same', options.helperProvider);
+      });
+      mockSpawnAgent.mockClear();
+      const deletedWake = await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'After delete' });
+      expect(deletedWake.isError).toBe(true);
+      expect(deletedWake.content[0].text).toContain('no longer available');
+      expect(mockSpawnAgent).not.toHaveBeenCalled();
+
+      // 4. Exit-before-receipt tests:
+      // (a) Helper exits immediately after spawnAgent reports clamped launchAccess via onLaunchAccess -> receipt stays exact.
+      addAgent({
+        id: 'helper_exit',
+        name: 'exit-helper',
+        parentAgentId: 'orch',
+        orchestrator: 'antigravity-cli',
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+        worktreePath: worktreeOf('exit-helper'),
+      });
+      mockSpawnAgent.mockImplementationOnce(async (params: {
+        agentId: string;
+        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+        onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+      }) => {
+        // Spawn clamped to Ask first, then process exited and untracked before wake_helper reads agentRegistry.
+        params.onLaunchAccess?.({ freeAgentMode: false, permissionMode: 'auto', access: 'ask' });
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+        agentRegistry.untrack(params.agentId);
+      });
+      const wokeExitedCaptured = parse(await callTool('orch', 'wake_helper', { helper: 'helper_exit' }));
+      expect(wokeExitedCaptured).toMatchObject({
+        access: 'standard',
+        accessLevel: 'ask',
+        accessProvenance: 'launched',
+      });
+
+      // (b) Helper exits before registry lookup without onLaunchAccess -> receipt marks unverified/unknown, never presenting pre-spawn estimate as actual.
+      mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
+        agentRegistry.untrack(params.agentId);
+      });
+      const wokeExitedUnverified = parse(await callTool('orch', 'wake_helper', { helper: 'helper_exit' }));
+      expect(wokeExitedUnverified).toMatchObject({
+        access: 'unknown',
+        accessProvenance: 'unverified',
+        estimatedAccess: 'bypass',
+      });
+    } finally { agyQuota = null; }
+  });
+
+  it('reports actual launcher access in wake_helper receipt, lowers unsupported Auto on Antigravity, and refuses incompatible retained sandbox (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+      expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
+
+      // Canonical Auto (unsupported on Antigravity) lowers safely to standard / Ask first.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'auto',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      });
+      const { appLog } = await import('../../log-service');
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+      mockSpawnAgent.mockClear();
+
+      const wokeAuto = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Auto reroute' }));
+      expect(wokeAuto).toMatchObject({ rerouted: true, provider: 'antigravity-cli', access: 'standard' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        orchestrator: 'antigravity-cli',
+        access: 'ask',
+        freeAgentMode: false,
+        permissionMode: 'auto',
+      }));
+
+      // If spawnAgent clamps the effective launch in this attempt's outcome, wake_helper reports the actual launcher level.
+      running.delete('helper_h');
+      agentRegistry.untrack('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+      });
+      mockSpawnAgent.mockClear();
+      mockSpawnAgent.mockImplementationOnce(async (params: {
+        agentId: string;
+        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+        onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+      }) => {
+        running.add(params.agentId);
+        const launchAccess = { freeAgentMode: false, permissionMode: 'auto' as const, access: 'ask' as const };
+        agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+        agentRegistry.setLaunchCap(params.agentId, launchAccess);
+        params.onLaunchAccess?.(launchAccess);
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+      const wokeClamped = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Clamped at spawn' }));
+      expect(wokeClamped).toMatchObject({ status: 'running', access: 'standard', accessLevel: 'ask', accessProvenance: 'launched' });
+
+      // Retained explicit Codex sandbox blocks Auto reroute onto Antigravity (execution_policy_incompatible).
+      running.delete('helper_h');
+      agentRegistry.untrack('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        orchestrator: 'codex-cli',
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+        sandbox: 'workspace-write',
+      });
+      vi.mocked(appLog).mockClear();
+      const outcome = await rerouteAutoHelperOnWake({
+        helperPath: PROJECT,
+        helper: structuredClone(agents.get('helper_h')!),
+        parentProjectPath: PROJECT,
+        parent: agents.get('orch')!,
+      });
+      expect(outcome).toEqual({ rerouted: false });
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'execution_policy_incompatible' }),
+        }),
+      );
+      expect(agents.get('helper_h')?.orchestrator).toBe('codex-cli');
+    } finally { agyQuota = null; }
+  });
+
+  it('uses only this attempt\'s captured spawnOutcome.launchAccess for start and wake receipts, ignoring newer agentRegistry entries (#5260)', async () => {
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    addAgent({
+      id: 'helper_race',
+      name: 'race-helper',
+      parentAgentId: 'orch',
+      orchestrator: 'antigravity-cli',
+      access: 'ask',
+      freeAgentMode: false,
+      requestedAccess: 'standard',
+      worktreePath: worktreeOf('race-helper'),
+    });
+
+    // 1. wake_helper: this attempt has no onLaunchAccess while a newer run already registered full_access in agentRegistry.
+    mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
+      agentRegistry.untrack(params.agentId);
+      agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap(params.agentId, { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    });
+    const wokeUnverified = parse(await callTool('orch', 'wake_helper', { helper: 'helper_race' }));
+    expect(wokeUnverified).toMatchObject({
+      access: 'unknown',
+      accessProvenance: 'unverified',
+      estimatedAccess: 'standard',
+    });
+    expect(wokeUnverified).not.toHaveProperty('accessLevel');
+
+    // 2. wake_helper: this attempt captured clamped ask via onLaunchAccess, then a newer run registered full_access in agentRegistry.
+    mockSpawnAgent.mockImplementationOnce(async (params: {
+      agentId: string;
+      onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+      onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+    }) => {
+      params.onLaunchAccess?.({ freeAgentMode: false, permissionMode: 'auto', access: 'ask' });
+      params.onOutcome?.({ runtime: 'chat', resumed: false });
+      agentRegistry.untrack(params.agentId);
+      agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap(params.agentId, { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    });
+    const wokeAttemptOnly = parse(await callTool('orch', 'wake_helper', { helper: 'helper_race' }));
+    expect(wokeAttemptOnly).toMatchObject({
+      access: 'standard',
+      accessLevel: 'ask',
+      accessProvenance: 'launched',
+    });
+    expect(wokeAttemptOnly).not.toHaveProperty('estimatedAccess');
+
+    // 3. start_helper / finishHelperStart: no onLaunchAccess while a newer run registered full_access in agentRegistry.
+    const creation = controllableCreation();
+    mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
+      agentRegistry.untrack(params.agentId);
+      agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap(params.agentId, { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    });
+    await callTool('orch', 'start_helper', { name: 'startrace', task: 'Run once', access: 'standard' });
+    creation.ready('helper_startrace');
+    await _settleHelperStartsForTesting();
+    const notices = sent.get('orch') ?? [];
+    expect(notices[notices.length - 1]).toContain('unverified access (estimated standard)');
+    expect(notices[notices.length - 1]).not.toContain('bypass access');
+  });
+
+  it('revalidates parent, sandbox, approvalPolicy, model, effort, and access across probing, reroute commit, and final launch (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+
+      const { appLog } = await import('../../log-service');
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+
+      // 1. Mid-probe edit to sandbox + approvalPolicy aborts stale reroute and preserves edited execution policy.
+      let enteredProbe!: () => void;
+      let probeEntered = new Promise<void>((resolve) => { enteredProbe = resolve; });
+      let releaseProbe!: () => void;
+      let probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+      mockGetPolicy.mockImplementationOnce(async () => {
+        enteredProbe();
+        await probeGate;
+        return policy;
+      });
+      mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
+      const wakePolicyPromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Policy race' });
+      await probeEntered;
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        sandbox: 'workspace-write',
+        approvalPolicy: 'on-request',
+      });
+      releaseProbe();
+      const wokePolicy = parse(await wakePolicyPromise);
+      expect(wokePolicy.rerouted).toBeUndefined();
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
+      expect(agents.get('helper_h')).toMatchObject({
+        orchestrator: 'claude-code',
+        sandbox: 'workspace-write',
+        approvalPolicy: 'on-request',
+      });
+
+      // 2. Mid-probe edit to model + effort aborts stale reroute and launches with the edited model and effort.
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        sandbox: undefined,
+        approvalPolicy: undefined,
+      });
+      probeEntered = new Promise<void>((resolve) => { enteredProbe = resolve; });
+      probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+      mockGetPolicy.mockImplementationOnce(async () => {
+        enteredProbe();
+        await probeGate;
+        return policy;
+      });
+      mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
+      const wakeModelPromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Model race' });
+      await probeEntered;
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        model: 'haiku',
+        effort: 'low',
+      });
+      releaseProbe();
+      const wokeModel = parse(await wakeModelPromise);
+      expect(wokeModel.rerouted).toBeUndefined();
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        orchestrator: 'claude-code',
+        model: 'haiku',
+        effort: 'low',
+      }));
+
+      // 3. Mid-resolveLaunchFor edit to model/effort/sandbox triggers pass-2 revalidation before final launch.
+      running.delete('helper_h');
+      mockResolveLaunch.mockImplementationOnce(async (_p: string, _o: string, options: { helperProvider?: string } = {}) => {
+        agents.set('helper_h', {
+          ...agents.get('helper_h')!,
+          model: 'sonnet',
+          effort: 'high',
+          sandbox: 'read-only',
+        });
+        return resolveHelperAccess(getLiveAccess(), 'same', options.helperProvider);
+      });
+      mockSpawnAgent.mockClear();
+      await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Resolve race' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'sonnet',
+        effort: 'high',
+      }));
+
+      // 4. Mid-probe reparenting aborts reroute commit AND blocks final launch.
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        orchestrator: 'claude-code',
+        sandbox: undefined,
+        approvalPolicy: undefined,
+      });
+      probeEntered = new Promise<void>((resolve) => { enteredProbe = resolve; });
+      probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+      mockGetPolicy.mockImplementationOnce(async () => {
+        enteredProbe();
+        await probeGate;
+        return policy;
+      });
+      mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
+      const wakeReparentPromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Reparent race' });
+      await probeEntered;
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        parentAgentId: 'other_orch',
+      });
+      releaseProbe();
+      const wokeReparent = await wakeReparentPromise;
+      expect(wokeReparent.isError).toBe(true);
+      expect(wokeReparent.content[0].text).toContain('no longer your helper');
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
+      expect(mockSpawnAgent).not.toHaveBeenCalled();
+      expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
+    } finally { agyQuota = null; }
+  });
+
+  it('scopes pendingTask clear and failure restore to the same owner and exact task (#5260)', async () => {
+    // 1. finishHelperStart failure after helper was reparented does NOT write old pendingTask onto the reparented helper.
+    const creation1 = controllableCreation();
+    let fail1!: (err: Error) => void;
+    mockSpawnAgent.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail1 = reject; }));
+    await callTool('orch', 'start_helper', { name: 'repfail', task: 'Old parent task' });
+    creation1.ready('helper_repfail');
+    await vi.waitFor(() => expect(mockSpawnAgent).toHaveBeenCalledTimes(1));
+    expect(agents.get('helper_repfail')?.pendingTask).toBeUndefined();
+    agents.set('helper_repfail', { ...agents.get('helper_repfail')!, parentAgentId: 'other_orch' });
+    fail1(new Error('spawn exploded'));
+    await _settleHelperStartsForTesting();
+    expect(agents.get('helper_repfail')?.parentAgentId).toBe('other_orch');
+    expect(agents.get('helper_repfail')?.pendingTask).toBeUndefined();
+
+    // 2. finishHelperStart failure after a replacement task was stored does NOT overwrite the replacement task.
+    const creation2 = controllableCreation();
+    let fail2!: (err: Error) => void;
+    mockSpawnAgent.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail2 = reject; }));
+    await callTool('orch', 'start_helper', { name: 'replfail', task: 'Task A' });
+    creation2.ready('helper_replfail');
+    await vi.waitFor(() => expect(mockSpawnAgent).toHaveBeenCalledTimes(2));
+    agents.set('helper_replfail', { ...agents.get('helper_replfail')!, pendingTask: 'Task B' });
+    fail2(new Error('spawn exploded'));
+    await _settleHelperStartsForTesting();
+    expect(agents.get('helper_replfail')?.pendingTask).toBe('Task B');
+
+    // 3. wake_helper refuses to clear a replacement pendingTask written during resolveLaunchFor and does not spawn.
+    addAgent({
+      id: 'helper_wake_task',
+      name: 'wake-task-helper',
+      parentAgentId: 'orch',
+      orchestrator: 'claude-code',
+      pendingTask: 'Wake A',
+      worktreePath: worktreeOf('wake-task-helper'),
+    });
+    mockResolveLaunch.mockImplementationOnce(async (_p: string, _o: string, options: { helperProvider?: string } = {}) => {
+      agents.set('helper_wake_task', { ...agents.get('helper_wake_task')!, pendingTask: 'Wake B' });
+      return resolveHelperAccess(getLiveAccess(), 'same', options.helperProvider);
+    });
+    mockSpawnAgent.mockClear();
+    const wakeReplaced = await callTool('orch', 'wake_helper', { helper: 'helper_wake_task' });
+    expect(wakeReplaced.isError).toBe(true);
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(agents.get('helper_wake_task')?.pendingTask).toBe('Wake B');
+
+    // 4. wake_helper failure after release does NOT write pendingTask back onto the released agent.
+    let failWake!: (err: Error) => void;
+    mockSpawnAgent.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { failWake = reject; }));
+    const wakeFailPromise = callTool('orch', 'wake_helper', { helper: 'helper_wake_task' });
+    await vi.waitFor(() => expect(mockSpawnAgent).toHaveBeenCalledTimes(1));
+    expect(agents.get('helper_wake_task')?.pendingTask).toBeUndefined();
+    agents.set('helper_wake_task', { ...agents.get('helper_wake_task')!, parentAgentId: undefined });
+    failWake(new Error('wake exploded'));
+    const wakeFailed = await wakeFailPromise;
+    expect(wakeFailed.isError).toBe(true);
+    expect(agents.get('helper_wake_task')?.parentAgentId).toBeUndefined();
+    expect(agents.get('helper_wake_task')?.pendingTask).toBeUndefined();
   });
 });
 

@@ -8,9 +8,10 @@ import { VoiceCallApprovals } from './VoiceCallApprovals';
 import { IDLE_CALL, resetVoiceCallStoreForTests, useVoiceCallStore } from './voice/voiceCallStore';
 
 const queue = vi.hoisted(() => ({ items: [] as NeedsAttentionItem[] }));
-vi.mock('../../chrome/sidebar/useNeedsAttention', () => ({
-  useNeedsAttentionHere: () => ({ items: queue.items, projectNames: { project: 'Project' } }),
-}));
+vi.mock('../../chrome/sidebar/useNeedsAttention', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../chrome/sidebar/useNeedsAttention')>();
+  return { ...actual, useWaitingQueue: () => ({ queue: actual.waitingEntries(queue.items, []), projectNames: { project: 'Project' } }) };
+});
 // The count and real cards share the queue; media ownership is covered by VoiceControls.test.tsx.
 vi.mock('./voice/VoiceCallHost', () => ({ VoiceCallHost: ({ children }: { children: ReactNode }) => <>{children}</> }));
 

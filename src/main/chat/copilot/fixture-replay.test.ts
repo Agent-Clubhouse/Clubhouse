@@ -65,7 +65,27 @@ async function start(name: string, overrides: Partial<ChatDriverStartOptions> = 
     agentId: 'a1', provider: 'copilot-cli', cwd: os.tmpdir(), binaryPath: binary, level: 'ask', env: standInEnv(), ...overrides,
   });
   cleanups.push(() => session.close());
-  return { fake, session, drafts: EventLog.fromAsyncIterable(session.events) };
+  const drafts = EventLog.fromAsyncIterable(session.events);
+  // A wait that fails also says how far the replay got: counts only, no message content.
+  const waitFor = drafts.waitFor.bind(drafts);
+  drafts.waitFor = async (match, timeoutMs) => {
+    try {
+      return await waitFor(match, timeoutMs);
+    } catch (err) {
+      (err as Error).message += `; ${await replayProgress(fake)}; ${drafts.items.length} drafts`;
+      throw err;
+    }
+  };
+  return { fake, session, drafts };
+}
+
+async function replayProgress(fake: FakeCli): Promise<string> {
+  try {
+    const r = await fake.readReport(0);
+    return `fake CLI consumed ${r.consumed}/${r.total}, stdinClosed=${r.stdinClosed}, mismatchLine=${r.mismatch?.line ?? 'none'}, unexpected=${r.unexpected.length}, exitCode=${r.exitCode}`;
+  } catch {
+    return 'fake CLI report unreadable';
+  }
 }
 
 /** Close, then check every fixture line was replayed with no mismatch. */

@@ -7,9 +7,8 @@ import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
-import { useRemoteProjectStore, namespacedAgentId, satellitePrefix, parseNamespacedId, isRemoteAgentId } from '../stores/remoteProjectStore';
+import { useRemoteProjectStore, satellitePrefix, parseNamespacedId } from '../stores/remoteProjectStore';
 import { usePendingPermissionStore } from '../stores/pendingPermissionStore';
-import { useLiveChatPendingPermissions } from '../stores/chatStore';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useOrderedShallow } from '../hooks/useOrderedShallow';
@@ -30,8 +29,8 @@ import { HelpNav } from './sidebar/HelpNav';
 import { SidebarBreadcrumb } from './sidebar/SidebarBreadcrumb';
 import { useSidebarMode } from './listTabs';
 import { SCOPE_FOLLOWING_TABS } from './scope';
-import { mergeQueueAndChatPermissions, selectRemoteNeedsAttention, mergeNeedsAttention, type NeedsAttentionItem } from './sidebar/treeModel';
-import { useLocalNeedsAttention } from './sidebar/useNeedsAttention';
+import type { NeedsAttentionItem } from './sidebar/treeModel';
+import { useEveryHostNeedsAttention, useLocalNeedsAttention } from './sidebar/useNeedsAttention';
 import { useHelperDisposeRequestStore } from '../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
 import { grantRequestsByAgent, useGrantRequestStore } from '../stores/grantRequestStore';
@@ -601,27 +600,11 @@ export function ChromeSidebar() {
   // A row's Recent activity counts its linked copies and its running agents on any machine (#3542).
   const ordered = useSidebarOrder(treeProjects, agentsByProject, network.members);
 
-  const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
-  const liveChatPending = useLiveChatPendingPermissions();
-  const remotePendingPermissions = useMemo(() => {
-    const remoteQueue = Object.values(pendingPermissionsById).filter((p) => isRemoteAgentId(p.agentId));
-    const remoteChat: typeof liveChatPending = {};
-    for (const [agentId, list] of Object.entries(liveChatPending)) {
-      if (isRemoteAgentId(agentId)) remoteChat[agentId] = list;
-    }
-    return mergeQueueAndChatPermissions(remoteQueue, remoteChat, (nsAgentId, chatId) => {
-      const parsed = parseNamespacedId(nsAgentId);
-      return parsed ? namespacedAgentId(parsed.satelliteId, chatId) : chatId;
-    });
-  }, [pendingPermissionsById, liveChatPending]);
   // This computer's queue: agents' prompts plus dispose (#2229), start (#2234) and Clubhouse
-  // permission (#2970) requests. The voice call screen reads the same hook (useNeedsAttention).
+  // permission (#2970) requests. The voice call screen reads the same hooks (useNeedsAttention).
   const localNeeds = useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId);
   // Needs you covers every host, so a blocked agent anywhere is one click away.
-  const needs = useMemo(() => mergeNeedsAttention(
-    localNeeds,
-    selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions),
-  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions]);
+  const needs = useEveryHostNeedsAttention(localNeeds);
   const needsByHost = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const item of needs) counts[item.hostId ?? LOCAL_HOST] = (counts[item.hostId ?? LOCAL_HOST] ?? 0) + 1;
