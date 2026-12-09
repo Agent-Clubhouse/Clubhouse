@@ -21,6 +21,9 @@ function memberDetail(member: ResolvedGroupProjectMember): string {
   return [kind, how, member.projectName].filter(Boolean).join(', ');
 }
 
+/** After a failed change: it may have applied before the failure, so the person checks the list. */
+const UNCERTAIN = 'This may or may not have applied. Review membership.';
+
 function names(members: ResolvedGroupProjectMember[]): string {
   return members.map((m) => `${m.name}${m.projectName ? ` (${m.projectName})` : ''}`).join(', ');
 }
@@ -81,19 +84,34 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
     });
   }, [groupProjectId, satelliteId, load]);
 
+  /**
+   * A change that failed may still have applied: the write can land before the
+   * answer is lost or the follow-up read fails, and a paired host can apply it
+   * before its reply is. So a failure never says "not changed". It reads the
+   * membership again, for the group project shown now only, to show what is
+   * recorded. That read changes nothing and is not a retry.
+   */
   const act = async (run: () => Promise<GroupProjectMembershipView>, failed: string) => {
     const targetScope = scopeKey;
     const gen = scopeGen.current;
+    const current = () => currentScope.current === targetScope && scopeGen.current === gen;
     setBusy(true);
     setActionError(null);
     try {
       const result = await run();
-      if (currentScope.current === targetScope && scopeGen.current === gen) setView(result);
+      if (current()) setView(result);
     } catch (err) {
       // telemetry-exempt: shown inline; nothing was changed.
-      if (currentScope.current === targetScope && scopeGen.current === gen) setActionError(`${failed} ${ipcErrorMessage(err)}`);
+      if (current()) setActionError(`${ipcErrorMessage(err)} ${failed}`);
+      try {
+        const latest = await window.clubhouse.groupProject.listMembers(groupProjectId);
+        if (current()) setView(latest);
+      } catch {
+        // telemetry-exempt: said inline; the list below may be out of date.
+        if (current()) setActionError(`${ipcErrorMessage(err)} ${failed} The list could not be read again, so it may be out of date.`);
+      }
     } finally {
-      if (currentScope.current === targetScope && scopeGen.current === gen) setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 
@@ -178,7 +196,7 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
                   const result = await setAutomaticAction(review.options);
                   if (currentScope.current === targetScope && scopeGen.current === gen) setReview(null);
                   return result;
-                }, 'Not changed.');
+                }, UNCERTAIN);
               }}>Apply automatic membership</Button>
               <Button disabled={busy} onClick={() => setReview(null)}>Cancel</Button>
             </div>}
@@ -199,7 +217,7 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
                       void load();
                     }
                   }
-                }, 'Membership not changed. Review again.');
+                }, UNCERTAIN);
               }}>Apply and remove {unlinkReview.length}</Button>
               <Button disabled={busy} onClick={() => setUnlinkReview(null)}>Cancel</Button>
             </div>}
@@ -211,17 +229,17 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
                     : 'Include every agent in scope? Nobody else would join now, but agents created later would.'}
                 </p>
                 <div className="flex gap-2">
-                  <Button kind="primary" disabled={busy} onClick={() => void act(() => api.answerAutoJoinOffer(groupProjectId, true), 'Not changed.')}>
+                  <Button kind="primary" disabled={busy} onClick={() => void act(() => api.answerAutoJoinOffer(groupProjectId, true), UNCERTAIN)}>
                     Include every agent in scope
                   </Button>
-                  <Button disabled={busy} onClick={() => void act(() => api.answerAutoJoinOffer(groupProjectId, false), 'Not changed.')}>
+                  <Button disabled={busy} onClick={() => void act(() => api.answerAutoJoinOffer(groupProjectId, false), UNCERTAIN)}>
                     Keep current members
                   </Button>
                 </div>
               </div>
             )}
             {roster?.status === 'available'
-              ? <RosterMembers roster={roster} view={view} busy={busy} onRemove={(agentId) => void act(() => excludeMemberAction(agentId), 'Not changed.')} />
+              ? <RosterMembers roster={roster} view={view} busy={busy} onRemove={(agentId) => void act(() => excludeMemberAction(agentId), UNCERTAIN)} />
               : <>
             {copy && (
               <p className={settingsHelp} data-testid="members-local-only">
@@ -243,7 +261,7 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
                       <Button
                         disabled={busy}
                         aria-label={`${member.kind === 'durable' ? 'Exclude' : 'Remove'} ${member.name}`}
-                        onClick={() => void act(() => excludeMemberAction(member.agentId), 'Not changed.')}
+                        onClick={() => void act(() => excludeMemberAction(member.agentId), UNCERTAIN)}
                       >
                         {member.kind === 'durable' ? 'Exclude' : 'Remove'}
                       </Button>
@@ -262,7 +280,7 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
                       <Button
                         disabled={busy}
                         aria-label={`Include ${entry.name} again`}
-                        onClick={() => void act(() => addMemberAction(entry.agentId), 'Not changed.')}
+                        onClick={() => void act(() => addMemberAction(entry.agentId), UNCERTAIN)}
                       >
                         Include again
                       </Button>
