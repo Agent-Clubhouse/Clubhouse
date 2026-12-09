@@ -1,0 +1,2 @@
+listen 1160x400@2 motes=2800 median_ms_per_frame=6.201 runs=6.061,6.108,6.201,6.529,6.531
+speak 1160x400@2 motes=2800 median_ms_per_frame=6.336 runs=6.259,6.288,6.336,6.350,6.786

@@ -1,0 +1,3 @@
+h=208 ry=96 pictureR=29.7 columnMotes=4762 meanEdgeFade=0.978 fadedBelowHalf=0.020 occludedShare=0.0109
+h=300 ry=138 pictureR=42.8 columnMotes=4774 meanEdgeFade=0.979 fadedBelowHalf=0.020 occludedShare=0.0111
+h=400 ry=184 pictureR=57.0 columnMotes=11060 meanEdgeFade=0.981 fadedBelowHalf=0.018 occludedShare=0.0117
