@@ -184,6 +184,8 @@ global:list_annex_discovered readOnly=true destructive=false openWorld=false
 global:fetch_annex_peer_report readOnly=true destructive=false openWorld=true
 global:get_annex_peer_report_cached readOnly=true destructive=false openWorld=false
 global:set_theme readOnly=false destructive=false openWorld=false
+global:get_voice_settings readOnly=true destructive=false openWorld=false
+global:update_voice_settings readOnly=false destructive=false openWorld=false
 global:scribe_record_episode readOnly=false destructive=false openWorld=false
 global:scribe_emit_finding readOnly=false destructive=false openWorld=false
 global:scribe_update_finding readOnly=false destructive=false openWorld=false

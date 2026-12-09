@@ -326,6 +326,18 @@ presence list, is not part of it.
   the `dispatcher.setEnabled`, `dispatcher.update` (name, color, emoji,
   Behavior, personality), `dispatcher.setModels` and
   `dispatcher.forgetEverything` commands.
+- Voice (experimental, `DispatcherVoiceSection.tsx`) saves its on/off and
+  paired-call switches as the `voiceDispatcher` and `voiceRemoteCalls` flags in
+  `experimental-settings.json`, and its provider and voice in
+  `voice-settings.json`. The Dispatcher can read them with
+  `get_voice_settings` (`settings.app.read`) and change them with
+  `update_voice_settings` (`settings.app.write`, Ask first by default, #5312).
+  Both are this computer only. They return provider and voice ids and the
+  paired-call support, never a key, token or endpoint, and a change never starts
+  a call, opens the microphone or answers an approval. Provider, voice and
+  paired calls need Voice on; paired calls need a provider that can take them;
+  a build without Preview refuses every change. `voice-control-settings.ts`
+  and `voice-settings-tools.ts` are pinned.
 - MCP can read `dispatcher_enabled` through `read_settings`. The Dispatcher
   can change its own color, emoji or image with `update_agent`, but can't
   rename itself. No MCP tool writes the other fields.

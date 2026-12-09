@@ -44,6 +44,11 @@ export interface VoiceCallOverlayProps {
   approvals?: ReactNode;
   /** A microphone track is live. */
   micLive?: boolean;
+  /** Connected, but the voice has not spoken yet: the screen says "Getting ready". */
+  gettingReady?: boolean;
+  /** The ready chime is on, and a way to turn it on or off. */
+  chime?: boolean;
+  onToggleChime?: () => void;
   /** The person muted the call (the track stays live, disabled). */
   muted?: boolean;
   /** Mute or unmute. Never touches anything but the microphone track. */
@@ -68,7 +73,7 @@ function tabbables(root: HTMLElement): HTMLElement[] {
 }
 
 export function VoiceCallOverlay({
-  status, agent, name, remote, transcript, approvals, micLive = false, muted = false, onToggleMute, endedMessage, onHangUp, onHide, onClose, levelDeps, reducedMotion,
+  status, agent, name, remote, transcript, approvals, gettingReady = false, chime = true, onToggleChime, micLive = false, muted = false, onToggleMute, endedMessage, onHangUp, onHide, onClose, levelDeps, reducedMotion,
 }: VoiceCallOverlayProps) {
   const systemReduce = usePrefersReducedMotion();
   const reduce = reducedMotion ?? systemReduce;
@@ -153,7 +158,16 @@ export function VoiceCallOverlay({
     >
       <div className="flex flex-shrink-0 items-center gap-2 px-7 py-2 border-b border-surface-0">
         <span className="text-sm text-ctp-text font-medium truncate">{name}</span>
-        <span className="text-xs text-ctp-subtext0" role="status" data-testid="voice-call-status">{STATUS_TEXT[status]}</span>
+        <span className="text-xs text-ctp-subtext0 flex items-center gap-1.5" role="status" aria-busy={gettingReady} data-testid="voice-call-status">
+          {gettingReady && live && (
+            <span
+              className={`w-1.5 h-1.5 rounded-full bg-ctp-subtext0 ${reduce ? '' : 'animate-pulse'}`}
+              aria-hidden="true"
+              data-testid="voice-call-getting-ready-dot"
+            />
+          )}
+          {gettingReady && live ? 'Getting ready' : STATUS_TEXT[status]}
+        </span>
         <VoiceCallTimer />
         {/* The bar's indicator is under this screen, so the screen shows its own while a microphone track is live. */}
         {micLive && (
@@ -163,7 +177,14 @@ export function VoiceCallOverlay({
           </span>
         )}
         {status !== 'ended' && (
-          <Button kind="quiet" className="ml-auto" onClick={onHide} data-testid="voice-call-hide">Show chat</Button>
+          <div className="ml-auto flex items-center gap-1">
+            {onToggleChime && (
+              <Button kind="quiet" onClick={onToggleChime} aria-pressed={chime} data-testid="voice-call-chime">
+                {chime ? 'Ready sound on' : 'Ready sound off'}
+              </Button>
+            )}
+            <Button kind="quiet" onClick={onHide} data-testid="voice-call-hide">Show chat</Button>
+          </div>
         )}
       </div>
 

@@ -39,6 +39,8 @@ export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMot
   const muted = useVoiceCallStore((s) => s.call.muted);
   const error = useVoiceCallStore((s) => s.call.error);
   const since = useVoiceCallStore((s) => s.since);
+  const ready = useVoiceCallStore((s) => s.ready);
+  const chime = useVoiceCallStore((s) => s.chime);
   // While the call screen is up, everything behind it is inert: Tab stays on the screen.
   const screenUp = screen === 'shown' || screen === 'ended';
   useEffect(() => { onScreenChange?.(screenUp); }, [screenUp, onScreenChange]);
@@ -49,6 +51,9 @@ export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMot
     <CallScreen
       status={screen === 'ended' ? 'ended' : phase === 'starting' ? 'connecting' : mode === 'standby' ? 'standby' : 'active'}
       remote={remote}
+      gettingReady={phase === 'live' && !ready && mode !== 'standby'}
+      chime={chime}
+      onToggleChime={() => voiceCall.setChime(!chime)}
       micLive={micLive}
       muted={muted}
       onToggleMute={() => voiceCall.setMuted(!muted)}

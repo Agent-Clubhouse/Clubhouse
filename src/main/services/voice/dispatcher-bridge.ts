@@ -450,6 +450,7 @@ export class VoiceDispatcherBridge {
       progress: 0, nextProgressAt: this.now() + PROGRESS_FIRST_MS, work: null, tick: null,
     };
     this.queue.push(d);
+    this.log(NS, 'info', 'Voice delegation started', { meta: { delegationId: d.id, requestChars: request.length } });
     const checking = this.withNews(CHECKING_LINE);
     // News makes the checking line long: the first progress line waits a full gap, so it doesn't follow on its heels.
     if (checking !== CHECKING_LINE) d.nextProgressAt = this.now() + PROGRESS_GAP_MS;
@@ -618,7 +619,9 @@ export class VoiceDispatcherBridge {
     if (this.port.waitingOnPerson() !== 'dispatcher') {
       d.progress++;
       d.work = null;
-      this.speak(d, line, 'interim');
+      if (this.speak(d, line, 'interim')) {
+        this.log(NS, 'info', 'Voice progress line sent', { meta: { delegationId: d.id, chars: line.length } });
+      }
     }
     d.nextProgressAt = at + PROGRESS_GAP_MS;
     this.scheduleTick(d);
@@ -877,7 +880,10 @@ export class VoiceDispatcherBridge {
     this.queue.splice(index, 1);
     this.clearTimer(d.timer);
     this.clearTimer(d.tick);
-    this.speak(d, this.withNews(line), 'final');
+    const said = this.withNews(line);
+    if (this.speak(d, said, 'final')) {
+      this.log(NS, 'info', 'Voice answer returned', { meta: { delegationId: d.id, chars: said.length } });
+    }
   }
 
   private speak(d: Delegation, line: string, kind: VoiceAnswerKind): boolean {
