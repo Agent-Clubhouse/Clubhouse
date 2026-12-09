@@ -28,7 +28,7 @@
 //
 // Options (flag or environment variable):
 //   --fake-fixture <path>      CLUBHOUSE_FAKE_CLI_FIXTURE   fixture to replay (required)
-//   --fake-report <path>       CLUBHOUSE_FAKE_CLI_REPORT    JSON progress report, rewritten after every step
+//   --fake-report <path>       CLUBHOUSE_FAKE_CLI_REPORT    JSON progress report (see writeReport for when)
 //   --fake-speed <n>           CLUBHOUSE_FAKE_CLI_SPEED     timing multiplier; 0 (default) replays instantly, 1 is real time
 //   --fake-max-delay-ms <n>    CLUBHOUSE_FAKE_CLI_MAX_DELAY_MS  cap for any single recorded gap (default 2000)
 //   --fake-lenient             CLUBHOUSE_FAKE_CLI_LENIENT=1 skip client messages that don't match instead of failing
@@ -146,23 +146,37 @@ const scopedReport = opts.report
     : `${opts.report}.no-agent.json`
   : undefined;
 
+/** The report as last written to every destination, so an unchanged one isn't rewritten. */
+let published;
+
 /**
- * Rewrite the report atomically (temp file in the same directory, then
- * rename) so a test polling it never reads half a file. Windows refuses the
- * rename while a reader has the target open, so retry briefly.
+ * Publish the report if it changed. Writes are synchronous and slow on Windows,
+ * so not every line gets one: replay publishes before sending CLI lines, before
+ * waiting (for the client or a recorded gap), on a mismatch or an unexpected
+ * message, and on exit. The report never lags what a driver has read.
  */
 function writeReport() {
   if (!opts.report) return;
-  for (const file of [opts.report, scopedReport]) if (file) writeReportTo(file);
+  const json = JSON.stringify(report, null, 2);
+  if (json === published) return;
+  let written = true;
+  for (const file of [opts.report, scopedReport]) if (file && !writeReportTo(file, json)) written = false;
+  published = written ? json : undefined;
 }
-function writeReportTo(file) {
+
+/**
+ * Rewrite one report atomically (temp file in the same directory, then
+ * rename) so a test polling it never reads half a file. Windows refuses the
+ * rename while a reader has the target open, so retry briefly.
+ */
+function writeReportTo(file, json) {
   const reportTmp = `${file}.${process.pid}.tmp`;
   try {
-    writeFileSync(reportTmp, JSON.stringify(report, null, 2));
+    writeFileSync(reportTmp, json);
     for (let attempt = 0; ; attempt++) {
       try {
         renameSync(reportTmp, file);
-        return;
+        return true;
       } catch (err) {
         if (attempt >= 20) throw err;
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
@@ -170,6 +184,7 @@ function writeReportTo(file) {
     }
   } catch {
     // Reporting is best-effort; never let it break the replay.
+    return false;
   }
 }
 
@@ -335,6 +350,7 @@ async function replay() {
   async function nextClientMessage() {
     while (inbox.length === 0) {
       if (report.stdinClosed) return null;
+      writeReport();
       await new Promise((resolve) => { wake = resolve; });
     }
     return inbox.shift();
@@ -351,34 +367,58 @@ async function replay() {
   const sessionIds = new Map();
   let lastT;
 
-  for (const entry of entries) {
-    if (typeof entry.t === 'number') {
-      if (entry.from === 'cli' && opts.speed > 0 && lastT !== undefined) {
-        const gap = Math.min((entry.t - lastT) * opts.speed, opts.maxDelayMs);
-        if (gap > 0) await new Promise((resolve) => setTimeout(resolve, gap));
-      }
-      lastT = entry.t;
+  /** The recorded pause before a CLI line, scaled by --fake-speed. */
+  const gapBefore = (entry) => entry.from === 'cli' && opts.speed > 0 && lastT !== undefined && typeof entry.t === 'number'
+    ? Math.min((entry.t - lastT) * opts.speed, opts.maxDelayMs)
+    : 0;
+
+  const consume = (count) => {
+    report.consumed += count;
+    report.complete = report.consumed === report.total;
+  };
+
+  function send(entry) {
+    if ('msg' in entry) {
+      wire.write(remapSessionIds(remapCliMessage(protocol, entry.msg, idMap), sessionIds));
+    } else if ('raw' in entry) {
+      process.stdout.write(entry.raw + '\n');
+    } else if ('stderr' in entry) {
+      process.stderr.write(entry.stderr.endsWith('\n') ? entry.stderr : entry.stderr + '\n');
     }
+  }
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const gap = gapBefore(entry);
+    if (gap > 0) {
+      writeReport();
+      await new Promise((resolve) => setTimeout(resolve, gap));
+    }
+    if (typeof entry.t === 'number') lastT = entry.t;
 
     if (entry.from === 'client' || 'msg' in entry) await wire.ready();
 
     if (entry.from === 'cli') {
-      // Count the line before writing it: a driver may kill the CLI the
-      // moment it reads the last line, before this process gets another turn.
-      report.consumed++;
-      report.complete = report.consumed === report.total;
       if ('exit' in entry) {
+        consume(1);
         finish(entry.exit.code ?? 0);
         return;
       }
-      writeReport();
-      if ('msg' in entry) {
-        wire.write(remapSessionIds(remapCliMessage(protocol, entry.msg, idMap), sessionIds));
-      } else if ('raw' in entry) {
-        process.stdout.write(entry.raw + '\n');
-      } else if ('stderr' in entry) {
-        process.stderr.write(entry.stderr.endsWith('\n') ? entry.stderr : entry.stderr + '\n');
+      // The CLI lines that go out together, with no wait between them. A `msg`
+      // joins only a run that is already past wire.ready().
+      const run = [entry];
+      while (i + 1 < entries.length) {
+        const next = entries[i + 1];
+        if (next.from !== 'cli' || 'exit' in next || ('msg' in next && !('msg' in entry)) || gapBefore(next) > 0) break;
+        if (typeof next.t === 'number') lastT = next.t;
+        run.push(next);
+        i++;
       }
+      // Count the run before writing it: a driver may kill the CLI the moment
+      // it reads the last line, before this process gets another turn.
+      consume(run.length);
+      writeReport();
+      for (const line of run) send(line);
       continue;
     }
 
@@ -411,9 +451,7 @@ async function replay() {
       finish(MISMATCH_EXIT_CODE);
       return;
     }
-    report.consumed++;
-    report.complete = report.consumed === report.total;
-    writeReport();
+    consume(1);
   }
 
   await wire.ready();

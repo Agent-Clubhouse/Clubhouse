@@ -239,6 +239,46 @@ describe('fake-cli', () => {
     expect(r).toMatchObject({ complete: true, consumed: 5, total: 5, mismatch: null, argv: ['app-server'] });
   });
 
+  it('publishes one report for a run of CLI lines, before sending any of them', async () => {
+    const ticks = Array.from({ length: 20 }, (_, n) => ({ from: 'cli', msg: { method: 'tick', params: { n } } }));
+    const fixture = await writeFixture('burst.jsonl', [
+      header('codex-app-server'),
+      { from: 'client', msg: { id: 1, method: 'initialize' } },
+      ...ticks,
+      { from: 'client', msg: { method: 'initialized' } },
+    ]);
+    const report = path.join(tmp, 'report.json');
+    // Preloaded into the fake: logs, in order, each report it publishes and each line it sends.
+    const log = path.join(tmp, 'order.log');
+    const spy = path.join(tmp, 'spy.cjs');
+    await fs.promises.writeFile(spy, `
+      const fs = require('node:fs');
+      const note = (line) => fs.appendFileSync(${JSON.stringify(log)}, line + '\\n');
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (to === ${JSON.stringify(report)}) note(JSON.parse(fs.readFileSync(to, 'utf8')).consumed);
+      };
+      require('node:module').syncBuiltinESMExports();
+      const write = process.stdout.write.bind(process.stdout);
+      process.stdout.write = (chunk, ...rest) => {
+        if (String(chunk).includes('"tick"')) note('sent');
+        return write(chunk, ...rest);
+      };
+    `);
+
+    const out = await run(['--require', spy, FAKE_CLI, '--fake-fixture', fixture, '--fake-report', report], [
+      { id: 1, method: 'initialize' },
+      { method: 'initialized' },
+    ]);
+
+    expect(out.code).toBe(0);
+    const order = (await fs.promises.readFile(log, 'utf8')).trim().split('\n');
+    expect(order.slice(0, 22)).toEqual(['0', '21', ...Array<string>(20).fill('sent')]);
+    // What follows is the last client line, stdin closing and the exit.
+    expect(new Set(order.slice(22))).toEqual(new Set(['22']));
+  });
+
   it('exits 3 with a diagnostic when the client sends something else', async () => {
     const fixture = await echo();
     const out = await run([FAKE_CLI, '--fake-fixture', fixture], [{ id: 1, method: 'thread/start' }]);

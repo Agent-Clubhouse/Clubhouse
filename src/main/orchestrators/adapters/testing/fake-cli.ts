@@ -40,7 +40,10 @@ export function fakeCliAgentReportPath(reportPath: string, agentId: string | nul
   return `${reportPath}.agent-${createHash('sha256').update(agentId).digest('hex')}.json`;
 }
 
-/** Progress report the fake CLI rewrites after every replayed line. */
+/**
+ * The fake CLI's progress report. It is written before CLI lines go out and
+ * before the fake waits, so it can run ahead of a driver but never behind it.
+ */
 export interface FakeCliReport {
   /** The fake's own process id (under a Windows .cmd shim, not the cmd.exe one). */
   pid: number;
