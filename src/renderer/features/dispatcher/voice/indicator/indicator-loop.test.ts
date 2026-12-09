@@ -140,3 +140,128 @@ describe('watching the device pixel ratio (review LOW-4)', () => {
     expect(h.measure).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('one bad frame never stops the loop (#5365)', () => {
+  function crank(opts: { draw?: () => void; props?: () => IndicatorProps; onFrameError?: (e: unknown) => void }) {
+    const pending = new Map<number, (now: number) => void>();
+    let next = 1;
+    let now = 0;
+    const scene: LoopScene = { layout: { bars: 9 }, profile: Array(9).fill(1) };
+    const loop = createIndicatorLoop({
+      requestFrame: (cb) => { const id = next++; pending.set(id, cb); return id; },
+      cancelFrame: (id) => { pending.delete(id); },
+      measure: () => scene,
+      draw: opts.draw ?? (() => {}),
+      props: opts.props ?? (() => props),
+      onFrameError: opts.onFrameError,
+    });
+    const frame = (ms = 1000 / 60) => {
+      now += ms;
+      const cbs = [...pending.values()];
+      pending.clear();
+      for (const cb of cbs) cb(now);
+    };
+    return { loop, frame, pending };
+  }
+
+  it('keeps requesting frames after a draw throws, and reports only the first failure', () => {
+    let calls = 0;
+    const onFrameError = vi.fn();
+    const h = crank({
+      draw: () => { calls++; if (calls === 3 || calls === 5) throw new Error('bad frame'); },
+      onFrameError,
+    });
+    h.loop.resize();
+    for (let i = 0; i < 10; i++) h.frame();
+    expect(calls).toBe(10);
+    expect(h.pending.size).toBe(1);
+    expect(h.loop.running).toBe(true);
+    expect(onFrameError).toHaveBeenCalledTimes(1);
+    expect(onFrameError.mock.calls[0][0]).toBeInstanceOf(Error);
+  });
+
+  it('keeps going when props() itself throws, and when the error reporter throws', () => {
+    let n = 0;
+    const h = crank({
+      props: () => { n++; if (n === 4) throw new Error('props'); return props; },
+      onFrameError: () => { throw new Error('reporter'); },
+    });
+    h.loop.resize();
+    const before = h.loop.clock.realClock;
+    for (let i = 0; i < 20; i++) h.frame();
+    expect(h.pending.size).toBe(1);
+    expect(h.loop.clock.realClock).toBeGreaterThan(before);
+  });
+
+  it('a throwing loop still stops on hide and restarts on show (running is never stuck)', () => {
+    const h = crank({ draw: () => { throw new Error('always'); } });
+    h.loop.resize();
+    h.frame(); h.frame();
+    h.loop.setHidden(true);
+    expect(h.loop.running).toBe(false);
+    expect(h.pending.size).toBe(0);
+    h.loop.setHidden(false);
+    expect(h.loop.running).toBe(true);
+    expect(h.pending.size).toBe(1);
+  });
+
+  it('does not request a stray frame when disposed from inside a frame', () => {
+    let dispose = () => {};
+    const h = crank({ draw: () => dispose() });
+    dispose = () => h.loop.dispose();
+    h.loop.resize();
+    h.frame(); h.frame();
+    expect(h.pending.size).toBe(0);
+  });
+
+  it('keeps exactly one frame pending when the error callback hides and shows the loop, and draws nothing after dispose', () => {
+    let hideShow = () => {};
+    const draw = vi.fn(() => { throw new Error('bad frame'); });
+    const h = crank({ draw, onFrameError: () => hideShow() });
+    hideShow = () => { h.loop.setHidden(true); h.loop.setHidden(false); };
+    h.loop.resize();
+    h.frame();
+    expect(h.pending.size).toBe(1);
+    h.frame(); h.frame();
+    expect(h.pending.size).toBe(1);
+    h.loop.dispose();
+    expect(h.pending.size).toBe(0);
+    const drawn = draw.mock.calls.length;
+    h.frame(); h.frame();
+    expect(draw).toHaveBeenCalledTimes(drawn);
+  });
+
+  it('a frame that was already handed out does nothing once the loop stopped', () => {
+    const draw = vi.fn();
+    const pending: Array<(now: number) => void> = [];
+    const loop = createIndicatorLoop({
+      // A host whose cancel can't reach a callback already in flight.
+      requestFrame: (cb) => { pending.push(cb); return pending.length; },
+      cancelFrame: () => {},
+      measure: () => ({ layout: { bars: 9 }, profile: Array(9).fill(1) }),
+      draw,
+      props: () => props,
+    });
+    loop.resize();
+    loop.dispose();
+    for (const cb of pending.splice(0)) cb(16);
+    expect(draw).not.toHaveBeenCalled();
+    expect(pending).toHaveLength(0);
+  });
+
+  it('reads an unknown state as idle, so the phases keep advancing for minutes', () => {
+    const odd = { ...props, state: 'responding' as unknown as IndicatorProps['state'] };
+    const h = crank({ props: () => odd });
+    h.loop.resize();
+    h.frame();
+    let last = h.loop.clock.orbitPhase;
+    // Three minutes at 60 fps: long enough for an all-zero weight vector to have underflowed before the fix.
+    for (let s = 0; s < 180; s++) {
+      for (let f = 0; f < 60; f++) h.frame();
+      expect(h.loop.clock.orbitPhase).toBeGreaterThan(last);
+      expect(h.loop.clock.weights.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9);
+      last = h.loop.clock.orbitPhase;
+    }
+    expect(h.loop.clock.weights[0]).toBeCloseTo(1, 9);
+  });
+});
