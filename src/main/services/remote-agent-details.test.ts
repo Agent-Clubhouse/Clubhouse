@@ -1,5 +1,6 @@
 import { fixtureBindingPage, fixtureSourcePage, fixtureDirectionPage, fixturePeerMetadata } from './connection-card-fixtures.qa';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -625,6 +626,23 @@ describe('host selected-agent Details projections', () => {
     expect(value.cards.find((c) => c.id === 'connections')).toMatchObject({ state: 'ok', rows: [], summary: '0 known directions' });
     expect(value.cards.find((c) => c.id === 'canvases')).toMatchObject({ state: 'ok', omitted: 12 });
     expect(JSON.stringify(value)).not.toContain('PRIVATE_ERROR');
+  });
+  it.each([
+    { kind: 'reworded missing', error: new AgentConfigTargetNotFoundError('PRIVATE different missing-agent wording'), status: 404, code: 'agent_not_found' },
+    { kind: 'ordinary wording lookalike', error: new Error('No registered agent matches that reference.'), status: 500, code: 'agent_inventory_unreadable' },
+    { kind: 'unreadable inventory', error: new Error('PRIVATE inventory failure'), status: 500, code: 'agent_inventory_unreadable' },
+  ])('classifies $kind by lookup type without exposing its wording', async ({ error, status, code }) => {
+    m.target.mockRejectedValueOnce(error);
+    const response = await readRemoteAgentDetails('a1', () => true);
+    expect(response).toEqual({ status, body: { error: code } });
+    expect(JSON.stringify(response)).not.toContain(error.message);
+    expect(m.provider).not.toHaveBeenCalled();
+  });
+  it('prioritizes revocation over a reworded missing-agent lookup', async () => {
+    let allowed = true;
+    m.target.mockImplementationOnce(async () => { allowed = false; throw new AgentConfigTargetNotFoundError('PRIVATE changed wording'); });
+    expect(await readRemoteAgentDetails('a1', () => allowed)).toEqual({ status: 403, body: { error: 'details_read_refused' } });
+    expect(m.provider).not.toHaveBeenCalled();
   });
   it('rejects aliases/deleted agents and rechecks authority after awaited work', async () => {
     m.target.mockResolvedValueOnce({ agent: { ...agent(), id: 'other' }, project });
