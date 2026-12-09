@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { emptyUsageTotals } from '../../../shared/dispatcher-usage';
 import type { RemoteAppSetting, RemoteAppSettings } from '../../../shared/remote-app-settings';
+import { RemoteUsageSettingsView } from './RemoteSettingsPages';
+import type { UsageSummary } from '../../../shared/usage-summary';
 import { MainContentView } from '../../panels/MainContentView';
 import { SettingsNav } from '../../chrome/sidebar/SettingsNav';
 import { useUIStore } from '../../stores/uiStore';
@@ -903,7 +905,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
 
     await screen.findByTestId('remote-usage-settings');
     await waitFor(() => expect(window.clubhouse.annexClient.appGetUsageSummary).toHaveBeenCalledWith('fp-mini', 1, undefined));
-    expect(await screen.findByText('Claude Code')).toBeInTheDocument();
+    expect(await screen.findByTestId('usage-quota-claude-code')).toHaveTextContent('Claude Code');
 
     fireEvent.click(screen.getByRole('button', { name: 'Last 7 days' }));
     await waitFor(() => expect(window.clubhouse.annexClient.appGetUsageSummary).toHaveBeenCalledWith('fp-mini', 7, undefined));
@@ -1357,5 +1359,101 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     expect(window.clubhouse.annexClient.appSaveTelemetryAzure).toHaveBeenCalledTimes(1);
 
     view.unmount();
+  });
+});
+
+
+describe('remote plan limits (#4674)', () => {
+  const props = { satelliteId: 'one', fingerprint: 'fp-one', hostName: 'Computer one', connected: true, generation: 1 };
+  const summary = (used = 40): UsageSummary => ({
+    days: 1, since: '2026-12-09', roles: [], otherProviders: [], noLines: true, linesRecorded: true,
+    providers: [{ id: 'codex-cli', name: 'Codex', quotaKind: 'reader', quota: {
+      state: 'known', source: 'cli_query', asOf: new Date(Date.now() - 3 * 3_600_000 - 5_000).toISOString(),
+      weekly: { usedPercent: used, resetsAt: new Date(Date.now() + 2 * 86_400_000).toISOString() },
+      fiveHour: { usedPercent: 10, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+    }, projections: { weekly: [{ lookback: '2h', newestAt: Date.now(), outcome: 'left', leftPercent: 15 }] } }],
+  });
+  const row = () => screen.getByTestId('usage-quota-codex-cli');
+  const refresh = () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+  it('renders the host percentages, reset times, pace and projections as accessible bars', async () => {
+    const data = summary();
+    data.providers.push({ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: {
+      state: 'known', source: 'cli_query', asOf: new Date().toISOString(),
+      buckets: [{ group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 75, resetsAt: new Date(Date.now() + 86_400_000).toISOString() }],
+    } });
+    window.clubhouse.annexClient.appGetUsageSummary = vi.fn(async () => data);
+    render(<RemoteUsageSettingsView {...props} />);
+    expect(await screen.findByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '60');
+    expect(screen.getByRole('meter', { name: 'Codex 5-hour limit' })).toHaveAttribute('aria-valuenow', '90');
+    expect(row()).toHaveTextContent('as of 3h ago');
+    expect(row()).toHaveTextContent(/Resets/);
+    expect(row()).toHaveTextContent(/Even pace/);
+    expect(row()).toHaveTextContent(/15% left at reset/);
+    const agy = screen.getByTestId('usage-quota-antigravity-cli');
+    expect(within(agy).getByRole('meter')).toHaveAttribute('aria-valuenow', '25');
+    expect(agy).toHaveTextContent('Gemini Models');
+  });
+
+  it('keeps dated visible bars after unknown and rejected refreshes, then replaces them on recovery', async () => {
+    const failed: UsageSummary = { ...summary(), providers: [{ id: 'codex-cli', name: 'Codex', quotaKind: 'reader', quota: { state: 'unknown', unknownReason: 'read_failed', source: 'cli_query', asOf: null } }] };
+    const read = vi.fn().mockResolvedValueOnce(summary()).mockResolvedValueOnce(failed).mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(summary(20));
+    window.clubhouse.annexClient.appGetUsageSummary = read;
+    render(<RemoteUsageSettingsView {...props} />);
+    await screen.findByRole('meter', { name: 'Codex weekly limit' });
+    refresh();
+    await waitFor(() => expect(row()).toHaveTextContent('couldn’t refresh'));
+    expect(row()).toHaveTextContent('60% remaining');
+    expect(row()).toHaveTextContent('as of 3h ago');
+    expect(read).toHaveBeenLastCalledWith('fp-one', 1, { refreshQuota: true });
+    refresh();
+    await screen.findByRole('alert');
+    expect(row()).toHaveTextContent('60% remaining');
+    refresh();
+    await waitFor(() => expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '80'));
+    expect(row()).not.toHaveTextContent('couldn’t refresh');
+  });
+
+  it('keeps a failed-refresh warning when a period change returns the old cached reading', async () => {
+    const data = summary();
+    const failed: UsageSummary = { ...data, providers: [{ id: 'codex-cli', name: 'Codex', quotaKind: 'reader', quota: { state: 'unknown', unknownReason: 'read_failed', source: 'cli_query', asOf: null } }] };
+    window.clubhouse.annexClient.appGetUsageSummary = vi.fn().mockResolvedValueOnce(data).mockResolvedValueOnce(failed).mockResolvedValueOnce(data);
+    render(<RemoteUsageSettingsView {...props} />);
+    await screen.findByRole('meter', { name: 'Codex weekly limit' });
+    refresh();
+    await waitFor(() => expect(row()).toHaveTextContent('couldn’t refresh'));
+    fireEvent.click(screen.getByRole('button', { name: 'Last 7 days' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appGetUsageSummary).toHaveBeenLastCalledWith('fp-one', 7, undefined));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    expect(row()).toHaveTextContent('60% remaining');
+    expect(row()).toHaveTextContent('couldn’t refresh');
+  });
+
+  it('clears the old host bars immediately and ignores its late refresh reply', async () => {
+    let oldReply!: (value: UsageSummary) => void;
+    let newReply!: (value: UsageSummary) => void;
+    window.clubhouse.annexClient.appGetUsageSummary = vi.fn().mockResolvedValueOnce(summary())
+      .mockImplementationOnce(() => new Promise<UsageSummary>((resolve) => { oldReply = resolve; }))
+      .mockImplementationOnce(() => new Promise<UsageSummary>((resolve) => { newReply = resolve; }));
+    const view = render(<RemoteUsageSettingsView {...props} />);
+    await screen.findByRole('meter', { name: 'Codex weekly limit' });
+    refresh();
+    await waitFor(() => expect(oldReply).toBeTypeOf('function'));
+    view.rerender(<RemoteUsageSettingsView {...props} satelliteId="two" fingerprint="fp-two" hostName="Computer two" />);
+    expect(screen.queryByRole('meter')).toBeNull();
+    await waitFor(() => expect(newReply).toBeTypeOf('function'));
+    await act(async () => { oldReply(summary(5)); });
+    expect(screen.queryByRole('meter')).toBeNull();
+    await act(async () => { newReply(summary(80)); });
+    expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '20');
+  });
+
+  it('leaves an older host with missing quota windows explicitly unknown', async () => {
+    window.clubhouse.annexClient.appGetUsageSummary = vi.fn(async () => ({ ...summary(), providers: [{ id: 'codex-cli', name: 'Codex', quotaKind: 'reader' as const }] }));
+    render(<RemoteUsageSettingsView {...props} />);
+    await waitFor(() => expect(window.clubhouse.annexClient.appGetUsageSummary).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    expect(row()).toHaveTextContent('unknown');
+    expect(screen.queryByRole('meter')).toBeNull();
   });
 });
