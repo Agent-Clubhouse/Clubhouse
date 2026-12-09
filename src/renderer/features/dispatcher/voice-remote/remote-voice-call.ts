@@ -172,13 +172,13 @@ export class RemoteVoiceCall {
       if (peer.connectionState === 'disconnected' || peer.connectionState === 'failed' || peer.connectionState === 'closed') {
         this.stopDrain();
       }
-      if (peer.connectionState === 'failed' && this.state.phase === 'live') {
+      if (peer.connectionState === 'failed') {
         if (this.endingSessionId !== null && this.endingSessionId === this.sessionId) {
           // Goodbye already began: the hang-up stands, so don't attempt a resume.
           this.end({ tellHost: true, error: remoteVoiceEndedMessage('hangup', this.who()), code: null });
           return;
         }
-        void this.reconnect(generation);
+        if (this.state.phase === 'live') void this.reconnect(generation);
       }
     };
     for (const track of this.stream?.getAudioTracks() ?? []) peer.addTrack(track, this.stream!);
@@ -206,11 +206,20 @@ export class RemoteVoiceCall {
         if (current()) this.set({ phase: 'live' });
         return;
       }
+      if (this.endingSessionId === sessionId) {
+        this.end({ tellHost: true, error: remoteVoiceEndedMessage('hangup', this.who()), code: null });
+        return;
+      }
       if (restarted.code !== 'renegotiate_unsupported') { this.fail(restarted.code === 'session_gone' ? 'session_gone' : 'renegotiate_unsupported'); return; }
       await this.resume(generation, sessionId);
     } catch {
       // telemetry-exempt: the person is told the call lost its connection.
-      if (current()) this.fail('renegotiate_unsupported');
+      if (!current()) return;
+      if (this.endingSessionId === sessionId) {
+        this.end({ tellHost: true, error: remoteVoiceEndedMessage('hangup', this.who()), code: null });
+      } else {
+        this.fail('renegotiate_unsupported');
+      }
     }
   }
 
@@ -327,9 +336,9 @@ export class RemoteVoiceCall {
   }
 
   private beginDrain(sessionId: string): void {
-    if (this.sessionId !== sessionId || this.drainedSessionId === sessionId) return;
-    if (this.state.phase !== 'live' || this.isOnHold() || this.isPeerDropped()) return;
+    if (this.sessionId !== sessionId) return;
     this.endingSessionId = sessionId;
+    if (this.drainedSessionId === sessionId || this.state.phase !== 'live' || this.isOnHold() || this.isPeerDropped()) return;
     if (!this.state.remote || this.drainWatch) return;
     this.drainWatch = watchPlaybackDrain(
       this.state.remote,

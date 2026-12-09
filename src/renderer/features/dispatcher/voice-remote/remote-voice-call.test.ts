@@ -546,4 +546,76 @@ describe('goodbye playback drain on paired desktop calls (#5281)', () => {
     meter.step(DRAIN_SILENCE_MS * 3);
     expect(frames).toHaveLength(1);
   });
+
+  it('voice.ending while peer is disconnected or reconnecting followed by failed shows ended, attempts no resume, and sends no drained beat', async () => {
+    // Case 1: peer is 'disconnected' when voice.ending arrives, then transitions to 'failed'.
+    const disc = wiredCaller();
+    const discStartSpy = vi.spyOn(disc.host.deps, 'start');
+    const discRestartSpy = vi.spyOn(disc.host.deps, 'restart');
+    await connected(disc.host);
+    disc.host.peers[0].ontrack?.({ streams: [new FakeStream()] });
+    disc.host.peers[0].connectionState = 'disconnected';
+    disc.host.peers[0].onconnectionstatechange?.();
+
+    disc.main.receive(MACHINE, 'voice.ending', { type: 'voice.ending', sessionId: SID });
+    disc.host.peers[0].fail();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(disc.host.call.getState()).toMatchObject({ phase: 'idle', error: 'Tael ended the call.', code: null });
+    expect(discStartSpy).toHaveBeenCalledTimes(1);
+    expect(discRestartSpy).not.toHaveBeenCalled();
+    disc.meter.setAmplitude(0);
+    disc.meter.step(DRAIN_SILENCE_MS * 3);
+    expect(disc.frames).toHaveLength(1);
+    expect(disc.frames.some((f) => (f.frame as { playbackDrained?: unknown }).playbackDrained)).toBe(false);
+
+    // Case 2: call is in 'reconnecting' (ICE restart in flight) when voice.ending arrives, then 'failed' fires.
+    const reconn = wiredCaller();
+    const reconnStartSpy = vi.spyOn(reconn.host.deps, 'start');
+    let resolveRestart!: (r: RemoteVoiceRestartResult) => void;
+    reconn.host.deps.restart = vi.fn(() => new Promise<RemoteVoiceRestartResult>((r) => { resolveRestart = r; }));
+    await connected(reconn.host);
+    reconn.host.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    // Enter 'reconnecting' via an initial failure before voice.ending.
+    reconn.host.peers[0].fail();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconn.host.call.getState().phase).toBe('reconnecting');
+    expect(reconnStartSpy).toHaveBeenCalledTimes(1);
+
+    // voice.ending arrives while reconnecting, then 'failed' fires on the peer.
+    reconn.main.receive(MACHINE, 'voice.ending', { type: 'voice.ending', sessionId: SID });
+    reconn.host.peers[0].fail();
+    resolveRestart({ ok: false, code: 'renegotiate_unsupported' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reconn.host.call.getState()).toMatchObject({ phase: 'idle', error: 'Tael ended the call.', code: null });
+    expect(reconnStartSpy).toHaveBeenCalledTimes(1);
+    reconn.meter.setAmplitude(0);
+    reconn.meter.step(DRAIN_SILENCE_MS * 3);
+    expect(reconn.frames).toHaveLength(1);
+    expect(reconn.frames.some((f) => (f.frame as { playbackDrained?: unknown }).playbackDrained)).toBe(false);
+
+    // Case 3: call is in 'reconnecting' when voice.ending arrives, and ICE restart answers renegotiate_unsupported.
+    const reconnRefused = wiredCaller();
+    const reconnRefusedStartSpy = vi.spyOn(reconnRefused.host.deps, 'start');
+    let resolveRefusedRestart!: (r: RemoteVoiceRestartResult) => void;
+    reconnRefused.host.deps.restart = vi.fn(() => new Promise<RemoteVoiceRestartResult>((r) => { resolveRefusedRestart = r; }));
+    await connected(reconnRefused.host);
+    reconnRefused.host.peers[0].ontrack?.({ streams: [new FakeStream()] });
+    reconnRefused.host.peers[0].fail();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconnRefused.host.call.getState().phase).toBe('reconnecting');
+
+    reconnRefused.main.receive(MACHINE, 'voice.ending', { type: 'voice.ending', sessionId: SID });
+    resolveRefusedRestart({ ok: false, code: 'renegotiate_unsupported' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reconnRefused.host.call.getState()).toMatchObject({ phase: 'idle', error: 'Tael ended the call.', code: null });
+    expect(reconnRefusedStartSpy).toHaveBeenCalledTimes(1);
+    reconnRefused.meter.setAmplitude(0);
+    reconnRefused.meter.step(DRAIN_SILENCE_MS * 3);
+    expect(reconnRefused.frames).toHaveLength(1);
+    expect(reconnRefused.frames.some((f) => (f.frame as { playbackDrained?: unknown }).playbackDrained)).toBe(false);
+  });
 });
