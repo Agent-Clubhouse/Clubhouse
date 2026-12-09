@@ -56,6 +56,33 @@ import { getWelcomeTourState, saveWelcomeTourState } from '../services/welcome-t
 import type { WelcomeTourState } from '../../shared/welcome-tour';
 import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
 
+/**
+ * What follows a saved experimental flag, however it was saved (the Settings
+ * window, or an approved MCP tool): the Dispatcher follows its flag, voice ends
+ * if it or the Dispatcher was turned off, paired-device calls are checked, and
+ * open windows show or hide voice. The save is committed by then, so a
+ * follow-up that fails is logged, not thrown, and doesn't stop the ones after it.
+ */
+export async function runExperimentalSettingsFollowUps(): Promise<void> {
+  const followUp = async (name: string, run: () => unknown) => {
+    try {
+      await run();
+    } catch (err) {
+      appLog('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
+        meta: { followUp: name, errorType: err instanceof Error ? err.name : typeof err },
+      });
+    }
+  };
+  // A saved `dispatcher` may have flipped: create it, or stop it (#2535).
+  // Loaded on use: the service pulls in the agent system.
+  await followUp('dispatcher', async () => (await import('../services/dispatcher/dispatcher-service')).onExperimentalSettingsChanged());
+  // Voice ends if its flag or the Dispatcher was turned off, and open windows show or hide it.
+  await followUp('voice', async () => (await import('../services/voice/voice-session-service')).onVoiceSettingsChanged());
+  // Paired-device calls are checked now too: "Allow calls from paired devices" may have been turned off.
+  await followUp('voice-paired', async () => (await import('../services/annex-voice-lifecycle')).recheckAnnexVoice());
+  await followUp('voice-flag', () => broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED, experimentalSettings.getSettings()[VOICE_DISPATCHER_FLAG] === true));
+}
+
 export function registerAppHandlers(): void {
   ipcMain.handle(IPC.APP.OPEN_EXTERNAL_URL, withHostValidatedArgs(
     [stringArg()],
@@ -497,25 +524,8 @@ export function registerAppHandlers(): void {
     async (_event, settings) => {
       await experimentalSettings.saveSettings(settings);
       settingsChanged('experimental');
-      // The save is committed. A follow-up that fails is logged, not thrown, so it
-      // doesn't read as a failed save or stop the ones after it.
-      const followUp = async (name: string, run: () => unknown) => {
-        try {
-          await run();
-        } catch (err) {
-          appLog('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
-            meta: { followUp: name, errorType: err instanceof Error ? err.name : typeof err },
-          });
-        }
-      };
-      // A saved `dispatcher` may have flipped: create it, or stop it (#2535).
-      // Loaded on use: the service pulls in the agent system.
-      await followUp('dispatcher', async () => (await import('../services/dispatcher/dispatcher-service')).onExperimentalSettingsChanged());
-      // Voice ends if its flag or the Dispatcher was turned off, and open windows show or hide it.
-      await followUp('voice', async () => (await import('../services/voice/voice-session-service')).onVoiceSettingsChanged());
-      // Paired-device calls are checked now too: "Allow calls from paired devices" may have been turned off.
-      await followUp('voice-paired', async () => (await import('../services/annex-voice-lifecycle')).recheckAnnexVoice());
-      await followUp('voice-flag', () => broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED, experimentalSettings.getSettings()[VOICE_DISPATCHER_FLAG] === true));
+      // The save is committed: a follow-up that fails is logged, not thrown.
+      await runExperimentalSettingsFollowUps();
     }, IPC.APP.SAVE_EXPERIMENTAL_SETTINGS,
   ));
 
