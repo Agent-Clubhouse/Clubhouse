@@ -16,7 +16,10 @@ import { createClock, oneHot, stepClock, type IndicatorClock, type IndicatorProp
 import { drawFrameV3, sceneForV3, type SceneV3 } from './CosmicIndicatorV3';
 import { createMorphState, stepMorphState, type MorphState } from './indicator-v3-state';
 
-const FPS = 60;
+// Sample the real draw path without rendering every display frame: 83 ms is
+// below stepClock's 140 ms clamp, so the same simulated streams still advance.
+// The clock-only loop test separately checks three minutes at 60 fps.
+const FPS = 12;
 const FRAME_MS = 1000 / FPS;
 
 /** A canvas context that accepts every call the frame path makes and draws nothing. */
@@ -71,7 +74,7 @@ function v3Harness(stream: (ms: number) => CallFrame, opts: { arc?: () => void; 
     },
     props: () => {
       const f = stream(now);
-      const state = f.state !== undefined ? f.state : callIndicatorState(f.status, f.speaking);
+      const state = 'state' in f ? f.state : callIndicatorState(f.status, f.speaking);
       return {
         state: state as IndicatorProps['state'],
         muted: false,
@@ -162,14 +165,15 @@ describe('Cosmic V3 keeps animating on any backend stream (#5365)', () => {
   });
 
   it('a frame that throws mid-call is reported once and the next frames still draw and move', () => {
-    let arcs = 0;
+    let failures = 0;
     const onFrameError = vi.fn();
-    const h = v3Harness(() => ({ status: 'active', speaking: false, level: 0 }), {
-      // Two arcs, on two different frames, throw as a canvas IndexSizeError would.
-      arc: () => { arcs++; if (arcs === 50_000 || arcs === 200_000) throw new Error('IndexSizeError'); },
+    const h: ReturnType<typeof v3Harness> = v3Harness(() => ({ status: 'active', speaking: false, level: 0 }), {
+      // Fail the first arc on two different frames, independent of the mote count.
+      arc: () => { if (h.draws() === 3 || h.draws() === 7) { failures++; throw new Error('IndexSizeError'); } },
       onFrameError,
     });
     watchdog(h, 10);
+    expect(failures).toBe(2);
     expect(onFrameError).toHaveBeenCalledTimes(1);
   });
 
