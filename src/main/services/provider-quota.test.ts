@@ -347,7 +347,7 @@ describe('watchSessionQuota', () => {
     const read = vi.fn(async () => reading(10));
     W.read = read;
     await readProviderQuota('claude-code');
-    usage([{ window: 'week', utilization: 0.97, resetsAt: NOW + 5000 }]);
+    usage([{ window: 'week', utilization: 0.97, resetsAt: NOW + 3 * 86_400_000 }]);
     await settle();
     expect(await readProviderQuota('claude-code')).toMatchObject({ state: 'near_limit', source: 'session_event', weekly: { usedPercent: 97 } });
     expect(read).toHaveBeenCalledTimes(1);
@@ -379,6 +379,85 @@ describe('watchSessionQuota', () => {
     usage([{ window: 'week', utilization: 1 }], 'nobody');
     await settle();
     expect(await readProviderQuota('claude-code')).toMatchObject({ state: 'known', weekly: { usedPercent: 10 } });
+  });
+});
+
+describe('session readings across a quota reset (#5294)', () => {
+  const OLD_RESET = 1_797_180_003_000;
+  const NEW_RESET = 1_797_390_523_000;
+  const BEFORE = Date.parse('2026-12-09T02:31:38.184Z');
+  const AFTER = Date.parse('2026-12-09T03:14:46.419Z');
+  const usage = (limits: unknown[]) => W.chat!({ type: 'usage', agentId: 'a1', data: { scope: 'session', limits } });
+  const week = (utilization: number | undefined, resetsAt: number | undefined, extra: object = {}) =>
+    ({ window: 'week', ...(utilization !== undefined && { utilization }), ...(resetsAt !== undefined && { resetsAt }), ...extra });
+  const readOld = async (usedPercent: number, extra: object = { limitReached: true }) => {
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent, resetsAt: OLD_RESET, asOf: Date.now(), ...extra }] });
+    await readProviderQuota('claude-code');
+  };
+
+  beforeEach(() => {
+    vi.setSystemTime(BEFORE);
+    watchSessionQuota();
+    W.registrations.set('a1', { projectPath: '/p', orchestrator: 'claude-code' });
+  });
+
+  it('does not carry the old window\'s reached limit onto a new window at 0%', async () => {
+    await readOld(100);
+    vi.setSystemTime(AFTER);
+    usage([week(0, NEW_RESET)]);
+    const view = peekProviderQuota('claude-code');
+    expect(view).toMatchObject({ state: 'known', source: 'session_event', limitingWindow: 'weekly', weekly: { usedPercent: 0, resetsAt: new Date(NEW_RESET).toISOString() } });
+    expect(view.weekly).not.toHaveProperty('limitReached');
+  });
+
+  it('ignores a session still reporting the window from before the reset', async () => {
+    await readOld(100);
+    vi.setSystemTime(AFTER);
+    usage([week(0, NEW_RESET)]);
+    const signals: ProviderQuotaSignal[] = [];
+    const off = onProviderQuotaSignal((signal) => signals.push(signal));
+    usage([week(1, OLD_RESET, { status: 'exceeded' })]);
+    off();
+    expect(signals).toEqual([]);
+    expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'known', weekly: { usedPercent: 0, resetsAt: new Date(NEW_RESET).toISOString() } });
+  });
+
+  it('carries no percent or flag into a new window the session gives no percent for', async () => {
+    await readOld(100);
+    vi.setSystemTime(AFTER);
+    usage([week(undefined, NEW_RESET)]);
+    expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'unknown', weekly: { usedPercent: null } });
+  });
+
+  it('drops the flag when the same window\'s percent falls well below the threshold', async () => {
+    await readOld(100);
+    usage([week(0, OLD_RESET)]);
+    expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'known' });
+  });
+
+  it('keeps the flag within a window that is still full', async () => {
+    await readOld(100);
+    usage([week(1, OLD_RESET + 1000)]);
+    expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'exhausted' });
+  });
+
+  it('keeps a flag the provider set while the percent already showed room', async () => {
+    await readOld(10);
+    usage([week(0.1, OLD_RESET)]);
+    expect(peekProviderQuota('claude-code')).toMatchObject({ state: 'exhausted' });
+  });
+
+  it('lets Auto recheck and clear a quota cooldown once a session shows the new window', async () => {
+    await readOld(100);
+    vi.setSystemTime(BEFORE + 1);
+    await noteProviderFailure('claude-code', 'quota');
+    vi.setSystemTime(BEFORE + QUOTA_COOLDOWN_RECHECK_MS);
+    await recheckProviderQuotaCooldown('claude-code');
+    vi.setSystemTime(BEFORE + QUOTA_COOLDOWN_RECHECK_MS + 1);
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 0, resetsAt: NEW_RESET, asOf: Date.now() }] });
+    usage([week(0, NEW_RESET)]);
+    vi.setSystemTime(BEFORE + 2 * QUOTA_COOLDOWN_RECHECK_MS + 1);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toMatchObject({ coolingDown: false });
   });
 });
 
