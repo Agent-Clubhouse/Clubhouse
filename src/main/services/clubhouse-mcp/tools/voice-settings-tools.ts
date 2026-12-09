@@ -15,11 +15,15 @@ import {
   validateVoiceControlChange,
 } from '../../voice-control-settings';
 import { askFirst, describeCallsForAsk } from '../ask-first';
-import { checkToolGrant } from '../grant-check';
+import { checkToolGrant, type AskedAction } from '../grant-check';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 
 const WRITE_GRANT = { actions: ['settings.app.write'], target: 'app', askHandledByTool: true } as const;
+/** The write found the grant tightened to Ask first, with no approval for this call. */
+class ApprovalNeeded extends Error {}
+/** The grant as it stands now: Ask first is reported, not left out. */
+const CURRENT_GRANT = { actions: ['settings.app.write'], target: 'app' } as const;
 const text = (message: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: message }], ...(isError && { isError: true }) });
 
 function describeChange(args: Record<string, unknown>): string {
@@ -59,18 +63,40 @@ export function registerVoiceSettingsTools(): void {
   }, async (agentId, args) => {
     try {
       const change = validateVoiceControlChange(args);
-      const check = checkToolGrant(agentId, { actions: ['settings.app.write'], target: 'app' }, args);
+      let approved = false;
+      const check = checkToolGrant(agentId, CURRENT_GRANT, args);
       if (check.ok === false) {
         if (check.reason !== 'ask_first') return text(check.message, true);
         const approval = await askFirst(agentId, 'update_voice_settings', args, check.asks);
         if (approval.kind === 'asked') return text(approval.text);
+        approved = true;
       }
+      // The grant can tighten while this call waits behind another write, so
+      // it is checked again when the write runs, with Ask first counted. It
+      // passes only for an approval this call actually has; with none the
+      // person is asked now, and the call applies once they answer.
+      let asks: AskedAction[] = [];
       const assertAuthorized = () => {
         validateVoiceControlChange(args);
-        const current = checkToolGrant(agentId, WRITE_GRANT, args);
-        if (current.ok === false) throw new VoiceControlError(current.message);
+        const current = checkToolGrant(agentId, CURRENT_GRANT, args);
+        if (current.ok === true) return;
+        if (current.reason === 'ask_first') {
+          if (approved) return;
+          asks = current.asks;
+          throw new ApprovalNeeded();
+        }
+        throw new VoiceControlError(current.message);
       };
-      const result = await applyVoiceControlChange(agentId, change, assertAuthorized);
+      let result;
+      try {
+        result = await applyVoiceControlChange(agentId, change, assertAuthorized);
+      } catch (err) {
+        if (!(err instanceof ApprovalNeeded)) throw err;
+        const approval = await askFirst(agentId, 'update_voice_settings', args, asks);
+        if (approval.kind === 'asked') return text(approval.text);
+        approved = true;
+        result = await applyVoiceControlChange(agentId, change, assertAuthorized);
+      }
       return text(JSON.stringify(result));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

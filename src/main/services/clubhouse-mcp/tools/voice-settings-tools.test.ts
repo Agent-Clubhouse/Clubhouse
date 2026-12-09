@@ -50,6 +50,7 @@ interface Body {
 }
 const body = (result: { content: Array<{ text?: string }> }) => JSON.parse(result.content[0].text ?? '') as Body;
 const message = (result: { content: Array<{ text?: string }> }) => result.content[0].text ?? '';
+const setWrite = (mode: 'allow' | 'ask' | 'off') => updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'settings.app.write', target: { kind: 'app' }, mode }] }));
 const allowWrite = () => updateAgentGrantChanges('plain', () => ({ changes: [{ action: 'settings.app.write', target: { kind: 'app' }, mode: 'allow' }] }));
 
 beforeEach(async () => {
@@ -258,5 +259,56 @@ describe('update_voice_settings', () => {
     expect(h.micGrants).not.toHaveBeenCalled();
     // The saved endpoint and tenant are still exactly what they were.
     expect(readVoiceChoices()).toMatchObject({ azureEndpoint: ENDPOINT });
+  });
+});
+
+describe('update_voice_settings when the grant tightens while the call is queued', () => {
+  /** Hold the write queue with a first allowed call, queue the second behind it, tighten the grant, then release. */
+  async function queuedBehindOtherWrite(tighten: () => Promise<unknown>, second: Record<string, unknown> = { voice: 'cedar' }) {
+    await voiceOn();
+    await setWrite('allow');
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    h.followUps.mockImplementationOnce(async () => { await held; });
+    const first = update({ paired_calls: true });
+    await vi.waitFor(() => expect(h.followUps).toHaveBeenCalledOnce());
+    const queued = update(second);
+    await tighten();
+    release();
+    expect((await first).isError).toBeFalsy();
+    return queued;
+  }
+
+  it('Allow then Ask first: writes nothing and asks the person instead', async () => {
+    const result = await queuedBehindOtherWrite(() => setWrite('ask'));
+    expect(JSON.stringify(result)).toContain('Needs you');
+    expect(readVoiceChoices().voices).toEqual({});
+    expect(listGrantRequests()).toHaveLength(1);
+    expect(listGrantRequests()[0]).toMatchObject({ toolName: 'update_voice_settings' });
+  });
+
+  it('Allow then Ask first, then approved: the same call writes', async () => {
+    const asked = await queuedBehindOtherWrite(() => setWrite('ask'));
+    expect(JSON.stringify(asked)).toContain('Needs you');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    const result = await update({ voice: 'cedar' });
+    expect(result.isError).toBeFalsy();
+    expect(body(result).changed).toEqual(['voice']);
+    expect(readVoiceChoices().voices).toEqual({ 'gpt-live': 'cedar' });
+  });
+
+  it('Allow then Deny: refused, nothing written', async () => {
+    const result = await queuedBehindOtherWrite(() => setWrite('off'));
+    expect(result.isError).toBe(true);
+    expect(readVoiceChoices().voices).toEqual({});
+    expect(listGrantRequests()).toHaveLength(0);
+  });
+
+  it('an approval obtained for this call still applies when the grant stays Ask first', async () => {
+    await voiceOn();
+    await setWrite('ask');
+    expect(JSON.stringify(await update({ voice: 'cedar' }))).toContain('Needs you');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    expect(body(await update({ voice: 'cedar' })).changed).toEqual(['voice']);
   });
 });
