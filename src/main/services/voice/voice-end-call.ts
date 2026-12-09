@@ -34,7 +34,8 @@ export const STAYING_LINE = "Okay, I'm still here.";
 export const UNCLEAR_REST_MAX_CHARS = 120;
 /**
  * Asked when a hang-up came after other words: it names those words, so they
- * are never dropped silently. A yes hangs up without them; anything else keeps the call.
+ * are never dropped silently. A yes hangs up without them; a no sends them on
+ * as the request; anything else keeps the call and goes on as usual.
  */
 export function unclearHangUpLine(rest: string): string {
   const clipped = rest.length <= UNCLEAR_REST_MAX_CHARS ? rest : `${rest.slice(0, UNCLEAR_REST_MAX_CHARS).replace(/\s+\S*$/, '')}…`;
@@ -63,8 +64,12 @@ const POLITE = [
 const HANG_UP = new Set([
   'bye', 'bye bye', 'goodbye', 'good bye', 'bye now',
   'hang up', 'you can hang up', 'end the call', 'end this call', 'end call', 'stop the call',
-  "that's all", 'that is all', "that's it", 'talk to you later', 'talk later',
+  "that's all", 'that is all', "that's it", 'that is it', 'talk to you later', 'talk later',
 ]);
+/** A sentence that is only an acknowledgement, said before a goodbye: "Yeah. Bye." */
+const ACK = new Set(['yes', 'yeah', 'yep', 'yup', 'sure']);
+/** Closings that end a call only as one sentence among others before a goodbye. */
+const CLOSING = new Set(["i think that's it", 'i think that is it', "i think that's all", 'i think that is all']);
 const YES = new Set(['yes', 'yeah', 'yep', 'yup', 'sure', 'do it', 'hang up', 'hang up anyway', 'yes hang up', 'yes hang up anyway', 'end it', 'yes end it', 'yes end the call', 'go ahead']);
 
 /** The utterance without polite words at either end. */
@@ -82,14 +87,42 @@ function core(text: string): string {
   return w;
 }
 
-/** The whole utterance is a hang-up: "okay, bye", "hang up please", "that's all, thanks". */
-export function isHangUp(text: string): boolean {
+/** One phrase that is a hang-up: "okay, bye", "hang up please", "that's all, thanks". */
+function isHangUpPhrase(text: string): boolean {
   const c = core(text);
-  return !!c && (HANG_UP.has(c) || /^(?:that's all|that is all|that's it) (?:thanks |thank you )?(?:bye|goodbye|good bye)$/.test(c));
+  return !!c && (HANG_UP.has(c) || /^(?:that's all|that is all|that's it|that is it) (?:thanks |thank you )?(?:bye|goodbye|good bye)$/.test(c));
 }
 
 /** Words that make a hang-up phrase a negation, a condition or a question: never a hang-up. */
-const NOT_A_HANG_UP = /\b(?:don't|dont|do not|not|never|no|wait|if|unless|until|before|after|when|once|should|shall|could|would|did|why|how)\b/;
+const NOT_A_HANG_UP = new RegExp([
+  "\\b(?:don't|dont|do not|not|never|no|wait|if|unless|until|before|after|when|once|should|shall|could|would|did|why|how|cannot)\\b",
+  // Every n't contraction, with or without the apostrophe.
+  "\\b(?:can|won|isn|aren|wasn|weren|didn|doesn|don|shouldn|couldn|wouldn|haven|hasn|hadn|mustn|needn|ain)'?t\\b",
+].join('|'));
+
+function sentencesOf(text: string): string[] {
+  return text.split(/[.!;]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+/** A sentence that adds nothing to a goodbye: polite words, a plain acknowledgement, a closing or a goodbye itself. */
+function isClosing(sentence: string): boolean {
+  const c = core(sentence);
+  return c === '' || ACK.has(c) || CLOSING.has(c) || isHangUpPhrase(sentence);
+}
+
+/**
+ * The whole utterance is a hang-up: one hang-up phrase, or sentences that
+ * are each only a closing, ending with a hang-up ("Yeah. Bye.", "Thanks,
+ * that is all. Hang up."). A negation, condition or question in a longer
+ * one makes it none.
+ */
+export function isHangUp(text: string): boolean {
+  if (isHangUpPhrase(text)) return true;
+  if (text.includes('?') || NOT_A_HANG_UP.test(words(text))) return false;
+  const sentences = sentencesOf(text);
+  const last = sentences.pop() ?? '';
+  return sentences.length > 0 && isHangUpPhrase(last) && sentences.every(isClosing);
+}
 
 /**
  * A hang-up said as its own last sentence after other words ("Check the
@@ -100,10 +133,10 @@ const NOT_A_HANG_UP = /\b(?:don't|dont|do not|not|never|no|wait|if|unless|until|
  */
 export function unclearHangUp(text: string): string | null {
   if (isHangUp(text) || text.includes('?') || NOT_A_HANG_UP.test(words(text))) return null;
-  const sentences = text.split(/[.!;]+/).map((s) => s.trim()).filter(Boolean);
+  const sentences = sentencesOf(text);
   const last = sentences.pop() ?? '';
-  if (sentences.length === 0 || !isHangUp(last)) return null;
-  const rest = sentences.filter((s) => core(s) !== '').join('. ');
+  if (sentences.length === 0 || !isHangUpPhrase(last)) return null;
+  const rest = sentences.filter((s) => !isClosing(s)).join('. ');
   return rest || null;
 }
 
@@ -135,7 +168,8 @@ export class VoiceEndCall {
   private ended = false;
   private floorElapsed = false;
   private drainPending = false;
-  private confirm: { timer: unknown } | null = null;
+  /** An open "hang up?" question; `rest` is the earlier words an unclear hang-up named. */
+  private confirm: { timer: unknown; rest: string | null } | null = null;
   /** The person's words since they last started speaking, from the microphone transcript. */
   private heard = '';
   private confirmInputTimer: unknown = null;
@@ -171,23 +205,32 @@ export class VoiceEndCall {
 
   /**
    * The bridge's endCall option: offered every delegation first. True means
-   * it is consumed here (never sent on); false leaves it to the bridge.
+   * it is consumed here (never sent on); false leaves it to the bridge. A
+   * string leaves it to the bridge with those words as the request instead:
+   * the earlier words of an unclear hang-up, after the person said no to it.
    */
-  delegated(delegationId: string, request: string): boolean {
+  delegated(delegationId: string, request: string): boolean | string {
     if (this.ending) { this.decision('consumed', 'already_ending'); return true; }
     if (this.confirm) {
       // The answer to "hang up anyway?" is read from the microphone, not from the request.
       const yes = isConfirmYes(this.heard);
+      const rest = this.confirm.rest;
       this.lapse();
       if (yes) { this.decision('consumed', 'person_confirmed'); this.goodbye(delegationId); return true; }
-      // Any other request: the question lapses. A "no" is only acknowledged; anything else goes on as usual.
-      if (isNo(this.heard)) { this.decision('consumed', 'person_declined'); this.say(delegationId, STAYING_LINE); return true; }
+      // Any other request: the question lapses. A "no" to an unclear hang-up sends its earlier words on as
+      // the request; any other "no" is only acknowledged; anything else goes on as usual.
+      if (isNo(this.heard)) {
+        if (rest !== null) { this.decision('refused', 'person_declined_forward'); return rest; }
+        this.decision('consumed', 'person_declined');
+        this.say(delegationId, STAYING_LINE);
+        return true;
+      }
       this.decision('refused', 'confirmation_not_yes');
       return false;
     }
     if (!isHangUp(request)) {
       const rest = unclearHangUp(request);
-      if (rest !== null) { this.ask(delegationId, 'unclear_hang_up', unclearHangUpLine(rest)); return true; }
+      if (rest !== null) { this.ask(delegationId, 'unclear_hang_up', unclearHangUpLine(rest), rest); return true; }
       this.decision('refused', 'not_hang_up');
       return false;
     }
@@ -202,10 +245,10 @@ export class VoiceEndCall {
   }
 
   /** Ask whether to hang up; only the person's own next words, from the microphone, answer it. */
-  private ask(delegationId: string, reason: string, question: string): void {
+  private ask(delegationId: string, reason: string, question: string, rest: string | null = null): void {
     this.decision('deferred', reason);
     this.heard = '';
-    this.confirm = { timer: this.setTimer(() => {
+    this.confirm = { rest, timer: this.setTimer(() => {
       this.decision('refused', 'confirmation_expired');
       this.lapse();
     }, END_CALL_CONFIRM_MS) };

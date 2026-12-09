@@ -129,7 +129,20 @@ describe('a hang-up after other words (#5375)', () => {
     'Sounds good, goodbye.',
     'Got it. Thanks. Hang up.',
     'Great, appreciate it, bye now',
-  ])('a pleasantry before a hang-up ends the call with no question: "%s"', (text) => {
+    // Every earlier sentence only a closing or a plain acknowledgement (#5375 review).
+    'Goodbye. Hang up.',
+    'Bye. Hang up.',
+    'Hang up. Bye.',
+    "That's it. Bye bye.",
+    'Thanks, that is all. Hang up.',
+    'That is all. Talk to you later.',
+    'OK. Thanks. That is it. Hang up.',
+    'Yeah. Bye.',
+    'Okay. I think that is it for now. Bye.',
+    'Thanks. Goodbye. Talk to you later.',
+    'Talk to you later. Bye.',
+  ])('a pleasantry or closing before a hang-up ends the call with no question: "%s"', (text) => {
+    expect(unclearHangUp(text)).toBeNull();
     expect(isHangUp(text)).toBe(true);
     expect(personAsks('d1', text)).toBe(true);
     expect(session.answers).toEqual([{ delegationId: 'd1', text: GOODBYE_LINE, kind: 'final' }]);
@@ -149,6 +162,12 @@ describe('a hang-up after other words (#5375)', () => {
     'If the tests pass. Then hang up.',
     'Once it lands. Bye.',
     'No. Bye.',
+    // Every n't contraction, with or without the apostrophe: each would otherwise be asked about.
+    "Can't stop now. Bye.", 'Cant stop now. Bye.', "Won't take long. Bye.", 'Wont take long. Bye.',
+    "Isn't it done. Hang up.", 'Isnt it done. Hang up.', "Didn't finish. Bye.", 'Didnt finish. Bye.',
+    "Wasn't me. Bye.", 'Wasnt me. Bye.', "Shouldn't matter. Hang up.", 'Shouldnt matter. Hang up.',
+    "Couldn't hear you. Bye.", 'Couldnt hear you. Bye.', "Wouldn't do that. Bye.", 'Wouldnt do that. Bye.',
+    "Doesn't matter. Bye.", "Aren't they done. Bye.", "Haven't heard back. Bye.", 'I cannot stay. Bye.',
   ])('a negation, condition or question never ends the call and asks nothing: "%s"', (text) => {
     expect(isHangUp(text)).toBe(false);
     expect(unclearHangUp(text)).toBeNull();
@@ -178,12 +197,19 @@ describe('a hang-up after other words (#5375)', () => {
     expect(end).toHaveBeenCalledTimes(1);
   });
 
-  it('a no to that question keeps the call', () => {
+  it('a no to that question sends the earlier words on as the request, and keeps the call', () => {
     personAsks('d1', 'Check the build. Hang up.');
-    expect(personAsks('d2', 'No')).toBe(true);
-    expect(session.linesFor('d2')).toEqual([STAYING_LINE]);
+    expect(personAsks('d2', 'No')).toBe('Check the build');
+    expect(session.linesFor('d2')).toEqual([]);
     advance(60_000);
     expect(end).not.toHaveBeenCalled();
+  });
+
+  it('a no to "hang up anyway?" (nothing named) is only acknowledged', () => {
+    pending = 1;
+    personAsks('d1', 'Bye.');
+    expect(personAsks('d2', 'No')).toBe(true);
+    expect(session.linesFor('d2')).toEqual([STAYING_LINE]);
   });
 
   it('the question repeats only so much of their words', () => {
@@ -335,6 +361,25 @@ describe('inside the voice boundary', () => {
     expect(session.linesFor('d1')).not.toContain(CHECKING_LINE);
     advance(GOODBYE_GRACE_MS);
     expect(end).toHaveBeenCalledTimes(1);
+    await bridge.stop();
+  });
+
+  it('through the real bridge, a no to an unclear hang-up sends its earlier words to the Dispatcher, not the "no"', async () => {
+    const port = spyPort();
+    const ender: VoiceEndCall = new VoiceEndCall(session, { pendingRequests: () => bridge.pending.length, waitingOnPerson: () => false, end, ...timers });
+    const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, { endCall: (id, request) => ender.delegated(id, request), ...timers, now: () => clock.now });
+    session.speechStarted();
+    session.hear('Check the build. Hang up.');
+    session.delegate('d1');
+    expect(session.linesFor('d1')).toEqual([unclearHangUpLine('Check the build')]);
+    session.speechStarted();
+    session.hear('No.');
+    session.delegate('d2');
+    await vi.waitFor(() => expect(port.sendVoiceMessage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(port.sendVoiceMessage).mock.calls[0][0]).toBe('Check the build');
+    expect(session.linesFor('d2')).toContain(CHECKING_LINE);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).not.toHaveBeenCalled();
     await bridge.stop();
   });
 

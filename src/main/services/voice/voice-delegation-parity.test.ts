@@ -63,9 +63,11 @@ describe('one persona and delegation source for every voice backend', () => {
 
   /*
    * Pins GPT-Live's instructions and create body. #5368 left them byte-identical (0150f721…).
-   * #5375 changes them on purpose: the hang-up rule (no "delegate the exact request", never
-   * ask yourself whether to hang up) and the rule keeping answers to the voice's own
-   * questions local. Any other change to what GPT-Live is sent must update this on purpose.
+   * #5375 changes them on purpose: LOCAL_ANSWER_RULE is a new line after the delegation scope,
+   * and the end-call paragraph is rewritten as END_CALL_INSTRUCTION, now starting with
+   * HANG_UP_RULE (never ask yourself whether to hang up; no "delegate the exact request").
+   * Together about 324 characters more. Any other change to what GPT-Live is sent must
+   * update this on purpose.
    */
   it('pins what GPT-Live is sent (changed on purpose by #5375)', () => {
     const parts: string[] = [];

@@ -188,8 +188,11 @@ export interface AnnexVoiceBrokerDeps {
   reservation?: { reserveCall(): (() => void) | null; callReserved(): boolean; sampleReserved(): boolean };
   createBridge?: (
     session: VoiceBackendSession, port: VoiceDispatcherPort, backend: VoiceBackend,
-    /** The bridge offers every delegation here first; true means it was a hang-up and goes no further. */
-    endCall: (delegationId: string, request: string) => boolean,
+    /**
+     * The bridge offers every delegation here first; true means it was a hang-up and goes no further,
+     * and a string is the request to send on instead (voice-end-call.ts).
+     */
+    endCall: (delegationId: string, request: string) => boolean | string,
   ) => BrokerBridge;
   usage?: VoiceUsageDeps;
   /** Wall-clock milliseconds. */
