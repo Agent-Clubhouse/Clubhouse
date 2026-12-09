@@ -102,8 +102,6 @@ class BulletinBoard {
   private topics = new Map<string, BulletinMessage[]>();
   private protectedTopics = new Set<string>();
   private inboxOwners = new Map<string, string>();
-  /** Raw non-array topic entries preserved on load so later flushes never delete persisted data. */
-  private preservedRawTopics = new Map<string, unknown>();
   /** Raw invalid-id messages preserved per topic on load so later flushes never delete persisted data. */
   private preservedInvalidMessages = new Map<string, unknown[]>();
   private pendingProtectionChanges = new Map<string, boolean>();
@@ -153,13 +151,10 @@ class BulletinBoard {
           let migrated = false;
           const sourceTopics = new Map<string, string>();
           const seenIds = new Set<string>();
-          const preservedRawTopics = new Map<string, unknown>();
           const preservedInvalidMessages = new Map<string, unknown[]>();
           for (const [topic, messages] of Object.entries(data.topics || {})) {
             if (!Array.isArray(messages)) {
-              preservedRawTopics.set(topic, messages);
-              appLog('core:group-project', 'warn', 'Skipped non-array bulletin topic on load; preserving raw record', { meta: { projectId: this.projectId, topic } });
-              continue;
+              throw new Error(`Invalid bulletin topic: ${topic}`);
             }
             const key = normalizeChannelName(topic);
             if (key !== topic) migrated = true;
@@ -220,7 +215,6 @@ class BulletinBoard {
           }
           this.topics = topics;
           this.protectedTopics = protectedTopics;
-          this.preservedRawTopics = preservedRawTopics;
           this.preservedInvalidMessages = preservedInvalidMessages;
           // Persist the canonical form once so the migration is durable rather than
           // re-run on every load.
@@ -228,6 +222,7 @@ class BulletinBoard {
             this.markDirty();
           }
         } catch (err) {
+          this.preservedInvalidMessages.clear();
           appLog('core:group-project', 'error', 'Failed to parse bulletin board', {
             meta: { projectId: this.projectId, error: err instanceof Error ? err.message : String(err) },
           });
@@ -272,9 +267,6 @@ class BulletinBoard {
     if (!this.dirty) return;
 
     const topicsOut: Record<string, unknown> = {};
-    for (const [topic, raw] of this.preservedRawTopics) {
-      topicsOut[topic] = raw;
-    }
     for (const [topic, messages] of this.topics) {
       const preserved = this.preservedInvalidMessages.get(topic);
       topicsOut[topic] = preserved && preserved.length > 0 ? [...messages, ...preserved] : messages;
@@ -594,6 +586,7 @@ class BulletinBoard {
       if (ordered.length > 0) topics.set(topic, ordered);
     }
     this.topics = topics;
+    this.preservedInvalidMessages.clear();
     this.protectedTopics = new Set(board.protectedTopics.map(normalizeChannelName));
     this.inboxOwners = new Map(Object.entries(board.inboxOwners).map(([c, o]) => [normalizeChannelName(c), o]));
     this.markDirty();
@@ -675,6 +668,7 @@ class BulletinBoard {
     }
     beforeGroupWriteEffect(this.projectId, 'clear');
     this.topics.clear();
+    this.preservedInvalidMessages.clear();
     this.protectedTopics.clear();
     this.markDirty();
     return total;
@@ -824,6 +818,7 @@ class BulletinBoard {
     this.pendingFlush = null;
     this.creationPrecondition = undefined;
     this.topics.clear();
+    this.preservedInvalidMessages.clear();
     this.protectedTopics.clear();
     this.inboxOwners.clear();
     this.pendingProtectionChanges.clear();

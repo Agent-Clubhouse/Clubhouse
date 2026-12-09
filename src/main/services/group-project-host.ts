@@ -3057,9 +3057,10 @@ class GroupProjectHostService {
         this.emit({ groupProjectId: id, seq: existingState.seq, part: 'record' });
         return;
       }
-      // The board's authoritative host rotated boardIncarnation (e.g. clearAll): adopt it as a clear instead of wedging.
-      const hostCleared = existingIncarnation !== undefined && incomingIncarnation !== undefined && incomingIncarnation !== existingIncarnation;
-      // Older than what this copy has on the same incarnation: hold delivery fail-closed and do not overwrite newer state.
+      // The board's authoritative host rotated boardIncarnation with a strictly newer seq (e.g. clearAll): adopt it as a clear instead of wedging.
+      // A different incarnation with snapshot.seq <= previous (e.g. a host backup restore) must hold fail-closed rather than be adopted as a clear.
+      const incarnationDiffers = existingIncarnation !== undefined && incomingIncarnation !== undefined && incomingIncarnation !== existingIncarnation;
+      const hostCleared = incarnationDiffers && snapshot.seq > previous;
       if (!hostCleared && previous > 0 && snapshot.seq < previous) {
         this.rollbackHolds.set(id, {
           code: 'board_rollback',
@@ -3071,6 +3072,26 @@ class GroupProjectHostService {
         });
         groupProjectRegistry.touch();
         this.emit({ groupProjectId: id, seq: previous, part: 'record' });
+        return;
+      }
+      if (incarnationDiffers && !hostCleared) {
+        const mismatchState: HostState = {
+          version: 1,
+          seq: existingState.seq,
+          boardIncarnation: existingIncarnation,
+          incarnationMismatch: {
+            expected: existingIncarnation,
+            observed: incomingIncarnation,
+            at: new Date().toISOString(),
+          },
+        };
+        await writeJsonFile(hostStatePath(id), mismatchState, { precondition: whileCurrent(current) });
+        this.hostStates.set(id, mismatchState);
+        appLog('core:group-project', 'warn', 'Held replica group project delivery due to non-advancing board incarnation change', {
+          meta: { groupProjectId: id, host, previous, received: snapshot.seq },
+        });
+        groupProjectRegistry.touch();
+        this.emit({ groupProjectId: id, seq: existingState.seq, part: 'record' });
         return;
       }
       // Checked again after the registry's own wait. Bound only below, once its membership is saved too.

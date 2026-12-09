@@ -75,14 +75,16 @@ async function createAtomically(filePath: string): Promise<string> {
   const payload: PersistedLocalMachineId = { version: 1, machineId, createdAt: new Date().toISOString() };
   const body = JSON.stringify(payload, null, 2);
   const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-  const handle = await fsp.open(tmpPath, 'wx', 0o600);
+  let created = false;
   try {
-    await handle.writeFile(body, 'utf-8');
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  try {
+    const handle = await fsp.open(tmpPath, 'wx', 0o600);
+    created = true;
+    try {
+      await handle.writeFile(body, 'utf-8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     try {
       await fsp.link(tmpPath, filePath);
       await fsp.unlink(tmpPath).catch((): undefined => undefined);
@@ -101,7 +103,7 @@ async function createAtomically(filePath: string): Promise<string> {
       return machineId;
     }
   } catch (err) {
-    await fsp.unlink(tmpPath).catch((): undefined => undefined);
+    if (created) await fsp.unlink(tmpPath).catch((): undefined => undefined);
     throw err;
   }
 }

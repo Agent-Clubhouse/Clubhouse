@@ -268,10 +268,15 @@ describe('delivery identity primitives (slice A)', () => {
       expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold?.code).toBe('incarnation_mismatch');
       expect((JSON.parse(await fsp.readFile(hostStateFile('gp_remote_1'), 'utf-8')) as { boardIncarnation?: string }).boardIncarnation).toBe(incB);
 
-      // Recover back to incB, then verify seq rollback on same incarnation holds fail-closed.
+      // Recover back to incB, then verify seq rollback (both same incarnation and host backup restore with older incarnation) holds fail-closed.
       response = { v: 1, projects: [makeSnapshot({ seq: 7, boardIncarnation: incB })], unchanged: [], tombstones: [] };
       await groupProjectHost.syncFrom(FP_HOST);
       expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold).toBeNull();
+
+      response = { v: 1, projects: [makeSnapshot({ seq: 4, boardIncarnation: incA })], unchanged: [], tombstones: [] };
+      await groupProjectHost.syncFrom(FP_HOST);
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold?.code).toBe('board_rollback');
+      expect((JSON.parse(await fsp.readFile(hostStateFile('gp_remote_1'), 'utf-8')) as { boardIncarnation?: string }).boardIncarnation).toBe(incB);
 
       response = { v: 1, projects: [makeSnapshot({ seq: 4, boardIncarnation: incB })], unchanged: [], tombstones: [] };
       await groupProjectHost.syncFrom(FP_HOST);
@@ -280,13 +285,12 @@ describe('delivery identity primitives (slice A)', () => {
   });
 
   describe('(b) postId format, board-wide uniqueness, and remote replay equivalence', () => {
-    it('preserves invalid-id records and non-array topics across load and rewrite, rejects invalid/dup posts, and holds on invalid replica ingress', async () => {
+    it('preserves invalid-id records across load and rewrite, rejects invalid/dup posts, and holds on invalid replica ingress', async () => {
       const gp = await groupProjectHost.create('PostId Board');
       await restart();
       await fsp.mkdir(path.dirname(bulletinFile(gp.id)), { recursive: true });
       const rawDisk = {
         topics: {
-          corrupt_topic: 'not-an-array',
           general: [
             { id: '', sender: 'a', topic: 'general', body: 'empty', timestamp: '2026-01-01T00:00:00Z' },
             { id: '../evil', sender: 'a', topic: 'general', body: 'bad', timestamp: '2026-01-01T00:00:01Z' },
@@ -308,11 +312,10 @@ describe('delivery identity primitives (slice A)', () => {
       await board.flush();
       expect(await fsp.readFile(bulletinFile(gp.id), 'utf-8')).toBe(beforeText);
 
-      // Even after a subsequent valid write + flush, invalid records and non-array topics survive intact on disk.
+      // Even after a subsequent valid write + flush, invalid records survive intact on disk.
       await board.postMessage('c', 'general', 'new valid post', 5, 'valid_3');
       await board.flush();
       const rewritten = JSON.parse(await fsp.readFile(bulletinFile(gp.id), 'utf-8')) as { topics: Record<string, unknown> };
-      expect(rewritten.topics.corrupt_topic).toBe('not-an-array');
       expect(rewritten.topics.general).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: '', body: 'empty' }),
         expect.objectContaining({ id: '../evil', body: 'bad' }),
