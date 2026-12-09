@@ -179,7 +179,7 @@ export async function _settleNotificationReceiptsForTesting(timeoutMs = 8_000): 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      queued.then(() => undefined, () => undefined),
+      queued.then((): void => undefined, (): void => undefined),
       new Promise<never>((_, reject) => { timer = realSetTimeout(() => reject(new Error(`Notification receipts still busy after ${timeoutMs}ms`)), timeoutMs); }),
     ]);
   } finally {
