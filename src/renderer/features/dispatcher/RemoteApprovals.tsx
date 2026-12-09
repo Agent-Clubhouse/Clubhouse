@@ -152,7 +152,7 @@ export function RemoteApprovals({ reviewsOnly = false, machine }: { reviewsOnly?
   );
 }
 
-function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { request: NonNullable<FollowerApproval['request']> }; onAnswered: () => void }) {
+export function RemoteApproval({ item, onAnswered }: { item: FollowerApproval & { request: NonNullable<FollowerApproval['request']> }; onAnswered: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const review = reviewApprovalView(item.request);
