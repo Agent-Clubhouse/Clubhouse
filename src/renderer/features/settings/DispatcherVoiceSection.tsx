@@ -251,7 +251,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const sampleSupported = provider.supportsPreview !== false && provider.supportsSample !== false;
   return (
     <SettingsSection title="Voice">
-      <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Calls start from the mic button in the Dispatcher.</p>
+      <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Calls start from the mic button in the Dispatcher. You can also ask {name} to change the provider, voice or paired-device calls; changes follow your approval settings.</p>
       <SettingsField label="Voice provider">
         <div role="radiogroup" aria-label="Voice provider" className="flex flex-col gap-2" data-testid="voice-providers">
           {state.providers.map((p) => {

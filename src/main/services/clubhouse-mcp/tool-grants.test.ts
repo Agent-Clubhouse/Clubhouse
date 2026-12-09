@@ -313,6 +313,8 @@ describe('tool grant declarations (#2967)', () => {
       fetch_annex_peer_report: annex.read on app
       get_annex_peer_report_cached: annex.read on app
       set_theme: settings.app.write on app
+      get_voice_settings: settings.app.read on app
+      update_voice_settings: settings.app.write on app
       scribe_record_episode: agent.observe on app
       scribe_emit_finding: agent.observe on app
       scribe_update_finding: agent.observe on app
