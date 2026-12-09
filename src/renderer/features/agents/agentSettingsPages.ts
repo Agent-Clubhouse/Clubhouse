@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { create } from 'zustand';
 import { useAgentStore } from '../../stores/agentStore';
-import { guarded, registerNavigationGuard } from '../../stores/navigationGuard';
+import { guarded, registerNavigationGuard, runUnguarded } from '../../stores/navigationGuard';
 import { useProjectStore } from '../../stores/projectStore';
 import type { Agent } from '../../../shared/types';
 
@@ -58,7 +58,14 @@ interface AgentSettingsPagesState {
    */
   requestedPage: { agentId: string; page: AgentSettingsPage | 'runtime' } | null;
   setPage: (page: AgentSettingsPage) => void;
+  /**
+   * The pane's unsaved pages. When they become none while a navigation waits on
+   * the leave question (a save finished first), nothing is left to lose: the
+   * navigation runs and the question goes.
+   */
   setDirtyPages: (pages: AgentSettingsPage[]) => void;
+  /** The pane is gone: nothing is unsaved, and a navigation queued behind its question is dropped. */
+  releaseDirtyPages: () => void;
   setCount: (page: AgentSettingsPage, count: number) => void;
   setHiddenPages: (pages: AgentSettingsPage[]) => void;
   setShellOpen: (open: boolean) => void;
@@ -86,10 +93,17 @@ export const useAgentSettingsPages = create<AgentSettingsPagesState>((set, get) 
   setDirtyPages: (pages) => {
     const prev = get().dirtyPages;
     if (prev.length === pages.length && prev.every((p, i) => p === pages[i])) return;
-    // Nothing unsaved any more (the pane went away, or its edits did): what was
-    // queued behind the question has no owner to ask it, so it is dropped.
-    set(pages.length === 0 ? { dirtyPages: pages, pendingLeave: null } : { dirtyPages: pages });
+    const queued = pages.length === 0 ? get().pendingLeave : null;
+    set(queued ? { dirtyPages: pages, pendingLeave: null } : { dirtyPages: pages });
+    if (queued) {
+      // Same as answering Leave, without the dialog.
+      runUnguarded(() => {
+        useAgentStore.getState().closeAgentSettings();
+        queued();
+      });
+    }
   },
+  releaseDirtyPages: () => set({ dirtyPages: [], pendingLeave: null }),
   setCount: (page, count) => {
     if (get().counts[page] === count) return;
     set((s) => ({ counts: { ...s.counts, [page]: count } }));

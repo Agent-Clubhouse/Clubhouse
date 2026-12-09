@@ -294,11 +294,24 @@ describe('agent settings navigation guard (#4509)', () => {
       expect(useAgentSettingsPages.getState().pendingLeave).toBeNull();
     });
 
-    it('drops the queued navigation when the settings owner clears its dirty pages', () => {
+    it('runs the queued navigation when a save empties the dirty pages before the question is answered', () => {
+      act(() => agents().setActiveAgent('a2', 'p1'));
+      expect(dialogShown()).toBe(true);
+      // The in-flight save finishes and the pane reports nothing unsaved.
+      act(() => useAgentSettingsPages.getState().setDirtyPages([]));
+      expect(dialogShown()).toBe(false);
+      expect(useAgentSettingsPages.getState().pendingLeave).toBeNull();
+      expect(agents().activeAgentId).toBe('a2');
+      expect(agents().agentSettingsOpenFor).toBeNull();
+    });
+
+    it('drops the queued navigation when the settings owner unmounts (releaseDirtyPages)', () => {
       act(() => agents().setActiveAgent('a2', 'p1'));
       expect(useAgentSettingsPages.getState().pendingLeave).not.toBeNull();
-      act(() => useAgentSettingsPages.getState().setDirtyPages([]));
+      act(() => useAgentSettingsPages.getState().releaseDirtyPages());
       expect(useAgentSettingsPages.getState().pendingLeave).toBeNull();
+      expect(useAgentSettingsPages.getState().dirtyPages).toEqual([]);
+      expect(agents().activeAgentId).toBe('a1');
     });
   });
 
