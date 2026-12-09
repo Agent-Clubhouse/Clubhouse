@@ -3,16 +3,19 @@
  * Shown only with the voice flag on (RemoteVoiceCallControls) and only for a
  * computer this one is paired with.
  *
- * The call screen's approval slot is that computer's own pending approvals,
- * through the usual remote-approval cards (RemoteApprovals): only a person's
- * tap answers one, on that computer, under its rules and grants. The voice
+ * The call screen's approval slot is everything the person can act on for that
+ * computer, oldest first with a count (ComputerCallApprovals): its own pending
+ * approvals through the usual remote-approval cards, its other agents' permission
+ * prompts and questions, and Clubhouse's requests that name it, from the same
+ * source as Needs you. Only a person's tap answers one, on that computer, under
+ * its rules and grants. The voice
  * call can only say that one waits; it lives outside the voice folders so no
  * voice file names an answer path (voice-remote-boundary.test.ts).
  */
 import type { Agent } from '../../../shared/types';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { Button } from '../../components/Button';
-import { RemoteApprovals } from './RemoteApprovals';
+import { ComputerCallApprovals } from './VoiceCallApprovals';
 import { remoteDispatcherChat } from './remoteDispatcherTarget';
 import { RemoteVoiceCallControls } from './voice-remote/RemoteVoiceCallControls';
 
@@ -40,7 +43,7 @@ export function RemoteDispatcherCall({ machine, agent }: { machine: string | nul
   );
 }
 
-/** The host's approvals on the call screen. Answered only by a tap on a card. */
+/** Everything waiting on the person for that computer, on the call screen. Answered only by a tap on a card. */
 export function RemoteVoiceCallApprovals({ machine, computer, attention, onShowChat }: { machine: string; computer: string; attention: boolean; onShowChat: () => void }) {
   return (
     <div className="flex flex-col gap-2" data-testid="remote-voice-call-approvals">
@@ -50,7 +53,7 @@ export function RemoteVoiceCallApprovals({ machine, computer, attention, onShowC
           <Button kind="quiet" onClick={onShowChat}>Show chat</Button>
         </div>
       )}
-      <RemoteApprovals machine={machine} />
+      <ComputerCallApprovals machine={machine} />
     </div>
   );
 }
