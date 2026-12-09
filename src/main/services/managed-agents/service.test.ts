@@ -80,6 +80,43 @@ beforeEach(async () => {
   await service.ensureBuiltins();
 });
 
+describe('failed fork reconciliation (#5233)', () => {
+  it.each(['metadata', 'setup'] as const)('refreshes the library after %s fails without retrying the fork', async (failure) => {
+    const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
+    const state = createManagedStateStore(path.join(root, 'managed'));
+    const original = agent('a', { blocks: [BUILTIN_BLOCK_IDS.identity] });
+    const create = vi.spyOn(catalog, 'createAsset');
+    const error = new Error(`${failure} failed`);
+    const refreshed: Array<ReturnType<ManagedAgentsService['listParts']>> = [];
+    const setSetup = vi.fn(async () => { throw error; });
+    service = createManagedAgentsService({
+      catalog, state,
+      listProjects: async () => [{ path: '/p', name: 'Project' }],
+      listAgents: async () => [...agents.values()],
+      getAgent: async (_p, id) => agents.get(id) ?? null,
+      setManagedSetup: setSetup,
+      isRunning: () => false,
+      // This is the notification that makes both renderer libraries reload.
+      onChanged: () => { refreshed.push(service.listParts('block')); },
+    });
+    if (failure === 'metadata') vi.spyOn(state, 'update').mockRejectedValueOnce(error);
+    await expect(user(() => service.forkPart({
+      id: BUILTIN_BLOCK_IDS.identity,
+      ...(failure === 'setup' && { agent: { projectPath: '/p', agentId: 'a' } }),
+    }))).rejects.toBe(error);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(refreshed).toHaveLength(1);
+    const library = await refreshed[0];
+    const copies = library.filter((p) => !p.builtin);
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatchObject({ usedBy: [], builtin: false });
+    expect((await service.getPart(copies[0].id)).content.kind).toBe('block');
+    expect(original.managed!.blocks).toEqual([BUILTIN_BLOCK_IDS.identity]);
+    expect(setSetup).toHaveBeenCalledTimes(failure === 'setup' ? 1 : 0);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('built-ins', () => {
   it('installs every built-in once and leaves an unchanged one alone on a second run', async () => {
     const blocks = await user(() => service.listParts('block'));
