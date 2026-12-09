@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
 import { flushOwnerInbox, listPending, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
+import { rerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
@@ -2171,6 +2172,8 @@ describe('start_helper cli "auto" (#2671)', () => {
 
       const wokeAuto = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Auto reroute' }));
       expect(wokeAuto).toMatchObject({ rerouted: true, provider: 'antigravity-cli', access: 'standard' });
+      // The CLI move is noted for the parent's prompt notice (#5235).
+      expect(rerouteOnWake('helper_h')).toMatchObject({ from: 'claude-code', to: 'antigravity-cli', decidedAt: agents.get('helper_h')?.routing?.decidedAt });
       expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
         orchestrator: 'antigravity-cli',
         access: 'ask',

@@ -15,6 +15,7 @@ import {
   FINISHED_TAP_MS, SILENT_TAP_MS, TAP_BACKOFF_MS, TAP_REPEAT_MS, WAITING_TAP_MS,
   _setTapWatcherDepsForTesting, handleAppEvent, handleChatEvent, helperOwnershipStatus, helperTask, stopHelperTapWatcher, tapGap,
 } from './helper-tap-watcher';
+import { REROUTE_PROMPT_WINDOW_MS, _clearRerouteNotesForTesting, noteRerouteOnWake, rerouteOnWake } from './reroute-wake-notes';
 
 const MIN = 60_000;
 const helperConfig: DurableAgentConfig = {
@@ -65,6 +66,7 @@ beforeEach(() => {
 
 afterEach(() => {
   stopHelperTapWatcher();
+  _clearRerouteNotesForTesting();
   _setTapWatcherDepsForTesting(null);
   vi.useRealTimers();
 });
@@ -228,5 +230,123 @@ describe('who is watched', () => {
     handleChatEvent({ type: 'user_message', agentId: 'h1', ts: Date.now(), data: { messageId: 'm', content: [{ type: 'text', text: 'Fix the\nflaky test' }], source: 'mcp', delivery: 'prompt' } } as unknown as ChatEvent);
     handleChatEvent({ type: 'user_message', agentId: 'h1', ts: Date.now(), data: { messageId: 'n', content: [{ type: 'text', text: 'later' }], source: 'mcp', delivery: 'prompt' } } as unknown as ChatEvent);
     expect(helperTask('h1')).toBe('Fix the flaky test');
+  });
+});
+
+describe('a helper rerouted on wake (#5235)', () => {
+  const DECIDED = '2026-12-07T10:00:00.000Z';
+  const reroutedTo = (provider: string, decidedAt = DECIDED): DurableAgentConfig => ({
+    ...helperConfig,
+    orchestrator: provider as DurableAgentConfig['orchestrator'],
+    routing: { mode: 'auto', reason: 'rerouted_on_wake', decidedAt } as DurableAgentConfig['routing'],
+  });
+  const wakeRerouted = (from = 'codex-cli', to = 'antigravity-cli') => {
+    noteRerouteOnWake('h1', { from, to, decidedAt: DECIDED, at: Date.now() });
+    handleAppEvent(ev({ type: 'agent.awake', agentId: 'h1' }));
+  };
+  const waitOnPermission = () => {
+    live = 'waiting_permission';
+    handleAppEvent(ev({ type: 'agent.waiting', agentId: 'h1', via: 'chat', reason: 'permission' }));
+  };
+
+  it('tells the parent at once, naming both CLIs, and only once', async () => {
+    config = reroutedTo('antigravity-cli');
+    wakeRerouted();
+    await advance(3 * MIN);
+    waitOnPermission();
+    await settle();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].ownerId).toBe('orch');
+    expect(delivered[0].text).toContain('Your helper Fixer (h1) is waiting on a permission prompt, 3 min after it woke');
+    expect(delivered[0].text).toContain('Smart routing moved it from Codex to Antigravity CLI');
+    expect(delivered[0].text).toContain('start_helper with provider "codex-cli"');
+    expect(rerouteOnWake('h1')).toBeUndefined();
+
+    // Answered, then a second prompt in the same wake: no second notice.
+    live = 'running';
+    handleChatEvent({ type: 'permission_resolved', agentId: 'h1', ts: Date.now() } as unknown as ChatEvent);
+    waitOnPermission();
+    handleAppEvent(ev({ type: 'agent.waiting', agentId: 'h1', via: 'hook', reason: 'question' }));
+    await settle();
+    expect(delivered).toHaveLength(1);
+    // The regular shoulder tap still follows on its own schedule.
+    await advance(WAITING_TAP_MS);
+    expect(delivered).toHaveLength(2);
+    expect(delivered[1].text).toContain('Shoulder tap');
+    expect(acts.respond).not.toHaveBeenCalled();
+  });
+
+  it('sends one notice when two prompts arrive together', async () => {
+    config = reroutedTo('antigravity-cli');
+    wakeRerouted();
+    waitOnPermission();
+    handleAppEvent(ev({ type: 'agent.waiting', agentId: 'h1', via: 'chat', reason: 'question' }));
+    await settle();
+    expect(delivered).toHaveLength(1);
+  });
+
+  it('also covers a needs-you question', async () => {
+    config = reroutedTo('antigravity-cli');
+    wakeRerouted();
+    live = 'waiting_input';
+    handleAppEvent(ev({ type: 'agent.waiting', agentId: 'h1', via: 'hook', reason: 'question' }));
+    await settle();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].text).toContain('is waiting for an answer');
+    expect(delivered[0].text).toContain('from Codex to Antigravity CLI');
+  });
+
+  it('says nothing for a prompt after the window', async () => {
+    config = reroutedTo('antigravity-cli');
+    wakeRerouted();
+    await advance(REROUTE_PROMPT_WINDOW_MS + 1);
+    waitOnPermission();
+    await settle();
+    expect(delivered).toEqual([]);
+    expect(rerouteOnWake('h1')).toBeUndefined();
+  });
+
+  it('says nothing for a prompt with no reroute', async () => {
+    config = { ...helperConfig, orchestrator: 'antigravity-cli', routing: { mode: 'auto', reason: 'lower_pressure', decidedAt: DECIDED } as DurableAgentConfig['routing'] };
+    handleAppEvent(ev({ type: 'agent.awake', agentId: 'h1' }));
+    waitOnPermission();
+    await settle();
+    expect(delivered).toEqual([]);
+  });
+
+  it('says nothing when a later routing decision replaced the reroute', async () => {
+    config = reroutedTo('antigravity-cli', '2026-12-07T10:01:00.000Z');
+    wakeRerouted();
+    waitOnPermission();
+    await settle();
+    expect(delivered).toEqual([]);
+    expect(rerouteOnWake('h1')).toBeUndefined();
+  });
+
+  it('keeps no note when the CLI did not change', () => {
+    noteRerouteOnWake('h1', { from: 'codex-cli', to: 'codex-cli', decidedAt: DECIDED, at: Date.now() });
+    expect(rerouteOnWake('h1')).toBeUndefined();
+  });
+
+  it('ends with the rerouted run: a prompt on the next wake says nothing', async () => {
+    config = reroutedTo('antigravity-cli');
+    noteRerouteOnWake('h1', { from: 'codex-cli', to: 'antigravity-cli', decidedAt: DECIDED, at: Date.now() });
+    // A late exit from the run before this wake does not end the note.
+    handleAppEvent(ev({ type: 'agent.asleep', agentId: 'h1' }));
+    expect(rerouteOnWake('h1')).toBeDefined();
+    handleAppEvent(ev({ type: 'agent.awake', agentId: 'h1' }));
+    // The rerouted run sleeps, and the next wake does not reroute.
+    handleAppEvent(ev({ type: 'agent.asleep', agentId: 'h1' }));
+    expect(rerouteOnWake('h1')).toBeUndefined();
+    handleAppEvent(ev({ type: 'agent.awake', agentId: 'h1' }));
+    waitOnPermission();
+    await settle();
+    expect(delivered).toEqual([]);
+  });
+
+  it('forgets a deleted helper\'s note', () => {
+    noteRerouteOnWake('h1', { from: 'codex-cli', to: 'antigravity-cli', decidedAt: DECIDED, at: Date.now() });
+    handleAppEvent(ev({ type: 'agent.deleted', agentId: 'h1', projectPath: '/p' }));
+    expect(rerouteOnWake('h1')).toBeUndefined();
   });
 });
