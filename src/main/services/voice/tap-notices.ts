@@ -4,14 +4,34 @@
  * requests, each once. It takes the consent arbiter's place in the bridge so
  * the lines are spoken the same way, but it is not an arbiter: it hears
  * nothing, asks for no yes and has no way to answer anything.
+ *
+ * A line longer than the backend carries is cut, so lines are handed out in
+ * batches that fit, and a request counts as told only once the bridge reports
+ * that text with its whole line was sent. The rest wait for the next turn.
  */
+import { VOICE_ANSWER_MAX_CHARS } from './backend';
 import type { PersonAsk, VoiceDispatcherPort } from './dispatcher-port';
+
+/**
+ * The requests whose whole line is in `text`. Two can be worded alike, so each
+ * time a line appears counts for one of them.
+ */
+function carriedBy(text: string, asks: readonly PersonAsk[]): Set<string> {
+  const found = new Set<string>();
+  let rest = text;
+  for (const ask of asks) {
+    const at = rest.indexOf(ask.line);
+    if (at < 0) continue;
+    found.add(ask.key);
+    rest = `${rest.slice(0, at)}\n${rest.slice(at + ask.line.length)}`;
+  }
+  return found;
+}
 
 export class TapNotices {
   private readonly told = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private off: (() => void) | null;
-  private pendingLine: string | null = null;
 
   constructor(private readonly port: Pick<VoiceDispatcherPort, 'listAsks' | 'onAsksChanged'>) {
     this.off = port.onAsksChanged(() => this.later());
@@ -25,29 +45,42 @@ export class TapNotices {
     return () => { this.listeners.delete(listener); };
   }
 
-  /** The lines not yet said, once. Null when there are none. */
-  takeLine(): string | null {
-    if (!this.off) return null;
-    if (this.pendingLine) {
-      const line = this.pendingLine;
-      this.pendingLine = null;
-      return line;
+  /**
+   * As many lines not yet sent as fit in `room` characters, oldest first; null
+   * when none do. `carried` is text already going out with them, whose lines
+   * aren't repeated. Nothing counts as told until sent() hears of it.
+   */
+  takeLine(room: number = VOICE_ANSWER_MAX_CHARS, carried = ''): string | null {
+    let batch = '';
+    const going = carriedBy(carried, this.fresh());
+    for (const ask of this.fresh()) {
+      if (going.has(ask.key)) continue;
+      const next = batch ? `${batch} ${ask.line}` : ask.line;
+      if (next.length > room) break;
+      batch = next;
     }
-    const fresh = this.fresh();
-    for (const ask of fresh) this.told.add(ask.key);
-    return fresh.length ? fresh.map((ask) => ask.line).join(' ') : null;
+    return batch || null;
+  }
+
+  /** The backend took this text: the lines that arrived whole are told. */
+  sent(text: string): void {
+    for (const key of carriedBy(text.slice(0, VOICE_ANSWER_MAX_CHARS), this.fresh())) this.told.add(key);
   }
 
   /** What to say where the bridge would say "This needs you in Clubhouse". */
-  needsYouLine(fallback: string): string {
-    return this.takeLine() ?? this.waiting()[0]?.line ?? fallback;
+  needsYouLine(fallback: string, room: number = VOICE_ANSWER_MAX_CHARS, carried = ''): string {
+    const batch = this.takeLine(room, carried);
+    if (batch) return batch;
+    const first = this.waiting()[0];
+    // One already told is said again; one still waiting for room is not cut off here.
+    return first && this.told.has(first.key) && first.line.length <= room ? first.line : fallback;
   }
 
-  /** The backend refused the line: keep it for the next turn. */
-  deferLine(line: string): void { this.pendingLine = line; }
+  /** A refused line needs no keeping: what wasn't sent is still not told. */
+  deferLine(_line: string): void {}
 
   pendingCount(): number {
-    return (this.pendingLine ? 1 : 0) + this.fresh().length;
+    return this.fresh().length;
   }
 
   /** No words from the person are ever taken as an answer: they all go on to the Dispatcher. */
@@ -57,7 +90,6 @@ export class TapNotices {
     this.off?.();
     this.off = null;
     this.listeners.clear();
-    this.pendingLine = null;
   }
 
   private waiting(): readonly PersonAsk[] {

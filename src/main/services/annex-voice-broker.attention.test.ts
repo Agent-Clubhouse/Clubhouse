@@ -58,6 +58,7 @@ import { createPermission, listPending, reset as resetPermissions } from './anne
 import { _resetGrantRequestsForTesting, listGrantRequests, recordGrantRequest, withdrawGrantRequest } from './grant-requests';
 import { _resetDisposeRequestsForTesting, listDisposeRequests, recordDisposeRequest } from './helper-dispose-requests';
 import { _resetStartRequestsForTesting, listStartRequests, recordStartRequest } from './helper-start-requests';
+import { VOICE_ANSWER_MAX_CHARS } from './voice/backend';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
 
 type Runtime = (typeof state.runtimes)[number] & { respond: ReturnType<typeof vi.fn>; answer: ReturnType<typeof vi.fn> };
@@ -226,5 +227,27 @@ describe('paired-device call: what waits on the person', () => {
     expect(listPending()).toHaveLength(1);
     expect(listStartRequests()).toEqual([]);
     expect(listDisposeRequests()).toEqual([]);
+  });
+
+  it.each([false, true])('tells every request when together they are longer than one answer holds (announce=%s)', async (announce) => {
+    for (let i = 0; i < 12; i++) void createPermission('piper', 'Bash');
+    for (let i = 0; i < 8; i++) {
+      const other = runtime(`other-${i}`);
+      other.requests = [permission(`p-${i}`, 'Bash', { command: 'npm test' })];
+    }
+    const { session } = await call(announce);
+    await flush();
+    // What reaches the provider: GPT-Live cuts each answer here.
+    const heard = () => [...session.announced, ...session.answers.map((a) => a.text)].map((t) => t.slice(0, VOICE_ANSWER_MAX_CHARS));
+    const count = (needle: string) => heard().join('\n').split(needle).length - 1;
+    const told = () => count('for permission in its terminal') + count('for approval to run a command');
+    expect(told()).toBeLessThan(20);
+    for (let i = 0; i < 10 && told() < 20; i++) {
+      session.hear('what needs me');
+      session.delegate(`d${i}`);
+      await flush();
+    }
+    expect(told()).toBe(20);
+    expect([...session.announced, ...session.answers.map((a) => a.text)].filter((t) => t.length > VOICE_ANSWER_MAX_CHARS)).toEqual([]);
   });
 });

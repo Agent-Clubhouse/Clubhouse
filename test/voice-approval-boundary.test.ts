@@ -81,7 +81,7 @@ const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: str
   },
   // A paired call's spoken notices: words from the port, and no ears or answers.
   [`${VOICE_DIR}/tap-notices.ts`]: {
-    imports: ['./dispatcher-port'],
+    imports: ['./backend', './dispatcher-port'],
     forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'onEvent', 'classifyConsent'],
   },
   [VOICE_CONSENT_ARBITER]: {

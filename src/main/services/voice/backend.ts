@@ -43,6 +43,9 @@ export interface VoiceBackendClosed {
  * How an answer to a delegation is meant: `interim` is a progress line (the
  * delegation stays open), `final` ends it.
  */
+/** The most text one answer carries: GPT-Live's adapter cuts anything longer. */
+export const VOICE_ANSWER_MAX_CHARS = 2_000;
+
 export type VoiceAnswerKind = 'interim' | 'final';
 
 export interface VoiceBackendSession {
