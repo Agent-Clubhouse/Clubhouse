@@ -340,6 +340,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "app:get-version": {"kind": "remote", "equivalent": {"snapshot": "appUpdate"}, "reason": "assembleSnapshot appUpdate.currentVersion is app.getVersion on the selected host."},
   "app:is-preview-eligible": {"kind":"host-only","reason":"Reads this installed desktop\u2019s preview eligibility."},
   "app:take-removed-profiles-notice": {"kind":"host-only","reason":"Consumes this desktop\u2019s one-shot removed-provider-profile migration notice."},
+  "app:take-renderer-recovery-notice": {"kind":"host-only","reason":"Consumes this desktop window\u2019s one-shot notice that main reloaded it after its renderer process died."},
   "app:get-arch-info": {"kind":"host-only","reason":"Reads this desktop process architecture, platform and Rosetta translation state."},
   "app:get-cli-install-status": {"kind":"host-only","reason":"Checks this host\u2019s local CLI installation."},
   "app:install-cli": {"kind":"host-only","reason":"Installs this desktop\u2019s CLI entry point on the host filesystem."},

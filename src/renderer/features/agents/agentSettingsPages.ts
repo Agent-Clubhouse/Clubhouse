@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { create } from 'zustand';
 import { useAgentStore } from '../../stores/agentStore';
+import { guarded, registerNavigationGuard, runUnguarded } from '../../stores/navigationGuard';
 import { useProjectStore } from '../../stores/projectStore';
 import type { Agent } from '../../../shared/types';
 
@@ -57,7 +58,14 @@ interface AgentSettingsPagesState {
    */
   requestedPage: { agentId: string; page: AgentSettingsPage | 'runtime' } | null;
   setPage: (page: AgentSettingsPage) => void;
+  /**
+   * The pane's unsaved pages. When they become none while a navigation waits on
+   * the leave question (a save finished first), nothing is left to lose: the
+   * navigation runs and the question goes.
+   */
   setDirtyPages: (pages: AgentSettingsPage[]) => void;
+  /** The pane is gone: nothing is unsaved, and a navigation queued behind its question is dropped. */
+  releaseDirtyPages: () => void;
   setCount: (page: AgentSettingsPage, count: number) => void;
   setHiddenPages: (pages: AgentSettingsPage[]) => void;
   setShellOpen: (open: boolean) => void;
@@ -85,8 +93,17 @@ export const useAgentSettingsPages = create<AgentSettingsPagesState>((set, get) 
   setDirtyPages: (pages) => {
     const prev = get().dirtyPages;
     if (prev.length === pages.length && prev.every((p, i) => p === pages[i])) return;
-    set({ dirtyPages: pages });
+    const queued = pages.length === 0 ? get().pendingLeave : null;
+    set(queued ? { dirtyPages: pages, pendingLeave: null } : { dirtyPages: pages });
+    if (queued) {
+      // Same as answering Leave, without the dialog.
+      runUnguarded(() => {
+        useAgentStore.getState().closeAgentSettings();
+        queued();
+      });
+    }
   },
+  releaseDirtyPages: () => set({ dirtyPages: [], pendingLeave: null }),
   setCount: (page, count) => {
     if (get().counts[page] === count) return;
     set((s) => ({ counts: { ...s.counts, [page]: count } }));
@@ -113,7 +130,27 @@ export function openAgentSettingsOn(agentId: string, page: AgentSettingsPage | '
   useAgentStore.getState().openAgentSettings(agentId);
 }
 
-const NOTHING_NEXT = () => {};
+/** Unsaved edits are open in the pane: leaving it would lose them. */
+function settingsHoldUnsavedEdits(): boolean {
+  return useAgentStore.getState().agentSettingsOpenFor !== null
+    && useAgentSettingsPages.getState().dirtyPages.length > 0;
+}
+
+/**
+ * The one guard behind every navigation (#4509): the store actions that can
+ * unmount the pane (active agent, project, explorer tab, closing settings) ask
+ * through it, so no caller can skip the prompt. A navigation made of several
+ * store calls (project, then tab, then agent) is queued call by call and runs
+ * in order on "Leave".
+ */
+registerNavigationGuard({
+  blocks: settingsHoldUnsavedEdits,
+  pending: () => useAgentSettingsPages.getState().pendingLeave !== null,
+  ask: (proceed) => {
+    const { pendingLeave, setPendingLeave } = useAgentSettingsPages.getState();
+    setPendingLeave(pendingLeave ? () => { pendingLeave(); proceed(); } : proceed);
+  },
+});
 
 /**
  * Leave agent settings and then do `then` (open another agent, say), or ask
@@ -122,14 +159,11 @@ const NOTHING_NEXT = () => {};
  * agent in either sidebar come through here.
  */
 export function requestLeaveAgentSettings(then?: () => void): void {
-  const settingsOpen = useAgentStore.getState().agentSettingsOpenFor !== null;
-  if (settingsOpen && useAgentSettingsPages.getState().dirtyPages.length > 0) {
-    useAgentSettingsPages.getState().setPendingLeave(then ?? NOTHING_NEXT);
-    return;
-  }
-  if (settingsOpen) useAgentStore.getState().closeAgentSettings();
-  useAgentSettingsPages.getState().setRequestedPage(null);
-  then?.();
+  guarded(() => {
+    if (useAgentStore.getState().agentSettingsOpenFor !== null) useAgentStore.getState().closeAgentSettings();
+    useAgentSettingsPages.getState().setRequestedPage(null);
+    then?.();
+  });
 }
 
 /** Close agent settings, asking first when edits are unsaved. */

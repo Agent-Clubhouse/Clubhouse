@@ -3,6 +3,7 @@ import { reportChromeActionFailed } from './telemetry';
 import { CHROME_STORAGE_KEY } from './storageKey';
 import { isNewChromeEnabled } from './chromeFlag';
 import { useAgentStore } from '../stores/agentStore';
+import { guarded } from '../stores/navigationGuard';
 import { touchMru } from './titlebar/overflow';
 import { ACTIVITY_WRITE_INTERVAL_MS, DEFAULT_IDLE_DAYS } from './projectActivity';
 import { applyProjectStateOp, sanitizeProjectState, type ProjectState, type ProjectStateOp } from '../../shared/project-state';
@@ -433,9 +434,11 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     projectScopeId: null,
     sleepingFoldsClosedAway: [],
 
-    setProjectScope: (projectId) => {
-      if (get().projectScopeId !== projectId) set({ projectScopeId: projectId });
-    },
+    // A project scope shows the project's home in place of the agent pane, so it asks first (#4509).
+    setProjectScope: (projectId) => guarded(
+      () => { if (get().projectScopeId !== projectId) set({ projectScopeId: projectId }); },
+      () => get().projectScopeId === projectId,
+    ),
 
     titleTabs: [],
     setTitleTabs: (tabs) => {
@@ -447,20 +450,22 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     newAgent: null,
     newAgentBusy: false,
     newAgentKnownIds: null,
-    openNewAgent: (kind, projectId, options = {}) => {
+    // The New agent page replaces the pane, so opening it asks first (#4509).
+    openNewAgent: (kind, projectId, options = {}) => guarded(() => {
       const previous = get().newAgent;
       const previousBusy = get().newAgentBusy;
       set({ newAgent: { ...options, kind, projectId, seq: (previous?.seq ?? 0) + 1 }, newAgentBusy: false, newAgentKnownIds: null });
       // A new open replaces the one showing; it ends now, or when its creation settles.
       if (previous) endNewAgent(previous, previousBusy, null);
-    },
-    closeNewAgent: (createdAgentId = null) => {
+    }),
+    // Queued behind a pending question too, so it stays in order with an open it follows.
+    closeNewAgent: (createdAgentId = null) => guarded(() => {
       const request = get().newAgent;
       if (!request) return;
       const busy = get().newAgentBusy;
       set({ newAgent: null, newAgentBusy: false, newAgentKnownIds: null });
       endNewAgent(request, busy && createdAgentId === null, createdAgentId);
-    },
+    }, () => !get().newAgent),
     handOffNewAgent: () => {
       const request = get().newAgent;
       if (!request || get().newAgentBusy) return null;

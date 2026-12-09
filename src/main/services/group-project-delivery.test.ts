@@ -3,6 +3,7 @@
  * limit, sleeping and busy members.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatNonAdmissionError } from '../../shared/chat';
 import type { BulletinMessage, GroupProject, GroupProjectChange, GroupProjectMembership } from '../../shared/group-project-types';
 
 const fx = vi.hoisted(() => ({
@@ -26,6 +27,58 @@ const receipts = vi.hoisted(() => new Map<string, number>());
 const wake = vi.hoisted(() => vi.fn(async () => false));
 vi.mock('./group-project-wake', () => ({ wakeForGroupPost: wake }));
 vi.mock('./group-project-tool-members', () => ({ groupProjectMentionMembers: async () => fx.members }));
+const ledgerState = vi.hoisted(() => ({
+  attempts: [] as Array<{
+    version: 1; attemptId: string; groupProjectId: string; boardIncarnation: string;
+    recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' };
+    postIds: string[]; postSeqs?: Record<string, number>;
+    state: 'reserved' | 'confirmed' | 'uncertain' | 'replaced_unsent';
+    runtimeGeneration?: number; queuedMessageId?: string; retryOfAttemptId?: string;
+    createdAt: string; settledAt?: string; reason?: string;
+  }>,
+  seq: 0,
+}));
+vi.mock('./group-project-delivery-ledger', () => {
+  const isFenced = (inc: string, mid: string, aid: string, pid: string, ignoreId?: string) => ledgerState.attempts.some((a) => (
+    (a.state === 'reserved' || a.state === 'confirmed' || a.state === 'uncertain')
+    && a.boardIncarnation === inc && a.recipient.machineId === mid && a.recipient.agentId === aid
+    && a.postIds.includes(pid) && !(ignoreId && a.attemptId === ignoreId && a.state === 'reserved')
+  ));
+  return {
+    DeliveryLedgerUnavailableError: class extends Error {},
+    ensureDeliveryLedgerReady: async () => undefined,
+    isPostFenced: async (l: { boardIncarnation: string; machineId: string; agentId: string; postId: string }) => isFenced(l.boardIncarnation, l.machineId, l.agentId, l.postId),
+    filterUnfencedPostIds: async (i: { boardIncarnation: string; machineId: string; agentId: string; postIds: string[] }) => i.postIds.filter((p) => !isFenced(i.boardIncarnation, i.machineId, i.agentId, p)),
+    lowestUnfencedPostSeq: async (i: { boardIncarnation: string; machineId: string; agentId: string }) => {
+      let min: number | undefined;
+      for (const a of ledgerState.attempts) {
+        if (a.state !== 'replaced_unsent' || a.boardIncarnation !== i.boardIncarnation || a.recipient.machineId !== i.machineId || a.recipient.agentId !== i.agentId || !a.postSeqs) continue;
+        for (const p of a.postIds) if (!isFenced(i.boardIncarnation, i.machineId, i.agentId, p) && a.postSeqs[p] !== undefined && (min === undefined || a.postSeqs[p] < min)) min = a.postSeqs[p];
+      }
+      return min;
+    },
+    reserveDeliveryAttempt: async (i: { groupProjectId: string; boardIncarnation: string; recipient: { machineId: string; agentId: string; kind: 'durable' | 'helper' | 'quick' }; postIds: string[]; postSeqs?: Record<string, number>; runtimeGeneration?: number; supersedeAttemptId?: string; retryOfAttemptId?: string }) => {
+      const selected = [...new Set(i.postIds)].sort().filter((p) => i.retryOfAttemptId || !isFenced(i.boardIncarnation, i.recipient.machineId, i.recipient.agentId, p, i.supersedeAttemptId));
+      if (!selected.length) return null;
+      const rec = { version: 1 as const, attemptId: `dlv_${++ledgerState.seq}`, groupProjectId: i.groupProjectId, boardIncarnation: i.boardIncarnation, recipient: i.recipient, postIds: selected, ...(i.postSeqs ? { postSeqs: i.postSeqs } : {}), state: 'reserved' as const, ...(i.runtimeGeneration !== undefined ? { runtimeGeneration: i.runtimeGeneration } : {}), ...(i.retryOfAttemptId ? { retryOfAttemptId: i.retryOfAttemptId } : {}), createdAt: new Date().toISOString() };
+      ledgerState.attempts.push(rec);
+      return structuredClone(rec);
+    },
+    attachQueuedMessageId: async (id: string, qid: string) => { const a = ledgerState.attempts.find((x) => x.attemptId === id); if (a) a.queuedMessageId = qid; },
+    settleDeliveryAttempt: async (i: { attemptId: string; expectedRuntimeGeneration?: number; outcome: 'confirmed' | 'uncertain' | 'replaced_unsent'; reason?: string }) => {
+      const a = ledgerState.attempts.find((x) => x.attemptId === i.attemptId);
+      if (!a) return { applied: false, reason: 'unknown_attempt' };
+      if (a.state !== 'reserved') return { applied: false, reason: 'already_settled', currentState: a.state };
+      if (a.runtimeGeneration !== undefined && i.expectedRuntimeGeneration !== undefined && a.runtimeGeneration !== i.expectedRuntimeGeneration) return { applied: false, reason: 'stale_generation', currentState: a.state };
+      a.state = i.outcome; a.settledAt = new Date().toISOString(); if (i.reason) a.reason = i.reason;
+      return { applied: true, currentState: a.state, attempt: structuredClone(a) };
+    },
+    clearGroupDeliveryLedger: async (gpId: string) => { ledgerState.attempts = ledgerState.attempts.filter((a) => a.groupProjectId !== gpId); },
+    getDeliveryAttempt: async (id: string) => { const a = ledgerState.attempts.find((x) => x.attemptId === id); return a ? structuredClone(a) : undefined; },
+    _resetDeliveryLedgerCacheForTesting: () => undefined,
+    _clearDeliveryLedgerForTesting: () => { ledgerState.attempts = []; ledgerState.seq = 0; },
+  };
+});
 vi.mock('./group-project-notification-store', () => ({
   lastNotified: async (g: string, a: string) => receipts.get(g + a),
   initializeNotified: async (g: string, a: string, seq: number) => { if (!receipts.has(g + a)) receipts.set(g + a, seq); return receipts.get(g + a)!; },
@@ -78,6 +131,7 @@ vi.mock('./clubhouse-mcp/connection-events', () => ({
 
 import { groupProjectHost } from './group-project-host';
 import { bindingManager } from './clubhouse-mcp/binding-manager';
+import { _clearDeliveryLedgerForTesting } from './group-project-delivery-ledger';
 import {
   COALESCE_MS, RATE_LIMIT_MAX, WAKE_SUMMARY_DELAY_MS, _resetDeliveryForTesting, listTopicSubscriptions, mentions,
   noteSenderAddress, setTopicSubscription, validTopic, watchGroupProjectDelivery,
@@ -112,6 +166,7 @@ const counted = (result: string) => fx.telCount.mock.calls
 
 beforeEach(() => {
   vi.useFakeTimers();
+  _clearDeliveryLedgerForTesting();
   seq = 0;
   receipts.clear();
   urgentCounts.clear();
@@ -438,23 +493,41 @@ it('a slow wake cannot delay another recipient urgent delivery', async () => {
   await vi.advanceTimersByTimeAsync(0);
 });
 
-it('retains dropped turn-end notices when a later post advances the receipt', async () => {
+it('retains expired turn-end notices and blocks automatic replay after ambiguous dropped settlement', async () => {
   const dev = runtime('dev', 'chat', 'running');
   dev.sendMessage.mockResolvedValueOnce({ delivery: 'queued' });
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   const options = dev.sendMessage.mock.calls[0][1] as { actionQueue: { onSettled: (s: string) => void } };
-  options.actionQueue.onSettled('dropped');
+  options.actionQueue.onSettled('expired');
   dev.state = 'idle';
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   expect(sentTexts(dev).at(-1)).toContain('2 new messages');
+
+  // Ambiguous runtime 'dropped' settles terminally as uncertain and must not replay automatically.
+  dev.state = 'running';
+  dev.sendMessage.mockResolvedValueOnce({ delivery: 'queued' });
+  await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
+  const droppedOpts = (dev.sendMessage.mock.calls.at(-1) as unknown[])[1] as { actionQueue: { onSettled: (s: string) => void } };
+  droppedOpts.actionQueue.onSettled('dropped');
+  dev.state = 'idle';
+  await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
+  expect(sentTexts(dev).at(-1)).toContain('1 new message');
 });
 
-it('retains rejected sends when a later post advances the receipt', async () => {
+it('retains definite pre-write refused sends when a later post arrives, and blocks automatic re-send after ambiguous rejections', async () => {
   const dev = runtime('dev');
-  dev.sendMessage.mockRejectedValueOnce(new Error('temporarily unavailable'));
+  dev.sendMessage.mockImplementationOnce((async (_text: string, opts?: { attemptId?: string }) => {
+    throw new ChatNonAdmissionError('temporarily unavailable', { stage: 'before_write', code: 'session_not_open', attemptId: opts?.attemptId });
+  }) as never);
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
   expect(sentTexts(dev).at(-1)).toContain('2 new messages');
+
+  // An untyped / ambiguous rejection settles terminally as uncertain and is never auto-resent.
+  dev.sendMessage.mockRejectedValueOnce(new Error('connection reset mid-write'));
+  await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
+  await post('qa', 'general'); await vi.advanceTimersByTimeAsync(COALESCE_MS);
+  expect(sentTexts(dev).at(-1)).toContain('1 new message');
 });
 
 it('first connection without a receipt baselines existing board history', async () => {

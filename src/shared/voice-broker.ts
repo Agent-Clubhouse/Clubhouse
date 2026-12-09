@@ -39,7 +39,16 @@ export interface VoiceBrokerStartRequest {
    * same Dispatcher chat.
    */
   resumeOf?: string;
+  /**
+   * What this caller understands beyond the base contract. Optional; absent means none. Unknown tokens are
+   * ignored. `provider_reason`: it can show `provider_unsupported_for_paired_calls`.
+   */
+  capabilities?: VoiceBrokerCapability[];
 }
+
+/** The capability tokens a caller may send (POST /session body, or `?capabilities=` on the catalog). */
+export const VOICE_BROKER_CAPABILITIES = ['provider_reason'] as const;
+export type VoiceBrokerCapability = (typeof VOICE_BROKER_CAPABILITIES)[number];
 
 export interface VoiceBrokerStartAnswer {
   sessionId: string;
@@ -91,6 +100,12 @@ export const VOICE_BROKER_REFUSAL_CODES = [
   'dispatcher_off',
   /** The backend refused or failed. Its own text is never passed on. */
   'failed',
+  /**
+   * This computer's voice provider can't take calls from other devices (a desktop-only provider such as Azure
+   * Voice Live). Sent only to a caller that opted in with the `provider_reason` capability; any other caller
+   * gets `failed`, as before.
+   */
+  'provider_unsupported_for_paired_calls',
   /** A transcript cursor that expired (or wasn't this caller's). Start the transcript again without one. */
   'cursor_expired',
 ] as const;
@@ -112,6 +127,7 @@ export const VOICE_BROKER_REFUSAL_TEXT: Readonly<Record<VoiceBrokerRefusalCode, 
   replayed: 'That voice start was already used.',
   dispatcher_off: 'Turn on the Dispatcher on this computer to talk with it.',
   failed: "Voice couldn't start.",
+  provider_unsupported_for_paired_calls: "This computer's voice provider can't take calls from other devices.",
   cursor_expired: 'That transcript page expired. Read the transcript again from the start.',
 });
 
@@ -131,6 +147,7 @@ export const VOICE_BROKER_REFUSAL_STATUS: Readonly<Record<VoiceBrokerRefusalCode
   replayed: 409,
   dispatcher_off: 409,
   failed: 502,
+  provider_unsupported_for_paired_calls: 409,
   cursor_expired: 410,
 });
 
@@ -258,6 +275,12 @@ export const VOICE_BROKER_UNAVAILABLE_REASONS = [
   'dispatcher_off',
   /** Paired, but this device has no voice grant. */
   'not_allowed',
+  /**
+   * The host's voice provider is desktop-only and can't take calls from other devices. Only sent to a caller
+   * that opted in with the `provider_reason` capability; other callers get `calls_from_devices_off` with
+   * `providerAvailable: false`.
+   */
+  'provider_unsupported_for_paired_calls',
 ] as const;
 export type VoiceBrokerUnavailableReason = (typeof VOICE_BROKER_UNAVAILABLE_REASONS)[number];
 

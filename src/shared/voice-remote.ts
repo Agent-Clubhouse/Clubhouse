@@ -211,6 +211,7 @@ export function remoteVoiceErrorMessage(code: RemoteVoiceErrorCode, peer: Remote
     case 'session_gone': return `The call with ${name} has already ended. Call again.`;
     case 'resume_refused': return `${name} couldn't pick the call back up. Call again.`;
     case 'renegotiate_unsupported': return `The call with ${name} lost its connection.`;
+    case 'provider_unsupported_for_paired_calls': return `${computer}'s voice provider can't take calls from paired devices.`;
     case 'off': return 'Voice is turned off in Experimental settings.';
     case 'disclosure': return 'Read and accept how voice works before calling.';
     case 'unreachable': return `${computer} isn't connected right now. Check that it's on and paired, then call again.`;
@@ -287,6 +288,7 @@ export function remoteVoiceWhyNot(availability: VoiceBrokerAvailability, peer: R
           return `${computer}'s voice provider can't take calls from paired devices.`;
         }
         return remoteVoiceErrorMessage('voice_off', peer);
+      case 'provider_unsupported_for_paired_calls': return `${computer}'s voice provider can't take calls from paired devices.`;
       case 'key_missing': return remoteVoiceErrorMessage('key_missing', peer);
       case 'dispatcher_off': return remoteVoiceErrorMessage('dispatcher_off', peer);
       case 'not_allowed': return remoteVoiceErrorMessage('not_allowed', peer);

@@ -28,11 +28,17 @@ function MaintenanceDialog({ machine, projectId, computer, mode, onDismiss }: {
   const [result, setResult] = useState<ProjectManagementResult | null>(null);
   const [busy, setBusy] = useState(true);
   const [refresh, setRefresh] = useState(0);
+  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [submitted, setSubmitted] = useState<{ operation: ProjectManagementOperation; input: Record<string, unknown> } | null>(null);
   useEffect(() => {
-    let active = true; setBusy(true); setSubmitted(null); setResult(null); setConfirmation('');
+    let active = true; setBusy(true); setSubmitted(null); setResult(null); setConfirmation(''); setOperationId(crypto.randomUUID());
+    // Drop the previous read first so a failed reload cannot leave an old preview, digest or defaults to act on.
+    setReset(null); setDefaults(null);
     window.clubhouse.annexClient.projectManagement(machine, mode === 'reset' ? 'reset-preview' : 'defaults', { projectId }).then(value => {
       if (!active) return;
+      // A host answer to this read settles the earlier unconfirmed request; a failed read keeps the hold.
+      if (value.status === 'completed' || value.status === 'refused') setUnconfirmed(false);
       setResult(value); setReset(value.reset ?? null); setDefaults(value.defaults ?? null);
       if (value.defaults) {
         setProvider(value.defaults.agentDefaults.sourceControlProvider ?? ''); setPrefix(value.defaults.agentDefaults.commandPrefix ?? '');
@@ -56,18 +62,29 @@ function MaintenanceDialog({ machine, projectId, computer, mode, onDismiss }: {
     if (removeWrapper) { for (const key of Object.keys(patch)) delete patch[key]; patch.removeWrapper = true; }
   }
   const apply = async () => {
-    const request = pending && submitted ? submitted : { operation: (mode === 'reset' ? 'reset' : 'save-defaults') as ProjectManagementOperation, input: { projectId, operationId: crypto.randomUUID(), ...(mode === 'reset' ? { confirmName: confirmation, expectedDigest: reset?.digest } : { patch }) } };
+    if (unconfirmed) return;
+    const build = (id: string) => ({ operation: (mode === 'reset' ? 'reset' : 'save-defaults') as ProjectManagementOperation, input: { projectId, operationId: id, ...(mode === 'reset' ? { confirmName: confirmation, expectedDigest: reset?.digest } : { patch }) } });
+    let request: { operation: ProjectManagementOperation; input: Record<string, unknown> } = pending && submitted ? submitted : build(operationId);
+    // One id names one request: never send different input under an id that was already sent.
+    if (!(pending && submitted) && submitted?.input.operationId === operationId && JSON.stringify(submitted.input) !== JSON.stringify(request.input)) {
+      const fresh = crypto.randomUUID(); setOperationId(fresh); request = build(fresh);
+    }
     setSubmitted(request); setBusy(true);
-    try { setResult(await window.clubhouse.annexClient.projectManagement(machine, request.operation, request.input)); }
+    try {
+      const value = await window.clubhouse.annexClient.projectManagement(machine, request.operation, request.input); setResult(value);
+      if (value.status === 'indeterminate') setUnconfirmed(true);
+      else if (value.status !== 'needs_approval' && value.status !== 'queued' && value.status !== 'completed') setOperationId(crypto.randomUUID());
+    }
     catch {
-      // telemetry-exempt: reset and defaults save share this catch, which cannot tell whether the host applied the request; the dialog shows "No confirmed result" but does not force a reload before another send.
-      setResult({ status: 'indeterminate', computer, message: `No confirmed result from ${computer}. Reload before retrying.` });
+      // telemetry-exempt: reset and defaults save share this catch, which cannot tell whether the host applied the request; the dialog holds further sends until a reload reads the host.
+      setUnconfirmed(true);
+      setResult({ status: 'indeterminate', computer, message: `No confirmed result from ${computer}. Reload ${mode === 'reset' ? 'the preview' : 'the defaults'} to check before sending again.` });
     }
     finally { setBusy(false); }
   };
-  const locked = busy || pending || done;
+  const locked = busy || pending || done || unconfirmed;
   const inputClass = 'w-full p-2 rounded bg-surface-0 border border-surface-1';
-  return <Modal open busy={busy} dirty={!pending && !done && (mode === 'reset' ? !!confirmation : Object.keys(patch).length > 0)} onClose={() => onDismiss(done && mode === 'reset')} title={`${mode === 'reset' ? 'Reset project' : 'Project defaults'} on ${computer}`} width="w-[600px]" footer={dismiss => <><Button kind="ghost" disabled={busy} onClick={dismiss}>Done</Button>{!done && <Button kind={mode === 'reset' ? 'danger-solid' : undefined} disabled={busy || result?.status === 'unavailable' || (mode === 'reset' ? !reset || confirmation !== reset.projectName : !defaults || Object.keys(patch).length === 0)} onClick={() => void apply()}>{pending ? 'Retry after approval' : mode === 'reset' ? 'Delete .clubhouse/ and close' : 'Save changed defaults'}</Button>}</>}>
+  return <Modal open busy={busy} dirty={!pending && !done && (mode === 'reset' ? !!confirmation : Object.keys(patch).length > 0)} onClose={() => onDismiss(done && mode === 'reset')} title={`${mode === 'reset' ? 'Reset project' : 'Project defaults'} on ${computer}`} width="w-[600px]" footer={dismiss => <><Button kind="ghost" disabled={busy} onClick={dismiss}>Done</Button>{!done && <Button kind={mode === 'reset' ? 'danger-solid' : undefined} disabled={busy || unconfirmed || result?.status === 'unavailable' || (mode === 'reset' ? !reset || confirmation !== reset.projectName : !defaults || Object.keys(patch).length === 0)} onClick={() => void apply()}>{pending ? 'Retry after approval' : mode === 'reset' ? 'Delete .clubhouse/ and close' : 'Save changed defaults'}</Button>}</>}>
     <div className="space-y-4 text-sm">
       {busy && <p role="status">Waiting for {computer}…</p>}
       {mode === 'reset' && reset && <><p>{reset.effects}</p><p>Project: {reset.projectName} on {computer}</p><ul className="max-h-48 overflow-auto font-mono text-xs">{reset.files.map(file => <li key={file}>{file}</li>)}</ul>{reset.truncated && <p>Showing {reset.files.length} of {reset.totalFiles} files. The review covers the full directory.</p>}<label className="block">Type {reset.projectName} to confirm<input aria-label="Project name confirmation" className={inputClass} value={confirmation} disabled={locked} onChange={event => setConfirmation(event.target.value)} /></label></>}

@@ -10,6 +10,7 @@ import { removeTestTempDir } from './temp-dir';
 const commands = vi.hoisted(() => [] as string[][]);
 const failure = vi.hoisted(() => ({ next: undefined as Error | undefined, cwd: '' }));
 const attributes = vi.hoisted(() => ({ xdg: '', environments: [] as NodeJS.ProcessEnv[] }));
+const trace = vi.hoisted(() => ({ file: '' }));
 vi.mock('child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('child_process')>();
   const { promisify } = await import('node:util');
@@ -22,6 +23,7 @@ vi.mock('child_process', async importOriginal => {
         options = { ...options, env };
         attributes.environments.push(env);
       }
+      if (file === 'git' && trace.file) options = { ...options, env: { ...options.env, GIT_TRACE2_EVENT: trace.file } };
       if (failure.next) {
         const error = failure.next; failure.next = undefined; failure.cwd = String(options.cwd);
         return Promise.reject(error);
@@ -42,6 +44,7 @@ beforeEach(async () => {
   commands.length = 0;
   failure.next = undefined; failure.cwd = '';
   attributes.xdg = ''; attributes.environments.length = 0;
+  trace.file = '';
 });
 afterEach(async () => {
   vi.restoreAllMocks(); vi.unstubAllEnvs();
@@ -125,6 +128,27 @@ it('isolates an optional origin and configuration changes', async () => {
   await copyGitFixture(first, seed); await git(first, 'config', 'remote.origin.url', 'https://example.invalid/changed.git');
   await copyGitFixture(second, seed);
   expect(await git(second, 'config', 'remote.origin.url')).toBe(seed.origin);
+});
+
+it('keeps Git from starting background maintenance for the seed commit, and leaves private copies without that setting', async () => {
+  const seed = { files: { 'maintenance.txt': 'maintenance trace seed' }, message: 'Maintenance trace seed' };
+  trace.file = path.join(root, 'trace2.jsonl');
+  await prepareGitFixture(seed);
+  trace.file = '';
+  const events = (await fs.readFile(path.join(root, 'trace2.jsonl'), 'utf8')).split('\n').filter(Boolean)
+    .map(line => JSON.parse(line) as { event?: string; sid?: string; argv?: string[] });
+  // Identify the seed's own commit session first, so an absent child cannot mean a missing trace.
+  const commits = events.filter(entry => entry.event === 'start' && entry.argv?.[1] === 'commit');
+  expect(commits.length).toBe(1);
+  const session = commits[0].sid;
+  expect(session).toBeTruthy();
+  const maintenanceChildren = events.filter(entry => entry.sid === session && entry.event === 'child_start' && entry.argv?.includes('maintenance'));
+  expect(maintenanceChildren.length).toBe(0);
+  const copy = path.join(root, 'copy'); await copyGitFixture(copy, seed);
+  // Git's own exit status 1 means the key is absent; any other failure must not pass.
+  const lookup = await exec('git', ['config', '--local', '--get', 'maintenance.auto'], { cwd: copy, encoding: 'utf8', env: fixtureEnv() })
+    .then(() => 'found', (error: { code?: number | string }) => error.code);
+  expect(lookup).toBe(1);
 });
 
 it('cleans an interrupted private copy using the existing retry helper and leaves the seed reusable', async () => {

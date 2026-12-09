@@ -3234,6 +3234,37 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
       await runtime.stop();
     }
   });
+
+  it('settles an in-flight queued dispatch as uncertain when the session stops before its receipt', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    const settled = vi.fn();
+    let rejectSend!: (reason: Error) => void;
+    let entered!: () => void;
+    const atSend = new Promise<void>((resolve) => { entered = resolve; });
+    const pendingSend = new Promise<never>((_resolve, reject) => { rejectSend = reject; });
+    try {
+      await runtime.start();
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      await flush();
+      await runtime.sendMessage('group notice', {
+        source: 'group_project',
+        delivery: 'queued',
+        actionQueue: { actionId: 'group-project:gp1', onSettled: settled },
+      });
+      driver.last.send = async () => { entered(); return pendingSend; };
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
+      await atSend;
+      await runtime.stop();
+      rejectSend(new Error('transport closed with receipt unknown'));
+      await flush();
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveBeenCalledWith('uncertain');
+    } finally {
+      rejectSend?.(new Error('cleanup'));
+      await runtime.stop();
+    }
+  });
 });
 
 describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#5261)', () => {
