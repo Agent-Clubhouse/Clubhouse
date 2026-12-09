@@ -117,6 +117,23 @@ refused. A `capabilities` that isn't an array of short strings is a
   - the catalog says `calls_from_devices_off` with `providerAvailable:
     false` for this case, as it always has;
   - `POST /session` says `failed` (502).
+- The 409's fixed text is exactly `This computer's voice provider can't take
+  calls from other devices.` (67 characters, straight ASCII apostrophes
+  U+0027, no trailing space). A test pins the string and its code points. The
+  phone shows it verbatim, and uses the same copy when `message` is empty.
+- **What the phone does** (agreed with the phone's owner):
+  1. It opts in with `?capabilities=provider_reason` on the catalog and
+     `capabilities: ["provider_reason"]` on `POST /session`.
+  2. It retries **once** without the capability, and only when an opted-in
+     request got a 404 (catalog) or a 400 `bad_request` (session): that is
+     a host that predates this section. It remembers the outcome per host
+     per connection, so it doesn't probe again until it reconnects.
+  3. A catalog entry with `enabled: false` and
+     `provider_unsupported_for_paired_calls` in `reasons` shows the Call
+     button visible but disabled, with that subtitle.
+  4. A 409 with this code shows the host's message verbatim and is not
+     retried. For any code it doesn't know, it shows the host's message.
+  Nothing else changes for a host or phone that doesn't opt in.
 - Order of checks on `POST /session` is unchanged. This refusal comes where
   `failed` did: after `not_paired`, `bad_request` and
   `disclosure_required`, and before any key or credential lookup. Nothing

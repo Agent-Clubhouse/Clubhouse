@@ -1897,6 +1897,21 @@ describe('a broker call and a voice sample never run at once (the shared voice r
         } finally { await env.broker.dispose(); }
       });
 
+      it('the 409 text is exactly the agreed copy, with straight ASCII apostrophes (the phone shows it verbatim)', async () => {
+        const agreed = "This computer's voice provider can't take calls from other devices.";
+        const { env } = azureEnv();
+        try {
+          const refused = await env.broker.start(PHONE, startBody({ capabilities: ['provider_reason'] }));
+          const message = (refused.body as { message: string }).message;
+          expect(message).toBe(agreed);
+          // Every code point is printable ASCII (no curly quotes, no non-breaking spaces), and both apostrophes are U+0027.
+          expect([...message].every((c) => c.codePointAt(0)! >= 0x20 && c.codePointAt(0)! <= 0x7e)).toBe(true);
+          expect([...message].filter((c) => c.codePointAt(0) === 0x27)).toHaveLength(2);
+          expect(message.length).toBe(67);
+          expect(VOICE_BROKER_REFUSAL_TEXT.provider_unsupported_for_paired_calls).toBe(agreed);
+        } finally { await env.broker.dispose(); }
+      });
+
       it('POST /session, Azure selected: a caller that did not opt in still gets 502 failed (old peers)', async () => {
         const { env, create } = azureEnv();
         try {
