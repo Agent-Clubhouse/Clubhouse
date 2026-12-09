@@ -195,8 +195,8 @@ export function waitingEntries(items: readonly NeedsAttentionItem[], appRequests
  * What Needs you shows for one connected computer, from the same queue: its
  * agents' prompts and questions (and anything else they wait on), and the
  * Clubhouse requests of this computer that name it (another computer asking to
- * create a group project here, or a call it made). Nothing from any other
- * computer or from this one's own agents.
+ * create a group project here, a call it made, or a file it offers). Nothing
+ * from any other computer or from this one's own agents.
  */
 export function computerWaitingEntries(
   queue: readonly WaitingEntry[],
@@ -206,7 +206,8 @@ export function computerWaitingEntries(
   const machine = computer.fingerprint.toLowerCase();
   return queue.filter((entry) => entry.item
     ? entry.item.hostId === computer.id
-    : [entry.appRequest.remoteCaller?.machine, entry.appRequest.remoteCreateReview?.machine].some((m) => m?.toLowerCase() === machine));
+    : [entry.appRequest.remoteCaller?.machine, entry.appRequest.remoteCreateReview?.machine, entry.appRequest.fileOfferReview?.machine]
+      .some((m) => m?.toLowerCase() === machine));
 }
 
 /** waitingEntries, reading the stores itself; with each project's name. */
