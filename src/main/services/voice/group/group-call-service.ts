@@ -59,13 +59,9 @@ export function productionGroupCallDeps(): GroupCallDeps {
       if (leg.hostId !== LOCAL_GROUP_HOST_ID) throw new Error('remote legs are not wired yet');
       return localBridge(session);
     },
-    reserve: () => {
-      if (isOtherVoiceBusy()) return null;
-      const release = reserveVoiceCall();
-      // A call ends any voice test first: never two billed sessions at once.
-      if (release) void stopVoiceSample();
-      return release;
-    },
+    reserve: () => (isOtherVoiceBusy() ? null : reserveVoiceCall()),
+    // A call ends any voice test first, and opens nothing until it has drained: never two billed sessions at once.
+    drainBeforeOpen: () => stopVoiceSample(),
   };
 }
 

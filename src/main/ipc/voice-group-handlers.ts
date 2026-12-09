@@ -17,6 +17,7 @@ import {
   type GroupCallSnapshot, type GroupCallStartedView,
 } from '../../shared/voice-group';
 import { appLog } from '../services/log-service';
+import type { GroupCallCoordinator } from '../services/voice/group/group-call-coordinator';
 import { arrayArg, booleanArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 
 /** The coordinator pulls in the agent system through the bridge, so it loads on first use. */
@@ -76,7 +77,12 @@ function watchPageLeave(sender: WebContents, onLeave: () => void): () => void {
 }
 
 /** Make this window the owner, ending the call if its page goes. */
-async function claim(sender: WebContents): Promise<void> {
+/**
+ * Make this window the owner, ending the call if its page goes. Called only
+ * once the coordinator has admitted the new call (the voice slot is held), so
+ * a refused start never takes over a previous call or its snapshot.
+ */
+function claim(sender: WebContents, coordinator: Pick<GroupCallCoordinator, 'onSnapshot'>): { left: boolean } {
   owner?.off();
   const claimed = { sender, left: false, off: (): void => undefined };
   claimed.off = watchPageLeave(sender, () => {
@@ -88,12 +94,12 @@ async function claim(sender: WebContents): Promise<void> {
       });
   });
   owner = claimed;
-  const coordinator = (await groupService()).groupCallCoordinator();
   unsubscribe?.();
   unsubscribe = coordinator.onSnapshot((snapshot: GroupCallSnapshot) => {
     if (owner !== claimed || claimed.left || sender.isDestroyed()) return;
     sender.send(IPC.VOICE_GROUP.SNAPSHOT, snapshot);
   });
+  return claimed;
 }
 
 function offersArg() {
@@ -172,12 +178,13 @@ export function registerVoiceGroupHandlers(): void {
       }
       // Used once: the coordinator takes it on start, whatever the outcome.
       prepared = null;
-      // Claimed before the first await of start, so a page that leaves mid-start ends what it started.
-      await claim(event.sender);
-      const claimed = owner;
+      // Ownership moves only once the call is admitted: a refused start (busy while the previous
+      // call tears down) keeps the previous owner, and never sees that call's snapshot. Admission
+      // happens before the start's first await, so a page that leaves mid-start ends what it started.
+      const admission: { page: { left: boolean } | null } = { page: null };
       try {
-        const started = await coordinator.start(consentId, offers);
-        if (claimed?.left || event.sender.isDestroyed()) {
+        const started = await coordinator.start(consentId, offers, { onAdmitted: () => { admission.page = claim(event.sender, coordinator); } });
+        if (admission.page?.left || event.sender.isDestroyed()) {
           await coordinator.endAll('stopped');
           return { ok: false, code: 'not_active', message: 'The window that started the group call went away.' };
         }

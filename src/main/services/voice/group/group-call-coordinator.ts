@@ -77,6 +77,11 @@ export interface GroupCallDeps {
   drainWatchdogMs?: number;
   /** Hold the one voice slot for the call (no other voice session meanwhile). Null when voice is busy. */
   reserve?: () => (() => void) | null;
+  /**
+   * After the slot is held and before any leg's backend is opened: wait for
+   * whatever else still holds audio or billing to drain (a voice sample).
+   */
+  drainBeforeOpen?: () => Promise<void>;
   capS?: number;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -126,6 +131,8 @@ export class GroupCallCoordinator {
   private capS: number;
   private capTimer: unknown;
   private watchdog: { legId: string; handle: unknown } | null = null;
+  /** Drains and opens still in flight; endAll keeps the voice slot until they settle. */
+  private readonly inflight = new Set<Promise<unknown>>();
   private release: (() => void) | null = null;
   private readonly listeners = new Set<(snapshot: GroupCallSnapshot) => void>();
   private readonly now: () => number;
@@ -174,7 +181,11 @@ export class GroupCallCoordinator {
    * Step 2: the person confirmed. Makes each leg's session from its media
    * offer, in parallel. One leg failing leaves the other.
    */
-  async start(consentId: string, media: Readonly<Record<string, unknown>>): Promise<GroupCallStarted> {
+  async start(
+    consentId: string,
+    media: Readonly<Record<string, unknown>>,
+    options: { onAdmitted?: () => void } = {},
+  ): Promise<GroupCallStarted> {
     this.assertEnabled();
     if (this.state === 'active') throw new GroupCallError('busy', 'A group call is already on.');
     const consent = this.pending;
@@ -210,11 +221,20 @@ export class GroupCallCoordinator {
     });
     this.legs = joining.map(({ leg }) => leg);
     this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+    // Admitted: only now may a caller take ownership of this call (and its snapshots).
+    options.onAdmitted?.();
     this.emit();
 
     const callId = this.callId;
+    // Nothing is opened until what else held audio has drained.
+    if (this.deps.drainBeforeOpen) {
+      await this.track(this.deps.drainBeforeOpen()).catch((): undefined => undefined);
+    }
+    if (this.callId !== callId || this.state !== 'active') {
+      return { callId, legs: joining.map(({ leg }) => ({ id: leg.id, hostId: leg.candidate.hostId, failed: true as const })) };
+    }
     const opened = await Promise.all(joining.map(async ({ leg, offer }) => {
-      const answerSdp = await this.openLeg(leg, offer);
+      const answerSdp = await this.track(this.openLeg(leg, offer));
       return answerSdp !== null
         ? { id: leg.id, hostId: leg.candidate.hostId, answerSdp }
         : { id: leg.id, hostId: leg.candidate.hostId, failed: true as const };
@@ -234,7 +254,7 @@ export class GroupCallCoordinator {
     }
     if (!isVoiceMediaOffer(media)) throw new GroupCallError('bad_media', 'The voice connection offer was not valid.');
     leg.source = source;
-    const answer = await this.openLeg(leg, media);
+    const answer = await this.track(this.openLeg(leg, media));
     if (answer === null) {
       if (this.state === 'active' && this.legs.every((l) => l.phase === 'ended')) await this.endAll('failed');
       throw new GroupCallError('not_active', 'That Dispatcher could not reconnect.');
@@ -291,8 +311,12 @@ export class GroupCallCoordinator {
     this.state = 'ended';
     this.endReason = reason;
     (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
+    // Transient by default: the call's words go with the call, at once, not after teardown.
+    this.transcript.clear();
     await Promise.all(this.legs.map((leg) => this.finishLeg(leg, 'ended')));
-    // Transient by default: the call's words go with the call.
+    // The slot is held until every open still in flight has settled, and a late session it made
+    // has been closed (openLeg closes any session that arrives after the end).
+    while (this.inflight.size > 0) await Promise.allSettled([...this.inflight]);
     this.transcript.clear();
     this.release?.();
     this.release = null;
@@ -334,6 +358,13 @@ export class GroupCallCoordinator {
       transcript: this.transcript.view(),
       remainingS: this.state === 'active' ? Math.max(0, Math.ceil(this.capS - elapsed)) : 0,
     };
+  }
+
+  private track<T>(work: Promise<T>): Promise<T> {
+    this.inflight.add(work);
+    const done = (): void => { this.inflight.delete(work); };
+    work.then(done, done);
+    return work;
   }
 
   private statusOf(leg: Leg): GroupParticipantStatus {

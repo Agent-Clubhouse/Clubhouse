@@ -457,3 +457,55 @@ describe('review follow-ups (#5325)', () => {
     expect(new Set(t.bridged.map((x) => x.key)).size).toBe(3);
   });
 });
+
+describe('review of #5345: the slot outlives every open in flight', () => {
+  it('keeps the voice reservation until an open pending at end has settled, and closes its late session', async () => {
+    const t = setup();
+    let open!: () => void;
+    t.azure.gate = new Promise<void>((resolve) => { open = resolve; });
+    const consent = t.call.prepare(['desk']);
+    const starting = t.call.start(consent.id, { desk: fakeOffer('held') });
+    expect(t.call.active).toBe(true);
+    const ending = t.call.endAll();
+    for (let i = 0; i < 12; ++i) await Promise.resolve();
+    expect(t.released).not.toHaveBeenCalled();
+    open();
+    await Promise.all([starting, ending]);
+    expect(t.azure.last.isClosed).toBe(true);
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps it through a rejoin open in flight too', async () => {
+    const t = setup();
+    const { b, sb } = await started(t);
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    let open!: () => void;
+    t.gpt.gate = new Promise<void>((resolve) => { open = resolve; });
+    const creating = vi.spyOn(t.gpt, 'create');
+    const rejoining = t.call.rejoin(b, fakeOffer('again')).catch(() => 'refused');
+    await vi.waitFor(() => expect(creating).toHaveBeenCalled());
+    const ending = t.call.endAll();
+    for (let i = 0; i < 12; ++i) await Promise.resolve();
+    expect(t.released).not.toHaveBeenCalled();
+    open();
+    await Promise.all([rejoining, ending]);
+    expect(t.gpt.last.isClosed).toBe(true);
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the transcript as soon as the call ends, before teardown finishes', async () => {
+    const t = setup();
+    const { sa } = await started(t);
+    sa.emit({ type: 'speech_started' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'private words' });
+    expect(JSON.stringify(t.last().transcript)).toContain('private words');
+    const finishers: Array<() => void> = [];
+    t.bridgeStop.impl = () => new Promise<void>((resolve) => { finishers.push(resolve); });
+    const ending = t.call.endAll();
+    expect(t.call.snapshot()!.transcript).toEqual([]);
+    expect(t.released).not.toHaveBeenCalled();
+    finishers.forEach((finish) => finish());
+    await ending;
+  });
+});
