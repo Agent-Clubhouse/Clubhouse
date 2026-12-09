@@ -12,6 +12,7 @@ import {
   _resetDeliveryLedgerCacheForTesting,
   _setDeliveryLedgerRetentionForTesting,
   _setDeliveryLedgerWriteHookForTesting,
+  attachQueuedMessageId,
   deliveryFenceKey,
   DeliveryLedgerUnavailableError,
   ensureDeliveryLedgerReady,
@@ -30,6 +31,7 @@ const MACHINE_A = 'b'.repeat(32);
 const MACHINE_B = 'd'.repeat(32);
 
 const ledgerFile = () => path.join(fx.home, 'group-project-delivery-ledger.json');
+const sidecarFile = () => path.join(fx.home, 'group-project-delivery-ledger.compacted.ndjson');
 
 beforeEach(async () => {
   fx.home = await fsp.mkdtemp(path.join(os.tmpdir(), 'gp-ledger-'));
@@ -355,5 +357,135 @@ describe('group-project-delivery-ledger', () => {
     expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'p-gp1' })).toBe(true);
     _resetDeliveryLedgerCacheForTesting();
     expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'p-gp1' })).toBe(true);
+  });
+
+  it('keeps per-send write size bounded with 100k compacted ids and batches sidecar appends via hysteresis', async () => {
+    const historicalCount = 100_000;
+    const historicalIds = Array.from({ length: historicalCount }, (_, i) => `msg_1730000000000_${i.toString(16).padStart(12, '0')}`);
+    const legacy = {
+      version: 1,
+      attempts: [],
+      compacted: [{
+        groupProjectId: 'gp1',
+        boardIncarnation: INC_A,
+        machineId: MACHINE_A,
+        agentId: 'dev',
+        confirmedPostIds: historicalIds,
+      }],
+    };
+    const legacyBytes = Buffer.byteLength(JSON.stringify(legacy), 'utf8');
+    expect(legacyBytes).toBeGreaterThan(3_000_000);
+    await fsp.writeFile(ledgerFile(), JSON.stringify(legacy), 'utf8');
+
+    // Load migrates the 100k historical ids into the append-only sidecar once.
+    await ensureDeliveryLedgerReady();
+
+    // Steady state ABOVE cap (maxSettled=8 -> 75% hysteresis target=6) across 12 reserve+attach+settle cycles.
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 8, retentionMs: 60_000 });
+    const liveWrites: number[] = [];
+    const sidecarWrites: number[] = [];
+    _setDeliveryLedgerWriteHookForTesting((filePath, _data, byteLength) => {
+      if (filePath.endsWith('.compacted.ndjson')) sidecarWrites.push(byteLength);
+      else liveWrites.push(byteLength);
+    });
+
+    const recipient = { machineId: MACHINE_A, agentId: 'dev', kind: 'durable' as const };
+    for (let i = 0; i < 12; i++) {
+      const postId = `msg_1730000000001_${i.toString(16).padStart(12, '0')}`;
+      const reserved = (await reserveDeliveryAttempt({
+        groupProjectId: 'gp1',
+        boardIncarnation: INC_A,
+        recipient,
+        postIds: [postId],
+        postSeqs: { [postId]: i + 1 },
+        runtimeGeneration: 1,
+      }))!;
+      await attachQueuedMessageId(reserved.attemptId, `qm-${i}`);
+      await settleDeliveryAttempt({ attemptId: reserved.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' });
+    }
+    _setDeliveryLedgerWriteHookForTesting(null);
+
+    // Every single live and sidecar write is tiny and completely independent of the 100k historical ids.
+    expect(liveWrites).toHaveLength(36);
+    expect(Math.max(...liveWrites)).toBeLessThan(16 * 1024);
+    expect(sidecarWrites.length).toBeGreaterThanOrEqual(1);
+    expect(sidecarWrites.length).toBeLessThanOrEqual(3);
+    expect(Math.max(...sidecarWrites)).toBeLessThan(4 * 1024);
+
+    // Both historical ids and newly evicted ids remain fenced across restart.
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: historicalIds[0] })).toBe(true);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: historicalIds[historicalCount - 1] })).toBe(true);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'msg_1730000000001_000000000000' })).toBe(true);
+    _resetDeliveryLedgerCacheForTesting();
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: historicalIds[50_000] })).toBe(true);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'msg_1730000000001_000000000000' })).toBe(true);
+  });
+
+  it('preserves every fence and gap proof on a crash between sidecar append and live ledger write', async () => {
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 2, compactTarget: 1, retentionMs: 60_000 });
+    const recipient = { machineId: MACHINE_A, agentId: 'dev', kind: 'durable' as const };
+
+    const a1 = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-conf'], postSeqs: { 'm-conf': 1 }, runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: a1.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' });
+    const aGap = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-gap'], postSeqs: { 'm-gap': 2 }, runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: aGap.attemptId, expectedRuntimeGeneration: 1, outcome: 'replaced_unsent' });
+    const a2 = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['m-next'], postSeqs: { 'm-next': 3 }, runtimeGeneration: 1 }))!;
+
+    // Simulate crash RIGHT AFTER sidecar append succeeds, BEFORE live file rewrite completes.
+    let sawSidecarAppend = false;
+    _setDeliveryLedgerWriteHookForTesting((filePath) => {
+      if (filePath.endsWith('.compacted.ndjson')) {
+        sawSidecarAppend = true;
+        return;
+      }
+      if (sawSidecarAppend) throw new Error('simulated power loss before live rename');
+    });
+    await expect(settleDeliveryAttempt({ attemptId: a2.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' }))
+      .rejects.toBeInstanceOf(DeliveryLedgerUnavailableError);
+    expect(sawSidecarAppend).toBe(true);
+
+    // Restart unions the sidecar delta and the intact live file: zero fences or gaps lost!
+    _resetDeliveryLedgerCacheForTesting();
+    await ensureDeliveryLedgerReady();
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-conf' })).toBe(true);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-next' })).toBe(true);
+    expect(await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' })).toBe(2);
+    expect((await getDeliveryAttempt(a2.attemptId))?.state).toBe('uncertain');
+  });
+
+  it('migrates legacy single-file inline compacted summaries to sidecar and safely ignores a torn final sidecar line', async () => {
+    const legacy = {
+      version: 1,
+      attempts: [],
+      compacted: [{
+        groupProjectId: 'gp1',
+        boardIncarnation: INC_A,
+        machineId: MACHINE_A,
+        agentId: 'dev',
+        confirmedPostIds: ['legacy-1', 'legacy-2'],
+        unfencedSeqs: { 'legacy-gap': 7 },
+      }],
+    };
+    await fsp.writeFile(ledgerFile(), JSON.stringify(legacy, null, 2), 'utf8');
+    await ensureDeliveryLedgerReady();
+
+    // Live ledger no longer carries inline compacted; sidecar carries it on disk.
+    const migratedLive = JSON.parse(await fsp.readFile(ledgerFile(), 'utf8')) as { compacted?: unknown };
+    expect(migratedLive.compacted).toBeUndefined();
+    const sidecarRaw = await fsp.readFile(sidecarFile(), 'utf8');
+    expect(sidecarRaw).toContain('legacy-1');
+
+    // Append a torn final line (simulated interrupted append) and reload: earlier fences & gaps stay intact.
+    await fsp.appendFile(sidecarFile(), '{"version":1,"kind":"delta","summaries":[{"groupProjectId":"gp1', 'utf8');
+    _resetDeliveryLedgerCacheForTesting();
+    await ensureDeliveryLedgerReady();
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'legacy-1' })).toBe(true);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'legacy-2' })).toBe(true);
+    expect(await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' })).toBe(7);
+
+    // Corrupt non-final sidecar line still fails closed.
+    await fsp.writeFile(sidecarFile(), '{corrupt-line\n{"version":1,"kind":"delta","summaries":[]}\n', 'utf8');
+    _resetDeliveryLedgerCacheForTesting();
+    await expect(ensureDeliveryLedgerReady()).rejects.toBeInstanceOf(DeliveryLedgerUnavailableError);
   });
 });
