@@ -19,6 +19,7 @@ import { readProviderSkills, type ChatProviderSkills } from '../../shared/chat/p
 import { useMemo } from 'react';
 import { localizeRemoteEvent, readRemoteTranscript, remoteChat, remoteChatTarget, type RemoteChatMeta } from './remoteChatBackend';
 import { satellitePrefix } from './remoteProjectStore';
+import { CHAT_TRANSCRIPT_TAIL } from './chatTranscriptTail';
 import { onRemoteChatEvent, onSatelliteSnapshot, useAnnexClientStore } from './annexClientStore';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
@@ -1269,6 +1270,26 @@ interface ChatStoreState {
  */
 const pendingLive = new Map<string, ChatEvent[]>();
 
+/**
+ * The tail each agent's last transcript read asked for (undefined: the whole
+ * session, as "Show earlier" asks). A resumed session reloads with it (#5366).
+ */
+const lastLoadTail = new Map<string, number | undefined>();
+
+/**
+ * How much a resumed session reloads (#5366). The whole session could be
+ * hundreds of thousands of events (a long-lived orchestrator's runs to 300 MB),
+ * and reading, cloning over IPC and folding all of it held the renderer's
+ * main thread for about 10 s. So it reloads what this window last read: the
+ * view's tail, or everything only when the user asked for everything. An
+ * agent no view has read gets a view's tail. A remote read is paged by its
+ * host already, so it keeps its own limit.
+ */
+export function resumeReloadTail(agentId: string): number | undefined {
+  if (remoteChatTarget(agentId)) return undefined;
+  return lastLoadTail.has(agentId) ? lastLoadTail.get(agentId) : CHAT_TRANSCRIPT_TAIL;
+}
+
 /** Requested remote chats, including failed reads; snapshots invalidate in-flight reads. */
 const remoteTranscriptRevisions = new Map<string, number>();
 
@@ -1481,6 +1502,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     loadTranscript: async (agentId, tail) => {
       if (get().loading[agentId]) return;
+      lastLoadTail.set(agentId, tail);
       const pending: ChatEvent[] = [];
       pendingLive.set(agentId, pending);
       set((s) => ({ loading: { ...s.loading, [agentId]: true } }));
@@ -1611,13 +1633,14 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           loaded: { ...s.loaded, [event.agentId]: !released && event.seq === 1 },
         } : {}),
       }));
-      if (changedSession && event.type === 'session_started' && event.data.resumed) void get().loadTranscript(event.agentId);
+      if (changedSession && event.type === 'session_started' && event.data.resumed) void get().loadTranscript(event.agentId, resumeReloadTail(event.agentId));
     },
 
     reset: (agentId) => {
       remoteTranscriptRevisions.delete(agentId);
       pendingLive.delete(agentId);
       liveEventCounts.delete(agentId);
+      lastLoadTail.delete(agentId);
       recentlyViewed = recentlyViewed.filter((id) => id !== agentId);
       set((s) => {
         const agents = { ...s.agents };
