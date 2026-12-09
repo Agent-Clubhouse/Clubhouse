@@ -41,7 +41,8 @@ import { initPluginSettingSyncListener } from './plugins/plugin-setting-sync';
 import { initGoobersSettingsSyncListener } from './stores/goobersSettingsStore';
 import { useLockStore } from './stores/lockStore';
 import { initMcpBindingListener, useMcpBindingStore } from './stores/mcpBindingStore';
-import { initChatEventListener } from './stores/chatStore';
+import { initChatEventListener, useChatStore } from './stores/chatStore';
+import { isQuestionStatus } from '../shared/chat-agent-status';
 import { initToolActivityListener } from './plugins/builtin/canvas/useWireActivity';
 import { usePendingPermissionStore } from './stores/pendingPermissionStore';
 import { removeHomeViewData } from './services/removed-home-data';
@@ -247,6 +248,7 @@ function initPtyExitListener(): () => void {
       const agent = useAgentStore.getState().agents[agentId];
       // Read before removeAgent() drops it.
       const startedAt = useAgentStore.getState().agentSpawnedAt?.[agentId];
+      usePendingPermissionStore.getState().clearForAgent(agentId);
       useAgentStore.getState().updateAgentStatus(agentId, 'sleeping' as AgentStatus, exitCode, undefined, lastOutput);
 
       // Handle quick agent completion FIRST (before plugin events which could throw)
@@ -367,6 +369,7 @@ function initAgentWakingListener(): () => void {
     useAgentStore.getState().updateAgentStatus(agentId, 'running');
   });
   const removeWakeFailedListener = window.clubhouse.agent.onAgentWakeFailed((agentId: string, errorMessage: string) => {
+    usePendingPermissionStore.getState().clearForAgent(agentId);
     useAgentStore.getState().updateAgentStatus(agentId, 'error', undefined, errorMessage);
   });
   const removeMaterializationFailedListener = window.clubhouse.agent.onAgentMaterializationFailed((agentId: string, errorMessage: string) => {
@@ -376,6 +379,7 @@ function initAgentWakingListener(): () => void {
     );
   });
   const removeSleepingListener = window.clubhouse.agent.onAgentSleeping((agentId: string) => {
+    usePendingPermissionStore.getState().clearForAgent(agentId);
     useAgentStore.getState().updateAgentStatus(agentId, 'sleeping');
   });
   const removeSleepReasonListener = window.clubhouse.agent.onAgentSleepReason((agentId, info) => {
@@ -515,8 +519,24 @@ function initPermissionQueueListener(): () => void {
   const removePendingListener = window.clubhouse.agent.onPermissionPending((_agentId, permission) => {
     usePendingPermissionStore.getState().addPending(permission);
   });
-  const removeSettledListener = window.clubhouse.agent.onPermissionSettled((_agentId, settled) => {
+  const removeSettledListener = window.clubhouse.agent.onPermissionSettled((agentId, settled) => {
+    const existing = usePendingPermissionStore.getState().byRequestId[settled.requestId];
     usePendingPermissionStore.getState().removePending(settled.requestId);
+    const ownerId = settled.agentId || agentId || existing?.agentId;
+    if (!ownerId) return;
+    const stillQueued = Object.values(usePendingPermissionStore.getState().byRequestId).some((p) => p.agentId === ownerId);
+    const chatState = useChatStore.getState();
+    const stillChatPending = chatState.live[ownerId] === true && (chatState.agents[ownerId]?.pendingPermissions.length ?? 0) > 0;
+    if (stillQueued || stillChatPending) return;
+    const detail = useAgentStore.getState().agentDetailedStatus[ownerId];
+    if (detail?.state === 'needs_permission' && !isQuestionStatus(detail)) {
+      useAgentStore.setState((s) => {
+        const current = s.agentDetailedStatus[ownerId];
+        if (!current || current.state !== 'needs_permission' || isQuestionStatus(current)) return s;
+        const { [ownerId]: _removed, ...rest } = s.agentDetailedStatus;
+        return { agentDetailedStatus: rest };
+      });
+    }
   });
 
   return () => {

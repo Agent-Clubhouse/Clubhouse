@@ -22,6 +22,7 @@ import { WebSocket } from 'ws';
 import { appLog } from '../log-service';
 import { isVoiceEnabled, resolveVoiceKey, type VoiceApiKey } from './voice-credentials';
 import { liveErrorDetail } from './live-redaction';
+import { VOICE_ANSWER_MAX_CHARS } from './backend';
 import {
   LIVE_EVENT_MAX_BYTES, LiveEventDeduper, isLiveId, parseLiveServerEvent,
   type LiveClientEvent, type LiveCloseReason, type LiveServerEvent,
@@ -37,7 +38,7 @@ const OFFER_MAX_CHARS = 64 * 1024;
 const ERROR_BODY_MAX_BYTES = 8 * 1024;
 /** The create answer: a session id and an SDP answer no longer than an offer, with room for the rest. */
 const ANSWER_BODY_MAX_BYTES = OFFER_MAX_CHARS * 2;
-const COMMENTARY_MAX_CHARS = 2_000;
+const COMMENTARY_MAX_CHARS = VOICE_ANSWER_MAX_CHARS;
 /** Documented limit for `session.instructions.append` is 500 tokens per append. */
 const INSTRUCTIONS_APPEND_MAX_CHARS = 1_500;
 

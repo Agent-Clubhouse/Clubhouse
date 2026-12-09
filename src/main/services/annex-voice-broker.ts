@@ -15,9 +15,10 @@
  * so delegation reaches this host's Dispatcher (its personality, memory and
  * tools) through the same VoiceDispatcherBridge. Authority is exactly the
  * caller's existing grants (authorize). Voice never answers an approval:
- * when the Dispatcher asks a person, the caller is told (voice.attention)
- * and a person taps the normal card, through the existing remote-approval
- * path, under this host's rules.
+ * when anything waits on the person, the caller is told (voice.attention,
+ * one per request, with which card to open), the voice says what it is
+ * (voice/tap-notices.ts), and a person taps the normal card, through the
+ * existing remote-approval path, under this host's rules.
  *
  * Transport-agnostic: the Annex server authenticates the device, maps it to
  * a VoiceBrokerCaller, calls start / renegotiate / hangUp, and delivers what
@@ -71,8 +72,9 @@ import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { VoiceBackend, VoiceBackendSession } from './voice/backend';
 import { selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
-import { createDispatcherPort, type VoiceDispatcherPort } from './voice/dispatcher-port';
+import { createDispatcherPort, type PersonAsk, type VoiceDispatcherPort } from './voice/dispatcher-port';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
+import { TapNotices } from './voice/tap-notices';
 import { VoiceEndCall } from './voice/voice-end-call';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
 import { isVoiceSessionBusy, setOtherVoiceBusy } from './voice/voice-busy';
@@ -262,6 +264,8 @@ interface Call {
   /** Last ping from the caller, and last sign of media from the backend (wall ms). */
   lastPing: number;
   lastMedia: number;
+  /** Bring the caller's attention notices up to date, once live. */
+  attend: (() => void) | null;
   /** The highest heartbeat seq counted for this session (0 before the first). */
   lastSeq: number;
   /** The turn being said, not yet handed to the call log. */
@@ -417,8 +421,9 @@ function cut(text: string, max: number): string {
 }
 
 /**
- * A paired device's call bridge: what the backend can do, and nothing else. It has no consent
- * arbiter, so a call from a paired device never takes voice approvals or answers a Needs-you item.
+ * A paired device's call bridge options: what the backend can do, and nothing else. There is no
+ * consent arbiter, so a call from a paired device never takes voice approvals or answers a
+ * Needs-you item; what is waiting is only described (TapNotices).
  */
 export function brokerBridgeOptions(backend: Pick<VoiceBackend, 'info'>): {
   supportsAnnounce: boolean;
@@ -469,7 +474,19 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const redact = deps.redact ?? redactSecretValues;
   /** Signs transcript cursors. New each launch, so a cursor never outlives the process. */
   const cursorKey = randomBytes(32);
-  const createBridge = deps.createBridge ?? ((session, port, backend, endCall) => new VoiceDispatcherBridge(session, port, { ...brokerBridgeOptions(backend), endCall }));
+  const createBridge = deps.createBridge ?? ((session, port, backend, endCall): BrokerBridge => {
+    const notices = new TapNotices(port);
+    const bridge = new VoiceDispatcherBridge(session, port, { ...brokerBridgeOptions(backend), consent: notices, consentDelivery: notices, endCall });
+    return {
+      get pending() { return bridge.pending; },
+      stop: () => {
+        // The bridge counts what was left unsaid before the notices stop listening.
+        const stopped = bridge.stop();
+        notices.stop();
+        return stopped;
+      },
+    };
+  });
 
   /** Every call not yet forgotten: starting, live, or ended within the resume window. */
   const calls = new Map<string, Call>();
@@ -622,6 +639,46 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     }
   }
 
+  /**
+   * Keep the caller's attention notice true to what waits on the person, from
+   * any agent (#5206): one voice.attention per request, naming its card and
+   * nothing it says, and 'cleared' once nothing waits.
+   */
+  function attention(call: Call, port: VoiceDispatcherPort): () => void {
+    /** Requests the caller was told of and that still wait, oldest first. */
+    const told = new Map<string, PersonAsk>();
+    /** The one the caller was told of last: the card its banner opens. */
+    let shown = '';
+    const tell = (ask: PersonAsk): void => {
+      shown = ask.key;
+      send(call, {
+        type: 'voice.attention', sessionId: call.id, kind: 'approval', agentId: ask.agentId,
+        ...(ask.requestId.length > 0 && ask.requestId.length <= 256 && { requestId: ask.requestId, cardKind: ask.cardKind }),
+      });
+    };
+    return () => {
+      if (call.state !== 'live') return;
+      const asks = port.listAsks()?.filter((ask) => ask.agentId.length > 0 && ask.agentId.length <= 256);
+      if (!asks) return;
+      const waiting = new Set(asks.map((ask) => ask.key));
+      let resolved: PersonAsk | null = null;
+      for (const [key, ask] of told) {
+        if (waiting.has(key)) continue;
+        told.delete(key);
+        resolved = ask;
+      }
+      for (const ask of asks) {
+        if (told.has(ask.key)) continue;
+        told.set(ask.key, ask);
+        tell(ask);
+      }
+      if (!resolved) return;
+      if (told.size === 0) send(call, { type: 'voice.attention', sessionId: call.id, kind: 'cleared', agentId: resolved.agentId });
+      // The card the banner points at is gone but others wait: point it at one of those.
+      else if (!told.has(shown)) tell([...told.values()].slice(-1)[0] as PersonAsk);
+    };
+  }
+
   function logFailure(what: string): (err: unknown) => void {
     return (err) => {
       // telemetry-exempt: a call-log write failed; kind only, never the text. The call goes on.
@@ -743,6 +800,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       lastPing: now(),
       lastMedia: now(),
       lastSeq: 0,
+      attend: null,
       turn: null,
       logged: Promise.resolve(),
     };
@@ -879,29 +937,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       }));
       // A drop during the goodbye is still the person's hang-up, so it isn't resumable.
       call.offs.push(live.onClosed((closed) => { void end(call, endCall.isEnding ? 'hangup' : endReasonOfBackend(closed.reason)); }));
-      // Tell the caller when the Dispatcher asks a person (agentId only) and clear the banner
-      // when that request resolves, cancels, or its turn/session stops (#5270).
-      const attentionAgents = new Set<string>();
-      call.offs.push(port.onDispatcherEvent((event) => {
-        if (call.state !== 'live') return;
-        const agentId = (event as { agentId?: unknown }).agentId;
-        if (typeof agentId !== 'string' || agentId.length === 0 || agentId.length > 256) return;
-        if (event.type === 'permission_request' || event.type === 'question') {
-          attentionAgents.add(agentId);
-          send(call, { type: 'voice.attention', sessionId: call.id, kind: 'approval', agentId });
-          return;
-        }
-        const clearedByEvent =
-          event.type === 'permission_resolved'
-          || event.type === 'question_resolved'
-          || event.type === 'turn_ended'
-          || event.type === 'session_ended'
-          || (event.type === 'session_state' && (event.data.state === 'sleeping' || event.data.state === 'error' || event.data.state === 'idle'));
-        if (clearedByEvent && attentionAgents.has(agentId) && port.waitingOnPerson() !== 'dispatcher') {
-          attentionAgents.delete(agentId);
-          send(call, { type: 'voice.attention', sessionId: call.id, kind: 'cleared', agentId });
-        }
-      }));
+      const attend = attention(call, port);
+      call.attend = attend;
+      // After the change's other listeners, so what it changed is there to read.
+      call.offs.push(port.onAsksChanged(() => queueMicrotask(attend)));
     } catch (err) {
       return failStart(err);
     }
@@ -1089,6 +1128,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (frame.seq <= call.lastSeq) return;
     call.lastSeq = frame.seq;
     call.lastPing = now();
+    // What already waited when the call started is told here, once the caller has its sessionId.
+    call.attend?.();
     // VoiceEndCall takes it only while saying goodbye, once. A starting call has none yet.
     if (frame.playbackDrained) call.endCall?.playbackDrained();
   }

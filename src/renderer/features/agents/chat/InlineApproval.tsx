@@ -7,7 +7,7 @@ function useAnsweringContext(requestId: string) {
 }
 
 /** Both locations use the same actions and in-flight guard owned by ChatView. */
-export const InlineApprovalContext = createContext<((requestId: string, busy: boolean) => ReactNode) | null>(null);
+export const InlineApprovalContext = createContext<((requestId: string, busy: boolean, sessionId?: string) => ReactNode) | null>(null);
 
 /** Pending questions navigate to their single form in the dock; history never mounts another form. */
 export const InlineQuestionContext = createContext<((item: QuestionItem) => ReactNode) | null>(null);
@@ -18,7 +18,7 @@ export function InlineApproval({ item, children }: { item: PermissionItem | Ques
   const [open, setOpen] = useState(false);
   const requestId = item.kind === 'permission' ? item.request.requestId : item.requestId;
   const busy = useAnsweringContext(requestId);
-  const card = item.kind === 'permission' ? render?.(requestId, busy) : null;
+  const card = item.kind === 'permission' ? render?.(requestId, busy, item.sessionId) : null;
   if (item.kind === 'question') return <div className="flex flex-col gap-2" data-testid="chat-inline-approval">
     {children}
     {!item.answers && !item.cancelled && !item.expired && questionLink?.(item)}

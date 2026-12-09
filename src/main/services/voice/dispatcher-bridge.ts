@@ -39,7 +39,7 @@
  */
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
-import type { VoiceAnswerKind, VoiceBackendSession, VoiceEvent } from './backend';
+import { VOICE_ANSWER_MAX_CHARS, type VoiceAnswerKind, type VoiceBackendSession, type VoiceEvent } from './backend';
 import type { DispatcherRole, PersonWaitingItem, PersonWaitingSnapshot, VoiceCallRef, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
 import type { ConsentArbiter } from './consent-arbiter';
 
@@ -182,7 +182,13 @@ export interface VoiceBridgeOptions {
    * the next line, in place of NEEDS_YOU_LINE, or at once when it can be. The
    * bridge only speaks its lines; it never decides or answers anything.
    */
-  consent?: Pick<ConsentArbiter, 'onLine' | 'takeLine' | 'needsYouLine' | 'takeAnsweredDelegation'>;
+  consent?: Pick<ConsentArbiter, 'onLine' | 'takeAnsweredDelegation'> & {
+    /** `room` and `carried` let a source of many lines hand out a batch that fits (tap-notices.ts). */
+    takeLine(room?: number, carried?: string): string | null;
+    needsYouLine(fallback: string, room?: number, carried?: string): string;
+    /** The backend took this text. */
+    sent?(text: string): void;
+  };
   /** Optional accounting/retry hooks; neither can answer anything. */
   consentDelivery?: Pick<ConsentArbiter, 'deferLine' | 'pendingCount'>;
   /** Keeps unspoken delivery counts in the call log, including while the call is live. */
@@ -765,6 +771,7 @@ export class VoiceDispatcherBridge {
     try {
       this.session.announce(text);
       this.spokeSinceSpeech = true;
+      this.consent?.sent?.(text);
       return true;
     } catch (err) {
       // telemetry-exempt: logged by kind; the news waits for the next answer instead.
@@ -785,7 +792,11 @@ export class VoiceDispatcherBridge {
   /** The line with any waiting news said first. The news is then gone. */
   private withNews(line: string): string {
     const items = this.questions.splice(0);
-    const consent = this.consent?.takeLine();
+    // What the consent line shares the answer with, so it is asked for no more than fits.
+    const carried = [...items, line].join(' ');
+    const waitingUpdates = this.news.length ? `I've got ${this.news.length} updates waiting for the next turn. They are also in Clubhouse.` : '';
+    const room = VOICE_ANSWER_MAX_CHARS - [NEWS_INTRO, carried, waitingUpdates, this.newsNeedsYou ? NEEDS_YOU_LINE : ''].join(' ').length - 1;
+    const consent = this.consent?.takeLine(room, carried);
     // Questions and approvals take this turn first. Reports wait, with an honest count.
     if (!items.length && !consent) items.push(...this.news.splice(0, NEWS_MAX_ITEMS));
     this.trackDelivery(...items);
@@ -798,16 +809,16 @@ export class VoiceDispatcherBridge {
     const out = items.length ? `${NEWS_INTRO} ${items.join(' ')} ${line}` : line;
     const result = consent
       ? out.endsWith(NEEDS_YOU_LINE) ? `${out.slice(0, -NEEDS_YOU_LINE.length)}${consent}` : `${out} ${consent}`
-      : this.consent ? this.withConsent(out) : out;
+      : this.consent ? this.withConsent(out, room) : out;
     this.recordPending();
     return result;
   }
 
   /** A voice-approval question (or reply) goes last, so the person answers right after it; it replaces NEEDS_YOU_LINE. */
-  private withConsent(out: string): string {
+  private withConsent(out: string, room: number): string {
     if (!this.consent) return out;
-    if (out.endsWith(NEEDS_YOU_LINE)) return `${out.slice(0, -NEEDS_YOU_LINE.length)}${this.consent.needsYouLine(NEEDS_YOU_LINE)}`;
-    const line = this.consent.takeLine();
+    if (out.endsWith(NEEDS_YOU_LINE)) return `${out.slice(0, -NEEDS_YOU_LINE.length)}${this.consent.needsYouLine(NEEDS_YOU_LINE, room, out)}`;
+    const line = this.consent.takeLine(room, out);
     return line ? `${out} ${line}` : out;
   }
 
@@ -815,8 +826,10 @@ export class VoiceDispatcherBridge {
   private answerTaken(delegationId: string): void {
     const line = this.consent?.takeLine() ?? ANSWER_TAKEN_LINE;
     try {
-      this.session.answer(delegationId, this.withNews(line), 'final');
+      const said = this.withNews(line);
+      this.session.answer(delegationId, said, 'final');
       this.spokeSinceSpeech = true;
+      this.consent?.sent?.(said);
     } catch (err) {
       // telemetry-exempt: the session ended or isn't attached; nothing was sent anywhere.
       this.log(NS, 'warn', 'Voice could not speak for a delegation', { meta: { kind: err instanceof Error ? err.name : typeof err } });
@@ -877,6 +890,7 @@ export class VoiceDispatcherBridge {
     try {
       this.session.answer(d.id, line, kind);
       this.spokeSinceSpeech = true;
+      this.consent?.sent?.(line);
       return true;
     } catch (err) {
       // telemetry-exempt: the session ended or isn't attached; the chat still has the answer.

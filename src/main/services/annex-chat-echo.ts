@@ -1,5 +1,5 @@
 import type { AvailableCommand, ChatEvent, ContentBlock } from '../../shared/chat';
-import { isChatFileAttachment, sentFileName } from '../../shared/chat';
+import { isChatFileAttachment, queueStateEventForWire, sentFileName } from '../../shared/chat';
 
 /** The last segment of a POSIX or Windows path. */
 function baseName(p: string): string {
@@ -66,8 +66,10 @@ export function latestSlashCommands(events: readonly ChatEvent[]): AvailableComm
   return [];
 }
 
-/** `event` as broadcast to Annex clients and returned in mobile chat snapshots. Other event types pass through unchanged. */
+/** `event` as broadcast to Annex clients and returned in mobile chat snapshots and controller pages. Other event types pass through unchanged. */
 export function remoteChatEvent(event: ChatEvent): ChatEvent {
+  // A terminal unknown goes as `failed` + reason so older peers' validators accept it (#5187).
+  if (event.type === 'queue_state') return queueStateEventForWire(event);
   if (event.type === 'commands_available') return { ...event, data: { ...event.data, commands: remoteSlashCommands(event.data.commands ?? []) } };
   if (event.type !== 'user_message' || !event.data.content.some((b) => b.type === 'image' || b.type === 'file')) return event;
   return { ...event, data: { ...event.data, content: event.data.content.map(remoteBlock) } };

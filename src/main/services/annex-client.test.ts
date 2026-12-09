@@ -3545,14 +3545,21 @@ describe('annex-client', () => {
     it('stays connected if a satellite can not serve them, and tries on the next snapshot', async () => {
       routes = {};
       await connectedSatellite();
+      const { appLog } = await import('./log-service');
+      vi.mocked(appLog).mockClear();
       send(truncated(5));
       await vi.waitFor(() => expect(requested().length).toBeGreaterThan(0));
-      await new Promise((r) => setTimeout(r, 10));
+      // This warning follows clearing the failed fetch's in-flight state, before it returns.
+      await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith(
+        'core:annex', 'warn', 'Could not fetch canvases a satellite left out of its snapshot', expect.any(Object),
+      ));
+      expect(requested()).toEqual(['/api/v1/mobile/canvas/proj_1']);
       expect(annexClient.getSatellites().find((s) => s.fingerprint === FINGERPRINT)?.state).toBe('connected');
 
       routes = { '/api/v1/mobile/canvas/proj_1': { status: 200, body: { state: STATE } }, '/api/v1/mobile/canvas': { status: 200, body: { state: null } } };
       send(truncated(6));
       await vi.waitFor(() => expect(snapshotEvents().at(-1)?.canvasState).toEqual({ proj_1: STATE }));
+      expect(requested()).toEqual(['/api/v1/mobile/canvas/proj_1', '/api/v1/mobile/canvas/proj_1', '/api/v1/mobile/canvas']);
     });
 
     describe('with a canvas changed after it was known', () => {
@@ -3680,9 +3687,14 @@ describe('annex-client', () => {
       it('tries again on the next snapshot if the fetch fails, one request each time', async () => {
         routes[NEW_ROUTE] = { status: 500, body: {} };
         await fetched();
+        const { appLog } = await import('./log-service');
+        vi.mocked(appLog).mockClear();
         send(withNew(6));
         await vi.waitFor(() => expect(requested()).toEqual([NEW_ROUTE]));
-        await new Promise((r) => setTimeout(r, 10));
+        // The failure warning and finally cleanup finish in the same turn, before a retry can start.
+        await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith(
+          'core:annex', 'warn', 'Could not fetch canvases for a new project on a satellite', expect.any(Object),
+        ));
         expect(requested()).toEqual([NEW_ROUTE]);
 
         routes[NEW_ROUTE] = { status: 200, body: { state: NEW_STATE } };

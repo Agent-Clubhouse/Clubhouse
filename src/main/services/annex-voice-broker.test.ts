@@ -18,10 +18,11 @@ import {
   VOICE_BROKER_END_REASONS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_REFUSAL_TEXT, VOICE_BROKER_SESSION_ID,
   type VoiceBrokerEvent,
 } from '../../shared/voice-broker';
+import { parseRemoteVoiceEvent } from '../../shared/voice-remote';
 import { appLog } from './log-service';
 import { CALL_GREETING_TRIGGER } from './voice/voice-greeting';
 import { CHECKING_LINE } from './voice/dispatcher-bridge';
-import type { DispatcherRole, VoiceDispatcherPort } from './voice/dispatcher-port';
+import type { DispatcherRole, PersonAsk, VoiceDispatcherPort } from './voice/dispatcher-port';
 import { GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE, WAITING_REQUEST_LINE } from './voice/voice-end-call';
 import type { VoiceDayUsage } from './voice/usage';
 import { FAKE_OPENING_PROMPT_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
@@ -71,7 +72,10 @@ async function flush() { for (let i = 0; i < 50; i++) await Promise.resolve(); }
 /** A Dispatcher port that can't answer anything, with an event source. */
 function fakePort() {
   const listeners = new Set<(event: ChatEvent, role: DispatcherRole) => void>();
+  const asks: { list: PersonAsk[] | null; listeners: Set<() => void> } = { list: [], listeners: new Set() };
   const port = {
+    listAsks: vi.fn(() => asks.list),
+    onAsksChanged: vi.fn((l: () => void) => { asks.listeners.add(l); return () => { asks.listeners.delete(l); }; }),
     available: vi.fn(() => true),
     displayName: vi.fn(() => 'Dispatcher'),
     personality: vi.fn(() => ({ preset: 'friendly', text: '' })),
@@ -84,7 +88,9 @@ function fakePort() {
     turnIsNews: vi.fn(() => false),
     onDispatcherEvent: vi.fn((l: (event: ChatEvent, role: DispatcherRole) => void) => { listeners.add(l); return () => { listeners.delete(l); }; }),
   } satisfies VoiceDispatcherPort;
-  return { port, dispatch: (event: ChatEvent, role: DispatcherRole = 'chat') => { for (const l of [...listeners]) l(event, role); }, listeners };
+  /** What waits on the person changes; the broker reads it just after. */
+  const wait = async (list: PersonAsk[] | null) => { asks.list = list; for (const l of [...asks.listeners]) l(); await flush(); };
+  return { port, wait, asks, dispatch: (event: ChatEvent, role: DispatcherRole = 'chat') => { for (const l of [...listeners]) l(event, role); }, listeners };
 }
 
 interface Env {
@@ -311,65 +317,64 @@ describe('happy path and events', () => {
 });
 
 describe('approvals: voice tells, a person answers', () => {
-  it('sends voice.attention with the agent id only when the Dispatcher asks a person', async () => {
+  const ask = (requestId: string, agentId: string, cardKind: PersonAsk['cardKind'] = 'grant'): PersonAsk =>
+    ({ key: `${cardKind}:${requestId}`, line: `secret-line ${requestId}`, agentId, requestId, cardKind });
+  const attentionIn = (env: Env) => env.events.filter((e) => e.event.type === 'voice.attention').map((e) => e.event);
+
+  it('sends one voice.attention per waiting request, with ids and card kind and no text', async () => {
     const env = setup({}, true);
     const { sessionId } = await okStart(env);
-    const s = env.sessions[0];
-    env.port.dispatch({ type: 'permission_request', agentId: 'disp-chat', requestId: 'p1', toolName: 'Bash', input: { command: 'rm -rf secret-path' } } as unknown as ChatEvent);
-    env.port.dispatch({ type: 'question', agentId: 'disp-ctl', questionId: 'q1', question: 'Ship it?', options: ['yes'] } as unknown as ChatEvent, 'controller');
-    env.port.dispatch({ type: 'text_delta', agentId: 'disp-chat', text: 'hi' } as unknown as ChatEvent);
-    const attention = env.events.filter((e) => e.event.type === 'voice.attention').map((e) => e.event);
-    expect(attention).toEqual([
-      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
-      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-ctl' },
+    const first = ask('r1', 'disp-chat', 'chat_permission');
+    const second = ask('r2', 'other-agent');
+    await env.port.wait([first]);
+    await env.port.wait([first, second]);
+    await env.port.wait([first, second]);
+    expect(attentionIn(env)).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat', requestId: 'r1', cardKind: 'chat_permission' },
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'other-agent', requestId: 'r2', cardKind: 'grant' },
     ]);
-    const all = JSON.stringify(env.events);
-    expect(all).not.toContain('secret-path');
-    expect(all).not.toContain('Ship it?');
-    // Nothing was spoken for it, and the port the broker holds has no member that answers.
-    expect(s.answers).toEqual([]);
-    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+    expect(JSON.stringify(env.events)).not.toContain('secret-line');
+    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
   });
 
-  it('clears the caller attention banner on resolve, cancel, and stop when Dispatcher is no longer waiting (#5270)', async () => {
-    const env = setup({}, true);
+  it('repoints the banner when its card is resolved, and clears only once nothing waits', async () => {
+    const env = setup();
     const { sessionId } = await okStart(env);
-    const attentionEvents = () => env.events.filter((e) => e.event.type === 'voice.attention').map((e) => e.event);
+    const first = ask('r1', 'a1');
+    const second = ask('r2', 'a2');
+    await env.port.wait([first, second]);
+    // A card the banner doesn't point at resolves: nothing to say.
+    await env.port.wait([second]);
+    expect(attentionIn(env)).toHaveLength(2);
+    await env.port.wait([first, second]);
+    await env.port.wait([second]);
+    expect(attentionIn(env).at(-1)).toEqual({ type: 'voice.attention', sessionId, kind: 'approval', agentId: 'a2', requestId: 'r2', cardKind: 'grant' });
+    // A list that can't be read resolves nothing.
+    const before = attentionIn(env).length;
+    await env.port.wait(null);
+    expect(attentionIn(env)).toHaveLength(before);
+    await env.port.wait([]);
+    expect(attentionIn(env).at(-1)).toEqual({ type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'a2' });
+    expect(attentionIn(env)).toHaveLength(before + 1);
+  });
 
-    // 1. Resolve a permission request -> clears banner once port.waitingOnPerson() is no longer 'dispatcher'.
-    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
-    env.port.dispatch({ type: 'permission_request', agentId: 'disp-chat', requestId: 'p1', toolName: 'Bash' } as unknown as ChatEvent);
-    // Still waiting on another request: does not clear yet.
-    env.port.dispatch({ type: 'permission_resolved', agentId: 'disp-chat', requestId: 'p1' } as unknown as ChatEvent);
-    expect(attentionEvents()).toEqual([
-      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
-    ]);
-    env.port.port.waitingOnPerson.mockReturnValue(null);
-    env.port.dispatch({ type: 'permission_resolved', agentId: 'disp-chat', requestId: 'p2' } as unknown as ChatEvent);
-    expect(attentionEvents()).toEqual([
-      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
-      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-chat' },
-    ]);
+  it('tells what already waited at the first heartbeat, once', async () => {
+    const env = setup();
+    env.port.asks.list = [ask('r1', 'a1')];
+    const { sessionId } = await okStart(env);
+    expect(attentionIn(env)).toEqual([]);
+    env.broker.heartbeat(PHONE, { type: 'voice.heartbeat', sessionId, seq: 1 });
+    env.broker.heartbeat(PHONE, { type: 'voice.heartbeat', sessionId, seq: 2 });
+    expect(attentionIn(env)).toEqual([{ type: 'voice.attention', sessionId, kind: 'approval', agentId: 'a1', requestId: 'r1', cardKind: 'grant' }]);
+  });
 
-    // 2. Cancel a question -> clears banner.
-    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
-    env.port.dispatch({ type: 'question', agentId: 'disp-ctl', questionId: 'q1', question: 'Proceed?' } as unknown as ChatEvent, 'controller');
-    env.port.port.waitingOnPerson.mockReturnValue(null);
-    env.port.dispatch({ type: 'question_resolved', agentId: 'disp-ctl', questionId: 'q1', cancelled: true } as unknown as ChatEvent, 'controller');
-    expect(attentionEvents().slice(-2)).toEqual([
-      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-ctl' },
-      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-ctl' },
-    ]);
-
-    // 3. Stop (session_ended or session_state: 'sleeping') -> clears banner.
-    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
-    env.port.dispatch({ type: 'permission_request', agentId: 'disp-chat', requestId: 'p3', toolName: 'Edit' } as unknown as ChatEvent);
-    env.port.port.waitingOnPerson.mockReturnValue(null);
-    env.port.dispatch({ type: 'session_ended', agentId: 'disp-chat', data: { reason: 'stopped' } } as unknown as ChatEvent);
-    expect(attentionEvents().slice(-2)).toEqual([
-      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
-      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-chat' },
-    ]);
+  it('keeps an older caller able to read the extended notice', async () => {
+    const env = setup();
+    const { sessionId } = await okStart(env);
+    await env.port.wait([ask('grant_1', 'a1')]);
+    const event = attentionIn(env)[0];
+    // The desktop caller's decoder, which knows nothing of the new fields.
+    expect(parseRemoteVoiceEvent(event.type, event)).toEqual({ type: 'voice.attention', sessionId, kind: 'approval', agentId: 'a1' });
   });
 
   it('stops listening to the Dispatcher when the call ends', async () => {
@@ -377,6 +382,7 @@ describe('approvals: voice tells, a person answers', () => {
     const { sessionId } = await okStart(env);
     await env.broker.hangUp(PHONE, { sessionId });
     expect(env.port.listeners.size).toBe(0);
+    expect(env.port.asks.listeners.size).toBe(0);
   });
 });
 
@@ -487,7 +493,7 @@ describe('binding to device and pairing incarnation', () => {
     const env = setup();
     await okStart(env);
     env.sessions[0].hear('x');
-    env.port.dispatch({ type: 'question', agentId: 'a1' } as unknown as ChatEvent);
+    await env.port.wait([{ key: 'grant:r1', line: 'x', agentId: 'a1', requestId: 'r1', cardKind: 'grant' }]);
     expect(env.events.length).toBe(2);
     for (const e of env.events) expect(e.to).toEqual(PHONE);
   });
@@ -704,7 +710,7 @@ describe('resume after a network switch', () => {
     // A resume inherits the chain's cap; it never extends it.
     expect(second.expiresAt).toBe(first.expiresAt);
     // Both calls were bridged to the one Dispatcher port: its chat (and its context) is the same.
-    expect(env.port.port.onDispatcherEvent).toHaveBeenCalledTimes(2);
+    expect(env.port.port.onAsksChanged).toHaveBeenCalledTimes(2);
     // And the cap still ends the chain on time.
     await advance(VOICE_BROKER_LIMITS.lifetimeMs - 5 * 60_000);
     expect(ended(env).at(-1)).toEqual({ type: 'voice.ended', sessionId: second.sessionId, reason: 'lifetime_cap' });
@@ -1601,9 +1607,9 @@ describe('a broker call and a voice sample never run at once (the shared voice r
         const log = fakeCallLog().log;
         return { callLog: { ...log, begin: vi.fn(boom) } };
       }],
-      ['subscribing to the Dispatcher\'s events', () => {
+      ['subscribing to what waits on the person', () => {
         const port = fakePort().port;
-        return { dispatcherPort: () => ({ ...port, onDispatcherEvent: vi.fn(boom) }) };
+        return { dispatcherPort: () => ({ ...port, onAsksChanged: vi.fn(boom) }) };
       }],
     ])('when %s throws', async (_label, arrange) => {
       const env = setup(await arrange());
