@@ -961,8 +961,6 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         this.responseDone(event.responseId, event.status, event.calls);
         return;
       case 'response_started':
-        // A response began: what was asked took effect, so a late "response active" error is not about it.
-        this.lastAsked = null;
         this.busy();
         return;
       case 'error':

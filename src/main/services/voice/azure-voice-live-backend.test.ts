@@ -1349,12 +1349,33 @@ describe('a delegated answer is spoken (#5301)', () => {
     await session.close();
   });
 
-  it('does not resend an answer that a started response already took, when a late active-response error follows', async () => {
+  it('asks for our answer again when Azure started its own response first and our frame then errors active', async () => {
+    const { session, socket, channel } = await delegated();
+    session.answer('call_1', 'Two agents.', 'final');
+    socket.receive({ type: 'response.created', response: { id: 'resp_vad' } });
+    socket.receive({ type: 'error', error: { code: 'conversation_already_has_active_response' } });
+    channel.receive(responseDone('resp_vad', []));
+    expect(socket.sent).toEqual([output, respond, respond]);
+    await session.close();
+  });
+
+  it('does the same for an interim line', async () => {
+    const { session, socket, channel } = await delegated();
+    session.answer('call_1', 'Checking.', 'interim');
+    socket.receive({ type: 'response.created', response: { id: 'resp_vad' } });
+    socket.receive({ type: 'error', error: { code: 'conversation_already_has_active_response' } });
+    channel.receive(responseDone('resp_vad', []));
+    expect(socket.sent.filter((f) => f.type === 'response.create')).toHaveLength(2);
+    await session.close();
+  });
+
+  it('does not replay an answer when an active-response error comes after our own response is done', async () => {
     const { session, socket, channel } = await delegated();
     session.answer('call_1', 'Two agents.', 'final');
     socket.receive({ type: 'response.created', response: { id: 'resp_ours' } });
-    socket.receive({ type: 'error', error: { code: 'conversation_already_has_active_response' } });
     channel.receive(responseDone('resp_ours', []));
+    socket.receive({ type: 'error', error: { code: 'conversation_already_has_active_response' } });
+    channel.receive(responseDone('resp_other', []));
     expect(socket.sent).toEqual([output, respond]);
     await session.close();
   });
