@@ -24,6 +24,10 @@ import { VOICE_TRANSCRIPT_MAX_TURNS, VOICE_TRANSCRIPT_MAX_TURN_CHARS, type Voice
 
 const NS = 'voice:bridge';
 
+/** Speech starts kept while their words are awaited, and how long one waits before it is taken for sound with no words. */
+const SPEECH_STARTS_MAX = 16;
+const SPEECH_START_FRESH_MS = 10_000;
+
 /** The most transcript text one call keeps; beyond it the rest is noted as cut. */
 export const MAX_CALL_TRANSCRIPT_CHARS = 2_000_000;
 
@@ -184,8 +188,13 @@ export function watchLiveTranscript(callId: string, watcher: LiveTranscriptWatch
  */
 export class CallTranscriptRecorder {
   private readonly turns: VoiceCallTurn[] = [];
-  /** The turn words are being added to. */
-  private last: VoiceCallTurn | null = null;
+  /** The latest turn each speaker's words went into, and the order turns were opened in. */
+  private lastPerson: VoiceCallTurn | null = null;
+  private lastVoice: VoiceCallTurn | null = null;
+  private readonly opened = new WeakMap<VoiceCallTurn, number>();
+  private openedCount = 0;
+  /** When the person started speaking, per utterance, until its words arrive (they come after the sound, and may follow the voice's reply). */
+  private speechStarts: number[] = [];
   private readonly startedAt: string;
   private chars = 0;
   private cut = false;
@@ -213,6 +222,8 @@ export class CallTranscriptRecorder {
     if (this.done) return;
     if (event.type === 'speech_started') {
       this.breakNext = true;
+      this.speechStarts.push(deps.now().getTime());
+      if (this.speechStarts.length > SPEECH_STARTS_MAX) this.speechStarts.shift();
       return;
     }
     if (event.type !== 'transcript' || typeof event.delta !== 'string' || !event.delta) return;
@@ -284,14 +295,37 @@ export class CallTranscriptRecorder {
       return;
     }
     this.chars += delta.length;
-    const last = this.last;
+    const own = speaker === 'person' ? this.lastPerson : this.lastVoice;
+    const other = speaker === 'person' ? this.lastVoice : this.lastPerson;
     const breakHere = this.breakNext && speaker === 'person';
-    if (last && last.speaker === speaker && !breakHere) last.text += delta;
-    else {
-      this.last = { speaker, at: deps.now().toISOString(), text: delta };
-      this.turns.push(this.last);
-    }
+    // The words go on in the same turn unless the other side has spoken since it began.
+    const interrupted = own !== null && other !== null && (other.at > own.at || (other.at === own.at && this.order(other) > this.order(own)));
+    if (own && !interrupted && !breakHere) own.text += delta;
+    else this.open(speaker, delta);
     if (speaker === 'person') this.breakNext = false;
+  }
+
+  private order(turn: VoiceCallTurn): number { return this.opened.get(turn) ?? 0; }
+
+  /**
+   * A new turn, placed by when the utterance began, not when its words
+   * arrived: a person's words come from transcription after the sound, so
+   * they can land after the reply they prompted.
+   */
+  private open(speaker: VoiceCallTurn['speaker'], delta: string): void {
+    const now = deps.now().getTime();
+    let began = now;
+    if (speaker === 'person') {
+      // The oldest start still fresh; one older than that had no words.
+      while (this.speechStarts.length && now - this.speechStarts[0] > SPEECH_START_FRESH_MS) this.speechStarts.shift();
+      began = this.speechStarts.shift() ?? now;
+    }
+    const turn: VoiceCallTurn = { speaker, at: new Date(began).toISOString(), text: delta };
+    this.opened.set(turn, ++this.openedCount);
+    let index = this.turns.length;
+    while (index > 0 && this.turns[index - 1].at > turn.at) index--;
+    this.turns.splice(index, 0, turn);
+    if (speaker === 'person') this.lastPerson = turn; else this.lastVoice = turn;
   }
 
   end(reason: string): VoiceCallLog | null {
