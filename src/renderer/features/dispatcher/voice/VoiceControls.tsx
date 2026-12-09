@@ -51,7 +51,7 @@ export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMot
     <CallScreen
       status={screen === 'ended' ? 'ended' : phase === 'starting' ? 'connecting' : mode === 'standby' ? 'standby' : 'active'}
       remote={remote}
-      gettingReady={phase === 'live' && !ready}
+      gettingReady={phase === 'live' && !ready && mode !== 'standby'}
       chime={chime}
       onToggleChime={() => voiceCall.setChime(!chime)}
       micLive={micLive}

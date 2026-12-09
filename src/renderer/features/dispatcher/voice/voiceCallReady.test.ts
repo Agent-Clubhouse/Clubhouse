@@ -56,9 +56,9 @@ describe('getting ready', () => {
 
   it('is ready after the fallback when the voice says nothing, once', async () => {
     await live();
-    await vi.advanceTimersByTimeAsync(READY_FALLBACK_MS - 1);
+    await vi.advanceTimersByTimeAsync(READY_FALLBACK_MS - 100); // live() already let up to 50 ms pass
     expect(useVoiceCallStore.getState().ready).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(100);
     expect(useVoiceCallStore.getState().ready).toBe(true);
     expect(chime.play).toHaveBeenCalledTimes(1);
   });
