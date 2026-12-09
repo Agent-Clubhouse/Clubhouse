@@ -25,7 +25,7 @@
 import { isVoiceMediaOffer, type VoiceMediaOffer } from '../../../../shared/voice';
 import {
   GROUP_CALL_DEFAULT_CAP_S, GROUP_CALL_MAX_PARTICIPANTS,
-  type GroupCallCandidate, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot,
+  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot,
   type GroupParticipantStatus, type GroupParticipantView,
 } from '../../../../shared/voice-group';
 import { appLog } from '../../log-service';
@@ -35,8 +35,6 @@ import { FloorGatedSession, type GroupLegEvent, type GroupLegSource } from './gr
 import { GroupTranscript } from './group-transcript';
 
 const NS = 'voice:group';
-
-export type GroupCallErrorCode = 'off' | 'busy' | 'too_many' | 'unknown_host' | 'no_consent' | 'consent_changed' | 'bad_media' | 'not_active' | 'not_paused';
 
 export class GroupCallError extends Error {
   constructor(readonly code: GroupCallErrorCode, message: string) {
@@ -104,11 +102,8 @@ interface Leg {
   stopping?: Promise<void>;
 }
 
-export interface GroupCallStarted {
-  callId: string;
-  /** Per leg: its id and media answer, or failed when that leg could not connect. */
-  legs: Array<{ id: string; hostId: string; answerSdp?: string; failed?: true }>;
-}
+/** Per leg: its id and media answer, or failed when that leg could not connect. */
+export type GroupCallStarted = GroupCallStartedView;
 
 let idCounter = 0;
 const defaultId = (): string => `g${Date.now().toString(36)}${(++idCounter).toString(36)}`;
