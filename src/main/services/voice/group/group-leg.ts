@@ -31,6 +31,12 @@ export interface GroupLegSource {
   readonly candidate: GroupCallCandidate;
   readonly supportsCancelSpeech: boolean;
   readonly supportsAnnounce: boolean;
+  /**
+   * The backend needs a renderer-held data channel next to the media (Azure
+   * Voice Live's per-call data port). Its offer must then carry a dataPortId,
+   * or create() refuses (fails closed).
+   */
+  readonly requiresDataChannel: boolean;
   /** Make a fresh session for this leg. Each (re)join gets its own. */
   open(media: VoiceMediaOffer): Promise<VoiceBackendSession>;
 }
@@ -65,6 +71,7 @@ export function localLegSource(backend: VoiceBackend, settings: LocalLegSettings
     },
     supportsCancelSpeech: info.supportsCancelSpeech === true,
     supportsAnnounce: info.supportsAnnounce,
+    requiresDataChannel: info.requiresDataChannel === true,
     open: (media) => {
       const sessionSettings: VoiceSessionSettings = {
         instructions: settings.instructions(),

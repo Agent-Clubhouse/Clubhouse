@@ -119,3 +119,9 @@ export interface GroupCallStartedView {
 
 /** The most media offers one start takes: one per participant. */
 export const GROUP_CALL_MAX_OFFERS = GROUP_CALL_MAX_PARTICIPANTS;
+
+/** What a host's offer needs before it is made: a data channel, for a backend that uses one. */
+export interface GroupCallMediaPrep {
+  /** Open a data channel with this label on the leg's peer connection, and send its portId with the offer. */
+  dataChannel?: { portId: string; label: string };
+}

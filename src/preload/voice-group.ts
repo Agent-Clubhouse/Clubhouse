@@ -2,11 +2,13 @@ import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type { VoiceMediaOffer } from '../shared/voice';
 import type {
-  GroupCallCandidate, GroupCallConsentRequest, GroupCallResult, GroupCallSnapshot, GroupCallStartedView,
+  GroupCallCandidate, GroupCallConsentRequest, GroupCallMediaPrep, GroupCallResult, GroupCallSnapshot, GroupCallStartedView,
 } from '../shared/voice-group';
 
 /** Rebuilt from its two fields: nothing else from the page crosses to main. */
-const offerOf = (media: VoiceMediaOffer): VoiceMediaOffer => ({ transport: 'webrtc', offerSdp: String(media?.offerSdp) });
+const offerOf = (media: VoiceMediaOffer): VoiceMediaOffer => (typeof media?.dataPortId === 'string'
+  ? { transport: 'webrtc', offerSdp: String(media.offerSdp), dataPortId: media.dataPortId }
+  : { transport: 'webrtc', offerSdp: String(media?.offerSdp) });
 
 /**
  * Experimental group voice calls (#5189). Only media offers and ids cross to
@@ -19,6 +21,8 @@ export const voiceGroup = {
     prepare: (hostIds: string[]): Promise<GroupCallResult<GroupCallConsentRequest>> =>
       ipcRenderer.invoke(IPC.VOICE_GROUP.PREPARE, Array.isArray(hostIds) ? hostIds.map(String) : []),
     cancelPrepared: (): Promise<void> => ipcRenderer.invoke(IPC.VOICE_GROUP.CANCEL_PREPARED),
+    /** Before making a host's offer: grants the microphone and, for Azure Voice Live, a data port to open a channel for. */
+    prepareMedia: (hostId: string): Promise<GroupCallResult<GroupCallMediaPrep>> => ipcRenderer.invoke(IPC.VOICE_GROUP.PREPARE_MEDIA, String(hostId)),
     start: (consentId: string, offers: Record<string, VoiceMediaOffer>): Promise<GroupCallResult<GroupCallStartedView>> => {
       const rebuilt: Record<string, VoiceMediaOffer> = {};
       for (const [hostId, media] of Object.entries(offers ?? {})) rebuilt[String(hostId)] = offerOf(media);

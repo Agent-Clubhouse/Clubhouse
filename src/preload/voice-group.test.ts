@@ -16,11 +16,18 @@ import { voiceGroup } from './voice-group';
 
 describe('voiceGroup preload', () => {
   it('rebuilds each offer from transport and SDP only', () => {
-    const extra = { transport: 'webrtc', offerSdp: 'v=0 a', apiKey: 'sk-nope', dataPortId: 'p1' } as never;
+    const extra = { transport: 'webrtc', offerSdp: 'v=0 a', apiKey: 'sk-nope' } as never;
     void voiceGroup.voiceGroup.start('k1', { host: extra });
     expect(h.invoke).toHaveBeenLastCalledWith(IPC.VOICE_GROUP.START, 'k1', { host: { transport: 'webrtc', offerSdp: 'v=0 a' } });
     void voiceGroup.voiceGroup.rejoin('leg', extra);
     expect(h.invoke).toHaveBeenLastCalledWith(IPC.VOICE_GROUP.REJOIN, 'leg', { transport: 'webrtc', offerSdp: 'v=0 a' });
+  });
+
+  it('keeps only a data port id beside the offer, and asks for media prep by host', () => {
+    void voiceGroup.voiceGroup.start('k1', { host: { transport: 'webrtc', offerSdp: 'v=0 a', dataPortId: 'vdp_1', extra: 1 } as never });
+    expect(h.invoke).toHaveBeenLastCalledWith(IPC.VOICE_GROUP.START, 'k1', { host: { transport: 'webrtc', offerSdp: 'v=0 a', dataPortId: 'vdp_1' } });
+    void voiceGroup.voiceGroup.prepareMedia('host');
+    expect(h.invoke).toHaveBeenLastCalledWith(IPC.VOICE_GROUP.PREPARE_MEDIA, 'host');
   });
 
   it('sends ids as strings and mute as a strict boolean', () => {

@@ -724,3 +724,50 @@ describe('delta review 2 of #5345: endAll waits for stops already under way', ()
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('review of #5345 at 558f8e370: ending a paused leg keeps its stop', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const realTimers = { setTimer: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimer: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>), teardownBoundMs: 100 };
+
+  it('endAll waits for a bridge stop the pause already started', async () => {
+    vi.useFakeTimers();
+    const t = setup(realTimers);
+    const consent = t.call.prepare(['desk']);
+    await t.call.start(consent.id, { desk: fakeOffer('one') });
+    let finish!: () => void;
+    t.bridgeStop.impl = () => new Promise<void>((resolve) => { finish = resolve; });
+    t.azure.last.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    expect(status(t)).toEqual({ Atlas: 'paused' });
+    const ending = t.call.endAll();
+    await vi.advanceTimersByTimeAsync(0);
+    const releasedEarly = t.released.mock.calls.length;
+    finish();
+    await ending;
+    expect(releasedEarly).toBe(0);
+    expect(t.released).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a paused stop that never settles cannot hang concurrent endAll or leak a timer', async () => {
+    vi.useFakeTimers();
+    const t = setup(realTimers);
+    const consent = t.call.prepare(['desk']);
+    await t.call.start(consent.id, { desk: fakeOffer('one') });
+    let finish!: () => void;
+    t.bridgeStop.impl = () => new Promise<void>((resolve) => { finish = resolve; });
+    t.azure.last.end({ reason: 'connection_lost' });
+    const first = t.call.endAll();
+    const second = t.call.endAll();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(t.released).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([first, second]);
+    expect(t.released).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.released).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
