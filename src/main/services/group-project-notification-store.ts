@@ -80,6 +80,9 @@ function prune(r: Receipts, snapshot: RosterSnapshot, confirmed: ReceiptDepartur
   }
 }
 let pending: Promise<unknown> = Promise.resolve();
+/** Timers as loaded, so a test's fake timers cannot stall the settle bound below. */
+const realSetTimeout = setTimeout;
+const realClearTimeout = clearTimeout;
 let loaded: { file: string; data: Receipts } | undefined;
 async function load(): Promise<Receipts> {
   const location = file();
@@ -166,4 +169,22 @@ export function reserveUrgent(sender: string, agent: string, now = Date.now()): 
     if (recent.length >= URGENT_LIMIT_MAX) return false;
     r.urgent[k] = [...recent, now]; await writeReceipts(file(), r); return true;
   });
+}
+/**
+ * For tests: wait (bounded) for queued receipt work, then drop the cached
+ * receipts and the chain so nothing runs against a later test's userData.
+ */
+export async function _settleNotificationReceiptsForTesting(timeoutMs = 8_000): Promise<void> {
+  const queued = pending;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      queued.then((): void => undefined, (): void => undefined),
+      new Promise<never>((_, reject) => { timer = realSetTimeout(() => reject(new Error(`Notification receipts still busy after ${timeoutMs}ms`)), timeoutMs); }),
+    ]);
+  } finally {
+    realClearTimeout(timer);
+  }
+  if (pending === queued) pending = Promise.resolve();
+  loaded = undefined;
 }

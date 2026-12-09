@@ -1062,8 +1062,11 @@ function logReceiptFailure(err: unknown): void {
   appLog('core:group-project', 'warn', 'Could not save group project notice receipt', { meta: { error: String(err) } });
 }
 
+/** Reconnect scans still running; tracked only so tests can wait for them to finish. */
+const connecting = new Set<Promise<void>>();
+
 function onConnected(agentId: string): void {
-  void (async () => {
+  const run: Promise<void> = (async () => {
     for (const gp of await groupProjectHost.list()) {
       if (!groupProjectMay(gp, 'deliver')) continue;
       const readiness = await checkGroupDeliveryReadiness(gp);
@@ -1136,6 +1139,8 @@ function onConnected(agentId: string): void {
       }, WAKE_SUMMARY_DELAY_MS);
     }
   })().catch(logReceiptFailure);
+  connecting.add(run);
+  void run.finally(() => connecting.delete(run));
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────────────
@@ -1443,6 +1448,36 @@ export async function retryUncertainDeliveryAttempt(
 
   if (!createdAttempt) return { ok: false, reason: failureReason ?? 'retry_not_started' };
   return { ok: true, attemptId: (createdAttempt as DeliveryAttemptRecord).attemptId };
+}
+
+/** Timers as loaded, so a test's fake timers cannot stall the idle bound below. */
+const realSetTimeout = setTimeout;
+const realClearTimeout = clearTimeout;
+
+/**
+ * For tests: resolve once board-change handling, reconnect scans and every
+ * member's serialized delivery work (send, ledger settlement, cursor persist)
+ * have settled. Pending timers are not awaited; tests drive those explicitly.
+ * Rejects after `timeoutMs` so a stuck chain fails clearly instead of hanging.
+ */
+export async function _whenDeliveryIdleForTesting(timeoutMs = 8_000): Promise<void> {
+  const snapshot = (): Promise<unknown>[] => [changes, ...connecting, ...[...members.values()].map((state) => state.work)];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<never>((_, reject) => {
+    timer = realSetTimeout(() => reject(new Error(
+      `Group project delivery still busy after ${timeoutMs}ms: ${connecting.size} reconnect scan(s), ${members.size} member chain(s)`,
+    )), timeoutMs);
+  });
+  try {
+    for (;;) {
+      const before = snapshot();
+      await Promise.race([Promise.allSettled(before), bound]);
+      const after = snapshot();
+      if (after.length === before.length && after.every((work, i) => work === before[i])) return;
+    }
+  } finally {
+    realClearTimeout(timer);
+  }
 }
 
 /** For tests. */
