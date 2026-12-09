@@ -473,7 +473,7 @@ describe('binding to device and pairing incarnation', () => {
     const env = setup();
     await okStart(env);
     env.sessions[0].hear('x');
-    env.port.dispatch({ type: 'question', agentId: 'a1' } as unknown as ChatEvent);
+    await env.port.wait([{ key: 'grant:r1', line: 'x', agentId: 'a1', requestId: 'r1', cardKind: 'grant' }]);
     expect(env.events.length).toBe(2);
     for (const e of env.events) expect(e.to).toEqual(PHONE);
   });
@@ -690,7 +690,7 @@ describe('resume after a network switch', () => {
     // A resume inherits the chain's cap; it never extends it.
     expect(second.expiresAt).toBe(first.expiresAt);
     // Both calls were bridged to the one Dispatcher port: its chat (and its context) is the same.
-    expect(env.port.port.onDispatcherEvent).toHaveBeenCalledTimes(2);
+    expect(env.port.port.onAsksChanged).toHaveBeenCalledTimes(2);
     // And the cap still ends the chain on time.
     await advance(VOICE_BROKER_LIMITS.lifetimeMs - 5 * 60_000);
     expect(ended(env).at(-1)).toEqual({ type: 'voice.ended', sessionId: second.sessionId, reason: 'lifetime_cap' });
@@ -1587,9 +1587,9 @@ describe('a broker call and a voice sample never run at once (the shared voice r
         const log = fakeCallLog().log;
         return { callLog: { ...log, begin: vi.fn(boom) } };
       }],
-      ['subscribing to the Dispatcher\'s events', () => {
+      ['subscribing to what waits on the person', () => {
         const port = fakePort().port;
-        return { dispatcherPort: () => ({ ...port, onDispatcherEvent: vi.fn(boom) }) };
+        return { dispatcherPort: () => ({ ...port, onAsksChanged: vi.fn(boom) }) };
       }],
     ])('when %s throws', async (_label, arrange) => {
       const env = setup(await arrange());

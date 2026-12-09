@@ -74,6 +74,8 @@ function runtime(agentId: string): Runtime {
 
 async function call(announce = true) {
   const session = new FakeVoiceSession();
+  // The Dispatcher is on only while its chat agent runs.
+  if (!state.runtimes.some((r) => r.agentId === 'chat')) runtime('chat');
   const events: VoiceBrokerEvent[] = [];
   broker = createAnnexVoiceBroker({
     authorize: () => 'ok',
@@ -83,6 +85,7 @@ async function call(announce = true) {
       finish: async () => ({ status: 'written', cardMessageId: null }),
     },
     backend: { ...fakeVoiceBackend(async () => session), info: announce ? FAKE_ANNOUNCING_VOICE_INFO : FAKE_VOICE_INFO },
+    hasKey: () => true,
     desktopVoiceBusy: () => false,
     registerBusy: () => undefined,
     reservation: { reserveCall: () => () => undefined, callReserved: () => false, sampleReserved: () => false },
