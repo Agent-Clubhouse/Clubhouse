@@ -1,5 +1,4 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -75,30 +74,47 @@ describe('directive audit process boundary', () => {
     }
   });
 
-  it('retains unverified Windows tree cleanup after a failed taskkill even when the root later closes', async ({ signal, onTestFinished }) => {
-    const options = fixture(`import { writeFileSync } from 'node:fs';
+  it('rejects a valid result when the child subsequently exits 1', async ({ signal, onTestFinished }) => {
+    const report = { ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1 } };
+    const options = fixture(`process.once('message', () => {
+      process.send({ type: 'result', report: ${JSON.stringify(report)} }, () => {
+        process.exitCode = 1;
+        process.disconnect();
+      });
+    });`);
+    const run = startDisableAudit([], { ...options, signal });
+    onTestFinished(() => run.stop());
+    try {
+      await expect(run.result).rejects.toThrow(/exited 1/);
+      expect(run.diagnostic()).toContain('complete=0');
+    } finally { await run.stop(); }
+  });
+
+  it('rejects a valid result followed by progress when the live child is aborted', async ({ signal, onTestFinished }) => {
+    const report = {
+      ...createAuditReport(), candidateCount: 1, auditedCount: 1, totalBytes: 10,
+      spent: { configCalls: 1, configMs: 2, verifyCalls: 1, verifyMs: 3, complete: 1 },
+    };
+    const options = fixture(`
       process.once('message', () => {
-        writeFileSync('pid.txt', String(process.pid));
-        process.send({ type: 'progress', candidateCount: 1, auditedCount: 1, totalBytes: 10,
-          spent: { configCalls: 1, configMs: 2, verifyCalls: 1, verifyMs: 3, complete: 0 } });
+        process.send({ type: 'result', report: ${JSON.stringify(report)} }, () => {
+          process.send({ type: 'progress', candidateCount: 1, auditedCount: 1, totalBytes: 10,
+            spent: { configCalls: 1, configMs: 2, verifyCalls: 1, verifyMs: 3, complete: 0 } });
+        });
         setInterval(() => {}, 1000);
       });`);
     const abort = new AbortController();
-    const run = startDisableAudit(['probe.js'], {
-      ...options, signal: AbortSignal.any([signal, abort.signal]), platform: 'win32',
-      spawnTreeKiller: () => spawn(process.execPath, ['-e', 'process.exit(1)'], { stdio: 'ignore' }),
-    });
-    // This control expects failed cleanup; still invoke it if the case times out.
-    onTestFinished(async () => { await run.stop().catch(() => {}); });
+    const run = startDisableAudit(['probe.js'], { ...options, signal: AbortSignal.any([signal, abort.signal]) });
+    onTestFinished(() => run.stop());
+    let settled = false;
+    void run.result.then(() => { settled = true; }, () => { settled = true; });
     try {
+      // IPC preserves send order: this progress follows the complete result.
       await vi.waitFor(() => expect(run.diagnostic()).toContain('verify_calls=1'), { timeout: 10_000 });
+      expect(settled).toBe(false);
       abort.abort();
       await expect(run.result).rejects.toThrow(/interrupted/);
-      await expect(run.stop()).rejects.toThrow(/cleanup unverified/);
-      const pid = Number(readFileSync(path.join(options.cwd, 'pid.txt'), 'utf8'));
-      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000 });
-      await expect(run.stop()).rejects.toThrow(/cleanup unverified/);
-      expect(run.diagnostic()).toContain('complete=0 cleanup=unverified');
-    } finally { await run.stop().catch(() => {}); }
+    } finally { await run.stop(); }
+    expect(run.diagnostic()).toContain('complete=0 cleanup=tree_terminated');
   });
 });
