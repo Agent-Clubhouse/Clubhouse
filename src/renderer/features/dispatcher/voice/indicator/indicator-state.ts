@@ -93,8 +93,8 @@ const WEIGHT_INDEX: Record<IndicatorState, number> = { idle: 0, listen: 1, think
 
 export function oneHot(state: IndicatorState): StateWeights {
   const w: StateWeights = [0, 0, 0, 0];
-  // An unknown state reads as idle: an all-zero target would decay every phase rate to 0 and stop the motion (#5365).
-  w[WEIGHT_INDEX[state] ?? 0] = 1;
+  // An unknown state reads as idle (inherited keys like 'constructor' included): an all-zero target would decay every phase rate to 0 and stop the motion (#5365).
+  w[isIndicatorState(state) ? WEIGHT_INDEX[state] : 0] = 1;
   return w;
 }
 

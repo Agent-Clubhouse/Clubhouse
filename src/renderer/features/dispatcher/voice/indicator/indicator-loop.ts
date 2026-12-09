@@ -63,7 +63,20 @@ export function createIndicatorLoop<S extends LoopScene>(host: LoopHost<S>): Ind
       host.draw(scene, clock, bars, p);
     }
   };
+  /** The one frame that may run: a callback from an older request (cancelled or not) is ignored. Never more than one is pending. */
+  let token = 0;
+  let pending = false;
+  const schedule = () => {
+    const mine = ++token;
+    pending = true;
+    frame = host.requestFrame((now) => {
+      if (mine !== token) return;
+      pending = false;
+      tick(now);
+    });
+  };
   const tick = (now: number) => {
+    if (disposed || !running) return;
     try {
       step(now);
     } catch (error) {
@@ -73,10 +86,16 @@ export function createIndicatorLoop<S extends LoopScene>(host: LoopHost<S>): Ind
       }
     }
     // Always ask for the next frame, even after a throw: stopping here would freeze the indicator for good.
-    if (running) frame = host.requestFrame(tick);
+    // A stop and start inside this frame (say, from the error callback) has already scheduled it.
+    if (running && !pending) schedule();
   };
-  const start = () => { if (!running) { running = true; frame = host.requestFrame(tick); } };
-  const stop = () => { if (running) { running = false; host.cancelFrame(frame); clock = suspendClock(clock); } };
+  const start = () => { if (!running) { running = true; if (!pending) schedule(); } };
+  const stop = () => {
+    if (!running) return;
+    running = false;
+    if (pending) { pending = false; token++; host.cancelFrame(frame); }
+    clock = suspendClock(clock);
+  };
   const sync = () => { if (!disposed && !hidden && onscreen && scene) start(); else stop(); };
 
   return {
