@@ -394,8 +394,10 @@ export class GroupCallCoordinator {
   private async onLegClosed(leg: Leg, closed: VoiceBackendClosed): Promise<void> {
     if (this.state !== 'active' || leg.phase === 'ended' || leg.phase === 'paused') return;
     // A dropped connection pauses this leg only; any other end ends it.
-    await this.finishLeg(leg, closed.reason === 'connection_lost' ? 'paused' : 'ended');
-    if (this.legs.every((l) => l.phase === 'ended')) await this.endAll('backend');
+    const phase = closed.reason === 'connection_lost' ? 'paused' : 'ended';
+    await this.finishLeg(leg, phase);
+    // A pause never ends the call: the person may still rejoin. Only an ended last leg does.
+    if (phase === 'ended' && this.legs.every((l) => l.phase === 'ended')) await this.endAll('backend');
     else this.emit();
   }
 
