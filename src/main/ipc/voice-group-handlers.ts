@@ -22,6 +22,7 @@ import {
   type GroupCallSnapshot, type GroupCallStartedView,
 } from '../../shared/voice-group';
 import { appLog } from '../services/log-service';
+import type { GroupCallCoordinator } from '../services/voice/group/group-call-coordinator';
 import { grantMicToken } from '../services/voice/mic-token';
 import {
   claimVoiceDataPort, closeVoiceDataPort, createVoiceDataPort, type VoiceDataPortSender,
@@ -158,8 +159,12 @@ function watchPageLeave(sender: WebContents, onLeave: () => void): () => void {
   return () => { done = true; off(); };
 }
 
-/** Make this window the owner, ending the call if its page goes. */
-async function claim(sender: WebContents): Promise<void> {
+/**
+ * Make this window the owner, ending the call if its page goes. Called only
+ * once the coordinator has admitted the new call (the voice slot is held), so
+ * a refused start never takes over a previous call or its snapshot.
+ */
+function claim(sender: WebContents, coordinator: Pick<GroupCallCoordinator, 'onSnapshot'>): { left: boolean } {
   owner?.off();
   const claimed = { sender, left: false, off: (): void => undefined };
   claimed.off = watchPageLeave(sender, () => {
@@ -172,7 +177,6 @@ async function claim(sender: WebContents): Promise<void> {
       });
   });
   owner = claimed;
-  const coordinator = (await groupService()).groupCallCoordinator();
   unsubscribe?.();
   unsubscribe = coordinator.onSnapshot((snapshot: GroupCallSnapshot) => {
     if (owner !== claimed) return;
@@ -180,6 +184,7 @@ async function claim(sender: WebContents): Promise<void> {
     if (claimed.left || sender.isDestroyed()) return;
     sender.send(IPC.VOICE_GROUP.SNAPSHOT, snapshot);
   });
+  return claimed;
 }
 
 function offersArg() {
@@ -295,11 +300,12 @@ export function registerVoiceGroupHandlers(): void {
       }
       // Prepared ports no offer used are not needed.
       closePreparedPorts('unused', event.sender.id);
-      // Claimed before the first await of start, so a page that leaves mid-start ends what it started.
-      await claim(event.sender);
-      const claimed = owner;
+      // Ownership moves only once the call is admitted: a refused start (busy while the previous
+      // call tears down) keeps the previous owner, and never sees that call's snapshot. Admission
+      // happens before the start's first await, so a page that leaves mid-start ends what it started.
+      const admission: { page: { left: boolean } | null } = { page: null };
       try {
-        const started = await coordinator.start(consentId, offers);
+        const started = await coordinator.start(consentId, offers, { onAdmitted: () => { admission.page = claim(event.sender, coordinator); } });
         for (const leg of started.legs) {
           const portId = claimedPorts.get(leg.hostId);
           claimedPorts.delete(leg.hostId);
@@ -307,7 +313,7 @@ export function registerVoiceGroupHandlers(): void {
           if (leg.failed) closeVoiceDataPort(portId, 'start_failed');
           else legPorts.set(leg.id, portId);
         }
-        if (claimed?.left || event.sender.isDestroyed()) {
+        if (admission.page?.left || event.sender.isDestroyed()) {
           await coordinator.endAll('stopped');
           closeAllPorts('page_left', event.sender.id);
           return { ok: false, code: 'not_active', message: 'The window that started the group call went away.' };

@@ -258,3 +258,39 @@ describe('group voice IPC: data ports for a backend that needs one (Azure Voice 
     expect(hasActiveVoiceDataPort(portId)).toBe(false);
   });
 });
+
+describe('review of #5345: ownership moves only on admission', () => {
+  it('a start refused while the previous call tears down neither takes ownership nor reads that call', async () => {
+    let drain!: () => void;
+    const stopped = new Promise<void>((resolve) => { drain = resolve; });
+    let reserved = false;
+    coordinator = new GroupCallCoordinator({
+      isEnabled: () => enabled,
+      sources: () => [localLegSource(backend, { hostId: 'this-computer', label: 'Atlas', instructions: () => 'rules', voice: () => 'gpt-live-voice-a' })],
+      bridge: () => ({ stop: () => stopped }),
+      reserve: () => { if (reserved) return null; reserved = true; return () => { reserved = false; }; },
+      setTimer: () => 0,
+      clearTimer: () => undefined,
+    });
+    h.coordinator = coordinator;
+    const { event } = await startCall();
+    backend.last.emit({ type: 'speech_started' });
+    backend.last.emit({ type: 'transcript', speaker: 'person', delta: 'owner-only words' });
+    const ending = call(IPC.VOICE_GROUP.END_ALL, event);
+    await vi.waitFor(() => expect(coordinator.active).toBe(false));
+    const other = createMockHostEvent({ id: 99 });
+    const sentToOther: unknown[] = [];
+    (other.sender as unknown as { send: (c: string, p: unknown) => void }).send = (_c, p) => { sentToOther.push(p); };
+    const prepared = await call(IPC.VOICE_GROUP.PREPARE, other, ['this-computer']) as { ok: boolean; value: { id: string } };
+    expect(prepared.ok).toBe(true);
+    const result = await call(IPC.VOICE_GROUP.START, other, prepared.value.id, { 'this-computer': fakeOffer('other') });
+    expect(result).toMatchObject({ ok: false, code: 'busy' });
+    expect(await call(IPC.VOICE_GROUP.GET_SNAPSHOT, other)).toBeNull();
+    expect(await call(IPC.VOICE_GROUP.END_ALL, other)).toMatchObject({ ok: false, code: 'not_owner' });
+    drain();
+    await ending;
+    expect(JSON.stringify(sentToOther)).not.toContain('owner-only words');
+    // The previous owner still owns its (ended) call, whose words are gone.
+    expect(JSON.stringify(await call(IPC.VOICE_GROUP.GET_SNAPSHOT, event))).not.toContain('owner-only words');
+  });
+});

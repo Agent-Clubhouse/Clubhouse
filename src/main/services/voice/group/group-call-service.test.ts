@@ -129,3 +129,34 @@ describe('group call service', () => {
     expect(groupCallCoordinator().snapshot()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
   });
 });
+
+describe('review of #5345: admission drains first', () => {
+  it('waits for a playing sample to drain before opening a group backend', async () => {
+    let drained!: () => void;
+    h.stopSample.mockImplementationOnce(() => new Promise<void>((resolve) => { drained = resolve; }));
+    const starting = start();
+    await vi.waitFor(() => expect(h.stopSample).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(backend.sessions).toHaveLength(0);
+    drained();
+    await starting;
+    expect(backend.sessions).toHaveLength(1);
+    await groupCallCoordinator().endAll();
+  });
+
+  it('a call ended while the sample drains opens nothing, and frees the slot only after the drain', async () => {
+    let drained!: () => void;
+    h.stopSample.mockImplementationOnce(() => new Promise<void>((resolve) => { drained = resolve; }));
+    const starting = start();
+    await vi.waitFor(() => expect(h.stopSample).toHaveBeenCalled());
+    const ending = groupCallCoordinator().endAll();
+    await Promise.resolve();
+    expect(h.reserved).toBe(true);
+    drained();
+    const result = await starting;
+    await ending;
+    expect(result.legs.every((l) => l.failed)).toBe(true);
+    expect(backend.sessions).toHaveLength(0);
+    expect(h.reserved).toBe(false);
+  });
+});
