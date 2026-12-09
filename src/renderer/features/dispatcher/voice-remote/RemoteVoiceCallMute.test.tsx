@@ -14,7 +14,7 @@ import { RemoteDispatcherCall } from '../RemoteDispatcherCall';
 import { FAKE_ANSWER, FakePeer, FakeStream, FakeTrack } from '../voice/__tests__/voice-fakes';
 import { RemoteVoiceCallHost } from './RemoteVoiceCallHost';
 import { RemoteVoiceCallPill } from './RemoteVoiceCallPill';
-import { resetRemoteVoiceCallStoreForTests, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
+import { remoteVoiceCall, resetRemoteVoiceCallStoreForTests, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
 
 vi.mock('../../../plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
 
@@ -138,9 +138,9 @@ describe('mute on a call to another computer (#5307)', () => {
     expect(screen.getByTestId('remote-voice-call-pill-muted')).toBeInTheDocument();
 
     view.rerender(tree(true));
-    click('remote-voice-show-call');
+    act(() => { remoteVoiceCall.show(); });
     expect(framesSent()).toBe(0);
-    expect(screen.getByTestId('voice-call-mute')).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByTestId('voice-call-mute')).toHaveAttribute('aria-pressed', 'true');
 
     view.rerender(tree(false));
     click('remote-voice-pill-mute');
