@@ -932,7 +932,8 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       case 'call_error':
         this.log('warn', 'Azure Voice Live error event', event.code ? { code: event.code } : undefined);
         this.deliver(event.code ? { type: 'error', code: event.code } : { type: 'error' });
-        if (event.code === 'conversation_already_has_active_response') this.askAgain();
+        // OpenAI's code is conversation_already_has_active_response; Azure's reference names none, so any code about an active response counts. Otherwise the wait timer asks.
+        if (event.code && /response/i.test(event.code) && /active|already|in_progress/i.test(event.code)) this.askAgain();
         return;
       default:
         // A second answer after the start: nothing to do.
@@ -957,7 +958,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     const key = `person:${itemId}:0`;
     if (this.items.has(key)) return; // A repeat, or speech for words already in.
     if (!this.track(key, 'heard')) return;
-    this.deliver({ type: 'speech_started' });
+    this.deliver({ type: 'speech_started', utterance: key });
   }
 
   /**
@@ -1011,7 +1012,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       stream.text += words;
       // Streaming once words have gone out; an empty delta only says words are coming.
       if (!this.track(key, words || was === 'streaming' ? 'streaming' : 'heard')) return;
-      if (words) this.deliver({ type: 'transcript', speaker, delta: words });
+      if (words) this.deliver({ type: 'transcript', speaker, delta: words, ...(speaker === 'person' && { utterance: key }) });
       return;
     }
     const streamed = this.streams.get(key)?.text ?? '';
@@ -1020,7 +1021,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     if (!this.track(key, 'final')) return;
     if (was !== 'streaming') {
       // Whole text only when its words never came as deltas.
-      if (words) this.deliver({ type: 'transcript', speaker, delta: words });
+      if (words) this.deliver({ type: 'transcript', speaker, delta: words, ...(speaker === 'person' && { utterance: key }) });
     } else if (streamed.trim() !== words.trim()) {
       // The final text isn't what the deltas said: a delta was lost, repeated or revised. For the
       // person the call ends, which withholds only a delegation still gated on these words; deltas and

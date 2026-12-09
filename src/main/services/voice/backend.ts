@@ -16,14 +16,19 @@ import type { VoiceBackendEnd, VoiceBackendInfo, VoiceMediaOffer } from '../../.
 
 /** What a backend session tells Clubhouse. */
 export type VoiceEvent =
-  /** Words as they are recognized: the person's, or what the voice says. */
-  | { type: 'transcript'; speaker: 'person' | 'voice'; delta: string }
+  /**
+   * Words as they are recognized: the person's, or what the voice says.
+   * `utterance` names the person's utterance the words belong to, the same id
+   * its `speech_started` carries, so the transcript can place late words by
+   * when the person started speaking.
+   */
+  | { type: 'transcript'; speaker: 'person' | 'voice'; delta: string; utterance?: string }
   /**
    * The person started speaking: once per utterance, before its words. The
    * voice should yield (barge-in). It says nothing about the Dispatcher's work,
    * which goes on.
    */
-  | { type: 'speech_started' }
+  | { type: 'speech_started'; utterance?: string }
   /** The voice hands the person's request to Clubhouse. Answer it with answer(id, …). */
   | { type: 'delegation'; id: string }
   /** The backend paused the session after a quiet spell, or resumed it. Billing follows. */

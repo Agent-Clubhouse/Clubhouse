@@ -166,12 +166,19 @@ async function startCall(h = harness()) {
   return { ...h, socket, channel: h.channels[0], session };
 }
 
+/** An event without the utterance id, which one test below checks on its own. */
+const bare = (event: VoiceEvent): VoiceEvent => {
+  if (!('utterance' in event)) return event;
+  const { utterance: _id, ...rest } = event;
+  return rest as VoiceEvent;
+};
+
 async function attachedCall(h = harness()) {
   const call = await startCall(h);
   await call.session.attach();
   call.runDeferred();
   const events: VoiceEvent[] = [];
-  call.session.onEvent((event) => events.push(event));
+  call.session.onEvent((event) => events.push(bare(event)));
   return { ...call, events };
 }
 
@@ -646,7 +653,7 @@ describe('events, each from its own channel', () => {
     delegate(call, 'call_early');
     await call.session.attach();
     const events: VoiceEvent[] = [];
-    call.session.onEvent((event) => events.push(event));
+    call.session.onEvent((event) => events.push(bare(event)));
     call.channel.receive(voiceDelta('out_7', 'later'));
     expect(events).toEqual([]);
     call.runDeferred();
@@ -662,7 +669,7 @@ describe('events, each from its own channel', () => {
       throw err;
     });
     const after: VoiceEvent[] = [];
-    call.session.onEvent((event) => after.push(event));
+    call.session.onEvent((event) => after.push(bare(event)));
     call.channel.receive(heard('in_1'));
     expect(call.events).toEqual([{ type: 'speech_started' }]);
     expect(after).toEqual([{ type: 'speech_started' }]);
@@ -1282,6 +1289,24 @@ describe('a delegated answer is spoken (#5301)', () => {
     await call.session.close();
   });
 
+  it.each(['response_already_active', 'active_response_in_progress'])('also asks again on a differently worded active-response code (%s)', async (code) => {
+    const { session, socket, channel } = await delegated();
+    session.answer('call_1', 'Two agents.', 'final');
+    socket.receive({ type: 'error', error: { code } });
+    channel.receive(responseDone('resp_vad', []));
+    expect(socket.sent).toEqual([output, respond, respond]);
+    await session.close();
+  });
+
+  it('does not ask again on an unrelated error code', async () => {
+    const { session, socket, channel } = await delegated();
+    session.answer('call_1', 'Two agents.', 'final');
+    socket.receive({ type: 'error', error: { code: 'rate_limit_exceeded' } });
+    channel.receive(responseDone('resp_vad', []));
+    expect(socket.sent).toEqual([output, respond]);
+    await session.close();
+  });
+
   it('asks again when Azure says a response was still active', async () => {
     const { session, socket, channel } = await delegated();
     session.answer('call_1', 'Two agents.', 'final');
@@ -1422,7 +1447,7 @@ describe('ends', () => {
     await call.session.attach();
     const events: VoiceEvent[] = [];
     call.session.onEvent((event) => {
-      events.push(event);
+      events.push(bare(event));
       if (event.type === 'speech_started') call.channel.receive(voiceDelta('out_1', 'Checking.'));
     });
     call.runDeferred();
@@ -1649,5 +1674,21 @@ describe('every word the voice model is sent', () => {
     expect(azureVoiceLiveCallCreate(OFFER.offerSdp, SETTINGS)).toMatchObject({
       session: { tools: [{ type: 'function', name: AZURE_DELEGATION_TOOL, parameters: { type: 'object', properties: {} } }] },
     });
+  });
+});
+
+describe('utterance ids and active-response errors (#5301)', () => {
+  it("names the person's utterance on its start and its words, never the voice's", async () => {
+    const call = await attachedCall();
+    const raw: VoiceEvent[] = [];
+    call.session.onEvent((event) => raw.push(event));
+    call.channel.receive(heard('in_1'));
+    call.channel.receive(personDone('in_1', 'status'));
+    call.channel.receive(voiceDelta('out_1', 'Hi.'));
+    const started = raw.find((e) => e.type === 'speech_started') as { utterance?: string };
+    const words = raw.find((e) => e.type === 'transcript' && e.speaker === 'person') as { utterance?: string };
+    expect(started.utterance).toBeTruthy();
+    expect(words.utterance).toBe(started.utterance);
+    expect(raw.find((e) => e.type === 'transcript' && e.speaker === 'voice')).not.toHaveProperty('utterance');
   });
 });
