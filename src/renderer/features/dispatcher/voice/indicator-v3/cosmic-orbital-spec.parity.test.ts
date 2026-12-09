@@ -6,7 +6,7 @@
  * Regenerate the golden file after an intentional visual change (and bump specVersion):
  *   COSMIC_UPDATE_GOLDEN=1 npx vitest run src/renderer/features/dispatcher/voice/indicator-v3/cosmic-orbital-spec.parity.test.ts
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -16,6 +16,7 @@ import {
   fixtureStateAt,
   type CosmicFixture,
 } from '../../../../../shared/voice/cosmic-orbital-spec';
+import golden from '../../../../../shared/voice/cosmic-orbital-fixtures.golden.json';
 import {
   ENV_FAST,
   ENV_SLOW,
@@ -164,9 +165,10 @@ describe('cosmic orbital comparison fixtures (golden)', () => {
   it('reproduces the golden palette, layout and particle poses for every fixture', () => {
     const actual = { specVersion: COSMIC_ORBITAL_SPEC_VERSION, fixtures: COSMIC_FIXTURES.map(runFixture) };
     if (process.env.COSMIC_UPDATE_GOLDEN) {
+      // Regenerating: the imported golden is the previous one, so write and stop here.
       writeFileSync(GOLDEN_PATH, `${JSON.stringify(actual, null, 1)}\n`);
+      return;
     }
-    const golden = JSON.parse(readFileSync(GOLDEN_PATH, 'utf8'));
     expect(golden.specVersion).toBe(COSMIC_ORBITAL_SPEC_VERSION);
     expect(actual).toEqual(golden);
     // Every call fixture really shows the front/back passes the spec promises.
