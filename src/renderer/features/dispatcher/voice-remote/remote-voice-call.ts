@@ -23,6 +23,7 @@ import {
   type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceEventNotice, type RemoteVoicePeer,
   type RemoteVoiceRestartResult, type RemoteVoiceStartResult,
 } from '../../../../shared/voice-remote';
+import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from '../voice/useAudioLevel';
 import { micRefusedMessage } from '../voice/voice-call';
 import { TRANSCRIPT_MAX_LINES, type TranscriptLine } from '../voice/voice-transcript';
 
@@ -52,8 +53,14 @@ export interface RemoteVoiceCallDeps {
   playRemote(stream: MediaStream | null): void;
   start(machine: string, media: VoiceMediaOffer, resumeOf?: string): Promise<RemoteVoiceStartResult>;
   stop(sessionId: string): Promise<void>;
+  /** Tells main that goodbye playback on this session has drained. Optional: without it the host's cap ends the call. */
+  playbackDrained?(sessionId: string): Promise<void>;
+  /** Whether the call is on hold: on hold, never report playback drained. */
+  isOnHold?(): boolean;
   restart(sessionId: string, media: VoiceMediaOffer): Promise<RemoteVoiceRestartResult>;
   onEvent(listener: (notice: RemoteVoiceEventNotice) => void): () => void;
+  /** Tests only: the playback-drain meter's WebAudio, timer and clock. */
+  drainDeps?: PlaybackDrainDeps;
 }
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
@@ -70,6 +77,9 @@ export class RemoteVoiceCall {
   private resumes = 0;
   private lineSeq = 0;
   private offEvents: (() => void) | null = null;
+  private drainWatch: PlaybackDrainWatch | null = null;
+  private endingSessionId: string | null = null;
+  private drainedSessionId: string | null = null;
   private awaitingResume = false;
   /** Events for a session whose id hasn't come back yet. */
   private early: RemoteVoiceEvent[] = [];
@@ -150,11 +160,26 @@ export class RemoteVoiceCall {
     peer.ontrack = (event) => {
       const remote = event.streams[0] ?? null;
       this.deps.playRemote(remote);
-      if (generation === this.generation) this.set({ remote });
+      if (generation === this.generation) {
+        this.set({ remote });
+        if (remote && this.sessionId !== null && this.endingSessionId === this.sessionId) {
+          this.beginDrain(this.sessionId);
+        }
+      }
     };
     peer.onconnectionstatechange = () => {
       if (peer !== this.peer || generation !== this.generation) return;
-      if (peer.connectionState === 'failed' && this.state.phase === 'live') void this.reconnect(generation);
+      if (peer.connectionState === 'disconnected' || peer.connectionState === 'failed' || peer.connectionState === 'closed') {
+        this.stopDrain();
+      }
+      if (peer.connectionState === 'failed' && this.state.phase === 'live') {
+        if (this.endingSessionId !== null && this.endingSessionId === this.sessionId) {
+          // Goodbye already began: the hang-up stands, so don't attempt a resume.
+          this.end({ tellHost: true, error: remoteVoiceEndedMessage('hangup', this.who()), code: null });
+          return;
+        }
+        void this.reconnect(generation);
+      }
     };
     for (const track of this.stream?.getAudioTracks() ?? []) peer.addTrack(track, this.stream!);
     return peer;
@@ -166,6 +191,8 @@ export class RemoteVoiceCall {
     const sessionId = this.sessionId;
     const peer = this.peer;
     if (!sessionId || !peer) return;
+    this.stopDrain();
+    this.endingSessionId = null;
     this.set({ phase: 'reconnecting' });
     try {
       await peer.setLocalDescription(await peer.createOffer({ iceRestart: true }));
@@ -211,6 +238,8 @@ export class RemoteVoiceCall {
       return;
     }
     this.sessionId = result.sessionId;
+    this.endingSessionId = null;
+    this.drainedSessionId = null;
     await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
     if (!current()) return;
     this.set({ phase: 'live' });
@@ -225,9 +254,13 @@ export class RemoteVoiceCall {
 
   private onHostEvent(event: RemoteVoiceEvent): void {
     switch (event.type) {
-      case 'voice.transcript': this.addLine(event); break;
+      case 'voice.transcript':
+        this.addLine(event);
+        if (event.speaker === 'voice' && event.delta.length > 0) this.drainWatch?.noteOutputActivity();
+        break;
       case 'voice.mode': if (event.mode !== this.state.mode) this.set({ mode: event.mode }); break;
       case 'voice.attention': this.set({ attention: event.kind === 'cleared' ? null : { agentId: event.agentId } }); break;
+      case 'voice.ending': this.beginDrain(event.sessionId); break;
       case 'voice.ended': this.end({ tellHost: false, error: remoteVoiceEndedMessage(event.reason, this.who()), code: null }); break;
     }
   }
@@ -258,6 +291,9 @@ export class RemoteVoiceCall {
     this.generation++;
     this.offEvents?.();
     this.offEvents = null;
+    this.stopDrain();
+    this.endingSessionId = null;
+    this.drainedSessionId = null;
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
       stopTracks(this.stream);
@@ -288,6 +324,49 @@ export class RemoteVoiceCall {
     } catch {
       // telemetry-exempt: main hangs up a window's calls when its page goes.
     }
+  }
+
+  private beginDrain(sessionId: string): void {
+    if (this.sessionId !== sessionId || this.drainedSessionId === sessionId) return;
+    if (this.state.phase !== 'live' || this.isOnHold() || this.isPeerDropped()) return;
+    this.endingSessionId = sessionId;
+    if (!this.state.remote || this.drainWatch) return;
+    this.drainWatch = watchPlaybackDrain(
+      this.state.remote,
+      () => { this.tellHostPlaybackDrained(sessionId); },
+      this.deps.drainDeps,
+    );
+  }
+
+  private stopDrain(): void {
+    this.drainWatch?.stop();
+    this.drainWatch = null;
+  }
+
+  private tellHostPlaybackDrained(sessionId: string): void {
+    this.drainWatch = null;
+    if (this.sessionId !== sessionId || this.drainedSessionId === sessionId) return;
+    if (this.state.phase !== 'live' || this.isOnHold() || this.isPeerDropped()) return;
+    this.drainedSessionId = sessionId;
+    try {
+      void Promise.resolve(this.deps.playbackDrained?.(sessionId)).catch((): void => undefined);
+    } catch {
+      // telemetry-exempt: host's safety cap still ends the call.
+    }
+  }
+
+  private isOnHold(): boolean {
+    if (this.deps.isOnHold?.()) return true;
+    const tracks = this.state.remote?.getAudioTracks?.();
+    if (tracks && tracks.length > 0 && tracks.every((t) => t.readyState !== 'live' || !t.enabled)) {
+      return true;
+    }
+    return false;
+  }
+
+  private isPeerDropped(): boolean {
+    const state = this.peer?.connectionState;
+    return !this.peer || state === 'disconnected' || state === 'failed' || state === 'closed';
   }
 
   private refreshMic = (): void => {

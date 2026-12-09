@@ -396,4 +396,85 @@ describe('the heartbeat', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sendFrame).not.toHaveBeenCalled();
   });
+
+  it('forwards voice.ending to the owning window and sends one immediate drained beat with the next seq', async () => {
+    const { c, frames } = beating();
+    const heard = vi.fn();
+    c.onEvent(heard);
+    await c.start(WIN, MACHINE, OFFER);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(frames).toEqual([
+      { machine: MACHINE, frame: { type: 'voice.heartbeat', sessionId: sid(1), seq: 1 } },
+      { machine: MACHINE, frame: { type: 'voice.heartbeat', sessionId: sid(1), seq: 2 } },
+    ]);
+
+    expect(c.receive(MACHINE, 'voice.ending', { type: 'voice.ending', sessionId: sid(1) })).toBe(true);
+    expect(heard).toHaveBeenCalledWith(WIN, MACHINE, { type: 'voice.ending', sessionId: sid(1) });
+
+    c.playbackDrained(WIN, sid(1));
+    c.playbackDrained(WIN, sid(1)); // at most once per session
+    expect(frames).toEqual([
+      { machine: MACHINE, frame: { type: 'voice.heartbeat', sessionId: sid(1), seq: 1 } },
+      { machine: MACHINE, frame: { type: 'voice.heartbeat', sessionId: sid(1), seq: 2 } },
+      { machine: MACHINE, frame: { type: 'voice.heartbeat', sessionId: sid(1), seq: 3, playbackDrained: true } },
+    ]);
+
+    // Later periodic beats leave playbackDrained out and keep advancing seq.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(frames[3]).toEqual({ machine: MACHINE, frame: { type: 'voice.heartbeat', sessionId: sid(1), seq: 4 } });
+    expect(Object.keys(frames[3].frame as object).sort()).toEqual(['seq', 'sessionId', 'type']);
+  });
+
+  it('ignores playbackDrained before voice.ending, from another window, for a stale sessionId, after stop/DELETE, after voice.ended, or when transport dropped', async () => {
+    let peer: 'connected' | 'offline' | 'unpaired' = 'connected';
+    const { c, frames } = beating({ peerState: () => peer });
+    await c.start(WIN, MACHINE, OFFER);
+    expect(frames).toHaveLength(1);
+
+    // Before voice.ending: ignored.
+    c.playbackDrained(WIN, sid(1));
+    expect(frames).toHaveLength(1);
+
+    // Stale sessionId on voice.ending: ignored.
+    c.receive(MACHINE, 'voice.ending', { sessionId: sid(99) });
+    c.playbackDrained(WIN, sid(99));
+    expect(frames).toHaveLength(1);
+
+    // Now real voice.ending arrives.
+    c.receive(MACHINE, 'voice.ending', { sessionId: sid(1) });
+
+    // Non-owning window: ignored.
+    c.playbackDrained(WIN + 1, sid(1));
+    expect(frames).toHaveLength(1);
+
+    // Transport dropped (offline or unpaired): ignored.
+    peer = 'offline';
+    c.playbackDrained(WIN, sid(1));
+    peer = 'unpaired';
+    c.playbackDrained(WIN, sid(1));
+    expect(frames).toHaveLength(1);
+
+    // After DELETE / stop: ignored even if transport comes back.
+    peer = 'connected';
+    await c.stop(WIN, sid(1));
+    c.playbackDrained(WIN, sid(1));
+    expect(frames).toHaveLength(1);
+
+    // After voice.ended: ignored.
+    await c.start(WIN, MACHINE, OFFER);
+    expect(frames).toHaveLength(2);
+    c.receive(MACHINE, 'voice.ending', { sessionId: sid(2) });
+    c.receive(MACHINE, 'voice.ended', { sessionId: sid(2), reason: 'hangup' });
+    c.playbackDrained(WIN, sid(2));
+    expect(frames).toHaveLength(2);
+  });
+
+  it('refuses to resume a session once voice.ending has arrived', async () => {
+    const { c, host } = beating();
+    await c.start(WIN, MACHINE, OFFER);
+    c.receive(MACHINE, 'voice.ending', { sessionId: sid(1) });
+    const before = host.calls.length;
+    expect(await c.start(WIN, MACHINE, OFFER, sid(1))).toEqual({ ok: false, code: 'resume_refused' });
+    expect(host.calls.length).toBe(before);
+  });
 });

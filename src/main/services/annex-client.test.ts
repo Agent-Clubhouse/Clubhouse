@@ -4203,6 +4203,60 @@ describe('annex-client', () => {
       expect(!!result).toBe(true);
     });
 
+    it('sendRemoteVoiceFrame preserves playbackDrained: true in the wire envelope only when set (#5281)', async () => {
+      const { WebSocket: WsMock } = await import('ws');
+      const sent: string[] = [];
+
+      mockHttpGetIdentity({
+        fingerprint: 'PP:QQ:RR:SS',
+        alias: 'Paired Mac',
+        icon: 'server',
+        color: 'green',
+        publicKey: 'paired-pub-key',
+      });
+      vi.mocked(annexPeers.getPeer).mockReturnValue({
+        fingerprint: 'PP:QQ:RR:SS',
+        alias: 'Paired Mac',
+        icon: 'server',
+        color: 'green',
+        publicKey: 'paired-pub-key',
+        pairedAt: '2024-01-01',
+        lastSeen: '2024-01-01',
+      });
+      vi.mocked(WsMock).mockImplementation(function (this: Record<string, unknown>) {
+        this.readyState = 1;
+        this.socket = makeMockSocket('PP:QQ:RR:SS');
+        this.on = vi.fn().mockImplementation((event: string, cb: () => void) => {
+          if (event === 'open') setTimeout(cb, 0);
+          return this;
+        });
+        this.send = vi.fn((raw: string) => { sent.push(raw); });
+        this.ping = vi.fn();
+        this.close = vi.fn();
+        this.terminate = vi.fn();
+        this.removeListener = vi.fn();
+        return this;
+      } as never);
+
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
+      annexClient.startClient();
+      await bonjourFindCallback!(makeService());
+      await connected;
+      sent.length = 0;
+
+      const sid = `vb_${'a'.repeat(32)}`;
+      annexClient.sendRemoteVoiceFrame('PP:QQ:RR:SS', { type: 'voice.heartbeat', sessionId: sid, seq: 1 });
+      annexClient.sendRemoteVoiceFrame('PP:QQ:RR:SS', { type: 'voice.heartbeat', sessionId: sid, seq: 2, playbackDrained: true });
+
+      const frames = sent.map((raw) => JSON.parse(raw));
+      expect(frames).toEqual([
+        { type: 'voice.heartbeat', payload: { type: 'voice.heartbeat', sessionId: sid, seq: 1 } },
+        { type: 'voice.heartbeat', payload: { type: 'voice.heartbeat', sessionId: sid, seq: 2, playbackDrained: true } },
+      ]);
+      expect(Object.keys(frames[0].payload).sort()).toEqual(['seq', 'sessionId', 'type']);
+      expect(Object.keys(frames[1].payload).sort()).toEqual(['playbackDrained', 'seq', 'sessionId', 'type']);
+    });
+
     it('adds a traceparent (tc) to agent:spawn and agent:wake only while telemetry is on', async () => {
       const { WebSocket: WsMock } = await import('ws');
       mockHttpGetIdentity({ fingerprint: 'PP:QQ:RR:SS', alias: 'Paired Mac', icon: 'server', color: 'green', publicKey: 'paired-pub-key' });
