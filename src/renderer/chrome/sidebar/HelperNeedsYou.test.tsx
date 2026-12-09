@@ -43,7 +43,7 @@ import { ChatView } from '../../features/agents/chat/ChatView';
 import { reduceChatEvent, createChatViewState, foldChatEvents, useChatStore } from '../../stores/chatStore';
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { Agent, AgentDetailedStatus, SatelliteSnapshot } from '../../../shared/types';
-import type { ChatEvent } from '../../../shared/chat';
+import { CHAT_CONTRACT_VERSION, type ChatEvent, type ChatEventOf } from '../../../shared/chat';
 import type { AgentInfo } from '../../../shared/plugin-types';
 import type { GrantRequest } from '../../../shared/grant-requests';
 
@@ -1043,14 +1043,14 @@ describe('Needs you selection is consumed once after its request hydrates (#5261
       ...(chat ? { chatRequestId: `chat-${letter}` } : {}),
     };
   }
-  function event(letter: string, index: number): ChatEvent {
+  function event(letter: string, index: number): ChatEventOf<'permission_request'> {
     return {
-      id: `select-${letter}`, agentId: 'helper-l', sessionId: 'selection-session', seq: index + 2, ts: NOW + index,
+      v: CHAT_CONTRACT_VERSION, agentId: 'helper-l', sessionId: 'selection-session', seq: index + 2, ts: NOW + index,
       type: 'permission_request', data: {
         requestId: `chat-${letter}`, toolName: `tool_${letter}`, title: `Request ${letter}`,
         options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }],
       },
-    } as unknown as ChatEvent;
+    };
   }
   function seedChat(letters: string[]) {
     const state = foldChatEvents(undefined, 'helper-l', [
@@ -1230,7 +1230,7 @@ describe('Needs you selection is consumed once after its request hydrates (#5261
       act(() => {
         useChatStore.getState().applyEvent({ id: 'selection-b-resolved', agentId: 'helper-l', sessionId: 'selection-session', seq: 4, ts: NOW + 2,
           type: 'permission_resolved', data: { requestId: 'chat-b', decision: 'allow', by: 'user' } } as unknown as ChatEvent);
-        useChatStore.getState().applyEvent({ ...event('b', 3), id: 'selection-b-replacement' });
+        useChatStore.getState().applyEvent(event('b', 3));
       });
       expect(selected()).toHaveAttribute('data-request-id', 'chat-a');
       act(() => {
