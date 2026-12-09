@@ -77,7 +77,9 @@ export function AutoRoutingSection({
     try {
       await onUpdate(next);
     } catch (err) {
-      // telemetry-exempt: a rejected save is shown inline and the control goes back to the saved props.
+      // telemetry-exempt: the error is shown inline and the control shows its previous value again.
+      // The call returns no typed outcome (#5335), so expected refusals (validation, sender) and operational
+      // failures arrive here as the same plain error, and a rejection makes no claim about what main kept.
       // Debounced disk failures happen later and never reach this catch.
       setError(err instanceof Error ? err.message : 'Could not save Auto routing settings.');
     } finally {

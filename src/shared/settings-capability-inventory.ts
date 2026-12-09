@@ -158,7 +158,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/ManagedMcpEditor.tsx","sha256":"e8c4a550387d5601f137ba0cd442a2e260726dd084105ed5ff1a988055b6df86","disposition":"shared-pure-managed-editor","reason":"Controlled literal native MCP fields shared by local and paired-human editors; owns no API hooks, effects, probes or approval answers."},
     {"file":"src/renderer/features/agents/AgentGrantsSettings.tsx","sha256":"974894c89ee8860ff7a40929df6240eda52812ed1ede3e1cdd2808300fe63226"},
     {"file":"src/renderer/features/agents/AgentSettingsView.tsx","sha256":"8ad3632a187a85a65e4a4fd0c276076b9f5ea3c46d852388fe8b767c5552f553"},
-    {"file":"src/renderer/features/agents/settings/AutoRoutingSection.tsx","sha256":"5573fc16e54a39436dbebb27bf900e0fdf3134a763da890ce5b60d63927caf91"},
+    {"file":"src/renderer/features/agents/settings/AutoRoutingSection.tsx","sha256":"d8a42c57c15b58b54b604b7b1f40ff7f7eeaff64d691b8e3f7e3b9c9875291fa"},
     {"file":"src/renderer/features/agents/settings/ClassicSection.tsx","sha256":"c75376ab33e9f29abcc50c19dbfd0f891151f4a30622c4eb12f355eed8492de7"},
     {"file":"src/renderer/features/agents/settings/LeaveSettingsDialog.tsx","sha256":"1dfafcff42b662a66bb8c4f5c6a69cb5dcfc9630a6fb8b2a1e789a3eeeb93d82"},
     {"file":"src/renderer/features/agents/settings/SaveBar.tsx","sha256":"8fe9a76233c60cd9fc9edabb9075bc94729fd769c77fca79baec28069c55b666"},
