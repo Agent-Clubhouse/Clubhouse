@@ -363,7 +363,32 @@ describe('killStructuredChild', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('stops after one discovery timeout retry and reports root nodeIndex, attempt 2, and elapsedMs', async () => {
+  const discoveryMarkers = ['script_entered', 'query_started', 'query_returned', 'rows_encoded']
+    .map(phase => `clubhouse-tree-discovery:${phase}`);
+  const allDiscoveryMarkers = discoveryMarkers.join('\n') + '\n';
+
+  it.each([
+    ['absent stderr despite markers in stdout', undefined, undefined],
+    ['empty stderr', '', undefined],
+    ['script entered', discoveryMarkers[0] + '\n', 'script_entered'],
+    ['query started with CRLF', discoveryMarkers.slice(0, 2).join('\r\n') + '\r\n', 'query_started'],
+    ['query returned', discoveryMarkers.slice(0, 3).join('\n') + '\n', 'query_returned'],
+    ['rows encoded', allDiscoveryMarkers, 'rows_encoded'],
+    ['private text only', 'PRIVATE stderr and command\n', undefined],
+    ['private suffix line', discoveryMarkers[0] + '\nPRIVATE stderr\n', undefined],
+    ['private prefix line', 'PRIVATE stderr\n' + allDiscoveryMarkers, undefined],
+    ['partial marker', discoveryMarkers[0], undefined],
+    ['partial next marker', discoveryMarkers[0] + '\n' + discoveryMarkers[1].slice(0, -1), undefined],
+    ['unknown phase', 'clubhouse-tree-discovery:unknown\n', undefined],
+    ['private marker suffix', discoveryMarkers[0] + ' PRIVATE\n', undefined],
+    ['duplicate phase', discoveryMarkers[0] + '\n' + discoveryMarkers[0] + '\n', undefined],
+    ['out-of-order phase', discoveryMarkers[1] + '\n' + discoveryMarkers[0] + '\n', undefined],
+    ['missing first phase', discoveryMarkers[1] + '\n', undefined],
+    ['missing middle phase', discoveryMarkers[0] + '\n' + discoveryMarkers[2] + '\n', undefined],
+    ['oversize stderr', allDiscoveryMarkers + 'PRIVATE'.repeat(50), undefined],
+    ['bare CR terminator', discoveryMarkers[0] + '\r', undefined],
+    ['extra phase after completion', allDiscoveryMarkers + discoveryMarkers[0] + '\n', undefined],
+  ] as const)('stops after one discovery retry with bounded last-observed phase: %s', async (_label, stderr, phase) => {
     setPlatform('win32');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     try {
@@ -371,8 +396,12 @@ describe('killStructuredChild', () => {
       const emitted = vi.fn();
       child.on('error', emitted);
       ownStructuredChildTree(asChild(child), Date.now() - 1000);
-      mockExecFile.mockImplementation(((_file: string, _args: string[], opts: { timeout: number }, cb: (e: Error | null) => void) => {
-        setTimeout(() => cb(Object.assign(new Error('PRIVATE stderr and command'), { killed: true })), opts.timeout);
+      let calls = 0;
+      mockExecFile.mockImplementation(((_file: string, _args: string[], opts: { timeout: number }, cb: (e: Error | null, out?: string, err?: string) => void) => {
+        // A previous attempt's later phase must never leak into the final attempt.
+        const partialStderr = ++calls === 1 ? allDiscoveryMarkers : stderr;
+        const stdout = allDiscoveryMarkers + 'PRIVATE stdout and process identity';
+        setTimeout(() => cb(Object.assign(new Error('PRIVATE stderr and command'), { killed: true, stdout, stderr: partialStderr }), stdout, partialStderr), opts.timeout);
         return {} as ReturnType<typeof execFile>;
       }) as unknown as typeof execFile);
 
@@ -388,11 +417,70 @@ describe('killStructuredChild', () => {
         cleanupElapsedMs: WINDOWS_TREE_DISCOVERY_TIMEOUT_MS,
         cleanupAttempt: 2,
         cleanupNodeIndex: 0,
+        ...(phase !== undefined && { cleanupDiscoveryPhase: phase }),
       });
-      expect(mockExecFile.mock.calls.filter(([file]) => file === 'powershell.exe')).toHaveLength(2);
-      expect(JSON.stringify(treeCleanupDiagnostics(error))).not.toContain('PRIVATE');
+      expect(mockExecFile.mock.calls.map(([file, , opts]) => [file, (opts as { timeout: number }).timeout]))
+        .toEqual([['powershell.exe', 10_000], ['powershell.exe', 10_000]]);
+      for (const [, args] of mockExecFile.mock.calls) {
+        const command = String((args as readonly string[]).at(-1));
+        expect(command.match(/\[Console\]::Error\.WriteLine\('[^']*'\)/g))
+          .toEqual(discoveryMarkers.map(marker => `[Console]::Error.WriteLine('${marker}')`));
+        const getCall = '$m=$s.Get()';
+        expect(command.match(/\$m=\$s\.Get\(\)/g)).toEqual([getCall]);
+        expect(command.indexOf("[Console]::Error.WriteLine('clubhouse-tree-discovery:query_started')"))
+          .toBeLessThan(command.indexOf(getCall));
+        expect(command.indexOf("[Console]::Error.WriteLine('clubhouse-tree-discovery:query_returned')"))
+          .toBeGreaterThan(command.indexOf(getCall) + getCall.length);
+      }
+      expect(JSON.stringify(error)).not.toMatch(/PRIVATE|clubhouse-tree-discovery:/);
+      expect(JSON.stringify(treeCleanupDiagnostics(error))).not.toMatch(/PRIVATE|clubhouse-tree-discovery:/);
+      expect(structuredTreeCleanupError(error).message).toBe('Process tree cleanup is incomplete.');
       expect(treeCleanupDiagnostics(emitted.mock.calls[0]?.[0])).toEqual(treeCleanupDiagnostics(error));
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    allDiscoveryMarkers + 'PRIVATE stdout',
+    '[]\nPRIVATE stdout',
+    '[{"ProcessId":5150,"ParentProcessId":4242,"CreationDate":null}]',
+  ])('keeps malformed stdout fail-closed even after all stderr phases: %s', async (stdout) => {
+    setPlatform('win32');
+    const child = fakeChild();
+    child.on('error', () => {});
+    ownStructuredChildTree(asChild(child), Date.now() - 1000);
+    mockExecFile.mockImplementation(((_file: string, _args: string[], _opts: unknown, cb: (e: Error | null, out: string, err: string) => void) => {
+      cb(null, stdout, allDiscoveryMarkers);
+      return {} as ReturnType<typeof execFile>;
+    }) as unknown as typeof execFile);
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    const error = await killStructuredChild(asChild(child), { processGroup: true }).catch((error: unknown) => error);
+    expect(treeCleanupDiagnostics(error)).toEqual({
+      cleanupStep: 'discovery', cleanupOutcome: 'invalid_metadata', cleanupElapsedMs: expect.any(Number),
+      cleanupAttempt: 1, cleanupNodeIndex: 0, cleanupDiscoveryPhase: 'rows_encoded',
+    });
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+    expect(mockExecFile.mock.calls[0]?.[0]).toBe('powershell.exe');
+    expect(JSON.stringify(error)).not.toMatch(/PRIVATE|clubhouse-tree-discovery:/);
+    expect(structuredTreeCleanupError(error).message).toBe('Process tree cleanup is incomplete.');
+  });
+
+  it.each([allDiscoveryMarkers, 'PRIVATE stderr that is not a phase\n'])('keeps verified cleanup unchanged with diagnostic stderr: %s', async (stderr) => {
+    setPlatform('win32');
+    const child = fakeChild();
+    child.on('error', () => {});
+    const now = Date.now();
+    ownStructuredChildTree(asChild(child), now - 1000);
+    const descendant = { ProcessId: 5150, ParentProcessId: 4242, CreationDate: new Date(now - 500).toISOString() };
+    mockExecFile.mockImplementation(((file: string, _args: string[], _opts: unknown, cb: (e: Error | null, out: string, err: string) => void) => {
+      cb(null, file === 'powershell.exe' ? JSON.stringify([descendant]) : '', stderr);
+      return {} as ReturnType<typeof execFile>;
+    }) as unknown as typeof execFile);
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    await expect(killStructuredChild(asChild(child), { processGroup: true })).resolves.toBeUndefined();
+    expect(mockExecFile.mock.calls.map(([file]) => file)).toEqual(['powershell.exe', 'powershell.exe', 'taskkill']);
+    expect(mockExecFile).toHaveBeenCalledWith('taskkill', ['/PID', '5150', '/T', '/F'], expect.anything(), expect.any(Function));
   });
 
   it('starts a fresh walk on a subsequent killStructuredChild after a failed exit-time walk and can succeed', async () => {

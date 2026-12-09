@@ -182,16 +182,29 @@ describe('runHeadlessPrompt with a fake CLI', () => {
     { step: 'taskkill', outcome: 'exit', exitCode: 128 },
   ] as const)('logs the failing $step and $outcome without command arguments, output or environment', async ({ step, outcome, exitCode }) => {
     vi.mocked(appLog).mockClear();
-    vi.mocked(killStructuredChild).mockRejectedValueOnce(new WindowsTreeCleanupError(step, outcome, exitCode));
+    vi.mocked(killStructuredChild).mockRejectedValueOnce(new WindowsTreeCleanupError(step, outcome, exitCode, { discoveryPhase: 'query_started' }));
     const result = await runHeadlessPrompt({ provider: 'fake', model: 'm', prompt: 'inert' }, { provider: () => fakeProvider('stream', [], { processGroup: true }), workDir, spawn });
     expect(result).toEqual({ ok: false, error: 'Process tree cleanup is incomplete.' });
-    expect(appLog).toHaveBeenCalledWith('core:headless', 'error', 'Process tree cleanup failed', { meta: { cleanupStep: step, cleanupOutcome: outcome, ...(exitCode !== undefined && { cleanupExitCode: exitCode }) } });
-    expect(vi.mocked(appLog).mock.calls.every((call) => Object.keys(call[3]?.meta ?? {}).every((key) => ['cleanupStep', 'cleanupOutcome', 'cleanupExitCode', 'cleanupElapsedMs', 'cleanupAttempt', 'cleanupNodeIndex'].includes(key)))).toBe(true);
+    expect(appLog).toHaveBeenCalledWith('core:headless', 'error', 'Process tree cleanup failed', { meta: { cleanupStep: step, cleanupOutcome: outcome, ...(exitCode !== undefined && { cleanupExitCode: exitCode }), ...(step === 'discovery' && { cleanupDiscoveryPhase: 'query_started' }) } });
+    expect(vi.mocked(appLog).mock.calls.every((call) => Object.keys(call[3]?.meta ?? {}).every((key) => ['cleanupStep', 'cleanupOutcome', 'cleanupExitCode', 'cleanupElapsedMs', 'cleanupAttempt', 'cleanupNodeIndex', 'cleanupDiscoveryPhase'].includes(key)))).toBe(true);
+  });
+
+  it('omits private or unrecognized discovery phases from the public failure and log', async () => {
+    vi.mocked(appLog).mockClear();
+    const failure = new WindowsTreeCleanupError('discovery', 'timeout', undefined, { discoveryPhase: 'PRIVATE stderr' as never });
+    expect(failure.cleanupDiscoveryPhase).toBeUndefined();
+    // Revalidate even if a JavaScript caller mutates the typed error after construction.
+    Object.assign(failure, { cleanupDiscoveryPhase: 'PRIVATE stdout and process identity' });
+    vi.mocked(killStructuredChild).mockRejectedValueOnce(structuredTreeCleanupError(failure));
+    const result = await runHeadlessPrompt({ provider: 'fake', model: 'm', prompt: 'inert' }, { provider: () => fakeProvider('stream', [], { processGroup: true }), workDir, spawn });
+    expect(result).toEqual({ ok: false, error: 'Process tree cleanup is incomplete.' });
+    expect(appLog).toHaveBeenCalledExactlyOnceWith('core:headless', 'error', 'Process tree cleanup failed', { meta: { cleanupStep: 'discovery', cleanupOutcome: 'timeout' } });
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('PRIVATE');
   });
 
   it('logs a shared tree cleanup failure once even when both proc error and finish observe it', async () => {
     vi.mocked(appLog).mockClear();
-    const sharedCause = new WindowsTreeCleanupError('discovery', 'timeout', undefined, { elapsedMs: 10_000, attempt: 2, nodeIndex: 0 });
+    const sharedCause = new WindowsTreeCleanupError('discovery', 'timeout', undefined, { elapsedMs: 10_000, attempt: 2, nodeIndex: 0, discoveryPhase: 'query_returned' });
     vi.mocked(killStructuredChild).mockImplementationOnce((proc) => {
       proc.emit('error', structuredTreeCleanupError(sharedCause));
       return Promise.reject(sharedCause);
@@ -206,6 +219,7 @@ describe('runHeadlessPrompt with a fake CLI', () => {
       cleanupElapsedMs: 10_000,
       cleanupAttempt: 2,
       cleanupNodeIndex: 0,
+      cleanupDiscoveryPhase: 'query_returned',
     });
   });
 
