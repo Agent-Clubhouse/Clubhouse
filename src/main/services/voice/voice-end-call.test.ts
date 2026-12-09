@@ -36,7 +36,7 @@ let waiting: boolean;
 let endCall: VoiceEndCall;
 
 /** The person says something, then the voice model hands it on. */
-function personAsks(id: string, words: string): boolean {
+function personAsks(id: string, words: string): boolean | string {
   session.speechStarted();
   session.hear(words);
   return endCall.delegated(id, words);
