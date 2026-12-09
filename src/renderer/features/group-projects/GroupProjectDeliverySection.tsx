@@ -1,7 +1,7 @@
 import { postNotificationLabel, postNotificationsAllowed } from '../../../shared/group-project-notifications';
 import { Button } from '../../components/Button';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
-import { SettingsBlock, SettingsSection, settingsHelp } from '../settings/SettingsLayout';
+import { SettingsBlock, SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 import { GroupOperationStatus } from './GroupOperationStatus';
 
 /** Delivery status beside the existing permission. Delivery routes keep a status and a link. */
@@ -20,6 +20,16 @@ export function GroupProjectDeliverySection({ groupProjectId, onOpenPermissions 
       <SettingsBlock>
         <div className="flex flex-col items-start gap-2">
           <p role="status" aria-label="Post notifications" className="text-sm text-ctp-text">{postNotificationLabel(project)}</p>
+          {project.deliveryHold && (
+            <p role="alert" data-testid="group-project-delivery-hold" className={settingsError}>
+              {project.deliveryHold.reason}
+            </p>
+          )}
+          {project.hostNotice && (
+            <p role="status" data-testid="group-project-host-notice" className={settingsHelp}>
+              {project.hostNotice}
+            </p>
+          )}
           <p className={settingsHelp}>
             {copy ? `This is a copy. ${project.hostName ?? 'Another computer'} holds this group project. ${project.network?.state === 'host-removed' ? `${project.hostName ?? 'That computer'} left your network, so changes cannot be sent.` : `Changes wait for ${host} to apply them.`}` : 'This computer holds this group project.'}
             {' '}This is the saved configuration, not confirmation that messages have reached members on other computers.

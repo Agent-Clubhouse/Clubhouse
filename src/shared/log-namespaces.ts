@@ -94,6 +94,7 @@ export const KNOWN_LOG_NAMESPACES: readonly string[] = [
   'update:retry',
   'update:session-resume',
   'voice:approve',
+  'voice:azure',
   'voice:bridge',
   'voice:broker',
   'voice:credentials',

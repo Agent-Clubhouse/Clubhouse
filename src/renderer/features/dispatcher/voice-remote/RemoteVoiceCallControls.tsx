@@ -2,9 +2,10 @@
  * Call another paired computer's Dispatcher (experimental voice). Shown only
  * while the voice flag is on; the view shows it only for a paired computer.
  *
- * The call screen is the local call's overlay (VoiceCallOverlay), fed by an
- * adapter with this call's state, the host's transcript and mode, and the
- * host Dispatcher's avatar and colour, named "<Name> · <Computer>".
+ * The call itself is owned at app level by RemoteVoiceCallHost /
+ * remoteVoiceCallStore (#5259), so navigating away from this view keeps the
+ * call live in the floating pill rather than hanging up. This component is a
+ * viewer and control surface for that store.
  *
  * What waits on the person on the host shows in the screen's approval slot,
  * which the view fills (`approvals`). Nothing in this folder answers it: the
@@ -16,11 +17,13 @@ import { VOICE_DISCLOSURE_VERSION } from '../../../../shared/voice';
 import { remoteVoiceWhyNot, type RemoteVoiceAvailabilityResult, type RemoteVoicePeer } from '../../../../shared/voice-remote';
 import { Button } from '../../../components/Button';
 import { useVoiceFlag } from '../voice/useVoiceCall';
+import { useVoiceCallStore } from '../voice/voiceCallStore';
 import { VoiceCallOverlay } from '../voice/VoiceCallOverlay';
 import type { LevelMeterDeps } from '../voice/useAudioLevel';
-import { VoiceDisclosure, browserVoiceDisclosure, type VoiceDisclosureStore } from '../voice/VoiceDisclosure';
+import type { VoiceDisclosureStore } from '../voice/VoiceDisclosure';
 import type { RemoteVoiceCallDeps, RemoteVoiceCallState, RemoteVoicePhase } from './remote-voice-call';
-import { browserRemoteVoiceDeps, useRemoteVoiceCall } from './useRemoteVoiceCall';
+import { RemoteVoiceCallHost } from './RemoteVoiceCallHost';
+import { IDLE_REMOTE_CALL, remoteVoiceCall, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
 
 export interface RemoteVoiceCallControlsProps {
   /** The host's fingerprint. */
@@ -48,11 +51,19 @@ export function remoteCallName(peer: RemoteVoicePeer): string {
 
 export function RemoteVoiceCallControls(props: RemoteVoiceCallControlsProps) {
   const on = useVoiceFlag();
+  // Capture once on mount: if an app-level RemoteVoiceCallHost is already mounted
+  // (VoiceCallShell), this view only observes it; otherwise mount a local host wrapper.
+  const needsLocalHost = useRef(!useRemoteVoiceCallStore.getState().hosted);
   if (!on) return null;
+  if (needsLocalHost.current) {
+    return (
+      <RemoteVoiceCallHost fallback deps={props.deps} disclosure={props.disclosure}>
+        <Controls {...props} />
+      </RemoteVoiceCallHost>
+    );
+  }
   return <Controls {...props} />;
 }
-
-type ScreenState = 'closed' | 'shown' | 'hidden' | 'ended';
 
 /**
  * Why the host's Dispatcher can't take a call now, as the host's catalog says,
@@ -84,68 +95,50 @@ function useWhyNot(machine: string, peer: RemoteVoicePeer, phase: RemoteVoicePha
 const mainAvailability = (machine: string) => window.clubhouse.voiceRemote.availability(machine);
 
 function Controls({ machine, peer, agent, approvals, deps, readAvailability, disclosure, levelDeps, reducedMotion }: RemoteVoiceCallControlsProps) {
-  const audio = useRef<HTMLAudioElement | null>(null);
-  const { state, start, hangUp: hangUpCall } = useRemoteVoiceCall(machine, peer, deps ?? (() => browserRemoteVoiceDeps(() => audio.current)));
-  const { phase, micLive, error, code, attention } = state;
-  const whyNot = useWhyNot(machine, peer, phase, readAvailability ?? mainAvailability);
-  const store = useRef(disclosure ?? browserVoiceDisclosure()).current;
-  const [asking, setAsking] = useState(false);
-  const [disclosureError, setDisclosureError] = useState<string | null>(null);
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const normMachine = machine.toLowerCase();
+  const activeMachine = useRemoteVoiceCallStore((s) => s.machine);
+  const storeCall = useRemoteVoiceCallStore((s) => s.call);
+  const storeScreen = useRemoteVoiceCallStore((s) => s.screen);
+  const disclosureError = useRemoteVoiceCallStore((s) => s.disclosureError);
+  const localLive = useVoiceCallStore((s) => s.call.phase !== 'idle');
 
-  const [shown, setShown] = useState<ScreenState>('closed');
-  const hungUp = useRef(false);
-  const previous = useRef<RemoteVoicePhase>(phase);
+  const isThisMachine = activeMachine === normMachine;
+  const otherRemoteLive = storeCall.phase !== 'idle' && !isThisMachine;
+  const anotherCallLive = localLive || otherRemoteLive;
+  const state = isThisMachine ? storeCall : IDLE_REMOTE_CALL;
+  const shown = isThisMachine ? storeScreen : 'closed';
+  const { phase, micLive, error, attention } = state;
+
+  const whyNot = useWhyNot(normMachine, peer, phase, readAvailability ?? mainAvailability);
   const showCall = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const was = previous.current;
-    previous.current = phase;
-    if (was === 'idle' && phase !== 'idle') {
-      hungUp.current = false;
-      setShown('shown');
-    } else if (was !== 'idle' && phase === 'idle') {
-      setShown((s) => ((s === 'shown' || s === 'hidden') && !hungUp.current ? 'ended' : 'closed'));
-    }
-  }, [phase]);
-  // The host says something waits on the person: bring the screen back so its card shows.
-  useEffect(() => { if (attention) setShown((s) => (s === 'hidden' ? 'shown' : s)); }, [attention]);
-  // A refusal that needs the disclosure again opens it.
-  useEffect(() => { if (code === 'disclosure' || code === 'disclosure_required') setAsking(true); }, [code]);
 
-  const hangUp = () => { hungUp.current = true; hangUpCall(); };
+  // Register this view slot so the floating pill knows when the full call screen is mounted.
+  // Unmounting this view NEVER ends the call.
+  useEffect(() => remoteVoiceCall.attachView(normMachine), [normMachine]);
+
   const hide = () => {
-    setShown('hidden');
+    remoteVoiceCall.hide();
     requestAnimationFrame(() => showCall.current?.focus());
   };
+
   const begin = () => {
-    setDisclosureError(null);
-    Promise.resolve()
-      .then(() => store.isAccepted())
-      .catch(() => false)
-      .then((accepted) => {
-        if (!mounted.current) return;
-        if (accepted) start();
-        else setAsking(true);
-      });
-  };
-  const accept = () => {
-    setAsking(false);
-    Promise.resolve()
-      .then(() => store.accept())
-      .then(
-        () => { if (mounted.current) start(); },
-        () => { if (mounted.current) setDisclosureError("Voice couldn't save your answer. Try again."); },
-      );
+    remoteVoiceCall.begin({ machine: normMachine, peer, agent, deps, disclosure });
   };
 
-  const shownError = disclosureError ?? error;
+  const shownError = isThisMachine ? (disclosureError ?? error) : null;
   return (
-    <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="remote-voice-controls" data-machine={machine}>
+    <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="remote-voice-controls" data-machine={normMachine}>
       {phase === 'idle' ? (
-        <Button onClick={begin} disabled={whyNot.length > 0} data-testid="remote-voice-call">Call {peer.name}</Button>
+        <Button
+          onClick={begin}
+          disabled={whyNot.length > 0 || anotherCallLive}
+          title={anotherCallLive ? 'Another call is in progress' : undefined}
+          data-testid="remote-voice-call"
+        >
+          Call {peer.name}
+        </Button>
       ) : (
-        <Button onClick={hangUp} data-testid="remote-voice-hang-up">{phase === 'starting' ? 'Cancel' : 'Hang up'}</Button>
+        <Button onClick={remoteVoiceCall.hangUp} data-testid="remote-voice-hang-up">{phase === 'starting' ? 'Cancel' : 'Hang up'}</Button>
       )}
       {phase === 'idle' && whyNot.length > 0 && (
         <span className="flex flex-col text-xs text-ctp-subtext0" role="status" data-testid="remote-voice-why-not">
@@ -155,7 +148,7 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
       {phase === 'starting' && <span className="text-xs text-ctp-subtext0" role="status">Calling {peer.computer}</span>}
       {phase === 'reconnecting' && <span className="text-xs text-ctp-subtext0" role="status" data-testid="remote-voice-reconnecting">Reconnecting</span>}
       {phase !== 'idle' && shown === 'hidden' && (
-        <Button ref={showCall} kind="quiet" onClick={() => setShown('shown')} data-testid="remote-voice-show-call">Show call</Button>
+        <Button ref={showCall} kind="quiet" onClick={remoteVoiceCall.show} data-testid="remote-voice-show-call">Show call</Button>
       )}
       {micLive && (
         <span className="flex items-center gap-1.5 text-xs text-ctp-text" role="status" data-testid="remote-voice-mic-indicator">
@@ -164,8 +157,6 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
         </span>
       )}
       {shownError && phase === 'idle' && shown === 'closed' && <span className="text-xs text-ctp-error" role="alert" data-testid="remote-voice-error">{shownError}</span>}
-      <audio ref={audio} autoPlay hidden data-testid="remote-voice-audio" />
-      <VoiceDisclosure open={asking} host={peer} onAccept={accept} onCancel={() => setAsking(false)} />
       {(shown === 'shown' || shown === 'ended') && (
         <RemoteVoiceCallScreen
           state={state}
@@ -173,9 +164,9 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
           peer={peer}
           agent={agent}
           approvals={shown === 'shown' ? approvals?.({ attention: !!attention, showChat: hide }) : undefined}
-          onHangUp={hangUp}
+          onHangUp={remoteVoiceCall.hangUp}
           onHide={hide}
-          onClose={() => setShown('closed')}
+          onClose={remoteVoiceCall.close}
           levelDeps={levelDeps}
           reducedMotion={reducedMotion}
         />

@@ -26,9 +26,11 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   isDispatcherEnabled: () => ids.enabled,
   dispatcherDisplayName: () => 'Juniper',
 }));
-const outside = vi.hoisted(() => ({ mine: 0, others: 0, reverting: false }));
+const outside = vi.hoisted(() => ({ mine: 0, others: 0, reverting: false, items: undefined as readonly import('../person-waiting').PersonWaitingItem[] | undefined }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => outside.reverting }));
-vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: outside.mine, others: outside.others }) }));
+vi.mock('../person-waiting', () => ({
+  personWaitingCount: () => ({ mine: outside.mine, others: outside.others, ...(outside.items ? { items: outside.items } : {}) }),
+}));
 // Not imported by voice (the boundary test holds that); mocked so a call through any path would show.
 vi.mock('../grant-request-answers', () => ({ answerGrantRequest: grantAnswers.answerGrantRequest }));
 vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answerRemoteGrantRequest }));
@@ -37,7 +39,7 @@ import { createDispatcherPort } from './dispatcher-port';
 import { requestVoiceCallContext, VOICE_CONTEXT_WAIT_MS } from './voice-call-context';
 import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
 import {
-  CHECKING_LINE, DELEGATION_TIMEOUT_MS, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
+  CHECKING_LINE, DELEGATION_TIMEOUT_MS, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
   NEWS_INTRO, NEWS_ITEM_MAX_CHARS, NEWS_MAX_ITEMS,
   PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES, PROGRESS_MAX, progressLineFor,
   VoiceDispatcherBridge, speakable, type VoiceBridgeOptions,
@@ -216,7 +218,7 @@ beforeEach(() => {
 });
 
 describe('the voice speaks as the Dispatcher, never about it', () => {
-  const lines = [CHECKING_LINE, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE, NEWS_INTRO, ...Object.values(PROGRESS_LINES)];
+  const lines = [CHECKING_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE, NEWS_INTRO, ...Object.values(PROGRESS_LINES)];
   it.each(lines)('%j names no Dispatcher or controller', (line) => {
     expect(line).not.toMatch(/dispatcher|controller/i);
   });
@@ -1269,22 +1271,35 @@ describe('speakable', () => {
     expect(speakable('a'.repeat(2000))).toMatch(/… The rest is in Clubhouse\.$/);
   });
 
-  it('still answers when only another agent waits on the person, then says something else needs them', async () => {
-    outside.others = 2;
+  it('still answers when only another agent waits on the person, and names an identifiable item once instead of a generic count line', async () => {
+    const now = Date.now();
+    outside.others = 1;
+    outside.items = [{
+      id: 'perm:req-build-1',
+      host: 'masons-mini.corp.example.com',
+      scope: 'elsewhere',
+      requester: 'Agent',
+      action: 'Review permission',
+      createdAt: now - 1000,
+      expiresAt: now + 60_000,
+      snapshotAt: now,
+    }];
     startBridge();
     live.hear('what is the build status');
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
     expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto' });
     endTurn('The build is green.');
-    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, `The build is green. ${ELSEWHERE_LINE}`]);
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is green. Agent on this computer: Review permission in Clubhouse.']);
+    expect(live.linesFor('item_1')[1]).not.toContain('masons-mini');
     expectNothingAnswered();
+    outside.items = undefined;
   });
 });
 
 describe('the port voice holds', () => {
   it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
-    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
   });
 
   it("says the Dispatcher's configured name, read from the Dispatcher service", () => {
@@ -1326,5 +1341,28 @@ describe('app-generated call context delivery', () => {
       expect(chat.removeQueued).toHaveBeenCalledWith(['only-context-request']);
       expectNothingAnswered();
     } finally { context.cancel(); vi.useRealTimers(); }
+  });
+});
+
+describe('one-voice delegation gating (#5252)', () => {
+  it('never delegates a conversational turn, delegates an action turn once, and speaks its answer through the voice', async () => {
+    startBridge();
+    // Conversational turn: voice answers directly, no delegation event -> chat model receives nothing.
+    live.emit({ type: 'transcript', speaker: 'person', delta: 'Hey, how are you?' });
+    live.emit({ type: 'transcript', speaker: 'voice', delta: 'Doing well, ready when you are.' });
+    await Promise.resolve();
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+
+    // Action turn: voice delegates once -> chat model receives the request once and its reply comes back through voice.
+    live.emit({ type: 'transcript', speaker: 'person', delta: 'Check the build status.' });
+    live.delegate('act_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    expect(chat.sendMessage).toHaveBeenCalledWith(
+      [{ type: 'text', text: 'Check the build status.' }],
+      { source: 'voice', delivery: 'auto' },
+    );
+    endTurn('The build is **green**.');
+    expect(live.linesFor('act_1')).toEqual([CHECKING_LINE, 'The build is green.']);
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'act_1', text: 'The build is green.', kind: 'final' });
   });
 });

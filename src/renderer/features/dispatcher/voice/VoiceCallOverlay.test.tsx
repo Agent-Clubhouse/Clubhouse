@@ -327,31 +327,50 @@ describe('the call state and controls', () => {
     expect(screen.getByRole('log')).toHaveTextContent('two ** three');
   });
 
-  it('follows the end as the last line grows, until the person scrolls up', () => {
+  it('bounds the transcript scroller and follows new text until the person scrolls up, resuming at the bottom', () => {
     const base = {
       status: 'active' as const, agent: AGENT, name: 'Dispatcher', remote: REMOTE, reducedMotion: false,
       levelDeps: fakeMeter().deps, onHangUp: vi.fn(), onHide: vi.fn(), onClose: vi.fn(),
     };
-    const line = (text: string) => <VoiceCallOverlay {...base} transcript={[{ id: 'a', speaker: 'person' as const, text }]} />;
-    const { rerender } = render(line('one'));
+    const renderLines = (lines: Array<{ id: string; speaker: 'person' | 'dispatcher'; text: string }>) => (
+      <VoiceCallOverlay {...base} transcript={lines} />
+    );
+    const { rerender } = render(renderLines([{ id: 'a', speaker: 'person', text: 'one' }]));
     const log = screen.getByRole('log');
+    // Tie the follow ref to the actual bounded scroller so the outer body doesn't steal scroll.
+    expect(log).toHaveClass('flex-1', 'min-h-0', 'overflow-y-auto');
+    expect(log.parentElement).toHaveClass('flex-1', 'overflow-hidden', 'flex', 'flex-col');
+
     let height = 400;
     Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => height });
     Object.defineProperty(log, 'clientHeight', { configurable: true, value: 100 });
-    rerender(line('one two'));
+    // Follows as the last line grows and as new lines arrive.
+    rerender(renderLines([{ id: 'a', speaker: 'person', text: 'one two' }]));
     expect(log.scrollTop).toBe(400);
     height = 500;
-    rerender(line('one two three'));
+    rerender(renderLines([
+      { id: 'a', speaker: 'person', text: 'one two' },
+      { id: 'b', speaker: 'dispatcher', text: 'three' },
+    ]));
     expect(log.scrollTop).toBe(500);
+    // Stops following when the person scrolls up.
     log.scrollTop = 50;
     fireEvent.scroll(log);
     height = 600;
-    rerender(line('one two three four'));
+    rerender(renderLines([
+      { id: 'a', speaker: 'person', text: 'one two' },
+      { id: 'b', speaker: 'dispatcher', text: 'three four' },
+    ]));
     expect(log.scrollTop).toBe(50);
-    log.scrollTop = 500;
+    // Resumes following once scrolled back to the bottom (within slack).
+    log.scrollTop = 485;
     fireEvent.scroll(log);
     height = 700;
-    rerender(line('one two three four five'));
+    rerender(renderLines([
+      { id: 'a', speaker: 'person', text: 'one two' },
+      { id: 'b', speaker: 'dispatcher', text: 'three four' },
+      { id: 'c', speaker: 'person', text: 'five' },
+    ]));
     expect(log.scrollTop).toBe(700);
   });
 });

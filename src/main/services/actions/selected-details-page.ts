@@ -58,9 +58,11 @@ export function readSelectedActionRelationshipPage(engine: Pick<ActionsEngine, '
     const rows = related.slice(offset, offset + REMOTE_ACTION_PAGE_SIZE).map(({ action, group }) => {
       if (!runs.has(action.id)) runs.set(action.id, engine.lastRunForDisplay(action.id));
       const last = runs.get(action.id);
+      // Follow-up (#5187): Structured remote 'uncertain' requires Details-route peer capability
+      // negotiation (out of scope here). Omit structured lastRun so shipped desktop and mobile clients accept the page.
       return { key: hash([subject, action.id, group]), name: display(typeof action.name === 'string' && action.name ? action.name : 'Action name unavailable', 240), group,
         enabled: action.enabled === true, description: display(describeAction(action, resolver)),
-        ...(last && ACTION_OUTCOMES.includes(last.outcome) && { lastRun: { outcome: last.outcome, ...(isActionRunTime(last.startedAt) && { startedAt: last.startedAt }) } }) };
+        ...(last && last.outcome !== 'uncertain' && ACTION_OUTCOMES.includes(last.outcome) && { lastRun: { outcome: last.outcome, ...(isActionRunTime(last.startedAt) && { startedAt: last.startedAt }) } }) };
     });
     return { selection, totalRelationships: related.length, uniqueActions: new Set(related.map((r) => r.action.id)).size, rows };
   };

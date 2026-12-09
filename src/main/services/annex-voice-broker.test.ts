@@ -21,6 +21,7 @@ import {
 import { appLog } from './log-service';
 import { CHECKING_LINE } from './voice/dispatcher-bridge';
 import type { DispatcherRole, VoiceDispatcherPort } from './voice/dispatcher-port';
+import { GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE, WAITING_REQUEST_LINE } from './voice/voice-end-call';
 import type { VoiceDayUsage } from './voice/usage';
 import { FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
 import * as preview from './voice/voice-preview';
@@ -77,6 +78,7 @@ function fakePort() {
     sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
     addVoiceNote: vi.fn(async () => undefined),
     waitingOnPerson: vi.fn(() => null),
+    waitingItems: vi.fn(() => ({ status: 'fresh' as const, capturedAt: 0, items: [] })),
     turnCarries: vi.fn(() => false),
     turnIsNews: vi.fn(() => false),
     onDispatcherEvent: vi.fn((l: (event: ChatEvent, role: DispatcherRole) => void) => { listeners.add(l); return () => { listeners.delete(l); }; }),
@@ -306,7 +308,48 @@ describe('approvals: voice tells, a person answers', () => {
     expect(all).not.toContain('Ship it?');
     // Nothing was spoken for it, and the port the broker holds has no member that answers.
     expect(s.answers).toEqual([]);
-    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+  });
+
+  it('clears the caller attention banner on resolve, cancel, and stop when Dispatcher is no longer waiting (#5270)', async () => {
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    const attentionEvents = () => env.events.filter((e) => e.event.type === 'voice.attention').map((e) => e.event);
+
+    // 1. Resolve a permission request -> clears banner once port.waitingOnPerson() is no longer 'dispatcher'.
+    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
+    env.port.dispatch({ type: 'permission_request', agentId: 'disp-chat', requestId: 'p1', toolName: 'Bash' } as unknown as ChatEvent);
+    // Still waiting on another request: does not clear yet.
+    env.port.dispatch({ type: 'permission_resolved', agentId: 'disp-chat', requestId: 'p1' } as unknown as ChatEvent);
+    expect(attentionEvents()).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
+    ]);
+    env.port.port.waitingOnPerson.mockReturnValue(null);
+    env.port.dispatch({ type: 'permission_resolved', agentId: 'disp-chat', requestId: 'p2' } as unknown as ChatEvent);
+    expect(attentionEvents()).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
+      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-chat' },
+    ]);
+
+    // 2. Cancel a question -> clears banner.
+    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
+    env.port.dispatch({ type: 'question', agentId: 'disp-ctl', questionId: 'q1', question: 'Proceed?' } as unknown as ChatEvent, 'controller');
+    env.port.port.waitingOnPerson.mockReturnValue(null);
+    env.port.dispatch({ type: 'question_resolved', agentId: 'disp-ctl', questionId: 'q1', cancelled: true } as unknown as ChatEvent, 'controller');
+    expect(attentionEvents().slice(-2)).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-ctl' },
+      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-ctl' },
+    ]);
+
+    // 3. Stop (session_ended or session_state: 'sleeping') -> clears banner.
+    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
+    env.port.dispatch({ type: 'permission_request', agentId: 'disp-chat', requestId: 'p3', toolName: 'Edit' } as unknown as ChatEvent);
+    env.port.port.waitingOnPerson.mockReturnValue(null);
+    env.port.dispatch({ type: 'session_ended', agentId: 'disp-chat', data: { reason: 'stopped' } } as unknown as ChatEvent);
+    expect(attentionEvents().slice(-2)).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
+      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-chat' },
+    ]);
   });
 
   it('stops listening to the Dispatcher when the call ends', async () => {
@@ -1684,5 +1727,309 @@ describe('a broker call and a voice sample never run at once (the shared voice r
         await cleanUp(env);
       }
     });
+  });
+
+  describe('desktop-only data-channel backends (Azure Voice Live)', () => {
+    it('fails closed on availability and start without calling backend.create or requesting credentials', async () => {
+      const createSpy = vi.fn(async () => { throw new Error('must not be called for data-channel backend'); });
+      const azureLikeBackend = {
+        info: {
+          ...FAKE_VOICE_INFO,
+          id: 'azure-voice-live',
+          label: 'Azure Voice Live',
+          requiresDataChannel: true,
+        },
+        create: createSpy,
+      };
+      const env = setup({ backend: azureLikeBackend, voiceEnabled: () => true });
+      try {
+        const avail = env.broker.availability(PHONE);
+        expect(avail.status).toBe(200);
+        if (avail.status === 200 && 'voice' in avail.body) {
+          expect(avail.body.voice.enabled).toBe(false);
+          expect(avail.body.voice.providerAvailable).toBe(false);
+          expect(avail.body.voice.allowPairedCalls).toBe(true);
+          expect(avail.body.voice.disclosureVersion).toBe(VOICE_DISCLOSURE_VERSION);
+          expect(avail.body.voice.reasons).toEqual(['calls_from_devices_off']);
+        } else {
+          throw new Error('expected 200 availability response');
+        }
+
+        const started = await env.broker.start(PHONE, startBody());
+        expect(started.status).toBe(502);
+        expect(codeOf(started)).toBe('failed');
+        expect(createSpy).not.toHaveBeenCalled();
+        expect(env.broker.liveSessionIds()).toHaveLength(0);
+
+        // Even when the Azure host has no OPENAI_API_KEY, availability omits key_missing and start still fails closed as failed.
+        env.flags.key = false;
+        const availNoOpenAi = env.broker.availability(PHONE);
+        expect(availNoOpenAi.status).toBe(200);
+        if (availNoOpenAi.status === 200 && 'voice' in availNoOpenAi.body) {
+          expect(availNoOpenAi.body.voice.enabled).toBe(false);
+          expect(availNoOpenAi.body.voice.providerAvailable).toBe(false);
+          expect(availNoOpenAi.body.voice.reasons).toEqual(['calls_from_devices_off']);
+        } else {
+          throw new Error('expected 200 availability response');
+        }
+        const startedNoOpenAi = await env.broker.start(PHONE, startBody());
+        expect(startedNoOpenAi.status).toBe(502);
+        expect(codeOf(startedNoOpenAi)).toBe('failed');
+        expect(createSpy).not.toHaveBeenCalled();
+      } finally {
+        await env.broker.dispose();
+      }
+    });
+
+    it('keeps a live paired GPT-Live call running on recheck if the host switches to Azure mid-call, while refusing new or in-flight starts (#5273)', async () => {
+      let currentInfo = FAKE_VOICE_INFO;
+      const azureInfo = {
+        ...FAKE_VOICE_INFO,
+        id: 'azure-voice-live',
+        label: 'Azure Voice Live',
+        requiresDataChannel: true,
+      };
+      const made: FakeVoiceSession[] = [];
+      const dynamicBackend = {
+        get info() { return currentInfo; },
+        create: vi.fn(async () => {
+          const s = new FakeVoiceSession(`dyn_${made.length + 1}`);
+          made.push(s);
+          return s;
+        }),
+      };
+      const env = setup({ backend: dynamicBackend, voiceEnabled: () => true });
+      try {
+        // 1. Live GPT-Live paired call starts normally.
+        const live = await okStart(env);
+        expect(env.broker.liveSessionIds()).toEqual([live.sessionId]);
+
+        // 2. Host switches settings to Azure mid-call -> recheck() must NOT revoke the live GPT-Live call!
+        currentInfo = azureInfo;
+        await env.broker.recheck();
+        expect(env.broker.liveSessionIds()).toEqual([live.sessionId]);
+        expect(env.events.filter((e) => e.event.type === 'voice.ended')).toHaveLength(0);
+
+        // 3. After hang-up, a new start with Azure selected is refused cleanly before backend.create.
+        await env.broker.hangUp(PHONE, { sessionId: live.sessionId });
+        dynamicBackend.create.mockClear();
+        const refused = await env.broker.start(PHONE, startBody());
+        expect(refused.status).toBe(502);
+        expect(codeOf(refused)).toBe('failed');
+        expect(dynamicBackend.create).not.toHaveBeenCalled();
+
+        // 4. An in-flight start that switches to Azure while awaiting create() is still refused in stillWanted().
+        currentInfo = FAKE_VOICE_INFO;
+        let finishInFlight!: (s: FakeVoiceSession) => void;
+        dynamicBackend.create.mockImplementationOnce(() => new Promise<FakeVoiceSession>((resolve) => {
+          finishInFlight = resolve;
+        }));
+        const pendingStart = env.broker.start(PHONE, startBody());
+        await vi.waitFor(() => expect(finishInFlight).toBeDefined());
+        currentInfo = azureInfo;
+        const pendingSession = new FakeVoiceSession('dyn_inflight');
+        finishInFlight(pendingSession);
+        const inflightResult = await pendingStart;
+        expect(inflightResult.status).toBe(502);
+        expect(codeOf(inflightResult)).toBe('failed');
+        expect(pendingSession.closeCalls).toBe(1);
+        expect(env.broker.liveSessionIds()).toEqual([]);
+      } finally {
+        await env.broker.dispose();
+      }
+    });
+  });
+});
+
+describe('hanging up by voice: the goodbye plays before the call ends (#5254)', () => {
+  let seq = 0;
+  const drainedFrame = (sessionId: string) => ({ type: 'voice.heartbeat', sessionId, seq: ++seq, playbackDrained: true });
+  const endings = (env: Env) => env.events.filter((e) => e.event.type === 'voice.ending');
+
+  /** A live call on the real bridge whose person has just said goodbye. */
+  async function saidBye(env = setup({}, true)) {
+    const { sessionId } = await okStart(env);
+    const s = env.sessions[env.sessions.length - 1];
+    s.hear('okay, bye');
+    s.delegate('d-bye');
+    await flush();
+    return { env, s, sessionId, drain: (caller = PHONE, id = sessionId) => env.broker.heartbeat(caller, drainedFrame(id)) };
+  }
+
+  it('says goodbye, sends voice.ending to that device only, and ends once the caller reports it played', async () => {
+    const { env, s, sessionId, drain } = await saidBye();
+    expect(s.linesFor('d-bye')).toEqual([GOODBYE_LINE]);
+    expect(env.port.port.sendVoiceMessage).not.toHaveBeenCalled();
+    expect(endings(env)).toEqual([{ to: PHONE, event: { type: 'voice.ending', sessionId } }]);
+    await advance(GOODBYE_GRACE_MS + 1_000);
+    expect(ended(env)).toEqual([]);
+    drain();
+    await flush();
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+    expect(s.closeCalls).toBe(1);
+    expect(env.broker.liveSessionIds()).toEqual([]);
+  });
+
+  it('holds a drain that arrives early until the grace floor', async () => {
+    const { env, sessionId, drain } = await saidBye();
+    await advance(400);
+    drain();
+    await advance(GOODBYE_GRACE_MS - 401);
+    expect(ended(env)).toEqual([]);
+    await advance(1);
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+  });
+
+  it('ends at the cap when no drain arrives, and ignores one that comes later', async () => {
+    const { env, s, sessionId, drain } = await saidBye();
+    await advance(GOODBYE_CAP_MS - 1);
+    expect(ended(env)).toEqual([]);
+    await advance(1);
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+    const seen = env.events.length;
+    expect(() => drain()).not.toThrow();
+    await flush();
+    expect(env.events).toHaveLength(seen);
+    expect(s.closeCalls).toBe(1);
+  });
+
+  it('ignores a wrong or stale session, another device or pairing, and a malformed frame', async () => {
+    const env = setup({}, true);
+    const first = await okStart(env);
+    await env.broker.hangUp(PHONE, { sessionId: first.sessionId });
+    const { sessionId, drain } = await saidBye(env);
+    await advance(GOODBYE_GRACE_MS);
+    drain(PHONE, first.sessionId);
+    drain(PHONE, `vb_${'f'.repeat(32)}`);
+    drain(OTHER_PHONE);
+    drain(REPAIRED);
+    const good = drainedFrame(sessionId);
+    for (const frame of [
+      null, sessionId, { type: 'voice.heartbeat', sessionId, playbackDrained: true },
+      ...[false, 'true', 1, null, undefined].map((playbackDrained) => ({ ...good, playbackDrained })),
+      { ...good, extra: 1 }, { type: 'voice.playback_drained', sessionId },
+    ]) {
+      env.broker.heartbeat(PHONE, frame);
+    }
+    env.auth.set('phone-a/pair-1', 'not_allowed');
+    drain();
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    env.auth.delete('phone-a/pair-1');
+    drain();
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([]);
+  });
+
+  it('ignores a drain that is not the newest beat', async () => {
+    const { env, sessionId } = await saidBye();
+    const beat = (n: number, extra: Record<string, unknown> = {}) => env.broker.heartbeat(PHONE, { type: 'voice.heartbeat', sessionId, seq: n, ...extra });
+    await advance(GOODBYE_GRACE_MS);
+    beat(5);
+    beat(5, { playbackDrained: true });
+    beat(4, { playbackDrained: true });
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    beat(6, { playbackDrained: true });
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([]);
+  });
+
+  it('ignores a drain before any goodbye', async () => {
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    env.broker.heartbeat(PHONE, drainedFrame(sessionId));
+    await advance(GOODBYE_CAP_MS);
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    expect(endings(env)).toEqual([]);
+  });
+
+  it('ends once however many drains arrive', async () => {
+    const { env, s, drain } = await saidBye();
+    drain();
+    drain();
+    await advance(GOODBYE_GRACE_MS);
+    drain();
+    await advance(GOODBYE_CAP_MS);
+    expect(ended(env)).toHaveLength(1);
+    expect(s.closeCalls).toBe(1);
+    expect(env.callLog.log.finish).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['DELETE', async (env: Env, sessionId: string) => { await env.broker.hangUp(PHONE, { sessionId }); }, 'hangup'],
+    ['the backend connection dropping', async (env: Env) => { env.sessions[0].end('connection_lost'); await flush(); }, 'hangup'],
+  ] as const)('ends at once on %s during the goodbye, and ignores the drain after it', async (_what, cut, reason) => {
+    const { env, s, sessionId, drain } = await saidBye();
+    await cut(env, sessionId);
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason }]);
+    const seen = env.events.length;
+    drain();
+    await advance(GOODBYE_CAP_MS);
+    expect(ended(env)).toHaveLength(1);
+    expect(env.events).toHaveLength(seen);
+    expect(s.closeCalls).toBe(1);
+  });
+
+  const resume = (env: Env, sessionId: string) => env.broker.start(PHONE, startBody({ resumeOf: sessionId }));
+
+  it('refuses a resume once the goodbye has begun, during it and after any end of it', async () => {
+    for (const finish of [
+      async () => undefined,
+      async () => { await advance(GOODBYE_CAP_MS); },
+      async (env: Env) => { env.sessions[0].end('connection_lost'); await flush(); },
+    ]) {
+      const { env, sessionId } = await saidBye();
+      await finish(env);
+      const refused = await resume(env, sessionId);
+      expect([refused.status, codeOf(refused)]).toEqual([410, 'session_gone']);
+      expect(env.create).toHaveBeenCalledTimes(1);
+      await env.broker.dispose();
+    }
+  });
+
+  it.each([
+    ['still playing', 0],
+    ['already ended', GOODBYE_CAP_MS],
+  ])('refuses a resume that was starting when the goodbye began, with the goodbye %s', async (_what, wait) => {
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    const old = env.sessions[0];
+    let attach!: () => void;
+    const next = new FakeVoiceSession('live_next', 'v=0\r\nnext', () => new Promise<void>((resolve) => { attach = resolve; }));
+    env.create.mockImplementationOnce(async () => next);
+    const resuming = resume(env, sessionId);
+    await flush();
+    old.hear('bye');
+    old.delegate('d-bye');
+    await advance(wait);
+    attach();
+    const refused = await resuming;
+    expect([refused.status, codeOf(refused)]).toEqual([410, 'session_gone']);
+    expect(next.closeCalls).toBe(1);
+    expect(env.events.some((e) => e.event.type === 'voice.ended' && e.event.reason === 'replaced')).toBe(false);
+    await advance(GOODBYE_CAP_MS);
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+  });
+
+  it('asks first while a request waits on its answer, and says goodbye only after a yes', async () => {
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    const s = env.sessions[0];
+    s.hear('what is the build doing');
+    s.delegate('d1');
+    await flush();
+    s.speechStarted();
+    s.hear('bye');
+    s.delegate('d2');
+    await flush();
+    expect(s.linesFor('d2')).toEqual([WAITING_REQUEST_LINE]);
+    expect(endings(env)).toEqual([]);
+    s.speechStarted();
+    s.hear('yes');
+    s.delegate('d3');
+    await flush();
+    expect(s.linesFor('d3')).toEqual([GOODBYE_LINE]);
+    expect(endings(env).map((e) => e.event)).toEqual([{ type: 'voice.ending', sessionId }]);
   });
 });

@@ -18,6 +18,7 @@ export function browserRemoteVoiceDeps(audio: () => HTMLAudioElement | null): Re
     },
     start: (machine, media, resumeOf) => window.clubhouse.voiceRemote.start(machine, media, resumeOf),
     stop: (sessionId) => window.clubhouse.voiceRemote.stop(sessionId),
+    playbackDrained: (sessionId) => window.clubhouse.voiceRemote.playbackDrained?.(sessionId) ?? Promise.resolve(),
     restart: (sessionId, media) => window.clubhouse.voiceRemote.restart(sessionId, media),
     onEvent: (listener) => window.clubhouse.voiceRemote.onEvent(listener),
   };

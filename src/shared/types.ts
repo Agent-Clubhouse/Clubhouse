@@ -575,6 +575,18 @@ export interface HelperDisposeChecks {
   unmerged: number | null;
   /** Set when a check couldn't run, or the helper is still being created. Blocks disposal. */
   error?: string;
+  /**
+   * Temporary worktrees in the agent's scratch folder that hold work (#5269).
+   * Their counts are included in `dirty` and `unpushed`. Disposing never
+   * removes them, forced or not.
+   */
+  scratch?: ScratchWorktreeAtRisk[];
+}
+
+export interface ScratchWorktreeAtRisk {
+  path: string;
+  dirty: number;
+  unpushed: number;
 }
 
 export interface HelperDisposeBlock {
@@ -1162,6 +1174,7 @@ export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
   'copilotSdk', // Legacy preference retained for downgrade compatibility only.
   'antigravityProvider', // ANTIGRAVITY_EXPERIMENTAL_FLAG (#3785).
   'voiceDispatcher', // VOICE_DISPATCHER_FLAG (shared/voice): GPT-Live voice chat with the Dispatcher.
+  'voiceAzureLive', // VOICE_AZURE_FLAG (shared/voice): Azure Voice Live provider behind its own toggle.
   'voiceRemoteCalls', // VOICE_REMOTE_CALLS_FLAG (shared/voice): paired devices may call this computer's Dispatcher.
 ];
 

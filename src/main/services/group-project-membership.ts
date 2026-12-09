@@ -29,7 +29,7 @@ import { knownGroupProjectTools } from '../../shared/group-project-permissions';
 
 import type { WriteAuthor } from '../../shared/group-project-network';
 import type {
-  AutoJoinPreview, GroupProject, GroupProjectMembershipOptions, GroupProjectScope, GroupProjectMemberKind, GroupProjectMembership, GroupProjectMembershipView, GroupProjectMemberView, ResolvedGroupProjectMember,
+  AutoJoinPreview, GroupProject, GroupProjectDeliveryMember, GroupProjectMembershipOptions, GroupProjectScope, GroupProjectMemberKind, GroupProjectMembership, GroupProjectMembershipView, GroupProjectMemberView, ResolvedGroupProjectMember,
 } from '../../shared/group-project-types';
 import { GroupProjectHostError, groupProjectHost, requireExactLeavingReview } from './group-project-host';
 import * as projectStore from './project-store';
@@ -231,7 +231,7 @@ export function resolveMembership(
       const run = quick.get(entry.address);
       if (!run || (entry.runId && entry.runId !== run.runId)) continue;
       members.set(run.id, {
-        agentId: run.id, name: quickMemberName(run.name, run.id), kind: 'quick', via: 'explicit',
+        agentId: run.id, name: quickMemberName(run.name, run.id), kind: 'quick', via: 'explicit', runId: run.runId,
         ...(run.projectId && { projectId: run.projectId, projectName: run.projectName }),
       });
       continue;
@@ -444,6 +444,7 @@ export function onMembershipChanged(listener: (groupProjectId: string) => void):
 }
 
 function notify(groupProjectId: string): void {
+  groupProjectHost.notifyMembershipInventoryChanged(groupProjectId);
   for (const fn of [...listeners]) {
     try { fn(groupProjectId); } catch (err) {
       // telemetry-exempt: one listener failing must not stop the others; logged
@@ -786,8 +787,56 @@ export function watchGroupProjectMembership(): () => void {
     const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
     return resolveMembership(gp, membership, inventory, quick).members.map(m => toMemberView(gp, m));
   });
+  // Internal delivery-side member query carrying durable/helper/quick kind, projectId, runId, and unverified ids.
+  groupProjectHost.setDeliveryMemberResolver(async (gp, membership) => {
+    const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
+    if (!isManagedMembership(membership)) {
+      const members: GroupProjectDeliveryMember[] = [];
+      const unverified: string[] = [];
+      for (const b of bindingManager.getAllBindings()) {
+        if (b.targetKind !== 'group-project' || b.targetId !== gp.id) continue;
+        const quickRun = quick.get(b.agentId);
+        if (quickRun) {
+          members.push({
+            address: groupProjectHost.addressOf(gp, b.agentId),
+            name: b.agentName || quickMemberName(quickRun.name, quickRun.id),
+            kind: 'quick',
+            runId: quickRun.runId,
+            ...(quickRun.projectId && { projectId: quickRun.projectId }),
+          });
+          continue;
+        }
+        const agent = inventory.agents.get(b.agentId);
+        if (!agent) {
+          if (inventory.unreadable.size > 0) unverified.push(b.agentId);
+          continue;
+        }
+        if (agent.disposed) continue;
+        members.push({
+          address: groupProjectHost.addressOf(gp, b.agentId),
+          name: b.agentName || agent.name,
+          kind: agent.helper ? 'helper' : 'durable',
+          projectId: agent.projectId,
+        });
+      }
+      return { members, unverified, verified: true };
+    }
+    const resolution = resolveMembership(gp, membership, inventory, quick);
+    return {
+      members: resolution.members.map((m): GroupProjectDeliveryMember => ({
+        address: groupProjectHost.addressOf(gp, m.agentId),
+        name: m.name,
+        kind: m.kind,
+        ...(m.projectId && { projectId: m.projectId }),
+        ...(m.runId && { runId: m.runId }),
+      })),
+      unverified: resolution.unverified,
+      verified: true,
+    };
+  });
   stopWatching = () => {
     groupProjectHost.setMemberResolver(null);
+    groupProjectHost.setDeliveryMemberResolver(null);
     for (const off of offs) off();
     if (reconcileTimer) clearTimeout(reconcileTimer);
     reconcileTimer = null;

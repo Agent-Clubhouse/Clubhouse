@@ -46,6 +46,7 @@ function desktop(self: string, initial: Partial<ProjectState> = {}, opts: { save
   return {
     self, links, linked, service,
     get state() { return state; },
+    onStateChange: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
     listedChanged() { for (const l of listedListeners) l(); },
     /** A window's or a phone's change, as applyProjectStateChange takes it. */
     apply(op: ProjectStateOp) {
@@ -58,33 +59,139 @@ function desktop(self: string, initial: Partial<ProjectState> = {}, opts: { save
 }
 type Desktop = ReturnType<typeof desktop>;
 
+type PostResponse = { status: number; body: unknown };
+type PostHandler = (from: string, to: string, path: string, body: Record<string, unknown>, next: () => Promise<PostResponse>) => Promise<PostResponse>;
+
 /** Desktops that can reach each other over Annex, with a switch per computer. */
-function mesh(...desktops: Desktop[]) {
+function createMesh(desktops: Desktop[], opts: { onPost?: PostHandler; onSyncError?: (error: Error) => void } = {}) {
   const online = new Set(desktops.map((d) => d.self));
   const connectListeners = new Map<string, Set<(machine: string) => void>>();
   const stops: Array<() => void> = [];
+  const inFlightPosts = new Set<Promise<void>>();
+  const pendingSyncs = new Set<string>();
+  const postedSyncs = new Set<string>();
+  const offlineAborted = new Set<string>();
+  const syncWaiters = new Set<() => void>();
+  let postOverride: PostHandler | undefined = opts.onPost;
+  let syncError: Error | null = null;
+  let activity = 0;
+  let announcing = false;
+  let stopped = false;
+
+  const wakeWaiters = () => {
+    for (const resolve of syncWaiters) resolve();
+    syncWaiters.clear();
+  };
+  const touch = () => { activity++; };
+  const recordSyncError = (edge: string) => {
+    const err = new Error(`Unexpected online replica sync failure on ${edge}`);
+    syncError ??= err;
+    opts.onSyncError?.(err);
+    wakeWaiters();
+  };
+  const markPending = (from: string, to: string, kind: 'links' | 'linked') => {
+    if (!online.has(from) || !online.has(to)) return;
+    pendingSyncs.add(`${from}->${to}:${kind}`);
+    touch();
+  };
+  const markOffline = (machine: string) => {
+    const involves = (key: string) => key.startsWith(`${machine}->`) || key.includes(`->${machine}:`);
+    for (const key of [...pendingSyncs]) {
+      if (involves(key)) pendingSyncs.delete(key);
+    }
+    for (const key of [...postedSyncs]) {
+      if (involves(key)) {
+        postedSyncs.delete(key);
+        offlineAborted.add(key);
+      }
+    }
+    if (pendingSyncs.size === 0) wakeWaiters();
+  };
+
   for (const d of desktops) {
     const others = desktops.filter((o) => o !== d);
     const listeners = new Set<(machine: string) => void>();
     connectListeners.set(d.self, listeners);
-    const options: ReplicaNetworkOptions = {
+    const makeOptions = (kind: 'links' | 'linked'): ReplicaNetworkOptions => ({
       transport: {
         connected: (m) => online.has(d.self) && online.has(m),
-        post: async (machine, path, body) => {
-          const peer = desktops.find((o) => o.self === machine)!;
-          const current = () => online.has(d.self) && online.has(machine);
-          if (!current()) throw new Error('ECONNREFUSED');
-          if (path === PROJECT_LINKS_CAPABILITIES_PATH || path === LINKED_PROJECT_STATE_CAPABILITIES_PATH) return { status: 200, body: { version: 1, maxRecords: 200 } };
-          if (path === PROJECT_LINKS_SYNC_PATH) return { status: 200, body: await receiveProjectLinks(d.self, body, current, peer.links) };
-          if (path === LINKED_PROJECT_STATE_SYNC_PATH) return { status: 200, body: await receiveLinkedProjectState(d.self, body, current, peer.linked) };
-          return { status: 404, body: {} };
+        post: (machine, path, body) => {
+          const edge = `${d.self}->${machine}:${kind}`;
+          if (online.has(d.self) && online.has(machine)) {
+            offlineAborted.delete(edge);
+            postedSyncs.add(edge);
+            pendingSyncs.add(edge);
+          }
+          touch();
+          const deliver = async (): Promise<PostResponse> => {
+            const peer = desktops.find((o) => o.self === machine)!;
+            const current = () => online.has(d.self) && online.has(machine);
+            if (!current()) throw new Error('ECONNREFUSED');
+            if (path === PROJECT_LINKS_CAPABILITIES_PATH || path === LINKED_PROJECT_STATE_CAPABILITIES_PATH) return { status: 200, body: { version: 1, maxRecords: 200 } };
+            if (path === PROJECT_LINKS_SYNC_PATH) return { status: 200, body: await receiveProjectLinks(d.self, body, current, peer.links) };
+            if (path === LINKED_PROJECT_STATE_SYNC_PATH) return { status: 200, body: await receiveLinkedProjectState(d.self, body, current, peer.linked) };
+            return { status: 404, body: {} };
+          };
+          const run = (async (): Promise<PostResponse> => (
+            postOverride ? await postOverride(d.self, machine, path, body, deliver) : await deliver()
+          ))();
+          const finish = () => { inFlightPosts.delete(settled); touch(); };
+          const settled: Promise<void> = run.then(finish, finish);
+          inFlightPosts.add(settled);
+          return run;
         },
         onConnected: (l) => { listeners.add(l); return () => listeners.delete(l); },
       },
       members: () => others.map((o) => o.self), isMember: (m) => others.some((o) => o.self === m),
       pairing: () => 'pin', onMembershipChanged: () => () => {},
-    };
-    stops.push(startProjectLinksNetwork({ ...options, store: d.links }), startLinkedProjectStateNetwork({ ...options, store: d.linked }));
+      onSynced: (machine, synced) => {
+        touch();
+        const edge = `${d.self}->${machine}:${kind}`;
+        if (synced) {
+          postedSyncs.delete(edge);
+          offlineAborted.delete(edge);
+          pendingSyncs.delete(edge);
+          if (pendingSyncs.size === 0) wakeWaiters();
+          return;
+        }
+        // Expected false transitions: teardown, synchronous reconnect reset,
+        // currently offline edge, or a pre-offline in-flight sync aborting
+        // after a synchronous reconnect.
+        if (stopped || announcing) return;
+        if (!online.has(d.self) || !online.has(machine)) {
+          postedSyncs.delete(edge);
+          offlineAborted.delete(edge);
+          pendingSyncs.delete(edge);
+          if (pendingSyncs.size === 0) wakeWaiters();
+          return;
+        }
+        postedSyncs.delete(edge);
+        if (offlineAborted.delete(edge)) return;
+        // Unexpected online failure (sync catch or unsupported capability probe).
+        recordSyncError(edge);
+      },
+    });
+    stops.push(
+      d.links.onChange((change) => {
+        if (!change.recordsChanged) return;
+        touch();
+        for (const o of others) if (o.self.toLowerCase() !== change.source?.toLowerCase()) markPending(d.self, o.self, 'links');
+      }),
+      d.linked.onChange((change) => {
+        touch();
+        if (!change.recordsChanged) return;
+        for (const o of others) if (o.self.toLowerCase() !== change.source?.toLowerCase()) markPending(d.self, o.self, 'linked');
+      }),
+      d.onStateChange(touch),
+    );
+    for (const o of others) {
+      markPending(d.self, o.self, 'links');
+      markPending(d.self, o.self, 'linked');
+    }
+    stops.push(
+      startProjectLinksNetwork({ ...makeOptions('links'), store: d.links }),
+      startLinkedProjectStateNetwork({ ...makeOptions('linked'), store: d.linked }),
+    );
   }
   const announce = (machine: string) => {
     for (const d of desktops) {
@@ -92,13 +199,66 @@ function mesh(...desktops: Desktop[]) {
       if (d.self !== machine && online.has(d.self)) for (const l of connectListeners.get(d.self)!) l(machine);
     }
   };
+  /**
+   * Wait until all online replica syncs, in-flight posts, store queues and reconciles reach a fixed point.
+   *
+   * Queue bound: every async step in this mesh belongs to one of four queues —
+   * `pendingSyncs` (replica-network sync passes), `inFlightPosts` (`transport.post` calls),
+   * `desktop.service.settled()` (reconcile queue + `linked.pending`), and
+   * `desktop.links.migrate()` (`links.pending`). Every store/state mutation, post start/finish,
+   * and sync callback increments `activity`, so one pass with unchanged `activity` and empty
+   * network queues proves all four queues are idle.
+   */
+  const quiesce = async (): Promise<void> => {
+    let settled = false;
+    while (!settled) {
+      if (syncError) throw syncError;
+      if (stopped) return;
+      const before = activity;
+      if (pendingSyncs.size > 0) {
+        await new Promise<void>((resolve) => { syncWaiters.add(resolve); });
+      }
+      if (syncError) throw syncError;
+      if (stopped) return;
+      if (inFlightPosts.size > 0) await Promise.all([...inFlightPosts]);
+      await Promise.all(desktops.map((d) => d.service.settled()));
+      await Promise.all(desktops.map((d) => d.links.migrate()));
+      if (syncError) throw syncError;
+      if (stopped) return;
+      settled = activity === before && inFlightPosts.size === 0 && pendingSyncs.size === 0;
+    }
+  };
   return {
-    offline: (d: Desktop) => { online.delete(d.self); },
-    online: (d: Desktop) => { online.add(d.self); announce(d.self); },
-    stop: () => { for (const s of stops) s(); for (const d of desktops) d.service.stop(); },
+    offline: (d: Desktop) => { online.delete(d.self); markOffline(d.self); },
+    online: (d: Desktop) => {
+      online.add(d.self);
+      for (const o of desktops) {
+        if (o !== d && online.has(o.self)) {
+          markPending(d.self, o.self, 'links');
+          markPending(d.self, o.self, 'linked');
+          markPending(o.self, d.self, 'links');
+          markPending(o.self, d.self, 'linked');
+        }
+      }
+      announcing = true;
+      try { announce(d.self); }
+      finally { announcing = false; }
+    },
+    setPostOverride: (handler?: PostHandler) => { postOverride = handler; },
+    quiesce,
+    stop: () => {
+      stopped = true;
+      for (const s of stops) s();
+      for (const d of desktops) d.service.stop();
+      pendingSyncs.clear();
+      postedSyncs.clear();
+      offlineAborted.clear();
+      wakeWaiters();
+    },
   };
 }
-let net: ReturnType<typeof mesh> | undefined;
+const mesh = (...desktops: Desktop[]) => createMesh(desktops);
+let net: ReturnType<typeof createMesh> | undefined;
 afterEach(() => { net?.stop(); net = undefined; });
 
 describe('Pin and Mark inactive shared by linked copies', () => {
@@ -186,9 +346,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
       expect(b.links.groups()).toHaveLength(1);
       expect(a.state.inactiveProjectIds).not.toContain('site');
     });
-    await a.service.settled(); await b.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await a.service.settled(); await b.service.settled();
+    await net.quiesce();
     expect(mark()).toMatchObject({ value: true, at: 0 });
     expect(b.linked.records().find((r) => r.project.machine === A && r.field === 'inactive')).toMatchObject({ value: true, at: 0 });
   });
@@ -206,9 +364,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     await vi.waitFor(() => expect(b.links.groups()).toEqual([]));
     await b.links.apply({ type: 'link', a: 'q', b: 'r' });
     await vi.waitFor(() => expect(b.links.groups()).toHaveLength(1));
-    await b.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await b.service.settled();
+    await net.quiesce();
     expect(b.state.pinnedProjectIds).toEqual(expect.arrayContaining(['q', 'r']));
   });
 
@@ -232,7 +388,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     await vi.waitFor(() => expect(b.state.inactiveProjectIds).toContain(remote(A, 'site')));
     await b.links.apply({ type: 'unlink', a: 'site-b' });
     await vi.waitFor(() => expect(b.links.groups()).toEqual([]));
-    await b.service.settled();
+    await net.quiesce();
     expect(b.state.inactiveProjectIds).toContain('site-b');
     expect(b.linked.records().find((r) => r.project.machine === B && r.field === 'inactive')).toEqual({
       project: { machine: B, projectId: 'site-b' }, field: 'inactive', value: true, at: 0, by: B,
@@ -243,9 +399,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     await b.service.settled();
     failing = false;
     await b.links.apply({ type: 'link', a: 'other-b', b: remote(A, 'other') });
-    await b.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await b.service.settled();
+    await net.quiesce();
     expect(b.state.inactiveProjectIds).not.toContain('site-b');
   });
 
@@ -265,9 +419,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     await c.service.settled();
     await c.links.apply({ type: 'split', a: 'site-c' });
     await vi.waitFor(() => expect(c.links.groups()).toEqual([]));
-    await c.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await c.service.settled();
+    await net.quiesce();
     expect(c.state.inactiveProjectIds).not.toContain('site-c');
   });
 
@@ -348,8 +500,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     expect(a.state.pinnedProjectIds).toContain('site');
     clock += 1000;
     a.apply({ type: 'setPinned', projectId: 'site', pinned: false });
-    await a.service.settled(); await b.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
+    await net.quiesce();
     expect(b.state.pinnedProjectIds).toContain('site-b');
   });
 
@@ -359,9 +510,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     clock += 1000;
     a.apply({ type: 'setPinned', projectId: 'other', pinned: true });
     a.apply({ type: 'setInactive', projectId: 'idle', inactive: true, at: clock });
-    await a.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await b.service.settled();
+    await net.quiesce();
     expect(a.state.pinnedProjectIds).toEqual(['solo', 'other']);
     expect(b.state).toEqual({ ...DEFAULT_PROJECT_STATE, pinnedProjectIds: [remote(A, 'other')] });
     expect(a.service.isLinked('solo')).toBe(false);
@@ -437,10 +586,54 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     clock += 1000;
     a.apply({ type: 'setInactive', projectId: 'site', inactive: false, at: clock });
     a.apply({ type: 'setInactive', projectId: 'solo', inactive: false, at: clock });
-    await a.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await b.service.settled();
+    await net.quiesce();
     expect(a.linked.records().some((r) => r.field === 'activated')).toBe(false);
     expect(b.state.projectActivity['site-b']).toBe(old);
+  });
+
+  it('quiesce rejects with the failed edge when an online sync fails while waiting', async () => {
+    const a = desktop(A), b = desktop(B);
+    net = mesh(a, b);
+    await a.links.apply({ type: 'link', a: 'site', b: remote(B, 'site-b') });
+    await net.quiesce();
+    let postStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => { postStarted = resolve; });
+    let releasePost: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { releasePost = resolve; });
+    net.setPostOverride(async (from, to, path, _body, next) => {
+      if (from === A && to === B && path === LINKED_PROJECT_STATE_SYNC_PATH) {
+        postStarted();
+        await gate;
+        return { status: 500, body: {} };
+      }
+      return next();
+    });
+    clock += 1000;
+    a.apply({ type: 'setPinned', projectId: 'site', pinned: true });
+    await started;
+    // quiesce registers in syncWaiters synchronously while A->B:linked is pending on the gated post.
+    const waiting = net.quiesce();
+    const rejection = expect(waiting).rejects.toThrow(`${A}->${B}:linked`);
+    releasePost();
+    await rejection;
+    // Subsequent calls also reject rather than silently returning.
+    await expect(net.quiesce()).rejects.toThrow(`${A}->${B}:linked`);
+  });
+
+  it('quiesce rejects when an online capability probe returns 404 before quiesce is called', async () => {
+    const a = desktop(A), b = desktop(B);
+    let sawError: () => void = () => {};
+    const errorRecorded = new Promise<void>((resolve) => { sawError = resolve; });
+    net = createMesh([a, b], {
+      onPost: async (from, to, path, _body, next) => {
+        if (from === A && to === B && path === LINKED_PROJECT_STATE_CAPABILITIES_PATH) {
+          return { status: 404, body: {} };
+        }
+        return next();
+      },
+      onSyncError: () => sawError(),
+    });
+    await errorRecorded;
+    await expect(net.quiesce()).rejects.toThrow(`${A}->${B}:linked`);
   });
 });

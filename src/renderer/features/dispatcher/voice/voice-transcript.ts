@@ -1,14 +1,15 @@
 /**
- * The call's transcript for the call screen, from two places:
+ * The call's transcript for the call screen (#5252):
  *
- * - the call's own words, both sides, as main hears them. Most of them never
- *   reach the Dispatcher chat (only what the voice hands on does), so the
- *   chat alone would leave the screen standing still while the call goes on.
- * - the Dispatcher's written replies in its chat, including replies to
- *   Clubhouse updates.
+ * - During a live call, the transcript comes exclusively from `heard` — the
+ *   call's own words from both sides (person + voice), as main hears them.
+ *   Delegated chat-model answers and Clubhouse updates are spoken back through
+ *   the voice, so merging chat `agent_message` rows alongside `heard` would
+ *   show two Dispatcher replies.
+ * - Only when `heard` is empty (legacy/fallback callers) does it fall back to
+ *   the Dispatcher chat's voice messages and replies at or after `since`.
  *
- * Without the call's words, the person's side is their spoken messages in the
- * chat. For display only: nothing here acts on the words.
+ * For display only: nothing here acts on the words.
  */
 import type { ChatItem } from '../../../stores/chatStore';
 import { groupChatReply, isSubagentWork } from '../../../../shared/dispatcher-group-chat';
@@ -44,20 +45,20 @@ export function voiceTranscript(
     const text = turn.text.trim();
     if (text) lines.push({ id: `heard-${turn.seq}`, speaker: turn.speaker, text, at: turn.at });
   }
-  // With the call's own words, the person's are already here: their messages in the chat would say them twice.
-  const fromChat = lines.length === 0;
-  for (const item of items ?? []) {
-    if (item.ts < since) continue;
-    if (item.kind === 'user_message' && item.source === 'voice' && item.text.trim()) {
-      if (fromChat) lines.push({ id: item.id, speaker: 'person', text: item.text.trim(), at: item.ts });
-    } else if (item.kind === 'agent_message' && !isSubagentWork(item)) {
-      // Replies to spoken requests and Clubhouse news are ordinary assistant
-      // messages. Context-only voice notes no longer produce notice rows.
-      const text = groupChatReply(item.text, item.streaming);
-      if (text) lines.push({ id: item.id, speaker: 'dispatcher', text, at: item.ts });
-    } else if (item.kind === 'notice' && (item.code === HEARD_CODE || item.code === SAID_CODE)) {
-      const text = withoutPrefix(item.message);
-      if (text) lines.push({ id: item.id, speaker: item.code === HEARD_CODE ? 'person' : 'dispatcher', text, at: item.ts });
+  // When the call's own spoken turns (`heard`) are present, the transcript reads as one voice:
+  // delegated chat-model replies come back through the voice, never as a second Dispatcher row (#5252).
+  if (lines.length === 0) {
+    for (const item of items ?? []) {
+      if (item.ts < since) continue;
+      if (item.kind === 'user_message' && item.source === 'voice' && item.text.trim()) {
+        lines.push({ id: item.id, speaker: 'person', text: item.text.trim(), at: item.ts });
+      } else if (item.kind === 'agent_message' && !isSubagentWork(item)) {
+        const text = groupChatReply(item.text, item.streaming);
+        if (text) lines.push({ id: item.id, speaker: 'dispatcher', text, at: item.ts });
+      } else if (item.kind === 'notice' && (item.code === HEARD_CODE || item.code === SAID_CODE)) {
+        const text = withoutPrefix(item.message);
+        if (text) lines.push({ id: item.id, speaker: item.code === HEARD_CODE ? 'person' : 'dispatcher', text, at: item.ts });
+      }
     }
   }
   // A stable sort: lines from one place that share a time keep their order.

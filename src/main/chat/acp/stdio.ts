@@ -133,10 +133,12 @@ export function stdioConnector(opts: AcpStdioOpts): AcpConnector {
     });
 
     return {
-      send(message: JsonRpcMessage) {
+      send(message: JsonRpcMessage, onBeforeWrite?: () => void) {
         // A message that can't be written is refused, never reported as sent.
         if (ended || !child.stdin.writable) throw new Error('The ACP agent is not accepting input');
-        child.stdin.write(`${JSON.stringify(message)}\n`);
+        const line = `${JSON.stringify(message)}\n`;
+        onBeforeWrite?.();
+        child.stdin.write(line);
       },
       async close() {
         if (spawnFailed || child.exitCode !== null || child.signalCode !== null) return;

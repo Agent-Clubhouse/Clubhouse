@@ -25,12 +25,15 @@ import type {
 } from '../../../shared/chat/events';
 import { COMPACTION_STARTED } from '../../../shared/chat/events';
 import { claudeMcpToolPrefix, type ChatProviderInventory } from '../../../shared/chat/provider-inventory';
-import type {
-  ChatDriver,
-  ChatDriverProbe,
-  ChatDriverSession,
-  ChatDriverStartOptions,
-  PermissionResponseExtras,
+import {
+  ChatNonAdmissionError,
+  type ChatDriver,
+  type ChatDriverProbe,
+  type ChatDriverSendOptions,
+  type ChatDriverSession,
+  type ChatDriverStartOptions,
+  type ChatNonAdmissionCode,
+  type PermissionResponseExtras,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
@@ -313,6 +316,20 @@ const TURN_OPENING_KINDS: ReadonlySet<ClaudeChatEvent['kind']> = new Set([
 // ── Images ──────────────────────────────────────────────────────────────────
 
 const IMAGE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+function toClaudePreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
+  if (err instanceof ChatNonAdmissionError) {
+    return attemptId !== undefined && err.attemptId !== attemptId
+      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
+      : err;
+  }
+  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
+    stage: 'before_write',
+    code,
+    attemptId,
+    cause: err,
+  });
+}
 
 /** An image block as Claude input: inline data, or a local file read from `path` or a file: `uri`. */
 export async function claudeImageInput(block: Extract<ContentBlock, { type: 'image' }>): Promise<ClaudeImageInput> {
@@ -759,31 +776,76 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     }
   }
 
-  async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
+  async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
+    const attemptId = options?.attemptId;
     this.logRedactor.remember(content);
     const text = content
       .map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? b.path : b.type === 'resource' ? b.text ?? b.uri : ''))
       .filter(Boolean)
       .join('\n');
-    const images = await Promise.all(
-      content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(claudeImageInput),
-    );
-    beforeInput?.();
+    let images: ClaudeImageInput[];
+    try {
+      images = await Promise.all(
+        content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(claudeImageInput),
+      );
+    } catch (err) {
+      throw toClaudePreWriteError(err, 'invalid_image', attemptId);
+    }
+    try {
+      beforeInput?.();
+    } catch (err) {
+      throw toClaudePreWriteError(err, 'before_input_refused', attemptId);
+    }
+    if (this.transportEnded) {
+      throw new ChatNonAdmissionError('Claude session is not running', {
+        stage: 'before_write',
+        code: 'session_not_open',
+        attemptId,
+      });
+    }
     // Idle: whatever was asked, the message starts a turn.
     const actual: MessageDelivery = this.turnRunning ? delivery : 'prompt';
+    let handoffEntered = false;
+    const markHandoff = () => {
+      if (handoffEntered) return;
+      handoffEntered = true;
+      options?.onHandoffEntered?.();
+    };
+    try {
+      this.transport.send(
+        {
+          text,
+          images: images.length ? images : undefined,
+          // 'next' folds the message into the running turn at the next tool boundary.
+          // 'now' would make the CLI cut (interrupt) the turn and run the message alone.
+          priority: actual === 'steer' ? 'next' : actual === 'queued' ? 'later' : undefined,
+        },
+        markHandoff,
+      );
+    } catch (err) {
+      if (!handoffEntered) {
+        if (err instanceof ChatNonAdmissionError) {
+          throw attemptId !== undefined && err.attemptId !== attemptId
+            ? new ChatNonAdmissionError(err.message, {
+              stage: err.stage,
+              code: err.code,
+              attemptId,
+              rpcCode: err.rpcCode,
+              cause: err.cause ?? err,
+            })
+            : err;
+        }
+        throw toClaudePreWriteError(err, 'session_not_open', attemptId);
+      }
+      throw err;
+    }
+    markHandoff();
     if (!this.turnRunning) this.beginTurn('prompt');
     if (/(^|\s)\/(model|effort)\b/.test(text)) this.slashThisTurn = true;
     // Built-ins only run at the start of a message (#2135), and only a known argument changes anything.
     const effortArg = /^\s*\/effort\s+(\S+)/.exec(text)?.[1]?.toLowerCase();
     if (effortArg && isClaudeEffort(effortArg)) this.effortCommandThisTurn = 'pin';
     else if (effortArg === 'auto') this.effortCommandThisTurn = 'default';
-    this.transport.send({
-      text,
-      images: images.length ? images : undefined,
-      // 'next' folds the message into the running turn at the next tool boundary.
-      // 'now' would make the CLI cut (interrupt) the turn and run the message alone.
-      priority: actual === 'steer' ? 'next' : actual === 'queued' ? 'later' : undefined,
-    });
     return actual;
   }
 

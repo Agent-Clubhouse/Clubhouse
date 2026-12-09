@@ -77,6 +77,10 @@ interface Session {
   resumes: number;
   /** The host ended it: it can't be resumed. */
   ended: boolean;
+  /** The host sent voice.ending: the goodbye has begun and the hang-up stands. */
+  ending: boolean;
+  /** A playbackDrained heartbeat has already been sent for this session. */
+  drainedSent: boolean;
   /** The last heartbeat seq sent. */
   seq: number;
   heartbeat: ReturnType<typeof setInterval> | null;
@@ -113,7 +117,7 @@ export class RemoteVoiceCaller {
     let resumes = 0;
     if (resumeOf !== undefined) {
       const previous = isSafeRemoteVoiceId(resumeOf) ? this.sessions.get(resumeOf) : undefined;
-      if (!previous || previous.owner !== owner || previous.machine !== machineKey || previous.ended
+      if (!previous || previous.owner !== owner || previous.machine !== machineKey || previous.ended || previous.ending
         || previous.resumes >= REMOTE_VOICE_RESUME_MAX || previous.expiresAt <= this.now()) {
         return this.refuse(machineKey, 'resume_refused', { local: true });
       }
@@ -141,7 +145,7 @@ export class RemoteVoiceCaller {
     if (!isRemoteVoiceStartResponse(parsed)) return this.refuse(machineKey, 'bad_answer', { status: response.status });
 
     if (resumeOf !== undefined) this.forget(resumeOf);
-    const session: Session = { machine: machineKey, owner, expiresAt: Date.parse(parsed.expiresAt), resumes, ended: false, seq: 0, heartbeat: null };
+    const session: Session = { machine: machineKey, owner, expiresAt: Date.parse(parsed.expiresAt), resumes, ended: false, ending: false, drainedSent: false, seq: 0, heartbeat: null };
     this.sessions.set(parsed.sessionId, session);
     this.startHeartbeat(parsed.sessionId, session);
     this.deps.log('info', resumeOf !== undefined ? 'Remote voice call resumed' : 'Remote voice call started', { machine: machineKey, resumes });
@@ -179,6 +183,34 @@ export class RemoteVoiceCaller {
     this.forget(sessionId);
     if (session.ended) return;
     await this.hangUp(session.machine, sessionId);
+  }
+
+  /**
+   * The owning window reports that goodbye playback drained after voice.ending.
+   * Sends one immediate extra heartbeat with playbackDrained: true and the next
+   * seq. Ignored before voice.ending, after stop/end, if already sent, for
+   * another window or stale session, or when the paired transport is down.
+   */
+  playbackDrained(owner: RemoteVoiceOwner, sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.owner !== owner || session.ended || !session.ending || session.drainedSent) return;
+    if (this.deps.peerState(session.machine) !== 'connected') return;
+    const send = this.deps.sendFrame;
+    if (!send || session.seq >= VOICE_BROKER_HEARTBEAT_SEQ_MAX) return;
+    const frame: VoiceBrokerHeartbeat = {
+      type: 'voice.heartbeat',
+      sessionId,
+      seq: session.seq + 1,
+      playbackDrained: true,
+    };
+    if (!isVoiceBrokerHeartbeat(frame)) return;
+    session.seq = frame.seq;
+    session.drainedSent = true;
+    try {
+      send(session.machine, frame);
+    } catch {
+      // telemetry-exempt: host's safety cap ends the call if the frame can't be sent.
+    }
   }
 
   /** ICE restart: a new offer for the same session. */
@@ -230,6 +262,9 @@ export class RemoteVoiceCaller {
     const machineKey = machine.toLowerCase();
     const session = this.sessions.get(event.sessionId);
     if (!session || session.machine !== machineKey) return true;
+    if (event.type === 'voice.ending') {
+      session.ending = true;
+    }
     if (event.type === 'voice.ended') {
       session.ended = true;
       this.deps.log('info', 'Remote voice call ended by its host', { machine: machineKey, reason: event.reason });

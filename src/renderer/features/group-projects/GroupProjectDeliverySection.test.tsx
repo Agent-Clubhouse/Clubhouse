@@ -53,4 +53,20 @@ describe('post notifications', () => {
     expect(screen.queryByText(/new-post notices off/)).not.toBeInTheDocument();
   });
 
+  it('shows a visible alert when automatic delivery is held and a status notice when host cleared the board', () => {
+    useGroupProjectStore.setState({ projects: [{
+      ...project({}),
+      deliveryHold: {
+        code: 'missing_incarnation',
+        reason: 'Automatic delivery is held until the host sends a verified board identity.',
+        since: '2026-11-13T00:00:00Z',
+      },
+      hostNotice: 'Board was cleared on the host.',
+    }] });
+    render(<GroupProjectDeliverySection groupProjectId="gp1" />);
+    expect(screen.getByTestId('group-project-delivery-hold')).toHaveTextContent('Automatic delivery is held until the host sends a verified board identity.');
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.getByTestId('group-project-host-notice')).toHaveTextContent('Board was cleared on the host.');
+  });
+
 });

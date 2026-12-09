@@ -127,6 +127,17 @@ export function markNotified(group: string, agent: string, seq: number): Promise
 export function pruneNotificationReceipts(confirmed: ReceiptDepartures = {}): Promise<void> {
   return access(async (r) => { prune(r, await roster(), confirmed); await writeReceipts(file(), r); });
 }
+/** Reset all local notification cursors for a group project whose board was cleared on its host. */
+export function resetGroupNotificationReceipts(groupProjectId: string): Promise<void> {
+  return access(async (r) => {
+    let changed = false;
+    for (const k of Object.keys(r.notified)) {
+      const [group] = JSON.parse(k) as string[];
+      if (group === groupProjectId) { delete r.notified[k]; changed = true; }
+    }
+    if (changed) await writeReceipts(file(), r);
+  });
+}
 export function reserveWake(agent: string, now = Date.now()): Promise<boolean> {
   return access(async (r) => {
     const recent = (r.wakes[agent] ?? []).filter((at) => now - at < WAKE_LIMIT_WINDOW_MS);

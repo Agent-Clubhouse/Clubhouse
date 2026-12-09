@@ -1,3 +1,4 @@
+import type { VoiceBrokerHeartbeat } from '../../shared/voice-broker';
 import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES, isManagedMcpHeader, isLocalManagedMcpChange, isManagedMcpAdmission, isManagedMcpReceipt, type LocalManagedMcpView, type LocalManagedMcpChange, type ManagedMcpChange } from '../../shared/remote-managed-mcps';
 import { encodeManagedMcpDraft, parseManagedMcpDraft } from './managed-mcp-payload';
 import { finishHumanGroupRoleChange, isHumanGroupRolesView, isHumanGroupRoleChange, HUMAN_GROUP_ROLES_LIMITS, type HumanGroupRolesView, type HumanGroupRoleChange } from '../../shared/human-group-roles';
@@ -4691,12 +4692,16 @@ export async function requestRemoteVoice(
 /**
  * A voice heartbeat to a paired computer, on the same event connection its
  * voice.* events come on. Fire-and-forget; the frame is the broker's
- * { type, sessionId, seq }, carried in the stream's { type, payload } envelope.
+ * { type, sessionId, seq, playbackDrained? }, carried in the stream's
+ * { type, payload } envelope.
  */
-export function sendRemoteVoiceFrame(machine: string, frame: { type: 'voice.heartbeat'; sessionId: string; seq: number }): void {
+export function sendRemoteVoiceFrame(machine: string, frame: VoiceBrokerHeartbeat): void {
   const sat = satelliteFor(machine);
   if (!sat) return;
-  sendToSatelliteNow(sat.fingerprint, { type: frame.type, payload: { type: frame.type, sessionId: frame.sessionId, seq: frame.seq } });
+  const payload: VoiceBrokerHeartbeat = frame.playbackDrained === true
+    ? { type: frame.type, sessionId: frame.sessionId, seq: frame.seq, playbackDrained: true }
+    : { type: frame.type, sessionId: frame.sessionId, seq: frame.seq };
+  sendToSatelliteNow(sat.fingerprint, { type: frame.type, payload });
 }
 
 /** Whether this computer is paired with `machine`, and can reach it now. */
