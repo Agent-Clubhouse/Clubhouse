@@ -191,9 +191,65 @@ it('moves to the next number when a file appears under the chosen name during pu
   expect(result.savedAs).toBe('sample (1).zip');
   expect(await fsp.readFile(target(), 'utf8')).toBe('raced');
 });
-it.skipIf(process.platform === 'win32')('refuses an unattended folder that is relative or a symbolic link', async () => {
+it('refuses a relative unattended folder', async () => {
   await expect(unattendedArtifactDestination(artifact, authority, 'destination')).rejects.toMatchObject({ code: 'invalid' });
-  const link = path.join(root, 'linked'); await fsp.symlink(folder, link);
-  await expect(unattendedArtifactDestination(artifact, authority, link)).rejects.toMatchObject({ code: 'unsafe_entry' });
+  expect(await fsp.readdir(folder)).toEqual([]);
+});
+
+// #5357: the Downloads default may itself be a link. Directory junctions need no privilege on Windows.
+const linkFolder = (to: string, link: string) => fsp.symlink(to, link, process.platform === 'win32' ? 'junction' : 'dir');
+/** File links need a privilege on some Windows hosts; skip the case only there. */
+const linkFile = async (to: string, link: string, skip: () => void) => {
+  try { await fsp.symlink(to, link, 'file'); }
+  catch (error) { if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') skip(); throw error; }
+};
+const digest = async (name: string) => createHash('sha256').update(await fsp.readFile(name)).digest('hex');
+
+it('saves unattended into the real folder behind a linked Downloads folder', async () => {
+  const downloads = path.join(root, 'Downloads'); await linkFolder(folder, downloads);
+  const result = await save(await unattendedArtifactDestination(artifact, authority, downloads));
+  expect(result).toMatchObject({ savedAs: 'sample.zip', cleanupFailed: false, receipt: { disposition: 'created' } });
+  expect(await digest(target())).toBe(artifact.manifest.file.sha256);
+  expect(await fsp.readdir(folder)).toEqual(['sample.zip']); expect(fs.lstatSync(downloads).isSymbolicLink()).toBe(true);
+});
+it('keeps the folder resolved at review when the Downloads link is repointed before publication', async () => {
+  const downloads = path.join(root, 'Downloads'), other = path.join(root, 'other'); await fsp.mkdir(other); await linkFolder(folder, downloads);
+  const destination = await unattendedArtifactDestination(artifact, authority, downloads);
+  await save(destination, async () => { await fsp.unlink(downloads); await linkFolder(other, downloads); });
+  expect(await fsp.readdir(folder)).toEqual(['sample.zip']); expect(await fsp.readdir(other)).toEqual([]);
+});
+it('refuses publication when the folder behind a linked Downloads folder is replaced', async () => {
+  const downloads = path.join(root, 'Downloads'), other = path.join(root, 'other'), moved = path.join(root, 'moved');
+  await fsp.mkdir(other); await linkFolder(folder, downloads);
+  const destination = await unattendedArtifactDestination(artifact, authority, downloads);
+  await expect(save(destination, async () => { await fsp.rename(folder, moved); await linkFolder(other, folder); })).rejects.toMatchObject({ code: 'changed', cleanupFailed: true });
+  expect(await fsp.readdir(other)).toEqual([]); expect(fs.existsSync(path.join(moved, 'sample.zip'))).toBe(false);
+});
+it('never follows or replaces a linked file inside a linked Downloads folder', async context => {
+  const downloads = path.join(root, 'Downloads'), outside = path.join(root, 'outside'), missing = path.join(root, 'missing');
+  await fsp.writeFile(outside, 'private'); await linkFolder(folder, downloads);
+  await linkFile(outside, target(), () => context.skip()); await linkFile(missing, path.join(folder, 'sample (1).zip'), () => context.skip());
+  const result = await save(await unattendedArtifactDestination(artifact, authority, downloads));
+  expect(result.savedAs).toBe('sample (2).zip');
+  expect(await fsp.readFile(outside, 'utf8')).toBe('private'); expect(fs.existsSync(missing)).toBe(false);
+  expect(fs.lstatSync(target()).isSymbolicLink()).toBe(true); expect(fs.lstatSync(path.join(folder, 'sample (1).zip')).isSymbolicLink()).toBe(true);
+});
+it('refuses a missing Downloads folder, or a link to one', async () => {
+  const missing = path.join(root, 'missing'), downloads = path.join(root, 'Downloads');
+  await expect(unattendedArtifactDestination(artifact, authority, missing)).rejects.toMatchObject({ code: 'ENOENT' });
+  await linkFolder(missing, downloads);
+  await expect(unattendedArtifactDestination(artifact, authority, downloads)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(fs.existsSync(missing)).toBe(false);
+});
+it('refuses a Downloads path that is a file', async () => {
+  await expect(unattendedArtifactDestination(artifact, authority, source)).rejects.toMatchObject({ code: 'unsafe_entry' });
+});
+it('refuses a Downloads link that resolves to a file', async context => {
+  const downloads = path.join(root, 'Downloads'); await linkFile(source, downloads, () => context.skip());
+  await expect(unattendedArtifactDestination(artifact, authority, downloads)).rejects.toMatchObject({ code: 'unsafe_entry' });
+});
+it('still refuses a linked folder chosen on the desktop', async () => {
+  const link = path.join(root, 'linked'); await linkFolder(folder, link);
+  await expect(reviewArtifactDestination(artifact, authority, { ...prompts(), chooseFolder: async () => link })).rejects.toMatchObject({ code: 'unsafe_entry' });
   expect(await fsp.readdir(folder)).toEqual([]);
 });
