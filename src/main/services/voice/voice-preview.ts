@@ -13,9 +13,9 @@
  *   only plays in the renderer.
  * - The name and personality are read, never written.
  *
- * The session is told only to say the intro. Whether a backend speaks with no
- * one talking first depends on the backend; one that waits stays silent
- * until the session ends.
+ * The session is told to say the intro, then asked to with the same trigger the
+ * call greeting uses (announce() where a backend has it). Neither guarantees
+ * speech; a model that waits stays silent until the session ends.
  */
 import { VOICE_SAMPLE_MAX_MS, type VoiceMediaOffer } from '../../../shared/voice';
 import { appLog } from '../log-service';

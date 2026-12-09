@@ -9,7 +9,8 @@
  *   `session.instructions.append` with `delegation_id: null`, documented in
  *   https://developers.openai.com/api/docs/guides/live-conversations and
  *   https://developers.openai.com/api/reference/resources/live/sideband-websocket,
- *   read 2026-12-08; best-effort, not strictly guaranteed by the API).
+ *   read 2026-12-08; best-effort, not strictly guaranteed by the API). The
+ *   adapter holds it for session.started and drops it if the person talks first.
  * - Never on resume (`resumed: true`) or standby wake (`session.resumed` is
  *   the same session and never calls triggerCallGreeting).
  * - Barge-in: GPT-Live stops its own speech when the person talks, and the
