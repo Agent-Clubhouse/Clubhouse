@@ -1,5 +1,6 @@
 import { StringDecoder } from 'string_decoder';
 import type { ChildProcess } from 'child_process';
+import { ChatNonAdmissionError } from '../../../shared/chat/runtime';
 import type { ClaudePermissionMode } from './events';
 import { initializedFromWire, permissionRequestFromWire, type ClaudeWireMessage } from './normalizer';
 import { killStructuredChild } from '../../orchestrators/adapters/structured-spawn';
@@ -139,10 +140,23 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     this.pushEvent(initializedFromWire(init));
   }
 
-  send(input: ClaudeUserInput): void {
+  send(input: ClaudeUserInput, onBeforeWrite?: () => void): void {
     this.logRedactor.remember(input);
-    this.requireRunning();
-    this.write(toWireUserMessage(input, this.sessionId));
+    if (!this.child || this.isEnded) {
+      throw new ChatNonAdmissionError('Claude stream-json session is not running', {
+        stage: 'before_write',
+        code: 'session_not_open',
+      });
+    }
+    if (!this.child.stdin || !this.child.stdin.writable) {
+      throw new ChatNonAdmissionError('Claude stream-json stdin is not writable', {
+        stage: 'before_write',
+        code: 'transport_not_writable',
+      });
+    }
+    const line = JSON.stringify(toWireUserMessage(input, this.sessionId)) + '\n';
+    onBeforeWrite?.();
+    this.child.stdin.write(line);
   }
 
   async interrupt(): Promise<void> {

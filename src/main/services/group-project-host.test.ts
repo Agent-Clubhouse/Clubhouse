@@ -181,7 +181,9 @@ describe('group project host: sequence numbers', () => {
     expect((await groupProjectHost.get(project.id))?.seq).toBe(2);
     const next = await groupProjectHost.post(project.id, 'alice', 'work', 'two');
     expect(next.seq).toBe(3);
-    expect(JSON.parse(await fsp.readFile(hostFile(project.id), 'utf-8'))).toEqual({ version: 1, seq: 3 });
+    expect(JSON.parse(await fsp.readFile(hostFile(project.id), 'utf-8'))).toEqual({
+      version: 1, seq: 3, boardIncarnation: expect.stringMatching(/^[a-f0-9]{32}$/),
+    });
   });
 
   it('does not count a change that changes nothing', async () => {
@@ -218,7 +220,9 @@ describe('group project host: crash safety', () => {
       await rename(from, to);
     });
     await expect(groupProjectHost.post(project.id, 'a', 'work', 'lost')).rejects.toThrow('disk full');
-    expect(JSON.parse(await fsp.readFile(hostFile(project.id), 'utf-8'))).toEqual({ version: 1, seq: 1 });
+    expect(JSON.parse(await fsp.readFile(hostFile(project.id), 'utf-8'))).toEqual({
+      version: 1, seq: 1, boardIncarnation: expect.stringMatching(/^[a-f0-9]{32}$/),
+    });
     expect(await getBulletinBoard(project.id).hasTopic('work')).toBe(false);
     vi.restoreAllMocks();
     expect((await groupProjectHost.post(project.id, 'a', 'work', 'kept')).seq).toBe(2);

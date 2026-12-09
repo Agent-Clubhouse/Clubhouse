@@ -928,7 +928,7 @@ export class ScribeStore {
           continue;
         }
         void this.appendRawEvent(safeId, event).catch(() => {
-          // telemetry-exempt: collector listener must never throw back into event-collector
+          // Collector listener must never throw back into event-collector
         });
       }
     });

@@ -21,6 +21,8 @@ export const voiceRemote = {
       ipcRenderer.invoke(IPC.VOICE_REMOTE.AVAILABILITY, String(machine)),
     stop: (sessionId: string): Promise<void> =>
       ipcRenderer.invoke(IPC.VOICE_REMOTE.STOP, String(sessionId)),
+    playbackDrained: (sessionId: string): Promise<void> =>
+      ipcRenderer.invoke(IPC.VOICE_REMOTE.PLAYBACK_DRAINED, String(sessionId)),
     restart: (sessionId: string, media: VoiceMediaOffer): Promise<RemoteVoiceRestartResult> =>
       ipcRenderer.invoke(IPC.VOICE_REMOTE.RESTART, String(sessionId), { transport: 'webrtc', offerSdp: String(media?.offerSdp) }),
     onEvent: (callback: (notice: RemoteVoiceEventNotice) => void): (() => void) => {

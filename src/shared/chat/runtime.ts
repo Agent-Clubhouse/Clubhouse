@@ -120,13 +120,32 @@ export interface RuntimeDriverSendResult {
   pendingReceipt?: Promise<RuntimeHandoffReceipt>;
 }
 
-export type ActionQueueSettlement = 'delivered' | 'expired' | 'replaced' | 'dropped';
+export type ActionQueueSettlement = 'delivered' | 'expired' | 'replaced' | 'dropped' | 'uncertain';
+
+/**
+ * Attempt-bound correlation metadata passed to `RuntimeActionQueue.onSettled`.
+ * `runtimeGeneration` is strictly for rejecting stale callbacks from prior
+ * sessions and MUST NOT be part of logical automatic deduplication keys.
+ */
+export interface ActionQueueSettlementMeta {
+  /** Caller-supplied or runtime-assigned attempt identifier bound to this settlement. */
+  attemptId?: string;
+  /** Session generation at settlement time. */
+  runtimeGeneration: number;
+}
 
 export interface RuntimeActionQueue {
   actionId: string;
   latestOnly?: boolean;
   maxWaitMs?: number;
-  onSettled?: (delivery: ActionQueueSettlement) => void;
+  /** Optional attempt identifier bound to this queued dispatch and echoed on settlement. */
+  attemptId?: string;
+  /**
+   * Called once when the queued item reaches a terminal settlement.
+   * May return a Promise: for terminal `'uncertain'` settlement, the runtime
+   * awaits persistence before resolving waiters.
+   */
+  onSettled?: (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => void | Promise<void>;
 }
 
 export interface RuntimeSendOptions {
@@ -135,6 +154,8 @@ export interface RuntimeSendOptions {
   beforeInput?: () => void;
   /** Optional remote command correlation, echoed in the authoritative user_message event. */
   clientCommandId?: string;
+  /** Optional attempt identifier bound to this send for pre-write refusal and settlement correlation. */
+  attemptId?: string;
   /**
    * 'auto' steers when a turn is running and the runtime can steer, queues
    * when it can't, and prompts when idle. Default 'auto'.
@@ -200,6 +221,12 @@ export interface ChatPendingWorkDiagnostic {
   draining: boolean;
   queuedCount: number;
   pendingTurnsCount: number;
+  /** Unresolved/uncertain dispatches keeping the session non-idle (#5187). */
+  uncertainCount?: number;
+  /** True when a queued item is currently being dispatched (#5187). */
+  pendingDispatch?: boolean;
+  /** True when authority-dependent causal work is held after an ambiguous send (#5187). */
+  authorityHeld?: boolean;
   driverId: string;
 }
 
@@ -442,6 +469,98 @@ export interface ChatResumeTiming {
 /** Bytes for an image asset a driver referenced, or why there are none. */
 export type ChatMediaAssetResult = { ok: true; bytes: Uint8Array; reason?: undefined } | { ok: false; bytes?: undefined; reason: string };
 
+/**
+ * Stage at which a provider or driver proved a send attempt was NOT admitted:
+ * - `'before_write'`: adapter-local validation, media prep, closed/unwritable
+ *   transport, or fence failure before any bytes left the process.
+ * - `'rpc_pre_admission'`: a request-ID-correlated protocol error with a
+ *   guaranteed pre-admission contract (Codex JSON-RPC -32700..-32602 and
+ *   stale `expectedTurnId` steer rejections).
+ */
+export type ChatNonAdmissionStage = 'before_write' | 'rpc_pre_admission';
+
+export type ChatNonAdmissionCode =
+  | 'before_input_refused'
+  | 'session_not_open'
+  | 'transport_not_writable'
+  | 'invalid_image'
+  | 'invalid_prompt'
+  | 'invalid_command'
+  | 'command_busy'
+  | 'command_hidden'
+  | 'model_not_ready'
+  | 'turn_not_steerable'
+  | 'no_active_turn'
+  | 'request_aborted'
+  | 'rpc_parse_error'
+  | 'rpc_invalid_request'
+  | 'rpc_method_not_found'
+  | 'rpc_invalid_params'
+  | 'stale_expected_turn';
+
+export interface ChatNonAdmissionOptions {
+  stage: ChatNonAdmissionStage;
+  code: ChatNonAdmissionCode;
+  attemptId?: string;
+  rpcCode?: number;
+  cause?: unknown;
+}
+
+/**
+ * Attempt-scoped controls passed by the chat runtime to a driver send call.
+ * `onHandoffEntered` MUST be invoked synchronously immediately before the native
+ * write/push line — never before adapter-local validation, media prep, or
+ * closed-transport checks.
+ */
+export interface ChatDriverSendOptions {
+  /** Attempt identifier bound onto any typed ChatNonAdmissionError. */
+  attemptId?: string;
+  /**
+   * Invoked synchronously immediately before bytes leave the process (native
+   * stdin write, SDK queue push, or RPC send). Never called on pre-write refusal.
+   */
+  onHandoffEntered?: () => void;
+  /**
+   * Invoked when the driver handled the input purely locally without writing
+   * anything to the provider (e.g. Copilot hidden/busy slash commands).
+   */
+  onLocalOnly?: (code: 'command_hidden' | 'command_busy') => void;
+}
+
+/**
+ * Typed, attempt-bound proof that a send attempt was definitely NOT admitted
+ * by the provider (safe to report as "not sent" and continue the session).
+ * Unclassified errors, timeouts, disconnects, and post-write failures MUST NOT
+ * use this error and remain ambiguous ("Delivery unknown").
+ */
+export class ChatNonAdmissionError extends Error {
+  readonly stage: ChatNonAdmissionStage;
+  readonly code: ChatNonAdmissionCode;
+  readonly attemptId?: string;
+  readonly rpcCode?: number;
+  readonly cause?: unknown;
+
+  constructor(message: string, opts: ChatNonAdmissionOptions) {
+    super(message);
+    this.name = 'ChatNonAdmissionError';
+    this.stage = opts.stage;
+    this.code = opts.code;
+    if (opts.attemptId !== undefined) this.attemptId = opts.attemptId;
+    if (opts.rpcCode !== undefined) this.rpcCode = opts.rpcCode;
+    if (opts.cause !== undefined) this.cause = opts.cause;
+  }
+}
+
+/**
+ * True when `err` is a typed ChatNonAdmissionError. When `attemptId` is given,
+ * requires an exact attemptId match so foreign or untagged errors never satisfy
+ * an attempt-bound refusal check.
+ */
+export function isChatNonAdmissionError(err: unknown, attemptId?: string): err is ChatNonAdmissionError {
+  if (!(err instanceof ChatNonAdmissionError)) return false;
+  return attemptId === undefined ? true : err.attemptId === attemptId;
+}
+
 /** Main-process submission ownership; never serialized as a delivery result. */
 export interface ChatSendReceipt {
   delivery: MessageDelivery;
@@ -478,14 +597,14 @@ export interface ChatDriverSession {
    * The optional main-owned fence runs after preparation awaits, immediately before native input acceptance.
    * It is scoped to this submission and is never retained after acceptance.
    */
-  send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery>;
+  send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery>;
   /**
    * When available, identifies the native operation instead of assuming one
    * new turn per prompt. Notifications may precede this receipt, and multiple
    * submissions may share a turn. A resolved receipt still reports delivery
    * even if this session was replaced while the provider was answering.
    */
-  sendWithReceipt?(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<ChatSendReceipt>;
+  sendWithReceipt?(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<ChatSendReceipt>;
   /**
    * True once the transport has ended or is ending (the process exited, the
    * stream closed), so nothing more can reach the provider. In-process only,

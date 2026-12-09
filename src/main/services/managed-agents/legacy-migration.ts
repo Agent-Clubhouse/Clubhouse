@@ -283,7 +283,8 @@ interface ClubhouseModeContext extends WildcardContext {
 function resolveClubhouseModeText(text: string, ctx: ClubhouseModeContext): string {
   const filled = replaceWildcards(text, ctx)
     .replace(/@@Mission/g, ctx.mission || '')
-    .replace(/@@Persona/g, ctx.persona || '');
+    // A built-in persona's text names the scratch folder (#5269); the rest of it goes in as written.
+    .replace(/@@Persona/g, (ctx.persona || '').replace(/@@ScratchPath/g, (token) => ctx.scratchPath ?? token));
   return processConditionalBlocks(filled, ctx.sourceControlProvider);
 }
 

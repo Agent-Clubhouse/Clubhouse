@@ -17,6 +17,8 @@ export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export interface RpcRequestOptions {
   /** Main-only scoped wake admission, after logging/preparation and before the native request write. */
   beforeWrite?: () => void;
+  /** Invoked synchronously immediately before the serialized request is written to stdin. */
+  onHandoffEntered?: () => void;
   /**
    * Per-request timeout override in milliseconds.  `null` disables the
    * timeout — for requests whose reply legitimately takes minutes, such as
@@ -155,6 +157,16 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
   protected send(msg: Record<string, unknown>): void {
     if (!this.proc?.stdin?.writable) return;
     this.proc.stdin.write(JSON.stringify(msg) + '\n');
+  }
+
+  /** Write an RPC request line or throw ProcessExitedError before handoff if stdin is gone/unwritable. */
+  protected sendStrict(msg: Record<string, unknown>, onBeforeWrite?: () => void): void {
+    if (!this.proc || !this.alive || !this.proc.stdin?.writable) {
+      throw new ProcessExitedError(this.proc?.exitCode ?? null, this.proc?.signalCode ?? null);
+    }
+    const line = JSON.stringify(msg) + '\n';
+    onBeforeWrite?.();
+    this.proc.stdin.write(line);
   }
 
   private feed(chunk: string): void {

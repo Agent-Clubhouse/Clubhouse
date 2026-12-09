@@ -11,6 +11,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type Re
 import { isDispatcherAgent } from '../../dispatcher/dispatcherStore';
 import { DispatcherBehaviorChip } from '../../dispatcher/BehaviorChip';
 import { PendingApprovals } from '../../dispatcher/PendingApprovals';
+import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
 import { createChatViewState, useAnswering, type ChatSessionView, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
@@ -38,7 +39,7 @@ import { openAgentSettingsOn } from '../agentSettingsPages';
 import { useProjectStore } from '../../../stores/projectStore';
 import { usePendingPermissionStore, selectPendingForAgent } from '../../../stores/pendingPermissionStore';
 import { QueuePermissionCard } from '../QueuePermissionCard';
-import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
+import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { useNarrow, useShortWindow } from '../pane/useNarrow';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatAttachments, useChatDraft, useChatDraftStore, useChatLoading, useChatSessionView, useChatState, useChatTranscript, useEarlierHistory, useStableCallback, type ChatActions, type PendingChatSend } from './useChatSession';
 import { buildAgentMap, sameAgentMap, commandForRequest, diffsForRequest, implementLevel, isRunningState, isSessionEnded, LEVEL_LABELS, needsManualPlanHandoff, planForRequest, type SendAction } from './view-model';
@@ -48,6 +49,7 @@ import { groupChatDebugMarks, groupChatState, useGroupChatContext, type GroupCha
 import { useDispatcherDebug } from '../../dispatcher/dispatcherDebug';
 import { DispatcherChatIntro } from '../../dispatcher/DispatcherIntro';
 import { VoiceCallButton } from '../../dispatcher/voice/VoiceCallButton';
+import { RemoteVoiceCallButton } from '../../dispatcher/voice-remote/RemoteVoiceCallButton';
 
 /**
  * The pane's parts that read the session but not the transcript. They take the
@@ -428,8 +430,15 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const contextControl = useMemo(() => <ChatContextControl agent={agent} state={session} disabled={controlsDisabled} />, [agent, session, controlsDisabled]);
   const accessControl = useMemo(() => <ChatAccessControl agent={agent} state={session} actions={actions} disabled={controlsDisabled} />, [agent, session, actions, controlsDisabled]);
   const behaviorChip = useMemo(() => (dispatcher ? <DispatcherBehaviorChip compact={composerLayout === 'narrow'} /> : undefined), [dispatcher, composerLayout]);
-  // Voice lives in the main window and talks into this computer's own Dispatcher chat; the button hides itself otherwise.
-  const callButton = useMemo(() => (dispatcher && !remote && context === 'main' ? <VoiceCallButton agentId={agent.id} /> : undefined), [dispatcher, remote, context, agent.id]);
+  // Local Dispatcher voice lives in the main window; remote Dispatcher chats (identified by
+  // parsed remote projectId === DISPATCHER_PROJECT_ID without widening isDispatcherAgent)
+  // show the same composer call button wherever opened when a host is mounted and the probe passes (#5255).
+  const remoteDispatcher = !!remote && parseNamespacedId(agent.projectId)?.agentId === DISPATCHER_PROJECT_ID;
+  const callButton = useMemo(() => {
+    if (remoteDispatcher) return <RemoteVoiceCallButton agent={agent} />;
+    if (dispatcher && !remote && context === 'main') return <VoiceCallButton agentId={agent.id} />;
+    return undefined;
+  }, [remoteDispatcher, dispatcher, remote, context, agent]);
   const runningTool = state.state === 'running' ? runningToolTitle(items) : null;
   const detailsToggle = useMemo(() => <>
     {remote && <span className="h-7 px-2 text-xs text-ctp-overlay1 flex items-center" data-testid="chat-remote-machine">On {remote.machineName}</span>}

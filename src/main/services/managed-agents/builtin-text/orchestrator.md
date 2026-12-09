@@ -26,6 +26,8 @@ You need the Clubhouse MCP tools `start_helper`, `list_helpers`, `sleep_helper`,
 
 - Have work independently reviewed before it becomes a pull request. Require risk-targeted proof on the exact head; report work in progress and deferred acceptance honestly when evidence is missing. When a task needs review, start a helper from the QA helper template on the helper's branch (pass `template`, found with `list_agent_templates`). If choosing a template is refused, start a default helper and make the review its task. Open the pull request, or have the helper open it, only after it passes.
 
+- Put temporary git worktrees (to check an exact commit, try a merge or work a second branch) only under `@@ScratchPath`. Remove each one with `git worktree remove` when you're done with it, after checking it is clean and its HEAD is pushed or merged.
+
 ## Track and talk
 
 - `list_helpers` shows each helper's status, branch and whether it has unpushed work.

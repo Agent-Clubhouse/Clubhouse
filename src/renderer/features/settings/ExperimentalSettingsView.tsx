@@ -5,7 +5,7 @@ import { Button } from '../../components/Button';
 import { DISPATCHER_DEBUG_FLAG, useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
 import { openDispatcherSettings } from '../dispatcher/dispatcherNav';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../../shared/providers/antigravity';
-import { VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../../shared/voice';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../../shared/voice';
 
 const REMOTE_CALLS_LABEL = 'Allow calls from paired devices';
 const REMOTE_CALLS_HELP = 'A paired phone or computer can talk with this computer\'s Dispatcher by voice, with the access it already has here. This computer starts each call with its own OpenAI key, which never leaves it; the caller\'s audio goes to OpenAI directly. Voice never approves anything: approvals are tapped on the device, under this computer\'s rules. Off by default.';
@@ -35,6 +35,11 @@ export const EXPERIMENTAL_FEATURES: Array<{
     id: VOICE_DISPATCHER_FLAG,
     label: 'Voice with the Dispatcher',
     description: 'Experimental. Talk with the Dispatcher by voice through OpenAI, using OPENAI_API_KEY from your environment. Your audio and conversation are sent to OpenAI, and the microphone is used only during a call.',
+  },
+  {
+    id: VOICE_AZURE_FLAG,
+    label: 'Azure Voice Live',
+    description: 'Experimental. Adds Microsoft Azure Voice Live as a voice provider in Dispatcher settings when Voice with the Dispatcher is on. Uses your own Foundry resource endpoint and existing Azure CLI sign-in (no API keys). Your audio goes to Microsoft Azure. Paired-device (phone) calls are not available for Azure.',
   },
 ];
 

@@ -334,4 +334,29 @@ describe('network group projects across two desktops (#3363)', () => {
     expect(includedAgain?.autoProject).toEqual({ machine: B.fp, projectId: 'proj_b' });
 
   });
+
+  it('adopts a new boardIncarnation on the replica after host clearAll and keeps syncing', async () => {
+    const project = await as(A, (h) => h.groupProjectHost.create('Cleared Board', { scope: { level: 'app', reach: 'network' } }));
+    await as(A, (h) => h.groupProjectHost.post(project.id, 'user', 'general', 'before clear'));
+    await as(B, (h) => h.groupProjectHost.syncFrom(A.fp));
+
+    const incBefore = await as(B, (h) => h.groupProjectHost.boardIncarnationOf(project.id));
+    expect(incBefore).toBeTruthy();
+    expect((await as(B, (h) => h.groupProjectHost.readAll(project.id))).map((m) => m.body)).toContain('before clear');
+
+    await as(A, (h) => h.groupProjectHost.clearAll(project.id));
+    const hostIncAfter = await as(A, (h) => h.groupProjectHost.boardIncarnationOf(project.id));
+    expect(hostIncAfter).toBeTruthy();
+    expect(hostIncAfter).not.toBe(incBefore);
+
+    await as(B, (h) => h.groupProjectHost.syncFrom(A.fp));
+    expect(await as(B, (h) => h.groupProjectHost.boardIncarnationOf(project.id))).toBe(hostIncAfter);
+    expect((await as(B, (h) => h.groupProjectHost.get(project.id)))?.deliveryHold).toBeUndefined();
+    expect((await as(B, (h) => h.groupProjectHost.get(project.id)))?.hostNotice).toBe('Board was cleared on the host.');
+    expect(await as(B, (h) => h.groupProjectHost.readAll(project.id))).toEqual([]);
+
+    await as(A, (h) => h.groupProjectHost.post(project.id, 'user', 'general', 'after clear'));
+    await as(B, (h) => h.groupProjectHost.syncFrom(A.fp));
+    expect((await as(B, (h) => h.groupProjectHost.readAll(project.id))).map((m) => m.body)).toEqual(['after clear']);
+  });
 });

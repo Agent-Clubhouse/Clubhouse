@@ -197,7 +197,21 @@ function WorkspaceFor({ groupId, section, source, onBack, onSectionChange }: Gro
 }
 
 function RefusalsBand({ project }: { project: GroupProject }) {
-  return <div className="px-0"><GroupProjectRefusals project={project} /></div>;
+  return (
+    <div className="px-0">
+      {project.deliveryHold && (
+        <div role="alert" data-testid="group-project-delivery-hold" className="border-b border-surface-0 bg-ctp-mantle px-6 py-2">
+          <p className={settingsError}>{project.deliveryHold.reason}</p>
+        </div>
+      )}
+      {project.hostNotice && (
+        <div role="status" data-testid="group-project-host-notice" className="border-b border-surface-0 bg-ctp-mantle px-6 py-2">
+          <p className={settingsHelp}>{project.hostNotice}</p>
+        </div>
+      )}
+      <GroupProjectRefusals project={project} />
+    </div>
+  );
 }
 
 function SectionBody({ section, project, ctx, onOpenPermissions }: { section: GroupWorkspaceSection; project: GroupProject; ctx: GroupProjectContextValue; onOpenPermissions: () => void }): ReactElement | null {

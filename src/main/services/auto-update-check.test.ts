@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { EventEmitter } from 'stream';
+import * as crypto from 'crypto';
+import { EventEmitter, PassThrough, Readable, Writable } from 'stream';
 import type { UpdateManifest } from '../../shared/types';
 
 // ---------------------------------------------------------------------------
@@ -56,7 +57,8 @@ vi.mock('fs', async () => {
 
 vi.mock('fs/promises', () => ({
   mkdir: vi.fn(async () => {}),
-  access: vi.fn(async () => { throw new Error('ENOENT'); }),
+  access: vi.fn(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
+  writeFile: vi.fn(async () => {}),
   unlink: vi.fn(async () => {}),
   rm: vi.fn(async () => {}),
   readdir: vi.fn(async () => []),
@@ -66,6 +68,8 @@ vi.mock('fs/promises', () => ({
 // Imports
 // ---------------------------------------------------------------------------
 
+import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import { _setStatusForTesting, checkForUpdates, getStatus, meetsMinSystemVersion, needsNewerSystem } from './auto-update-service';
 import { appLog } from './log-service';
 
@@ -408,5 +412,256 @@ describe('checkForUpdates (retry paths)', () => {
     const result = await promise;
     expect(result.state).toBe('error');
     expect(result.error).toContain('timed out');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Download precheck (A1) and retry cleanup (A2) warnings
+// ---------------------------------------------------------------------------
+
+describe('downloadUpdate installer precheck and retry cleanup (A1 & A2)', () => {
+  const payload = Buffer.from('verified-clubhouse-installer-bytes');
+  const goodSha = crypto.createHash('sha256').update(payload).digest('hex');
+  const darwinKey = `darwin-${process.arch}`;
+
+  function fsError(code: string, message = `fs failed at /tmp/Clubhouse-99.0.0.zip (${code})`): NodeJS.ErrnoException {
+    return Object.assign(new Error(message), { code });
+  }
+
+  function oddError(code: unknown): NodeJS.ErrnoException {
+    return Object.assign(new Error('fs failed at /Users/alice/secret/Clubhouse-99.0.0.zip'), { code: code as string | undefined });
+  }
+
+  function downloadManifest(version = '99.0.0', size = payload.length, sha256 = goodSha): UpdateManifest {
+    return makeManifest(version, {
+      artifacts: {
+        [darwinKey]: {
+          url: `https://example.com/Clubhouse-${version}.zip`,
+          sha256,
+          size,
+        },
+      },
+    });
+  }
+
+  const downloadWarnCalls = () => vi.mocked(appLog).mock.calls.filter(
+    ([ns, level]) => ns === 'update:download' && level === 'warn',
+  );
+
+  let platformSpy: { mockRestore(): void } | undefined;
+  let writeStreamSpy: { mockRestore(): void } | undefined;
+  let readStreamSpy: { mockRestore(): void } | undefined;
+  let writtenBytes = Buffer.alloc(0);
+
+  function stubStreams(initialReadBytes?: Buffer): void {
+    writtenBytes = Buffer.alloc(0);
+    let readCall = 0;
+    writeStreamSpy = vi.spyOn(fs, 'createWriteStream').mockImplementation((() => {
+      const chunks: Buffer[] = [];
+      return Object.assign(
+        new Writable({
+          write(chunk, _enc, done) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            done();
+          },
+          final(done) {
+            writtenBytes = Buffer.concat(chunks);
+            done();
+          },
+        }),
+        { close: vi.fn() },
+      );
+    }) as unknown as typeof fs.createWriteStream);
+    readStreamSpy = vi.spyOn(fs, 'createReadStream').mockImplementation((() => {
+      readCall++;
+      const bytes = readCall === 1 && initialReadBytes !== undefined ? initialReadBytes : writtenBytes;
+      return Readable.from([bytes]);
+    }) as unknown as typeof fs.createReadStream);
+  }
+
+  function mockManifestAndDownload(
+    manifest: UpdateManifest,
+    downloadSteps: Array<{ kind: 'body'; body: Buffer } | { kind: 'error'; message: string }>,
+  ): void {
+    let call = 0;
+    httpsGetSpy.mockImplementation((_url: string, _opts: unknown, cb: (res: unknown) => void) => {
+      call++;
+      const req = Object.assign(new EventEmitter(), { destroy: vi.fn(), setTimeout: vi.fn() });
+      if (call === 1) {
+        const res = Object.assign(new EventEmitter(), {
+          statusCode: 200,
+          headers: {},
+          resume: vi.fn(),
+          pipe: vi.fn((dest: unknown) => dest),
+        });
+        cb(res);
+        process.nextTick(() => {
+          res.emit('data', Buffer.from(JSON.stringify(manifest)));
+          res.emit('end');
+        });
+        return req;
+      }
+      const step = downloadSteps[Math.min(call - 2, downloadSteps.length - 1)];
+      if (step.kind === 'error') {
+        process.nextTick(() => req.emit('error', new Error(step.message)));
+        return req;
+      }
+      const stream = new PassThrough();
+      const res = Object.assign(stream, {
+        statusCode: 200,
+        headers: { 'content-length': String(step.body.length) },
+        complete: true,
+      });
+      cb(res);
+      process.nextTick(() => {
+        stream.end(step.body);
+      });
+      return req;
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSettings.autoUpdate = true;
+    mockSettings.previewChannel = false;
+    mockSettings.lastCheck = null;
+    mockSettings.dismissedVersion = null;
+    mockSettings.lastSeenVersion = '0.25.0';
+    platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    vi.mocked(fsp.access).mockReset();
+    vi.mocked(fsp.access).mockRejectedValue(fsError('ENOENT'));
+    vi.mocked(fsp.unlink).mockReset();
+    vi.mocked(fsp.unlink).mockResolvedValue(undefined);
+    vi.mocked(fsp.writeFile).mockReset();
+    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
+    vi.mocked(fsp.mkdir).mockReset();
+    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    writeStreamSpy?.mockRestore();
+    writeStreamSpy = undefined;
+    readStreamSpy?.mockRestore();
+    readStreamSpy = undefined;
+    platformSpy?.mockRestore();
+    platformSpy = undefined;
+    _setStatusForTesting({
+      ...getStatus(),
+      state: 'idle',
+      availableVersion: null,
+      releaseNotes: null,
+      releaseMessage: null,
+      downloadProgress: 0,
+      downloadPath: null,
+      error: null,
+      artifactUrl: null,
+      applyAttempted: false,
+    });
+  });
+
+  it('stays silent on A1 ENOENT access and completes download through size and SHA gates', async () => {
+    stubStreams();
+    mockManifestAndDownload(downloadManifest('99.1.0'), [{ kind: 'body', body: payload }]);
+
+    const result = await checkForUpdates(true);
+    expect(result.state).toBe('ready');
+    expect(result.availableVersion).toBe('99.1.0');
+    expect(downloadWarnCalls()).toEqual([]);
+  });
+
+  it.each([
+    ['EACCES', fsError('EACCES'), 'EACCES'],
+    ['ENOTDIR', fsError('ENOTDIR'), 'ENOTDIR'],
+    ['malformed code', oddError('E_CUSTOM /Users/alice/Clubhouse.zip'), 'unknown'],
+  ])('warns once on A1 non-ENOENT access (%s) and continues download with size and SHA gates', async (_label, error, expectedCode) => {
+    vi.mocked(fsp.access).mockRejectedValueOnce(error);
+    stubStreams();
+    mockManifestAndDownload(downloadManifest('99.2.0'), [{ kind: 'body', body: payload }]);
+
+    const result = await checkForUpdates(true);
+    expect(result.state).toBe('ready');
+    expect(downloadWarnCalls()).toEqual([
+      ['update:download', 'warn', 'Could not prepare update installer path', {
+        meta: { op: 'cached-installer-access', code: expectedCode },
+      }],
+    ]);
+  });
+
+  it('still enforces the size gate after an A1 access warning', async () => {
+    vi.mocked(fsp.access).mockRejectedValueOnce(fsError('EPERM'));
+    stubStreams();
+    mockManifestAndDownload(downloadManifest('99.3.0', payload.length, goodSha), [
+      { kind: 'body', body: payload.subarray(0, 4) },
+    ]);
+
+    const result = await checkForUpdates(true);
+    expect(result.state).toBe('error');
+    expect(result.error).toContain('Partial download');
+    expect(downloadWarnCalls()).toEqual([
+      ['update:download', 'warn', 'Could not prepare update installer path', {
+        meta: { op: 'cached-installer-access', code: 'EPERM' },
+      }],
+    ]);
+  });
+
+  it('stays silent when A1 stale installer unlink after SHA mismatch hits ENOENT', async () => {
+    vi.mocked(fsp.access).mockResolvedValueOnce(undefined);
+    vi.mocked(fsp.unlink).mockRejectedValueOnce(fsError('ENOENT'));
+    stubStreams(Buffer.from('stale-cached-installer'));
+    mockManifestAndDownload(downloadManifest('99.4.0'), [{ kind: 'body', body: payload }]);
+
+    const result = await checkForUpdates(true);
+    expect(result.state).toBe('ready');
+    expect(downloadWarnCalls()).toEqual([]);
+  });
+
+  it.each([
+    ['EBUSY', fsError('EBUSY'), 'EBUSY'],
+    ['malformed code', oddError('LEAK /tmp/Clubhouse-99.5.0.zip'), 'unknown'],
+  ])('warns once on A1 stale installer unlink failure (%s) after SHA mismatch and still enforces SHA gate', async (_label, error, expectedCode) => {
+    vi.mocked(fsp.access).mockResolvedValueOnce(undefined);
+    vi.mocked(fsp.unlink).mockRejectedValueOnce(error);
+    stubStreams(Buffer.from('stale-cached-installer'));
+    const badDownload = Buffer.alloc(payload.length, 0x78);
+    mockManifestAndDownload(downloadManifest('99.5.0', payload.length, goodSha), [
+      { kind: 'body', body: badDownload },
+    ]);
+
+    const result = await checkForUpdates(true);
+    expect(result.state).toBe('error');
+    expect(result.error).toContain('SHA-256');
+    expect(downloadWarnCalls()).toEqual([
+      ['update:download', 'warn', 'Could not prepare update installer path', {
+        meta: { op: 'stale-installer-unlink', code: expectedCode },
+      }],
+    ]);
+  });
+
+  it.each([
+    ['EACCES', fsError('EACCES'), 'EACCES'],
+    ['malformed code', oddError('RETRY_SECRET /Users/alice/tmp'), 'unknown'],
+  ])('keeps A2 ENOENT silent, warns once on non-ENOENT (%s), and continues retry to ready', async (_label, error, expectedCode) => {
+    vi.useFakeTimers();
+    vi.mocked(fsp.unlink)
+      .mockRejectedValueOnce(fsError('ENOENT'))
+      .mockRejectedValueOnce(error);
+    stubStreams();
+    mockManifestAndDownload(downloadManifest('99.6.0'), [
+      { kind: 'error', message: 'read ECONNRESET' },
+      { kind: 'body', body: payload },
+    ]);
+
+    const pending = checkForUpdates(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const result = await pending;
+
+    expect(result.state).toBe('ready');
+    expect(result.availableVersion).toBe('99.6.0');
+    expect(downloadWarnCalls()).toEqual([
+      ['update:download', 'warn', 'Could not prepare update installer path', {
+        meta: { op: 'retry-installer-unlink', code: expectedCode },
+      }],
+    ]);
   });
 });

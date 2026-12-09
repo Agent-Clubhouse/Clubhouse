@@ -12,12 +12,13 @@
  */
 
 import type {
-  BulletinMessage, GroupProject, GroupProjectChange, GroupProjectChangePart, GroupProjectCreateOptions, GroupProjectHost,
+  BulletinMessage, GroupProject, GroupProjectChange, GroupProjectChangePart, GroupProjectCreateOptions, GroupProjectDeliveryHold, GroupProjectDeliveryMembers, GroupProjectHost,
   DigestSince, GroupOperationSection, GroupProjectMemberView, GroupProjectMembership, GroupProjectNetworkRefusal, GroupProjectNetworkState,
   GroupProjectOperation, GroupProjectOperations, GroupWriteOutcome,
   GroupProjectScope, GroupProjectScopeOptions, GroupProjectTombstone, TopicDigest,
 } from '../../shared/group-project-types';
 import { GROUP_KEPT_OFF_HERE_MESSAGE, GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
+import { isValidBoardIncarnation, isValidPostId } from '../../shared/group-project-identity';
 import {
   GroupProjectScopeError, memberInScope, membersLeavingScope, resolveGroupProjectScope, sameGroupProjectScope,
 } from '../../shared/group-project-scope';
@@ -39,7 +40,7 @@ import {
   assertGroupProjectId, groupProjectDir, hostStatePath, networkAcceptedPath, networkAppliedPath, networkKeptToolsPath, networkOperationsPath, networkOutboxPath, networkRefusalsPath, replicaStatePath,
   replicaTombstonesPath, tombstonesPath,
 } from './group-project-paths';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import {
   applyMemberToolChange, applyMembershipPatch, changesDefaultTools, defaultMemberToolsOff, isEmptyPatch, membershipPatch, perToolDefaults, qualifyQueuedPatch,
   removesDefaultTools, removesMemberTools, savedDefaultToolsOff, shownReason,
@@ -126,6 +127,17 @@ export function requireExactLeavingReview(leaving: readonly string[], confirmed:
 
 /** Who is a member now; #3357 registers its policy, otherwise wires decide. */
 export type GroupProjectMemberResolver = (project: GroupProject, membership: GroupProjectMembership) => Promise<GroupProjectMemberView[]>;
+
+/** Internal delivery-side member resolver exposing durable/helper/quick kind, runId, and unverified local ids. */
+export type GroupProjectDeliveryMemberResolver = (project: GroupProject, membership: GroupProjectMembership) => Promise<GroupProjectDeliveryMembers>;
+
+/** Verified board incarnation and any active identity hold for automatic group-project delivery. */
+export interface GroupProjectDeliveryIdentity {
+  boardIncarnation: string | null;
+  hold: GroupProjectDeliveryHold | null;
+}
+
+type DeliveryHoldProvider = (groupProjectId: string) => GroupProjectDeliveryHold | null;
 
 type ChangeListener = (change: GroupProjectChange) => void;
 
@@ -390,7 +402,22 @@ function sentTogether(items: readonly QueuedWrite[]): number {
 /** The group projects whose queue the current async context holds through exclusive(). */
 const exclusiveScope = new AsyncLocalStorage<ReadonlySet<string>>();
 
-interface HostState { version: 1; seq: number }
+interface HostIncarnationMismatch {
+  expected: string;
+  observed: string;
+  at: string;
+}
+
+interface HostState {
+  version: 1;
+  seq: number;
+  boardIncarnation?: string;
+  incarnationMismatch?: HostIncarnationMismatch;
+}
+
+function mintBoardIncarnation(): string {
+  return randomBytes(16).toString('hex');
+}
 
 /** Tombstones are kept this long, and at most this many. */
 const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
@@ -401,7 +428,23 @@ function validateHostState(value: unknown): HostState {
   if (!v || typeof v !== 'object' || v.version !== 1 || !Number.isSafeInteger(v.seq) || (v.seq as number) < 0) {
     throw new Error('Group project host state is not a valid version 1 record.');
   }
-  return { version: 1, seq: v.seq as number };
+  if (v.boardIncarnation !== undefined && !isValidBoardIncarnation(v.boardIncarnation)) {
+    throw new Error('Group project host state contains an invalid boardIncarnation.');
+  }
+  let incarnationMismatch: HostIncarnationMismatch | undefined;
+  if (v.incarnationMismatch !== undefined) {
+    const m = v.incarnationMismatch as Partial<HostIncarnationMismatch> | null;
+    if (!m || typeof m !== 'object' || !isValidBoardIncarnation(m.expected) || typeof m.observed !== 'string' || typeof m.at !== 'string') {
+      throw new Error('Group project host state contains an invalid incarnationMismatch.');
+    }
+    incarnationMismatch = { expected: m.expected, observed: m.observed, at: m.at };
+  }
+  return {
+    version: 1,
+    seq: v.seq as number,
+    ...(v.boardIncarnation !== undefined && { boardIncarnation: v.boardIncarnation }),
+    ...(incarnationMismatch && { incarnationMismatch }),
+  };
 }
 
 function validateTombstones(value: unknown): GroupProjectTombstone[] {
@@ -438,17 +481,23 @@ function confirmedDepartures(before: GroupProjectMembership, after: GroupProject
 interface CommitContext {
   project: GroupProject;
   /** Take the next sequence number, saved before the change is made. Call it only when something will change. */
-  reserve: () => Promise<number>;
+  reserve: (options?: { rotateIncarnation?: boolean }) => Promise<number>;
 }
 
 class GroupProjectHostService {
   private queues = new Map<string, Promise<unknown>>();
-  private seqs = new Map<string, number>();
+  private hostStates = new Map<string, HostState>();
+  private rollbackHolds = new Map<string, GroupProjectDeliveryHold>();
+  private replicaIntegrityHolds = new Map<string, GroupProjectDeliveryHold>();
+  private hostNotices = new Map<string, string>();
   private admissionBatches = new Map<string, { accepting: boolean; pending: Map<string, { name: string; address: string }>; promise: Promise<void> }>();
   private tombstones: GroupProjectTombstone[] | null = null;
   private reconciled: Promise<void> | null = null;
   private listeners = new Set<ChangeListener>();
   private memberResolver: GroupProjectMemberResolver | null = null;
+  private deliveryMemberResolver: GroupProjectDeliveryMemberResolver | null = null;
+  private deliveryHoldProvider: DeliveryHoldProvider | null = null;
+  private membershipInventoryListeners = new Set<(groupProjectId: string) => void>();
   private link: GroupProjectNetworkLink | null = null;
   private remoteWriteGate: RemoteWriteGate | null = null;
   private outbox: OutboxItem[] | null = null;
@@ -534,23 +583,152 @@ class GroupProjectHostService {
     return next;
   }
 
-  private async seqOf(id: string): Promise<number> {
-    let seq = this.seqs.get(id);
-    if (seq === undefined) {
-      seq = (await readJsonFile(hostStatePath(id), (): HostState => ({ version: 1, seq: 0 }), validateHostState)).seq;
-      this.seqs.set(id, seq);
+  private async readHostState(id: string): Promise<HostState> {
+    let state = this.hostStates.get(id);
+    if (state === undefined) {
+      state = await readJsonFile(hostStatePath(id), (): HostState => ({ version: 1, seq: 0 }), validateHostState);
+      this.hostStates.set(id, state);
     }
-    return seq;
+    return state;
   }
 
-  private async reserveSeq(id: string): Promise<number> {
-    const next = (await this.seqOf(id)) + 1;
+  private async seqOf(id: string): Promise<number> {
+    return (await this.readHostState(id)).seq;
+  }
+
+  private async reserveSeq(id: string, options?: { rotateIncarnation?: boolean }): Promise<number> {
+    const current = await this.readHostState(id);
+    const next = current.seq + 1;
+    const boardIncarnation = options?.rotateIncarnation
+      ? mintBoardIncarnation()
+      : (current.boardIncarnation ?? mintBoardIncarnation());
+    const nextState: HostState = { version: 1, seq: next, boardIncarnation };
     assertGroupWriteCurrent(id);
     const precondition = groupWritePrecondition(id, 'sequence');
-    if (precondition) await writeJsonFile(hostStatePath(id), { version: 1, seq: next } satisfies HostState, { precondition });
-    else await writeJsonFile(hostStatePath(id), { version: 1, seq: next } satisfies HostState);
-    this.seqs.set(id, next);
+    if (precondition) await writeJsonFile(hostStatePath(id), nextState, { precondition });
+    else await writeJsonFile(hostStatePath(id), nextState);
+    this.hostStates.set(id, nextState);
+    this.rollbackHolds.delete(id);
     return next;
+  }
+
+  /**
+   * Host-only atomic migration for legacy boards hosted on this machine:
+   * mints and persists a 128-bit boardIncarnation once in host.json.
+   * Caller must hold the project queue (or be inside exclusiveScope).
+   */
+  private async ensureHostIncarnationLocked(id: string): Promise<HostState> {
+    const current = await this.readHostState(id);
+    if (current.boardIncarnation) return current;
+    const nextState: HostState = { version: 1, seq: current.seq, boardIncarnation: mintBoardIncarnation() };
+    await writeJsonFile(hostStatePath(id), nextState);
+    this.hostStates.set(id, nextState);
+    appLog('core:group-project', 'info', 'Persisted board incarnation for legacy hosted group project', { meta: { groupProjectId: id } });
+    groupProjectRegistry.touch();
+    return nextState;
+  }
+
+  /** Register a provider for runtime delivery holds surfaced in local group-project views. */
+  setDeliveryHoldProvider(provider: DeliveryHoldProvider | null): void {
+    this.deliveryHoldProvider = provider;
+  }
+
+  /** Notify renderer views that local delivery hold state changed. */
+  notifyDeliveryHoldChanged(): void {
+    groupProjectRegistry.touch();
+  }
+
+  /** Subscribe to membership inventory reconciliations (used by delivery to re-check recipient holds). */
+  onMembershipInventoryChanged(listener: (groupProjectId: string) => void): () => void {
+    this.membershipInventoryListeners.add(listener);
+    return () => { this.membershipInventoryListeners.delete(listener); };
+  }
+
+  /** Called by group-project-membership when local membership inventory changes. */
+  notifyMembershipInventoryChanged(groupProjectId: string): void {
+    for (const listener of [...this.membershipInventoryListeners]) {
+      try {
+        listener(groupProjectId);
+      } catch {
+        // telemetry-exempt: listener failures do not affect membership reconciliation
+      }
+    }
+  }
+
+  /**
+   * Verified board incarnation and any identity hold for automatic delivery.
+   * Legacy boards hosted on this machine are atomically migrated in host.json;
+   * replicas never mint an incarnation and hold until their host sends one.
+   */
+  async deliveryIdentity(id: string): Promise<GroupProjectDeliveryIdentity> {
+    assertGroupProjectId(id);
+    await this.reconcile();
+    const project = await groupProjectRegistry.get(id);
+    if (!project) return { boardIncarnation: null, hold: null };
+    if (!this.isReplica(project)) {
+      try {
+        const state = exclusiveScope.getStore()?.has(id) || currentGroupWriteScope(id)
+          ? await this.ensureHostIncarnationLocked(id)
+          : await this.run(id, () => this.ensureHostIncarnationLocked(id));
+        return state.boardIncarnation
+          ? { boardIncarnation: state.boardIncarnation, hold: null }
+          : { boardIncarnation: null, hold: { code: 'missing_incarnation', reason: 'Automatic delivery is held because this group project has no persisted board identity.', since: new Date().toISOString() } };
+      } catch (err) {
+        // telemetry-exempt: fail closed for automatic delivery; logged for diagnosis
+        appLog('core:group-project', 'error', 'Could not read or migrate group project host state; holding automatic delivery', {
+          meta: { groupProjectId: id, error: err instanceof Error ? err.message : String(err) },
+        });
+        return { boardIncarnation: null, hold: { code: 'unreadable_host_state', reason: 'Automatic delivery is held because this group project’s host state could not be read or saved.', since: new Date().toISOString() } };
+      }
+    }
+    try {
+      const state = await this.readHostState(id);
+      const hold = this.replicaStateHold(id, state);
+      if (hold) return { boardIncarnation: null, hold };
+      return { boardIncarnation: state.boardIncarnation!, hold: null };
+    } catch (err) {
+      // telemetry-exempt: fail closed for automatic delivery; logged for diagnosis
+      appLog('core:group-project', 'error', 'Could not read replica host state; holding automatic delivery', {
+        meta: { groupProjectId: id, error: err instanceof Error ? err.message : String(err) },
+      });
+      return { boardIncarnation: null, hold: { code: 'unreadable_host_state', reason: 'Automatic delivery is held because this copy’s host state could not be read.', since: new Date().toISOString() } };
+    }
+  }
+
+  /** Current verified board incarnation for this group project, or null when held/missing. */
+  async boardIncarnationOf(id: string): Promise<string | null> {
+    return (await this.deliveryIdentity(id)).boardIncarnation;
+  }
+
+  private replicaStateHold(id: string, state: HostState): GroupProjectDeliveryHold | null {
+    const integrity = this.replicaIntegrityHolds.get(id);
+    if (integrity) return integrity;
+    if (state.incarnationMismatch) {
+      return { code: 'incarnation_mismatch', reason: 'Automatic delivery is held because the host’s board identity no longer matches this copy.', since: state.incarnationMismatch.at };
+    }
+    const rollback = this.rollbackHolds.get(id);
+    if (rollback) return rollback;
+    if (!state.boardIncarnation) {
+      return { code: 'missing_incarnation', reason: 'Automatic delivery is held until the host sends a verified board identity. Delivery will resume automatically once synced.', since: new Date().toISOString() };
+    }
+    return null;
+  }
+
+  private async deliveryHoldForView(project: GroupProject): Promise<GroupProjectDeliveryHold | null> {
+    const runtimeHold = this.deliveryHoldProvider?.(project.id);
+    if (runtimeHold) return runtimeHold;
+    const integrity = this.replicaIntegrityHolds.get(project.id);
+    if (integrity) return integrity;
+    const rollback = this.rollbackHolds.get(project.id);
+    if (rollback) return rollback;
+    try {
+      const state = await this.readHostState(project.id);
+      if (state.incarnationMismatch) return this.replicaStateHold(project.id, state);
+      return this.isReplica(project) ? this.replicaStateHold(project.id, state) : null;
+    } catch {
+      // telemetry-exempt: corrupt host.json surfaces a visible hold on the view
+      return { code: 'unreadable_host_state', reason: 'Automatic delivery is held because this group project’s host state could not be read.', since: new Date().toISOString() };
+    }
   }
 
   /** Registry-load migrations run before records are exposed. Reserve first, as
@@ -588,8 +766,8 @@ class GroupProjectHostService {
     const body = async () => {
       const project = await this.requireProject(id);
       let seq: number | undefined;
-      const reserve = async () => {
-        if (seq === undefined) seq = await this.reserveSeq(id);
+      const reserve = async (options?: { rotateIncarnation?: boolean }) => {
+        if (seq === undefined) seq = await this.reserveSeq(id, options);
         return seq;
       };
       const result = await apply({ project, reserve });
@@ -663,9 +841,12 @@ class GroupProjectHostService {
 
   private async view(project: GroupProject): Promise<GroupProject> {
     const network = await this.networkView(project).catch((): undefined => undefined);
+    const deliveryHold = await this.deliveryHoldForView(project);
+    const hostNotice = this.hostNotices.get(project.id);
     return {
       ...project, host: { machine: project.host?.machine ?? null }, seq: await this.seqOf(project.id).catch(() => 0),
-      hostName: this.hostNameOf(project), ...(network && { network }),
+      hostName: this.hostNameOf(project), ...(network && { network }), ...(deliveryHold && { deliveryHold }),
+      ...(hostNotice && { hostNotice }),
     };
   }
 
@@ -848,7 +1029,10 @@ class GroupProjectHostService {
         await groupProjectRegistry.delete(id);
         await groupProjectRegistry.flush();
       }
-      this.seqs.delete(id);
+      this.hostStates.delete(id);
+      this.rollbackHolds.delete(id);
+      this.replicaIntegrityHolds.delete(id);
+      this.hostNotices.delete(id);
       await destroyBulletinBoard(id, { strict: true });
       return { ...done, host: { ...done.host } };
     };
@@ -993,6 +1177,24 @@ class GroupProjectHostService {
   setMemberResolver(resolver: GroupProjectMemberResolver | null): void {
     this.writeGeneration++;
     this.memberResolver = resolver;
+  }
+
+  /** Internal delivery-side member resolver carrying durable/helper/quick kind, projectId, runId, and unverified ids. */
+  setDeliveryMemberResolver(resolver: GroupProjectDeliveryMemberResolver | null): void {
+    this.deliveryMemberResolver = resolver;
+  }
+
+  async resolveDeliveryMembers(id: string): Promise<GroupProjectDeliveryMembers> {
+    const project = await this.requireProject(id);
+    if (this.deliveryMemberResolver) {
+      return this.deliveryMemberResolver(await this.view(project), await this.getMembership(id));
+    }
+    const members = await this.resolveMembers(id);
+    return {
+      members: members.map((m) => ({ ...m, kind: 'durable' as const })),
+      unverified: [],
+      verified: false,
+    };
   }
 
   async resolveMembers(id: string): Promise<GroupProjectMemberView[]> {
@@ -1421,17 +1623,27 @@ class GroupProjectHostService {
         id: `queued_${item.id}`, sender, topic: normalizeChannelName(topic), body, timestamp: item.queuedAt, pending: { waitingFor: this.hostNameOf(replica) },
       }));
     }
+    if (options.messageId !== undefined && !isValidPostId(options.messageId)) {
+      throw new GroupProjectHostError('invalid', 'Invalid bulletin message id.');
+    }
     let replayed = false;
-    const message = await this.commit(id, 'board', async ({ reserve }) => {
+    const message = await this.commit(id, 'board', async ({ project, reserve }) => {
       const board = getBulletinBoard(id);
-      // A replayed remote post (#3363) finds the message it made the first time.
+      const canonicalTopic = normalizeChannelName(topic);
+      const address = options.author?.agentId ? this.addressOf(project, options.author.agentId) : undefined;
+      // A replayed remote post (#3363) returns the earlier message only when topic, body, and author match.
       const earlier = options.messageId ? await board.getMessageById(options.messageId) : null;
       if (earlier) {
+        const sameTopic = normalizeChannelName(earlier.topic) === canonicalTopic;
+        const sameBody = earlier.body === body;
+        const sameSender = earlier.sender === sender;
+        const sameAddress = !earlier.senderAddress || earlier.senderAddress === (address || undefined);
+        if (!sameTopic || !sameBody || !sameSender || !sameAddress) {
+          throw new GroupProjectHostError('refused', 'Message id already exists with different topic, body, or author.');
+        }
         replayed = true;
         return earlier;
       }
-      const project = await this.requireProject(id);
-      const address = options.author?.agentId && this.addressOf(project, options.author.agentId);
       const posted = await board.postMessage(sender, topic, body, await reserve(), options.messageId, address || undefined, options.urgent);
       if (!options.remoteOrigin) noteLocalGroupPost(id, posted.id);
       return posted;
@@ -1493,7 +1705,7 @@ class GroupProjectHostService {
       const board = getBulletinBoard(id);
       await board.hasTopic('general');
       if (board.totalMessageCount() === 0) return 0;
-      await reserve();
+      await reserve({ rotateIncarnation: true });
       return board.clearAll();
     }, options.withinExclusive);
   }
@@ -2735,7 +2947,16 @@ class GroupProjectHostService {
     await this.reconcile();
     const held = (await groupProjectRegistry.list()).filter((p) => this.isReplica(p) && p.host?.machine === host);
     const known: Record<string, number> = {};
-    for (const p of held) known[p.id] = await this.seqOf(p.id).catch(() => 0);
+    for (const p of held) {
+      try {
+        const state = await this.readHostState(p.id);
+        // Request a full snapshot when boardIncarnation is missing, mismatched, rolled back, or held for replica integrity so the replica can recover once clean.
+        known[p.id] = state.boardIncarnation && !state.incarnationMismatch && !this.rollbackHolds.has(p.id) && !this.replicaIntegrityHolds.has(p.id) ? state.seq : 0;
+      } catch {
+        // telemetry-exempt: unreadable host.json requests a fresh sync check while staying held
+        known[p.id] = 0;
+      }
+    }
     // The answer acts only under the pairing it was asked under: each change re-checks it as it commits,
     // and an answer that outlives that pairing is dropped, leaving what is saved as it is.
     const pairing = capturePairing(host);
@@ -2783,9 +3004,10 @@ class GroupProjectHostService {
     const id = snapshot.record.id;
     return this.run(id, async () => {
       if (!current()) return;
+      let existingRecord: GroupProject | null = null;
       if (await groupProjectRegistry.hasRecord(id)) {
-        const existing = await groupProjectRegistry.get(id);
-        if (existing && !this.isReplica(existing)) {
+        existingRecord = await groupProjectRegistry.get(id);
+        if (existingRecord && !this.isReplica(existingRecord)) {
           appLog('core:group-project', 'warn', 'Ignored a copy of a group project this computer hosts', { meta: { id, host } });
           return;
         }
@@ -2797,10 +3019,81 @@ class GroupProjectHostService {
       // Shared again since: its marker goes, so its cards are no longer stripped.
       if (!current()) return;
       if (dropped) await this.forgetReplicaTombstone(id, host, current);
-      const { seq: _seq, hostName: _hostName, network: _network, ...record } = snapshot.record;
-      const previous = await this.seqOf(id).catch(() => 0);
-      // Older than what this copy has: an answer overtaken by a newer one.
-      if (previous > 0 && snapshot.seq < previous) return;
+      const { seq: _seq, hostName: _hostName, network: _network, deliveryHold: _deliveryHold, hostNotice: _hostNotice, ...record } = snapshot.record;
+      let existingState: HostState;
+      try {
+        existingState = await this.readHostState(id);
+      } catch (err) {
+        // telemetry-exempt: corrupt replica host.json must fail closed without being overwritten
+        appLog('core:group-project', 'error', 'Refused snapshot because replica host state could not be read', {
+          meta: { groupProjectId: id, host, error: err instanceof Error ? err.message : String(err) },
+        });
+        groupProjectRegistry.touch();
+        return;
+      }
+      const previous = existingState.seq;
+      const existingIncarnation = existingState.boardIncarnation;
+      const incomingIncarnation = snapshot.boardIncarnation;
+      const fromWrongHost = !!existingRecord?.host?.machine && existingRecord.host.machine !== host;
+      if (fromWrongHost || (existingIncarnation !== undefined && incomingIncarnation === undefined)) {
+        const mismatchState: HostState = {
+          version: 1,
+          seq: existingState.seq,
+          ...(existingIncarnation !== undefined && { boardIncarnation: existingIncarnation }),
+          ...(existingIncarnation !== undefined && {
+            incarnationMismatch: {
+              expected: existingIncarnation,
+              observed: fromWrongHost ? `host:${host}` : 'missing',
+              at: new Date().toISOString(),
+            },
+          }),
+        };
+        await writeJsonFile(hostStatePath(id), mismatchState, { precondition: whileCurrent(current) });
+        this.hostStates.set(id, mismatchState);
+        appLog('core:group-project', 'warn', 'Held replica group project delivery due to mismatched or missing board incarnation', {
+          meta: { groupProjectId: id, host, fromWrongHost },
+        });
+        groupProjectRegistry.touch();
+        this.emit({ groupProjectId: id, seq: existingState.seq, part: 'record' });
+        return;
+      }
+      // The board's authoritative host rotated boardIncarnation with a strictly newer seq (e.g. clearAll): adopt it as a clear instead of wedging.
+      // A different incarnation with snapshot.seq <= previous (e.g. a host backup restore) must hold fail-closed rather than be adopted as a clear.
+      const incarnationDiffers = existingIncarnation !== undefined && incomingIncarnation !== undefined && incomingIncarnation !== existingIncarnation;
+      const hostCleared = incarnationDiffers && snapshot.seq > previous;
+      if (!hostCleared && previous > 0 && snapshot.seq < previous) {
+        this.rollbackHolds.set(id, {
+          code: 'board_rollback',
+          reason: 'Automatic delivery is held because the host sent an older board sequence than this copy already recorded.',
+          since: new Date().toISOString(),
+        });
+        appLog('core:group-project', 'warn', 'Held replica group project delivery due to board sequence rollback', {
+          meta: { groupProjectId: id, host, previous, received: snapshot.seq },
+        });
+        groupProjectRegistry.touch();
+        this.emit({ groupProjectId: id, seq: previous, part: 'record' });
+        return;
+      }
+      if (incarnationDiffers && !hostCleared) {
+        const mismatchState: HostState = {
+          version: 1,
+          seq: existingState.seq,
+          boardIncarnation: existingIncarnation,
+          incarnationMismatch: {
+            expected: existingIncarnation,
+            observed: incomingIncarnation,
+            at: new Date().toISOString(),
+          },
+        };
+        await writeJsonFile(hostStatePath(id), mismatchState, { precondition: whileCurrent(current) });
+        this.hostStates.set(id, mismatchState);
+        appLog('core:group-project', 'warn', 'Held replica group project delivery due to non-advancing board incarnation change', {
+          meta: { groupProjectId: id, host, previous, received: snapshot.seq },
+        });
+        groupProjectRegistry.touch();
+        this.emit({ groupProjectId: id, seq: existingState.seq, part: 'record' });
+        return;
+      }
       // Checked again after the registry's own wait. Bound only below, once its membership is saved too.
       const copy = await groupProjectRegistry.putReplica({ ...record, host: { machine: host } }, current);
       if (!copy) return;
@@ -2817,18 +3110,38 @@ class GroupProjectHostService {
       // copy last bound under an earlier pairing stays switched off and admits no one.
       if (!current()) throw new StaleAnswerError();
       bindGroupCopy(copy);
-      const missing = await getBulletinBoard(id).applyReplica(snapshot.board, current);
+      const { missing, invalidReason } = await getBulletinBoard(id).applyReplica(snapshot.board, current);
       // A copy missing messages the host still holds asks for everything next time.
       const seq = missing > 0 ? 0 : snapshot.seq;
-      await writeJsonFile(hostStatePath(id), { version: 1, seq } satisfies HostState, { precondition: whileCurrent(current) });
-      this.seqs.set(id, seq);
+      const nextIncarnation = incomingIncarnation ?? existingIncarnation;
+      const nextState: HostState = { version: 1, seq, ...(nextIncarnation !== undefined && { boardIncarnation: nextIncarnation }) };
+      const hadHold = !existingIncarnation || !!existingState.incarnationMismatch || this.rollbackHolds.has(id) || this.replicaIntegrityHolds.has(id);
+      await writeJsonFile(hostStatePath(id), nextState, { precondition: whileCurrent(current) });
+      this.hostStates.set(id, nextState);
+      this.rollbackHolds.delete(id);
+      if (invalidReason) {
+        this.replicaIntegrityHolds.set(id, { code: 'invalid_post_id', reason: invalidReason, since: new Date().toISOString() });
+        groupProjectRegistry.touch();
+      } else {
+        this.replicaIntegrityHolds.delete(id);
+      }
+      if (hostCleared) {
+        this.hostNotices.set(id, 'Board was cleared on the host.');
+        appLog('core:group-project', 'info', 'Board was cleared on the host; adopted new board incarnation', { meta: { groupProjectId: id, host } });
+        groupProjectRegistry.touch();
+      } else if (hadHold && nextIncarnation && !invalidReason) {
+        groupProjectRegistry.touch();
+      }
       await this.markSynced(id, current);
-      this.emit({ groupProjectId: id, seq: snapshot.seq, part: 'record', ...(departed.length && { departed }) });
+      this.emit({ groupProjectId: id, seq: snapshot.seq, part: 'record', ...(hostCleared && { cleared: true as const }), ...(departed.length && { departed }) });
+      if (invalidReason) return;
       // Each post that arrived is announced as the host's change, so this computer tells its own
       // members (#3362). Not on a first copy: its history isn't news.
-      const arrived = previous > 0
-        ? [...new Set(snapshot.board.messages.map((m) => m.seq ?? 0).filter((n) => n > previous))].sort((x, y) => x - y)
-        : [];
+      const arrived = hostCleared
+        ? [...new Set(snapshot.board.messages.map((m) => m.seq ?? 0).filter((n) => n > 0))].sort((x, y) => x - y)
+        : previous > 0
+          ? [...new Set(snapshot.board.messages.map((m) => m.seq ?? 0).filter((n) => n > previous))].sort((x, y) => x - y)
+          : [];
       for (const seqArrived of arrived) this.emit({ groupProjectId: id, seq: seqArrived, part: 'board' });
       if (arrived.length === 0) this.emit({ groupProjectId: id, seq: snapshot.seq, part: 'board' });
     });
@@ -2860,7 +3173,10 @@ class GroupProjectHostService {
       await groupProjectRegistry.delete(id, current);
       fence();
       await groupProjectRegistry.flush();
-      this.seqs.delete(id);
+      this.hostStates.delete(id);
+      this.rollbackHolds.delete(id);
+      this.replicaIntegrityHolds.delete(id);
+      this.hostNotices.delete(id);
       fence();
       // And again inside, after its own wait, right before the folder is removed.
       await destroyBulletinBoard(id, { current });
@@ -2917,17 +3233,20 @@ class GroupProjectHostService {
     for (const project of await groupProjectRegistry.list()) {
       if (this.isReplica(project) || project.scope?.reach !== 'network') continue;
       const snapshot = await this.run(project.id, async (): Promise<ReplicaSnapshot | null> => {
-        const seq = await this.seqOf(project.id);
+        const hostState = await this.ensureHostIncarnationLocked(project.id);
+        const seq = hostState.seq;
         const known = request.known[project.id];
-        if (known === seq) return null;
+        if (known !== undefined && known > 0 && known === seq) return null;
         const since = known !== undefined && known < seq ? known : 0;
         const membership = await readMembershipFile(project.id, self);
         const board = await getBulletinBoard(project.id).replicaSince(since);
         const view = await this.view(project);
-        const { network: _network, hostName: _hostName, ...record } = view;
+        const { network: _network, hostName: _hostName, deliveryHold: _deliveryHold, hostNotice: _hostNotice, ...record } = view;
         return {
           record: { ...record, host: { machine: self }, seq, ...(await this.scopeProjectKeyOf(project)) },
-          seq, membership, board,
+          seq,
+          ...(hostState.boardIncarnation !== undefined && { boardIncarnation: hostState.boardIncarnation }),
+          membership, board,
         };
       });
       if (snapshot) projects.push(snapshot);
@@ -3377,12 +3696,18 @@ class GroupProjectHostService {
   /** For testing: forget cached state (files are untouched). */
   _resetForTesting(): void {
     this.queues.clear();
-    this.seqs.clear();
+    this.hostStates.clear();
+    this.rollbackHolds.clear();
+    this.replicaIntegrityHolds.clear();
+    this.hostNotices.clear();
     this.admissionBatches.clear();
     this.tombstones = null;
     this.reconciled = null;
     this.listeners.clear();
     this.memberResolver = null;
+    this.deliveryMemberResolver = null;
+    this.deliveryHoldProvider = null;
+    this.membershipInventoryListeners.clear();
     this.link = null;
     this.remoteWriteGate = null;
     this.outbox = null;

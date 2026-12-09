@@ -4,7 +4,7 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { ChatEventDraft } from '../../../shared/chat/events';
-import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/chat/runtime';
+import { isChatNonAdmissionError, type ChatDriverSession, type ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { createAcpChatDriver, type AcpLaunchSpec } from './driver';
 import type { InitializeResponse, SessionConfigOption } from './protocol';
 import { ScriptedAcpAgent, type ScriptedAgentOptions } from './testing/scripted-agent';
@@ -708,6 +708,106 @@ describe('ACP replacement creation authority', () => {
     const session = await driver.start({ ...START, ...(guarded && { assertAuthorized }) });
     expect(assertAuthorized).toHaveBeenCalledTimes(guarded ? 1 : 0);
     expect(agent.sentRequests('session/new')).toHaveLength(1);
+    await session.close();
+  });
+});
+
+describe('ACP pre-write NonAdmission contract (#5187)', () => {
+  it('wraps pre-write checks in attempt-bound ChatNonAdmissionError and skips onHandoffEntered', async () => {
+    let failBeforeWrite = false;
+    const agent = new ScriptedAcpAgent({ initialize: { ...FULL_INIT, agentCapabilities: { ...FULL_INIT.agentCapabilities, promptCapabilities: {} } } });
+    const driver = createAcpChatDriver(SPEC, {
+      connect: () => (handlers) => {
+        const inner = agent.connector(handlers);
+        return {
+          ...inner,
+          send(msg, onBeforeWrite) {
+            if (failBeforeWrite && msg.method === 'session/prompt') {
+              throw new Error('stdin not writable');
+            }
+            onBeforeWrite?.();
+            inner.send(msg);
+          },
+        };
+      },
+    });
+    const session = await driver.start(START);
+    const handoff = vi.fn();
+    const expectNonAdmission = async (p: Promise<unknown>, attemptId: string, code: string) => {
+      const err = await p.catch((e) => e);
+      expect(isChatNonAdmissionError(err, attemptId)).toBe(true);
+      expect(err).toMatchObject({ stage: 'before_write', code, attemptId });
+    };
+
+    // Invalid prompt (unsupported image).
+    await expectNonAdmission(
+      session.send([{ type: 'image', mimeType: 'image/png', data: 'AAAA' }], 'prompt', undefined, { attemptId: 'acp-img', onHandoffEntered: handoff }),
+      'acp-img',
+      'invalid_prompt',
+    );
+    expect(handoff).not.toHaveBeenCalled();
+
+    // beforeInput fence throw.
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'fenced' }], 'prompt', () => { throw new Error('authority retired'); }, { attemptId: 'acp-fence', onHandoffEntered: handoff }),
+      'acp-fence',
+      'before_input_refused',
+    );
+    expect(handoff).not.toHaveBeenCalled();
+
+    // Unwritable transport before write line.
+    failBeforeWrite = true;
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'unwritable' }], 'prompt', undefined, { attemptId: 'acp-write', onHandoffEntered: handoff }),
+      'acp-write',
+      'transport_not_writable',
+    );
+    expect(handoff).not.toHaveBeenCalled();
+
+    // Valid send invokes onHandoffEntered strictly at the write line; non-steerable running turn is pre-write refused.
+    failBeforeWrite = false;
+    await session.send([{ type: 'text', text: 'first' }], 'prompt', undefined, { attemptId: 'acp-ok', onHandoffEntered: handoff });
+    expect(handoff).toHaveBeenCalledTimes(1);
+
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'second' }], 'steer', undefined, { attemptId: 'acp-steer', onHandoffEntered: handoff }),
+      'acp-steer',
+      'turn_not_steerable',
+    );
+    expect(handoff).toHaveBeenCalledTimes(1);
+
+    await session.close();
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'closed' }], 'prompt', undefined, { attemptId: 'acp-closed', onHandoffEntered: handoff }),
+      'acp-closed',
+      'session_not_open',
+    );
+    expect(handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps errors thrown after onHandoffEntered ambiguous (not ChatNonAdmissionError)', async () => {
+    const agent = new ScriptedAcpAgent({ initialize: FULL_INIT });
+    const driver = createAcpChatDriver(SPEC, {
+      connect: () => (handlers) => {
+        const inner = agent.connector(handlers);
+        return {
+          ...inner,
+          send(msg, onBeforeWrite) {
+            if (msg.method === 'session/prompt') {
+              onBeforeWrite?.();
+              throw new Error('EPIPE mid-write');
+            }
+            inner.send(msg);
+          },
+        };
+      },
+    });
+    const session = await driver.start(START);
+    const handoff = vi.fn();
+    const err = await session.send([{ type: 'text', text: 'boom' }], 'prompt', undefined, { attemptId: 'acp-epipe', onHandoffEntered: handoff }).catch((e) => e);
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(err).toBeInstanceOf(Error);
+    expect(isChatNonAdmissionError(err)).toBe(false);
     await session.close();
   });
 });

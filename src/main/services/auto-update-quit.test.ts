@@ -54,6 +54,7 @@ vi.mock('child_process', () => ({
 }));
 
 import * as fsp from 'fs/promises';
+import { appLog } from './log-service';
 import { pathExists } from './fs-utils';
 import {
   readPendingUpdateInfo,
@@ -63,9 +64,21 @@ import {
   getStatus,
 } from './auto-update-service';
 
+function fsError(code: string, message = `fs failed at /Users/alice/secret (${code})`): NodeJS.ErrnoException {
+  return Object.assign(new Error(message), { code });
+}
+
+function oddError(code: unknown): NodeJS.ErrnoException {
+  return Object.assign(new Error('fs failed at /Users/alice/secret/pending-update-info.json'), { code: code as string | undefined });
+}
+
 describe('auto-update-service: pending update info', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(fsp.writeFile).mockReset();
+    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
+    vi.mocked(fsp.unlink).mockReset();
+    vi.mocked(fsp.unlink).mockResolvedValue(undefined);
   });
 
   describe('readPendingUpdateInfo', () => {
@@ -108,14 +121,54 @@ describe('auto-update-service: pending update info', () => {
       );
     });
 
-    it('does not throw when write fails', async () => {
-      vi.mocked(fsp.writeFile).mockRejectedValue(new Error('EPERM'));
+    it('does not throw when write fails and warns once with bounded metadata', async () => {
+      vi.mocked(fsp.writeFile).mockRejectedValue(fsError('EPERM'));
       await expect(writePendingUpdateInfo({
         version: '0.26.0',
         downloadPath: '/tmp/x.zip',
         releaseNotes: null,
         releaseMessage: null,
-      })).resolves.not.toThrow();
+      })).resolves.toBeUndefined();
+      expect(vi.mocked(appLog).mock.calls).toEqual([
+        ['update:restore', 'warn', 'Could not persist pending update info', {
+          meta: { op: 'pending-update-info-write', code: 'EPERM' },
+        }],
+      ]);
+    });
+
+    it('warns on ENOENT write failures and preserves void return', async () => {
+      vi.mocked(fsp.writeFile).mockRejectedValue(fsError('ENOENT'));
+      await expect(writePendingUpdateInfo({
+        version: '0.26.0',
+        downloadPath: '/tmp/x.zip',
+        releaseNotes: null,
+        releaseMessage: null,
+      })).resolves.toBeUndefined();
+      expect(vi.mocked(appLog).mock.calls).toEqual([
+        ['update:restore', 'warn', 'Could not persist pending update info', {
+          meta: { op: 'pending-update-info-write', code: 'ENOENT' },
+        }],
+      ]);
+    });
+
+    it.each([
+      ['arbitrary string code', 'CUSTOM /Users/alice/secret'],
+      ['lowercase errno', 'eperm'],
+      ['numeric code', 13],
+      ['missing code', undefined],
+    ])('redacts %s to unknown on write failure', async (_label, code) => {
+      vi.mocked(fsp.writeFile).mockRejectedValue(oddError(code));
+      await expect(writePendingUpdateInfo({
+        version: '0.26.0',
+        downloadPath: '/tmp/x.zip',
+        releaseNotes: null,
+        releaseMessage: null,
+      })).resolves.toBeUndefined();
+      expect(vi.mocked(appLog).mock.calls).toEqual([
+        ['update:restore', 'warn', 'Could not persist pending update info', {
+          meta: { op: 'pending-update-info-write', code: 'unknown' },
+        }],
+      ]);
     });
   });
 
@@ -125,11 +178,37 @@ describe('auto-update-service: pending update info', () => {
       expect(fsp.unlink).toHaveBeenCalledWith(
         expect.stringContaining('pending-update-info.json'),
       );
+      expect(appLog).not.toHaveBeenCalled();
     });
 
-    it('does not throw when file does not exist', async () => {
-      vi.mocked(fsp.unlink).mockRejectedValue(new Error('ENOENT'));
-      await expect(clearPendingUpdateInfo()).resolves.not.toThrow();
+    it.each(['ENOENT', 'ENOTDIR'])('stays silent and does not throw when file is absent (%s)', async (code) => {
+      vi.mocked(fsp.unlink).mockRejectedValue(fsError(code));
+      await expect(clearPendingUpdateInfo()).resolves.toBe(true);
+      expect(appLog).not.toHaveBeenCalled();
+    });
+
+    it('warns once with bounded metadata on non-absence unlink failure and does not throw', async () => {
+      vi.mocked(fsp.unlink).mockRejectedValue(fsError('EACCES'));
+      await expect(clearPendingUpdateInfo()).resolves.toBe(false);
+      expect(vi.mocked(appLog).mock.calls).toEqual([
+        ['update:restore', 'warn', 'Could not remove pending update info', {
+          meta: { op: 'pending-update-info-unlink', code: 'EACCES' },
+        }],
+      ]);
+    });
+
+    it.each([
+      ['arbitrary string code', 'E_SECRET /tmp/pending-update-info.json'],
+      ['numeric code', 42],
+      ['missing code', undefined],
+    ])('redacts %s to unknown on unlink failure', async (_label, code) => {
+      vi.mocked(fsp.unlink).mockRejectedValue(oddError(code));
+      await expect(clearPendingUpdateInfo()).resolves.toBe(false);
+      expect(vi.mocked(appLog).mock.calls).toEqual([
+        ['update:restore', 'warn', 'Could not remove pending update info', {
+          meta: { op: 'pending-update-info-unlink', code: 'unknown' },
+        }],
+      ]);
     });
   });
 });

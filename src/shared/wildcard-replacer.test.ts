@@ -126,7 +126,7 @@ describe('replaceManagedWildcards (#2902)', () => {
   const full: WildcardContext = { ...ctx, sourceControlProvider: 'github', buildCommand: 'cargo build', testCommand: 'cargo test', lintCommand: 'cargo clippy' };
 
   it('fills only @@AgentName, @@StandbyBranch and @@Path', () => {
-    expect(MANAGED_WILDCARDS).toEqual(['AgentName', 'StandbyBranch', 'Path']);
+    expect(MANAGED_WILDCARDS).toEqual(['AgentName', 'StandbyBranch', 'Path', 'ScratchPath']);
     expect(replaceManagedWildcards('@@AgentName on @@StandbyBranch at @@Path', full)).toBe(
       'bold-falcon on bold-falcon/standby at .clubhouse/agents/bold-falcon/',
     );

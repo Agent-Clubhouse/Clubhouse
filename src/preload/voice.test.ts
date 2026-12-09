@@ -50,3 +50,19 @@ describe('voice.onTranscriptChanged', () => {
     expect(listeners.has(IPC.VOICE.TRANSCRIPT_CHANGED)).toBe(false);
   });
 });
+
+describe('voice.onSessionEnding', () => {
+  it('passes on a sessionId, drops anything malformed, and stops on off()', () => {
+    const heard = vi.fn();
+    const off = voice.voice.onSessionEnding(heard);
+    const emit = (payload: unknown) => listeners.get(IPC.VOICE.SESSION_ENDING)?.({}, payload);
+    emit({ sessionId: 'live_1' });
+    emit({ sessionId: '' });
+    emit({ sessionId: 'live_1', extra: true });
+    emit('live_1');
+    emit(null);
+    expect(heard.mock.calls).toEqual([[{ sessionId: 'live_1' }]]);
+    off();
+    expect(listeners.has(IPC.VOICE.SESSION_ENDING)).toBe(false);
+  });
+});

@@ -25,6 +25,13 @@
  * a header, and nothing the caller sends can pick an endpoint, a key or a
  * backend.
  *
+ * Hanging up by voice works as on desktop (voice/voice-end-call.ts): the
+ * caller is told the goodbye has begun (voice.ending), and the call ends
+ * when its heartbeat reports the goodbye played (playbackDrained), no
+ * sooner than the grace floor and no later than the cap. Once the goodbye
+ * has begun the hang-up stands: the call can't be resumed, and a backend
+ * drop ends it as hangup.
+ *
  * Controls, each tested in annex-voice-broker.test.ts:
  *
  * - every call authorizes the caller (pairing and voice grant) first;
@@ -66,12 +73,22 @@ import { selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
 import { createDispatcherPort, type VoiceDispatcherPort } from './voice/dispatcher-port';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
+import { VoiceEndCall } from './voice/voice-end-call';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
 import { isVoiceSessionBusy, setOtherVoiceBusy } from './voice/voice-busy';
 import { voiceInstructions } from './voice/voice-instructions';
 import { isVoiceCallReserved, isVoiceSampleReserved, reserveVoiceCall } from './voice/voice-reservation';
 
 const NS = 'voice:broker';
+
+/**
+ * D1(a): decline paired-device (phone) calls cleanly while a desktop-only
+ * data-channel backend (e.g. Azure Voice Live) is selected — availability
+ * reports enabled: false using an existing wire reason, and start() fails
+ * closed before any credential or backend call. Flip this constant (+ tests)
+ * if paired-device policy changes later.
+ */
+const ALLOW_PAIRED_DATA_CHANNEL_BACKENDS = false;
 
 /** Limits. Every one is a constant here and can be set for tests. */
 export interface VoiceBrokerLimits {
@@ -112,6 +129,13 @@ export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
   silenceMs: VOICE_BROKER_SILENCE_MS,
   cleanupMs: 5_000,
 });
+
+/** The part of the Dispatcher bridge the broker uses. */
+interface BrokerBridge {
+  stop(): Promise<void>;
+  /** Requests still waiting on their answer: a hang-up asks first while there are any. */
+  readonly pending?: readonly string[];
+}
 
 export interface AnnexVoiceBrokerDeps {
   /**
@@ -159,7 +183,11 @@ export interface AnnexVoiceBrokerDeps {
    * its side. So a broker call and a billed sample never run at once.
    */
   reservation?: { reserveCall(): (() => void) | null; callReserved(): boolean; sampleReserved(): boolean };
-  createBridge?: (session: VoiceBackendSession, port: VoiceDispatcherPort, backend: VoiceBackend) => { stop(): Promise<void> };
+  createBridge?: (
+    session: VoiceBackendSession, port: VoiceDispatcherPort, backend: VoiceBackend,
+    /** The bridge offers every delegation here first; true means it was a hang-up and goes no further. */
+    endCall: (delegationId: string, request: string) => boolean,
+  ) => BrokerBridge;
   usage?: VoiceUsageDeps;
   /** Wall-clock milliseconds. */
   now?: () => number;
@@ -188,7 +216,8 @@ export interface AnnexVoiceBroker {
    * on its paired event connection. Not a route of its own, and never
    * answered: a malformed frame, an unknown or ended session, another
    * device's or pairing's session, or a seq not above the last one is
-   * silently ignored.
+   * silently ignored. With playbackDrained, it also ends a call that is
+   * saying goodbye.
    */
   heartbeat(caller: VoiceBrokerCaller, frame: unknown): void;
   /** The device was unpaired, revoked or re-paired: its calls end and can't be resumed. */
@@ -221,7 +250,9 @@ interface Call {
   session: VoiceBackendSession | null;
   /** While starting: the backend session made so far, so dispose can close it if the start never finishes. */
   pendingSession: VoiceBackendSession | null;
-  bridge: { stop(): Promise<void> } | null;
+  bridge: BrokerBridge | null;
+  /** This call's hang-up by voice, once live. */
+  endCall: VoiceEndCall | null;
   meter: VoiceUsageMeter | null;
   lifetimeTimer: unknown;
   offs: Array<() => void>;
@@ -388,8 +419,16 @@ function cut(text: string, max: number): string {
  * A paired device's call bridge: what the backend can do, and nothing else. It has no consent
  * arbiter, so a call from a paired device never takes voice approvals or answers a Needs-you item.
  */
-export function brokerBridgeOptions(backend: Pick<VoiceBackend, 'info'>): { supportsAnnounce: boolean; supportsCancelSpeech: boolean } {
-  return { supportsAnnounce: backend.info.supportsAnnounce, supportsCancelSpeech: backend.info.supportsCancelSpeech };
+export function brokerBridgeOptions(backend: Pick<VoiceBackend, 'info'>): {
+  supportsAnnounce: boolean;
+  supportsCancelSpeech: boolean;
+  neutralHostLabel: string;
+} {
+  return {
+    supportsAnnounce: backend.info.supportsAnnounce,
+    supportsCancelSpeech: backend.info.supportsCancelSpeech,
+    neutralHostLabel: 'your other computer',
+  };
 }
 
 export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBroker {
@@ -429,7 +468,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const redact = deps.redact ?? redactSecretValues;
   /** Signs transcript cursors. New each launch, so a cursor never outlives the process. */
   const cursorKey = randomBytes(32);
-  const createBridge = deps.createBridge ?? ((session, port, backend) => new VoiceDispatcherBridge(session, port, brokerBridgeOptions(backend)));
+  const createBridge = deps.createBridge ?? ((session, port, backend, endCall) => new VoiceDispatcherBridge(session, port, { ...brokerBridgeOptions(backend), endCall }));
 
   /** Every call not yet forgotten: starting, live, or ended within the resume window. */
   const calls = new Map<string, Call>();
@@ -550,9 +589,21 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     await Promise.all(active().filter(which).map((call) => end(call, reason, cancelCode)));
   }
 
-  /** Why live calls can't go on, or null. */
-  function hostRefusal(): VoiceBrokerRefusalCode | null {
+  /**
+   * Why calls can't go on, or null.
+   * `checkProvider` is enabled only for new/in-flight starts (start() and stillWanted()),
+   * NOT in recheck(), so switching the host's settings to Azure mid-call never revokes an
+   * already-live paired GPT-Live call (#5273).
+   */
+  function hostRefusal({ checkProvider = false }: { checkProvider?: boolean } = {}): VoiceBrokerRefusalCode | null {
     if (!callsAllowed()) return 'voice_off';
+    if (checkProvider) {
+      // D1(a): desktop-only data-channel backends (Azure Voice Live) fail closed before key or credential checks.
+      // If selecting the backend throws, let start()'s failStart path handle and log it cleanly.
+      let backend: VoiceBackend | null = null;
+      try { backend = deps.backend ?? selectedVoiceBackend(); } catch { /* telemetry-exempt: handled in start() failStart. */ }
+      if (backend && !ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) return 'failed';
+    }
     if (!hasKey()) return 'key_missing';
     if (!portFor().available()) return 'dispatcher_off';
     return null;
@@ -633,8 +684,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (old.chainDepth >= limits.resumesPerChain) return { code: 'resume_refused', reason: 'chain_cap' };
     // Past the window (or the chain's lifetime cap), it has expired. An ended call is forgotten after the window too.
     if (now() >= old.deadline || (old.state === 'ended' && now() - old.endedAt > limits.resumeWindowMs)) return { code: 'session_gone', reason: 'expired' };
-    // Only a call that dropped can be picked up again: not one hung up, capped or revoked.
-    if (old.state === 'ended' && old.endReason !== 'provider_error') return { code: 'session_gone' };
+    // Only a call that dropped can be picked up again: not one hung up (or saying goodbye), capped or revoked.
+    if (old.endCall?.isEnding || (old.state === 'ended' && old.endReason !== 'provider_error')) return { code: 'session_gone' };
     return old;
   }
 
@@ -645,7 +696,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const parsed = parseStart(body);
     if (typeof parsed === 'string') return voiceBrokerRefusal(parsed);
     if (parsed.disclosureVersion !== VOICE_DISCLOSURE_VERSION) return voiceBrokerRefusal('disclosure_required');
-    const host = hostRefusal();
+    const host = hostRefusal({ checkProvider: true });
     if (host) return voiceBrokerRefusal(host);
     if (usedClientIds.get(caller.deviceId)?.has(parsed.clientSessionId)) return voiceBrokerRefusal('replayed');
 
@@ -683,6 +734,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       session: null,
       pendingSession: null,
       bridge: null,
+      endCall: null,
       meter: null,
       lifetimeTimer: null,
       offs: [],
@@ -751,11 +803,15 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       if (call.cancelled) throw new Refused(call.cancelled);
       const denied = authorize(call.caller);
       if (denied) throw new Refused(denied);
-      const host = hostRefusal();
+      const host = hostRefusal({ checkProvider: true });
       if (host) throw new Refused(host);
+      // The person hung up by voice while this resume was starting: it doesn't bring the call back.
+      if (old?.endCall?.isEnding) throw new Refused('session_gone');
     };
     try {
       backend = deps.backend ?? selectedVoiceBackend();
+      // D1(a): fail closed before create() so no Azure credential or network call is ever attempted.
+      if (!ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) throw new Refused('failed');
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: brokerInstructions(voiceInstructions(backend.info), dispatcherName()),
@@ -787,7 +843,19 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       call.session = live;
       call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, deps.usage);
       call.meter.start();
-      call.bridge = createBridge(live, port, liveBackend);
+      // As on desktop: it can only end this call and speak on the delegation, never send or answer anything.
+      const endCall = new VoiceEndCall(live, {
+        pendingRequests: () => call.bridge?.pending?.length ?? 0,
+        waitingOnPerson: () => port.waitingOnPerson() !== null,
+        end: () => { void end(call, 'hangup'); },
+        onGoodbyeStarted: () => { if (call.state === 'live') send(call, { type: 'voice.ending', sessionId: call.id }); },
+        setTimer,
+        clearTimer,
+      });
+      call.endCall = endCall;
+      // Every ending stops it, so a late or stray playbackDrained does nothing.
+      call.offs.push(() => endCall.stop());
+      call.bridge = createBridge(live, port, liveBackend, (id, request) => endCall.delegated(id, request));
       call.logged = deps.callLog.begin(call.id, { owner: call.caller, chainId: call.chainId, startedAt: new Date(now()).toISOString() })
         .catch(logFailure('Voice call log not started'));
       call.offs.push(live.onEvent((event) => {
@@ -808,14 +876,29 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
           send(call, { type: 'voice.mode', sessionId: call.id, mode: event.mode === 'standby' ? 'standby' : 'active' });
         }
       }));
-      call.offs.push(live.onClosed((closed) => { void end(call, endReasonOfBackend(closed.reason)); }));
-      // Tell the phone when the Dispatcher asks a person: the agent's id only, never what it asks. A person answers.
+      // A drop during the goodbye is still the person's hang-up, so it isn't resumable.
+      call.offs.push(live.onClosed((closed) => { void end(call, endCall.isEnding ? 'hangup' : endReasonOfBackend(closed.reason)); }));
+      // Tell the caller when the Dispatcher asks a person (agentId only) and clear the banner
+      // when that request resolves, cancels, or its turn/session stops (#5270).
+      const attentionAgents = new Set<string>();
       call.offs.push(port.onDispatcherEvent((event) => {
         if (call.state !== 'live') return;
-        if (event.type !== 'permission_request' && event.type !== 'question') return;
         const agentId = (event as { agentId?: unknown }).agentId;
-        if (typeof agentId === 'string' && agentId.length > 0 && agentId.length <= 256) {
+        if (typeof agentId !== 'string' || agentId.length === 0 || agentId.length > 256) return;
+        if (event.type === 'permission_request' || event.type === 'question') {
+          attentionAgents.add(agentId);
           send(call, { type: 'voice.attention', sessionId: call.id, kind: 'approval', agentId });
+          return;
+        }
+        const clearedByEvent =
+          event.type === 'permission_resolved'
+          || event.type === 'question_resolved'
+          || event.type === 'turn_ended'
+          || event.type === 'session_ended'
+          || (event.type === 'session_state' && (event.data.state === 'sleeping' || event.data.state === 'error' || event.data.state === 'idle'));
+        if (clearedByEvent && attentionAgents.has(agentId) && port.waitingOnPerson() !== 'dispatcher') {
+          attentionAgents.delete(agentId);
+          send(call, { type: 'voice.attention', sessionId: call.id, kind: 'cleared', agentId });
         }
       }));
     } catch (err) {
@@ -967,13 +1050,17 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const voiceOn = voiceEnabled();
     const pairedCalls = callsAllowed();
     const keyFound = hasKey();
+    const backend = deps.backend ?? selectedVoiceBackend();
+    // D1(a): desktop-only data-channel backends are declined with no new wire reason enum value.
+    const pairedSupported = ALLOW_PAIRED_DATA_CHANNEL_BACKENDS || !backend.info.requiresDataChannel;
     const reasons: VoiceBrokerUnavailableReason[] = [];
     if (!voiceOn) reasons.push('voice_off');
-    else if (!pairedCalls) reasons.push('calls_from_devices_off');
-    if (!keyFound) reasons.push('key_missing');
+    else if (!pairedCalls || !pairedSupported) reasons.push('calls_from_devices_off');
+    // Only report key_missing when the selected provider supports paired calls (an Azure host without OPENAI_API_KEY
+    // is unavailable because of its provider, not a missing OpenAI key).
+    if (pairedSupported && !keyFound) reasons.push('key_missing');
     if (!portFor().available()) reasons.push('dispatcher_off');
     if (!allowed) reasons.push('not_allowed');
-    const backend = deps.backend ?? selectedVoiceBackend();
     return {
       status: 200,
       body: {
@@ -981,7 +1068,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         voice: {
           enabled: reasons.length === 0,
           provider: backend.info.label,
-          providerAvailable: keyFound,
+          providerAvailable: keyFound && pairedSupported,
           allowPairedCalls: pairedCalls,
           disclosureVersion: VOICE_DISCLOSURE_VERSION,
           reasons,
@@ -999,6 +1086,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (frame.seq <= call.lastSeq) return;
     call.lastSeq = frame.seq;
     call.lastPing = now();
+    // VoiceEndCall takes it only while saying goodbye, once. A starting call has none yet.
+    if (frame.playbackDrained) call.endCall?.playbackDrained();
   }
 
   async function onDeviceRevoked(deviceId: string): Promise<void> {

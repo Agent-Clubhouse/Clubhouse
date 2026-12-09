@@ -29,6 +29,14 @@ import {
 export const CODEX_RPC_METHOD_NOT_FOUND = -32601;
 export const CODEX_RPC_INTERNAL_ERROR = -32603;
 
+/** Thrown before any RPC write when steer/interrupt targets a thread with no active turn. */
+export class NoActiveCodexTurnError extends Error {
+  constructor(readonly threadId: string, operation: 'steer' | 'interrupt' = 'steer') {
+    super(`No active Codex turn to ${operation} on thread ${threadId}`);
+    this.name = 'NoActiveCodexTurnError';
+  }
+}
+
 export interface CodexAppServerClientOpts
   extends Omit<BaseRpcOpts, 'onNotification' | 'onServerRequest'> {
   clientInfo?: ClientInfo;
@@ -154,8 +162,11 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
    * thread's active turn here rather than waiting for turn/started; until then
    * a steer would start a second turn and an interrupt would find nothing.
    */
-  async turnStart(params: TurnStartParams, beforeInput?: () => void) {
-    const result = await (beforeInput ? this.request('turn/start', params, { beforeWrite: beforeInput }) : this.request('turn/start', params));
+  async turnStart(params: TurnStartParams, beforeInput?: () => void, onHandoffEntered?: () => void) {
+    const rpcOptions = (beforeInput || onHandoffEntered)
+      ? { ...(beforeInput && { beforeWrite: beforeInput }), ...(onHandoffEntered && { onHandoffEntered }) }
+      : undefined;
+    const result = await (rpcOptions ? this.request('turn/start', params, rpcOptions) : this.request('turn/start', params));
     const turn = result?.turn;
     if (turn?.status === 'inProgress' && this.completedTurns.get(params.threadId) !== turn.id) {
       this.activeTurns.set(params.threadId, turn.id);
@@ -167,11 +178,16 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
    * Add input to the thread's in-progress turn. Codex rejects the steer when
    * `expectedTurnId` isn't the active turn; it defaults to the tracked one.
    */
-  turnSteer(threadId: string, input: UserInput[], expectedTurnId = this.activeTurns.get(threadId), beforeInput?: () => void) {
+  turnSteer(threadId: string, input: UserInput[], expectedTurnId = this.activeTurns.get(threadId), beforeInput?: () => void, onHandoffEntered?: () => void) {
     if (!expectedTurnId) {
-      return Promise.reject(new Error(`No active Codex turn to steer on thread ${threadId}`));
+      return Promise.reject(new NoActiveCodexTurnError(threadId, 'steer'));
     }
-    return beforeInput ? this.request('turn/steer', { threadId, input, expectedTurnId }, { beforeWrite: beforeInput }) : this.request('turn/steer', { threadId, input, expectedTurnId });
+    const rpcOptions = (beforeInput || onHandoffEntered)
+      ? { ...(beforeInput && { beforeWrite: beforeInput }), ...(onHandoffEntered && { onHandoffEntered }) }
+      : undefined;
+    return rpcOptions
+      ? this.request('turn/steer', { threadId, input, expectedTurnId }, rpcOptions)
+      : this.request('turn/steer', { threadId, input, expectedTurnId });
   }
 
   /** Interrupt a turn; defaults to the thread's tracked active turn. */
@@ -203,8 +219,8 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
   /** Send an untyped request. Rejects with RpcError on an error response, or after the timeout. */
   requestRaw(method: string, params?: unknown, options?: RpcRequestOptions): Promise<unknown> {
     // Nothing would carry it: fail now rather than wait out the RPC timeout for a reply that cannot come.
-    if (this.proc && (!this.alive || this.proc.stdin?.writable === false)) {
-      return Promise.reject(new ProcessExitedError(this.proc.exitCode ?? null, this.proc.signalCode ?? null));
+    if (!this.proc || !this.alive || !this.proc.stdin?.writable) {
+      return Promise.reject(new ProcessExitedError(this.proc?.exitCode ?? null, this.proc?.signalCode ?? null));
     }
     this.logRedactor.remember(params);
     const id = this.nextId++;
@@ -217,6 +233,9 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
     // Method and id only: params carry prompt text and MCP config secrets (#1919).
     this.log('debug', `RPC request → ${method}`, { id, method });
     options?.beforeWrite?.();
+    if (!this.proc || !this.alive || !this.proc.stdin?.writable) {
+      return Promise.reject(new ProcessExitedError(this.proc?.exitCode ?? null, this.proc?.signalCode ?? null));
+    }
 
     return new Promise((resolve, reject) => {
       const timer = timeoutMs === null ? null : setTimeout(() => {
@@ -231,7 +250,13 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
         resolve: (result) => { if (timer) clearTimeout(timer); resolve(result); },
         reject: (err) => { if (timer) clearTimeout(timer); reject(err); },
       });
-      this.send(msg);
+      try {
+        this.sendStrict(msg, options?.onHandoffEntered);
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
