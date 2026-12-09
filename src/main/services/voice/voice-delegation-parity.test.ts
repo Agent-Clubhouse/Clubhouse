@@ -1,0 +1,96 @@
+/**
+ * Both voice backends get the same persona and delegation rules, from one
+ * source (voice-delegation.ts, voice-instructions.ts); only the wire shape
+ * differs (#5368). GPT-Live delegates natively, Azure Voice Live through a
+ * function tool, so Azure's tool and its one tool line must say everything
+ * the shared rules say about delegating.
+ */
+import { createHash } from 'crypto';
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+
+import { GPT_LIVE_DESCRIPTOR, type VoiceBackendInfo } from '../../../shared/voice';
+import { AZURE_DELEGATION_TOOL, AZURE_VOICE_LIVE_FACTS, azureVoiceLiveCallCreate } from './azure-voice-live-backend';
+import { liveCreateBody } from './live-session';
+import {
+  DELEGATED_TOPICS, DELEGATION_SCOPE, DELEGATION_TOOL_CALL_RULE, delegationToolDescription, voiceDelegationTool,
+} from './voice-delegation';
+import { voiceInstructions } from './voice-instructions';
+
+/** Azure's descriptor as a call sees it: the owner fields are not part of what the model is told. */
+const AZURE_INFO: VoiceBackendInfo = { ...GPT_LIVE_DESCRIPTOR, ...AZURE_VOICE_LIVE_FACTS };
+const NAMES = ['Juniper', '', 'Navi'];
+const OFFER = 'v=0';
+
+function gptLiveSent(instructions: string): Record<string, unknown> {
+  return (liveCreateBody(OFFER, { instructions, voice: 'marin', idleTimeoutS: 60 }) as { session: Record<string, unknown> }).session;
+}
+
+function azureSent(instructions: string): Record<string, unknown> {
+  return (azureVoiceLiveCallCreate(OFFER, { instructions, idleTimeoutS: 0 }) as { session: Record<string, unknown> }).session;
+}
+
+describe('one persona and delegation source for every voice backend', () => {
+  it.each(NAMES)('sends both providers the same instructions but for the delegation line (name %j)', (name) => {
+    for (const greeting of [true, false]) {
+      const gpt = gptLiveSent(voiceInstructions(GPT_LIVE_DESCRIPTOR, name, { greeting })).instructions as string;
+      const az = azureSent(voiceInstructions(AZURE_INFO, name, { greeting })).instructions as string;
+      expect(gpt).toContain(GPT_LIVE_DESCRIPTOR.delegationInstruction);
+      expect(az).toContain(AZURE_VOICE_LIVE_FACTS.delegationInstruction);
+      expect(az.replace(AZURE_VOICE_LIVE_FACTS.delegationInstruction, '\0')).toBe(gpt.replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, '\0'));
+      for (const text of [gpt, az]) expect(text).toContain(DELEGATION_SCOPE);
+    }
+  });
+
+  it('defines delegation once per provider, in its own wire shape', () => {
+    const gpt = gptLiveSent('x');
+    const az = azureSent('x');
+    // GPT-Live: built-in client delegation, no tools.
+    expect(gpt.delegation).toEqual({ type: 'client' });
+    expect(gpt).not.toHaveProperty('tools');
+    // Azure: the shared tool, in Voice Live's flat function shape, left to the model's own choice.
+    expect(az.tools).toEqual([{ type: 'function', ...voiceDelegationTool(AZURE_DELEGATION_TOOL) }]);
+    expect(az.tools).toEqual([{
+      type: 'function',
+      name: AZURE_DELEGATION_TOOL,
+      description: delegationToolDescription(),
+      parameters: { type: 'object', properties: {} },
+    }]);
+    expect(az.tool_choice).toBe('auto');
+  });
+
+  it('keeps what GPT-Live is sent byte-identical to before #5368', () => {
+    const parts: string[] = [];
+    for (const name of NAMES) {
+      for (const greeting of [true, false]) {
+        const instructions = voiceInstructions(GPT_LIVE_DESCRIPTOR, name, { greeting });
+        parts.push(instructions, JSON.stringify(liveCreateBody(OFFER, { instructions, voice: 'marin', idleTimeoutS: 60 })));
+      }
+    }
+    expect(createHash('sha256').update(parts.join('\n')).digest('hex')).toBe('0150f7218b2f5c578ea71da1415b05b642a6f42a8e93c76d4879d0f428e8df09');
+  });
+});
+
+describe('regression #5368: Azure is told when to delegate as fully as GPT-Live', () => {
+  // Before: Azure's tool line and tool covered only "their projects, agents or work", had no "when
+  // unsure", and nothing on acting unasked, so the model offered to act and waited to be told to.
+  const tool = (azureSent('x').tools as Array<{ description: string }>)[0];
+
+  it.each([
+    ['the tool line in the instructions', AZURE_VOICE_LIVE_FACTS.delegationInstruction],
+    ['the tool description', tool.description],
+  ])('%s carries the shared rule to act unasked', (_what, text) => {
+    expect(text).toContain(DELEGATION_TOOL_CALL_RULE);
+  });
+
+  it('maps every shared rule about delegating to the tool', () => {
+    expect(AZURE_VOICE_LIVE_FACTS.delegationInstruction).toContain(`every rule here about delegating means calling ${AZURE_DELEGATION_TOOL}`);
+  });
+
+  it('gives the tool the same scope as the instructions', () => {
+    expect(tool.description).toContain(DELEGATED_TOPICS);
+    expect(tool.description).toContain('everything but greetings and small talk');
+    expect(tool.description).toContain('When unsure, call it.');
+  });
+});

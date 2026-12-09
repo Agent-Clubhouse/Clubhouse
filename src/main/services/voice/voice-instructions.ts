@@ -5,6 +5,7 @@
  */
 import type { VoiceBackendInfo } from '../../../shared/voice';
 import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
+import { DELEGATION_SCOPE } from './voice-delegation';
 import { END_CALL_INSTRUCTION } from './voice-end-call';
 
 /** Words that would make the voice speak of itself in the third person. No model-facing string has them. */
@@ -45,7 +46,7 @@ export function voiceInstructions(
     name
       ? `If they ask who you are, say you are ${name}, and you run their coding agents in Clubhouse.`
       : 'If they ask who you are, say you run their coding agents in Clubhouse.',
-    'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
+    DELEGATION_SCOPE,
     info.delegationInstruction,
     'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
     'While it runs, say only "Checking." or "Hold on."',
