@@ -16,6 +16,7 @@ import * as remoteProjectReads from '../../annex-agent-calls';
 import * as remoteSnapshots from './remote-snapshots';
 import { setDispatcherAgent as markDispatcher } from '../dispatcher-gate';
 import * as recipientGrantStore from '../../agent-grants-store';
+import { dropCallApprovalsFor } from '../../grant-requests';
 import { captureFederationInputs, prepareFederationInput, startFederationTurnTracking } from '../../dispatcher-federation-context';
 import { _setLocalWorkStoreForTesting, type LocalWorkFile } from '../../dispatcher-federation-local-work';
 import { publishFromHookEvent, forgetHookTurn } from '../../app-event-bus';
@@ -3897,5 +3898,313 @@ describe('start_helper when the approval setting changes after the control decis
     const result = await callTool('orch', 'start_helper', { name: 'h', task: 't' });
     expect(result.isError).toBe(true);
     expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The Dispatcher's own "agent.create on my helpers" permission: Ask first
+ * asks in Needs you for each start, Allow starts with no prompt, Off starts
+ * nothing. The permission is set through the grant store's reads (spied), as
+ * a person's change through setAgentGrant would leave it.
+ */
+describe('start_helper and the Dispatcher\'s agent.create on my helpers', () => {
+  const HANDS_OFF = { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5 } as const;
+  type RowMode = 'absent' | 'allow' | 'ask' | 'off';
+  /** `absent`: no saved change for the row (its default stands). `allow`: a saved Allow. */
+  const row = { mode: 'absent' as RowMode, revision: 'rev-1', extra: [] as object[], other: [] as object[] };
+  const setRow = (mode: RowMode) => { row.mode = mode; row.revision = `rev-${Math.random()}`; };
+  const rowChange = (mode: 'allow' | 'ask' | 'off') => ({ action: 'agent.create', target: { kind: 'my_helpers' }, mode, by: 'user', at: 't' });
+  let spies: Array<{ mockRestore: () => void }> = [];
+
+  beforeEach(() => {
+    row.mode = 'absent';
+    row.revision = 'rev-1';
+    row.extra = [];
+    row.other = [];
+    markDispatcher('orch', true);
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    spies = [
+      vi.spyOn(recipientGrantStore, 'getAgentGrantChanges').mockImplementation((id: string) => {
+        if (id !== 'orch') return (row.other.length ? { changes: row.other } : undefined) as never;
+        const changes = [...row.extra, ...(row.mode === 'absent' ? [] : [rowChange(row.mode)])];
+        return (changes.length ? { changes } : undefined) as never;
+      }),
+      vi.spyOn(recipientGrantStore, 'getAgentGrantRevision').mockImplementation((id: string) => (id === 'orch' ? row.revision : 'legacy')),
+    ];
+  });
+  afterEach(() => {
+    for (const spy of spies) spy.mockRestore();
+    markDispatcher('orch', false);
+  });
+
+  function holdLaunch() {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reached: () => void = () => undefined;
+    const atHold = new Promise<void>((resolve) => { reached = resolve; });
+    const fallback = mockResolveLaunch.getMockImplementation()!;
+    mockResolveLaunch.mockImplementationOnce(async (...args: unknown[]) => { reached(); await gate; return fallback(...(args as Parameters<typeof fallback>)); });
+    return { atHold, release: () => release() };
+  }
+  const start = () => callTool('orch', 'start_helper', { name: 'h', task: 't' });
+
+  it('steady Allow: one helper, no request', async () => {
+    controllableCreation();
+    const result = await start();
+    expect(result.isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  it('Ask first at the decision: nothing created, one request in Needs you', async () => {
+    setRow('ask');
+    controllableCreation();
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval', control: 'ask-before-start' });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('Off at the decision: refused, nothing created, nothing asked', async () => {
+    setRow('off');
+    controllableCreation();
+    expect((await start()).isError).toBe(true);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  for (const [label, mode] of [['Allow then Ask first', 'ask'], ['Allow then Off', 'off']] as const) {
+    it(`${label} between the decision and the creation: nothing created`, async () => {
+      controllableCreation();
+      const hold = holdLaunch();
+      const call = start();
+      await hold.atHold;
+      expect(mockStartDurableCreation).not.toHaveBeenCalled();
+      setRow(mode);
+      hold.release();
+      const result = await call;
+      expect(mockStartDurableCreation).not.toHaveBeenCalled();
+      if (mode === 'ask') {
+        expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+        expect(listStartRequests()).toHaveLength(1);
+      } else {
+        expect(result.isError).toBe(true);
+        expect(listStartRequests()).toHaveLength(0);
+      }
+    });
+  }
+
+  /** Ask first, a held start, and the person's approval held at its launch resolution while `change` runs. */
+  async function approvedThen(change: () => void) {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    controllableCreation();
+    const hold = holdLaunch();
+    const approving = approveHelperStart(PROJECT, request.requestId);
+    await hold.atHold;
+    change();
+    hold.release();
+    return approving;
+  }
+
+  it('approved under a steady Ask first: exactly one helper', async () => {
+    const outcome = await approvedThen(() => undefined);
+    expect(outcome.ok).toBe(true);
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  it('approved, then the permission is saved again (a new grant revision): refused, nothing created', async () => {
+    const outcome = await approvedThen(() => setRow('ask'));
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('approved, then one-time approvals are dropped (a new approval version): refused, nothing created', async () => {
+    const outcome = await approvedThen(() => dropCallApprovalsFor('orch'));
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('approved, then Off: refused, nothing created', async () => {
+    const outcome = await approvedThen(() => setRow('off'));
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('the permission changed between the request and the answer: refused, nothing created', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    setRow('ask');
+    controllableCreation();
+    expect((await approveHelperStart(PROJECT, request.requestId)).ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  /** The creation held in its preflight, before its first record, while `change` runs. */
+  async function changeDuringPreflight(call: () => Promise<unknown>, change: () => void) {
+    let reached: () => void = () => undefined;
+    const atPreflight = new Promise<void>((resolve) => { reached = resolve; });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    controllableCreation({ preflight: async () => { reached(); await gate; } });
+    const pending = call();
+    await atPreflight;
+    change();
+    release();
+    return pending;
+  }
+
+  it('Allow then Off during the creation preflight: no record', async () => {
+    const result = await changeDuringPreflight(start, () => setRow('off')) as Awaited<ReturnType<typeof start>>;
+    expect(result.isError).toBe(true);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('Allow then Ask first during the creation preflight: no record, asked in Needs you', async () => {
+    const result = await changeDuringPreflight(start, () => setRow('ask')) as Awaited<ReturnType<typeof start>>;
+    expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+    expect(agents.has('helper_h')).toBe(false);
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('approved, then the permission is saved again during the creation preflight: refused, no record', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const outcome = await changeDuringPreflight(() => approveHelperStart(PROJECT, request.requestId), () => setRow('ask')) as { ok: boolean };
+    expect(outcome.ok).toBe(false);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('approved, then Off during the creation preflight: refused, no record', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const outcome = await changeDuringPreflight(() => approveHelperStart(PROJECT, request.requestId), () => setRow('off')) as { ok: boolean };
+    expect(outcome.ok).toBe(false);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('approved under a steady Ask first, with a preflight: one record', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const outcome = await changeDuringPreflight(() => approveHelperStart(PROJECT, request.requestId), () => undefined) as { ok: boolean };
+    expect(outcome.ok).toBe(true);
+    expect(agents.has('helper_h')).toBe(true);
+  });
+
+  // The row only ever adds a restriction to the existing decisions.
+  for (const [mode, expected] of [['absent', 'created'], ['allow', 'created'], ['ask', 'asked'], ['off', 'refused']] as const) {
+    it(`default any-project Allow with the row ${mode}: ${expected}`, async () => {
+      setRow(mode);
+      controllableCreation();
+      const result = await start();
+      expect(mockStartDurableCreation).toHaveBeenCalledTimes(expected === 'created' ? 1 : 0);
+      expect(listStartRequests()).toHaveLength(expected === 'asked' ? 1 : 0);
+      if (expected === 'asked') expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+      else expect(!!result.isError).toBe(expected === 'refused');
+    });
+  }
+
+  it('a broader Deny (agent.create on any project Off) with the row Allow: refused, nothing created or asked', async () => {
+    setRow('allow');
+    row.extra = [{ action: 'agent.create', target: { kind: 'project', project: 'any' }, mode: 'off', by: 'user', at: 't' }];
+    controllableCreation();
+    const result = await start();
+    expect(result.isError).toBe(true);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  it('the existing grant decision refusing still refuses with the row Allow', async () => {
+    const grantCheck = await import('../grant-check');
+    setRow('allow');
+    const decideOriginal = grantCheck.decideGrant;
+    const decide = vi.spyOn(grantCheck, 'decideGrant').mockImplementation((agentId, action, target, read) => (
+      action === 'agent.create' && target.kind === 'agent' && target.relations?.includes('my_helper')
+        ? { outcome: 'refuse', reason: 'no_grant' } : decideOriginal(agentId, action, target, read)));
+    try {
+      controllableCreation();
+      const result = await start();
+      expect(result.isError).toBe(true);
+      expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    } finally { decide.mockRestore(); }
+  });
+
+  it('older defaults without the row and no saved Off: created with no request, as before', async () => {
+    const grantCheck = await import('../grant-check');
+    const original = grantCheck.callerGrants;
+    const legacy = vi.spyOn(grantCheck, 'callerGrants').mockImplementation((id, read) =>
+      original(id, read).filter((g) => !(g.action === 'agent.create' && g.target.kind === 'my_helpers')));
+    try {
+      controllableCreation();
+      const result = await start();
+      expect(result.isError).toBeFalsy();
+      expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+      expect(listStartRequests()).toHaveLength(0);
+    } finally { legacy.mockRestore(); }
+  });
+
+  it('a saved change unrelated to the row (another project): no new prompt, created', async () => {
+    row.extra = [{ action: 'agent.create', target: { kind: 'project', project: { path: '/elsewhere/project' } }, mode: 'ask', by: 'user', at: 't' }];
+    controllableCreation();
+    expect((await start()).isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  it('another agent\'s row Off does not apply to this Dispatcher', async () => {
+    row.other = [rowChange('off')];
+    controllableCreation();
+    expect((await start()).isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  it('this Dispatcher\'s row does not apply to a project orchestrator', async () => {
+    setRow('off');
+    markDispatcher('orch', false);
+    controllableCreation();
+    expect((await start()).isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  it('approved, then one-time approvals dropped during the creation preflight (a concurrent new version): refused, no record', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const outcome = await changeDuringPreflight(() => approveHelperStart(PROJECT, request.requestId), () => dropCallApprovalsFor('orch')) as { ok: boolean };
+    expect(outcome.ok).toBe(false);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('denied at the record fence: no record, no spawn, no request, nothing left half made', async () => {
+    const helpersBefore = [...agents.keys()];
+    const result = await changeDuringPreflight(start, () => setRow('off')) as Awaited<ReturnType<typeof start>>;
+    expect(result.isError).toBe(true);
+    expect([...agents.keys()]).toEqual(helpersBefore);
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  it('the Dispatcher stops during the creation preflight with the row Allow: no record', async () => {
+    const result = await changeDuringPreflight(start, () => agentRegistry.untrack('orch')) as Awaited<ReturnType<typeof start>>;
+    expect(result.isError).toBe(true);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('two concurrent calls and one approval, both answers reaching the record fence: at most one record', async () => {
+    setRow('ask');
+    const [a, b] = await Promise.all([start(), start()]);
+    expect(parse(a)).toMatchObject({ state: 'needs_approval' });
+    expect(parse(b)).toMatchObject({ state: 'needs_approval' });
+    expect(listStartRequests()).toHaveLength(1);
+    const [request] = listStartRequests();
+    controllableCreation({ preflight: async () => { await Promise.resolve(); } });
+    const helpersBefore = [...agents.keys()].filter((id) => id.startsWith('helper_')).length;
+    const answers = await Promise.all([approveHelperStart(PROJECT, request.requestId), approveHelperStart(PROJECT, request.requestId)]);
+    expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
+    expect([...agents.keys()].filter((id) => id.startsWith('helper_')).length - helpersBefore).toBe(1);
   });
 });
