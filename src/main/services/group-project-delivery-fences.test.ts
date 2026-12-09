@@ -7,8 +7,10 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { removeTestTempDir } from '../../../test/temp-dir';
-import { ChatNonAdmissionError, type ActionQueueSettlement, type ActionQueueSettlementMeta } from '../../shared/chat';
+import { ChatNonAdmissionError, MINIMAL_CHAT_CAPABILITIES, type ActionQueueSettlement, type ActionQueueSettlementMeta, type AgentRuntime } from '../../shared/chat';
 import type { GroupProject } from '../../shared/group-project-types';
+import { ChatAgentRuntime } from './agent-runtime/chat-runtime';
+import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
 
 type MockRuntime = {
   kind: 'chat';
@@ -23,7 +25,7 @@ type MockRuntime = {
 const fx = vi.hoisted(() => ({
   home: '',
   alive: new Set<string>(),
-  runtimes: new Map<string, MockRuntime>(),
+  runtimes: new Map<string, MockRuntime | AgentRuntime>(),
   connected: new Set<(agentId: string) => void>(),
   durableConfig: null as { agentConfig: { id: string; name: string; lastSessionId?: string } } | null,
   wakeWired: vi.fn(),
@@ -53,6 +55,11 @@ vi.mock('./agent-grants-store', () => ({
 }));
 vi.mock('./group-project-tool-members', () => ({ groupProjectMentionMembers: async () => [{ address: 'dev', name: 'dev' }] }));
 vi.mock('./group-project-lifecycle', () => ({ isAgentAlive: (id: string) => fx.alive.has(id), setRecordDecidesMembers: vi.fn() }));
+vi.mock('./agent-runtime/chat-transcript', () => ({
+  agentMediaDir: (agentId: string) => path.join(fx.home, 'media', agentId),
+  appendChatEvent: vi.fn(async () => undefined),
+  readChatTranscript: vi.fn(async () => []),
+}));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => fx.runtimes.get(id) }));
 vi.mock('./clubhouse-mcp/connection-events', () => ({
   onAgentMcpConnected: (fn: (agentId: string) => void) => { fx.connected.add(fn); return () => { fx.connected.delete(fn); }; },
@@ -790,5 +797,86 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
       const p0Attempt = attempts.find((a) => a.postIds.includes(p0.id));
       expect(p0Attempt?.postIds).toEqual([p0.id]);
     });
+  });
+
+  it('settles an in-flight drained group notice as uncertain when ChatAgentRuntime.stop() closes the session', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    watchGroupProjectDelivery();
+
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', {
+      ...MINIMAL_CHAT_CAPABILITIES,
+      steer: false,
+      queue: 'client',
+      interrupt: true,
+    });
+    let seqId = 0;
+    const chatRuntime = new ChatAgentRuntime({
+      agentId: 'dev',
+      provider: 'claude-code',
+      driverId: driver.id,
+      cwd: fx.home,
+      level: 'ask',
+      idleTimeoutMs: 0,
+      startSession: (resumeId) => driver.start({
+        agentId: 'dev',
+        provider: 'claude-code',
+        cwd: fx.home,
+        binaryPath: '/bin/claude',
+        level: 'ask',
+        resumeNativeSessionId: resumeId,
+      }),
+      newId: () => `msg-${++seqId}`,
+      now: () => Date.now(),
+      onEnded: () => undefined,
+    });
+    await chatRuntime.start();
+    // Put the real ChatAgentRuntime into an active running turn so group notices queue.
+    driver.last.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
+    await vi.waitFor(() => expect(chatRuntime.getState()).toBe('running'));
+    fx.runtimes.set('dev', chatRuntime);
+    fx.alive.add('dev');
+
+    // Queue a group notice against the busy real ChatAgentRuntime.
+    const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+    const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'queued before stop');
+    await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await vi.waitFor(async () => {
+      const attempts = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'reserved' });
+      expect(attempts.some((a) => a.postIds.includes(p1.id))).toBe(true);
+    });
+    const reservedAttempt = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'reserved' }))[0];
+
+    // Hold the driver's send promise once drain starts, then call runtime.stop() and reject as transport closed.
+    let markDrainEntered!: () => void;
+    const drainEntered = new Promise<void>((resolve) => { markDrainEntered = resolve; });
+    let rejectDrainedSend!: (err: Error) => void;
+    vi.spyOn(driver.last, 'send').mockImplementationOnce(() => {
+      markDrainEntered();
+      return new Promise((_, reject) => { rejectDrainedSend = reject; });
+    });
+
+    driver.last.emit({ type: 'turn_ended', turnId: 'turn-1', data: { stopReason: 'end_turn' } });
+    await drainEntered;
+
+    await chatRuntime.stop();
+    rejectDrainedSend(new Error('transport closed'));
+
+    // Without restarting the process, the orphaned reservation MUST settle to 'uncertain' so explicit retry works!
+    await vi.waitFor(async () => {
+      const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === reservedAttempt.attemptId);
+      expect(rec?.state).toBe('uncertain');
+    });
+
+    // Explicit person retry against a fresh running runtime MUST succeed (never rejected with attempt_not_uncertain).
+    const freshRuntime = makeRuntime('dev', 'idle', 2);
+    const retry = await retryUncertainDeliveryAttempt(gp.id, reservedAttempt.attemptId, { confirmedDuplicateRisk: true });
+    expect(retry.ok).toBe(true);
+    expect(freshRuntime.sendMessage).toHaveBeenCalledTimes(1);
+    const linked = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === retry.attemptId);
+    expect(linked?.retryOfAttemptId).toBe(reservedAttempt.attemptId);
+    expect(linked?.state).toBe('confirmed');
   });
 });

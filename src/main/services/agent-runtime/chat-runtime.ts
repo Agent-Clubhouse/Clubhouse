@@ -266,6 +266,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private readonly queued: QueuedMessage[] = [];
   /** Shifted out of the queue, but still waiting for the pre-prompt hook. */
   private pendingDispatch: QueuedMessage | undefined;
+  /** Queued item whose submit() call is currently in flight (transferred out of pendingDispatch). */
+  private inFlightDispatch: QueuedMessage | undefined;
   private heldWarningTimer: ReturnType<typeof setTimeout> | undefined;
   private queueExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   private lastHeldWarningAt: number | undefined;
@@ -1340,6 +1342,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     this.queued.length = 0;
     this.pendingDispatch = undefined;
+    const inFlight = this.inFlightDispatch;
+    this.inFlightDispatch = undefined;
+    if (inFlight) this.settleQueued(inFlight, 'uncertain');
     for (const item of items) {
       this.logQueueChange('dropped', item, reason);
       this.settleQueued(item, 'dropped');
@@ -1427,6 +1432,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       await this.runBeforePrompt();
       if (this.session !== session) {
         if (this.pendingDispatch === next) this.logQueueChange('dropped', next, this.stopRequested ? 'session_close' : 'replace');
+        this.settleQueued(next, 'dropped');
         return;
       }
       if (this.queueFreezeCount > 0) {
@@ -1441,6 +1447,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         failed = true;
       } else {
         this.pendingDispatch = undefined;
+        this.inFlightDispatch = next;
         this.armQueueExpiry();
         this.logQueueChange('dispatched', next);
         this.pendingTrace = this.pendingTraceAssigned ? undefined : next.trace;
@@ -1474,7 +1481,10 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.pendingTurns.delete(pending);
       this.forgetReserved(pending);
       if (this.pendingTrace === next.trace) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; }
-      if (this.session !== session) return;
+      if (this.session !== session) {
+        this.settleQueued(next, 'uncertain');
+        return;
+      }
       // Like a failed plain send, this one message fails and the session stays (#3103).
       // telemetry-exempt: the user sees the notice; logged locally with the reason.
       this.logQueueChange('dropped', next, 'send_failed');
@@ -1487,6 +1497,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       failed = true;
     } finally {
       if (this.pendingDispatch === next) this.pendingDispatch = undefined;
+      if (this.inFlightDispatch === next) this.inFlightDispatch = undefined;
       this.draining = false;
       this.armQueueExpiry();
       if (accepted) this.resumeReceiptQueue(session);

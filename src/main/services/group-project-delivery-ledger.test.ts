@@ -339,4 +339,21 @@ describe('group-project-delivery-ledger', () => {
     expect(await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' })).toBeUndefined();
     expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-gap' })).toBe(true);
   });
+
+  it('preserves confirmed fence across groups when a second group triggers maxSettled compaction', async () => {
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 1, retentionMs: 60_000 });
+    const recipient = { machineId: MACHINE_A, agentId: 'dev', kind: 'durable' as const };
+
+    const a1 = (await reserveDeliveryAttempt({ groupProjectId: 'gp1', boardIncarnation: INC_A, recipient, postIds: ['p-gp1'], postSeqs: { 'p-gp1': 1 }, runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: a1.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' });
+
+    const a2 = (await reserveDeliveryAttempt({ groupProjectId: 'gp2', boardIncarnation: INC_B, recipient, postIds: ['p-gp2'], postSeqs: { 'p-gp2': 1 }, runtimeGeneration: 1 }))!;
+    await settleDeliveryAttempt({ attemptId: a2.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' });
+
+    // gp1's detailed attempt was evicted by gp2, yet gp1's post MUST remain fenced in-memory and after restart.
+    expect((await listDeliveryAttempts()).some((a) => a.attemptId === a1.attemptId)).toBe(false);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'p-gp1' })).toBe(true);
+    _resetDeliveryLedgerCacheForTesting();
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'p-gp1' })).toBe(true);
+  });
 });
