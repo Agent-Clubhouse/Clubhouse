@@ -10,9 +10,14 @@
  *
  * - `read`, `write`, `rename`: the ledger is as it was (a rename either
  *   happens or doesn't), and no temp file is left.
+ * - `bound`: the batch, or the ledger with it, would hold more than
+ *   `DELIVERY_UNKNOWN_LEDGER_MAX` records. Nothing is written.
  * - `flush`: the rename happened, so the record is in the ledger file and a
  *   read (or a restart) may find it, but the folder entry may not survive a
  *   power loss. The call still fails: nothing is durable until the flush.
+ *   Every call ends with a folder flush, including one whose ids are all
+ *   already in the file, so a retry after a failed flush (or a mark that
+ *   overlapped it) is durable only once a flush has succeeded.
  *   A restart that finds the record replays it as `delivery_unknown`, which is
  *   safe: unknown never reads as delivered and never causes a resend. Use `publishDeliveryUnknown` (shared/chat/queue-state.ts) to tie the
  * two together: it publishes the unknown as non-durable at once, and as
@@ -57,13 +62,19 @@ export interface LedgerIo {
 
 /** The persist failed: nothing new is on disk, so nothing may be published as durable. */
 export class DeliveryUnknownPersistError extends Error {
-  constructor(readonly step: 'read' | 'write' | 'rename' | 'flush', readonly error: unknown) {
+  constructor(readonly step: 'bound' | 'read' | 'write' | 'rename' | 'flush', readonly error: unknown) {
     super(`Delivery-unknown record could not be saved (${step}): ${error instanceof Error ? error.message : String(error)}`);
     this.name = 'DeliveryUnknownPersistError';
   }
 }
 
-/** The most records kept per agent; the oldest go first. */
+/**
+ * The most records an agent's ledger holds. Nothing is ever evicted: a
+ * durable claim stays replayable for as long as the ledger exists. A mark
+ * that would go past this is refused (step `bound`) before anything is
+ * written, so the caller's message stays an unsaved unknown (`durable:
+ * false`): never delivered, never "Not delivered", just not replayed.
+ */
 export const DELIVERY_UNKNOWN_LEDGER_MAX = 1000;
 
 const nodeIo: LedgerIo = {
@@ -133,9 +144,9 @@ function serialized<T>(file: string, task: () => Promise<T>): Promise<T> {
 
 /**
  * Marks `messageIds` delivery-unknown, durably. Resolves with the commit once
- * every record is on disk; rejects with `DeliveryUnknownPersistError` on any
- * I/O failure, leaving the ledger as it was. Ids already marked keep their
- * first record.
+ * every record is on disk and a folder flush after it succeeded; rejects with
+ * `DeliveryUnknownPersistError` otherwise (see `step` above). Ids already
+ * marked keep their first record. The commit names exactly the ids stored.
  */
 export function persistDeliveryUnknown(
   input: { agentId: string; sessionId: string; messageIds: readonly string[]; attemptId?: string },
@@ -144,6 +155,10 @@ export function persistDeliveryUnknown(
   const io = opts.io ?? nodeIo;
   const root = rootOf(opts);
   const file = ledgerFile(root, input.agentId);
+  const ids = [...new Set(input.messageIds)];
+  if (ids.length > DELIVERY_UNKNOWN_LEDGER_MAX) {
+    return Promise.reject(new DeliveryUnknownPersistError('bound', new Error(`${ids.length} ids is more than ${DELIVERY_UNKNOWN_LEDGER_MAX}`)));
+  }
   return serialized(file, async () => {
     let ledger: Ledger;
     try {
@@ -154,11 +169,15 @@ export function persistDeliveryUnknown(
     }
     const known = new Set(ledger.records.map((r) => r.messageId));
     const at = (opts.now ?? Date.now)();
-    const added = [...new Set(input.messageIds)].filter((id) => !known.has(id)).map((messageId): DeliveryUnknownRecord => ({
+    const added = ids.filter((id) => !known.has(id)).map((messageId): DeliveryUnknownRecord => ({
       messageId, sessionId: input.sessionId, at, ...(input.attemptId && { attemptId: input.attemptId }),
     }));
+    if (ledger.records.length + added.length > DELIVERY_UNKNOWN_LEDGER_MAX) {
+      // Never evict: an evicted durable claim would no longer be replayed.
+      throw new DeliveryUnknownPersistError('bound', new Error(`The ledger holds ${ledger.records.length} of ${DELIVERY_UNKNOWN_LEDGER_MAX} records`));
+    }
     if (added.length) {
-      const records = [...ledger.records, ...added].slice(-DELIVERY_UNKNOWN_LEDGER_MAX);
+      const records = [...ledger.records, ...added];
       const temp = `${file}.${process.pid}.tmp`;
       try {
         await io.writeDurable(temp, JSON.stringify({ version: 1, records } satisfies Ledger));
@@ -172,14 +191,16 @@ export function persistDeliveryUnknown(
         await io.unlink(temp).catch((): undefined => undefined);
         throw new DeliveryUnknownPersistError('rename', error);
       }
-      try {
-        await io.syncDirectory(root);
-      } catch (error) {
-        // The record is visible now; it just isn't durable. Fail, and leave it (see above).
-        throw new DeliveryUnknownPersistError('flush', error);
-      }
     }
-    return { durable: true, messageIds: [...new Set(input.messageIds)] };
+    // Always, even when every id was already in the file: an earlier call may have
+    // renamed it in and then failed to flush, and its ids aren't durable until a flush succeeds.
+    try {
+      await io.syncDirectory(root);
+    } catch (error) {
+      // The record is visible now; it just isn't durable. Fail, and leave it (see above).
+      throw new DeliveryUnknownPersistError('flush', error);
+    }
+    return { durable: true, messageIds: ids };
   });
 }
 

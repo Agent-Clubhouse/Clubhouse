@@ -135,11 +135,53 @@ describe('persistDeliveryUnknown (#5187)', () => {
     expect((await readDeliveryUnknown(AGENT, opts())).map((r) => r.messageId).sort()).toEqual(['a', 'b', 'c', 'd']);
   });
 
-  it('keeps the newest records up to its bound', async () => {
-    await mark(Array.from({ length: DELIVERY_UNKNOWN_LEDGER_MAX + 5 }, (_, i) => `m${i}`));
+  it('a retry after a failed flush is durable only once a flush succeeds, even with every id already stored', async () => {
+    await expect(mark(['q1', 'q2'], { io: io({ syncDirectory: new Error('EIO') }) })).rejects.toMatchObject({ step: 'flush' });
+    // The ids are in the file now; a retry whose flush fails again must still fail.
+    const log: string[] = [];
+    await expect(mark(['q1', 'q2'], { io: io({ syncDirectory: new Error('EIO') }, log) })).rejects.toMatchObject({ step: 'flush' });
+    expect(log).toEqual(['mkdir', 'readFile', 'syncDirectory']);
+    await expect(mark(['q1'], { io: io({ syncDirectory: new Error('EIO') }) })).rejects.toMatchObject({ step: 'flush' });
+    // The first retry whose flush succeeds is durable.
+    const ok: string[] = [];
+    expect(await mark(['q2', 'q1'], { io: io({}, ok) })).toEqual({ durable: true, messageIds: ['q2', 'q1'] });
+    expect(ok).toEqual(['mkdir', 'readFile', 'syncDirectory']);
+  });
+
+  it('a mark overlapping one whose flush failed doesn\'t inherit its rename as durable', async () => {
+    const failing = io({ syncDirectory: new Error('EIO') });
+    const results = await Promise.allSettled([mark(['q1'], { io: failing }), mark(['q1'], { io: failing })]);
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+    expect(results.map((r) => (r as PromiseRejectedResult).reason?.step)).toEqual(['flush', 'flush']);
+  });
+
+  it('refuses a batch over the bound before writing anything: it never claims ids it didn\'t store', async () => {
+    await mark(['q0']);
+    const before = fs.readFileSync(ledgerPath(), 'utf-8');
+    const log: string[] = [];
+    const ids = Array.from({ length: DELIVERY_UNKNOWN_LEDGER_MAX + 1 }, (_, i) => `m${i}`);
+    await expect(mark(ids, { io: io({}, log) })).rejects.toMatchObject({ name: 'DeliveryUnknownPersistError', step: 'bound' });
+    expect(log).toEqual([]);
+    expect(fs.readFileSync(ledgerPath(), 'utf-8')).toBe(before);
+    // Duplicates count once: exactly the bound fits an empty ledger.
+    fs.rmSync(ledgerPath());
+    const full = Array.from({ length: DELIVERY_UNKNOWN_LEDGER_MAX }, (_, i) => `m${i}`);
+    expect((await mark([...full, 'm0'])).messageIds).toHaveLength(DELIVERY_UNKNOWN_LEDGER_MAX);
+  });
+
+  it('never evicts: a full ledger refuses new ids, keeps and replays every earlier one, and still confirms them', async () => {
+    const full = Array.from({ length: DELIVERY_UNKNOWN_LEDGER_MAX }, (_, i) => `m${i}`);
+    await mark(full);
+    await expect(mark(['new'])).rejects.toMatchObject({ step: 'bound' });
+    await expect(mark(['m0', 'new'])).rejects.toMatchObject({ step: 'bound' });
     const records = await readDeliveryUnknown(AGENT, opts());
     expect(records).toHaveLength(DELIVERY_UNKNOWN_LEDGER_MAX);
-    expect(records[0].messageId).toBe('m5');
+    expect(records[0].messageId).toBe('m0');
+    // The oldest durable id is still replayed as unknown (never as delivered), and a retry of stored ids is still durable.
+    const replay = await deliveryUnknownReplayFor({ agentId: AGENT, sessionId: 's1' }, opts());
+    expect(replay!.transition).toMatchObject({ status: 'delivery_unknown' });
+    expect(replay!.transition.messageIds).toContain('m0');
+    expect(await mark(['m0'])).toEqual({ durable: true, messageIds: ['m0'] });
   });
 });
 
