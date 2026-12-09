@@ -34,8 +34,10 @@ import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { NeedsYou } from '../../chrome/sidebar/NeedsYou';
 import { useEveryHostNeedsAttention, useLocalNeedsAttention } from '../../chrome/sidebar/useNeedsAttention';
 import { useAgentStatuses } from '../agents/agent-status-store';
+import { CHAT_TRANSCRIPT_TAIL } from '../agents/chat/useChatSession';
 
 const CHAT = 'disp_chat';
+const originalLoadTranscript = useChatStore.getState().loadTranscript;
 const AGENT = { id: CHAT, projectId: DISPATCHER_PROJECT_ID, name: 'Dispatcher', kind: 'durable', status: 'running', color: 'emerald' } as Agent;
 /** A helper in a project, not the Dispatcher. */
 const HELPER = { id: 'helper_1', projectId: 'proj_1', name: 'brave-otter', kind: 'durable', status: 'running', color: 'teal' } as Agent;
@@ -64,6 +66,9 @@ function setPending(list: PendingPermission[], agentId = CHAT) {
   useChatStore.setState((s) => ({
     agents: { ...s.agents, [agentId]: { ...(s.agents[agentId] ?? { ...createChatViewState(agentId), sessionId: 's1' }), pendingPermissions: list, state: list.length ? 'waiting_permission' : 'running' } },
     live: { ...s.live, [agentId]: true },
+    // These seeded fixtures already contain the transcript state they assert.
+    // A successful transcriptHolds read uses this same helper and completes it.
+    loaded: { ...s.loaded, [agentId]: true },
   }));
 }
 
@@ -114,6 +119,9 @@ function install() {
     agents: { [CHAT]: { ...createChatViewState(CHAT), sessionId: 's1' } },
     live: {},
     loaded: { [CHAT]: true },
+    loading: {},
+    partial: {},
+    loadTranscript: originalLoadTranscript,
     respondPermission: respondPermission as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
     answerQuestion: answerQuestion as unknown as ReturnType<typeof useChatStore.getState>['answerQuestion'],
   });
@@ -181,10 +189,11 @@ function remoteWaiting(timestamp: number) {
 
 /** Reading a chat finds the prompt it raised before this window was listening. */
 function transcriptHolds(agentId: string, request: PendingPermission) {
-  const loadTranscript = vi.fn(async (id: string) => {
+  const loadTranscript = vi.fn(async (id: string, _tail?: number) => {
     if (id === agentId) setPending([request], agentId);
   });
   useChatStore.setState({ loadTranscript });
+  return loadTranscript;
 }
 
 function appRequest(requestId: string, createdAt: number): GrantRequest {
@@ -215,17 +224,21 @@ describe('the whole Needs you queue on the call screen', () => {
 
   it("shows another computer's agent that was waiting before the call, answers it by click, and it leaves", async () => {
     remoteWaiting(5);
-    transcriptHolds(REMOTE.id, { ...permission('req_r1'), title: 'Push the branch' });
+    const load = transcriptHolds(REMOTE.id, { ...permission('req_r1'), title: 'Push the branch' });
+    expect(useChatStore.getState().loaded[REMOTE.id]).not.toBe(true);
     await startCall();
     expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-agent-id', REMOTE.id);
     expect(screen.getByTestId('voice-call-approval-project')).toHaveTextContent('docs on Laptop');
     await waitFor(() => expect(card()).toHaveTextContent('Push the branch'));
+    expect(load).toHaveBeenCalledExactlyOnceWith(REMOTE.id, CHAT_TRANSCRIPT_TAIL);
+    expect(useChatStore.getState().loaded[REMOTE.id]).toBe(true);
     expect(respondPermission).not.toHaveBeenCalled();
     fireEvent.click(option('Allow'), { detail: 1 });
     await waitFor(() => expect(respondPermission).toHaveBeenCalledWith(REMOTE.id, 'req_r1', 'allow', undefined));
     // Its computer's next status clears the row.
     act(() => useRemoteProjectStore.setState({ remoteAgentDetailedStatus: {} }));
     expect(screen.queryByTestId('voice-call-approval')).toBeNull();
+    expect(load).toHaveBeenCalledTimes(1);
     expectCallGoesOn();
   });
 
@@ -255,6 +268,12 @@ describe('the whole Needs you queue on the call screen', () => {
   it('has the same entries and count as Needs you, oldest first', async () => {
     useAgentStore.setState({ agentDetailedStatus: { [HELPER.id]: { state: 'needs_permission', message: 'Needs permission', toolName: 'Bash', timestamp: 30 } } });
     remoteWaiting(10);
+    // This ordering fixture has only remote status, with a known empty transcript.
+    // Keep a real remote read outside the scope of the queue-order assertion.
+    useChatStore.setState((s) => ({
+      agents: { ...s.agents, [REMOTE.id]: { ...createChatViewState(REMOTE.id), sessionId: 's1' } },
+      loaded: { ...s.loaded, [REMOTE.id]: true },
+    }));
     useGrantRequestStore.setState({ requests: { app1: appRequest('app1', 20) } });
     render(<Rail />);
     await startCall();
