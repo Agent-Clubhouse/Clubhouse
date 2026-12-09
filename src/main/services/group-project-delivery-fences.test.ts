@@ -256,10 +256,16 @@ describe('pre-send durable reservation', () => {
       return { content: [{ type: 'text', text: JSON.stringify({ status: 'woken', messageDelivered: false }) }], isError: false };
     });
 
+    const readSpy = vi.spyOn(groupProjectHost, 'readRecentBySeq');
+    const readsBefore = readSpy.mock.calls.length;
     const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
     const generalPost = await groupProjectHost.post(gp.id, 'qa', 'general', 'context');
     const directPost = await groupProjectHost.post(gp.id, 'qa', 'inbox-dev', 'please check');
+    // System post acts as a FIFO barrier on the delivery changes chain so BOTH posts are in state.window before advancing.
+    await groupProjectHost.post(gp.id, 'system', 'system', 'sync-barrier');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+    await vi.waitFor(() => expect(readSpy.mock.calls.length).toBeGreaterThanOrEqual(readsBefore + 3));
+    readSpy.mockRestore();
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
     await vi.waitFor(() => expect(fx.wakeWired).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(reservedBeforeWake).toBeDefined());
