@@ -528,7 +528,7 @@ export function registerVoiceHandlers(): void {
     },
     IPC.VOICE.SAVE_CHOICE,
   ));
-  // Non-secret Azure Foundry resource endpoint only; refused (writes nothing) unless both flags are on.
+  // Non-secret Azure Foundry resource endpoint and optional tenant ID only; refused (writes nothing) unless both flags are on.
   ipcMain.handle(IPC.VOICE.SAVE_AZURE_CONFIG, withHostValidatedArgs(
     [objectArg<VoiceAzureConfigUpdate>({
       validate: (value, argName) => {
@@ -537,7 +537,9 @@ export function registerVoiceHandlers(): void {
     })],
     async (_event, update): Promise<VoiceSettingsState> => {
       preparedConsent.clear();
-      return (await voiceBackends()).saveAzureVoiceSettingsConfig({ endpoint: update.endpoint });
+      return (await voiceBackends()).saveAzureVoiceSettingsConfig(
+        update.tenantId === undefined ? { endpoint: update.endpoint } : { endpoint: update.endpoint, tenantId: update.tenantId },
+      );
     },
     IPC.VOICE.SAVE_AZURE_CONFIG,
   ));

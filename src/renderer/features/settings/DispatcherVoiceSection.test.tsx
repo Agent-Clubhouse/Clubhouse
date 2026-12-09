@@ -382,7 +382,34 @@ describe('DispatcherVoiceSection', () => {
     // Valid custom-subdomain https endpoint saves through IPC.
     fireEvent.change(screen.getByLabelText('Foundry resource endpoint'), { target: { value: 'https://sample-res.cognitiveservices.azure.com' } });
     fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
-    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: 'https://sample-res.cognitiveservices.azure.com' }));
+    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: 'https://sample-res.cognitiveservices.azure.com', tenantId: '' }));
+  });
+
+  it('saves an optional Azure tenant ID, refuses a non-GUID, and names it in the sign-in command', async () => {
+    const tenant = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const azure: VoiceProviderStatus = {
+      id: 'azure-voice-live', label: 'Azure Voice Live', provider: 'Microsoft Azure', pricingMode: 'token', activePerMin: null,
+      keySource: { source: 'entra', command: 'az login' }, key: 'missing', voices: [{ id: 'en-US-AvaNeural' }],
+      defaultVoice: 'en-US-AvaNeural', voice: 'en-US-AvaNeural', azureEndpoint: 'https://sample-res.services.ai.azure.com',
+      azureAuthStatus: 'sign_in_required', needsConfig: false,
+    };
+    const state: VoiceSettingsState = { enabled: true, disclosureAccepted: true, provider: 'azure-voice-live', providers: [azure] };
+    getSettings.mockResolvedValue(state);
+    saveAzureConfig.mockResolvedValue({ ...state, providers: [{ ...azure, azureTenantId: tenant }] });
+    render(<DispatcherVoiceSection name="Navi" />);
+    const input = await screen.findByLabelText('Tenant ID (optional)');
+    expect(screen.getByTestId('voice-unavailable')).toHaveTextContent('Sign in to Azure with az login in your terminal');
+
+    fireEvent.change(input, { target: { value: 'contoso.onmicrosoft.com' } });
+    fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
+    expect(await screen.findByTestId('voice-azure-config-error')).toHaveTextContent(/tenant ID as a GUID/);
+    expect(saveAzureConfig).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: ` ${tenant.toUpperCase()} ` } });
+    fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
+    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: azure.azureEndpoint, tenantId: tenant }));
+    await waitFor(() => expect(screen.getByTestId('voice-unavailable')).toHaveTextContent(`az login --tenant ${tenant}`));
+    expect(input).toHaveValue(tenant);
   });
 
   it('shows distinct Azure CLI not found state vs sign in with az login', async () => {

@@ -3,14 +3,15 @@
  * `https://ai.azure.com/.default`) from the person's existing Azure CLI
  * sign-in:
  *   `az account get-access-token --scope https://ai.azure.com/.default --output json`
+ * plus `--tenant <guid>` when the person set a tenant ID. Never `az account set`.
  *
  * Binary & environment resolution:
  * - Reuses Clubhouse's existing CLI binary finder (`findBinaryInPath`) and
  *   login-shell environment (`getShellEnvironment`) so Finder/Dock-launched
  *   macOS apps find Homebrew / user-installed `az`.
  * - Reuses `resolveProcessLaunch(..., { allowBatch: true })` so Windows
- *   `az.cmd` launches safely through System32 `cmd.exe` with FIXED args only
- *   (zero user input in argv).
+ *   `az.cmd` launches safely through System32 `cmd.exe`. Args are fixed; the one
+ *   variable is the tenant ID, passed only after it is checked to be a GUID.
  * - Single fixed scope (`https://ai.azure.com/.default`): no hostname-derived
  *   scope and no dual-audience retry.
  *
@@ -23,7 +24,7 @@
  */
 import { execFile } from 'node:child_process';
 import * as path from 'node:path';
-import { AZURE_VOICE_LIVE_TOKEN_SCOPE } from '../../shared/voice';
+import { AZURE_VOICE_LIVE_TOKEN_SCOPE, normalizeAzureTenantId } from '../../shared/voice';
 import { findBinaryInPath } from '../orchestrators/shared';
 import { resolveProcessLaunch } from './process-launch';
 import { getShellEnvironment } from './shell';
@@ -84,7 +85,7 @@ export function _setAzureCliEnvForTesting(fn?: () => Record<string, string>): vo
 }
 
 /**
- * Exact fixed CLI v2 arguments passed to `az` (zero user input).
+ * Exact fixed CLI v2 arguments passed to `az` when no tenant is set.
  * References:
  * - https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-api-reference-2026-07-15#authentication
  * - https://learn.microsoft.com/en-us/cli/azure/account#az-account-get-access-token
@@ -97,6 +98,13 @@ export const AZURE_CLI_TOKEN_ARGS: readonly string[] = Object.freeze([
   '--output',
   'json',
 ]);
+
+/** The arguments for one token request, or null for a tenant that isn't a GUID, so it never reaches argv. */
+export function azureCliTokenArgs(tenantId = ''): string[] | null {
+  const tenant = normalizeAzureTenantId(tenantId);
+  if (tenant === null) return null;
+  return tenant ? [...AZURE_CLI_TOKEN_ARGS, '--tenant', tenant] : [...AZURE_CLI_TOKEN_ARGS];
+}
 
 /** Well-known install paths checked by `findBinaryInPath` before scanning PATH. */
 export function azureCliExtraPaths(
@@ -123,12 +131,15 @@ function hasControlChar(value: string): boolean {
 }
 
 /**
- * Fetch an Entra bearer token from the person's existing `az` CLI sign-in.
+ * Fetch an Entra bearer token from the person's existing `az` CLI sign-in,
+ * for `tenantId` when one is given.
  * Returns only `{ ok: true, token }` or a fixed error code (`not_found` when
  * `az` isn't installed, separate from `exec_failed` when not signed in).
  * Never leaks stdout, stderr or token text.
  */
-export async function fetchAzureCliAccessToken(): Promise<AzureCliTokenResult> {
+export async function fetchAzureCliAccessToken(tenantId = ''): Promise<AzureCliTokenResult> {
+  const args = azureCliTokenArgs(tenantId);
+  if (!args) return { ok: false, code: 'exec_failed' };
   const env = envOverride ? envOverride() : getShellEnvironment();
   let binary: string;
   if (resolveOverride) {
@@ -153,10 +164,10 @@ export async function fetchAzureCliAccessToken(): Promise<AzureCliTokenResult> {
   let launch: { binary: string; args: string[]; windowsVerbatimArguments?: boolean };
   try {
     // On POSIX, returns { binary, args } unchanged.
-    // On Windows, safely wraps `az.cmd` through System32 cmd.exe with FIXED args only.
+    // On Windows, safely wraps `az.cmd` through System32 cmd.exe.
     launch = execOverride && !resolveOverride
-      ? { binary, args: [...AZURE_CLI_TOKEN_ARGS] }
-      : resolveProcessLaunch(binary, [...AZURE_CLI_TOKEN_ARGS], env, process.cwd(), { allowBatch: true });
+      ? { binary, args }
+      : resolveProcessLaunch(binary, args, env, process.cwd(), { allowBatch: true });
   } catch {
     // telemetry-exempt: classified as fixed `not_found` code (missing Windows executable).
     return { ok: false, code: 'not_found' };
