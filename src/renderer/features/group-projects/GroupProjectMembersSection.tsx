@@ -24,6 +24,12 @@ function memberDetail(member: ResolvedGroupProjectMember): string {
 /** After a failed change: it may have applied before the failure, so the person checks the list. */
 const UNCERTAIN = 'This may or may not have applied. Review membership.';
 
+/** An error message as a sentence, so what follows it doesn't run on. */
+function sentence(text: string): string {
+  const t = text.trim();
+  return /[.!?…]$/.test(t) ? t : `${t}.`;
+}
+
 function names(members: ResolvedGroupProjectMember[]): string {
   return members.map((m) => `${m.name}${m.projectName ? ` (${m.projectName})` : ''}`).join(', ');
 }
@@ -102,7 +108,7 @@ export function GroupProjectMembersSection({ groupProjectId, satelliteId = null 
       if (current()) setView(result);
     } catch (err) {
       // telemetry-exempt: the error is shown inline. A membership write may already have applied before the view refresh or remote reply failed.
-      const reason = ipcErrorMessage(err);
+      const reason = sentence(ipcErrorMessage(err));
       if (current()) setActionError(`${reason} ${failed}`);
       try {
         const latest = await window.clubhouse.groupProject.listMembers(groupProjectId);

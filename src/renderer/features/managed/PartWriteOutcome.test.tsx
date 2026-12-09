@@ -104,6 +104,28 @@ describe('PartDialog after a failed write', () => {
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'rules-copy', expectedRevision: 2, content: { kind: 'block', content: 'new' } }));
   });
 
+  it('when the copy it made is gone, the next click makes a fresh copy', async () => {
+    await openEdit();
+    vi.spyOn(m(), 'updatePart')
+      .mockResolvedValueOnce(STALE)
+      .mockResolvedValueOnce({ ok: false, code: 'invalid', message: 'Check the name, paths and fields.' } as never)
+      .mockResolvedValue({ ok: true, value: part('rules-copy-2', { revision: 2 }) } as never);
+    const fork = vi.spyOn(m(), 'forkPart')
+      .mockResolvedValueOnce({ ok: true, value: part('rules-copy', { name: 'Rules copy' }) } as never)
+      .mockResolvedValueOnce({ ok: true, value: part('rules-copy-2', { name: 'Rules copy 2' }) } as never);
+    vi.mocked(m().getPart).mockImplementation((async (id: string) => (id === 'rules-copy'
+      ? { ok: false, code: 'not_found' }
+      : { ok: true, value: full('rules', 'theirs', { name: 'Rules', revision: 2 }) })) as never);
+    fireEvent.click(screen.getByTestId('managed-part-save'));
+    fireEvent.click(await screen.findByTestId('managed-stale-fork'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/"Rules copy" was made/));
+    fireEvent.click(screen.getByTestId('managed-stale-fork'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/"Rules copy" is no longer in the library/));
+    expect(fork).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('managed-stale-fork'));
+    await waitFor(() => expect(fork).toHaveBeenCalledTimes(2));
+  });
+
   it('a fork that failed unclearly says a copy may exist', async () => {
     await openEdit();
     vi.spyOn(m(), 'updatePart').mockResolvedValue(STALE);

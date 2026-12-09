@@ -206,7 +206,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/ManagedGeneralSection.tsx","sha256":"5fcf02c645b5377adea275c1504e2236d387fb2a08a0004ea41b92bcaed24eca"},
     {"file":"src/renderer/features/managed/ManagedGitExcludesSection.tsx","sha256":"5ae3fd01fe9891d7507844b6c1eece43f00c36243db90edb7cc3ed1946de4eef"},
     {"file":"src/renderer/features/managed/OrchestrationSettingsView.tsx","sha256":"7a0a8f88dd9c5b464d1fcbc5b462c12fe0f70d822c58190635482c33015dbfa4"},
-    {"file":"src/renderer/features/managed/PartDialog.tsx","sha256":"8ba45b2bf976ba12eff68440c14de8729cc4c5032d174a03aefad456089aed25"},
+    {"file":"src/renderer/features/managed/PartDialog.tsx","sha256":"7ea98d122caa7d459e83addb58cc9f58672111c5d33f21201a7af3c82e420f5b"},
     {"file":"src/renderer/features/managed/PartLibraryView.tsx","sha256":"d6927569df260a0b6af0346de0160f986550a874cb57251bf2937a6c79925a51"},
     {"file":"src/renderer/features/managed/PersonaCopiesOffer.tsx","sha256":"d718a8984ae7bae97c889f8dcea689cb03980a0e963e323be010da6eacbdb540"},
     {"file":"src/renderer/features/managed/ProjectParts.tsx","sha256":"6cdce2ef2d6943499f30f738fe4ab60eb61231b1581fbe1398ca291a2cf2eb89"},

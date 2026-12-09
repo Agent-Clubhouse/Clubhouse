@@ -71,7 +71,7 @@ describe('GroupProjectMembersSection', () => {
     vi.mocked(window.clubhouse.groupProject.listMembers).mockResolvedValue(view());
     await act(async () => { changed?.('gp1'); });
     fireEvent.click(screen.getByRole('button', { name: 'Exclude lead' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Disk unavailable This may or may not have applied. Review membership.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Disk unavailable. This may or may not have applied. Review membership.');
     expect(screen.getByRole('alert')).not.toHaveTextContent(/not changed/i);
     expect(screen.getByRole('list', { name: 'Members' })).toHaveTextContent('lead');
   });
@@ -85,11 +85,19 @@ describe('GroupProjectMembersSection', () => {
     // The write landed before the reply failed: the record no longer lists the member.
     reads.mockResolvedValue(view({ members: [] }));
     fireEvent.click(screen.getByRole('button', { name: 'Exclude lead' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Reply lost This may or may not have applied. Review membership.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Reply lost. This may or may not have applied. Review membership.');
     await waitFor(() => expect(screen.getByText('No members.')).toBeInTheDocument());
     expect(reads).toHaveBeenCalledTimes(1);
     expect(reads).toHaveBeenCalledWith('gp1');
     expect(exclude).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not double the punctuation when the error already ends a sentence', async () => {
+    vi.spyOn(window.clubhouse.groupProject, 'excludeMember').mockRejectedValue(new Error('Disk is full.'));
+    render(<GroupProjectMembersSection groupProjectId="gp1" />);
+    await screen.findByRole('list', { name: 'Members' });
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude lead' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Disk is full. This may or may not have applied. Review membership.');
   });
 
   it('says so when the refresh after a failure fails too, and claims no rollback', async () => {

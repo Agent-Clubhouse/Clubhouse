@@ -7,7 +7,7 @@ import { Button } from '../../components/Button';
 import { inputClass, textareaClass } from '../agents/agentSettingsUi';
 import type { ManagedPart, ManagedPartConsumer, ManagedPartContent, ManagedPartKind, ManagedPartSummary, ManagedSkillContent } from '../../../shared/managed-agents-types';
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
-import { errorText, isStale, managed, partKindLabel, unwrap } from './managedApi';
+import { errorText, isStale, ManagedUiError, managed, partKindLabel, unwrap } from './managedApi';
 import { WildcardBar } from './parts-ui';
 import { noteRunningLeftAlone, restartAfterSave } from './restart';
 import { StaleEditDialog } from './StaleEditDialog';
@@ -276,7 +276,11 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
         copy = { ...copy, revision: fresh.revision, description: fresh.description };
       } catch (err) {
         // telemetry-exempt: shown in the dialog.
-        if (stillHere()) setError(partialCopyText(copy.name, err));
+        // The copy is gone from the library, so the next click makes a fresh one.
+        if (err instanceof ManagedUiError && err.code === 'not_found') {
+          madeCopy.current = null;
+          if (stillHere()) setError(`The copy "${copy.name}" is no longer in the library. Save as a copy again to make a new one.`);
+        } else if (stillHere()) setError(partialCopyText(copy.name, err));
         setBusy(false);
         return;
       }
