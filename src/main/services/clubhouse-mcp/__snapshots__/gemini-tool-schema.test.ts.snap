@@ -121,6 +121,9 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:get_group_project_management": [
     "$.additionalProperties: unsupported keyword",
   ],
+  "global:get_voice_settings": [
+    "$.properties: empty object",
+  ],
   "global:keep_projects_separate": [
     "$.additionalProperties: unsupported keyword",
   ],

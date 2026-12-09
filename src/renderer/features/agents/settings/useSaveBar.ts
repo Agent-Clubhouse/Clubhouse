@@ -37,6 +37,7 @@ export function useSaveBar({ instructions, permissions, quick }: {
   quick: BarDraft;
 }) {
   const setDirtyPages = useAgentSettingsPages((s) => s.setDirtyPages);
+  const releaseDirtyPages = useAgentSettingsPages((s) => s.releaseDirtyPages);
   const setCount = useAgentSettingsPages((s) => s.setCount);
 
   const [sectionDirty, setSectionDirty] = useState<Record<SectionKey, boolean>>(NO_SECTION_DIRTY);
@@ -78,7 +79,7 @@ export function useSaveBar({ instructions, permissions, quick }: {
   }, [dirtyPages, setDirtyPages]);
 
   // Nothing here is unsaved once the view is gone.
-  useEffect(() => () => setDirtyPages([]), [setDirtyPages]);
+  useEffect(() => () => releaseDirtyPages(), [releaseDirtyPages]);
 
   const [savingAll, setSavingAll] = useState(false);
 

@@ -116,7 +116,7 @@ it('reconnects after loss of all delivery memory with one unread summary, then p
     { id: first.id, seq: first.seq, body: 'one' },
     { id: second.id, seq: second.seq, body: 'two' },
   ]));
-  expect(fx.send).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(fx.send).toHaveBeenCalledTimes(1));
   expect(fx.send.mock.calls[0][0]).toContain('2 new messages');
   await vi.waitFor(async () => expect(await lastNotified(gp.id, 'dev')).toBe(second.seq));
   expect((await readPersistedReceipts()).notified[JSON.stringify([gp.id, 'dev'])]).toBe(second.seq);
@@ -145,7 +145,7 @@ it('positive control: the same reconnect observation delivers when the persisted
     { id: first.id, seq: first.seq, body: 'one' },
     { id: second.id, seq: second.seq, body: 'two' },
   ]));
-  expect(fx.send).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(fx.send).toHaveBeenCalledTimes(1));
   expect(fx.send.mock.calls[0][0]).toContain('1 new message');
   await vi.waitFor(async () => expect(await lastNotified(gp.id, 'dev')).toBe(second.seq));
   expect((await readPersistedReceipts()).notified[JSON.stringify([gp.id, 'dev'])]).toBe(second.seq);

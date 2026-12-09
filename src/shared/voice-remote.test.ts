@@ -82,4 +82,21 @@ describe('remote voice wire shapes', () => {
     expect(isRemoteVoiceStartResult({ ok: false, code: 'busy' })).toBe(true);
     expect(isRemoteVoiceStartResult({ ok: false, code: 'busy', message: 'x' })).toBe(false);
   });
+
+  it('words the explicit provider reason the same way (#5311)', () => {
+    const azureHost = {
+      dispatcherId: 'disp',
+      voice: {
+        enabled: false,
+        provider: 'Azure Voice Live',
+        providerAvailable: false,
+        allowPairedCalls: true,
+        disclosureVersion: 2,
+        reasons: ['provider_unsupported_for_paired_calls' as const],
+      },
+    };
+    expect(remoteVoiceWhyNot(azureHost, PEER, 2)).toEqual([
+      "Mac Mini's voice provider can't take calls from paired devices.",
+    ]);
+  });
 });

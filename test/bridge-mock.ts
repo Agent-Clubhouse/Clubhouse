@@ -403,6 +403,7 @@ export function createBridgeMock() {
       getLiveAgentsForUpdate: vi.fn().mockResolvedValue([]),
       getPendingResumes: vi.fn().mockResolvedValue(null),
       takeRemovedProfilesNotice: vi.fn().mockResolvedValue(null),
+      takeRendererRecoveryNotice: vi.fn().mockResolvedValue(false),
       resolveWorkingAgent: vi.fn().mockResolvedValue(undefined),
       confirmUpdateRestart: vi.fn().mockResolvedValue(undefined),
       devSimulateUpdateRestart: vi.fn().mockResolvedValue(undefined),
