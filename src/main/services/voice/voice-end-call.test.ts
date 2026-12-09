@@ -8,7 +8,7 @@ import { CHECKING_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
 import type { VoiceDispatcherPort } from './dispatcher-port';
 import {
   END_CALL_CONFIRM_MS, END_CALL_INSTRUCTION, GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE, STAYING_LINE, VoiceEndCall,
-  WAITING_PERSON_LINE, WAITING_REQUEST_LINE, isConfirmYes, isHangUp,
+  WAITING_PERSON_LINE, WAITING_REQUEST_LINE, isConfirmYes, isHangUp, unclearHangUp, unclearHangUpLine,
 } from './voice-end-call';
 
 /** Manual timers. */
@@ -119,6 +119,79 @@ describe('hanging up by voice', () => {
     session.end('requested');
     advance(GOODBYE_GRACE_MS);
     expect(end).not.toHaveBeenCalled();
+  });
+});
+
+describe('a hang-up after other words (#5375)', () => {
+  it.each([
+    'Awesome. Thank you. Hang up',
+    'Perfect, thanks so much. Bye.',
+    'Sounds good, goodbye.',
+    'Got it. Thanks. Hang up.',
+    'Great, appreciate it, bye now',
+  ])('a pleasantry before a hang-up ends the call with no question: "%s"', (text) => {
+    expect(isHangUp(text)).toBe(true);
+    expect(personAsks('d1', text)).toBe(true);
+    expect(session.answers).toEqual([{ delegationId: 'd1', text: GOODBYE_LINE, kind: 'final' }]);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "Don't hang up.",
+    'Not yet.',
+    'Not yet. Hang up?',
+    "Wait. Don't hang up.",
+    'Before you hang up, check the build.',
+    'Should I hang up?',
+    'Should I hang up? Bye.',
+    'If the tests pass then hang up.',
+    'If the tests pass. Then hang up.',
+    'Once it lands. Bye.',
+    'No. Bye.',
+  ])('a negation, condition or question never ends the call and asks nothing: "%s"', (text) => {
+    expect(isHangUp(text)).toBe(false);
+    expect(unclearHangUp(text)).toBeNull();
+    expect(personAsks('d1', text)).toBe(false);
+    expect(session.answers).toEqual([]);
+    advance(60_000);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Check the build. Hang up.', 'Check the build'],
+    ['Awesome. File that bug. Then hang up.', 'File that bug'],
+    ['Tell the phone team. Thanks. Bye.', 'Tell the phone team'],
+  ])('other words first: "%s" is asked about, naming them, and never dropped silently', (text, rest) => {
+    expect(unclearHangUp(text)).toBe(rest);
+    expect(personAsks('d1', text)).toBe(true);
+    expect(session.answers).toEqual([{ delegationId: 'd1', text: unclearHangUpLine(rest), kind: 'final' }]);
+    expect(session.answers[0].text).toContain(rest);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('a yes to that question hangs up, read from the microphone; a no keeps the call', () => {
+    personAsks('d1', 'Check the build. Hang up.');
+    expect(personAsks('d2', 'Yes')).toBe(true);
+    expect(session.linesFor('d2')).toEqual([GOODBYE_LINE]);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('a no to that question keeps the call', () => {
+    personAsks('d1', 'Check the build. Hang up.');
+    expect(personAsks('d2', 'No')).toBe(true);
+    expect(session.linesFor('d2')).toEqual([STAYING_LINE]);
+    advance(60_000);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('the question repeats only so much of their words', () => {
+    const long = `Check ${'the very long build name '.repeat(20)}now`;
+    const line = unclearHangUpLine(long);
+    expect(line.length).toBeLessThan(220);
+    expect(line).toContain('…');
+    expect(line).not.toMatch(/\bdispatcher\b|\bcontroller\b/i);
   });
 });
 

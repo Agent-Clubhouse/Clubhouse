@@ -92,7 +92,9 @@ const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: str
   },
   [`${VOICE_DIR}/voice-end-call.ts`]: {
     // '../log-service': constant outcome/reason metadata only, never transcript words.
-    imports: ['../log-service', './backend'],
+    // './voice-delegation': re-exports END_CALL_INSTRUCTION, text only (#5375); it imports nothing
+    // (scanned in azure-voice-backend-boundary.test.ts).
+    imports: ['../log-service', './backend', './voice-delegation'],
     forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'getAgentRuntime'],
   },
 };

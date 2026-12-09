@@ -14,7 +14,8 @@ import { GPT_LIVE_DESCRIPTOR, type VoiceBackendInfo } from '../../../shared/voic
 import { AZURE_DELEGATION_TOOL, AZURE_VOICE_LIVE_FACTS, azureVoiceLiveCallCreate } from './azure-voice-live-backend';
 import { liveCreateBody } from './live-session';
 import {
-  DELEGATED_TOPICS, DELEGATION_SCOPE, DELEGATION_TOOL_CALL_RULE, delegationToolDescription, voiceDelegationTool,
+  DELEGATED_TOPICS, DELEGATION_SCOPE, DELEGATION_TOOL_CALL_RULE, END_CALL_INSTRUCTION, HANG_UP_RULE, LOCAL_ANSWER_RULE,
+  delegationToolDescription, voiceDelegationTool,
 } from './voice-delegation';
 import { voiceInstructions } from './voice-instructions';
 
@@ -60,7 +61,13 @@ describe('one persona and delegation source for every voice backend', () => {
     expect(az.tool_choice).toBe('auto');
   });
 
-  it('keeps what GPT-Live is sent byte-identical to before #5368', () => {
+  /*
+   * Pins GPT-Live's instructions and create body. #5368 left them byte-identical (0150f721…).
+   * #5375 changes them on purpose: the hang-up rule (no "delegate the exact request", never
+   * ask yourself whether to hang up) and the rule keeping answers to the voice's own
+   * questions local. Any other change to what GPT-Live is sent must update this on purpose.
+   */
+  it('pins what GPT-Live is sent (changed on purpose by #5375)', () => {
     const parts: string[] = [];
     for (const name of NAMES) {
       for (const greeting of [true, false]) {
@@ -68,7 +75,7 @@ describe('one persona and delegation source for every voice backend', () => {
         parts.push(instructions, JSON.stringify(liveCreateBody(OFFER, { instructions, voice: 'marin', idleTimeoutS: 60 })));
       }
     }
-    expect(createHash('sha256').update(parts.join('\n')).digest('hex')).toBe('0150f7218b2f5c578ea71da1415b05b642a6f42a8e93c76d4879d0f428e8df09');
+    expect(createHash('sha256').update(parts.join('\n')).digest('hex')).toBe('cfd97429e4f653ad832e8ffe4486283fcfaa012423e19b0152e2094640179e56');
   });
 });
 
@@ -92,5 +99,32 @@ describe('regression #5368: Azure is told when to delegate as fully as GPT-Live'
     expect(tool.description).toContain(DELEGATED_TOPICS);
     expect(tool.description).toContain('everything but greetings and small talk');
     expect(tool.description).toContain('When unsure, call it.');
+  });
+});
+
+describe('#5375: hang-up and local-answer rules reach both providers', () => {
+  it.each(NAMES)('both providers\' instructions carry them (name %j)', (name) => {
+    for (const greeting of [true, false]) {
+      for (const sent of [
+        gptLiveSent(voiceInstructions(GPT_LIVE_DESCRIPTOR, name, { greeting })),
+        azureSent(voiceInstructions(AZURE_INFO, name, { greeting })),
+      ]) {
+        expect(sent.instructions).toContain(END_CALL_INSTRUCTION);
+        expect(sent.instructions).toContain(HANG_UP_RULE);
+        expect(sent.instructions).toContain(LOCAL_ANSWER_RULE);
+      }
+    }
+  });
+
+  it("Azure's tool description carries them too", () => {
+    const tool = (azureSent('x').tools as Array<{ description: string }>)[0];
+    expect(tool.description).toContain(HANG_UP_RULE);
+    expect(tool.description).toContain(LOCAL_ANSWER_RULE);
+  });
+
+  it('the voice never asks on its own whether to hang up, and the old exact-request wording is gone', () => {
+    expect(END_CALL_INSTRUCTION).toContain('Never ask them yourself whether to hang up.');
+    expect(END_CALL_INSTRUCTION).not.toContain('exact request');
+    expect(LOCAL_ANSWER_RULE).toContain('never delegate it');
   });
 });

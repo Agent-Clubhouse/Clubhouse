@@ -9,7 +9,11 @@
  * drop a delegation and speak on it. It has no port: it can't send anything
  * to an agent, and it can't approve, allow or answer anything Clubhouse asks.
  *
- * - Nothing waiting: a short goodbye, then the end, once.
+ * - Nothing waiting: a short goodbye, then the end, once. Closing
+ *   pleasantries before it ("Awesome, thanks. Hang up.") don't change that.
+ * - A hang-up as the last sentence after other words: it asks whether to
+ *   hang up, naming those words (unclearHangUpLine), answered the same way
+ *   as below. A negation, condition or question is never a hang-up.
  * - A request still waiting on its answer, or something waiting on the
  *   person: it says so and asks whether to hang up anyway. Only the
  *   person's own next words, read from the microphone transcript (never
@@ -19,14 +23,23 @@
 import type { VoiceBackendSession, VoiceEvent } from './backend';
 import { appLog } from '../log-service';
 
-/** What the voice model is told; appended to the voice instructions. */
-export const END_CALL_INSTRUCTION =
-  'When the person says bye, goodbye, that is all thanks bye, or hang up, immediately delegate the exact request "hang up". This is a call control request even when there is no work request. Do not answer the goodbye yourself. Read the returned goodbye or hang-up confirmation question, and delegate the person\'s next answer; never invent their confirmation.';
+/** What the voice model is told; appended to the voice instructions. Kept with the shared delegation rules. */
+export { END_CALL_INSTRUCTION } from './voice-delegation';
 
 export const GOODBYE_LINE = "Okay, I'll hang up now. Goodbye.";
 export const WAITING_REQUEST_LINE = "I'm still waiting on the answer to your last request. Should I hang up anyway?";
 export const WAITING_PERSON_LINE = 'Something in Clubhouse is still waiting on you. Should I hang up anyway?';
 export const STAYING_LINE = "Okay, I'm still here.";
+/** The longest part of their earlier words a question about hanging up repeats. */
+export const UNCLEAR_REST_MAX_CHARS = 120;
+/**
+ * Asked when a hang-up came after other words: it names those words, so they
+ * are never dropped silently. A yes hangs up without them; anything else keeps the call.
+ */
+export function unclearHangUpLine(rest: string): string {
+  const clipped = rest.length <= UNCLEAR_REST_MAX_CHARS ? rest : `${rest.slice(0, UNCLEAR_REST_MAX_CHARS).replace(/\s+\S*$/, '')}…`;
+  return `You also said "${clipped}". Do you want me to hang up now, without doing that?`;
+}
 /** How long "hang up anyway?" stays open. */
 export const END_CALL_CONFIRM_MS = 10_000;
 /** Time for the goodbye to be heard before the call ends when no playback-drain signal is wired. */
@@ -40,7 +53,12 @@ function words(text: string): string {
 }
 
 /** Longest first, so "for now" goes before "now" could leave "for". */
-const POLITE = ['ok', 'okay', 'alright', 'all right', 'right', 'great', 'cool', 'thanks', 'thank you', 'please', 'so', 'well', 'now', 'then', 'for now']
+const POLITE = [
+  'ok', 'okay', 'alright', 'all right', 'right', 'great', 'cool', 'thanks', 'thank you', 'please', 'so', 'well', 'now', 'then', 'for now',
+  // Closing pleasantries before a goodbye (#5375): "Awesome. Thank you. Hang up" is a plain hang-up.
+  'awesome', 'perfect', 'excellent', 'wonderful', 'nice', 'good', 'sounds good', 'got it', 'all good', 'cheers',
+  'thanks so much', 'thank you so much', 'appreciate it', 'much appreciated',
+]
   .sort((a, b) => b.length - a.length);
 const HANG_UP = new Set([
   'bye', 'bye bye', 'goodbye', 'good bye', 'bye now',
@@ -56,8 +74,9 @@ function core(text: string): string {
     changed = false;
     for (const p of POLITE) {
       if (w === p) return '';
-      if (w.startsWith(`${p} `)) { w = w.slice(p.length + 1); changed = true; }
-      if (w.endsWith(` ${p}`)) { w = w.slice(0, -p.length - 1); changed = true; }
+      // After each strip, start again from the longest: "thanks so much" before "thanks".
+      if (w.startsWith(`${p} `)) { w = w.slice(p.length + 1); changed = true; break; }
+      if (w.endsWith(` ${p}`)) { w = w.slice(0, -p.length - 1); changed = true; break; }
     }
   }
   return w;
@@ -67,6 +86,25 @@ function core(text: string): string {
 export function isHangUp(text: string): boolean {
   const c = core(text);
   return !!c && (HANG_UP.has(c) || /^(?:that's all|that is all|that's it) (?:thanks |thank you )?(?:bye|goodbye|good bye)$/.test(c));
+}
+
+/** Words that make a hang-up phrase a negation, a condition or a question: never a hang-up. */
+const NOT_A_HANG_UP = /\b(?:don't|dont|do not|not|never|no|wait|if|unless|until|before|after|when|once|should|shall|could|would|did|why|how)\b/;
+
+/**
+ * A hang-up said as its own last sentence after other words ("Check the
+ * build. Hang up."): maybe the whole of what they meant, maybe not, so it is
+ * asked about rather than guessed. Returns the earlier words, or null when it
+ * isn't one. A negation, condition or question anywhere ("Not yet. Hang up?",
+ * "If it passes. Then hang up.") is never one: it goes on as a request.
+ */
+export function unclearHangUp(text: string): string | null {
+  if (isHangUp(text) || text.includes('?') || NOT_A_HANG_UP.test(words(text))) return null;
+  const sentences = text.split(/[.!;]+/).map((s) => s.trim()).filter(Boolean);
+  const last = sentences.pop() ?? '';
+  if (sentences.length === 0 || !isHangUp(last)) return null;
+  const rest = sentences.filter((s) => core(s) !== '').join('. ');
+  return rest || null;
 }
 
 /** The whole utterance is a plain yes to "hang up anyway?". */
@@ -147,21 +185,31 @@ export class VoiceEndCall {
       this.decision('refused', 'confirmation_not_yes');
       return false;
     }
-    if (!isHangUp(request)) { this.decision('refused', 'not_hang_up'); return false; }
+    if (!isHangUp(request)) {
+      const rest = unclearHangUp(request);
+      if (rest !== null) { this.ask(delegationId, 'unclear_hang_up', unclearHangUpLine(rest)); return true; }
+      this.decision('refused', 'not_hang_up');
+      return false;
+    }
     const waitingRequest = this.deps.pendingRequests() > 0;
     if (waitingRequest || this.deps.waitingOnPerson()) {
-      this.decision('deferred', waitingRequest ? 'pending_request' : 'waiting_on_person');
-      this.heard = '';
-      this.confirm = { timer: this.setTimer(() => {
-        this.decision('refused', 'confirmation_expired');
-        this.lapse();
-      }, END_CALL_CONFIRM_MS) };
-      this.say(delegationId, waitingRequest ? WAITING_REQUEST_LINE : WAITING_PERSON_LINE);
+      this.ask(delegationId, waitingRequest ? 'pending_request' : 'waiting_on_person', waitingRequest ? WAITING_REQUEST_LINE : WAITING_PERSON_LINE);
       return true;
     }
     this.decision('consumed', 'hang_up');
     this.goodbye(delegationId);
     return true;
+  }
+
+  /** Ask whether to hang up; only the person's own next words, from the microphone, answer it. */
+  private ask(delegationId: string, reason: string, question: string): void {
+    this.decision('deferred', reason);
+    this.heard = '';
+    this.confirm = { timer: this.setTimer(() => {
+      this.decision('refused', 'confirmation_expired');
+      this.lapse();
+    }, END_CALL_CONFIRM_MS) };
+    this.say(delegationId, question);
   }
 
   private decision(outcome: 'consumed' | 'refused' | 'deferred', reason: string): void {

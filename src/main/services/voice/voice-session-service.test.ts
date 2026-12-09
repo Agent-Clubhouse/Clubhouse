@@ -190,6 +190,7 @@ describe('startVoiceSession', () => {
       'Keep listening while the person pauses to think. Never interrupt the person, including with acknowledgments or backchannels. Wait until they have clearly finished before speaking.',
       'If they ask who you are, say you are Juniper Bell, and you run their coding agents in Clubhouse.',
       'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
+      'When they answer a question you asked on your own with a plain yes, no or okay, that answer is not a request: handle it yourself and never delegate it. Delegate a reply to a question that came back from a delegation, and any reply that is itself a request.',
       FAKE_VOICE_INFO.delegationInstruction,
       'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
       'While it runs, say only "Checking." or "Hold on."',
