@@ -74,6 +74,7 @@ export function createPermission(
   message?: string,
   timeoutMs: number = PERMISSION_QUEUE_TIMEOUT_MS,
   reason?: PermissionReason,
+  chatRequestId?: string,
 ): { requestId: string; decision: Promise<PermissionDecision | 'timeout'> } {
   const requestId = randomUUID();
   const createdAt = Date.now();
@@ -90,6 +91,7 @@ export function createPermission(
 
     const entry: PendingEntry = {
       requestId,
+      ...(chatRequestId && { chatRequestId }),
       agentId,
       toolName,
       toolInput,
@@ -106,6 +108,7 @@ export function createPermission(
   appLog(NS, 'info', 'Permission requested', {
     meta: {
       requestId,
+      ...(chatRequestId && { chatRequestId }),
       agentId,
       toolName,
       timeoutMs,
@@ -124,7 +127,7 @@ export function createPermission(
   });
 
   // Notify listeners
-  const info: PendingPermission = { requestId, agentId, toolName, toolInput, message, ...(reason && { reason }), createdAt, timeoutMs };
+  const info: PendingPermission = { requestId, ...(chatRequestId && { chatRequestId }), agentId, toolName, toolInput, message, ...(reason && { reason }), createdAt, timeoutMs };
   for (const fn of listeners) fn(info);
   changed();
 

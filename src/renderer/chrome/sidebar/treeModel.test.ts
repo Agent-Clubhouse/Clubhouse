@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
-import { agentDot, buildAgentForest, buildProjectTree, descendants, forestSiblingGroups, filterTree, groupProjectAgents, helperRollup, siblingGroups, moveProject, moveWithinGroup, orderProjects, sortByRecent, holdOrder, sortProjectsByRecent, projectRollup, selectNeedsAttention, selectRemoteNeedsAttention, mergeNeedsAttention } from './treeModel';
+import { agentDot, buildAgentForest, buildProjectTree, descendants, forestSiblingGroups, filterTree, groupProjectAgents, helperRollup, siblingGroups, moveProject, moveWithinGroup, orderProjects, sortByRecent, holdOrder, sortProjectsByRecent, projectRollup, selectNeedsAttention, selectRemoteNeedsAttention, mergeNeedsAttention, mergeQueueAndChatPermissions, needsAttentionKey } from './treeModel';
 
 const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
   id, projectId: 'p1', name: id, kind: 'durable', status: 'running', color: 'blue', ...over,
@@ -25,10 +25,12 @@ describe('agentDot', () => {
 });
 
 describe('selectNeedsAttention', () => {
-  it('never lists a helper\'s own state: its owner is in charge of it (helper ownership)', () => {
+  it('keeps helper questions, errors, status-only ghosts and terminal waits out while surfacing concrete helper CLI permissions once (#5183, #5261)', () => {
     const agents = {
       hq: agent('hq', { parentAgentId: 'lead' }),
       hp: agent('hp', { parentAgentId: 'lead' }),
+      hghost: agent('hghost', { parentAgentId: 'lead' }),
+      hs: agent('hs', { parentAgentId: 'lead', status: 'sleeping' }),
       ht: agent('ht', { parentAgentId: 'lead' }),
       he: agent('he', { parentAgentId: 'lead', status: 'error', errorMessage: 'crashed' }),
       hi: agent('hi', { parentAgentId: 'lead', kind: 'quick' }),
@@ -37,20 +39,32 @@ describe('selectNeedsAttention', () => {
     };
     const detailed: Record<string, AgentDetailedStatus> = {
       hq: detail('needs_permission', 'Has a question', 1),
-      hp: detail('needs_permission', 'Wants to run: npm test', 2),
+      hp: detail('needs_permission', 'Wants to run: synthetic_cmd', 2),
+      hghost: detail('needs_permission', 'Status-only ghost without live request', 2.2),
+      hs: detail('needs_permission', 'Stale permission after stop', 2.5),
       ht: detail('tool_error', 'Bash failed', 3),
       hi: detail('waiting_input', 'Continue?', 4),
       lead: detail('needs_permission', 'Wants to run: rm', 5),
       disp: detail('needs_permission', 'Has a question', 6),
     };
-    const items = selectNeedsAttention(agents, detailed, new Set(['p1', DISPATCHER_PROJECT_ID]));
-    // Project agents and the Dispatcher are unchanged.
-    expect(items.map((i) => [i.agent.id, i.reason])).toEqual([['lead', 'permission'], ['disp', 'question']]);
+    const pending = [
+      { requestId: 'queue-hp-1', chatRequestId: 'chat-hp-1', agentId: 'hp', toolName: 'synthetic_tool', message: 'Wants to run: synthetic_cmd', createdAt: 2 },
+      // Second feed carrying the same chatRequestId must collapse to one entry.
+      { requestId: 'chat-hp-1', chatRequestId: 'chat-hp-1', agentId: 'hp', toolName: 'synthetic_tool', message: 'Wants to run: synthetic_cmd', createdAt: 2 },
+      { requestId: 'queue-hs-1', agentId: 'hs', toolName: 'synthetic_tool', message: 'Stale after stop', createdAt: 2.5 },
+    ];
+    const items = selectNeedsAttention(agents, detailed, new Set(['p1', DISPATCHER_PROJECT_ID]), {}, {}, {}, pending);
+    // Concrete running helper CLI permissions surface once; status-only ghosts, questions, tool errors, terminal waits, errors and sleeping helpers do not.
+    expect(items.map((i) => [i.agent.id, i.reason, i.requestId, i.chatRequestId])).toEqual([
+      ['hp', 'permission', 'queue-hp-1', 'chat-hp-1'],
+      ['lead', 'permission', undefined, undefined],
+      ['disp', 'question', undefined, undefined],
+    ]);
   });
 
-  it('still lists the person\'s own gates for a helper: a dispose or permission request', () => {
+  it('still lists the person\'s own gates for a helper: a dispose or grant request', () => {
     const agents = { h: agent('h', { parentAgentId: 'lead' }), g: agent('g', { parentAgentId: 'lead' }) };
-    const items = selectNeedsAttention(agents, { h: detail('needs_permission', 'x', 1) }, new Set(['p1']),
+    const items = selectNeedsAttention(agents, { h: detail('needs_permission', 'Has a question', 1) }, new Set(['p1']),
       { h: { message: 'Lead asked to delete h', at: 2 } }, {}, { g: { message: 'Wants agent.wake', at: 3 } });
     expect(items.map((i) => [i.agent.id, i.reason])).toEqual([['h', 'dispose_request'], ['g', 'grant_request']]);
   });
@@ -144,6 +158,68 @@ describe('selectNeedsAttention', () => {
       ['p', 'permission', 'Wants to run: ls'],
       ['a', 'grant_request', 'Asks for a permission'],
     ]);
+  });
+
+  it('excludes sleeping non-owned agents with stale needs_permission or question status while preserving sleeping grants, dispose requests and errors (#5261)', () => {
+    const agents = {
+      sleepPerm: agent('sleepPerm', { status: 'sleeping' }),
+      sleepQ: agent('sleepQ', { status: 'sleeping' }),
+      sleepGrant: agent('sleepGrant', { status: 'sleeping' }),
+      sleepDispose: agent('sleepDispose', { status: 'sleeping' }),
+      errAgent: agent('errAgent', { status: 'error', errorMessage: 'crashed' }),
+      runningPerm: agent('runningPerm', { status: 'running' }),
+    };
+    const detailed: Record<string, AgentDetailedStatus> = {
+      sleepPerm: detail('needs_permission', 'Stale permission after sleep', 1),
+      sleepQ: detail('needs_permission', 'Has a question', 2),
+      runningPerm: detail('needs_permission', 'Live permission', 3),
+    };
+    const items = selectNeedsAttention(
+      agents,
+      detailed,
+      new Set(['p1']),
+      { sleepDispose: { message: 'Dispose sleeping agent', at: 4 } },
+      {},
+      { sleepGrant: { message: 'Grant for sleeping agent', at: 5 } },
+    );
+    expect(items.map((i) => [i.agent.id, i.reason])).toEqual([
+      ['errAgent', 'error'],
+      ['runningPerm', 'permission'],
+      ['sleepDispose', 'dispose_request'],
+      ['sleepGrant', 'grant_request'],
+    ]);
+  });
+
+  it('merges mixed modern, unlinked hook/legacy and uncovered chat permissions without hiding chat prompts or colliding keys (#5261)', () => {
+    const merged = mergeQueueAndChatPermissions(
+      [
+        { requestId: 'queue-modern', chatRequestId: 'chat-1', agentId: 'a1', toolName: 'tool_m', message: 'Modern mirrored', createdAt: 10 },
+        { requestId: 'queue-legacy', agentId: 'a1', toolName: 'tool_h', message: 'Legacy hook', createdAt: 20 },
+      ],
+      {
+        a1: [
+          { requestId: 'chat-1', toolName: 'tool_m', title: 'Modern mirrored', ts: 10 },
+          { requestId: 'chat-2', toolName: 'tool_c', title: 'Uncovered chat', ts: 30 },
+        ],
+      },
+    );
+    expect(merged).toEqual([
+      { requestId: 'queue-modern', chatRequestId: 'chat-1', agentId: 'a1', toolName: 'tool_m', message: 'Modern mirrored', createdAt: 10, source: 'chat' },
+      { requestId: 'queue-legacy', agentId: 'a1', toolName: 'tool_h', message: 'Legacy hook', createdAt: 20, source: 'queue', unlinkedQueueSource: true },
+      { requestId: 'chat-2', chatRequestId: 'chat-2', agentId: 'a1', toolName: 'tool_c', message: 'Uncovered chat', createdAt: 30, source: 'chat' },
+    ]);
+
+    const items = selectNeedsAttention({ a1: agent('a1', { parentAgentId: 'lead' }) }, {}, new Set(['p1']), {}, {}, {}, merged);
+    expect(items.map((i) => [i.requestId, i.chatRequestId, i.requestSource, i.unlinkedQueueSource])).toEqual([
+      ['queue-modern', 'chat-1', 'chat', undefined],
+      ['queue-legacy', undefined, 'queue', true],
+      ['chat-2', 'chat-2', 'chat', undefined],
+    ]);
+    const keys = items.map((i) => needsAttentionKey(i));
+    expect(new Set(keys).size).toBe(3);
+    expect(keys[0]).toContain('::chat::chat-1');
+    expect(keys[1]).toContain('::queue::queue-legacy');
+    expect(keys[2]).toContain('::chat::chat-2');
   });
 });
 

@@ -48,7 +48,7 @@ vi.mock('./voice-preview', () => ({ stopVoiceSample: vi.fn(async () => { order.c
 
 import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } from '../../../shared/voice';
 import { localDay, type VoiceDayUsage } from './usage';
-import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
+import { CALL_GREETING_INSTRUCTION, CALL_GREETING_TRIGGER } from './voice-greeting';
 import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, isVoiceSessionBusy, notifyVoicePlaybackDrained, onVoiceSessionEnded,
   onVoiceSessionEnding, onVoiceSessionMode, onVoiceSettingsChanged, setOtherVoiceBusy, startVoiceSession, stopVoiceSession,
@@ -56,7 +56,7 @@ import {
 import { voiceInstructions } from './voice-instructions';
 import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
 import { END_CALL_INSTRUCTION, GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE } from './voice-end-call';
-import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
+import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_OPENING_PROMPT_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 import { VOICE_CONTEXT_WAIT_MS, writeVoiceCallContext, voiceContextBlock } from './voice-call-context';
 
@@ -124,6 +124,18 @@ beforeEach(async () => {
 });
 
 describe('startVoiceSession', () => {
+  it('asks for the greeting once per call, not again after standby, and sends the Dispatcher nothing for it', async () => {
+    _setVoiceBackendForTesting(fakeVoiceBackend(live.create, FAKE_OPENING_PROMPT_VOICE_INFO));
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    setMode('standby');
+    setMode('active');
+    session.say("Hey, what's going on?");
+    expect(session.startPrompts).toEqual([CALL_GREETING_TRIGGER]);
+    expect(session.answers).toEqual([]);
+  });
+
   it('takes only the offer from the caller: no endpoint, fetch, socket or key can be passed in', async () => {
     live.create.mockResolvedValue(fakeSession());
     const started = await startVoiceSession(OFFER);

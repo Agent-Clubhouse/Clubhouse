@@ -235,6 +235,14 @@ describe('the Dispatcher\'s chat on a phone (#3043)', () => {
     expect(phoneChatEvents('durable_other', events)).toBe(events);
   });
 
+  it('sends a terminal delivery_unknown in its older-peer form on every read (#5187)', () => {
+    const unknown = ev('durable_other', 4, 'queue_state', { queuedMessageIds: [], transition: { messageIds: ['q1'], status: 'delivery_unknown' } });
+    const wire = { queuedMessageIds: [], transition: { messageIds: ['q1'], status: 'failed', reason: 'delivery_unknown' } };
+    expect(phoneChatEvent(unknown)?.data).toEqual(wire);
+    expect(phoneChatEvents('durable_other', [tool('durable_other'), unknown]).map((e) => e.data)[1]).toEqual(wire);
+    expect(unknown.data).toMatchObject({ transition: { status: 'delivery_unknown' } });
+  });
+
   it('sends everything before the Dispatcher was first created', () => {
     S.config = null;
     const event = tool('durable_d');

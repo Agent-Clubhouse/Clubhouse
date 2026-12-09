@@ -26,6 +26,7 @@ import {
   _resetAzureObservedAuthStatusForTesting,
   azureVoiceLiveBackend,
   checkAzureEntraSignIn,
+  forgetObservedAzureAuthStatus,
   getObservedAzureAuthStatus,
 } from './azure-voice-wiring';
 import { readVoiceChoices, saveAzureVoiceEndpoint, savedVoiceFor, saveVoiceChoice } from './voice-settings';
@@ -145,6 +146,7 @@ export function voiceSettingsState(): VoiceSettingsState {
           supportsPreview: info.supportsAnnounce,
           voice: selectedVoice(info),
           azureEndpoint,
+          ...(choices.azureTenantId ? { azureTenantId: choices.azureTenantId } : {}),
           azureAuthStatus: authStatus,
           needsConfig: !azureHostValid,
           supportsSample: false,
@@ -164,9 +166,9 @@ export function voiceSettingsState(): VoiceSettingsState {
           : 'missing',
         voices: info.voices,
         defaultVoice: info.defaultVoice,
-        supportsPreview: info.supportsAnnounce,
+        supportsPreview: info.supportsAnnounce || info.supportsOpeningPrompt === true,
         voice: selectedVoice(info),
-        supportsSample: info.supportsAnnounce,
+        supportsSample: info.supportsAnnounce || info.supportsOpeningPrompt === true,
         pairedDevicesUnavailable: false,
       };
     }),
@@ -201,7 +203,13 @@ export async function saveVoiceSettingsChoice(update: VoiceChoiceUpdate): Promis
  */
 export async function saveAzureVoiceSettingsConfig(update: VoiceAzureConfigUpdate): Promise<VoiceSettingsState> {
   if (!isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off in Experimental settings.');
-  await saveAzureVoiceEndpoint(update.endpoint);
+  const previousTenant = readVoiceChoices().azureTenantId;
+  const saved = await saveAzureVoiceEndpoint(update.endpoint, update.tenantId);
+  if (saved.azureTenantId !== previousTenant) {
+    // The last sign-in result was for the tenant before.
+    lastAzureSignInCheck = undefined;
+    forgetObservedAzureAuthStatus();
+  }
   invalidatePendingVoiceDisclosures();
   return voiceSettingsState();
 }

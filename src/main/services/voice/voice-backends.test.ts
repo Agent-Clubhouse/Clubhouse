@@ -127,8 +127,8 @@ describe('the settings state', () => {
       providers: [{
         id: 'gpt-live', label: 'GPT-Live', provider: 'OpenAI', pricingMode: 'per-minute', activePerMin: GPT_LIVE_DESCRIPTOR.activePerMin,
         keySource: { source: 'env', name: 'OPENAI_API_KEY' }, key: 'found',
-        voices: GPT_LIVE_VOICES, defaultVoice: 'marin', voice: 'willow', supportsPreview: false,
-        supportsSample: false, pairedDevicesUnavailable: false,
+        voices: GPT_LIVE_VOICES, defaultVoice: 'marin', voice: 'willow', supportsPreview: true,
+        supportsSample: true, pairedDevicesUnavailable: false,
       }],
     });
   });

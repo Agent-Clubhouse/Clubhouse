@@ -13,19 +13,23 @@ import { useMemo } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
+import { isQuestionStatus } from '../../../shared/chat-agent-status';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
+import { useLiveChatPendingPermissions } from '../../stores/chatStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
+import { useRemoteProjectStore, isRemoteAgentId, namespacedAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
 import { useHelperDisposeRequestStore, describeHelperDispose } from '../../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore, startRequestsByOrchestrator, describeHelperStarts } from '../../stores/helperStartRequestStore';
 import { describeGrantRequests, grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
 import { useDispatcherAgentId, useDispatcherStore, visibleRequestAgentId } from '../../features/dispatcher/dispatcherStore';
+import { useDispatcherHelpers } from '../../features/dispatcher/dispatcherHelpers';
 import { dispatcherNeedsYouLine } from '../../features/dispatcher/RemoteApprovals';
 import { useFollowerApprovals } from '../../features/dispatcher/leadStore';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
 import { useOrderedShallow } from '../../hooks/useOrderedShallow';
-import { isWaitingReason, mergeNeedsAttention, selectNeedsAttention, selectRemoteNeedsAttention, type NeedsAttentionItem } from './treeModel';
+import { mergeQueueAndChatPermissions, permissionRequestMessage, isWaitingReason, needsAttentionKey, mergeNeedsAttention, selectNeedsAttention, selectRemoteNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';
 
 type Pending = Record<string, { message: string; at: number }>;
 
@@ -68,15 +72,77 @@ export function useLocalNeedsAttention(
     if (chatId && line) out[chatId] = line;
     return out;
   }, [pendingGrants, dispatcherState, followerApprovals]);
+  const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
+  const liveChatPending = useLiveChatPendingPermissions();
+  const localPendingPermissions = useMemo<PendingPermissionAttention[]>(() => {
+    const localQueue = Object.values(pendingPermissionsById).filter((p) => !isRemoteAgentId(p.agentId));
+    const localChat: typeof liveChatPending = {};
+    for (const [agentId, list] of Object.entries(liveChatPending)) {
+      if (!isRemoteAgentId(agentId)) localChat[agentId] = list;
+    }
+    return mergeQueueAndChatPermissions(localQueue, localChat);
+  }, [pendingPermissionsById, liveChatPending]);
+  const dispatcherHelpers = useDispatcherHelpers();
   // The Dispatcher is in no project, so its synthetic id is let in on its own (#2538).
   const needsProjectIds = useMemo(
     () => (dispatcherAgentId ? new Set([...localProjectIds, DISPATCHER_PROJECT_ID]) : localProjectIds),
     [localProjectIds, dispatcherAgentId],
   );
-  return useMemo(
-    () => selectNeedsAttention(agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests),
-    [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests],
-  );
+  return useMemo(() => {
+    const items = selectNeedsAttention(
+      agents,
+      detailed,
+      needsProjectIds,
+      disposeRequests,
+      startRequests,
+      grantRequests,
+      localPendingPermissions,
+    );
+    if (!dispatcherAgentId || dispatcherHelpers.length === 0) return items;
+    // Controller helpers are isolated from agentStore (#4749); surface their live CLI approvals once per request (#5261).
+    const helperItems: NeedsAttentionItem[] = [];
+    const seenHelperIds = new Set<string>();
+    for (const helper of dispatcherHelpers) {
+      if (agents[helper.agentId] || seenHelperIds.has(helper.agentId)) continue;
+      seenHelperIds.add(helper.agentId);
+      if (helper.status.state === 'asleep') continue;
+      const syntheticAgent = {
+        id: helper.agentId,
+        projectId: DISPATCHER_PROJECT_ID,
+        name: helper.name,
+        kind: 'durable',
+        status: 'running',
+        color: 'indigo',
+        parentAgentId: dispatcherState?.agentId ?? undefined,
+      } as Agent;
+      const seenReq = new Set<string>();
+      const seenChat = new Set<string>();
+      const helperPerms: PendingPermissionAttention[] = [];
+      for (const perm of localPendingPermissions) {
+        if (perm.agentId !== helper.agentId || !perm.requestId) continue;
+        if (seenReq.has(perm.requestId) || (perm.chatRequestId && seenChat.has(perm.chatRequestId))) continue;
+        if (isQuestionStatus({ state: 'needs_permission', toolName: perm.toolName, message: perm.message ?? '' })) continue;
+        seenReq.add(perm.requestId);
+        if (perm.chatRequestId) seenChat.add(perm.chatRequestId);
+        helperPerms.push(perm);
+      }
+      // Controller helpers only surface concrete live permission requests; never emit status-only ghosts from polled summaries (#5261).
+      for (const perm of helperPerms) {
+        helperItems.push({
+          agent: syntheticAgent,
+          at: perm.createdAt,
+          reason: 'permission',
+          requestId: perm.requestId,
+          ...(perm.chatRequestId && { chatRequestId: perm.chatRequestId }),
+          requestSource: perm.source ?? (perm.chatRequestId ? 'chat' : 'queue'),
+          ...(perm.unlinkedQueueSource && { unlinkedQueueSource: true }),
+          controllerHelper: true,
+          message: permissionRequestMessage(perm),
+        });
+      }
+    }
+    return helperItems.length > 0 ? [...items, ...helperItems].sort((a, b) => a.at - b.at) : items;
+  }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState?.agentId]);
 }
 
 /** `localNeeds` and the agents waiting on every connected computer, oldest first. */
@@ -85,10 +151,23 @@ export function useEveryHostNeedsAttention(localNeeds: NeedsAttentionItem[]): Ne
   const satelliteProjects = useRemoteProjectStore((s) => s.satelliteProjects);
   const remoteAgents = useRemoteProjectStore((s) => s.remoteAgents);
   const remoteDetailed = useRemoteProjectStore((s) => s.remoteAgentDetailedStatus);
+  const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
+  const liveChatPending = useLiveChatPendingPermissions();
+  const remotePendingPermissions = useMemo(() => {
+    const remoteQueue = Object.values(pendingPermissionsById).filter((p) => isRemoteAgentId(p.agentId));
+    const remoteChat: typeof liveChatPending = {};
+    for (const [agentId, list] of Object.entries(liveChatPending)) {
+      if (isRemoteAgentId(agentId)) remoteChat[agentId] = list;
+    }
+    return mergeQueueAndChatPermissions(remoteQueue, remoteChat, (nsAgentId, chatId) => {
+      const parsed = parseNamespacedId(nsAgentId);
+      return parsed ? namespacedAgentId(parsed.satelliteId, chatId) : chatId;
+    });
+  }, [pendingPermissionsById, liveChatPending]);
   return useMemo(() => mergeNeedsAttention(
     localNeeds,
-    selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed),
-  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed]);
+    selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions),
+  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions]);
 }
 
 /** Requests that are Clubhouse's own rather than any agent's: Needs you lists each one. */
@@ -107,7 +186,7 @@ export type WaitingEntry = { key: string; at: number } & (
 export function waitingEntries(items: readonly NeedsAttentionItem[], appRequests: readonly GrantRequest[]): WaitingEntry[] {
   return [
     ...items.filter((item) => isWaitingReason(item.reason))
-      .map((item): WaitingEntry => ({ key: `${item.agent.id}:${item.reason}`, at: item.at, item })),
+      .map((item): WaitingEntry => ({ key: needsAttentionKey(item), at: item.at, item })),
     ...appRequests.map((r): WaitingEntry => ({ key: `app:${r.requestId}`, at: Date.parse(r.createdAt) || 0, appRequest: r })),
   ].sort((a, b) => a.at - b.at);
 }
