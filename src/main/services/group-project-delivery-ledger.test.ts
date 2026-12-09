@@ -13,6 +13,7 @@ import {
   _setDeliveryLedgerRetentionForTesting,
   _setDeliveryLedgerWriteHookForTesting,
   attachQueuedMessageId,
+  clearGroupDeliveryLedger,
   deliveryFenceKey,
   DeliveryLedgerUnavailableError,
   ensureDeliveryLedgerReady,
@@ -475,17 +476,109 @@ describe('group-project-delivery-ledger', () => {
     const sidecarRaw = await fsp.readFile(sidecarFile(), 'utf8');
     expect(sidecarRaw).toContain('legacy-1');
 
-    // Append a torn final line (simulated interrupted append) and reload: earlier fences & gaps stay intact.
-    await fsp.appendFile(sidecarFile(), '{"version":1,"kind":"delta","summaries":[{"groupProjectId":"gp1', 'utf8');
+    // Append a torn final line (simulated interrupted append) and reload: earlier fences & gaps stay intact,
+    // and the torn bytes are quarantined while the sidecar is truncated to the last newline boundary.
+    const tornBytes = '{"version":1,"kind":"delta","summaries":[{"groupProjectId":"gp1';
+    await fsp.appendFile(sidecarFile(), tornBytes, 'utf8');
     _resetDeliveryLedgerCacheForTesting();
     await ensureDeliveryLedgerReady();
     expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'legacy-1' })).toBe(true);
     expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'legacy-2' })).toBe(true);
     expect(await lowestUnfencedPostSeq({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev' })).toBe(7);
 
+    const quarantineFiles = (await fsp.readdir(fx.home)).filter((f) => f.startsWith('group-project-delivery-ledger.compacted.ndjson.torn-'));
+    expect(quarantineFiles).toHaveLength(1);
+    expect(await fsp.readFile(path.join(fx.home, quarantineFiles[0]), 'utf8')).toBe(tornBytes);
+    expect((await fsp.readFile(sidecarFile(), 'utf8')).endsWith('\n')).toBe(true);
+
     // Corrupt non-final sidecar line still fails closed.
     await fsp.writeFile(sidecarFile(), '{corrupt-line\n{"version":1,"kind":"delta","summaries":[]}\n', 'utf8');
     _resetDeliveryLedgerCacheForTesting();
     await expect(ensureDeliveryLedgerReady()).rejects.toBeInstanceOf(DeliveryLedgerUnavailableError);
+  });
+
+  it('fails closed on a committed (newline-terminated) invalid final sidecar line', async () => {
+    await fsp.writeFile(ledgerFile(), JSON.stringify({ version: 1, attempts: [] }), 'utf8');
+    await fsp.writeFile(sidecarFile(), '{corrupted committed record}\n', 'utf8');
+    await expect(ensureDeliveryLedgerReady()).rejects.toBeInstanceOf(DeliveryLedgerUnavailableError);
+
+    // Also when preceded by a valid committed line: a corrupt final committed line must NOT be silently dropped.
+    const validLine = JSON.stringify({
+      version: 1,
+      kind: 'delta',
+      summaries: [{ groupProjectId: 'gp1', boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', confirmedPostIds: ['m-good'] }],
+    });
+    await fsp.writeFile(sidecarFile(), `${validLine}\n{corrupted committed final}\n`, 'utf8');
+    _resetDeliveryLedgerCacheForTesting();
+    await expect(ensureDeliveryLedgerReady()).rejects.toBeInstanceOf(DeliveryLedgerUnavailableError);
+  });
+
+  it('quarantines and truncates a torn tail before migration and before later compaction appends', async () => {
+    const existingLine = JSON.stringify({
+      version: 1,
+      kind: 'delta',
+      summaries: [{ groupProjectId: 'gp1', boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', confirmedPostIds: ['m-existing'] }],
+    });
+    const tornTail = '{"version":1,"kind":"del';
+
+    // 1. Torn tail + legacy inline migration + restart preserves BOTH m-existing and m-migrated, and quarantines torn bytes.
+    await fsp.writeFile(ledgerFile(), JSON.stringify({
+      version: 1,
+      attempts: [],
+      compacted: [{ groupProjectId: 'gp1', boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', confirmedPostIds: ['m-migrated'] }],
+    }), 'utf8');
+    await fsp.writeFile(sidecarFile(), `${existingLine}\n${tornTail}`, 'utf8');
+
+    await ensureDeliveryLedgerReady();
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-existing' })).toBe(true);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-migrated' })).toBe(true);
+
+    const qFiles1 = (await fsp.readdir(fx.home)).filter((f) => f.startsWith('group-project-delivery-ledger.compacted.ndjson.torn-'));
+    expect(qFiles1).toHaveLength(1);
+    expect(await fsp.readFile(path.join(fx.home, qFiles1[0]), 'utf8')).toBe(tornTail);
+
+    _resetDeliveryLedgerCacheForTesting();
+    await ensureDeliveryLedgerReady();
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-existing' })).toBe(true);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-migrated' })).toBe(true);
+
+    // 2. Another torn tail + later compaction append + restart reloads cleanly with all fences intact.
+    const tornTail2 = '{"version":1,"kind":"delta","summaries":[';
+    await fsp.appendFile(sidecarFile(), tornTail2, 'utf8');
+    _resetDeliveryLedgerCacheForTesting();
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 0, retentionMs: 60_000 });
+    const recipient = { machineId: MACHINE_A, agentId: 'dev', kind: 'durable' as const };
+    const nextAttempt = (await reserveDeliveryAttempt({
+      groupProjectId: 'gp1',
+      boardIncarnation: INC_A,
+      recipient,
+      postIds: ['m-after-torn'],
+      runtimeGeneration: 1,
+    }))!;
+    await settleDeliveryAttempt({ attemptId: nextAttempt.attemptId, expectedRuntimeGeneration: 1, outcome: 'confirmed' });
+
+    const qFiles2 = (await fsp.readdir(fx.home)).filter((f) => f.startsWith('group-project-delivery-ledger.compacted.ndjson.torn-'));
+    expect(qFiles2).toHaveLength(2);
+
+    _resetDeliveryLedgerCacheForTesting();
+    await ensureDeliveryLedgerReady();
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-existing' })).toBe(true);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-migrated' })).toBe(true);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-after-torn' })).toBe(true);
+
+    // 3. clearGroupDeliveryLedger clears prior compacted fences cleanly while allowing fresh fences after clear.
+    await clearGroupDeliveryLedger('gp1');
+    _setDeliveryLedgerRetentionForTesting({ maxSettled: 0, retentionMs: 60_000 });
+    const fresh = (await reserveDeliveryAttempt({
+      groupProjectId: 'gp1',
+      boardIncarnation: INC_A,
+      recipient,
+      postIds: ['m-post-clear'],
+      runtimeGeneration: 2,
+    }))!;
+    await settleDeliveryAttempt({ attemptId: fresh.attemptId, expectedRuntimeGeneration: 2, outcome: 'confirmed' });
+    _resetDeliveryLedgerCacheForTesting();
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-existing' })).toBe(false);
+    expect(await isPostFenced({ boardIncarnation: INC_A, machineId: MACHINE_A, agentId: 'dev', postId: 'm-post-clear' })).toBe(true);
   });
 });

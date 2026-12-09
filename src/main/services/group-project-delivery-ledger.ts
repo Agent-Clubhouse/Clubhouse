@@ -647,11 +647,59 @@ async function appendSidecarRecord(sidecarPath: string, record: CompactedSidecar
   }
 }
 
+function applySidecarRecord(compacted: Map<string, MutableCompactedSummary>, record: CompactedSidecarRecord): void {
+  if (record.kind === 'delta') {
+    for (const summary of record.summaries) foldSummaryIntoMap(compacted, summary);
+  } else if (record.kind === 'clear_group') {
+    for (const [key, entry] of [...compacted.entries()]) {
+      if (entry.groupProjectId === record.groupProjectId) compacted.delete(key);
+    }
+  }
+}
+
+/**
+ * Quarantine a torn (unterminated, unparseable) trailing sidecar fragment to a
+ * sibling `.torn-*` file (fsynced), then truncate the sidecar back to the last
+ * committed `\n` boundary and fsync both the file and parent directory before
+ * any subsequent append or migration can occur.
+ */
+async function quarantineAndTruncateTornTail(
+  sidecarPath: string,
+  tornBytes: Buffer,
+  truncateLength: number,
+): Promise<string> {
+  const dir = path.dirname(sidecarPath);
+  const quarantinePath = `${sidecarPath}.torn-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    const qHandle = await fsp.open(quarantinePath, 'wx', 0o600);
+    try {
+      await qHandle.writeFile(tornBytes);
+      await qHandle.sync();
+    } finally {
+      await qHandle.close();
+    }
+    const sHandle = await fsp.open(sidecarPath, 'r+');
+    try {
+      await sHandle.truncate(truncateLength);
+      await sHandle.sync();
+    } finally {
+      await sHandle.close();
+    }
+    await directoryFlusher.flush(dir);
+    return quarantinePath;
+  } catch (err) {
+    throw new DeliveryLedgerUnavailableError(
+      `Could not quarantine and truncate torn delivery sidecar tail: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
+}
+
 async function loadSidecar(sidecarPath: string): Promise<Map<string, MutableCompactedSummary>> {
   const compacted = new Map<string, MutableCompactedSummary>();
-  let raw: string | undefined;
+  let rawBuf: Buffer | undefined;
   try {
-    raw = await fsp.readFile(sidecarPath, 'utf8');
+    rawBuf = await fsp.readFile(sidecarPath);
   } catch (err) {
     // telemetry-exempt: ENOENT initializes an empty compacted sidecar; all other I/O errors fail closed
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -663,38 +711,64 @@ async function loadSidecar(sidecarPath: string): Promise<Map<string, MutableComp
     return compacted;
   }
 
-  const lines = raw.split('\n');
-  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  const lastNewline = rawBuf.lastIndexOf(0x0a);
+  const committedBuf = lastNewline >= 0 ? rawBuf.subarray(0, lastNewline + 1) : Buffer.alloc(0);
+  const tailBuf = lastNewline >= 0 ? rawBuf.subarray(lastNewline + 1) : rawBuf;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line.trim()) continue;
-    const isLast = i === lines.length - 1;
-    let record: CompactedSidecarRecord;
-    try {
-      record = validateSidecarRecord(JSON.parse(line));
-    } catch (err) {
-      if (isLast) {
-        // telemetry-exempt: torn final append line from an interrupted append is ignored safely without losing earlier fences
-        appLog('core:group-project', 'warn', 'Ignored torn final line in compacted delivery sidecar', {
-          meta: { error: err instanceof Error ? err.message : String(err) },
-        });
-        break;
+  // Every newline-terminated (committed) record MUST parse and validate; any invalid committed line fails closed.
+  if (committedBuf.length > 0) {
+    const committedLines = committedBuf.toString('utf8').split('\n');
+    for (const line of committedLines) {
+      if (!line.trim()) continue;
+      let record: CompactedSidecarRecord;
+      try {
+        record = validateSidecarRecord(JSON.parse(line));
+      } catch (err) {
+        throw new DeliveryLedgerUnavailableError(
+          `Compacted delivery sidecar is corrupted: ${err instanceof Error ? err.message : String(err)}`,
+          { cause: err },
+        );
       }
-      throw new DeliveryLedgerUnavailableError(
-        `Compacted delivery sidecar is corrupted: ${err instanceof Error ? err.message : String(err)}`,
-        { cause: err },
-      );
+      applySidecarRecord(compacted, record);
     }
+  }
 
-    if (record.kind === 'delta') {
-      for (const summary of record.summaries) foldSummaryIntoMap(compacted, summary);
-    } else if (record.kind === 'clear_group') {
-      for (const [key, entry] of [...compacted.entries()]) {
-        if (entry.groupProjectId === record.groupProjectId) compacted.delete(key);
+  // Only a trailing segment WITHOUT a terminating '\n' may be a torn append.
+  if (tailBuf.length > 0) {
+    const tailText = tailBuf.toString('utf8');
+    if (tailText.trim()) {
+      let parsedTail: CompactedSidecarRecord | undefined;
+      try {
+        parsedTail = validateSidecarRecord(JSON.parse(tailText));
+      } catch (err) {
+        // telemetry-exempt: torn unterminated tail is quarantined and truncated to the last newline boundary
+        const truncateLength = lastNewline >= 0 ? lastNewline + 1 : 0;
+        const quarantinePath = await quarantineAndTruncateTornTail(sidecarPath, tailBuf, truncateLength);
+        appLog('core:group-project', 'warn', 'Quarantined and truncated torn tail in compacted delivery sidecar', {
+          meta: { quarantinePath, tornBytes: tailBuf.length, error: err instanceof Error ? err.message : String(err) },
+        });
+      }
+      if (parsedTail) {
+        applySidecarRecord(compacted, parsedTail);
+        // Ensure a trailing '\n' is present before any future append writes to this file.
+        try {
+          const handle = await fsp.open(sidecarPath, 'a', 0o600);
+          try {
+            await handle.writeFile('\n', 'utf8');
+            await handle.sync();
+          } finally {
+            await handle.close();
+          }
+        } catch (err) {
+          throw new DeliveryLedgerUnavailableError(
+            `Could not normalize compacted delivery sidecar newline: ${err instanceof Error ? err.message : String(err)}`,
+            { cause: err },
+          );
+        }
       }
     }
   }
+
   return compacted;
 }
 
