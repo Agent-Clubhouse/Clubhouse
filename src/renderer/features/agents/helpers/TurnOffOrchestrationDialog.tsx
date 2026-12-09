@@ -163,7 +163,8 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
         : await window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, choice, force || undefined);
     } catch (err) {
       // telemetry-exempt: shown in the dialog; nothing changed.
-      setPhase({ kind: 'failed', message: err instanceof Error ? err.message : String(err) });
+      await reloadAll();
+      setPhase({ kind: 'failed', message: `${err instanceof Error ? err.message : String(err)}. Some helpers may already have been stopped or released.` });
       return;
     }
     if (result.ok) {

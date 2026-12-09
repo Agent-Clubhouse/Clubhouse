@@ -387,6 +387,19 @@ describe('Turning orchestration off with helpers (#2232)', () => {
     expect(screen.getByTestId('turn-off-keep')).toBeInTheDocument();
   });
 
+  it('refreshes the rail after a rejected turn-off with a potentially partial outcome', async () => {
+    window.clubhouse.agent.turnOffOrchestration = vi.fn(async () => {
+      dispose('h2');
+      throw new Error('Connection lost');
+    });
+    await openDialog();
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-dispose')); });
+    const error = await screen.findByTestId('turn-off-error');
+    expect(useAgentStore.getState().agents.h2).toBeUndefined();
+    expect(useAgentStore.getState().agents.h1).toBeDefined();
+    expect(error).toHaveTextContent('Connection lost. Some helpers may already have been stopped or released.');
+  });
+
   it('reports a failure without closing', async () => {
     window.clubhouse.agent.turnOffOrchestration = vi.fn(async () => {
       dispose('h2');
