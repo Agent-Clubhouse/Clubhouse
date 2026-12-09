@@ -75,9 +75,10 @@ export interface VoiceBackendSession {
    * Trigger a one-shot opening utterance right after attach (for the initial
    * call greeting or a voice preview), with no delegation open. Present only
    * on a backend whose info has supportsOpeningPrompt. A second call on the
-   * same session is a no-op.
+   * same session is a no-op. `instruction` asks the model to speak; a backend
+   * that can only play exact text (Azure Voice Live) says `spoken` instead.
    */
-  promptStart?(instruction: string): void;
+  promptStart?(instruction: string, spoken?: string): void;
   /**
    * Stop what the voice is saying now, and drop what it was about to say.
    * Audio only: a delegation stays open and the Dispatcher's work goes on.

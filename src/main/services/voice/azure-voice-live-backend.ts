@@ -218,6 +218,8 @@ export const AZURE_VOICE_LIVE_FACTS = Object.freeze({
   audioRecipient: 'Microsoft Azure',
   delegationInstruction: `For anything about their projects, agents or work, call ${AZURE_DELEGATION_TOOL}, then speak what comes back briefly, as your own answer.`,
   supportsAnnounce: false,
+  // The opening greeting: one pre-generated line once the call's data channel is open (promptStart).
+  supportsOpeningPrompt: true,
   supportsCancelSpeech: false,
 } satisfies Partial<VoiceBackendInfo>);
 
@@ -619,6 +621,9 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private interimDue: Record<string, unknown> | null = null;
   /** The last response asked for, kept to ask again if Azure says one was still active. */
   private lastAsked: Record<string, unknown> | null = null;
+  /** The opening greeting, waiting for the data channel to open and for the person not to have spoken first. */
+  private openingLine: string | null = null;
+  private opening = false;
   private repeatLogged = false;
   private voiceDiffLogged = false;
   private readonly eventListeners = new Set<(event: VoiceEvent) => void>();
@@ -637,6 +642,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       this.follow(channel.onOpen(() => {
         this.opened = true;
         if (this.openTimer) clearTimeout(this.openTimer);
+        this.sayOpening();
       }));
       // Without the data channel there are no transcripts and no answers: the call ends.
       this.follow(channel.onClosed(() => this.end('connection_lost')));
@@ -856,6 +862,34 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     this.busy();
   }
 
+  /**
+   * Open the call with `spoken`, once: a pre-generated line (no model
+   * inference), sent when the data channel is open so the first words aren't
+   * lost, and dropped if the person speaks first. A failure to send never ends
+   * the call.
+   */
+  promptStart(_instruction: string, spoken?: string): void {
+    if (this.opening || this.state === 'closed' || !spoken) return;
+    this.opening = true;
+    this.openingLine = cutText(spoken, ANSWER_TEXT_MAX_CHARS);
+    this.sayOpening();
+  }
+
+  private sayOpening(): void {
+    const text = this.openingLine;
+    if (text === null || !this.opened || this.state !== 'attached') return;
+    this.openingLine = null;
+    if (this.responding) return;
+    const frame = {
+      type: 'response.create',
+      response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text }] } },
+    };
+    if (this.put(frame)) {
+      this.asked(frame);
+      this.log('info', 'Azure Voice Live opening greeting sent', { chars: text.length });
+    }
+  }
+
   close(): Promise<VoiceBackendClosed> {
     if (this.state !== 'closed') this.end('requested');
     return Promise.resolve(this.closedWith ?? { reason: 'requested' });
@@ -922,6 +956,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         return;
       case 'response_done':
         // Idle first: what this response delegates may answer at once, and starts the next one.
+        this.lastAsked = null;
         this.idle();
         this.responseDone(event.responseId, event.status, event.calls);
         return;
@@ -957,6 +992,8 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     // Input audio has one content part; its transcript arrives as content_index 0.
     const key = `person:${itemId}:0`;
     if (this.items.has(key)) return; // A repeat, or speech for words already in.
+    // They spoke first: the greeting would talk over them.
+    this.openingLine = null;
     if (!this.track(key, 'heard')) return;
     this.deliver({ type: 'speech_started', utterance: key });
   }

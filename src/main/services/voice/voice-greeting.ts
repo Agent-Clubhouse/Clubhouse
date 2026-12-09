@@ -30,6 +30,9 @@ export const CALL_GREETING_INSTRUCTION = [
   'If they start talking, stop and listen.',
 ].join(' ');
 
+/** What a backend that can only play exact text says to open a call (the example in the instructions above). */
+export const CALL_GREETING_LINE = "Hey, what's going on?";
+
 /**
  * One-shot startup trigger sent once right after attach on a fresh call
  * (never on resume or standby). First person only; no role/controller words.
@@ -55,7 +58,7 @@ export function triggerCallGreeting(
   if (info.supportsOpeningPrompt !== true) return false;
   if (session.isClosed || typeof session.promptStart !== 'function') return false;
   try {
-    session.promptStart(CALL_GREETING_TRIGGER);
+    session.promptStart(CALL_GREETING_TRIGGER, CALL_GREETING_LINE);
     return true;
   } catch {
     // telemetry-exempt: best-effort greeting trigger must never tear down a live call.
