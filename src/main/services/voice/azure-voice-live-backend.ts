@@ -77,6 +77,7 @@ import {
 import type {
   VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
 } from './backend';
+import { delegationToolInstruction, voiceDelegationTool } from './voice-delegation';
 
 /** The Voice Live API version of the WebRTC guide and the current reference. */
 export const AZURE_VOICE_LIVE_API_VERSION = '2026-07-15';
@@ -216,7 +217,8 @@ export const AZURE_VOICE_LIVE_FACTS = Object.freeze({
   defaultVoice: 'en-US-AvaNeural',
   provider: 'Microsoft Azure (your subscription)',
   audioRecipient: 'Microsoft Azure',
-  delegationInstruction: `For anything about their projects, agents or work, call ${AZURE_DELEGATION_TOOL}, then speak what comes back briefly, as your own answer.`,
+  // From the shared delegation rules (voice-delegation.ts): gpt-realtime has no built-in delegation, so "delegate" is mapped to the tool here.
+  delegationInstruction: delegationToolInstruction(AZURE_DELEGATION_TOOL),
   supportsAnnounce: false,
   // The opening greeting: one pre-generated line once the call's data channel is open (promptStart).
   supportsOpeningPrompt: true,
@@ -239,13 +241,13 @@ export const AZURE_VOICE_LIVE_BILLING = Object.freeze({
   source: 'https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-faq ("Estimate by audio minutes; tokens are billing unit", read 2026-12-07)',
 });
 
-/** The tool the voice model calls. It takes nothing: the person's words reach Clubhouse as their transcript. */
-const DELEGATION_TOOL = Object.freeze({
-  type: 'function',
-  name: AZURE_DELEGATION_TOOL,
-  description: "Hand the person's request about their projects, agents or work to Clubhouse. What comes back is your answer: speak it briefly, as your own.",
-  parameters: Object.freeze({ type: 'object', properties: Object.freeze({}) }),
-});
+/**
+ * The tool the voice model calls, in Voice Live's flat function shape. It
+ * takes nothing: the person's words reach Clubhouse as their transcript. Its
+ * name, description and parameters come from the shared delegation source
+ * (voice-delegation.ts); only the wire shape is Azure's.
+ */
+const DELEGATION_TOOL = Object.freeze({ type: 'function', ...voiceDelegationTool(AZURE_DELEGATION_TOOL) });
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -297,6 +299,9 @@ export function azureVoiceLiveSession(settings: VoiceSessionSettings): Record<st
     turn_detection: { type: 'server_vad' },
     input_audio_transcription: { model: 'mai-transcribe-2' },
     tools: [DELEGATION_TOOL],
+    // Explicit: the reference lists auto, none, required or a function, with no default. Auto lets the model
+    // decide each turn, as GPT-Live's built-in delegation does; required would call it on small talk too.
+    tool_choice: 'auto',
   };
 }
 

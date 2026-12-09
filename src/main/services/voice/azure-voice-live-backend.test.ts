@@ -421,6 +421,7 @@ describe('create', () => {
         turn_detection: { type: 'server_vad' },
         input_audio_transcription: { model: 'mai-transcribe-2' },
         tools: [{ type: 'function', name: AZURE_DELEGATION_TOOL, description: expect.any(String), parameters: { type: 'object', properties: {} } }],
+        tool_choice: 'auto',
       },
     });
     socket.receive({ type: 'rtc.call.sdp.created', sdp_answer: ANSWER });
