@@ -29,7 +29,7 @@ vi.mock('./agent-runtime/chat-runtime', () => ({ ChatAgentRuntime: class {
   getPendingSnapshot() {
     return { pendingPermissionIds: this.requests.map((r) => (r as { requestId: string }).requestId), pendingQuestionIds: this.questions, hasActiveTurn: false };
   }
-  getTurnInputs() { return []; }
+  getTurnInputs(): never[] { return []; }
   respondPermission(...args: unknown[]) { return this.respond(...args); }
   answerQuestion(...args: unknown[]) { return this.answer(...args); }
   sendMessage() { return this.send(); }
@@ -219,7 +219,7 @@ describe('paired-device call: what waits on the person', () => {
       session.delegate(`d${i}`);
       await flush();
     }
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(chat.respond).not.toHaveBeenCalled();
     expect(chat.answer).not.toHaveBeenCalled();
     expect(listGrantRequests()).toHaveLength(1);
