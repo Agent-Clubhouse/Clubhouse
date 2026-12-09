@@ -27,6 +27,8 @@ const ID_MAX = 128;
 /** The window that owns the call (or is starting it), and whether its page has gone. */
 let owner: { sender: WebContents; left: boolean; off: () => void } | null = null;
 let unsubscribe: (() => void) | null = null;
+/** The confirmation main listed, and the window it was listed for: only that window can start with it. */
+let prepared: { consentId: string; senderId: number } | null = null;
 
 function fail(err: unknown): { ok: false; code: GroupCallErrorCode; message: string } {
   const code = (err as { code?: unknown } | null)?.code;
@@ -79,7 +81,11 @@ async function claim(sender: WebContents): Promise<void> {
   const claimed = { sender, left: false, off: (): void => undefined };
   claimed.off = watchPageLeave(sender, () => {
     claimed.left = true;
-    void groupService().then((svc) => svc.groupCallCoordinator().endAll('stopped'));
+    void groupService()
+      .then((svc) => svc.groupCallCoordinator().endAll('stopped'))
+      .catch((err: unknown) => {
+        appLog('voice:group', 'warn', 'group call did not end cleanly when its window left', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+      });
   });
   owner = claimed;
   const coordinator = (await groupService()).groupCallCoordinator();
@@ -135,7 +141,9 @@ export function registerVoiceGroupHandlers(): void {
       const coordinator = (await groupService()).groupCallCoordinator();
       if (coordinator.active && !isOwner(event.sender)) return NOT_OWNER;
       try {
-        return { ok: true, value: coordinator.prepare(hostIds) };
+        const consent = coordinator.prepare(hostIds);
+        prepared = { consentId: consent.id, senderId: event.sender.id };
+        return { ok: true, value: consent };
       } catch (err) {
         // telemetry-exempt: answered as a fixed code; unexpected errors are logged in fail().
         return fail(err);
@@ -147,7 +155,9 @@ export function registerVoiceGroupHandlers(): void {
     [],
     async (event): Promise<void> => {
       const coordinator = (await groupService()).groupCallCoordinator();
-      if (!coordinator.active || isOwner(event.sender)) coordinator.cancelPrepared();
+      if (prepared?.senderId !== event.sender.id) return;
+      prepared = null;
+      coordinator.cancelPrepared();
     },
     IPC.VOICE_GROUP.CANCEL_PREPARED,
   ));
@@ -156,6 +166,12 @@ export function registerVoiceGroupHandlers(): void {
     async (event, consentId, offers): Promise<GroupCallResult<GroupCallStartedView>> => {
       const coordinator = (await groupService()).groupCallCoordinator();
       if (coordinator.active) return { ok: false, code: 'busy', message: 'A group call is already on.' };
+      // Only this window's own confirmation starts a call. Another window's attempt leaves it untouched.
+      if (prepared?.consentId !== consentId || prepared.senderId !== event.sender.id) {
+        return { ok: false, code: 'no_consent', message: 'Confirm where your audio goes before the call starts.' };
+      }
+      // Used once: the coordinator takes it on start, whatever the outcome.
+      prepared = null;
       // Claimed before the first await of start, so a page that leaves mid-start ends what it started.
       await claim(event.sender);
       const claimed = owner;
@@ -227,6 +243,7 @@ export function registerVoiceGroupHandlers(): void {
 export function _resetVoiceGroupHandlersForTesting(): void {
   owner?.off();
   owner = null;
+  prepared = null;
   unsubscribe?.();
   unsubscribe = null;
 }

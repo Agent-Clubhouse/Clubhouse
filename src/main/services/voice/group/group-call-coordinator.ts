@@ -350,6 +350,8 @@ export class GroupCallCoordinator {
     leg.phase = 'connecting';
     this.emit();
     let inner: VoiceBackendSession | undefined;
+    // Read through a function: the phase changes across the awaits below (a lost connection pauses it).
+    const paused = (): boolean => leg.phase === 'paused';
     const stale = (): boolean => this.callId !== callId || this.state !== 'active' || leg.epoch !== epoch || leg.phase !== 'connecting';
     try {
       // A fast rejoin: the replaced session's bridge finishes stopping first.
@@ -377,7 +379,7 @@ export class GroupCallCoordinator {
       await gated.attach();
       if (stale()) {
         // Lost during attach: it stays paused (rejoinable); anything else ends it.
-        if (leg.epoch === epoch && leg.phase !== 'paused') await this.finishLeg(leg, 'ended');
+        if (leg.epoch === epoch && !paused()) await this.finishLeg(leg, 'ended');
         return null;
       }
       leg.bridge = this.deps.bridge({ legId: leg.id, hostId: leg.candidate.hostId, epoch, key: `${leg.id}#${epoch}` }, gated);
@@ -389,7 +391,7 @@ export class GroupCallCoordinator {
       // telemetry-exempt: logged by code only below; the leg shows as ended and the other leg is unaffected.
       this.log(NS, 'warn', 'group call leg failed to connect', { meta: { code: err instanceof Error ? err.name : 'unknown' } });
       // A connection lost during attach already paused the leg: it stays paused, per the pause rule.
-      if (leg.epoch === epoch && leg.phase !== 'paused') await this.finishLeg(leg, 'ended');
+      if (leg.epoch === epoch && !paused()) await this.finishLeg(leg, 'ended');
       else if (leg.epoch !== epoch && inner && !inner.isClosed) await inner.close().catch((): undefined => undefined);
       return null;
     }

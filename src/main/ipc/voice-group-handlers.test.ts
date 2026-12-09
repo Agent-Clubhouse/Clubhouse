@@ -127,6 +127,18 @@ describe('group voice IPC', () => {
     expect(backend.last.isClosed).toBe(false);
   });
 
+  it('a confirmation listed for one window cannot be started from another', async () => {
+    const mine = createMockHostEvent({ id: 41 });
+    const other = createMockHostEvent({ id: 99 });
+    const prepared = await call(IPC.VOICE_GROUP.PREPARE, mine, ['this-computer']) as { value: { id: string } };
+    expect(await call(IPC.VOICE_GROUP.START, other, prepared.value.id, { 'this-computer': fakeOffer('x') })).toMatchObject({ ok: false, code: 'no_consent' });
+    expect(backend.sessions).toHaveLength(0);
+    // The other window's attempt left this window's confirmation in place; it is used once.
+    expect(await call(IPC.VOICE_GROUP.START, mine, prepared.value.id, { 'this-computer': fakeOffer('x') })).toMatchObject({ ok: true });
+    await call(IPC.VOICE_GROUP.END_ALL, mine);
+    expect(await call(IPC.VOICE_GROUP.START, mine, prepared.value.id, { 'this-computer': fakeOffer('x') })).toMatchObject({ ok: false, code: 'no_consent' });
+  });
+
   it('a second start while a call is on is refused as busy', async () => {
     await startCall();
     const other = createMockHostEvent({ id: 99 });
