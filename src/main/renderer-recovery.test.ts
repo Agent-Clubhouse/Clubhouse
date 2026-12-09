@@ -27,7 +27,7 @@ function fakeWc(id: number, type = 'window') {
   return { id, getType: () => type, isDestroyed: () => false, reload: vi.fn() };
 }
 const gone = (wc: unknown, reason: string, exitCode = 1) => h.appEvents.emit('render-process-gone', {}, wc, { reason, exitCode });
-const flush = () => new Promise((r) => setTimeout(r, 0));
+const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
