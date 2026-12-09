@@ -223,11 +223,13 @@ describe('delivery identity primitives (slice A)', () => {
       const validInc = '0123456789abcdef0123456789abcdef';
       response = { v: 1, projects: [makeSnapshot({ seq: 3, boardIncarnation: validInc, messages: twoMsgs })], unchanged: [], tombstones: [] };
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
       await groupProjectHost.syncFrom(FP_HOST);
       await vi.waitFor(() => expect(getGroupProjectDeliveryHold('gp_remote_1')).toBeNull());
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+      await vi.waitFor(() => expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), COALESCE_MS));
       await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
       await vi.waitFor(() => expect(fx.sent).toHaveLength(1));
+      setTimeoutSpy.mockRestore();
       vi.useRealTimers();
 
       expect((await groupProjectHost.get('gp_remote_1'))?.deliveryHold).toBeUndefined();
@@ -268,7 +270,17 @@ describe('delivery identity primitives (slice A)', () => {
       expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold?.code).toBe('incarnation_mismatch');
       expect((JSON.parse(await fsp.readFile(hostStateFile('gp_remote_1'), 'utf-8')) as { boardIncarnation?: string }).boardIncarnation).toBe(incB);
 
-      // Recover back to incB, then verify seq rollback (both same incarnation and host backup restore with older incarnation) holds fail-closed.
+      // Recover back to incB, then verify a different incarnation at equal seq holds as incarnation_mismatch without overwriting incB.
+      response = { v: 1, projects: [makeSnapshot({ seq: 7, boardIncarnation: incB })], unchanged: [], tombstones: [] };
+      await groupProjectHost.syncFrom(FP_HOST);
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold).toBeNull();
+
+      response = { v: 1, projects: [makeSnapshot({ seq: 7, boardIncarnation: incA })], unchanged: [], tombstones: [] };
+      await groupProjectHost.syncFrom(FP_HOST);
+      expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold?.code).toBe('incarnation_mismatch');
+      expect((JSON.parse(await fsp.readFile(hostStateFile('gp_remote_1'), 'utf-8')) as { boardIncarnation?: string }).boardIncarnation).toBe(incB);
+
+      // Recover back to incB, then verify seq rollback (both host backup restore with older incarnation and same incarnation) holds fail-closed.
       response = { v: 1, projects: [makeSnapshot({ seq: 7, boardIncarnation: incB })], unchanged: [], tombstones: [] };
       await groupProjectHost.syncFrom(FP_HOST);
       expect((await groupProjectHost.deliveryIdentity('gp_remote_1')).hold).toBeNull();
@@ -426,8 +438,11 @@ describe('delivery identity primitives (slice A)', () => {
 
       // Use fake timers so qa's window stays open across the hold + resume replay (exercising state.window dedupe).
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      const coalesceTimers = () => setTimeoutSpy.mock.calls.filter(([, delay]) => delay === COALESCE_MS).length;
       await groupProjectHost.post(gp.id, 'alice', 'general', 'first held');
       await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'));
+      await vi.waitFor(() => expect(coalesceTimers()).toBe(1));
       await groupProjectHost.post(gp.id, 'alice', 'general', 'second held');
       await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('ambiguous_recipient'));
 
@@ -435,8 +450,10 @@ describe('delivery identity primitives (slice A)', () => {
       fx.unreadableProjects.delete('/repo/app');
       for (const listener of fx.agentConfigListeners) listener();
       await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)).toBeNull());
+      await vi.waitFor(() => expect(coalesceTimers()).toBe(2));
       await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
       await vi.waitFor(() => expect(fx.sent).toHaveLength(2));
+      setTimeoutSpy.mockRestore();
       vi.useRealTimers();
 
       const devNotice = fx.sent.find((s) => s.agentId === 'dev');
@@ -449,14 +466,15 @@ describe('delivery identity primitives (slice A)', () => {
 
     it('uses wakeForGroupPost when resuming asleep direct mentions after a hold clears', async () => {
       const gp = await groupProjectHost.create('Wake On Resume');
-      const resolveSpy = vi.spyOn(groupProjectHost, 'resolveMembers').mockResolvedValue([{ address: 'dev', name: 'dev', projectId: 'proj_1' }]);
+      vi.spyOn(groupProjectHost, 'resolveMembers').mockResolvedValue([{ address: 'dev', name: 'dev', projectId: 'proj_1' }]);
       fx.wake.mockResolvedValue(true);
 
       const stopDelivery = watchGroupProjectDelivery();
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      // Post enters state.window while machine id is valid; wait until onPost + initializeNotified finish before corrupting machine id.
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      // Post enters state.window while machine id is valid; wait until the coalesce timer is armed before corrupting machine id.
       await groupProjectHost.post(gp.id, 'alice', 'general', 'hey @dev please check');
-      await vi.waitFor(() => expect(resolveSpy.mock.calls.length).toBeGreaterThanOrEqual(2));
+      await vi.waitFor(() => expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), COALESCE_MS));
       await fsp.writeFile(path.join(fx.home, 'local-machine-id.json'), '{broken', 'utf-8');
       _resetLocalMachineIdForTesting();
       await vi.advanceTimersByTimeAsync(COALESCE_MS + 100);
@@ -470,6 +488,7 @@ describe('delivery identity primitives (slice A)', () => {
       for (const listener of fx.agentConfigListeners) listener();
       await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)).toBeNull());
       await vi.waitFor(() => expect(fx.wake).toHaveBeenCalledTimes(1));
+      setTimeoutSpy.mockRestore();
       vi.useRealTimers();
       stopDelivery();
     });
