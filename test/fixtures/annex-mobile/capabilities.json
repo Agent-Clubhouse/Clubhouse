@@ -229,7 +229,8 @@
           "resolved": "grant_request:resolved"
         },
         "reviewFeatures": [
-          "delete-review-mode"
+          "delete-review-mode",
+          "file-offer-review"
         ],
         "snapshotField": "grantRequests",
         "version": 1
