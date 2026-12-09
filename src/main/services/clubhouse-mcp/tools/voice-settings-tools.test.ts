@@ -28,7 +28,7 @@ vi.mock('../../../util/shell', () => ({
 }));
 vi.mock('../../preview-eligible', () => ({ isPreviewEligible: () => h.eligible, readPreviewEligibility: () => h.eligible }));
 vi.mock('../../dispatcher/dispatcher-settings', () => ({ dispatcherEnablement: () => ({ enabled: true, savedOn: true, reason: null }) }));
-vi.mock('../../experimental-follow-ups', () => ({ runExperimentalSettingsFollowUps: h.followUps }));
+vi.mock('../../../ipc/app-handlers', () => ({ runExperimentalSettingsFollowUps: h.followUps }));
 vi.mock('../../voice/mic-token', () => ({ grantMicToken: h.micGrants, revokeMicToken: vi.fn(), lastMicDecision: vi.fn() }));
 
 import { registerVoiceSettingsTools } from './voice-settings-tools';

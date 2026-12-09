@@ -13,7 +13,6 @@ import { IPC } from '../../shared/ipc-channels';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { settingsChanged } from '../telemetry/feature-events';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
-import { runExperimentalSettingsFollowUps } from './experimental-follow-ups';
 import * as experimental from './experimental-settings';
 import { isPreviewEligible } from './preview-eligible';
 import { withSettingsSurface } from './settings-audit';
@@ -191,7 +190,8 @@ export function applyVoiceControlChange(agentId: string, change: VoiceControlCha
     }
     if (flagsChanged) {
       settingsChanged('experimental');
-      await runExperimentalSettingsFollowUps();
+      // Loaded on use: the handler module pulls in the whole IPC layer.
+      await (await import('../ipc/app-handlers')).runExperimentalSettingsFollowUps();
     } else if (changed.length > 0) {
       // Open Settings windows read the voice choices again.
       broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED, isVoiceEnabled());

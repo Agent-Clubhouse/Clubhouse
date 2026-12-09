@@ -42,7 +42,6 @@ import { cancelAppShutdown, runAppShutdown } from '../services/app-shutdown';
 import { syncPluginThemes, PluginThemeSummary } from '../services/plugin-theme-store';
 import { syncActiveTheme, validateActiveThemeSnapshot, type ActiveThemeSnapshot } from '../services/active-theme-store';
 import { appLog } from '../services/log-service';
-import { runExperimentalSettingsFollowUps } from '../services/experimental-follow-ups';
 import { consumePendingProtocolAction } from '../services/protocol-service';
 import { flushBeforeExit } from '../telemetry/facade';
 import { getLogDir, syncLocalRecording } from '../telemetry/local-control';
@@ -55,6 +54,34 @@ import { newChromeEnabled, usesTitleBarOverlay } from '../window-chrome';
 import { OPEN_EXTERNAL_ALLOWED_PROTOCOLS } from '../navigation-guard';
 import { getWelcomeTourState, saveWelcomeTourState } from '../services/welcome-tour-state';
 import type { WelcomeTourState } from '../../shared/welcome-tour';
+import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
+
+/**
+ * What follows a saved experimental flag, however it was saved (the Settings
+ * window, or an approved MCP tool): the Dispatcher follows its flag, voice ends
+ * if it or the Dispatcher was turned off, paired-device calls are checked, and
+ * open windows show or hide voice. The save is committed by then, so a
+ * follow-up that fails is logged, not thrown, and doesn't stop the ones after it.
+ */
+export async function runExperimentalSettingsFollowUps(): Promise<void> {
+  const followUp = async (name: string, run: () => unknown) => {
+    try {
+      await run();
+    } catch (err) {
+      appLog('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
+        meta: { followUp: name, errorType: err instanceof Error ? err.name : typeof err },
+      });
+    }
+  };
+  // A saved `dispatcher` may have flipped: create it, or stop it (#2535).
+  // Loaded on use: the service pulls in the agent system.
+  await followUp('dispatcher', async () => (await import('../services/dispatcher/dispatcher-service')).onExperimentalSettingsChanged());
+  // Voice ends if its flag or the Dispatcher was turned off, and open windows show or hide it.
+  await followUp('voice', async () => (await import('../services/voice/voice-session-service')).onVoiceSettingsChanged());
+  // Paired-device calls are checked now too: "Allow calls from paired devices" may have been turned off.
+  await followUp('voice-paired', async () => (await import('../services/annex-voice-lifecycle')).recheckAnnexVoice());
+  await followUp('voice-flag', () => broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED, experimentalSettings.getSettings()[VOICE_DISPATCHER_FLAG] === true));
+}
 
 export function registerAppHandlers(): void {
   ipcMain.handle(IPC.APP.OPEN_EXTERNAL_URL, withHostValidatedArgs(

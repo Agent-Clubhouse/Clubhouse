@@ -43,8 +43,7 @@ function readAllHandlerFiles(): string {
   const files = fs.readdirSync(handlersDir)
     .filter((f) => f.endsWith('-handlers.ts') && !f.endsWith('.test.ts'));
   return [...files.map((f) => fs.readFileSync(path.join(handlersDir, f), 'utf-8')),
-    fs.readFileSync(path.join(ROOT, 'main', 'services', 'canvas-flush.ts'), 'utf-8'),
-    fs.readFileSync(path.join(ROOT, 'main', 'services', 'experimental-follow-ups.ts'), 'utf-8')].join('\n');
+    fs.readFileSync(path.join(ROOT, 'main', 'services', 'canvas-flush.ts'), 'utf-8')].join('\n');
 }
 
 /** Read all preload bridge files and concatenate their contents */
