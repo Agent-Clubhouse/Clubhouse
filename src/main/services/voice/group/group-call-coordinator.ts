@@ -337,6 +337,9 @@ export class GroupCallCoordinator {
     const inflight = this.inflight;
     const teardown = (async (): Promise<void> => {
       await Promise.all(this.legs.map((leg) => this.finishLeg(leg, 'ended')));
+      // A leg already ended (endLeg) or paused may still be stopping: its session's close is
+      // awaited here too, so the slot never frees while an old billed session is open.
+      await Promise.all(this.legs.map((leg) => leg.stopping));
       while (inflight.size > 0) await Promise.allSettled([...inflight]);
     })();
     if (!(await this.within(teardown, this.deps.teardownBoundMs ?? GROUP_TEARDOWN_BOUND_MS))) {

@@ -638,3 +638,89 @@ describe('delta review of #5345: work left past the bound belongs to its own cal
     expect(t.released).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('delta review 2 of #5345: endAll waits for stops already under way', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const realTimers = (bound?: number) => ({
+    setTimer: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    clearTimer: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    ...(bound === undefined ? {} : { teardownBoundMs: bound }),
+  });
+
+  it('endAll waits for a session close that endLeg already started', async () => {
+    vi.useFakeTimers();
+    const t = setup(realTimers(100));
+    const consent = t.call.prepare(['desk']);
+    const result = await t.call.start(consent.id, { desk: fakeOffer('one') });
+    const session = t.azure.last;
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
+    const close = session.close.bind(session);
+    session.close = async () => { await held; return close(); };
+    const endingLeg = t.call.endLeg(result.legs[0].id);
+    const endingAll = t.call.endAll();
+    await vi.advanceTimersByTimeAsync(0);
+    const releasedEarly = t.released.mock.calls.length;
+    expect(session.isClosed).toBe(false);
+    finish();
+    await Promise.all([endingLeg, endingAll]);
+    expect(releasedEarly).toBe(0);
+    expect(t.released).toHaveBeenCalledTimes(1);
+    expect(session.isClosed).toBe(true);
+  });
+
+  it('a close endLeg started that never settles holds the slot only up to the bound', async () => {
+    vi.useFakeTimers();
+    const t = setup(realTimers(100));
+    const { a, sa } = await started(t);
+    sa.close = () => new Promise(() => undefined);
+    void t.call.endLeg(a);
+    const endingAll = t.call.endAll();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(t.released).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await endingAll;
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('concurrent endAll releases and stops once, and clears its bound timer', async () => {
+    vi.useFakeTimers();
+    const t = setup(realTimers());
+    await started(t);
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
+    t.bridgeStop.impl = () => held;
+    const first = t.call.endAll();
+    const second = t.call.endAll();
+    expect(t.released).not.toHaveBeenCalled();
+    finish();
+    await Promise.all([first, second]);
+    expect(t.released).toHaveBeenCalledTimes(1);
+    expect(t.bridged.every((b) => b.stop.mock.calls.length === 1)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a late open from an ended call cannot attach or bridge into the next call', async () => {
+    vi.useFakeTimers();
+    const t = setup(realTimers(100));
+    let open!: () => void;
+    t.azure.gate = new Promise<void>((resolve) => { open = resolve; });
+    const first = t.call.prepare(['desk']);
+    const opening = t.call.start(first.id, { desk: fakeOffer('old') });
+    const ending = t.call.endAll();
+    await vi.advanceTimersByTimeAsync(100);
+    await ending;
+    const second = t.call.prepare(['laptop']);
+    const current = await t.call.start(second.id, { laptop: fakeOffer('new') });
+    open();
+    const old = await opening;
+    expect(old.legs[0]).toHaveProperty('failed', true);
+    expect(t.azure.last.isClosed).toBe(true);
+    expect(t.azure.last.attached).toBe(false);
+    expect(t.bridged.map((b) => b.hostId)).toEqual(['laptop']);
+    expect(t.call.snapshot()!.callId).toBe(current.callId);
+    expect(t.call.active).toBe(true);
+    await t.call.endAll();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
