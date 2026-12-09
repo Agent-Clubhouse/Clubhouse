@@ -294,7 +294,7 @@ export default tseslint.config(
       'src/renderer/features/plugins/**/*.{ts,tsx}',
       'src/renderer/features/popout/**/*.{ts,tsx}',
       'src/renderer/features/projects/**/*.{ts,tsx}',
-      'src/renderer/features/agents/chat/rich/**/*.{ts,tsx}',
+      'src/renderer/features/agents/chat/**/*.{ts,tsx}',
       'src/renderer/features/agents/helpers/**/*.{ts,tsx}',
       'src/renderer/features/agents/pane/**/*.{ts,tsx}',
       'src/renderer/features/agents/review/**/*.{ts,tsx}',
