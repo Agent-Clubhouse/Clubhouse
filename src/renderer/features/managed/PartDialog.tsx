@@ -11,6 +11,7 @@ import { errorText, isStale, managed, partKindLabel, unwrap } from './managedApi
 import { WildcardBar } from './parts-ui';
 import { noteRunningLeftAlone, restartAfterSave } from './restart';
 import { StaleEditDialog } from './StaleEditDialog';
+import { copyFailureText, createFailureText, partialCopyText, saveFailureText, type PartVersion } from './partWriteOutcome';
 import { planSkillImport, SKILL_ENTRYPOINT, skillPathError } from '../../../shared/skill-paths';
 
 type SkillFile = ManagedSkillContent['files'][number];
@@ -125,8 +126,14 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
   const [renaming, setRenaming] = useState<{ from: string; to: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  // The library copy a Save as copy already made, so a retry after its update was rejected finishes that copy instead of forking another.
+  const madeCopy = useRef<{ source: string; copy: ManagedPartSummary } | null>(null);
+  // What the dialog shows now, so an answer for an earlier part or a closed dialog is dropped.
+  const live = useRef({ open, editId });
+  live.current = { open, editId };
 
   useEffect(() => {
+    madeCopy.current = null;
     if (!open) return;
     setError(null);
     setImpact(false);
@@ -220,12 +227,23 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
       }
     } catch (err) {
       // telemetry-exempt: a newer version is shown beside this one; anything else in the dialog.
+      const target = editId;
+      const stillHere = () => live.current.open && live.current.editId === target;
       if (editId && isStale(err)) {
         try {
-          setStale({ theirs: await unwrap(managed().getPart(editId)), restart });
-        } catch (readErr) { /* telemetry-exempt: shown in the dialog */ setError(errorText(readErr)); }
+          const theirs = await unwrap(managed().getPart(editId));
+          if (stillHere()) setStale({ theirs, restart });
+        } catch (readErr) { /* telemetry-exempt: shown in the dialog */ if (stillHere()) setError(`Not saved. The part changed since you opened it, and the newer version could not be read. ${errorText(readErr)}`); }
+      } else if (editId) {
+        // A read-only check of what is stored now. It never resubmits the save.
+        let now: PartVersion | null = null;
+        try {
+          const read = await unwrap(managed().getPart(editId));
+          now = { revision: read.revision, name: read.name, description: read.description };
+        } catch { /* telemetry-exempt: the dialog says the outcome could not be checked */ }
+        if (stillHere()) setError(saveFailureText(err, now, expected));
       } else {
-        setError(errorText(err));
+        setError(createFailureText(err));
       }
       setBusy(false);
       setImpact(false);
@@ -248,15 +266,40 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
     if (!editId) return;
     setBusy(true);
     setError(null);
+    const target = editId;
+    const stillHere = () => live.current.open && live.current.editId === target;
+    let copy = madeCopy.current?.source === editId ? madeCopy.current.copy : null;
+    if (copy) {
+      // Already made by an earlier try: take its current version and finish it. No second fork.
+      try {
+        const fresh = await unwrap(managed().getPart(copy.id));
+        copy = { ...copy, revision: fresh.revision, description: fresh.description };
+      } catch (err) {
+        // telemetry-exempt: shown in the dialog.
+        if (stillHere()) setError(partialCopyText(copy.name, err));
+        setBusy(false);
+        return;
+      }
+    } else {
+      try {
+        copy = await unwrap(managed().forkPart(editId));
+        madeCopy.current = { source: editId, copy };
+      } catch (err) {
+        // telemetry-exempt: shown in the dialog.
+        if (stillHere()) setError(copyFailureText(err));
+        setBusy(false);
+        return;
+      }
+    }
     try {
-      const copy = await unwrap(managed().forkPart(editId));
       await unwrap(managed().updatePart({ id: copy.id, expectedRevision: copy.revision, expectedDescription: copy.description, description, content: toSave() }));
     } catch (err) {
       // telemetry-exempt: shown in the dialog.
-      setError(errorText(err));
+      if (stillHere()) setError(partialCopyText(copy.name, err));
       setBusy(false);
       return;
     }
+    madeCopy.current = null;
     setBusy(false);
     setStale(null);
     onClose();
