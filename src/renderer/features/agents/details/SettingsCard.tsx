@@ -309,7 +309,11 @@ function AgentSettingsCard({ agent, chat, projectPath, provider, autoSleep }: Se
       }
       setRow(agentId, id, null);
     } catch {
-      // telemetry-exempt: the row says it couldn't save and shows the saved value again.
+      // telemetry-exempt: the row says "Couldn't save. Try again." and the value it showed before comes back.
+      // The call returns no typed outcome (#5335), so expected refusals (validation, sender) and operational
+      // failures arrive here as the same plain error. Most rows resolve once main accepts the change in memory;
+      // the disk write happens later and never rejects here. Only Access and Context wait for it. A rejection
+      // says nothing more than that, so this row makes no claim about what main kept.
       setRow(agentId, id, 'failed');
     }
   };
