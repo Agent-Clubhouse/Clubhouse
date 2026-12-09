@@ -1034,3 +1034,182 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
     expect(respondChatSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('Needs you selection is consumed once after its request hydrates (#5261)', () => {
+  function queue(letter: string, index: number, chat = false, agentId = 'helper-l') {
+    return {
+      requestId: `queue-${letter}`, agentId, toolName: `tool_${letter}`, message: `Request ${letter}`,
+      createdAt: Date.now() + index, timeoutMs: 110_000,
+      ...(chat ? { chatRequestId: `chat-${letter}` } : {}),
+    };
+  }
+  function event(letter: string, index: number): ChatEvent {
+    return {
+      id: `select-${letter}`, agentId: 'helper-l', sessionId: 'selection-session', seq: index + 2, ts: NOW + index,
+      type: 'permission_request', data: {
+        requestId: `chat-${letter}`, toolName: `tool_${letter}`, title: `Request ${letter}`,
+        options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }],
+      },
+    } as unknown as ChatEvent;
+  }
+  function seedChat(letters: string[]) {
+    const state = foldChatEvents(undefined, 'helper-l', [
+      { id: 'selection-start', agentId: 'helper-l', sessionId: 'selection-session', seq: 1, ts: NOW,
+        type: 'session_started', data: { provider: 'claude-code', driver: 'claude_stream_json', capabilities: {}, resumed: false } } as unknown as ChatEvent,
+      ...letters.map(event),
+    ]);
+    const respond = vi.fn(async () => {});
+    useChatStore.setState({
+      agents: { 'helper-l': state }, live: { 'helper-l': true }, loaded: { 'helper-l': true }, loading: {}, partial: {},
+      respondPermission: respond as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
+    });
+    useDispatcherHelpersStore.setState({
+      helpers: [{ agentId: 'helper-l', name: 'Shared Helper', task: 'Selection test', status: { state: 'waiting_permission', since: NOW, taps: 0, pendingTaps: 0 } }],
+    });
+    return respond;
+  }
+  async function clickNeedsB() {
+    const rows = within(screen.getByTestId('needs-you')).getAllByTestId('needs-you-row-helper-l');
+    const row = rows.find((item) => item.getAttribute('data-request-id') === 'queue-b');
+    expect(row).toBeTruthy();
+    await act(async () => { fireEvent.click(row!); });
+  }
+
+  it('preserves terminal Previous selection after same-agent, other-agent and satellite updates, and answers A', async () => {
+    const resolve = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission').mockResolvedValue({ status: 'resolved' });
+    usePendingPermissionStore.getState().hydrate([queue('a', 0), queue('b', 1)]);
+    await renderSidebar(<><ChromeSidebar /><DurablePermissionPrompt agentId="helper-l" /></>);
+    await clickNeedsB();
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-b');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Previous request' })); });
+    act(() => {
+      usePendingPermissionStore.getState().addPending(queue('c', 2));
+      usePendingPermissionStore.getState().addPending(queue('other', 3, false, 'lead-l'));
+      usePendingPermissionStore.getState().hydrateRemote('other-host', []);
+    });
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-a');
+    // Clearing the target does not recycle the nonce consumed by this view.
+    act(() => { usePendingPermissionStore.getState().selectTarget(null); });
+    await clickNeedsB();
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-b');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Previous request' })); });
+    await act(async () => { fireEvent.click(screen.getByTestId('durable-permission-approve')); });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('helper-l', 'queue-a', 'allow');
+  });
+
+  it('waits for terminal hydration, does not reuse a resolved target, and requires a new deliberate selection', async () => {
+    usePendingPermissionStore.getState().hydrate([queue('a', 0)]);
+    usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-l', source: 'queue', requestId: 'queue-b' });
+    await renderSidebar(<DurablePermissionPrompt agentId="helper-l" />);
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-a');
+    act(() => { usePendingPermissionStore.getState().addPending(queue('b', 1)); });
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-b');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Previous request' })); });
+    act(() => {
+      usePendingPermissionStore.getState().removePending('queue-b');
+      usePendingPermissionStore.getState().addPending(queue('b', 1));
+    });
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-a');
+    act(() => {
+      usePendingPermissionStore.getState().selectTarget({ agentId: namespacedAgentId('other-host', 'helper-l'), source: 'queue', requestId: 'queue-b' });
+    });
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-a');
+    act(() => { usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-l', source: 'queue', requestId: 'queue-b' }); });
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-b');
+  });
+
+  for (const surface of ['terminal', 'chat', 'dispatcher'] as const) {
+    it(`${surface} keeps an initially hydrated target through StrictMode effect replay`, async () => {
+      seedChat(['a', 'b']);
+      usePendingPermissionStore.getState().hydrate([queue('a', 0), queue('b', 1)]);
+      usePendingPermissionStore.getState().selectTarget({
+        agentId: 'helper-l', source: surface === 'terminal' ? 'queue' : 'chat',
+        ...(surface === 'terminal' ? { requestId: 'queue-b' } : { chatRequestId: 'chat-b' }),
+      });
+      await renderSidebar(<React.StrictMode>{surface === 'terminal' ? <DurablePermissionPrompt agentId="helper-l" />
+        : surface === 'chat' ? <ChatView agent={makeAgent('helper-l', 'proj-l', { parentAgentId: 'lead-l' })} />
+          : <DispatcherHelperView agentId="helper-l" />}</React.StrictMode>);
+      if (surface === 'terminal') {
+        expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-b');
+      } else {
+        const pinned = screen.getByTestId(surface === 'chat' ? 'chat-pinned-approval' : 'dispatcher-helper-permission');
+        expect(within(pinned).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-b');
+      }
+    });
+  }
+
+  for (const surface of ['chat', 'dispatcher'] as const) {
+    const view = () => surface === 'chat'
+      ? <ChatView agent={makeAgent('helper-l', 'proj-l', { parentAgentId: 'lead-l' })} />
+      : <DispatcherHelperView agentId="helper-l" />;
+    const dock = () => screen.getByTestId(surface === 'chat' ? 'chat-pinned-approval' : 'dispatcher-helper-permission');
+    const selected = () => within(dock()).getByTestId('chat-permission');
+
+    it(`${surface} keeps A after opening B from Needs you, navigating Previous, and adding C; a deliberate answer addresses A`, async () => {
+      const respond = seedChat(['a', 'b']);
+      usePendingPermissionStore.getState().hydrate([queue('a', 0, true), queue('b', 1, true)]);
+      await renderSidebar(<><ChromeSidebar />{view()}</>);
+      await clickNeedsB();
+      expect(selected()).toHaveAttribute('data-request-id', 'chat-b');
+      await act(async () => { fireEvent.click(within(dock()).getByRole('button', { name: 'Previous request' })); });
+      act(() => {
+        useChatStore.getState().applyEvent(event('c', 2));
+        useChatStore.getState().applyEvent({ id: 'unrelated-turn-end', agentId: 'helper-l', sessionId: 'selection-session', seq: 5, ts: NOW + 3,
+          type: 'turn_ended', turnId: 'other-turn', data: { stopReason: 'end_turn' } } as unknown as ChatEvent);
+        usePendingPermissionStore.getState().addPending(queue('c', 2, true));
+        usePendingPermissionStore.getState().hydrateRemote('unrelated-host', []);
+      });
+      expect(selected()).toHaveAttribute('data-request-id', 'chat-a');
+      await clickNeedsB();
+      expect(selected()).toHaveAttribute('data-request-id', 'chat-b');
+      await act(async () => { fireEvent.click(within(dock()).getByRole('button', { name: 'Previous request' })); });
+      await act(async () => { fireEvent.click(within(selected()).getByRole('button', { name: /Allow/ })); });
+      expect(respond).toHaveBeenCalledExactlyOnceWith('helper-l', 'chat-a', 'allow', undefined);
+    });
+
+    it(`${surface} consumes the target only after late hydration and ignores a target for another host`, async () => {
+      seedChat(['a']);
+      usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-l', source: 'chat', chatRequestId: 'chat-b' });
+      await renderSidebar(view());
+      expect(selected()).toHaveAttribute('data-request-id', 'chat-a');
+      act(() => { useChatStore.getState().applyEvent(event('b', 1)); });
+      expect(selected()).toHaveAttribute('data-request-id', 'chat-b');
+      await act(async () => { fireEvent.click(within(dock()).getByRole('button', { name: 'Previous request' })); });
+      act(() => {
+        useChatStore.getState().applyEvent({ id: 'selection-b-resolved', agentId: 'helper-l', sessionId: 'selection-session', seq: 4, ts: NOW + 2,
+          type: 'permission_resolved', data: { requestId: 'chat-b', decision: 'allow', by: 'user' } } as unknown as ChatEvent);
+        useChatStore.getState().applyEvent({ ...event('b', 3), id: 'selection-b-replacement' });
+      });
+      expect(selected()).toHaveAttribute('data-request-id', 'chat-a');
+      act(() => {
+        usePendingPermissionStore.getState().selectTarget({ agentId: namespacedAgentId('other-host', 'helper-l'), source: 'chat', chatRequestId: 'chat-b' });
+        useChatStore.getState().applyEvent(event('c', 4));
+      });
+      expect(selected()).toHaveAttribute('data-request-id', 'chat-a');
+      act(() => { usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-l', source: 'chat', chatRequestId: 'chat-b' }); });
+      expect(selected()).toHaveAttribute('data-request-id', 'chat-b');
+    });
+
+    it(`${surface} waits for an unlinked queue target to hydrate, then preserves queue navigation on updates`, async () => {
+      const resolve = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission').mockResolvedValue({ status: 'resolved' });
+      seedChat(['a']);
+      usePendingPermissionStore.getState().hydrate([queue('a', 0)]);
+      usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-l', source: 'queue', requestId: 'queue-b' });
+      await renderSidebar(view());
+      expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-a');
+      act(() => { usePendingPermissionStore.getState().addPending(queue('b', 1)); });
+      expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-b');
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Previous queue request' })); });
+      act(() => {
+        usePendingPermissionStore.getState().addPending(queue('c', 2));
+        useChatStore.getState().applyEvent(event('c', 2));
+      });
+      expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-a');
+      act(() => { usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-l', source: 'queue', requestId: 'queue-b' }); });
+      expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-b');
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Previous queue request' })); });
+      await act(async () => { fireEvent.click(screen.getByTestId('queue-permission-approve')); });
+      expect(resolve).toHaveBeenCalledExactlyOnceWith('helper-l', 'queue-a', 'allow');
+    });
+  }
+});

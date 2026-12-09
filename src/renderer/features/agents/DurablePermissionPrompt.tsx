@@ -55,6 +55,8 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   const computerName = useRemoteComputerName(agentId);
   const byRequestId = usePendingPermissionStore((s) => s.byRequestId);
   const selectedTarget = usePendingPermissionStore((s) => s.selectedTarget);
+  const appliedTargetNonce = useRef<number | null>(null);
+  const selectionAgent = useRef(agentId);
   const resolve = usePendingPermissionStore((s) => s.resolve);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -67,15 +69,20 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     [byRequestId, agentId],
   );
   useEffect(() => {
+    if (selectionAgent.current === agentId) return;
+    selectionAgent.current = agentId;
     setSelectedRequestId(null);
   }, [agentId]);
   useEffect(() => {
-    if (!selectedTarget || selectedTarget.agentId !== agentId) return;
+    if (!selectedTarget || selectedTarget.agentId !== agentId || appliedTargetNonce.current === selectedTarget.nonce) return;
     const match = pending.find((p) =>
       (selectedTarget.requestId && p.requestId === selectedTarget.requestId)
       || (selectedTarget.chatRequestId && p.chatRequestId === selectedTarget.chatRequestId),
     );
-    if (match) setSelectedRequestId(match.requestId);
+    if (match) {
+      appliedTargetNonce.current = selectedTarget.nonce;
+      setSelectedRequestId(match.requestId);
+    }
   }, [selectedTarget, agentId, pending]);
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.requestId === selectedRequestId));
   const permission = pending[selectedIndex];

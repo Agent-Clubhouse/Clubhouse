@@ -341,6 +341,7 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
   const [selectedRequest, selectRequest] = useState<string | null>(null);
   const [selectedQueueRequest, setSelectedQueueRequest] = useState<string | null>(null);
   const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
+  const appliedTargetNonce = useRef<number | null>(null);
   const pendingQueueById = usePendingPermissionStore((s) => s.byRequestId);
   const unlinkedQueue = useMemo(
     () => selectPendingForAgent({ byRequestId: pendingQueueById }, agentId).filter((p) => !p.chatRequestId),
@@ -350,10 +351,13 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
   const answerLocks = useRef(new Map<string, symbol>());
   const currentSession = useRef({ agentId, sessionId: state.sessionId });
   currentSession.current = { agentId, sessionId: state.sessionId };
+  const selectionSession = useRef({ agentId, sessionId: state.sessionId });
   const pendingIds = useRef(new Set<string>());
   pendingIds.current = new Set(pending.map((p) => p.requestId));
 
   useEffect(() => {
+    if (selectionSession.current.agentId === agentId && selectionSession.current.sessionId === state.sessionId) return;
+    selectionSession.current = { agentId, sessionId: state.sessionId };
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
@@ -361,20 +365,24 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
   }, [agentId, state.sessionId]);
 
   useEffect(() => {
-    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agentId) return;
+    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agentId
+      || appliedTargetNonce.current === selectedPermissionTarget.nonce) return;
     if (selectedPermissionTarget.chatRequestId) {
-      setSelectedQueueRequest(null);
       if (pending.some((p) => p.requestId === selectedPermissionTarget.chatRequestId)) {
+        appliedTargetNonce.current = selectedPermissionTarget.nonce;
+        setSelectedQueueRequest(null);
         selectRequest(selectedPermissionTarget.chatRequestId);
       }
       return;
     }
-    if (selectedPermissionTarget.source === 'queue' && selectedPermissionTarget.requestId) {
+    if (selectedPermissionTarget.source === 'queue' && selectedPermissionTarget.requestId
+      && unlinkedQueue.some((p) => p.requestId === selectedPermissionTarget.requestId)) {
       // Queue-only / legacy entry without chatRequestId: route to QueuePermissionCard,
       // never probe chat pendingPermissions with a queue UUID (#5261).
+      appliedTargetNonce.current = selectedPermissionTarget.nonce;
       setSelectedQueueRequest(selectedPermissionTarget.requestId);
     }
-  }, [selectedPermissionTarget, agentId, pending]);
+  }, [selectedPermissionTarget, agentId, pending, unlinkedQueue]);
 
   useEffect(() => {
     const ids = new Set(pending.map((p) => p.requestId));

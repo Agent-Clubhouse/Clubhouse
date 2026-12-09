@@ -22,6 +22,16 @@ describe('pendingPermissionStore', () => {
     resolveSpy = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission');
   });
 
+  it('gives a deliberate reselection a fresh nonce even after the target was cleared', () => {
+    const target = { agentId: 'agent-1', requestId: 'req-b', source: 'queue' as const };
+    usePendingPermissionStore.getState().selectTarget(target);
+    const first = usePendingPermissionStore.getState().selectedTarget!.nonce;
+    usePendingPermissionStore.getState().selectTarget(null);
+    usePendingPermissionStore.getState().selectTarget(target);
+    expect(usePendingPermissionStore.getState().selectedTarget!.nonce).toBeGreaterThan(first);
+    usePendingPermissionStore.getState().selectTarget(null);
+  });
+
   it('hydrate replaces the queue wholesale', () => {
     usePendingPermissionStore.getState().addPending(makePermission({ requestId: 'stale' }));
 

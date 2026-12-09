@@ -72,15 +72,19 @@ export function selectPendingForAgent(
  * same-tick / cross-surface taps while genuine content replacements remain distinct (#5261).
  */
 const inFlightContentVersions = new Set<string>();
+// Clearing the current target must not recycle a nonce still consumed by a view.
+let selectionNonce = 0;
 
 export const usePendingPermissionStore = create<PendingPermissionState>((set, get) => ({
   byRequestId: {},
   selectedTarget: null,
 
   selectTarget: (target) => {
-    set((s) => ({
-      selectedTarget: target ? { ...target, nonce: (s.selectedTarget?.nonce ?? 0) + 1 } : null,
-    }));
+    set((s) => {
+      if (!target) return { selectedTarget: null };
+      selectionNonce = Math.max(selectionNonce, s.selectedTarget?.nonce ?? 0) + 1;
+      return { selectedTarget: { ...target, nonce: selectionNonce } };
+    });
   },
 
   hydrate: (permissions) => {

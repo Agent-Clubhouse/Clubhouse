@@ -217,26 +217,13 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const [selectedRequest, selectRequest] = useState<string | null>(null);
   const [selectedQueueRequest, setSelectedQueueRequest] = useState<string | null>(null);
   const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
+  const appliedTargetNonce = useRef<number | null>(null);
+  const selectionSession = useRef({ agentId: agent.id, sessionId: state.sessionId });
   const pendingQueueById = usePendingPermissionStore((s) => s.byRequestId);
   const unlinkedQueue = useMemo(
     () => selectPendingForAgent({ byRequestId: pendingQueueById }, agent.id).filter((p) => !p.chatRequestId),
     [pendingQueueById, agent.id],
   );
-  useEffect(() => {
-    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agent.id) return;
-    if (selectedPermissionTarget.chatRequestId) {
-      setSelectedQueueRequest(null);
-      if (state.pendingPermissions.some((p) => p.requestId === selectedPermissionTarget.chatRequestId)) {
-        selectRequest(selectedPermissionTarget.chatRequestId);
-      }
-      return;
-    }
-    if (selectedPermissionTarget.source === 'queue' && selectedPermissionTarget.requestId) {
-      // Queue-only / legacy entry without chatRequestId: route to QueuePermissionCard,
-      // never probe chat pendingPermissions with a queue UUID (#5261).
-      setSelectedQueueRequest(selectedPermissionTarget.requestId);
-    }
-  }, [selectedPermissionTarget, agent.id, state.pendingPermissions]);
   const selectedQueueIndex = Math.max(0, unlinkedQueue.findIndex((p) => p.requestId === selectedQueueRequest));
   const activeQueuePermission = unlinkedQueue[selectedQueueIndex];
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.request.requestId === selectedRequest));
@@ -252,6 +239,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const pinnedId = useId();
   const [questionFocus, setQuestionFocus] = useState<{ key: string; nonce: number } | null>(null);
   useEffect(() => {
+    if (selectionSession.current.agentId === agent.id && selectionSession.current.sessionId === state.sessionId) return;
+    selectionSession.current = { agentId: agent.id, sessionId: state.sessionId };
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
@@ -259,6 +248,25 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
     setQuestionDrafts({});
     setQuestionFocus(null);
   }, [agent.id, state.sessionId]);
+  useEffect(() => {
+    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agent.id
+      || appliedTargetNonce.current === selectedPermissionTarget.nonce) return;
+    if (selectedPermissionTarget.chatRequestId) {
+      if (state.pendingPermissions.some((p) => p.requestId === selectedPermissionTarget.chatRequestId)) {
+        appliedTargetNonce.current = selectedPermissionTarget.nonce;
+        setSelectedQueueRequest(null);
+        selectRequest(selectedPermissionTarget.chatRequestId);
+      }
+      return;
+    }
+    if (selectedPermissionTarget.source === 'queue' && selectedPermissionTarget.requestId
+      && unlinkedQueue.some((p) => p.requestId === selectedPermissionTarget.requestId)) {
+      // Queue-only / legacy entry without chatRequestId: route to QueuePermissionCard,
+      // never probe chat pendingPermissions with a queue UUID (#5261).
+      appliedTargetNonce.current = selectedPermissionTarget.nonce;
+      setSelectedQueueRequest(selectedPermissionTarget.requestId);
+    }
+  }, [selectedPermissionTarget, agent.id, state.pendingPermissions, unlinkedQueue]);
   useEffect(() => {
     const ids = new Set(pending.map((p) => p.request.requestId));
     for (const id of answerLocks.current.keys()) if (!ids.has(id)) answerLocks.current.delete(id);
