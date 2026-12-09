@@ -1247,6 +1247,57 @@ describe('answers go on the control socket only', () => {
   });
 });
 
+describe('the opening greeting (#5302)', () => {
+  const GREETING = "Hey, what's going on?";
+  const line = { type: 'response.create', response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: GREETING }] } } };
+
+  it('is offered, and is one pre-generated line on the control socket, once', async () => {
+    expect(harness().backend.info.supportsOpeningPrompt).toBe(true);
+    const call = await attachedCall();
+    call.socket.sent.length = 0;
+    call.session.promptStart?.('Greet them.', GREETING);
+    call.session.promptStart?.('Greet them.', GREETING);
+    expect(call.socket.sent).toEqual([line]);
+    expect(call.channel.sent).toEqual([]);
+    await call.session.close();
+  });
+
+  it('waits for the data channel to open', async () => {
+    const h = harness({ dataChannel: () => { const c = new FakeChannel(false); h.channels.push(c); return c; } });
+    const call = await attachedCall(h);
+    call.socket.sent.length = 0;
+    call.session.promptStart?.('Greet them.', GREETING);
+    expect(call.socket.sent).toEqual([]);
+    call.channel.open();
+    expect(call.socket.sent).toEqual([line]);
+    await call.session.close();
+  });
+
+  it('is dropped when the person speaks first, and never asked of a backend call without a line', async () => {
+    const h = harness({ dataChannel: () => { const c = new FakeChannel(false); h.channels.push(c); return c; } });
+    const call = await attachedCall(h);
+    call.socket.sent.length = 0;
+    call.session.promptStart?.('Greet them.', GREETING);
+    call.channel.receive(heard('in_1'));
+    call.channel.open();
+    expect(call.socket.sent).toEqual([]);
+    const other = await attachedCall();
+    other.socket.sent.length = 0;
+    other.session.promptStart?.('Greet them.');
+    expect(other.socket.sent).toEqual([]);
+    await call.session.close();
+    await other.session.close();
+  });
+
+  it('never ends the call when it cannot be sent', async () => {
+    const call = await attachedCall();
+    call.socket.sendError = new Error(PROVIDER_TEXT);
+    call.session.promptStart?.('Greet them.', GREETING);
+    expect(call.session.isClosed).toBe(false);
+    await call.session.close();
+  });
+});
+
 describe('a delegated answer is spoken (#5301)', () => {
   const output = { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: 'call_1', output: 'Two agents.' } };
   const respond = { type: 'response.create' };
