@@ -7,16 +7,25 @@
  *   only it is sent snapshots. Its page going away (closed, reloaded,
  *   navigated, or its renderer gone) ends the call for everyone.
  * - Answers carry a fixed code and fixed text, never a provider's error.
+ * - Data ports (Azure Voice Live legs): prepare-media allocates one bound to
+ *   this window before the offer is made; start or rejoin claims it with that
+ *   offer; it closes when its leg pauses or ends, the call ends, or the page
+ *   leaves. Its frames use the existing voice:data-port-* relay, which checks
+ *   sender and window on every message. One data-channel leg per window.
  */
-import { ipcMain, type WebContents } from 'electron';
+import { BrowserWindow, ipcMain, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
-import { isVoiceMediaOffer, type VoiceMediaOffer } from '../../shared/voice';
+import { AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL, isVoiceMediaOffer, type VoiceMediaOffer } from '../../shared/voice';
 import {
   GROUP_CALL_ERROR_CODES, GROUP_CALL_MAX_OFFERS, GROUP_CALL_MAX_PARTICIPANTS,
-  type GroupCallCandidate, type GroupCallConsentRequest, type GroupCallErrorCode, type GroupCallResult,
+  type GroupCallCandidate, type GroupCallConsentRequest, type GroupCallErrorCode, type GroupCallMediaPrep, type GroupCallResult,
   type GroupCallSnapshot, type GroupCallStartedView,
 } from '../../shared/voice-group';
 import { appLog } from '../services/log-service';
+import { grantMicToken } from '../services/voice/mic-token';
+import {
+  claimVoiceDataPort, closeVoiceDataPort, createVoiceDataPort, type VoiceDataPortSender,
+} from '../services/voice/voice-data-port';
 import { arrayArg, booleanArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 
 /** The coordinator pulls in the agent system through the bridge, so it loads on first use. */
@@ -29,6 +38,80 @@ let owner: { sender: WebContents; left: boolean; off: () => void } | null = null
 let unsubscribe: (() => void) | null = null;
 /** The confirmation main listed, and the window it was listed for: only that window can start with it. */
 let prepared: { consentId: string; senderId: number } | null = null;
+/** Data ports made by prepare-media and not yet claimed, by host. All belong to `portSender`. */
+const preparedPorts = new Map<string, string>();
+let portSender: number | null = null;
+/** Claimed data ports, by leg. */
+const legPorts = new Map<string, string>();
+
+function windowIdOf(sender: WebContents): number | null {
+  try {
+    const win = BrowserWindow.fromWebContents(sender);
+    if (!win || win.isDestroyed()) return null;
+    return typeof win.id === 'number' ? win.id : 0;
+  } catch {
+    // telemetry-exempt: a detached webContents cannot own a data port.
+    return null;
+  }
+}
+
+function portSenderOf(sender: WebContents, windowId: number): VoiceDataPortSender {
+  return {
+    senderId: sender.id,
+    windowId,
+    isDestroyed: () => sender.isDestroyed(),
+    sendFrame: (payload) => { sender.send(IPC.VOICE.DATA_PORT_SEND, payload); },
+    sendClose: (payload) => { sender.send(IPC.VOICE.DATA_PORT_CLOSE, payload); },
+  };
+}
+
+/** Close the prepared ports, if they are this window's (any window's when none is named). */
+function closePreparedPorts(reason: string, senderId?: number): void {
+  if (senderId !== undefined && portSender !== senderId) return;
+  for (const portId of preparedPorts.values()) closeVoiceDataPort(portId, reason);
+  preparedPorts.clear();
+}
+
+/** The owner's call is over: its legs' ports go, and its own prepared ones. */
+function closeAllPorts(reason: string, senderId: number): void {
+  closePreparedPorts(reason, senderId);
+  for (const portId of legPorts.values()) closeVoiceDataPort(portId, reason);
+  legPorts.clear();
+}
+
+/** A leg that paused or ended (or a call that ended) gives its data port up. */
+function reapPorts(snapshot: GroupCallSnapshot): void {
+  for (const [legId, portId] of [...legPorts]) {
+    const status = snapshot.participants.find((p) => p.id === legId)?.status;
+    if (snapshot.state === 'ended' || status === undefined || status === 'paused' || status === 'ended') {
+      closeVoiceDataPort(portId, 'session_ended');
+      legPorts.delete(legId);
+    }
+  }
+}
+
+/**
+ * Claim the prepared port an offer names, for this window and that exact
+ * offer. True when the offer names none (a backend without a data channel;
+ * one that needs it then fails closed on its own).
+ */
+function claimOfferPort(sender: WebContents, hostId: string, offer: VoiceMediaOffer): boolean {
+  if (offer.dataPortId === undefined) return true;
+  const windowId = windowIdOf(sender);
+  const expected = preparedPorts.get(hostId);
+  if (portSender !== sender.id || expected !== offer.dataPortId || windowId === null
+    || !claimVoiceDataPort(offer.dataPortId, { senderId: sender.id, windowId }, offer.offerSdp)) {
+    // The port prepared for this host is not used now. A port the offer merely names is never
+    // touched: it may be another window's, and only its owner closes it.
+    if (expected !== undefined && portSender === sender.id) closeVoiceDataPort(expected, 'invalid_claim');
+    preparedPorts.delete(hostId);
+    return false;
+  }
+  preparedPorts.delete(hostId);
+  return true;
+}
+
+const BAD_PORT = { ok: false as const, code: 'bad_media' as const, message: 'The voice data channel was not valid for this window or call.' };
 
 function fail(err: unknown): { ok: false; code: GroupCallErrorCode; message: string } {
   const code = (err as { code?: unknown } | null)?.code;
@@ -81,6 +164,7 @@ async function claim(sender: WebContents): Promise<void> {
   const claimed = { sender, left: false, off: (): void => undefined };
   claimed.off = watchPageLeave(sender, () => {
     claimed.left = true;
+    closeAllPorts('page_left', sender.id);
     void groupService()
       .then((svc) => svc.groupCallCoordinator().endAll('stopped'))
       .catch((err: unknown) => {
@@ -91,7 +175,9 @@ async function claim(sender: WebContents): Promise<void> {
   const coordinator = (await groupService()).groupCallCoordinator();
   unsubscribe?.();
   unsubscribe = coordinator.onSnapshot((snapshot: GroupCallSnapshot) => {
-    if (owner !== claimed || claimed.left || sender.isDestroyed()) return;
+    if (owner !== claimed) return;
+    reapPorts(snapshot);
+    if (claimed.left || sender.isDestroyed()) return;
     sender.send(IPC.VOICE_GROUP.SNAPSHOT, snapshot);
   });
 }
@@ -157,9 +243,34 @@ export function registerVoiceGroupHandlers(): void {
       const coordinator = (await groupService()).groupCallCoordinator();
       if (prepared?.senderId !== event.sender.id) return;
       prepared = null;
+      closePreparedPorts('cancelled', event.sender.id);
       coordinator.cancelPrepared();
     },
     IPC.VOICE_GROUP.CANCEL_PREPARED,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.PREPARE_MEDIA, withHostValidatedArgs(
+    [stringArg({ minLength: 1, maxLength: ID_MAX })],
+    async (event, hostId): Promise<GroupCallResult<GroupCallMediaPrep>> => {
+      const coordinator = (await groupService()).groupCallCoordinator();
+      // Before a start: the window holding the confirmation. During a call: its owner, to rejoin.
+      const allowed = coordinator.active ? isOwner(event.sender) : prepared?.senderId === event.sender.id;
+      if (!allowed) return coordinator.active ? NOT_OWNER : { ok: false, code: 'no_consent', message: 'Confirm where your audio goes before the call starts.' };
+      const needed = coordinator.dataChannelNeeded(hostId);
+      if (needed === null) return { ok: false, code: 'unknown_host', message: 'That Dispatcher is not part of this call.' };
+      grantMicToken(event.sender.id);
+      if (!needed) return { ok: true, value: {} };
+      const windowId = windowIdOf(event.sender);
+      if (windowId === null) return { ok: false, code: 'failed', message: 'Voice requires an active Clubhouse window.' };
+      // Ports from another window, or an earlier prepare for this host, go.
+      if (portSender !== event.sender.id) closePreparedPorts('replaced');
+      const previous = preparedPorts.get(hostId);
+      if (previous) closeVoiceDataPort(previous, 'replaced');
+      const { portId } = createVoiceDataPort(portSenderOf(event.sender, windowId));
+      portSender = event.sender.id;
+      preparedPorts.set(hostId, portId);
+      return { ok: true, value: { dataChannel: { portId, label: AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL } } };
+    },
+    IPC.VOICE_GROUP.PREPARE_MEDIA,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.START, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: ID_MAX }), offersArg()],
@@ -172,18 +283,42 @@ export function registerVoiceGroupHandlers(): void {
       }
       // Used once: the coordinator takes it on start, whatever the outcome.
       prepared = null;
+      const claimedPorts = new Map<string, string>();
+      for (const [hostId, offer] of Object.entries(offers)) {
+        if (!claimOfferPort(event.sender, hostId, offer)) {
+          for (const portId of claimedPorts.values()) closeVoiceDataPort(portId, 'start_failed');
+          closePreparedPorts('start_failed', event.sender.id);
+          coordinator.cancelPrepared();
+          return BAD_PORT;
+        }
+        if (offer.dataPortId !== undefined) claimedPorts.set(hostId, offer.dataPortId);
+      }
+      // Prepared ports no offer used are not needed.
+      closePreparedPorts('unused', event.sender.id);
       // Claimed before the first await of start, so a page that leaves mid-start ends what it started.
       await claim(event.sender);
       const claimed = owner;
       try {
         const started = await coordinator.start(consentId, offers);
+        for (const leg of started.legs) {
+          const portId = claimedPorts.get(leg.hostId);
+          claimedPorts.delete(leg.hostId);
+          if (portId === undefined) continue;
+          if (leg.failed) closeVoiceDataPort(portId, 'start_failed');
+          else legPorts.set(leg.id, portId);
+        }
         if (claimed?.left || event.sender.isDestroyed()) {
           await coordinator.endAll('stopped');
+          closeAllPorts('page_left', event.sender.id);
           return { ok: false, code: 'not_active', message: 'The window that started the group call went away.' };
         }
+        // A leg may have dropped while the call started: its port goes now.
+        const now = coordinator.snapshot();
+        if (now) reapPorts(now);
         return { ok: true, value: started };
       } catch (err) {
         // telemetry-exempt: answered as a fixed code; unexpected errors are logged in fail().
+        for (const portId of claimedPorts.values()) closeVoiceDataPort(portId, 'start_failed');
         return fail(err);
       }
     },
@@ -193,10 +328,23 @@ export function registerVoiceGroupHandlers(): void {
     [stringArg({ minLength: 1, maxLength: ID_MAX }), offerArg()],
     async (event, legId, offer): Promise<GroupCallResult<string>> => {
       if (!isOwner(event.sender)) return NOT_OWNER;
+      const coordinator = (await groupService()).groupCallCoordinator();
+      const hostId = coordinator.hostOf(legId);
+      if (hostId === null) return { ok: false, code: 'not_active', message: 'That Dispatcher is not in this call.' };
+      if (!claimOfferPort(event.sender, hostId, offer)) return BAD_PORT;
       try {
-        return { ok: true, value: await (await groupService()).groupCallCoordinator().rejoin(legId, offer) };
+        const answerSdp = await coordinator.rejoin(legId, offer);
+        if (offer.dataPortId !== undefined) {
+          const old = legPorts.get(legId);
+          if (old && old !== offer.dataPortId) closeVoiceDataPort(old, 'replaced');
+          legPorts.set(legId, offer.dataPortId);
+          const now = coordinator.snapshot();
+          if (now) reapPorts(now);
+        }
+        return { ok: true, value: answerSdp };
       } catch (err) {
         // telemetry-exempt: answered as a fixed code; unexpected errors are logged in fail().
+        if (offer.dataPortId !== undefined) closeVoiceDataPort(offer.dataPortId, 'start_failed');
         return fail(err);
       }
     },
@@ -244,6 +392,9 @@ export function _resetVoiceGroupHandlersForTesting(): void {
   owner?.off();
   owner = null;
   prepared = null;
+  preparedPorts.clear();
+  legPorts.clear();
+  portSender = null;
   unsubscribe?.();
   unsubscribe = null;
 }

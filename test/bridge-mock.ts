@@ -1100,6 +1100,7 @@ export function createBridgeMock() {
       candidates: async () => [],
       prepare: async () => ({ ok: false as const, code: 'off' as const, message: 'Group voice calls are off.' }),
       cancelPrepared: asyncNoop,
+      prepareMedia: async () => ({ ok: false as const, code: 'off' as const, message: 'Group voice calls are off.' }),
       start: async () => ({ ok: false as const, code: 'off' as const, message: 'Group voice calls are off.' }),
       rejoin: async () => ({ ok: false as const, code: 'off' as const, message: 'Group voice calls are off.' }),
       playbackDrained: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),

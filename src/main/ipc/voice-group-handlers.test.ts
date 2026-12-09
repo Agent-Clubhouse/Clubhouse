@@ -10,6 +10,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
 }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../services/voice/mic-token', () => ({ grantMicToken: vi.fn() }));
 
 const h = vi.hoisted(() => ({ coordinator: null as unknown }));
 vi.mock('../services/voice/group/group-call-service', () => ({ groupCallCoordinator: () => h.coordinator }));
@@ -20,6 +21,10 @@ import { FakeVoiceBackend, fakeInfo, fakeOffer } from '../../../test/fake-voice-
 import { GroupCallCoordinator } from '../services/voice/group/group-call-coordinator';
 import { localLegSource } from '../services/voice/group/group-leg';
 import { _resetVoiceGroupHandlersForTesting, registerVoiceGroupHandlers } from './voice-group-handlers';
+import { grantMicToken } from '../services/voice/mic-token';
+import { _resetVoiceDataPortsForTesting, hasActiveVoiceDataPort } from '../services/voice/voice-data-port';
+import { AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL } from '../../shared/voice';
+import type { FakeVoiceSession } from '../../../test/fake-voice-backend';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
@@ -34,6 +39,8 @@ beforeEach(() => {
   handlers.clear();
   vi.mocked(ipcMain.handle).mockImplementation(((channel: string, handler: Handler) => { handlers.set(channel, handler); }) as never);
   _resetVoiceGroupHandlersForTesting();
+  _resetVoiceDataPortsForTesting();
+  vi.mocked(grantMicToken).mockClear();
   enabled = true;
   backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
   coordinator = new GroupCallCoordinator({
@@ -144,5 +151,110 @@ describe('group voice IPC', () => {
     const other = createMockHostEvent({ id: 99 });
     expect(await call(IPC.VOICE_GROUP.START, other, 'x', { 'this-computer': fakeOffer('y') })).toMatchObject({ ok: false, code: 'busy' });
     expect(backend.sessions).toHaveLength(1);
+  });
+});
+
+describe('group voice IPC: data ports for a backend that needs one (Azure Voice Live)', () => {
+  type Prep = { ok: true; value: { dataChannel?: { portId: string; label: string } } };
+  const H = 'this-computer';
+
+  beforeEach(() => {
+    backend = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live', { requiresDataChannel: true }));
+  });
+
+  async function prepared(event = createMockHostEvent({ id: 41 })) {
+    const consent = await call(IPC.VOICE_GROUP.PREPARE, event, [H]) as { value: { id: string } };
+    return { event, consentId: consent.value.id };
+  }
+
+  it('prepare-media grants the mic and allocates a port bound to this window, for a confirmed host only', async () => {
+    const { event } = await prepared();
+    const prep = await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H) as Prep;
+    expect(prep.value.dataChannel).toMatchObject({ label: AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL });
+    expect(hasActiveVoiceDataPort(prep.value.dataChannel!.portId)).toBe(true);
+    expect(grantMicToken).toHaveBeenCalledWith(41);
+    expect(await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, 'elsewhere')).toMatchObject({ ok: false, code: 'unknown_host' });
+    expect(await call(IPC.VOICE_GROUP.PREPARE_MEDIA, createMockHostEvent({ id: 99 }), H)).toMatchObject({ ok: false, code: 'no_consent' });
+  });
+
+  it('a backend without a data channel gets the mic and no port', async () => {
+    backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
+    const { event } = await prepared();
+    expect(await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)).toEqual({ ok: true, value: {} });
+    expect(grantMicToken).toHaveBeenCalledWith(41);
+  });
+
+  it('start claims the port with the offer and passes it to the backend; the port closes when the leg pauses', async () => {
+    const { event, consentId } = await prepared();
+    const portId = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    const started = await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: { ...fakeOffer('x'), dataPortId: portId } });
+    expect(started).toMatchObject({ ok: true });
+    expect(backend.last.media.dataPortId).toBe(portId);
+    expect(hasActiveVoiceDataPort(portId)).toBe(true);
+    (backend.last as FakeVoiceSession).end({ reason: 'connection_lost' });
+    await vi.waitFor(() => expect(hasActiveVoiceDataPort(portId)).toBe(false));
+    expect(coordinator.snapshot()!.participants[0].status).toBe('paused');
+  });
+
+  it('rejoin claims a fresh port; ending the call closes it', async () => {
+    const { event, consentId } = await prepared();
+    const first = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    const started = await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: { ...fakeOffer('x'), dataPortId: first } }) as { value: { legs: Array<{ id: string }> } };
+    const legId = started.value.legs[0].id;
+    (backend.last as FakeVoiceSession).end({ reason: 'connection_lost' });
+    await vi.waitFor(() => expect(coordinator.snapshot()!.participants[0].status).toBe('paused'));
+    const second = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    expect(second).not.toBe(first);
+    expect(await call(IPC.VOICE_GROUP.REJOIN, event, legId, { ...fakeOffer('y'), dataPortId: second })).toMatchObject({ ok: true });
+    expect(backend.last.media.dataPortId).toBe(second);
+    expect(hasActiveVoiceDataPort(second)).toBe(true);
+    await call(IPC.VOICE_GROUP.END_ALL, event);
+    expect(hasActiveVoiceDataPort(second)).toBe(false);
+  });
+
+  it('refuses an offer naming a port this window did not prepare for that host, and makes no session', async () => {
+    const { event, consentId } = await prepared();
+    const portId = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    const forged = `vdp_${'0'.repeat(32)}`;
+    expect(await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: { ...fakeOffer('x'), dataPortId: forged } })).toMatchObject({ ok: false, code: 'bad_media' });
+    expect(backend.sessions).toHaveLength(0);
+    expect(hasActiveVoiceDataPort(portId)).toBe(false);
+  });
+
+  it('never closes a port another window holds, even when an offer names it', async () => {
+    const other = createMockHostEvent({ id: 77 });
+    const theirs = await prepared(other);
+    const theirPort = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, other, H)) as Prep).value.dataChannel!.portId;
+    // This window prepares its own confirmation (replacing theirs) and names their port.
+    const { event, consentId } = await prepared();
+    expect(await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: { ...fakeOffer('x'), dataPortId: theirPort } })).toMatchObject({ ok: false, code: 'bad_media' });
+    expect(theirs.consentId).not.toBe(consentId);
+    expect(backend.sessions).toHaveLength(0);
+    expect(hasActiveVoiceDataPort(theirPort)).toBe(true);
+  });
+
+  it('an offer without the port fails closed on the backend side, and that leg shows as failed', async () => {
+    backend.failCreate = true;
+    const { event, consentId } = await prepared();
+    const portId = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    const started = await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: fakeOffer('x') }) as { ok: boolean; value: { legs: Array<{ failed?: true }> } };
+    expect(started.value.legs[0].failed).toBe(true);
+    // The prepared port no offer used is closed.
+    expect(hasActiveVoiceDataPort(portId)).toBe(false);
+  });
+
+  it('the owner\'s page leaving closes its ports', async () => {
+    const { event, consentId } = await prepared();
+    const portId = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: { ...fakeOffer('x'), dataPortId: portId } });
+    (event.sender as unknown as NodeJS.EventEmitter).emit('destroyed');
+    expect(hasActiveVoiceDataPort(portId)).toBe(false);
+  });
+
+  it('cancelling the confirmation closes the prepared port', async () => {
+    const { event } = await prepared();
+    const portId = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    await call(IPC.VOICE_GROUP.CANCEL_PREPARED, event);
+    expect(hasActiveVoiceDataPort(portId)).toBe(false);
   });
 });

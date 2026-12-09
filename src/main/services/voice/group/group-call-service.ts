@@ -32,7 +32,9 @@ function localSources(): GroupLegSource[] {
   const port = createDispatcherPort();
   if (!port.available()) return [];
   const backend = selectedVoiceBackend();
-  if (!isVoiceDisclosureAccepted(disclosureContextForBackend(backend.info))) return [];
+  const context = disclosureContextForBackend(backend.info);
+  // A provider whose endpoint isn't set (Azure without its resource) has nowhere to send audio.
+  if (!context.intendedHost || !isVoiceDisclosureAccepted(context)) return [];
   return [localLegSource(backend, {
     hostId: LOCAL_GROUP_HOST_ID,
     label: port.displayName(),

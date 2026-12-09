@@ -1123,6 +1123,12 @@ export const IPC = {
     PREPARE: 'voice-group:prepare',
     /** Renderer → main: the person backed out of the confirmation. */
     CANCEL_PREPARED: 'voice-group:cancel-prepared',
+    /**
+     * Renderer → main: (hostId), before making that host's offer (to start or rejoin). Grants this window's
+     * microphone token and, for a backend that needs one (Azure Voice Live), allocates its per-call data port.
+     * Answers GroupCallResult<GroupCallMediaPrep>.
+     */
+    PREPARE_MEDIA: 'voice-group:prepare-media',
     /** Renderer → main: (consentId, { [hostId]: media offer }). Answers GroupCallResult<GroupCallStartedView>. */
     START: 'voice-group:start',
     /** Renderer → main: (legId, media offer). A fresh session for a paused leg. Answers GroupCallResult<string> (the media answer). */

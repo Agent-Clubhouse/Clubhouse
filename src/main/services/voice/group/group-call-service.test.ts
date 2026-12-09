@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   enabled: true,
   dispatcherOn: true,
   disclosure: true,
+  intendedHost: 'api.openai.com',
   otherBusy: false,
   reserved: false,
   backend: null as unknown,
@@ -32,7 +33,7 @@ vi.mock('../disclosure', () => ({ isVoiceDisclosureAccepted: () => h.disclosure 
 vi.mock('../voice-backends', () => ({
   selectedVoiceBackend: () => h.backend,
   selectedVoice: () => 'gpt-live-voice-b',
-  disclosureContextForBackend: () => ({}),
+  disclosureContextForBackend: () => ({ intendedHost: h.intendedHost }),
 }));
 vi.mock('../voice-busy', () => ({ isOtherVoiceBusy: () => h.otherBusy }));
 vi.mock('../voice-preview', () => ({ stopVoiceSample: h.stopSample }));
@@ -53,7 +54,7 @@ import {
 let backend: FakeVoiceBackend;
 
 beforeEach(() => {
-  Object.assign(h, { enabled: true, dispatcherOn: true, disclosure: true, otherBusy: false, reserved: false, bridgeOptions: [] });
+  Object.assign(h, { enabled: true, dispatcherOn: true, disclosure: true, intendedHost: 'api.openai.com', otherBusy: false, reserved: false, bridgeOptions: [] });
   h.stopSample.mockClear();
   backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
   h.backend = backend;
@@ -79,6 +80,22 @@ describe('group call service', () => {
     h.dispatcherOn = true;
     h.disclosure = false;
     expect(groupCallCoordinator().candidates()).toEqual([]);
+  });
+
+  it('offers nothing when the provider has no endpoint (Azure without its resource set)', () => {
+    h.intendedHost = '';
+    expect(groupCallCoordinator().candidates()).toEqual([]);
+  });
+
+  it('says whether a confirmed host\'s offer needs a data channel, from its backend', () => {
+    const c = groupCallCoordinator();
+    expect(c.dataChannelNeeded(LOCAL_GROUP_HOST_ID)).toBeNull();
+    c.prepare([LOCAL_GROUP_HOST_ID]);
+    expect(c.dataChannelNeeded(LOCAL_GROUP_HOST_ID)).toBe(false);
+    backend = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live', { requiresDataChannel: true }));
+    h.backend = backend;
+    expect(c.dataChannelNeeded(LOCAL_GROUP_HOST_ID)).toBe(true);
+    expect(c.dataChannelNeeded('elsewhere')).toBeNull();
   });
 
   it('INFO 1: runs the real bridge with no consent arbiter, end-call handler or call log', async () => {

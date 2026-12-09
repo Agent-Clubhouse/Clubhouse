@@ -171,6 +171,27 @@ export class GroupCallCoordinator {
   cancelPrepared(): void { this.pending = null; }
 
   /**
+   * Whether the media for this host's leg needs a data channel (and so a data
+   * port), for a host in the confirmation waiting to start or a paused leg
+   * about to rejoin. Null for any other host: no port is made for it.
+   */
+  dataChannelNeeded(hostId: string): boolean | null {
+    if (!this.deps.isEnabled()) return null;
+    const known = this.state === 'active'
+      ? this.legs.some((l) => l.phase === 'paused' && l.candidate.hostId === hostId)
+      : this.pending?.participants.some((p) => p.hostId === hostId) === true;
+    if (!known) return null;
+    const source = this.deps.sources().find((s) => s.candidate.hostId === hostId);
+    return source ? source.requiresDataChannel : null;
+  }
+
+  /** The host a leg of the active call belongs to. */
+  hostOf(legId: string): string | null {
+    if (this.state !== 'active') return null;
+    return this.legs.find((l) => l.id === legId)?.candidate.hostId ?? null;
+  }
+
+  /**
    * Step 2: the person confirmed. Makes each leg's session from its media
    * offer, in parallel. One leg failing leaves the other.
    */
