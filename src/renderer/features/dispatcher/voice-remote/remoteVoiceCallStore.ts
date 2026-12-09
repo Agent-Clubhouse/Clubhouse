@@ -19,6 +19,7 @@ import { RemoteVoiceCall, type RemoteVoiceCallDeps, type RemoteVoiceCallState, t
 export const IDLE_REMOTE_CALL: RemoteVoiceCallState = {
   phase: 'idle',
   micLive: false,
+  muted: false,
   error: null,
   code: null,
   mode: 'active',
@@ -274,6 +275,11 @@ export const remoteVoiceCall = {
     if (!active) return;
     hungUp = true;
     active.call.hangUp();
+  },
+
+  /** Mute or unmute the live call's microphone. */
+  setMuted(muted: boolean): void {
+    active?.call.setMuted(muted);
   },
 
   /** Voice flag turned off while a remote call is active: hang up and stop the mic. */
