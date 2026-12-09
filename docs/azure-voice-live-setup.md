@@ -12,11 +12,11 @@
 | Voices | 600+ Azure voices; HD voices; MAI voices `*:MAI-Voice-2.1` and `*:MAI-Voice-2.1-Flash` (MAI voices page); `azure-realtime-native` voices | Adapter defines four names; Clubhouse wiring exposes two: `en-US-AvaNeural` (default) and `en-US-Harper:MAI-Voice-2-Flash`. Any other name falls back to the default. |
 | Transcription | `azure-speech`, `mai-transcribe(-2)`, `gpt-4o-*-transcribe`, `whisper-1` | `mai-transcribe-2`, which the reference lists for every model. |
 | Delegation | Function calling, including asynchronous calls | One tool, `ask_clubhouse`, with no parameters. Delivered only when both channels agree. The control socket's `response.function_call_arguments.done` (`call_id`, `item_id`, `response_id`) must match the data channel's `response.done` for that response, with status `completed` and a `function_call` in `output` with that `call_id` named `ask_clubhouse`. Anything else is withheld or refused. See "How a delegation is matched". |
-| Final answer | `conversation.item.create` (`function_call_output`) + `response.create` | Sent on the data channel. |
-| Interim answer | `response.create` with `pre_generated_assistant_message` | Sent on the data channel. |
+| Final answer | `conversation.item.create` (`function_call_output`) + `response.create` | Sent on the control socket (#5301). `response.create` waits while another response is active. |
+| Interim answer | `response.create` with `pre_generated_assistant_message` | Sent on the control socket. While a response is active, only the latest waits. |
 | Announce (speak unprompted) | Not documented for a WebRTC call | **Not offered.** `supportsAnnounce: false`, and sessions have no `announce()`. |
 | Stop speech | `response.cancel`; `output_audio_buffer.clear` (avatar mode only) | **Not offered.** `supportsCancelSpeech: false`, sessions have no `cancelSpeech()`, and neither frame is ever sent. |
-| Speech start, transcripts | `input_audio_buffer.speech_started`, transcription and transcript events (data channel) | Read from the data channel only, each tracked by `item_id` and `content_index`. The same events on the control socket are dropped and logged once per kind. |
+| Speech start, transcripts | `input_audio_buffer.speech_started`, transcription and transcript events (data channel) | Speech start from the data channel only. Transcripts from either channel, each tracked by `item_id` and `content_index`, with deltas from one channel per transcript. |
 | Errors, expiry | `error`, `rtc.call.error` (control socket); `expires_at` on `session.created`/`session.updated` | Read from the control socket only, as a short code. A drop after `expires_at` reads as `expired`. |
 | Billing | Per token, in Pro, Standard and Lite tiers set by the model. No price per minute is published. | States no price at all. See "Price, standby and key source". |
 | Standby, usage seconds, close reason | Not documented | Adapter reports no standby; Clubhouse enforces a Clubhouse-side inactivity end (`VOICE_STANDBY_END_MINUTES = 5` quiet minutes) as a cost guard. |
@@ -41,7 +41,7 @@ Source: the WebRTC guide (https://learn.microsoft.com/en-us/azure/ai-services/sp
     - `conversation.item.input_audio_transcription.failed` (`item_id`, `content_index`; its `error` is never read). The reference lists it, but the data channel's table doesn't. It is read as a transcription event, from the data channel only. If it comes on the control socket, it is dropped like any misrouted event.
     - `response.audio_transcript.delta` and `.done`
     - `response.done`. It is in the data table only, and only `response.id`, `response.status` and the `function_call` items in `response.output` (`call_id`, `name`, and `id` and `status` when present) are used.
-  - Main sends only these frames:
+  - Main sends no frames here. Until #5301 it sent its answers here, and on a live call none was spoken. These now go on the control socket:
     - `conversation.item.create`: `{ item: { type: "function_call_output", call_id, output } }`
     - `response.create`: either `{}`, or `{ response: { pre_generated_assistant_message: { type: "message", role: "assistant", content: [{ type: "text", text }] } } }`
 
@@ -233,7 +233,7 @@ The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.tes
 
 ## Open checks (need a live resource; nothing here has been run against Azure)
 
-1. Whether the data channel accepts `conversation.item.create` and `response.create`. The guide says the data channel is for client events, but names none of them.
+1. Whether the control socket accepts `conversation.item.create` and `response.create` and speaks the result (#5301). The data channel did not on a live call. No page names the channel for either.
 2. Whether `response.create` with `pre_generated_assistant_message` is accepted while a function call is still waiting for its output.
 3. **Matching a delegation.** Whether `response.done` on the data channel lists each `function_call` with `call_id` and `name`, with or without `id`, and how long after the control socket's arguments it arrives. If it doesn't list them, every delegation is refused or times out, which fails closed.
 4. **The summarised reference fields.** The reference's own `RealtimeResponse` status and function-call item tables were read only through a summary. The SDK pages cited above are what this relies on. Confirm against a live frame that `response.done` items carry `status: "completed"`, and whether frames carry `event_id`.
