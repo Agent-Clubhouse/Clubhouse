@@ -51,7 +51,7 @@
     "src/main/services/dispatcher/dispatcher-request-outcomes.test.ts": 1,
     "src/main/services/dispatcher/dispatcher-service.test.ts": 1,
     "src/main/services/framebriar/feedback-service.test.ts": 1,
-    "src/main/services/git-watcher.git.test.ts": 7,
+    "src/main/services/git-watcher.git.test.ts": 6,
     "src/main/services/goobers-event-stream.test.ts": 2,
     "src/main/services/goobers-service.test.ts": 2,
     "src/main/services/group-project-host.test.ts": 1,
