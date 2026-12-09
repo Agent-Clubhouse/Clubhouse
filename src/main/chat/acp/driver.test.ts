@@ -643,7 +643,7 @@ describe('ACP driver: config and unknowns', () => {
     const outReq = drafts.of('permission_request')[0];
     expect(outReq.turnId).toBeUndefined();
 
-    // Start turn-1 and emit an in-turn permission and question.
+    // Start a turn and emit an in-turn permission and question.
     await session.send([{ type: 'text', text: 'go' }], 'prompt');
     const prompt = await agent.nextPrompt();
     const inPerm = agent.requestPermission(prompt.sessionId, { toolCallId: 'in-tc', title: 'In turn' });
@@ -654,28 +654,69 @@ describe('ACP driver: config and unknowns', () => {
     const started = drafts.of('turn_started')[0];
     const inReq = drafts.of('permission_request')[1];
     const inQ = drafts.of('question')[0];
-    expect(started.turnId).toBe('turn-1');
-    expect(inReq.turnId).toBe('turn-1');
-    expect(inQ.turnId).toBe('turn-1');
+    expect(started.turnId).toEqual(expect.any(String));
+    expect(inReq.turnId).toBe(started.turnId);
+    expect(inQ.turnId).toBe(started.turnId);
 
-    // Interrupting turn-1 cancels only turn-1's prompts with turnId: 'turn-1' and leaves out-of-turn prompt open.
+    // Interrupting cancels only this turn's prompts and leaves the out-of-turn prompt open.
     const cancelled = agent.cancelled();
     await session.interrupt();
     await cancelled;
     expect((await inPerm.response).result).toEqual({ outcome: { outcome: 'cancelled' } });
     expect((await inQuestion.response).result).toEqual({ action: 'cancel' });
     expect(drafts.of('permission_resolved')).toHaveLength(1);
-    expect(drafts.of('permission_resolved')[0].turnId).toBe('turn-1');
-    expect(drafts.of('question_resolved')[0].turnId).toBe('turn-1');
+    expect(drafts.of('permission_resolved')[0].turnId).toBe(started.turnId);
+    expect(drafts.of('question_resolved')[0].turnId).toBe(started.turnId);
 
     prompt.end('cancelled');
     await drafts.untilType('turn_ended', 1);
-    expect(drafts.of('turn_ended')[0].turnId).toBe('turn-1');
+    expect(drafts.of('turn_ended')[0].turnId).toBe(started.turnId);
 
-    // Out-of-turn prompt is still open and answerable after turn-1 ended.
+    // Out-of-turn prompt is still open and answerable after this turn ended.
     await session.respondPermission(outReq.data.requestId, 'allow');
     expect((await outPerm.response).result).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
     await session.close();
+  });
+});
+
+describe('ACP turn identity across sessions', () => {
+  it('keeps first-turn prompt ownership distinct for two sessions of the same agent with the same native session id', async () => {
+    const first = await open({}, { agentId: 'same-agent' }, { ...SPEC, claims: { questions: true } });
+    const second = await open({}, { agentId: 'same-agent' }, { ...SPEC, claims: { questions: true } });
+    try {
+      // Native session ids can repeat across connections, including provider resumes.
+      expect(first.session.nativeSessionId).toBe(second.session.nativeSessionId);
+      const turnIds: string[] = [];
+      for (const { agent, session, drafts } of [first, second]) {
+        await session.send([{ type: 'text', text: 'go' }], 'prompt');
+        const prompt = await agent.nextPrompt();
+        const permission = agent.requestPermission(prompt.sessionId, { toolCallId: 'tc', title: 'Permission' });
+        const question = agent.elicit({ mode: 'form', sessionId: prompt.sessionId, message: 'Pick?', requestedSchema: { properties: {} } });
+        await drafts.untilType('permission_request');
+        await drafts.untilType('question');
+        const turnId = drafts.of('turn_started')[0].turnId;
+        expect(turnId).toEqual(expect.any(String));
+        turnIds.push(turnId!);
+        expect(drafts.of('permission_request')[0].turnId).toBe(turnId);
+        expect(drafts.of('question')[0].turnId).toBe(turnId);
+
+        const cancelled = agent.cancelled();
+        await session.interrupt();
+        await cancelled;
+        expect((await permission.response).result).toEqual({ outcome: { outcome: 'cancelled' } });
+        expect((await question.response).result).toEqual({ action: 'cancel' });
+        expect(drafts.of('permission_resolved')[0].turnId).toBe(turnId);
+        expect(drafts.of('question_resolved')[0].turnId).toBe(turnId);
+        prompt.end('cancelled');
+        await drafts.untilType('turn_ended');
+        expect(drafts.of('turn_ended')[0].turnId).toBe(turnId);
+      }
+      // Checkpoint lookup is keyed by agent and turnId, without a session id.
+      expect(turnIds[1]).not.toBe(turnIds[0]);
+    } finally {
+      await first.session.close();
+      await second.session.close();
+    }
   });
 });
 

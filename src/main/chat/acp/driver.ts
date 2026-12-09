@@ -7,7 +7,8 @@
  * Lifecycle semantics, all from the ACP v1 prompt-turn docs
  * (https://agentclientprotocol.com/protocol/v1/prompt-turn):
  * - A turn is one `session/prompt` request. It ends when the agent answers it
- *   with a stop reason (or an error). ACP has no turn id, so none is reported.
+ *   with a stop reason (or an error). ACP has no turn id; the driver assigns
+ *   a globally unique local id for prompt ownership and checkpoint lookup.
  * - `session/cancel` asks the agent to stop. The turn still ends only when the
  *   agent answers the prompt (with `cancelled`, which it MUST send).
  * - When the transport ends with a prompt unanswered, the outcome is unknown:
@@ -17,6 +18,7 @@
  *   `$/cancel_request`; that is reported as cancelled by the agent.
  */
 
+import { randomUUID } from 'node:crypto';
 import { PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
 import type { ChatErrorCode, ChatEventDraft, ChatQuestionAnswers, ContentBlock as ChatContentBlock, MessageDelivery, UsageLimit } from '../../../shared/chat/events';
 import {
@@ -292,7 +294,6 @@ class AcpDriverSession implements ChatDriverSession {
   private readonly claims: AcpStaticClaims;
   private level: PermissionLevel | undefined;
   private turn: OpenTurn | undefined;
-  private turnCounter = 0;
   /** Updates for a session id not known yet (they can precede the session/new answer). */
   private early: SessionNotification[] = [];
   /** Drafts from this session's updates during setup, sent after the opening session_info. */
@@ -640,7 +641,7 @@ class AcpDriverSession implements ChatDriverSession {
       );
       return 'steer';
     }
-    const turn: OpenTurn = { id: `turn-${++this.turnCounter}`, startedAt: Date.now(), outstanding: 1 };
+    const turn: OpenTurn = { id: `acp-turn-${randomUUID()}`, startedAt: Date.now(), outstanding: 1 };
     this.turn = turn;
     this.mapper.breakRun();
     this.push({ type: 'turn_started', turnId: turn.id, data: { trigger: 'prompt' } });
