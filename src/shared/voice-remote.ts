@@ -22,8 +22,8 @@
  * caller's reading of them and its own words). The host's message isn't shown: the caller words its own.
  *
  * Events (host → caller, on the paired connection's event stream), each with
- * the session it belongs to: voice.transcript, voice.mode, voice.ended and
- * voice.attention. Each event's fields are flat: { type, sessionId, ... }.
+ * the session it belongs to: voice.transcript, voice.mode, voice.ending,
+ * voice.ended and voice.attention. Each event's fields are flat: { type, sessionId, ... }.
  */
 import { VOICE_BACKEND, VOICE_OFFER_MAX_CHARS, type VoiceMode } from './voice';
 import {
@@ -112,11 +112,13 @@ export type RemoteVoiceEvent =
   /** A piece of what was said: the person's words, or the voice's. Pieces of the same turn arrive in order. */
   | { type: 'voice.transcript'; sessionId: string; speaker: 'person' | 'voice'; delta: string }
   | { type: 'voice.mode'; sessionId: string; mode: VoiceMode }
+  /** The person hung up by voice and the goodbye has begun; the caller reports playbackDrained once it plays. */
+  | { type: 'voice.ending'; sessionId: string }
   | { type: 'voice.ended'; sessionId: string; reason: RemoteVoiceEndReason }
   /** Something waits on the person on the host, or cleared when resolved/cancelled/stopped (#5270). */
   | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string };
 
-export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ended', 'voice.attention'] as const;
+export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention'] as const;
 export type RemoteVoiceEventType = (typeof REMOTE_VOICE_EVENT_TYPES)[number];
 
 export function isRemoteVoiceEventType(value: unknown): value is RemoteVoiceEventType {
@@ -142,6 +144,8 @@ export function parseRemoteVoiceEvent(type: unknown, payload: unknown): RemoteVo
     }
     case 'voice.mode':
       return p.mode === 'active' || p.mode === 'standby' ? { type, sessionId, mode: p.mode } : null;
+    case 'voice.ending':
+      return { type, sessionId };
     case 'voice.ended':
       return (REMOTE_VOICE_END_REASONS as readonly unknown[]).includes(p.reason) ? { type, sessionId, reason: p.reason as RemoteVoiceEndReason } : null;
     case 'voice.attention':

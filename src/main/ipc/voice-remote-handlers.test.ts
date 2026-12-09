@@ -133,4 +133,18 @@ describe('remote voice IPC', () => {
     const text = JSON.stringify([frames, log.mock.calls]);
     for (const leak of ['v=0', 'ice-pwd', 'OFFERSECRETPWD', 'ANSWERSECRETPWD', '192.168.1.20', '10.0.0.9']) expect(text).not.toContain(leak);
   });
+
+  it('only the owning window can report playbackDrained, and never after stop', async () => {
+    await startCall();
+    expect(frames).toEqual([{ type: 'voice.heartbeat', sessionId: SID, seq: 1 }]);
+    const drainHandler = handlers.get(IPC.VOICE_REMOTE.PLAYBACK_DRAINED);
+    expect(drainHandler).toBeTypeOf('function');
+    // Another window cannot trigger drain.
+    await drainHandler!(createMockHostEvent({ id: 99 }), SID);
+    expect(frames).toHaveLength(1);
+    // Stop / DELETE prevents drain.
+    await handlers.get(IPC.VOICE_REMOTE.STOP)!(createMockHostEvent({ id: 41 }), SID);
+    await drainHandler!(createMockHostEvent({ id: 41 }), SID);
+    expect(frames).toHaveLength(1);
+  });
 });
