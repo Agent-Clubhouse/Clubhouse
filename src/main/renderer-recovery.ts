@@ -26,7 +26,8 @@ type Kind = 'main' | 'popout' | 'guest';
 const reloadTimes = new Map<number, number[]>();
 const dialogOpen = new Set<number>();
 const pendingNotice = new Set<number>();
-const closing = new Set<number>();
+/** The last `close` event per window id; a window is closing only while that close was not prevented. */
+const closeEvents = new Map<number, { defaultPrevented?: boolean }>();
 let quitting = false;
 let installed = false;
 
@@ -41,32 +42,34 @@ function forget(id: number): void {
   reloadTimes.delete(id);
   dialogOpen.delete(id);
   pendingNotice.delete(id);
-  closing.delete(id);
+  closeEvents.delete(id);
 }
 
 const trackedWindows = new WeakSet<BrowserWindow>();
 
 /**
  * Note when a window is closing and drop its state once its webContents is
- * destroyed. A close can be cancelled (an unsaved-work prompt), so `closing`
- * only covers the rest of the tick the close started in: a window that is
- * still alive after it is open again and recoverable.
+ * destroyed. A close can be cancelled (an unsaved-work prompt calls
+ * `preventDefault` in a later handler), so the event is kept and read at crash
+ * time: only a close that was not prevented counts as closing.
  */
 function track(win: BrowserWindow): void {
   if (trackedWindows.has(win)) return;
   trackedWindows.add(win);
   const wc = win.webContents;
   const id = wc.id;
-  win.on('close', () => {
-    closing.add(id);
-    setImmediate(() => closing.delete(id));
-  });
+  win.on('close', (event: { defaultPrevented?: boolean }) => { closeEvents.set(id, event); });
   wc.once('destroyed', () => forget(id));
+}
+
+function isClosing(id: number): boolean {
+  const event = closeEvents.get(id);
+  return event !== undefined && !event.defaultPrevented;
 }
 
 /** The window that owns `wc`, or null once the app is quitting or that window is closing or gone. */
 function liveWindow(wc: WebContents, id: number): BrowserWindow | null {
-  if (quitting || closing.has(id) || wc.isDestroyed()) return null;
+  if (quitting || isClosing(id) || wc.isDestroyed()) return null;
   const win = BrowserWindow.fromWebContents(wc);
   return win && !win.isDestroyed() ? win : null;
 }
@@ -176,6 +179,6 @@ export function _resetRendererRecoveryForTests(): void {
   reloadTimes.clear();
   dialogOpen.clear();
   pendingNotice.clear();
-  closing.clear();
+  closeEvents.clear();
   quitting = false;
 }

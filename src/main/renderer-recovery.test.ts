@@ -240,13 +240,29 @@ describe('renderer recovery (#4507)', () => {
       expect(next.reload).toHaveBeenCalledTimes(1);
     });
 
-    it('recovers a window whose close was cancelled', async () => {
+    it('recovers a window whose close was prevented by a later handler', async () => {
       const wc = fakeWc(1);
-      wins.get(1)!.emit('close', { preventDefault: vi.fn() });
-      await new Promise((r) => setImmediate(r));
+      const win = wins.get(1)!;
+      const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      win.on('close', (e: typeof event) => e.preventDefault());
+      win.emit('close', event);
+      await flush();
+      expect(event.defaultPrevented).toBe(true);
+      expect(win.isDestroyed()).toBe(false);
       gone(wc, 'crashed');
       expect(wc.reload).toHaveBeenCalledTimes(1);
       expect(takeRendererRecoveryNotice(1)).toBe(true);
+    });
+
+    it('stops recovering once a later close attempt goes through', () => {
+      const wc = fakeWc(1);
+      const win = wins.get(1)!;
+      win.emit('close', { defaultPrevented: true });
+      gone(wc, 'crashed');
+      expect(wc.reload).toHaveBeenCalledTimes(1);
+      win.emit('close', { defaultPrevented: false });
+      gone(wc, 'crashed');
+      expect(wc.reload).toHaveBeenCalledTimes(1);
     });
 
     it('tracks a window created before install: closing blocks recovery, destroy cleans up', () => {
@@ -257,7 +273,7 @@ describe('renderer recovery (#4507)', () => {
       installRendererRecovery();
       gone(wc, 'crashed');
       expect(wc.reload).toHaveBeenCalledTimes(1);
-      wins.get(1)!.emit('close', { preventDefault: vi.fn() });
+      wins.get(1)!.emit('close', { defaultPrevented: false });
       gone(wc, 'crashed');
       expect(wc.reload).toHaveBeenCalledTimes(1);
       destroy(wc);
