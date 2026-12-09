@@ -39,6 +39,8 @@ const ERROR_BODY_MAX_BYTES = 8 * 1024;
 /** The create answer: a session id and an SDP answer no longer than an offer, with room for the rest. */
 const ANSWER_BODY_MAX_BYTES = OFFER_MAX_CHARS * 2;
 const COMMENTARY_MAX_CHARS = VOICE_ANSWER_MAX_CHARS;
+/** Documented limit for `session.instructions.append` is 500 tokens per append. */
+const INSTRUCTIONS_APPEND_MAX_CHARS = 1_500;
 
 export interface LiveSessionOptions {
   instructions: string;
@@ -330,6 +332,24 @@ export class LiveSession {
   /** Silent progress for a delegation (`session.thinking.append`). */
   appendThinking(delegationId: string, content: string): string {
     return this.appendText('session.thinking.append', delegationId, content);
+  }
+
+  /**
+   * Append session-wide (`delegationId: null`) or delegation-scoped developer
+   * instructions (`session.instructions.append`) on the sideband WebSocket.
+   */
+  appendInstructions(content: string, delegationId: string | null = null): string {
+    if (delegationId !== null && !isLiveId(delegationId)) {
+      throw new LiveSessionError('bad_delegation', 'That delegation id is not valid.');
+    }
+    const eventId = `ch_i_${++this.eventCounter}`;
+    this.send({
+      type: 'session.instructions.append',
+      event_id: eventId,
+      delegation_id: delegationId,
+      content: cutText(content, INSTRUCTIONS_APPEND_MAX_CHARS),
+    });
+    return eventId;
   }
 
   /** End the session: `session.close`, then the socket, whatever OpenAI answers. A second call waits for the same end. */

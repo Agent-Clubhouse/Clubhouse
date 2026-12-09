@@ -67,6 +67,13 @@ export interface VoiceBackendSession {
    */
   announce?(text: string): void;
   /**
+   * Trigger a one-shot opening utterance right after attach (for the initial
+   * call greeting or a voice preview), with no delegation open. Present only
+   * on a backend whose info has supportsOpeningPrompt. A second call on the
+   * same session is a no-op.
+   */
+  promptStart?(instruction: string): void;
+  /**
    * Stop what the voice is saying now, and drop what it was about to say.
    * Audio only: a delegation stays open and the Dispatcher's work goes on.
    * Present only on a backend whose info has supportsCancelSpeech; the bridge

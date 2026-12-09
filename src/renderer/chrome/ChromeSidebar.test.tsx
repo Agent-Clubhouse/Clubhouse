@@ -1721,6 +1721,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   it('lists the Dispatcher in Needs you despite its synthetic project id, and opens its view', async () => {
     turnOn();
     act(() => { useAgentStore.setState((s) => ({
+      agents: { ...s.agents, disp: { ...s.agents.disp, status: 'running' } },
       agentDetailedStatus: { ...s.agentDetailedStatus, disp: { state: 'needs_permission', message: 'Wants to run: gh pr list', timestamp: 2 } },
     })); });
     await renderSidebar(<ChromeSidebar />);
@@ -1758,6 +1759,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   it('leaves the Dispatcher out of Needs you once it is off', async () => {
     turnOn();
     act(() => { useAgentStore.setState((s) => ({
+      agents: { ...s.agents, disp: { ...s.agents.disp, status: 'running' } },
       agentDetailedStatus: { ...s.agentDetailedStatus, disp: { state: 'needs_permission', message: 'Wants to run: gh pr list', timestamp: 2 } },
     })); });
     act(() => { useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir' }); });

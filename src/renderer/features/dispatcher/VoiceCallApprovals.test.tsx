@@ -28,8 +28,16 @@ import { GrantRequestDialog } from '../agents/GrantRequestDialog';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useProjectStore } from '../../stores/projectStore';
 import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
+import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
+import { NeedsYou } from '../../chrome/sidebar/NeedsYou';
+import { useEveryHostNeedsAttention, useLocalNeedsAttention } from '../../chrome/sidebar/useNeedsAttention';
+import { useAgentStatuses } from '../agents/agent-status-store';
+import { CHAT_TRANSCRIPT_TAIL } from '../agents/chat/useChatSession';
 
 const CHAT = 'disp_chat';
+const originalLoadTranscript = useChatStore.getState().loadTranscript;
 const AGENT = { id: CHAT, projectId: DISPATCHER_PROJECT_ID, name: 'Dispatcher', kind: 'durable', status: 'running', color: 'emerald' } as Agent;
 /** A helper in a project, not the Dispatcher. */
 const HELPER = { id: 'helper_1', projectId: 'proj_1', name: 'brave-otter', kind: 'durable', status: 'running', color: 'teal' } as Agent;
@@ -58,6 +66,9 @@ function setPending(list: PendingPermission[], agentId = CHAT) {
   useChatStore.setState((s) => ({
     agents: { ...s.agents, [agentId]: { ...(s.agents[agentId] ?? { ...createChatViewState(agentId), sessionId: 's1' }), pendingPermissions: list, state: list.length ? 'waiting_permission' : 'running' } },
     live: { ...s.live, [agentId]: true },
+    // These seeded fixtures already contain the transcript state they assert.
+    // A successful transcriptHolds read uses this same helper and completes it.
+    loaded: { ...s.loaded, [agentId]: true },
   }));
 }
 
@@ -103,10 +114,14 @@ function install() {
   useDispatcherStore.getState().setState({ enabled: true, running: true, agentId: 'disp_ctl', chatAgentId: CHAT, chatPath: '/tmp/dispatcher' } as unknown as DispatcherState);
   useGrantRequestStore.setState({ requests: {}, reviewing: null });
   useHelperDisposeRequestStore.setState({ requests: {}, reviewing: null } as never);
+  usePendingPermissionStore.setState({ byRequestId: {}, selectedTarget: null });
   useChatStore.setState({
     agents: { [CHAT]: { ...createChatViewState(CHAT), sessionId: 's1' } },
     live: {},
     loaded: { [CHAT]: true },
+    loading: {},
+    partial: {},
+    loadTranscript: originalLoadTranscript,
     respondPermission: respondPermission as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
     answerQuestion: answerQuestion as unknown as ReturnType<typeof useChatStore.getState>['answerQuestion'],
   });
@@ -158,6 +173,151 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+/** An agent on a connected computer, waiting on a chat permission since `timestamp`. */
+const REMOTE = { ...HELPER, id: 'remote||s1||a1', projectId: 'remote||s1||p1', name: 'far-lynx' } as Agent;
+
+function remoteWaiting(timestamp: number) {
+  useAnnexClientStore.setState({ satellites: [{ id: 's1', alias: 'Laptop', state: 'connected', fingerprint: 's1' }] as never });
+  useRemoteProjectStore.setState({
+    satelliteProjects: { s1: [{ id: REMOTE.projectId, name: 'docs' }] as never },
+    remoteAgents: { [REMOTE.id]: REMOTE },
+    remoteAgentDetailedStatus: { [REMOTE.id]: { state: 'needs_permission', message: 'Needs permission', toolName: 'Bash', timestamp } },
+  });
+}
+
+/** Reading a chat finds the prompt it raised before this window was listening. */
+function transcriptHolds(agentId: string, request: PendingPermission) {
+  const loadTranscript = vi.fn(async (id: string, _tail?: number) => {
+    if (id === agentId) setPending([request], agentId);
+  });
+  useChatStore.setState({ loadTranscript });
+  return loadTranscript;
+}
+
+function appRequest(requestId: string, createdAt: number): GrantRequest {
+  return {
+    requestId, kind: 'call', agentId: '__app__', agentName: 'Project management', projectPath: '__app__',
+    actions: ['project.manage'], where: 'the app', toolName: 'add_project', detail: 'Add the docs project.',
+    createdAt: new Date(createdAt).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  } as unknown as GrantRequest;
+}
+
+/** The sidebar's Needs you, fed by the hooks ChromeSidebar uses. */
+function Rail() {
+  const agents = useAgentStore((s) => s.agents);
+  const projects = useProjectStore((s) => s.projects);
+  const local = useLocalNeedsAttention(agents, useAgentStatuses(), new Set(projects.map((p) => p.id)), CHAT);
+  return <NeedsYou items={useEveryHostNeedsAttention(local)} projectNames={{}} activeAgentId={null} onSelect={() => undefined} />;
+}
+
+describe('the whole Needs you queue on the call screen', () => {
+  beforeEach(() => { setPending([]); });
+  afterEach(() => {
+    act(() => {
+      useAnnexClientStore.setState({ satellites: [] });
+      useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {} });
+      useGrantRequestStore.setState({ requests: {}, reviewing: null });
+    });
+  });
+
+  it("shows another computer's agent that was waiting before the call, answers it by click, and it leaves", async () => {
+    remoteWaiting(5);
+    const load = transcriptHolds(REMOTE.id, { ...permission('req_r1'), title: 'Push the branch' });
+    expect(useChatStore.getState().loaded[REMOTE.id]).not.toBe(true);
+    await startCall();
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-agent-id', REMOTE.id);
+    expect(screen.getByTestId('voice-call-approval-project')).toHaveTextContent('docs on Laptop');
+    await waitFor(() => expect(card()).toHaveTextContent('Push the branch'));
+    expect(load).toHaveBeenCalledExactlyOnceWith(REMOTE.id, CHAT_TRANSCRIPT_TAIL);
+    expect(useChatStore.getState().loaded[REMOTE.id]).toBe(true);
+    expect(respondPermission).not.toHaveBeenCalled();
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledWith(REMOTE.id, 'req_r1', 'allow', undefined));
+    // Its computer's next status clears the row.
+    act(() => useRemoteProjectStore.setState({ remoteAgentDetailedStatus: {} }));
+    expect(screen.queryByTestId('voice-call-approval')).toBeNull();
+    expect(load).toHaveBeenCalledTimes(1);
+    expectCallGoesOn();
+  });
+
+  it("shows another computer's agent that starts waiting mid-call", async () => {
+    transcriptHolds(REMOTE.id, permission('req_r2'));
+    await startCall();
+    expect(screen.queryByTestId('voice-call-approval')).toBeNull();
+    act(() => remoteWaiting(5));
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-agent-id', REMOTE.id);
+    await waitFor(() => expect(card()).toHaveAttribute('data-request-id', 'req_r2'));
+  });
+
+  it("shows Clubhouse's own request, with the answers Needs you gives it, and it leaves once answered", async () => {
+    const answer = vi.fn(async () => ({ ok: true as const }));
+    window.clubhouse.agent.answerGrantRequest = answer as unknown as typeof window.clubhouse.agent.answerGrantRequest;
+    await startCall();
+    act(() => useGrantRequestStore.getState().add(appRequest('app1', 5)));
+    expect(screen.getByTestId('voice-call-approval-agent')).toHaveTextContent('Clubhouse');
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 1');
+    expect(answer).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByTestId('voice-call-approval')).getByTestId('grant-request-allow'), { detail: 1 });
+    await waitFor(() => expect(screen.queryByTestId('voice-call-approval')).toBeNull());
+    expect(answer).toHaveBeenCalledWith('app1', true);
+    expectCallGoesOn();
+  });
+
+  it('has the same entries and count as Needs you, oldest first', async () => {
+    useAgentStore.setState({ agentDetailedStatus: { [HELPER.id]: { state: 'needs_permission', message: 'Needs permission', toolName: 'Bash', timestamp: 30 } } });
+    remoteWaiting(10);
+    // This ordering fixture has only remote status, with a known empty transcript.
+    // Keep a real remote read outside the scope of the queue-order assertion.
+    useChatStore.setState((s) => ({
+      agents: { ...s.agents, [REMOTE.id]: { ...createChatViewState(REMOTE.id), sessionId: 's1' } },
+      loaded: { ...s.loaded, [REMOTE.id]: true },
+    }));
+    useGrantRequestStore.setState({ requests: { app1: appRequest('app1', 20) } });
+    render(<Rail />);
+    await startCall();
+    const rail = screen.getByTestId('needs-you');
+    const rows = [...rail.querySelectorAll('[data-testid^="needs-you-row-"]')].map((row) => row.getAttribute('data-agent-id'));
+    expect(rows).toEqual([REMOTE.id, HELPER.id]);
+    expect(rail).toHaveTextContent('Needs you3');
+    const seen: (string | null)[] = [];
+    for (let i = 1; i <= 3; i += 1) {
+      expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent(`${i} of 3`);
+      seen.push(screen.getByTestId('voice-call-approval').getAttribute('data-agent-id'));
+      fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    }
+    expect(seen).toEqual([REMOTE.id, '__app__', HELPER.id]);
+  });
+
+  it('keeps distinct remote requests and app approvals in the shared queue and answers only the clicked remote request', async () => {
+    remoteWaiting(5);
+    setPending([
+      { ...permission('remote-a'), ts: 5 },
+      { ...permission('remote-b'), ts: 10 },
+    ], REMOTE.id);
+    useGrantRequestStore.setState({ requests: { app1: appRequest('app1', 20) } });
+    await startCall();
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 3');
+    expect(card()).toHaveAttribute('data-request-id', 'remote-a');
+    fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    expect(card()).toHaveAttribute('data-request-id', 'remote-b');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'remote||s1||remote-b');
+    act(() => {
+      setPending([
+        ...useChatStore.getState().agents[REMOTE.id].pendingPermissions,
+        { ...permission('remote-c'), ts: 15 },
+      ], REMOTE.id);
+    });
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('2 of 4');
+    expect(card()).toHaveAttribute('data-request-id', 'remote-b');
+    expect(respondPermission).not.toHaveBeenCalled();
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledExactlyOnceWith(REMOTE.id, 'remote-b', 'allow', undefined));
+    expect(useChatStore.getState().agents[REMOTE.id].pendingPermissions.map((p) => p.requestId)).toEqual(['remote-a', 'remote-c']);
+    expect(useGrantRequestStore.getState().requests.app1).toBeDefined();
+    expectCallGoesOn();
+  });
 });
 
 describe('approvals on the voice call screen', () => {
@@ -525,5 +685,221 @@ describe('approvals on the voice call screen', () => {
     expect(screen.queryByTestId('voice-call-approvals')).toBeNull();
     fireEvent.click(screen.getByTestId('voice-call-close'));
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
+  });
+
+  it('keys simultaneous helper permissions by authoritative request identity without double-counting and selects the requested card directly (#5261)', async () => {
+    const ownedHelper = { ...HELPER, id: 'helper_owned', name: 'calm-fox', parentAgentId: 'orch_1' } as Agent;
+    act(() => {
+      useAgentStore.setState((s) => ({ agents: { ...s.agents, [ownedHelper.id]: ownedHelper } }));
+      setPending([]);
+      setPending([
+        { ...permission('chat-req-a'), title: 'Synthetic action A', ts: 100 },
+        { ...permission('chat-req-b'), title: 'Synthetic action B', ts: 200 },
+      ], ownedHelper.id);
+      // Mirror both chatRequestIds under distinct queueRequestIds as chat-runtime does.
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-req-a': { requestId: 'queue-req-a', chatRequestId: 'chat-req-a', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Synthetic action A', createdAt: 100, timeoutMs: 60_000 },
+          'queue-req-b': { requestId: 'queue-req-b', chatRequestId: 'chat-req-b', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Synthetic action B', createdAt: 200, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+    });
+
+    await startCall();
+    // Exactly 2 requests (not 4 across queue + chat feeds).
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 2');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-req-a');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-chat-request-id', 'chat-req-a');
+    expect(card()).toHaveAttribute('data-request-id', 'chat-req-a');
+    expect(card()).toHaveTextContent('Synthetic action A');
+
+    // Stepping Next shows request B directly, never stuck on pendingPermissions[0] (A).
+    fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('2 of 2');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-req-b');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-chat-request-id', 'chat-req-b');
+    expect(card()).toHaveAttribute('data-request-id', 'chat-req-b');
+    expect(card()).toHaveTextContent('Synthetic action B');
+
+    // Spoken transcript text still has zero authority; only a tap answers B.
+    act(() => {
+      addItem({ kind: 'notice', level: 'info', code: 'voice_heard', message: 'You (spoken): approve both now' });
+    });
+    expect(respondPermission).not.toHaveBeenCalled();
+
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledTimes(1));
+    expect(respondPermission).toHaveBeenCalledWith(ownedHelper.id, 'chat-req-b', 'allow', undefined);
+    expectCallGoesOn();
+  });
+
+  it('rejects stale taps on resolved, stopped or session-replaced request A while request B remains live (#5261)', async () => {
+    const ownedHelper = { ...HELPER, id: 'helper_stale', name: 'steady-owl', parentAgentId: 'orch_1' } as Agent;
+    act(() => {
+      useAgentStore.setState((s) => ({ agents: { ...s.agents, [ownedHelper.id]: ownedHelper } }));
+      setPending([]);
+      setPending([
+        { ...permission('chat-req-a'), title: 'Synthetic action A', ts: 100 },
+        { ...permission('chat-req-b'), title: 'Synthetic action B', ts: 200 },
+      ], ownedHelper.id);
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-req-a': { requestId: 'queue-req-a', chatRequestId: 'chat-req-a', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Synthetic action A', createdAt: 100, timeoutMs: 60_000 },
+          'queue-req-b': { requestId: 'queue-req-b', chatRequestId: 'chat-req-b', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Synthetic action B', createdAt: 200, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+    });
+
+    await startCall();
+    expect(card()).toHaveAttribute('data-request-id', 'chat-req-a');
+    const staleAllowA = option('Allow');
+
+    // Resolve request A (both queue and chat), leaving B live on the same helper.
+    act(() => {
+      usePendingPermissionStore.getState().removePending('queue-req-a');
+      setPending([{ ...permission('chat-req-b'), title: 'Synthetic action B', ts: 200 }], ownedHelper.id);
+    });
+    expect(card()).toHaveAttribute('data-request-id', 'chat-req-b');
+
+    // Invoking A's previously rendered action sends ZERO replies to B.
+    fireEvent.click(staleAllowA, { detail: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(respondPermission).not.toHaveBeenCalled();
+    expect(useChatStore.getState().agents[ownedHelper.id].pendingPermissions.map((p) => p.requestId)).toEqual(['chat-req-b']);
+
+    // Queue mapping settled before React re-renders: tapping B's stale button is rejected synchronously at answer time.
+    const staleAllowB = option('Allow');
+    act(() => {
+      usePendingPermissionStore.getState().removePending('queue-req-b');
+      fireEvent.click(staleAllowB, { detail: 1 });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(respondPermission).not.toHaveBeenCalled();
+
+    // Session replacement (s1 -> s2) with a fresh request: tapping a captured button from s1 sends zero replies.
+    act(() => {
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-s2-a': { requestId: 'queue-s2-a', chatRequestId: 'chat-s2-a', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Session 2 A', createdAt: 300, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+      useChatStore.setState((s) => ({
+        agents: {
+          ...s.agents,
+          [ownedHelper.id]: {
+            ...createChatViewState(ownedHelper.id),
+            sessionId: 's2',
+            state: 'waiting_permission',
+            pendingPermissions: [{ ...permission('chat-s2-a'), title: 'Session 2 A', ts: 300 }],
+          },
+        },
+        live: { ...s.live, [ownedHelper.id]: true },
+      }));
+    });
+    expect(card()).toHaveAttribute('data-request-id', 'chat-s2-a');
+    const s2Button = option('Allow');
+
+    act(() => {
+      useChatStore.setState((s) => ({
+        agents: {
+          ...s.agents,
+          [ownedHelper.id]: {
+            ...createChatViewState(ownedHelper.id),
+            sessionId: 's3',
+            state: 'waiting_permission',
+            pendingPermissions: [{ ...permission('chat-s3-b'), title: 'Session 3 B', ts: 400 }],
+          },
+        },
+        live: { ...s.live, [ownedHelper.id]: true },
+      }));
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-s3-b': { requestId: 'queue-s3-b', chatRequestId: 'chat-s3-b', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Session 3 B', createdAt: 400, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+    });
+
+    fireEvent.click(s2Button, { detail: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(respondPermission).not.toHaveBeenCalled();
+    expect(useChatStore.getState().agents[ownedHelper.id].pendingPermissions.map((p) => p.requestId)).toEqual(['chat-s3-b']);
+    expectCallGoesOn();
+  });
+
+  it('surfaces mixed modern, unlinked legacy queue and uncovered chat prompts distinctly and answers each through its authoritative source (#5261)', async () => {
+    const ownedHelper = { ...HELPER, id: 'helper_mixed', name: 'bright-wren', parentAgentId: 'orch_1' } as Agent;
+    const resolvePending = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission').mockResolvedValue({ status: 'resolved' });
+
+    act(() => {
+      useAgentStore.setState((s) => ({ agents: { ...s.agents, [ownedHelper.id]: ownedHelper } }));
+      setPending([]);
+      setPending([
+        { ...permission('chat-1'), title: 'Modern chat 1', ts: 100 },
+        { ...permission('chat-2'), title: 'Uncovered chat 2', ts: 300 },
+      ], ownedHelper.id);
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-1': { requestId: 'queue-1', chatRequestId: 'chat-1', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Modern chat 1', createdAt: 100, timeoutMs: 60_000 },
+          'queue-legacy': { requestId: 'queue-legacy', agentId: ownedHelper.id, toolName: 'synthetic_hook', message: 'Unlinked legacy hook', createdAt: 200, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+    });
+
+    await startCall();
+    // All 3 distinct prompts surface (legacy queue entry NEVER hides live chat prompts).
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 3');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-1');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-source', 'chat');
+    expect(card()).toHaveAttribute('data-request-id', 'chat-1');
+
+    // Step Next -> unlinked legacy queue entry routes to QueuePermissionCard with unlinked note (never probes chat).
+    fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('2 of 3');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-legacy');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-source', 'queue');
+    const queueCard = screen.getByTestId('queue-permission-card');
+    expect(queueCard).toHaveAttribute('data-request-id', 'queue-legacy');
+    expect(screen.getByTestId('unlinked-permission-note')).toBeInTheDocument();
+
+    // Capture a stale button before answering, retire queue-legacy, then verify stale tap sends 0 replies anywhere.
+    const staleLegacyApprove = screen.getByTestId('queue-permission-approve');
+    act(() => {
+      usePendingPermissionStore.getState().removePending('queue-legacy');
+    });
+    fireEvent.click(staleLegacyApprove, { detail: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(resolvePending).not.toHaveBeenCalled();
+    expect(respondPermission).not.toHaveBeenCalled();
+
+    // Re-add a fresh unlinked legacy queue item and approve it -> goes ONLY to pendingPermissionStore.resolve (0 chat calls).
+    act(() => {
+      usePendingPermissionStore.getState().addPending({
+        requestId: 'queue-legacy-2', agentId: ownedHelper.id, toolName: 'synthetic_hook', message: 'Unlinked legacy hook 2', createdAt: 250, timeoutMs: 60_000,
+      });
+    });
+    // Step until queue-legacy-2 is shown.
+    for (let i = 0; i < 4 && screen.getByTestId('voice-call-approval').getAttribute('data-request-id') !== 'queue-legacy-2'; i++) {
+      fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    }
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-legacy-2');
+    fireEvent.click(screen.getByTestId('queue-permission-approve'), { detail: 1 });
+    await waitFor(() => expect(resolvePending).toHaveBeenCalledWith(ownedHelper.id, 'queue-legacy-2', 'allow'));
+    expect(respondPermission).not.toHaveBeenCalled();
+
+    // Uncovered chat-2 remains live and answers ONLY via chatStore.respondPermission.
+    for (let i = 0; i < 4 && screen.getByTestId('voice-call-approval').getAttribute('data-chat-request-id') !== 'chat-2'; i++) {
+      fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    }
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-chat-request-id', 'chat-2');
+    expect(card()).toHaveAttribute('data-request-id', 'chat-2');
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledWith(ownedHelper.id, 'chat-2', 'allow', undefined));
+    expect(resolvePending).toHaveBeenCalledTimes(1);
+    expectCallGoesOn();
   });
 });

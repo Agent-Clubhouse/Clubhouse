@@ -1621,3 +1621,120 @@ describe('remote 404 eviction (#4722)', () => {
     }
   });
 });
+
+describe('runtime and chatStore permission/question turn ownership alignment (#5261)', () => {
+  const questionItem = (s: ChatViewState | undefined, requestId: string) =>
+    s?.items.find((i): i is QuestionItem => i.kind === 'question' && i.requestId === requestId);
+
+  it('retires only prompts explicitly tagged with the ended turn in foldChatEvents, preserving other-turn and untagged prompts', () => {
+    const ev = makeEmitter();
+    const s = fold([
+      sessionStarted(ev),
+      ev('permission_request', { requestId: 'p-untagged', title: 'Untagged P', options: [] }),
+      ev('question', { requestId: 'q-untagged', questions: [{ id: 'u', prompt: 'Untagged Q?', allowFreeText: true }] }),
+      ev('turn_started', { trigger: 'prompt' }, { turnId: 't1' }),
+      ev('permission_request', { requestId: 'p-t1', title: 'T1 P', options: [] }, { turnId: 't1' }),
+      ev('question', { requestId: 'q-t1', questions: [{ id: 'a', prompt: 'T1 Q?', allowFreeText: true }] }, { turnId: 't1' }),
+      ev('permission_request', { requestId: 'p-t2', title: 'T2 P', options: [] }, { turnId: 't2' }),
+      ev('question', { requestId: 'q-t2', questions: [{ id: 'b', prompt: 'T2 Q?', allowFreeText: true }] }, { turnId: 't2' }),
+      ev('turn_ended', { stopReason: 'end_turn' }, { turnId: 't1' }),
+    ]);
+
+    expect(s.pendingPermissions.map((p) => p.requestId)).toEqual(['p-untagged', 'p-t2']);
+    expect(s.pendingQuestions.map((q) => q.requestId)).toEqual(['q-untagged', 'q-t2']);
+    expect(questionItem(s, 'q-t1')?.expired).toBe(true);
+    expect(questionItem(s, 'q-t2')?.expired).toBeUndefined();
+    expect(questionItem(s, 'q-untagged')?.expired).toBeUndefined();
+    expect(s.state).toBe('waiting_permission');
+  });
+
+  it('projects corresponding runtime-emitted events through useChatStore.agents so live UI and history fold agree on explicit, other-turn, subagent, escalated, and out-of-turn waits', () => {
+    const agentId = 'agent-align-5261';
+    const ev = makeEmitter(agentId);
+    const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+    const qFields = (id: string) => [{ id, prompt: `Ask ${id}?`, multiSelect: false, allowFreeText: true }];
+
+    useChatStore.getState().reset(agentId);
+    const applied: ChatEvent[] = [];
+    const emit = (event: ChatEvent) => {
+      applied.push(event);
+      useChatStore.getState().applyEvent(event);
+    };
+    const ui = () => useChatStore.getState().agents[agentId];
+
+    try {
+      // Exact event sequence emitted by ChatAgentRuntime for explicit, other-turn, escalated, subagent, and out-of-turn waits.
+      emit(sessionStarted(ev));
+      emit(ev('session_state', { state: 'idle' }));
+
+      // Out-of-turn waits arriving outside any turn (no turnId).
+      emit(ev('permission_request', { requestId: 'p-out', title: 'P out', toolName: 'synthetic_tool', options: opt }));
+      emit(ev('session_state', { state: 'waiting_permission' }));
+      emit(ev('question', { requestId: 'q-out', questions: qFields('out') }));
+      emit(ev('session_state', { state: 'waiting_input' }));
+
+      // Turn t1 (e.g. ACP/Antigravity or Codex provider-correlated turn).
+      emit(ev('turn_started', { trigger: 'prompt', nativeTurnId: 't1' }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'running' }));
+      // Explicit t1 permission & question (including an escalated t1 question retaining turnId: 't1').
+      emit(ev('permission_request', { requestId: 'p-t1', title: 'P t1', toolName: 'synthetic_tool', options: opt }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'waiting_permission' }));
+      emit(ev('question', { requestId: 'q-t1', questions: qFields('t1'), routedTo: { agentId: 'orch', name: 'Orch' } }, { turnId: 't1' }));
+      emit(ev('question', { requestId: 'q-t1', questions: qFields('t1') }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'waiting_input' }));
+      // Explicit other-turn waits (t2).
+      emit(ev('permission_request', { requestId: 'p-t2', title: 'P t2', toolName: 'synthetic_tool', options: opt }, { turnId: 't2' }));
+      emit(ev('question', { requestId: 'q-t2', questions: qFields('t2') }, { turnId: 't2' }));
+      // Untagged waits arriving during t1 (e.g. subagent or out-of-turn prompt without parent turnId).
+      emit(ev('permission_request', { requestId: 'p-in', title: 'P in', toolName: 'synthetic_tool', subagentId: 'sub-thread', options: opt }));
+      emit(ev('question', { requestId: 'q-in', questions: qFields('in'), subagentId: 'sub-thread' }));
+
+      // Turn t1 ends (cancelled or completed) -> runtime emits turn_ended(t1) + session_state('waiting_permission').
+      emit(ev('turn_ended', { stopReason: 'cancelled' }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'waiting_permission' }));
+
+      expect(ui()?.state).toBe('waiting_permission');
+      expect(ui()?.pendingPermissions.map((p) => ({ id: p.requestId, turnId: p.turnId }))).toEqual([
+        { id: 'p-out', turnId: undefined },
+        { id: 'p-t2', turnId: 't2' },
+        { id: 'p-in', turnId: undefined },
+      ]);
+      expect(ui()?.pendingQuestions.map((q) => ({ id: q.requestId, turnId: q.turnId }))).toEqual([
+        { id: 'q-out', turnId: undefined },
+        { id: 'q-t2', turnId: 't2' },
+        { id: 'q-in', turnId: undefined },
+      ]);
+      expect(questionItem(ui(), 'q-t1')?.expired).toBe(true);
+      expect(questionItem(ui(), 'q-t2')?.expired).toBeUndefined();
+      expect(questionItem(ui(), 'q-in')?.expired).toBeUndefined();
+      expect(questionItem(ui(), 'q-out')?.expired).toBeUndefined();
+
+      // Clear all retained permissions -> transitions to waiting_input.
+      emit(ev('permission_resolved', { requestId: 'p-out', optionId: 'allow', decision: 'allow', by: 'user' }));
+      emit(ev('permission_resolved', { requestId: 'p-t2', optionId: 'allow', decision: 'allow', by: 'user' }, { turnId: 't2' }));
+      emit(ev('permission_resolved', { requestId: 'p-in', optionId: 'allow', decision: 'allow', by: 'user' }));
+      emit(ev('session_state', { state: 'waiting_input' }));
+      expect(ui()?.state).toBe('waiting_input');
+      expect(ui()?.pendingPermissions).toEqual([]);
+
+      // Clear all retained questions -> transitions to idle.
+      emit(ev('question_resolved', { requestId: 'q-t2', answers: { t2: 'done' } }, { turnId: 't2' }));
+      emit(ev('question_resolved', { requestId: 'q-in', answers: { in: 'done' } }));
+      expect(ui()?.state).toBe('waiting_input');
+      emit(ev('question_resolved', { requestId: 'q-out', answers: { out: 'done' } }));
+      emit(ev('session_state', { state: 'idle' }));
+      expect(ui()?.state).toBe('idle');
+      expect(ui()?.pendingQuestions).toEqual([]);
+
+      // Replaying the exact same transcript history via foldChatEvents produces identical ownership and state.
+      const replayed = foldChatEvents(undefined, agentId, applied);
+      expect(replayed.state).toBe(ui()?.state);
+      expect(replayed.pendingPermissions).toEqual(ui()?.pendingPermissions);
+      expect(replayed.pendingQuestions).toEqual(ui()?.pendingQuestions);
+      expect(questionItem(replayed, 'q-t1')?.expired).toBe(true);
+      expect(questionItem(replayed, 'q-out')?.answers).toEqual({ out: 'done' });
+    } finally {
+      useChatStore.getState().reset(agentId);
+    }
+  });
+});

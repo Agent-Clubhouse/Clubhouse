@@ -1213,7 +1213,7 @@ export class ScribeJudgeEngine {
     try {
       await this.deps.disposeJudgeHelper(helperId);
       await this.deps.activeHelperStore.remove(helperId).catch((err) => {
-        // telemetry-exempt: logged; stale entry will be reaped cleanly as not_scribe_judge on next start
+        // Logged; stale entry will be reaped cleanly as not_scribe_judge on next start
         appLog(NS, 'warn', 'Could not remove disposed Scribe judge helper from persistence', {
           meta: { helperAgentId: helperId, error: err instanceof Error ? err.message : String(err) },
         });
@@ -1276,7 +1276,7 @@ export class ScribeJudgeEngine {
       disposeTriggered = true;
       const targetId = spawnedHelperId;
       void this.deps.disposeJudgeHelper(targetId).catch((err) => {
-        // telemetry-exempt: logged; finally block retries disposal and preserves persisted record on failure
+        // Logged; finally block retries disposal and preserves persisted record on failure
         appLog(NS, 'warn', 'Live abort disposal of Scribe judge helper failed', {
           meta: { runId: params.runId, helperAgentId: targetId, error: err instanceof Error ? err.message : String(err) },
         });
@@ -1431,7 +1431,7 @@ export class ScribeJudgeEngine {
           persistPromise = this.deps.activeHelperStore
             .add({ helperAgentId: helperId, kind: params.kind, startedAt })
             .catch((err) => {
-              // telemetry-exempt: logged; in-memory tracking still ensures cleanup in finally
+              // Logged; in-memory tracking still ensures cleanup in finally
               appLog(NS, 'warn', 'Could not persist active Scribe judge helper', {
                 meta: { runId: params.runId, helperAgentId: helperId, error: err instanceof Error ? err.message : String(err) },
               });
@@ -1505,7 +1505,7 @@ export class ScribeJudgeEngine {
       await lateCleanupPromise;
       if (workDir && this.deps.cleanupWorkDir) {
         await this.deps.cleanupWorkDir(workDir).catch((err) => {
-          // telemetry-exempt: logged; ephemeral temp dir cleanup must not mask run result
+          // Logged; ephemeral temp dir cleanup must not mask run result
           appLog(NS, 'warn', 'Could not delete ephemeral Scribe judge working directory', {
             meta: { runId: params.runId, error: err instanceof Error ? err.message : String(err) },
           });
@@ -1824,7 +1824,7 @@ export class ScribeJudgeEngine {
 
       if (state === 'not_scribe_judge') {
         await this.deps.activeHelperStore.remove(entry.helperAgentId).catch(() => {
-          // telemetry-exempt: best-effort stale entry cleanup
+          // Best-effort stale entry cleanup
         });
         continue;
       }
@@ -1833,7 +1833,7 @@ export class ScribeJudgeEngine {
       try {
         await this.deps.disposeJudgeHelper(entry.helperAgentId);
         await this.deps.activeHelperStore.remove(entry.helperAgentId).catch(() => {
-          // telemetry-exempt: best-effort cleanup after disposal
+          // Best-effort cleanup after disposal
         });
       } catch (err) {
         // telemetry-exempt: logged; entry remains persisted for retry on next boot
@@ -1867,7 +1867,7 @@ export class ScribeJudgeEngine {
       unmarkScribePassHelper(helperId);
       void this.deps.disposeJudgeHelper(helperId).then(
         () => this.deps.activeHelperStore.remove(helperId).catch(() => {
-          // telemetry-exempt: best-effort shutdown cleanup
+          // Best-effort shutdown cleanup
         }),
         (err) => {
           appLog(NS, 'warn', 'Could not dispose in-flight Scribe judge helper on shutdown', {
@@ -2227,7 +2227,7 @@ export async function defaultEnsureJudgeWorkDir(_runId: string): Promise<string>
   const dir = await fsp.mkdtemp(path.join(tmpRoot, SCRIBE_JUDGE_WORKDIR_PREFIX));
   if (process.platform !== 'win32') {
     await fsp.chmod(dir, 0o700).catch(() => {
-      // telemetry-exempt: best-effort private permissions on temp dir
+      // Best-effort private permissions on temp dir
     });
   }
   return dir;

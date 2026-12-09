@@ -4,7 +4,10 @@
  * 2026-12-07:
  *
  * - https://developers.openai.com/api/docs/guides/live-conversations
- *   (session.started/updated/paused/resumed/closed, error, transcript deltas)
+ *   (session.started/updated/paused/resumed/closed, error, transcript deltas,
+ *   session.instructions.append with delegation_id: null)
+ * - https://developers.openai.com/api/reference/resources/live/sideband-websocket
+ *   (session.instructions.append / session.instructions.appended)
  * - https://developers.openai.com/api/docs/guides/live-delegation
  *   (session.delegation.created, session.commentary.append, session.thinking.append)
  * - https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
@@ -36,13 +39,15 @@ export type LiveServerEvent =
   | { type: 'session.delegation.created'; eventId?: string; delegationId: string; target: 'client' | 'responses' | 'other' }
   | { type: 'session.commentary.appended'; eventId?: string; clientEventId?: string }
   | { type: 'session.thinking.appended'; eventId?: string; clientEventId?: string }
+  | { type: 'session.instructions.appended'; eventId?: string; clientEventId?: string }
   | { type: 'error'; eventId?: string; code?: string; errorType?: string; clientEventId?: string }
   | { type: 'ignored'; name?: string };
 
 export type LiveClientEvent =
   | { type: 'session.close' }
   | { type: 'session.commentary.append'; event_id: string; delegation_id: string; content: string }
-  | { type: 'session.thinking.append'; event_id: string; delegation_id: string; content: string };
+  | { type: 'session.thinking.append'; event_id: string; delegation_id: string; content: string }
+  | { type: 'session.instructions.append'; event_id: string; delegation_id: string | null; content: string };
 
 type Json = Record<string, unknown>;
 
@@ -110,6 +115,7 @@ export function parseLiveServerEvent(raw: string | Buffer | ArrayBuffer | Buffer
     }
     case 'session.commentary.appended':
     case 'session.thinking.appended':
+    case 'session.instructions.appended':
       return { type: name, eventId, clientEventId: isLiveId(e.client_event_id) ? e.client_event_id : undefined };
     case 'error': {
       const err = isObj(e.error) ? e.error : {};
