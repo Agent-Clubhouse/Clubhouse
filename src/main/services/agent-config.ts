@@ -33,7 +33,7 @@ import { persist } from '../telemetry/persist';
 import { normalizeIdleSleep } from '../../shared/idle-sleep';
 import { setAgentIdleSleep } from './chat-idle-settings';
 import { assertAgentGitName, validateAgentGitName } from '../../shared/agent-name';
-import { helperAccessRequest, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
+import { helperAccessRequest, helperRequestedAccessFor, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
 import { agentScratchDir } from './agent-scratch';
 import {
@@ -2618,6 +2618,12 @@ async function updateDurableConfigInner(
       agent.access = level;
       if (legacyFreeAgentMode(level)) agent.freeAgentMode = true;
       else delete agent.freeAgentMode;
+      // A person editing a helper's Access makes it the canonical ceiling for future
+      // wakes and Auto reroutes, replacing any stale start_helper requestedAccess (#5260).
+      if (agent.parentAgentId) {
+        writtenFields.add('requestedAccess');
+        agent.requestedAccess = helperRequestedAccessFor(level);
+      }
     }
   }
   for (const key of ['sandbox', 'approvalPolicy'] as const) {
@@ -5596,6 +5602,16 @@ async function setClubhouseFeaturesInner(projectPath: string, agentId: string, o
   await auditChanges('agent', 'agent', agentId, before, { clubhouseFeatures: agent.clubhouseFeatures }, { clubhouseFeatures: 'value' });
 }
 
+/** Serialized precondition checked under withAgentActivity before setHelperStartFields writes (#5260). */
+export interface HelperStartFieldsGuard {
+  /** Require `agent.parentAgentId === parentAgentId` and not disposed; otherwise skip the mutation. */
+  parentAgentId?: string;
+  /** Require `agent.pendingTask ?? null` to equal this exact value before mutating. */
+  expectedPendingTask?: string | null;
+  /** Require an additional predicate against the live record under withAgentActivity. */
+  match?: (agent: Readonly<DurableAgentConfig>) => boolean;
+}
+
 /** What start_helper keeps on a helper (#2227). null clears a field; undefined leaves it. */
 export interface HelperStartFields {
   pendingTask?: string | null;
@@ -5613,18 +5629,31 @@ export interface HelperStartFields {
     effort: string | null;
     routing: HelperRouting;
   };
+  /** Optional serialized precondition checked under withAgentActivity before writing (#5260). */
+  guard?: HelperStartFieldsGuard;
 }
 
 /**
  * Record or clear the start_helper fields of a helper (#2227): the task it
- * has yet to receive and the access start asked for. Written only by the
- * helper tools, never through updateDurableConfig. A missing agent is a
- * no-op.
+ * has yet to receive and the access start asked for. A person's explicit Access
+ * edit in updateDurableConfig also keeps requestedAccess in sync (#5260). A
+ * missing agent or failed guard is a no-op returning false.
  */
-async function setHelperStartFieldsInner(projectPath: string, agentId: string, fields: HelperStartFields): Promise<void> {
+async function setHelperStartFieldsInner(projectPath: string, agentId: string, fields: HelperStartFields): Promise<boolean> {
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const existing = agentsById.get(agentId);
-  if (!existing) return;
+  if (!existing) return false;
+  if (fields.guard) {
+    if (fields.guard.parentAgentId !== undefined && (existing.parentAgentId !== fields.guard.parentAgentId || isDisposedAgent(existing))) {
+      return false;
+    }
+    if (fields.guard.expectedPendingTask !== undefined && (existing.pendingTask ?? null) !== fields.guard.expectedPendingTask) {
+      return false;
+    }
+    if (fields.guard.match && !fields.guard.match(existing)) {
+      return false;
+    }
+  }
   const agent = fields.reroute ? cloneAgent(existing) : existing;
   const nextAgents = fields.reroute ? agents.map((entry) => (entry === existing ? agent : entry)) : agents;
   const before = `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}`;
@@ -5662,9 +5691,10 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
     agent.routing = structuredClone(routing);
   }
   if (fields.routingContext && agent.routing) agent.routing = { ...agent.routing, context: { status: fields.routingContext } };
-  if (!fields.reroute && `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return;
+  if (!fields.reroute && `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return true;
   await writeAgents(projectPath, nextAgents);
   if (reroutedCli) noteProviderSelection(agentId, reroutedCli);
+  return true;
 }
 
 /**
@@ -6493,7 +6523,7 @@ export async function setClubhouseFeatures(projectPath: string, agentId: string,
   return withAgentActivity(agentId, () => (precondition ? setClubhouseFeaturesInner(projectPath, agentId, on, precondition) : setClubhouseFeaturesInner(projectPath, agentId, on)));
 }
 
-export async function setHelperStartFields(projectPath: string, agentId: string, fields: HelperStartFields): Promise<void> {
+export async function setHelperStartFields(projectPath: string, agentId: string, fields: HelperStartFields): Promise<boolean> {
   return withAgentActivity(agentId, () => setHelperStartFieldsInner(projectPath, agentId, fields));
 }
 
