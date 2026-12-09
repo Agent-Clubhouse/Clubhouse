@@ -1,0 +1,372 @@
+/**
+ * Group voice calls (#5189) with two scripted backends standing in for two
+ * providers (an Azure Voice Live-like leg and a GPT-Live-like leg). No
+ * network, audio or paid session: every event is scripted.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GroupCallSnapshot } from '../../../../shared/voice-group';
+import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
+import { GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
+import { localLegSource, type GroupLegSource } from './group-leg';
+import type { VoiceBackendSession } from '../backend';
+
+const log = vi.fn();
+
+function setup(overrides: Partial<GroupCallDeps> = {}) {
+  const azure = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live', { supportsAnnounce: false }));
+  const gpt = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
+  const voices: Record<string, string> = { desk: 'azure-voice-live-voice-b', laptop: 'gpt-live-voice-a' };
+  const sources = (): GroupLegSource[] => [
+    localLegSource(azure, { hostId: 'desk', label: 'Atlas', instructions: () => 'atlas rules', voice: () => voices.desk }),
+    localLegSource(gpt, { hostId: 'laptop', label: 'Nova', instructions: () => 'nova rules', voice: () => voices.laptop }),
+  ];
+  const bridged: Array<{ legId: string; hostId: string; session: VoiceBackendSession; stop: ReturnType<typeof vi.fn> }> = [];
+  let clock = 1_000;
+  const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+  let enabled = true;
+  let ids = 0;
+  const released = vi.fn();
+  const deps: GroupCallDeps = {
+    isEnabled: () => enabled,
+    sources,
+    bridge: (legId, hostId, session) => {
+      const stop = vi.fn(async () => undefined);
+      bridged.push({ legId, hostId, session, stop });
+      return { stop };
+    },
+    reserve: () => released,
+    now: () => clock,
+    setTimer: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
+    clearTimer: (t) => { (t as { cleared: boolean }).cleared = true; },
+    newId: () => `id${++ids}`,
+    log,
+    ...overrides,
+  };
+  const call = new GroupCallCoordinator(deps);
+  const snaps: GroupCallSnapshot[] = [];
+  call.onSnapshot((s) => snaps.push(s));
+  return {
+    call, azure, gpt, voices, bridged, timers, snaps, released,
+    setEnabled: (on: boolean) => { enabled = on; },
+    tick: (ms: number) => { clock += ms; },
+    last: () => call.snapshot()!,
+  };
+}
+
+async function started(t: ReturnType<typeof setup>) {
+  const consent = t.call.prepare(['desk', 'laptop']);
+  const result = await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') });
+  const [a, b] = result.legs.map((l) => l.id);
+  return { result, a, b, sa: t.azure.last as FakeVoiceSession, sb: t.gpt.last as FakeVoiceSession };
+}
+
+const status = (t: ReturnType<typeof setup>) => Object.fromEntries(t.last().participants.map((p) => [p.label, p.status]));
+
+beforeEach(() => { log.mockClear(); });
+
+describe('the toggle', () => {
+  it('off: no candidates, nothing prepares or starts, and no session is made', async () => {
+    const t = setup();
+    t.setEnabled(false);
+    expect(t.call.candidates()).toEqual([]);
+    expect(() => t.call.prepare(['desk'])).toThrow(GroupCallError);
+    await expect(t.call.start('id1', {})).rejects.toMatchObject({ code: 'off' });
+    expect(t.azure.sessions.length + t.gpt.sessions.length).toBe(0);
+  });
+
+  it('turning it off mid-call ends every leg', async () => {
+    const t = setup();
+    const { sa, sb } = await started(t);
+    t.setEnabled(false);
+    await t.call.settingsChanged();
+    expect(sa.isClosed && sb.isClosed).toBe(true);
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
+  });
+});
+
+describe('consent before audio leaves the device', () => {
+  it('prepare lists each destination with its own provider and voice, and makes no session', () => {
+    const t = setup();
+    const consent = t.call.prepare(['desk', 'laptop']);
+    expect(consent.participants.map((p) => [p.label, p.providerLabel, p.audioRecipient, p.voiceLabel])).toEqual([
+      ['Atlas', 'Azure Voice Live', 'Azure Voice Live Inc.', 'Azure Voice Live B'],
+      ['Nova', 'GPT-Live', 'GPT-Live Inc.', 'GPT-Live A'],
+    ]);
+    expect(consent.capS).toBeGreaterThan(0);
+    expect(t.azure.sessions.length + t.gpt.sessions.length).toBe(0);
+  });
+
+  it('refuses a start without the matching confirmation, and a confirmation used twice', async () => {
+    const t = setup();
+    await expect(t.call.start('nope', {})).rejects.toMatchObject({ code: 'no_consent' });
+    const consent = t.call.prepare(['desk']);
+    await expect(t.call.start('other', { desk: fakeOffer('d') })).rejects.toMatchObject({ code: 'no_consent' });
+    await expect(t.call.start(consent.id, { desk: fakeOffer('d') })).rejects.toMatchObject({ code: 'no_consent' });
+    expect(t.azure.sessions).toHaveLength(0);
+  });
+
+  it('refuses a start when a destination changed after it was confirmed', async () => {
+    const t = setup();
+    const consent = t.call.prepare(['desk', 'laptop']);
+    t.voices.laptop = 'gpt-live-voice-b';
+    await expect(t.call.start(consent.id, { desk: fakeOffer('d'), laptop: fakeOffer('l') })).rejects.toMatchObject({ code: 'consent_changed' });
+    expect(t.azure.sessions.length + t.gpt.sessions.length).toBe(0);
+  });
+
+  it('admits at most two participants, each once, and only known hosts', () => {
+    const t = setup();
+    expect(() => t.call.prepare(['desk', 'laptop', 'third'])).toThrow(/at most 2/);
+    expect(() => t.call.prepare(['desk', 'desk'])).toThrow(GroupCallError);
+    expect(() => t.call.prepare(['elsewhere'])).toThrow(GroupCallError);
+    expect(() => t.call.prepare([])).toThrow(GroupCallError);
+  });
+
+  it('refuses a bad media offer before any session is made', async () => {
+    const t = setup();
+    const consent = t.call.prepare(['desk']);
+    await expect(t.call.start(consent.id, { desk: { transport: 'webrtc', offerSdp: 'nope' } })).rejects.toMatchObject({ code: 'bad_media' });
+    expect(t.azure.sessions).toHaveLength(0);
+  });
+
+  it('refuses while voice is busy', async () => {
+    const t = setup({ reserve: () => null });
+    const consent = t.call.prepare(['desk']);
+    await expect(t.call.start(consent.id, { desk: fakeOffer('d') })).rejects.toMatchObject({ code: 'busy' });
+  });
+});
+
+describe('mixed providers, one leg each', () => {
+  it('each leg is its host\'s own backend with its own voice and instructions, bridged separately', async () => {
+    const t = setup();
+    const { result, sa, sb } = await started(t);
+    expect(sa.settings).toMatchObject({ voice: 'azure-voice-live-voice-b', instructions: 'atlas rules' });
+    expect(sb.settings).toMatchObject({ voice: 'gpt-live-voice-a', instructions: 'nova rules' });
+    expect(sa.media.offerSdp).toBe('v=0 offer desk');
+    expect(sb.media.offerSdp).toBe('v=0 offer laptop');
+    expect(result.legs.map((l) => l.answerSdp)).toEqual([sa.answerSdp, sb.answerSdp]);
+    expect(t.bridged.map((b) => b.hostId)).toEqual(['desk', 'laptop']);
+    expect(sa.attached && sb.attached).toBe(true);
+    expect(status(t)).toEqual({ Atlas: 'listening', Nova: 'waiting' });
+    expect(t.last().addressedId).toBe(result.legs[0].id);
+  });
+
+  it('one leg failing leaves the other connected; all failing ends the call', async () => {
+    const t = setup();
+    t.gpt.failCreate = true;
+    const { result } = await started(t);
+    expect(result.legs[1].failed).toBe(true);
+    expect(status(t)).toEqual({ Atlas: 'listening', Nova: 'ended' });
+
+    const u = setup();
+    u.gpt.failCreate = true;
+    u.azure.failAttach = true;
+    await started(u);
+    expect(u.last()).toMatchObject({ state: 'ended', endReason: 'failed' });
+    expect(u.azure.last.isClosed).toBe(true);
+    expect(u.released).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('directed turns: one audible Dispatcher at a time', () => {
+  it('holds a second reply until the first has played, then lets it go', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    expect(sa.spoken.map((s) => s.text)).toEqual(['Atlas answer']);
+    expect(t.last().audibleId).toBe(a);
+
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.bridged[1].session.announce?.('Nova news');
+    expect(sb.spoken).toEqual([]);
+    expect(t.last().participants[1].queued).toBe(2);
+
+    t.call.playbackDrained(a);
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer', 'Nova news']);
+    expect(t.last().audibleId).toBe(b);
+    expect(status(t)).toEqual({ Atlas: 'listening', Nova: 'speaking' });
+  });
+
+  it('drops a progress line nobody can hear now instead of queueing it', async () => {
+    const t = setup();
+    const { a, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas', 'final');
+    t.bridged[1].session.answer('d2', 'Checking.', 'interim');
+    expect(t.last().participants[1].queued).toBe(0);
+    t.call.playbackDrained(a);
+    expect(sb.spoken).toEqual([]);
+    expect(t.last().audibleId).toBeNull();
+  });
+
+  it('the person interrupts: the speaker stops, and picking next lets the held reply go', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.interrupt();
+    expect(sa.cancels).toBe(1);
+    expect(t.last().audibleId).toBeNull();
+    expect(sb.spoken).toEqual([]);
+    t.call.pickNext(b);
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last()).toMatchObject({ addressedId: b, audibleId: b });
+    expect(a).not.toBe(b);
+  });
+
+  it('speaking to the addressed Dispatcher stops the other one mid-reply', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.call.pickNext(b);
+    t.bridged[0].session.answer('d1', 'Atlas reply', 'final');
+    expect(t.last().audibleId).toBe(a);
+    sb.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(sa.cancels).toBe(1);
+    expect(t.last().audibleId).toBeNull();
+  });
+
+  it('a voice heard without the floor is stopped and not kept', async () => {
+    const t = setup();
+    const { a, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas', 'final');
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'talking over' });
+    expect(sb.cancels).toBe(1);
+    expect(t.last().transcript.map((e) => e.text)).not.toContain('talking over');
+    expect(t.last().audibleId).toBe(a);
+  });
+
+  it('a muted Dispatcher is not heard; unmuting lets its held reply go', async () => {
+    const t = setup();
+    const { b, sb } = await started(t);
+    t.call.setMuted(b, true);
+    expect(status(t).Nova).toBe('muted');
+    t.bridged[1].session.answer('d2', 'Nova', 'final');
+    expect(sb.spoken).toEqual([]);
+    t.call.setMuted(b, false);
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova']);
+  });
+});
+
+describe('the one transcript', () => {
+  it('attributes each line and orders a late utterance by when it began', async () => {
+    const t = setup();
+    const { a, sa } = await started(t);
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    t.tick(10);
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure.' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'Can you ', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'check?', utterance: 'u1' });
+    let view = t.last().transcript;
+    expect(view.map((e) => [e.speaker, e.text, e.final])).toEqual([
+      ['You', 'Can you check?', true],
+      ['Atlas', 'Sure.', false],
+    ]);
+    t.call.playbackDrained(a);
+    view = t.last().transcript;
+    expect(view[1].final).toBe(true);
+  });
+
+  it('is transient: ending the call clears it', async () => {
+    const t = setup();
+    const { sa } = await started(t);
+    sa.emit({ type: 'speech_started' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'hello' });
+    expect(t.last().transcript).toHaveLength(1);
+    await t.call.endAll();
+    expect(t.last().transcript).toEqual([]);
+  });
+});
+
+describe('disconnects and ending', () => {
+  it('a dropped leg pauses alone, drops what it held, and rejoins with a fresh session', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas', 'final');
+    t.bridged[1].session.answer('d2', 'stale Nova', 'final');
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    expect(status(t)).toEqual({ Atlas: 'speaking', Nova: 'paused' });
+    expect(t.bridged[1].stop).toHaveBeenCalled();
+    expect(sa.isClosed).toBe(false);
+
+    const answer = await t.call.rejoin(b, fakeOffer('again'));
+    const fresh = t.gpt.last;
+    expect(fresh).not.toBe(sb);
+    expect(answer).toBe(fresh.answerSdp);
+    t.call.playbackDrained(a);
+    expect(fresh.spoken).toEqual([]);
+    expect(status(t).Nova).toBe('waiting');
+  });
+
+  it('a rejoin is refused when the host\'s voice settings changed since consent', async () => {
+    const t = setup();
+    const { b, sb } = await started(t);
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    t.voices.laptop = 'gpt-live-voice-b';
+    await expect(t.call.rejoin(b, fakeOffer('x'))).rejects.toMatchObject({ code: 'consent_changed' });
+    expect(t.gpt.sessions).toHaveLength(1);
+  });
+
+  it('a failed rejoin with no other leg left ends the call', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    await t.call.endLeg(a);
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    expect(t.last().state).toBe('active');
+    t.gpt.failCreate = true;
+    await expect(t.call.rejoin(b, fakeOffer('x'))).rejects.toMatchObject({ code: 'not_active' });
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'failed' });
+  });
+
+  it('ending one leaves the other connected; ending the last ends the call', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    await t.call.endLeg(a);
+    expect(sa.isClosed).toBe(true);
+    expect(sb.isClosed).toBe(false);
+    expect(t.last()).toMatchObject({ state: 'active', addressedId: b });
+    await t.call.endLeg(b);
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' });
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('ending all closes every session and bridge', async () => {
+    const t = setup();
+    const { sa, sb } = await started(t);
+    await t.call.endAll();
+    expect(sa.isClosed && sb.isClosed).toBe(true);
+    expect(t.bridged.every((b) => b.stop.mock.calls.length === 1)).toBe(true);
+    expect(t.timers[0].cleared).toBe(true);
+  });
+
+  it('the cap ends the whole call', async () => {
+    const t = setup({ capS: 60 });
+    const { sa, sb } = await started(t);
+    expect(t.timers[0].ms).toBe(60_000);
+    t.tick(30_000);
+    expect(t.last().remainingS).toBe(30);
+    t.timers[0].fn();
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'cap' }));
+    expect(sa.isClosed && sb.isClosed).toBe(true);
+  });
+
+  it('a backend end other than a dropped connection ends that leg', async () => {
+    const t = setup();
+    const { sa } = await started(t);
+    sa.end({ reason: 'expired' });
+    await Promise.resolve();
+    expect(status(t).Atlas).toBe('ended');
+  });
+});
+
+describe('nothing approves', () => {
+  it('the coordinator and the gated session offer no approval path', async () => {
+    const t = setup();
+    await started(t);
+    const names = [
+      ...Object.getOwnPropertyNames(GroupCallCoordinator.prototype),
+      ...Object.getOwnPropertyNames(Object.getPrototypeOf(t.bridged[0].session)),
+    ];
+    expect(names.filter((n) => /approv|permission|consent|grant|respond/i.test(n))).toEqual([]);
+  });
+});

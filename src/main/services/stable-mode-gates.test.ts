@@ -52,6 +52,7 @@ import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
 import { COPILOT_ACP_REMOVED_NOTICE_KEY, DISPATCHER_DEBUG_FLAG, PREVIEW_ONLY_EXPERIMENTAL_FLAGS, STRUCTURED_MODE_REMOVED_NOTICE_KEY } from '../../shared/types';
 import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../shared/voice';
+import { VOICE_GROUP_CALLS_FLAG } from '../../shared/voice-group';
 
 const ALL_SAVED = {
   newChrome: true,
@@ -168,7 +169,7 @@ describe('chat and rich content, in any build', () => {
 describe('the preview-only list', () => {
   it('names each feature by the same key its reader uses', () => {
     expect([...PREVIEW_ONLY_EXPERIMENTAL_FLAGS].sort()).toEqual([
-      'goobers', COPILOT_SDK_FLAG, DISPATCHER_DEBUG_FLAG, ANTIGRAVITY_EXPERIMENTAL_FLAG, VOICE_DISPATCHER_FLAG, VOICE_AZURE_FLAG, VOICE_REMOTE_CALLS_FLAG,
+      'goobers', COPILOT_SDK_FLAG, DISPATCHER_DEBUG_FLAG, ANTIGRAVITY_EXPERIMENTAL_FLAG, VOICE_DISPATCHER_FLAG, VOICE_AZURE_FLAG, VOICE_REMOTE_CALLS_FLAG, VOICE_GROUP_CALLS_FLAG,
     ].sort());
   });
 });
