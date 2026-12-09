@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { Project } from '../../shared/types';
 import { useBadgeStore } from './badgeStore';
+import { guarded } from './navigationGuard';
 import { useUIStore } from './uiStore';
 
 interface ProjectState {
@@ -35,14 +36,20 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   projectIcons: {},
 
   setActiveProject: (id) => {
-    set({ activeProjectId: id });
-    // Check git when switching to a project
-    if (id) {
-      const project = get().projects.find((p) => p.id === id);
-      if (project && get().gitStatus[id] === undefined) {
-        get().checkGit(id, project.path);
+    const switchTo = () => {
+      set({ activeProjectId: id });
+      // Check git when switching to a project
+      if (id) {
+        const project = get().projects.find((p) => p.id === id);
+        if (project && get().gitStatus[id] === undefined) {
+          get().checkGit(id, project.path);
+        }
       }
-    }
+    };
+    // Switching away unmounts the agent settings pane, so it asks first when
+    // that holds unsaved edits (#4509). Choosing the current project doesn't.
+    if (get().activeProjectId === id) switchTo();
+    else guarded(switchTo);
   },
 
   loadProjects: async () => {

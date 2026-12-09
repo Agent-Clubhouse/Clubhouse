@@ -1,4 +1,5 @@
 import { ConfirmDestructiveAction } from '../../../components/ConfirmDestructiveAction';
+import { runUnguarded } from '../../../stores/navigationGuard';
 import { useAgentStore } from '../../../stores/agentStore';
 import { AGENT_SETTINGS_PAGES, useAgentSettingsPages, type AgentSettingsPage } from '../agentSettingsPages';
 import { joinNames } from './joinNames';
@@ -19,8 +20,11 @@ export function LeaveSettingsDialog({ dirtyPages }: { dirtyPages: AgentSettingsP
       onConfirm={() => {
         const next = pendingLeave;
         setPendingLeave(null);
-        closeAgentSettings();
-        next?.();
+        // "Leave" is the answer, so what follows must not ask again.
+        runUnguarded(() => {
+          closeAgentSettings();
+          next?.();
+        });
       }}
     />
   );
