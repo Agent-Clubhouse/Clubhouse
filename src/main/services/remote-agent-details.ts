@@ -26,6 +26,7 @@ import { REMOTE_DETAILS_CARD_IDS, REMOTE_DETAILS_MAX_BYTES, type RemoteAgentDeta
 import { GRANT_GATED_SKILL_IDS } from '../../shared/managed-agents-types';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { resolveAgentConfigTarget, type AgentConfigTarget } from './agent-config-reader';
+import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 import { readRemoteAgentSettings } from './remote-agent-settings';
 import { isAgentRunning } from './agent-system';
 import { agentRegistry } from './agent-registry';
@@ -62,7 +63,7 @@ export async function readRemoteAgentDetails(agentId: string, authorized: () => 
     if (quick) return query?.card === 'orchestrate' ? { status: 400, body: { error: 'unsupported_helper_page' } } : readRemoteQuickDetails(quick, authorized, query);
     let target: AgentConfigTarget;
     try { target = await resolveAgentConfigTarget(agentId, undefined, { strict: true }); }
-    catch (error) { return !authorized() ? refused() : error instanceof Error && error.message === 'No registered agent matches that reference.'
+    catch (error) { return !authorized() ? refused() : error instanceof AgentConfigTargetNotFoundError
       ? { status: 404, body: { error: 'agent_not_found' } } : { status: 500, body: { error: 'agent_inventory_unreadable' } }; }
     if (!authorized()) return refused();
     const { agent, project } = target;

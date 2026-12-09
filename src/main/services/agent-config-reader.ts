@@ -16,6 +16,7 @@ import { peekProjects, peekProjectsChecked } from './project-store';
 import { resolveOrchestrator } from './agent-system';
 import { managedAgents } from './managed-agents';
 import { instructionsFileRel, renderManagedInstructions, resolveManagedSetup } from './managed-agents/delivery';
+import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 
 export const CONFIG_MAX_BYTES = 256 * 1024;
 export const CONFIG_TEXT_BYTES = 32 * 1024;
@@ -99,9 +100,9 @@ export async function resolveAgentConfigTarget(reference: string, project?: stri
     { id: dispatcher!.chatAgentId, path: dispatcher!.chatPath },
   ];
   const role = roles.find((r) => r.id === reference);
-  if (options.strict && role && project !== undefined) throw new Error('No registered agent matches that reference.');
+  if (options.strict && role && project !== undefined) throw new AgentConfigTargetNotFoundError();
   if (role && project === undefined) {
-    if (!role.path) throw new Error('No registered agent matches that reference.');
+    if (!role.path) throw new AgentConfigTargetNotFoundError();
     const inventory = options.strict ? await peekDurableConfigsChecked(role.path, { strict: true })
       : { agents: await peekDurableConfigs(role.path), readable: true };
     if (!inventory.readable) throw new Error('Dispatcher agent inventory is unreadable without recovery.');
@@ -109,7 +110,7 @@ export async function resolveAgentConfigTarget(reference: string, project?: stri
     if (!agent || options.strict && ![
       { id: getDispatcherAgentId(), path: getDispatcherPath() },
       { id: getDispatcherChatAgentId(), path: getDispatcherChatPath() },
-    ].some((current) => current.id === reference && current.path === role.path)) throw new Error('No registered agent matches that reference.');
+    ].some((current) => current.id === reference && current.path === role.path)) throw new AgentConfigTargetNotFoundError();
     return structuredClone({ agent, project: { id: DISPATCHER_PROJECT_ID, path: role.path, name: 'Dispatcher' } });
   }
   const registered = options.strict ? await peekProjectsChecked({ strict: true }) : null;
@@ -129,7 +130,7 @@ export async function resolveAgentConfigTarget(reference: string, project?: stri
   const ids = agents.filter(({ agent }) => agent.id === reference);
   const matches = ids.length ? ids : agents.filter(({ agent, project: p }) => agent.name.toLowerCase() === reference.toLowerCase()
     && (project === undefined || projectMatches[0].path === p.path));
-  if (matches.length !== 1) throw new Error(matches.length ? 'Agent name is ambiguous; use its id.' : 'No registered agent matches that reference.');
+  if (matches.length !== 1) throw matches.length ? new Error('Agent name is ambiguous; use its id.') : new AgentConfigTargetNotFoundError();
   // Never reclassify a newly admitted role identity as an ordinary project agent.
   if (options.strict && [getDispatcherAgentId(), getDispatcherChatAgentId()].includes(matches[0].agent.id)) {
     throw new Error('The registered role identity changed while reading.');
