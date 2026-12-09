@@ -148,6 +148,22 @@ describe('step runner', () => {
     expect(sendMessage).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['chat', 'pty'])('polls for a newly registered %s runtime and delivers once', async (kind) => {
+    vi.useFakeTimers();
+    try {
+      const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
+      const d = deps({ wake: vi.fn(async () => ({ ok: true, status: 'starting', messageDelivered: false, text: '{}' })) });
+      const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sendMessage).not.toHaveBeenCalled();
+      runtimes.set('pm', { kind, isRunning: () => true, getState: () => 'idle', sendMessage, onStateChange: () => () => undefined });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toMatchObject({ outcome: 'done', delivery: 'delivered' });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('fails clearly when the bounded start wait expires', async () => {
     const d = deps({ wake: vi.fn(async () => ({ ok: true, status: 'starting', text: '{}' })), waitForRunning: vi.fn(async () => false) });
     expect(await createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx)).toMatchObject({ outcome: 'failed', detail: expect.stringContaining('Timed out after 2 minutes') });
