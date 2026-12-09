@@ -14,7 +14,7 @@ vi.mock('fs', async original => {
   return { ...actual, linkSync: vi.fn(actual.linkSync), renameSync: vi.fn(actual.renameSync) };
 });
 import { freezeHandoffArtifact, HandoffArtifactError, type FrozenHandoffArtifact } from './handoff-artifact-files';
-import { reviewArtifactDestination, saveHandoffArtifact, type ArtifactDestinationReview } from './handoff-artifact-save';
+import { numberedFileName, reviewArtifactDestination, safeReceivedFileName, saveHandoffArtifact, unattendedArtifactDestination, RECEIVED_FILE_NAME_MAX, type ArtifactDestinationReview } from './handoff-artifact-save';
 import { handoffArtifactZip } from '../../../test/fixtures/handoff-artifact-zip';
 
 let root: string, folder: string, staging: string, source: string, live: boolean, artifact: FrozenHandoffArtifact;
@@ -127,4 +127,73 @@ it('refuses a staged hard link without changing its external link or the destina
   const destination = await reviewArtifactDestination(artifact, authority, prompts()), outside = path.join(root, 'outside');
   await expect(save(destination, async () => { await fsp.link(staged(), outside); })).rejects.toMatchObject({ code: 'changed' });
   expect(fs.existsSync(target())).toBe(false); expect(fs.lstatSync(outside).nlink).toBe(1);
+});
+
+// #5167: a paired device's Accept saves into a main-chosen folder without a prompt, never replacing a file.
+it('reduces a sender file name to one safe basename', () => {
+  expect(safeReceivedFileName('../x')).toBe('x');
+  expect(safeReceivedFileName('a/b')).toBe('b');
+  expect(safeReceivedFileName('C:\\x')).toBe('x');
+  expect(safeReceivedFileName('')).toBe('received-file');
+  expect(safeReceivedFileName('..')).toBe('received-file');
+  expect(safeReceivedFileName('...hidden')).toBe('hidden');
+  expect(safeReceivedFileName('a..b.txt')).toBe('a.b.txt');
+  expect(safeReceivedFileName('re\u0000po\u001frt\u007f.pdf')).toBe('report.pdf');
+  expect(safeReceivedFileName('x/..\\..')).toBe('received-file');
+  expect(safeReceivedFileName('CON.txt')).toBe('_CON.txt');
+  expect(safeReceivedFileName('console.txt')).toBe('console.txt');
+  expect(safeReceivedFileName('nul .txt')).toBe('_nul .txt');
+  // Superscript-digit ports are reserved too.
+  expect(safeReceivedFileName('COM\u00b9.txt')).toBe('_COM\u00b9.txt');
+  expect(safeReceivedFileName('lpt\u00b3')).toBe('_lpt\u00b3');
+  // Truncation and trimming can't bring a reserved name back.
+  expect(safeReceivedFileName(`nul${' '.repeat(200)}.txt`)).toBe('_nul.txt');
+  expect(safeReceivedFileName(`com1${' '.repeat(300)}.pdf`)).toBe('_com1.pdf');
+  expect(safeReceivedFileName(`aux${'.'.repeat(250)}`)).toBe('_aux');
+  const reservedLong = safeReceivedFileName(`con.${'x'.repeat(400)}`);
+  expect(reservedLong.startsWith('_con.')).toBe(true); expect(Buffer.byteLength(reservedLong)).toBeLessThanOrEqual(RECEIVED_FILE_NAME_MAX);
+  expect(safeReceivedFileName('a:b?.txt')).toBe('a_b_.txt');
+  const long = safeReceivedFileName(`${'n'.repeat(500)}.tar.gz`);
+  expect(long.length).toBeLessThanOrEqual(RECEIVED_FILE_NAME_MAX); expect(long.endsWith('.gz')).toBe(true);
+  const wide = safeReceivedFileName(`${'\u6587'.repeat(200)}.pdf`);
+  expect(Buffer.byteLength(wide)).toBeLessThanOrEqual(RECEIVED_FILE_NAME_MAX); expect(wide.endsWith('.pdf')).toBe(true);
+  // Bidi overrides and zero-width characters can't disguise an extension.
+  expect(safeReceivedFileName('photo\u202egnp.exe')).toBe('photognp.exe');
+  expect(safeReceivedFileName('a\u200bb.txt')).toBe('ab.txt');
+  expect(safeReceivedFileName('x\ud800y.txt')).toBe('xy.txt');
+  for (const raw of ['../x', 'a/b', 'C:\\x', '', '..', '/', '\\\\server\\share\\f']) {
+    const name = safeReceivedFileName(raw);
+    expect(name).not.toMatch(/[\\/]/); expect(name.startsWith('.')).toBe(false); expect(path.basename(name)).toBe(name); expect(name).not.toBe('');
+  }
+});
+it('numbers names like a browser', () => {
+  expect(numberedFileName('report.pdf', 0)).toBe('report.pdf');
+  expect(numberedFileName('report.pdf', 1)).toBe('report (1).pdf');
+  expect(numberedFileName('archive.tar.gz', 2)).toBe('archive (2).tar.gz');
+  expect(numberedFileName('photo.png', 1)).toBe('photo (1).png');
+  expect(numberedFileName('README', 3)).toBe('README (3)');
+});
+it('saves unattended under the first free name and never replaces an existing file', async () => {
+  await fsp.writeFile(target(), 'old'); await fsp.writeFile(path.join(folder, 'sample (1).zip'), 'older');
+  const destination = await unattendedArtifactDestination(artifact, authority, folder);
+  expect(destination.overwrite).toBe(false);
+  const result = await save(destination);
+  expect(result).toMatchObject({ savedAs: 'sample (2).zip', receipt: { disposition: 'created' } });
+  expect(await fsp.readFile(target(), 'utf8')).toBe('old');
+  expect(await fsp.readFile(path.join(folder, 'sample (1).zip'), 'utf8')).toBe('older');
+  expect(createHash('sha256').update(await fsp.readFile(path.join(folder, 'sample (2).zip'))).digest('hex')).toBe(artifact.manifest.file.sha256);
+  expect((await fsp.readdir(folder)).sort()).toEqual(['sample (1).zip', 'sample (2).zip', 'sample.zip']);
+});
+it('moves to the next number when a file appears under the chosen name during publication', async () => {
+  const destination = await unattendedArtifactDestination(artifact, authority, folder);
+  // The exclusive link loses the race and keeps the racing file intact.
+  const result = await save(destination, async () => { await fsp.writeFile(target(), 'raced'); });
+  expect(result.savedAs).toBe('sample (1).zip');
+  expect(await fsp.readFile(target(), 'utf8')).toBe('raced');
+});
+it.skipIf(process.platform === 'win32')('refuses an unattended folder that is relative or a symbolic link', async () => {
+  await expect(unattendedArtifactDestination(artifact, authority, 'destination')).rejects.toMatchObject({ code: 'invalid' });
+  const link = path.join(root, 'linked'); await fsp.symlink(folder, link);
+  await expect(unattendedArtifactDestination(artifact, authority, link)).rejects.toMatchObject({ code: 'unsafe_entry' });
+  expect(await fsp.readdir(folder)).toEqual([]);
 });

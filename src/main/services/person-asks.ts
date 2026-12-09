@@ -133,6 +133,7 @@ export function listPersonAsks(skipChat?: (agentId: string, request: PendingPerm
     else if (request.remoteCreateReview) what = 'create a group project on this computer';
     else if (request.remoteProjectManagement) what = 'change projects on this computer';
     else if (request.browserEvaluateReview) what = 'run code on the reviewed browser page';
+    else if (request.fileOfferReview) what = 'receive a file from another computer';
     else if (request.importReview || request.agentReview) what = 'import the projects or agents in the review';
     // Connections are commonly asked about mid-call. Only resolve their two endpoints as display records.
     if (request.kind === 'call' && request.toolName === 'connect_agents' && request.argumentsText) {

@@ -13,6 +13,7 @@ import { deleteReviewError } from '../../shared/delete-agents';
  */
 
 import { answerBrowserEvaluateApproval } from './browser-evaluate-approval';
+import { answerFileOfferRequest } from './file-offer-requests';
 import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
 import type { GrantRequest, GrantRequestAnswer } from '../../shared/grant-requests';
 import { setAgentGrant } from './agent-grants-service';
@@ -48,6 +49,10 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
   if (pending?.browserEvaluateReview) {
     if (updateMode !== undefined) return { ok: false, error: 'This request is not an update approval.' };
     return answerBrowserEvaluateApproval(requestId, allow, reviewedDigest, assertAuthorized);
+  }
+  if (pending?.fileOfferReview) {
+    if (updateMode !== undefined || reviewedDigest !== undefined) return { ok: false, error: 'This request is a file offer: accept or decline it.' };
+    return answerFileOfferRequest(requestId, allow, assertAuthorized);
   }
   if (pending?.deleteReview || pending?.remoteCreateReview || pending?.remoteProjectManagement || pending?.toolName?.startsWith('handoff.by_hand.')) {
     const { surface, actorId } = currentSettingsOrigin();

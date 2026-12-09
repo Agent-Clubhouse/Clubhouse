@@ -21,7 +21,7 @@ import { UPDATE_RECOVERY_PATH, isUpdateRecovery, isUpdateRecoveryAction, type Up
 import { OPERATION_REFUSAL_HEADER } from '../../shared/operation-receipt';
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { AnnexOperationClient } from './annex-operation-client';
-import { APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
+import { DESKTOP_CLIENT_APPROVAL_FEATURES, APPROVAL_FEATURES_HEADER } from '../../shared/approval-features';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeInfo, type AgentRuntimeSwitchResult, type RuntimeMode } from '../../shared/agent-runtime-switch';
 import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { flushPeerObservations } from './annex-peer-store';
@@ -1840,7 +1840,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
   const attemptConnection = (): void => {
     const expectedPin = annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint;
     const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&streamScope=1&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}&approvalFeatures=${APPROVAL_FEATURES.join(',')}`, 'wss');
+    const wsUrl = satelliteUrl(sat, `/ws?client=desktop&streamScope=1&snapshotMin=${SNAPSHOT_VERSIONS.min}&snapshotMax=${SNAPSHOT_VERSIONS.max}&approvalFeatures=${DESKTOP_CLIENT_APPROVAL_FEATURES.join(',')}`, 'wss');
 
     appLog('core:annex-client', 'info', 'Connecting to satellite', {
       meta: { fingerprint: sat.fingerprint, host: sat.host, port: sat.mainPort },
@@ -3981,7 +3981,7 @@ export async function respondPermission(satelliteId: string, agentId: string, re
 async function satelliteJson(fingerprint: string, method: 'GET' | 'POST', urlPath: string, body?: Record<string, unknown>, options?: { signal?: AbortSignal; maxResponseBytes?: number }): Promise<{ status: number; body: unknown; retryAfterMs?: number }> {
   const response = await requestSatelliteRaw(fingerprint, {
     method, path: urlPath, timeoutMs: 30_000, ...options,
-    ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(body.type === 'grant.answer' && { [APPROVAL_FEATURES_HEADER]: APPROVAL_FEATURES.join(',') }) } }),
+    ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(body.type === 'grant.answer' && { [APPROVAL_FEATURES_HEADER]: DESKTOP_CLIENT_APPROVAL_FEATURES.join(',') }) } }),
   });
   const text = response.body.toString('utf8');
   const sat = satelliteFor(fingerprint);

@@ -187,7 +187,7 @@ describe('remote parity inventory ratchet', () => {
     }
     // The Record's ApprovalClass type also forces new GrantRequest *Review fields,
     // grant kinds and helper kinds to acquire an answer classification at typecheck.
-    expect(Object.keys(REMOTE_APPROVAL_CLASSES)).toHaveLength(12);
+    expect(Object.keys(REMOTE_APPROVAL_CLASSES)).toHaveLength(13);
   });
 });
 

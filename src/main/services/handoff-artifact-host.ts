@@ -12,6 +12,12 @@ import { savedPairingIncarnation } from './annex-pairing-incarnation';
 import { verifyWindowsQuarantineRoot } from './handoff-quarantine-windows';
 import { HumanArtifactService } from './handoff-artifact-service';
 import { HandoffArtifactError } from './handoff-artifact-errors';
+import { attachFileOfferRequests } from './file-offer-requests';
+
+/** Paired devices refetch their snapshot when a file offer's outcome changes (#5167). Loaded lazily: the server imports this module. */
+function refreshDevices(): void {
+  void import('./annex-server').then(server => server.broadcastSnapshotRefresh()).catch(() => { /* telemetry-exempt: the next snapshot carries it */ });
+}
 
 /** Private durable owner; neither this value nor the incarnation is part of a projection. */
 export function artifactPeerOwner(peer: AnnexPeer | undefined): string | undefined {
@@ -67,5 +73,17 @@ export function artifactHost(): HumanArtifactService {
     incomingAllowed: () => { const settings = annexSettings.getSettings(); return settings.enableServer && annexSettings.networkEnabled(settings) && !('acceptHandoffs' in settings && settings.acceptHandoffs === false); },
     peerOwner: machine => artifactPeerOwner(annexPeers.getPeer(machine)),
     captureTransport: annexClient.captureHandoffArtifactTransport });
-  active = { identity, service }; return service;
+  active = { identity, service };
+  attachFileOfferRequests({ host: service, downloads: () => app.getPath('downloads'), refresh: refreshDevices,
+    current: () => { if (annexIdentity.getIdentity()?.fingerprint !== identity || app.getPath('userData') !== userData) throw new HandoffArtifactError('refused'); },
+    computerName: machine => annexClient.machineAlias(machine) || annexPeers.getPeer(machine)?.alias });
+  return service;
+}
+
+/** At startup: offers waiting in the journal reach Needs you without opening File offers (#5167). Never creates an identity. */
+export function restorePendingFileOffers(): void {
+  const settings = annexSettings.getSettings();
+  if (!annexIdentity.getIdentity()?.fingerprint || !settings.enableServer || !annexSettings.networkEnabled(settings)
+    || ('acceptHandoffs' in settings && settings.acceptHandoffs === false)) return;
+  artifactHost();
 }

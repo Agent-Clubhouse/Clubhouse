@@ -180,7 +180,7 @@ export function takeGrantRequest(requestId: string, allowed: boolean, now = Date
   if (!entry) return null;
   pending.delete(requestId);
   answering.set(requestId, entry);
-  if (allowed && entry.request.kind === 'call' && !entry.request.browserEvaluateReview) approvals.set(entry.key, {
+  if (allowed && entry.request.kind === 'call' && !entry.request.browserEvaluateReview && !entry.request.fileOfferReview) approvals.set(entry.key, {
     until: Date.parse(entry.request.expiresAt), requestId,
     ...(entry.scope && { scope: structuredClone(entry.scope) }),
   });

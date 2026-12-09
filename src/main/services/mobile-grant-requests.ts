@@ -1,5 +1,5 @@
 import { deleteReviewError, hasSavePatchReview } from '../../shared/delete-agents';
-import { DELETE_REVIEW_MODE } from '../../shared/approval-features';
+import { DELETE_REVIEW_MODE, FILE_OFFER_REVIEW_MODE } from '../../shared/approval-features';
 /**
  * Clubhouse permission requests for a device that controls this computer
  * (#3205): a paired phone, or a desktop or phone in its Annex Network. The
@@ -35,6 +35,8 @@ import type { DesktopPendingGrantRequest } from '../../shared/grant-requests';
 import type { AnnexPeer } from '../../shared/types';
 import { answerGrantRequest } from './grant-request-answers';
 import { listGrantRequests, peekGrantRequest } from './grant-requests';
+import { listFileOfferOutcomes } from './file-offer-requests';
+import { FILE_OFFER_TOOL, type FileOfferOutcome } from '../../shared/grant-requests';
 import { MobileControlError } from './mobile-control';
 
 export const GRANT_REQUEST_OPENED_EVENT = 'grant_request:opened';
@@ -105,6 +107,7 @@ export function toMobileGrantRequest(request: GrantRequest, places: GrantRequest
     ...(!unavailable && request.deleteReview && { deleteReview: request.deleteReview }),
     ...(!unavailable && request.remoteCreateReview && { remoteCreateReview: request.remoteCreateReview }),
     ...(!unavailable && request.browserEvaluateReview && { browserEvaluateReview: request.browserEvaluateReview }),
+    ...(!unavailable && request.fileOfferReview && { fileOfferReview: request.fileOfferReview }),
     ...(request.update && { update: request.update }),
     kind: request.kind,
     projectId: place.projectId,
@@ -125,14 +128,36 @@ export function toMobileGrantRequest(request: GrantRequest, places: GrantRequest
   };
 }
 
-/** Every waiting request Needs you shows, oldest first, with the same per-device answer eligibility. */
+/** Every waiting request Needs you shows, oldest first, with the same per-device answer eligibility, then recent file-offer outcomes. */
 export function buildMobileGrantRequests(places: GrantRequestPlaces): MobileGrantRequest[] {
   const rows: MobileGrantRequest[] = [];
   for (const request of listGrantRequests()) {
     const row = toMobileGrantRequest(request, places);
     if (row) rows.push(row);
   }
+  if (places.app) for (const outcome of listFileOfferOutcomes()) rows.push(fileOfferOutcomeRow(outcome, places.app.projectId));
   return rows;
+}
+
+/** The line a file offer's outcome shows (#5167). */
+export function describeFileOfferOutcome(outcome: FileOfferOutcome): string {
+  const file = `"${outcome.fileName}" from ${outcome.machineName}`;
+  if (outcome.state === 'declined') return `Declined ${file}.`;
+  if (outcome.state === 'failed') return outcome.reason === 'cancelled' ? `Receiving ${file} was cancelled.` : `Couldn't receive ${file}.`;
+  const renamed = outcome.savedAs && outcome.savedAs !== outcome.fileName ? ` as "${outcome.savedAs}"` : '';
+  return outcome.folder === 'downloads' ? `Received ${file}${renamed} in Downloads.` : `Received ${file}${renamed}.`;
+}
+
+/** Not a request: an answered offer's outcome, with no answers, for `file-offer-review` viewers only. */
+export function fileOfferOutcomeRow(outcome: FileOfferOutcome, projectId: string): MobileGrantRequest {
+  return {
+    requestId: `file_offer_outcome_${outcome.offerId}`,
+    fileOfferOutcome: outcome,
+    kind: 'call', projectId, agent: { agentId: '__app__', name: 'Clubhouse' }, actions: [], actionLabels: [],
+    where: 'this computer', toolName: FILE_OFFER_TOOL, target: null,
+    summary: describeFileOfferOutcome(outcome), detail: null, arguments: null, reason: null, allowEffect: '',
+    requestedAt: outcome.at, expiresAt: new Date(Date.parse(outcome.at) + 60 * 60 * 1000).toISOString(), answers: [],
+  };
 }
 
 export interface GrantRequestRelay {
@@ -149,7 +174,14 @@ export function grantSnapshotForPeer(rows: MobileGrantRequest[], viewer: {
   surface?: 'mobile' | 'annex_desktop'; features?: readonly string[];
 }): { grantRequests: MobileGrantRequest[]; pendingGrantRequests?: DesktopPendingGrantRequest[] } {
   const phone = viewer.surface === 'mobile' || viewer.peer?.kind === 'phone' || viewer.sessionOnly;
-  return { grantRequests: [...rows, ...(phone ? relay?.list() ?? [] : [])].map((row): MobileGrantRequest => {
+  const fileOffers = viewer.features?.includes(FILE_OFFER_REVIEW_MODE) ?? false;
+  return { grantRequests: [...rows, ...(phone ? relay?.list() ?? [] : [])].filter((row) => fileOffers || !row.fileOfferOutcome).map((row): MobileGrantRequest => {
+    if (row.fileOfferReview && !fileOffers) {
+      // An older viewer can't show what Accept does or where the file goes: it only sees that one waits.
+      const { fileOfferReview: _fileOfferReview, ...fallback } = row;
+      return { ...fallback, reviewUnavailable: true, summary: `A file offer waits in Needs you on ${row.origin?.name ?? viewer.hostLabel}.`,
+        arguments: null, detail: null, reason: null, answers: [] };
+    }
     if (!requiresFullReview(row) || viewer.features?.includes(DELETE_REVIEW_MODE)) return row;
     const { deleteReview: _deleteReview, importReview: _importReview, agentReview: _agentReview, details: _details, reviewUnavailableReason: _reviewUnavailableReason, ...fallback } = row;
     return { ...fallback, reviewUnavailable: true,
@@ -227,6 +259,8 @@ function requiresFullReview(row: MobileGrantRequest): boolean {
 /** The relay and local route validate exactly the row shown, before any answer is forwarded or taken. */
 function validateGrantCommand(command: GrantCommand, row: MobileGrantRequest, features?: readonly string[]): void {
   if (deleteReviewError(row.deleteReview, row.toolName)) throw new MobileControlError('invalid_review', 409);
+  if (row.fileOfferReview && !features?.includes(FILE_OFFER_REVIEW_MODE)) throw new MobileControlError('review_unavailable', 409, 'rejected', 'Review on a newer Clubhouse.');
+  if (row.fileOfferOutcome) throw new MobileControlError('grant_answer_not_offered', 409);
   if (requiresFullReview(row) && !features?.includes(DELETE_REVIEW_MODE)) throw new MobileControlError('review_unavailable', 409, 'rejected', 'Review on a newer Clubhouse.');
   const { answer, updateMode } = command;
   if (answer !== 'decline' && answer !== (row.kind === 'call' ? 'allow_once' : 'allow_lasting')) {
