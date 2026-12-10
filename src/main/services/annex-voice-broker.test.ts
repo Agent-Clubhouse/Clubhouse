@@ -2503,12 +2503,27 @@ describe('a phone adds a Dispatcher to its call (#5189, voice-group-v1 §6)', ()
       change: (transcript: GroupCallSnapshot['transcript']) => { snap = { ...snap!, seq: snap!.seq + 1, transcript }; g.send(); },
       /** A keepalive: the same snapshot again. */
       send: () => { for (const l of [...listeners]) l(snap!); },
-      /** As the coordinator's endAll: the slot is let go, then the last snapshot goes out. */
-      end: async () => {
-        if (!snap || snap.state === 'ended') return;
-        snap = { ...snap, seq: snap.seq + 1, state: 'ended', endReason: 'stopped', transcript: [] };
-        handed?.release();
-        g.send();
+      /** With slowTeardown, endAll's teardown waits for finishTeardown() (its legs closing), as the coordinator's can. */
+      slowTeardown: false,
+      teardown: null as null | { promise: Promise<void>; finish: () => void },
+      /**
+       * As the coordinator's endAll: the slot is let go (saying why), then the last snapshot goes out. Ending
+       * while it already ends waits for that teardown; the snapshot reads 'ended' from its start.
+       */
+      end: async (reason: 'stopped' | 'cap' = 'stopped'): Promise<void> => {
+        if (!snap) return;
+        if (snap.state === 'ended') return g.teardown?.promise;
+        snap = { ...snap, state: 'ended', endReason: reason };
+        const finish = (): void => {
+          snap = { ...snap!, seq: snap!.seq + 1, transcript: [] };
+          handed?.release(reason);
+          g.send();
+        };
+        if (!g.slowTeardown) { finish(); return; }
+        let done = (): void => undefined;
+        const promise = new Promise<void>((resolve) => { done = resolve; });
+        g.teardown = { promise, finish: () => { finish(); done(); } };
+        return promise;
       },
       listenerCount: () => listeners.size,
     };
@@ -2721,6 +2736,63 @@ describe('a phone adds a Dispatcher to its call (#5189, voice-group-v1 §6)', ()
       expect(groupEvents(env).at(-1)?.snapshot.state).toBe('ended');
       expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
       expect(env.reservation.call).toBe(false);
+    });
+
+    it('L1: a hang-up while the group call is already ending (its cap) waits for that teardown: the final snapshot, then voice.ended, then the slot', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await add(env, g, sessionId);
+      g.slowTeardown = true;
+      void g.end('cap');
+      const hung = env.broker.hangUp(PHONE, { sessionId });
+      await flush();
+      expect(ended(env)).toEqual([]);
+      expect(env.reservation.call).toBe(true);
+      g.teardown!.finish();
+      expect(await hung).toEqual({ status: 200, body: { ended: true } });
+      const types = env.events.map((e) => e.event.type);
+      expect(groupEvents(env).at(-1)?.snapshot.state).toBe('ended');
+      expect(types.lastIndexOf('voice.group.snapshot')).toBeLessThan(types.indexOf('voice.ended'));
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+      expect(env.reservation.call).toBe(false);
+    });
+
+    it('L2: the group call\'s cap ends the phone\'s call as lifetime_cap, even a fraction of a second before its 30 minutes', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await advance(VOICE_BROKER_LIMITS.lifetimeMs - 120_500);
+      expect(g.source().remainingS?.(sessionId)).toBe(120.5);
+      await add(env, g, sessionId);
+      // The group call's cap was floor(120.5) = 120 s: it fires half a second before the call's own deadline.
+      await advance(120_000);
+      await g.end('cap');
+      await flush();
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+    });
+
+    it('B3b: a revoke during a slow group teardown keeps its reason; the group\'s release can\'t replace it', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await add(env, g, sessionId);
+      // The group call lets the slot go (release) and only then finishes closing: the revoke's end is still waiting.
+      let finish = (): void => undefined;
+      g.port.endAll.mockImplementationOnce(() => new Promise<void>((resolve) => {
+        finish = () => { void g.end().then(async () => { await flush(); resolve(); }); };
+      }));
+      const revoked = env.broker.onDeviceRevoked('phone-a');
+      await flush();
+      finish();
+      await revoked;
+      await flush();
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'revoked' }]);
+    });
+
+    it('B2b: the attention subscription kept through the handover goes when the call ends', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await add(env, g, sessionId);
+      expect(env.port.asks.listeners.size).toBe(1);
+      await env.broker.hangUp(PHONE, { sessionId });
+      expect(env.port.asks.listeners.size).toBe(0);
+      const at = env.events.length;
+      await env.port.wait([{ key: 'grant:r1', line: 'secret-line r1', agentId: 'a1', requestId: 'r1', cardKind: 'grant' }]);
+      expect(env.events.slice(at).filter((e) => e.event.type === 'voice.attention')).toEqual([]);
     });
 
     it('control is the owner\'s alone: another paired phone naming the call is session_gone, and nothing reaches the group call', async () => {

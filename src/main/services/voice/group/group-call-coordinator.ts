@@ -58,6 +58,9 @@ const NS = 'voice:group';
 /** What a refused or failed Add says; the code says why. */
 const ADD_REFUSED_TEXT = 'That Dispatcher could not join the call.';
 /** The live 1:1 call runs on another provider than this computer's leg would (the setting changed during the call). */
+/** An Add to a 1:1 call this close to its own time limit is refused: the new leg would be billed for seconds. */
+const UPGRADE_MIN_LEFT_S = 30;
+const TOO_LITTLE_LEFT_TEXT = 'This call is about to reach its time limit, so a Dispatcher can\'t be added. Call again to add one.';
 const PROVIDER_CHANGED_TEXT = 'This call uses a different voice provider than this computer is set to now. End it and call again to add a Dispatcher.';
 
 export class GroupCallError extends Error {
@@ -113,10 +116,12 @@ export interface GroupUpgradable {
   remainingS?: () => number | null;
 }
 
-/** A group call's cap, shortened to what is left of the call it upgrades. At least 1 s. */
+/** A group call's cap, shortened to what is left of the call it upgrades. Refused with too little left. */
 function capWithin(capS: number, upgradable: GroupUpgradable): number {
   const left = upgradable.remainingS?.() ?? null;
-  return left === null ? capS : Math.max(1, Math.min(capS, Math.floor(left)));
+  if (left === null) return capS;
+  if (left < UPGRADE_MIN_LEFT_S) throw new GroupCallError('not_upgradable', TOO_LITTLE_LEFT_TEXT);
+  return Math.min(capS, Math.floor(left));
 }
 
 /** The 1:1 call's session, taken over by the group call. */
@@ -125,8 +130,8 @@ export interface GroupAdopted {
   turns: VoiceTranscriptTurn[];
   /** The Dispatcher's call background the 1:1 call was started with: its group instructions keep it. */
   background?: string;
-  /** The voice slot the 1:1 call held; the group call lets it go when it ends. */
-  release: () => void;
+  /** The voice slot the 1:1 call held; the group call lets it go when it ends, saying why. */
+  release: (reason?: GroupCallEndReason) => void;
 }
 
 /** This computer's billing meter for its own leg (the VoiceUsageMeter the 1:1 call uses). */
@@ -404,7 +409,9 @@ export class GroupCallCoordinator {
   /** Drains and opens still in flight; endAll keeps the voice slot until they settle. */
   /** This call's opens and drains still in flight. A new set per call: one left past the bound never delays the next. */
   private inflight = new Set<Promise<unknown>>();
-  private release: (() => void) | null = null;
+  private release: ((reason?: GroupCallEndReason) => void) | null = null;
+  /** The teardown under way (endAll): a later endAll waits for it rather than returning at once. */
+  private ending: Promise<void> | null = null;
   /** The pending confirmation is for an Add: the host it adds, and the 1:1 call it upgrades. */
   private pendingAdd: { hostId: string; upgradeOf?: string } | null = null;
   private seq = 0;
@@ -542,6 +549,7 @@ export class GroupCallCoordinator {
     this.assertSameProvider(upgradable, local);
     // The 1:1 call's own time limit, read while it is still the 1:1 call's: the group call ends by then too.
     const left = upgradable.remainingS?.() ?? null;
+    if (left !== null && left < UPGRADE_MIN_LEFT_S) throw new GroupCallError('not_upgradable', TOO_LITTLE_LEFT_TEXT);
     const limitAt = left === null ? null : this.now() + left * 1000;
     const catchUp = this.catchUpOf(upgradable.turns().map((t) => ({ speaker: t.speaker === 'voice' ? local.candidate.label : 'Person', text: t.text })));
     // The new leg, before anything of the 1:1 call is touched.
@@ -848,8 +856,14 @@ export class GroupCallCoordinator {
   }
 
   /** End every leg: capture, playback and every billed session stop. */
-  async endAll(reason: GroupCallEndReason = 'stopped'): Promise<void> {
-    if (this.state !== 'active') return;
+  endAll(reason: GroupCallEndReason = 'stopped'): Promise<void> {
+    // Already ending: wait for that teardown (its legs closing, its last snapshot), never skip it.
+    if (this.state !== 'active') return this.ending ?? Promise.resolve();
+    this.ending = this.endNow(reason);
+    return this.ending;
+  }
+
+  private async endNow(reason: GroupCallEndReason): Promise<void> {
     this.state = 'ended';
     this.endReason = reason;
     (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
@@ -877,7 +891,7 @@ export class GroupCallCoordinator {
       this.log(NS, 'warn', 'group call teardown passed its bound; releasing voice', { meta: { reason, pending: inflight.size } });
     }
     this.transcript.clear();
-    this.release?.();
+    this.release?.(reason);
     this.release = null;
     this.log(NS, 'info', 'group call ended', { meta: { reason, legs: this.legs.length } });
     this.emit();

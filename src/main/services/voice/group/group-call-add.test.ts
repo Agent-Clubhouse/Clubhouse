@@ -1382,3 +1382,61 @@ describe('review of #5420, B3: a phone call\'s own time limit bounds the group c
   });
 });
 
+describe('follow-up to #5420 (review-group-ui LOW items)', () => {
+  function limited(leftS: () => number) {
+    let clockNow = 0;
+    const t = setup({
+      now: () => clockNow,
+      upgradable: () => (t.oneToOne.live && t.oneToOne.session
+        ? { sessionId: t.oneToOne.session.id, turns: () => t.turns, remainingS: leftS }
+        : null),
+    });
+    return { t, tick: (ms: number) => { clockNow += ms; } };
+  }
+
+  it('L2: the group call\'s cap tells the adopted call it ended for its cap', async () => {
+    const { t } = limited(() => 120.5);
+    await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    expect(consent.capS).toBe(120);
+    await t.call.add(consent.id, fakeOffer('peer'));
+    t.fire(120_000);
+    await vi.waitFor(() => expect(t.released).toHaveBeenCalled());
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'cap' });
+    expect(t.released).toHaveBeenCalledWith('cap');
+  });
+
+  it('L4: with under 30 s left on the 1:1 call an Add is refused (not_upgradable), at the confirmation and again at the Add', async () => {
+    let left = 29;
+    const { t } = limited(() => left);
+    await t.startOneToOne();
+    expect(() => t.call.prepareAdd(PEER)).toThrow(expect.objectContaining({ code: 'not_upgradable', message: expect.stringContaining('time limit') }));
+    left = 40;
+    const consent = t.call.prepareAdd(PEER);
+    // The person confirms 15 s later: 25 s are left now.
+    left = 25;
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'not_upgradable' });
+    expect(t.remote.starts).toHaveLength(0);
+    expect(t.adopt).not.toHaveBeenCalled();
+    expect(t.call.active).toBe(false);
+  });
+
+  it('L1: endAll while a teardown runs waits for it (the slot let go, the last snapshot out), never returning at once', async () => {
+    const t = setup();
+    await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    await t.call.add(consent.id, fakeOffer('peer'));
+    const first = t.call.endAll('cap');
+    const second = t.call.endAll();
+    let secondDone = false;
+    void second.then(() => { secondDone = true; });
+    await Promise.resolve();
+    expect(t.released).not.toHaveBeenCalled();
+    expect(secondDone).toBe(false);
+    await second;
+    expect(t.released).toHaveBeenCalledWith('cap');
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'cap' });
+    await first;
+  });
+});
+

@@ -233,9 +233,12 @@ Implementation notes (desktop, PR 2):
   backgrounded phone keeps the call while media flows (voice-broker-v1).
 - The phone's call keeps voice-broker-v1's 30 minutes from its first start:
   the group call's cap, its confirmation's `capS` and `remainingS` are
-  shortened to what is left of them.
+  shortened to what is left of them. With under 30 s left an Add is refused
+  (`not_upgradable`), at prepare-add and again at add. The group call's cap
+  ends the phone's call as `lifetime_cap`.
 - However the call ends (end_all, the cap, the phone hanging up, going quiet
-  or being unpaired), the group call ends first and its final `ended`
+  or being unpaired), the group call ends first (one already ending is
+  waited for) and its final `ended`
   snapshot is sent to the phone's binding; then voice.ended, and only once the group
   call's legs have closed is the voice slot let go.
 
