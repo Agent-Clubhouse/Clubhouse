@@ -294,14 +294,20 @@ Clients:
 
 - `sendMic = snapshot.state === 'active' && p.hearsMic && !personMuted`
 - `play = reachable && snapshot.audibleId === p.id` (unchanged)
-- An older client that ignores `hearsMic` keeps sending the mic to
-  `addressedId` only. That is safe: that agent just misses context.
+- Group calls need `hearsMic` routing on EVERY client. A client that still
+  sends the mic to `addressedId` only leaves the scribe (the primary's leg,
+  below) deaf whenever another participant is next, so the person's words are
+  lost. The desktop renderer switches to `hearsMic` with entry-ux's change
+  after this lands.
 
 Meaning changes, no shape change:
 
 - `addressedId` is an indicator only: who the floor goes to next. In order:
-  - a participant the person NAMED (a word of its label or its computer's
-    label that the other participant doesn't share; the earliest named wins);
+  - a participant the person NAMED: a whole word of its Dispatcher name
+    (`label`; never its computer's label) that the other participant's name
+    doesn't share, 3+ letters, not generic (macbook, pro, mac, imac, pc,
+    computer, laptop, desktop, dispatcher). "Nova's" counts as "nova". The
+    earliest named wins;
   - else the participant whose latest reply shares the most words (4+
     letters) with what the person said (the topic; a tie names no one);
   - else the last speaker, else call order.
@@ -311,13 +317,28 @@ Meaning changes, no shape change:
 
 Floor rules (primary only):
 
-- The person speaking (any leg's speech start) takes the floor: whoever is
-  heard is stopped, and a new exchange starts.
-- Only the floor holder is heard. A free floor goes first to who is next.
+- The person speaking (the SCRIBE's speech start only; another leg's, e.g.
+  one a paired computer makes up from late words, is ignored) takes the
+  floor: whoever is heard is stopped, and a new exchange starts.
+- Only the floor holder is heard. Only who is next is ever heard on its own
+  voice; another participant's own voice is never heard.
+- Until who is next takes the floor (or 6 s pass after the person's last
+  words), another participant's progress lines are dropped and its results
+  (bridge replies) wait in line; they go once the answer is done.
+- Ruling 6: only the participant chosen to answer may hand the person's
+  request to its Dispatcher. Others (and muted ones) hear, and may use what
+  they hear as context, but their delegations are closed out at once with a
+  fixed "not for you" tool result. The choice waits up to 1.2 s after the
+  person's last words, so a name transcribed late still counts. Approvals
+  stay tap-only regardless. ENFORCED ON THE PRIMARY'S OWN LEG ONLY in this
+  version: a paired computer's leg is bridged on that computer, so its
+  enforcement (B asks the primary before delegating) is pending, PR 1d,
+  required before group calls leave experimental.
 - Within one exchange, the floor passes at most `GROUP_FLOOR_EXCHANGE_TURNS = 2`
   times in all.
 - No new participant takes the floor `GROUP_FLOOR_EXCHANGE_MS = 20000` after
-  the exchange's first turn.
+  the exchange's first turn, and a turn after the answer that is still
+  running then is cut. The answer to the person itself is never cut.
 - Replies that can't go wait in line until the person speaks again (or picks).
 - The person's words are kept in the transcript from ONE leg (the first live
   leg in call order, the primary while it is live), so they appear once.

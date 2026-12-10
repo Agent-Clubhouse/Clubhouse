@@ -214,6 +214,20 @@ const PERSON_TEXT_MAX = 2_000;
 /** Shorter words don't count toward a topic. */
 const TOPIC_WORD_MIN = 4;
 
+/** A word only counts toward a name with this many letters or more. */
+const NAME_WORD_MIN = 3;
+/** Words that name a kind of computer or role, never one participant. */
+const GENERIC_NAME_WORDS: ReadonlySet<string> = new Set([
+  'macbook', 'pro', 'mac', 'imac', 'pc', 'computer', 'laptop', 'desktop', 'dispatcher', 'the', 'and', 'for',
+]);
+function nameWord(w: string): boolean {
+  return w.length >= NAME_WORD_MIN && !GENERIC_NAME_WORDS.has(w);
+}
+/** After the person's last words, how long a delegation waits for who they named. */
+const DELEGATION_SETTLE_MS = 1_200;
+/** After the person's last words, how long who is next has to start answering before others' replies may go. */
+const GROUP_ANSWER_WAIT_MS = 6_000;
+
 /** Lower-case words, letters and digits only. */
 function words(text: string): string[] {
   return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -235,6 +249,9 @@ export class GroupCallCoordinator {
   /** What the person has said in their current utterance, from the scribe leg. */
   private personText = '';
   private quietTimer: unknown;
+  /** When the person was last heard (scribe), for settling who may delegate. */
+  private personAt = 0;
+  private answerWaitTimer: unknown;
   private transcript: GroupTranscript;
   private startedAt = 0;
   private capS: number;
@@ -678,6 +695,7 @@ export class GroupCallCoordinator {
     (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
     this.clearKeepalive();
     this.clearQuiet();
+    this.clearAnswerWait();
     for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
     // Transient by default: the call's words go with the call, at once, not after teardown.
     this.transcript.clear();
@@ -797,6 +815,44 @@ export class GroupCallCoordinator {
     }
   }
 
+  /**
+   * Ruling 6: may this leg hand the person's request to its Dispatcher? Only
+   * the leg chosen to answer (not muted) may. Decided once the person's words
+   * have settled, so a name transcribed after the delegation still counts.
+   */
+  private screenDelegation(legId: string, epoch: number, decide: (proceed: boolean) => void): void {
+    const verdict = (): boolean => {
+      const leg = this.legs.find((l) => l.id === legId);
+      return this.state === 'active' && !!leg && leg.epoch === epoch && leg.phase === 'live'
+        && this.floor.addressed === legId && !this.floor.isMuted(legId);
+    };
+    const wait = this.personAt + DELEGATION_SETTLE_MS - this.now();
+    if (wait <= 0) {
+      const ok = verdict();
+      if (!ok) this.log(NS, 'info', 'group call: a delegation from a participant not chosen to answer was declined');
+      decide(ok);
+      return;
+    }
+    (this.deps.setTimer ?? setTimeout)(() => this.screenDelegation(legId, epoch, decide), wait);
+  }
+
+  /** Who is next has this long after the person's last words to start answering; then the others' replies may go. */
+  private armAnswerWait(): void {
+    this.clearAnswerWait();
+    this.answerWaitTimer = (this.deps.setTimer ?? setTimeout)(() => {
+      this.answerWaitTimer = undefined;
+      if (this.state !== 'active') return;
+      this.apply(this.floor.answerWaitOver());
+      this.emit();
+    }, GROUP_ANSWER_WAIT_MS);
+  }
+
+  private clearAnswerWait(): void {
+    if (this.answerWaitTimer === undefined) return;
+    (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(this.answerWaitTimer);
+    this.answerWaitTimer = undefined;
+  }
+
   /** The live leg whose transcription of the person is kept: the first in call order (the primary while it is live). */
   private scribe(): Leg | undefined {
     return this.legs.find((l) => l.phase === 'live');
@@ -812,9 +868,9 @@ export class GroupCallCoordinator {
     if (live.length < 2) return live[0] ? { id: live[0].id, named: false } : null;
     const said = words(text);
     if (said.length === 0) return null;
-    // Names: a word of a participant's label (or its computer's) that no other participant shares.
-    const namesOf = (l: Leg): Set<string> => new Set([...words(l.candidate.label), ...words(l.candidate.computerLabel ?? '')]);
-    const names = new Map(live.map((l) => [l.id, namesOf(l)]));
+    // Names: a word of a participant's Dispatcher name (never its computer's) that no other participant
+    // shares, 3+ letters, not a generic word; whole words only. "Nova's" is "nova" (the 's is its own word).
+    const names = new Map(live.map((l) => [l.id, new Set(words(l.candidate.label).filter(nameWord))]));
     let named: { id: string; at: number } | null = null;
     for (const l of live) {
       const own = [...names.get(l.id)!].filter((w) => live.every((o) => o === l || !names.get(o.id)!.has(w)));
@@ -890,6 +946,9 @@ export class GroupCallCoordinator {
         return answer;
       },
       changed: () => this.emit(),
+      // Only the leg chosen to answer hands the person's request to its Dispatcher. Enforced for this
+      // computer's own leg; a paired computer's leg is bridged there (enforcement there is pending, §11).
+      ...(leg.source.remote ? {} : { screen: (id: string, decide: (proceed: boolean) => void) => this.screenDelegation(id, epoch, decide) }),
     }, leg.source.supportsAnnounce);
     leg.gated = gated;
     leg.unsubscribe.push(
@@ -934,19 +993,23 @@ export class GroupCallCoordinator {
     const scribe = this.scribe() === leg;
     switch (event.type) {
       case 'speech_started':
-        // Any leg hearing the person stops whoever is heard at once: the person takes the floor.
+        // Only the scribe's speech start is the person taking the floor: another leg's (a paired
+        // computer's late transcript makes one up) must not cut an answer or open a new exchange.
+        if (!scribe) return;
         this.apply(this.floor.personSpoke());
         for (const l of this.legs) l.replyOpen = false;
-        if (scribe) {
-          this.transcript.personStarted(leg.id, event.utterance);
-          this.personText = '';
-        }
+        this.transcript.personStarted(leg.id, event.utterance);
+        this.personText = '';
+        this.personAt = this.now();
+        this.armAnswerWait();
         break;
       case 'transcript':
         if (event.speaker === 'person') {
           if (!scribe) return;
           this.transcript.personWords(leg.id, event.delta, event.utterance);
           this.personText = (this.personText + event.delta).slice(-PERSON_TEXT_MAX);
+          this.personAt = this.now();
+          this.armAnswerWait();
           const choice = this.chooseFor(this.personText);
           this.apply(this.floor.address(choice?.id ?? null, choice?.named ?? false));
         } else if (this.floor.heard(leg.id)) {
