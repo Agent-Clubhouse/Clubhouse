@@ -18,6 +18,10 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
       // telemetry-exempt: autoplay is allowed in the app; a refused play leaves the call silent, which the person hears.
       if (stream) void Promise.resolve(el.play()).catch((): void => undefined);
     },
+    setRemoteMuted: (muted) => {
+      const el = audio();
+      if (el) el.muted = muted;
+    },
     startSession: (media) => window.clubhouse.voice.startSession(media),
     stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
     playbackDrained: (sessionId) => window.clubhouse.voice.playbackDrained?.(sessionId) ?? Promise.resolve(),
