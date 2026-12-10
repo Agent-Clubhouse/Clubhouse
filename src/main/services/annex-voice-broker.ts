@@ -935,7 +935,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: parsed.group
-          ? `${brokerInstructions(voiceInstructions(backend.info, ''), dispatcherName())}\n${groupLegInstructions(redact(parsed.group.catchUp))}`
+          // A group leg: no greeting and no spoken hang-up; the group rules say it names itself once.
+          ? `${brokerInstructions(voiceInstructions(backend.info, '', { greeting: false, hangUp: false }), dispatcherName())}\n${groupLegInstructions(redact(parsed.group.catchUp))}`
           : brokerInstructions(voiceInstructions(backend.info, '', { greeting: old === null }), dispatcherName()),
         idleTimeoutS: backend.info.standbyAfterS,
         // The voice chosen in this host's settings, as desktop calls use (voice-session-service.ts).

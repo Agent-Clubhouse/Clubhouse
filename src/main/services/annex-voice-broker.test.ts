@@ -20,7 +20,8 @@ import {
 } from '../../shared/voice-broker';
 import { parseRemoteVoiceEvent } from '../../shared/voice-remote';
 import { appLog } from './log-service';
-import { CALL_GREETING_TRIGGER } from './voice/voice-greeting';
+import { CALL_GREETING_INSTRUCTION, CALL_GREETING_TRIGGER } from './voice/voice-greeting';
+import { END_CALL_INSTRUCTION } from './voice/voice-delegation';
 import { CHECKING_LINE } from './voice/dispatcher-bridge';
 import type { DispatcherRole, PersonAsk, VoiceDispatcherPort } from './voice/dispatcher-port';
 import { GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE, WAITING_REQUEST_LINE } from './voice/voice-end-call';
@@ -2260,6 +2261,9 @@ describe('a group call leg for another computer (#5189, voice-group-v1 §4)', ()
     expect(instructions).toContain('This is a group call');
     expect(instructions).toContain('<catch-up>\nPerson: is the build green?\n</catch-up>');
     expect(instructions).toMatch(/background only/);
+    // Review of #5405 item 2: no spoken hang-up and no greeting on a group leg.
+    expect(instructions).not.toContain(END_CALL_INSTRUCTION);
+    expect(instructions).not.toContain(CALL_GREETING_INSTRUCTION);
     expect(sessions[0].startPrompts).toEqual([]);
     const sessionId = (res.body as { sessionId: string }).sessionId;
     sessions[0].emit({ type: 'transcript', speaker: 'voice', delta: 'Nova here.' });

@@ -382,11 +382,21 @@ export class GroupCallCoordinator {
       await closeFresh();
       throw new GroupCallError(busy ? 'busy' : 'off', ADD_REFUSED_TEXT);
     }
-    const adopted = await this.deps.adopt(sessionId);
+    let adopted: GroupAdopted | null;
+    try {
+      adopted = await this.deps.adopt(sessionId);
+    } catch (err) {
+      // The new leg is never left billing on its own computer when the handover fails.
+      await closeFresh();
+      this.log(NS, 'warn', 'group call add: the 1:1 handover failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+      throw new GroupCallError('not_active', 'That call has ended.');
+    }
     if (!adopted) {
       await closeFresh();
       throw new GroupCallError('not_active', 'That call has ended.');
     }
+    // The adopted session was told the 1:1 rules (greeting, spoken hang-up): it gets the group rules where its provider allows.
+    this.reinstruct(adopted.session, local);
 
     this.release = adopted.release;
     this.callId = sessionId;
@@ -763,6 +773,20 @@ export class GroupCallCoordinator {
     const done = (): void => { inflight.delete(work); };
     work.then(done, done);
     return work;
+  }
+
+  /** Give an adopted 1:1 session the group-leg instructions, where its provider can change them mid-call. */
+  private reinstruct(session: VoiceBackendSession, source: GroupLegSource): void {
+    const instructions = source.groupInstructions?.();
+    if (!instructions || !session.updateInstructions) {
+      this.log(NS, 'info', 'group call: the adopted session keeps its 1:1 instructions (its provider fixes them at start)');
+      return;
+    }
+    try {
+      if (!session.updateInstructions(instructions)) this.log(NS, 'warn', 'group call: the adopted session\'s instructions were not updated');
+    } catch (err) {
+      this.log(NS, 'warn', 'group call: updating the adopted session\'s instructions failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    }
   }
 
   /** The live leg whose transcription of the person is kept: the first in call order (the primary while it is live). */

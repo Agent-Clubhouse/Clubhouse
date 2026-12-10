@@ -160,7 +160,8 @@ function localSources(): GroupLegSource[] {
   return [localLegSource(backend, {
     hostId: LOCAL_GROUP_HOST_ID,
     label: port.displayName(),
-    instructions: () => voiceInstructions(backend.info, port.displayName()),
+    // No greeting and no spoken hang-up on a group leg: the group rules say what it may do.
+    instructions: () => voiceInstructions(backend.info, port.displayName(), { greeting: false, hangUp: false }),
     voice: () => selectedVoice(backend.info),
   })];
 }

@@ -1775,3 +1775,16 @@ describe('utterance ids and active-response errors (#5301)', () => {
     expect(raw.find((e) => e.type === 'transcript' && e.speaker === 'voice')).not.toHaveProperty('utterance');
   });
 });
+
+describe('updateInstructions (review of #5405 item 2: a 1:1 call adopted into a group call)', () => {
+  it('sends a session.update with the new instructions while attached, and nothing once closed', async () => {
+    const call = await attachedCall();
+    const before = call.socket.sent.length;
+    expect(call.session.updateInstructions?.('group rules')).toBe(true);
+    expect(call.socket.sent.slice(before)).toEqual([{ type: 'session.update', session: { instructions: 'group rules' } }]);
+    await call.session.close();
+    expect(call.session.updateInstructions?.('again')).toBe(false);
+    expect(call.socket.sent.slice(before)).toHaveLength(1);
+  });
+});
+

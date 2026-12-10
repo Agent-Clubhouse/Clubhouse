@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   backend: null as unknown,
   bridgeOptions: [] as unknown[],
   stopSample: vi.fn(async () => undefined),
+  instructionOptions: [] as unknown[],
   meters: [] as Array<{ deps: Record<string, unknown>; started: number; stopped: number; modes: string[]; onIdle: () => void }>,
 }));
 
@@ -54,7 +55,9 @@ vi.mock('../voice-reservation', () => ({
     return () => { h.reserved = false; };
   },
 }));
-vi.mock('../voice-instructions', () => ({ voiceInstructions: (_info: unknown, name: string) => `rules for ${name}` }));
+vi.mock('../voice-instructions', () => ({
+  voiceInstructions: (_info: unknown, name: string, options?: unknown) => { h.instructionOptions.push(options); return `rules for ${name}`; },
+}));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
 import {
@@ -115,6 +118,8 @@ describe('group call service', () => {
     expect(h.bridgeOptions).toHaveLength(1);
     const options = h.bridgeOptions[0] as Record<string, unknown>;
     expect(Object.keys(options).sort()).toEqual(['supportsAnnounce', 'supportsCancelSpeech']);
+    // Review of #5405 item 2: this computer's leg is told no greeting and no spoken hang-up.
+    expect(h.instructionOptions.at(-1)).toEqual({ greeting: false, hangUp: false });
   });
 
   it('holds the one voice slot, stops a playing sample, and refuses while another voice call is on', async () => {

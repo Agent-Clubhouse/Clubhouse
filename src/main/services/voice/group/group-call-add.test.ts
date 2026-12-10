@@ -565,3 +565,62 @@ describe('review of #5405, item 1: the call ends after a quiet period (contract 
     expect(quiet()).toHaveLength(0);
   });
 });
+
+describe('review of #5405: the handover, re-instruction and mutation-pass pins', () => {
+  it('M5: the new leg is hung up when adopt finds the 1:1 call gone', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    t.adopt.mockResolvedValueOnce(null);
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'not_active' });
+    expect(t.remote.starts).toHaveLength(1);
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(t.call.active).toBe(false);
+    expect(one.isClosed).toBe(false);
+  });
+
+  it('nit 7: the new leg is hung up when adopt throws', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    t.adopt.mockRejectedValueOnce(new Error('handover broke'));
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'not_active' });
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(t.call.active).toBe(false);
+    expect(one.isClosed).toBe(false);
+  });
+
+  it('M6: group calls turned off while the new leg connects: nothing is adopted and the new leg is hung up', async () => {
+    let enabled = true;
+    const t = setup({ isEnabled: () => enabled });
+    const one = await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    const start = t.remote.port.start as unknown as ReturnType<typeof vi.fn>;
+    const real = start.getMockImplementation()!;
+    start.mockImplementationOnce(async (...args: unknown[]) => { enabled = false; return real(...args); });
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'off' });
+    expect(t.adopt).not.toHaveBeenCalled();
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(t.call.active).toBe(false);
+    expect(one.isClosed).toBe(false);
+  });
+
+  it('item 2: the adopted 1:1 session is given the group rules where its provider can change them', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const update = vi.fn(() => true);
+    (one as unknown as { updateInstructions: (text: string) => boolean }).updateInstructions = update;
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][0]).toMatch(/^atlas rules\nThis is a group call/);
+    expect(update.mock.calls[0][0]).not.toContain('<catch-up>');
+  });
+
+  it('item 2: a provider that fixes its instructions at start (no updateInstructions) still upgrades', async () => {
+    const t = setup();
+    await t.startOneToOne();
+    const started = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    expect(started.legs[0]).toMatchObject({ adopted: true });
+    expect(t.last().state).toBe('active');
+  });
+});
