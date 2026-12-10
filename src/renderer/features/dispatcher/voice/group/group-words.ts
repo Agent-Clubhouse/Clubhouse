@@ -57,14 +57,18 @@ export const UNAVAILABLE_WORDS: Record<Exclude<GroupCallUnavailableReason, 'alre
 
 export const STATUS_WORDS: Record<GroupParticipantStatus, string> = {
   connecting: 'Connecting',
-  listening: 'Listening to you',
-  waiting: 'Waiting',
+  // Both hear the person; which one answers next is shown beside this.
+  listening: 'Listening',
+  waiting: 'Listening',
   speaking: 'Speaking',
-  muted: 'Muted',
+  muted: 'Muted, still hears you',
   paused: 'Connection lost',
   left: 'Left the call',
   ended: 'Left the call',
 };
+
+/** Shown beside whoever main would have answer next (the snapshot's addressedId). */
+export const ANSWERS_NEXT = 'answers next';
 
 export const joinedWords = (name: string) => `${name} joined`;
 export const leftWords = (name: string) => `${name} left`;

@@ -43,7 +43,7 @@ function snapshot(seq: number, nova: GroupParticipantStatus = 'waiting', over: P
     state: 'active',
     participants: [
       { id: 'leg-a', hostId: 'this-computer', label: 'Atlas', providerLabel: 'Azure Voice Live', voiceLabel: 'Ava', status: 'listening', queued: 0, primary: true, hearsMic: true },
-      { id: 'leg-b', hostId: 'peer:laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: nova, queued: 0, primary: false, hearsMic: true },
+      { id: 'leg-b', hostId: 'peer:laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: nova, queued: 0, primary: false, hearsMic: ['listening', 'waiting', 'speaking', 'muted'].includes(nova) },
     ],
     addressedId: 'leg-a',
     audibleId: null,
@@ -239,12 +239,17 @@ describe('Add on a live call', () => {
     expect(screen.getByRole('region', { name: 'Call transcript' })).toHaveTextContent('What is left?');
     // Two on the call is the most: no Add.
     expect(add()).toBeNull();
-    // The microphone goes only to the addressed one.
+    // The microphone goes to both, addressed or not.
     expect(ownTrack().enabled).toBe(true);
-    expect(novaTrack().enabled).toBe(false);
-    push(snapshot(2, 'listening', { addressedId: 'leg-b' }));
-    expect(ownTrack().enabled).toBe(false);
     expect(novaTrack().enabled).toBe(true);
+    push(snapshot(2, 'listening', { addressedId: 'leg-b' }));
+    expect(ownTrack().enabled).toBe(true);
+    expect(novaTrack().enabled).toBe(true);
+    // An agent the person muted is listen-only: it still gets the microphone.
+    push(snapshot(3, 'muted'));
+    expect(ownTrack().enabled).toBe(true);
+    expect(novaTrack().enabled).toBe(true);
+    expect(screen.getAllByTestId('group-call-participant')[1]).toHaveTextContent('Muted, still hears you');
   });
 
   it('a 1:1 ended notice for the adopted session does not end the group call', async () => {
