@@ -504,4 +504,19 @@ describe('all hear: every live leg gets the microphone, one is heard (1b)', () =
     atlas('fourth view');
     expect(heard('fourth view')).toBe(true);
   });
+
+  it('a name that arrives after the other one began answering hands it the floor', async () => {
+    const { t, one, peer, atlas, nova, heard } = await upgraded();
+    one.emit({ type: 'speech_started' });
+    // Atlas (call order) starts before the person's words are in.
+    atlas('sure');
+    expect(heard('sure')).toBe(true);
+    const before = one.cancels;
+    one.emit({ type: 'transcript', speaker: 'person', delta: 'nova how is it going' });
+    expect(t.last().addressedId).toBe(peer);
+    expect(t.last().audibleId).toBeNull();
+    expect(one.cancels).toBeGreaterThan(before);
+    nova('fine');
+    expect(heard('fine')).toBe(true);
+  });
 });

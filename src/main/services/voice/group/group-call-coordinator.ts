@@ -755,9 +755,9 @@ export class GroupCallCoordinator {
    * then the one whose latest reply it follows up on (shared words), else
    * none (the floor falls back to the last speaker, then call order).
    */
-  private chooseFor(text: string): string | null {
+  private chooseFor(text: string): { id: string; named: boolean } | null {
     const live = this.legs.filter((l) => l.phase === 'live' && !this.floor.isMuted(l.id));
-    if (live.length < 2) return live[0]?.id ?? null;
+    if (live.length < 2) return live[0] ? { id: live[0].id, named: false } : null;
     const said = words(text);
     if (said.length === 0) return null;
     // Names: a word of a participant's label (or its computer's) that no other participant shares.
@@ -769,7 +769,7 @@ export class GroupCallCoordinator {
       const at = said.findIndex((w) => own.includes(w));
       if (at >= 0 && (named === null || at < named.at)) named = { id: l.id, at };
     }
-    if (named) return named.id;
+    if (named) return { id: named.id, named: true };
     // Topic: the most words shared with a participant's latest reply; a tie names no one.
     const asked = new Set(said.filter((w) => w.length >= TOPIC_WORD_MIN));
     let best: { id: string; score: number } | null = null;
@@ -779,7 +779,7 @@ export class GroupCallCoordinator {
       if (score === 0) continue;
       if (best === null || score > best.score) { best = { id: l.id, score }; tie = false; } else if (score === best.score) tie = true;
     }
-    return best && !tie ? best.id : null;
+    return best && !tie ? { id: best.id, named: false } : null;
   }
 
   private statusOf(leg: Leg): GroupParticipantStatus {
@@ -891,7 +891,8 @@ export class GroupCallCoordinator {
           if (!scribe) return;
           this.transcript.personWords(leg.id, event.delta, event.utterance);
           this.personText = (this.personText + event.delta).slice(-PERSON_TEXT_MAX);
-          this.floor.address(this.chooseFor(this.personText));
+          const choice = this.chooseFor(this.personText);
+          this.apply(this.floor.address(choice?.id ?? null, choice?.named ?? false));
         } else if (this.floor.heard(leg.id)) {
           if (!leg.replyOpen) { leg.reply = ''; leg.replyOpen = true; }
           leg.reply = (leg.reply + event.delta).slice(-PERSON_TEXT_MAX);

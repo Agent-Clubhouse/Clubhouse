@@ -166,4 +166,18 @@ describe('GroupFloor', () => {
     expect(f.heard('a')).toBe(false);
     expect(f.addressed).toBe('b');
   });
+
+  it('a name heard after a reply began hands the floor over; a topic guess does not', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address(null);
+    expect(f.heard('a')).toBe(true);
+    expect(f.address('a', true)).toEqual({});
+    expect(f.address('b', false)).toEqual({});
+    expect(f.audible).toBe('a');
+    expect(f.address('b', true)).toEqual({ cancel: 'a' });
+    expect(f.audible).toBeNull();
+    expect(f.heard('a')).toBe(false);
+    expect(f.heard('b')).toBe(true);
+  });
 });

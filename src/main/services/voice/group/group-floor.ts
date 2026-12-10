@@ -116,10 +116,18 @@ export class GroupFloor {
    * caller's choice). A pick by the person stands until that participant has
    * had its turn.
    */
-  address(id: string | null): void {
-    if (this.picked) return;
+  address(id: string | null, named = false): FloorEffects {
+    if (this.picked) return {};
     const target = id !== null && this.members.includes(id) && !this.muted.has(id) ? id : this.fallback();
     this.addressedId = target;
+    // The person's words often arrive after a reply has begun. A name heard then
+    // hands the floor over: the one who took it first in this exchange stops.
+    const audible = this.audibleId;
+    if (!named || target === null || audible === null || audible === target || this.turns !== 1) return {};
+    this.audibleId = null;
+    this.turns = 0;
+    this.firstTurnAt = null;
+    return { cancel: audible };
   }
 
   /** The person interrupts: whoever speaks stops. Replies already in line stay there. */
