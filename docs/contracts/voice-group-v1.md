@@ -369,6 +369,12 @@ Floor rules (primary only):
     arrived;
   - if the participant so named is muted or gone, NOBODY acts: every
     participant's delegation is declined; it never falls to the next one.
+  Known limit (fails safe, by decision 2026-12-10): one delegation's words
+  are judged whole. If a participant's words hold two requests to two
+  participants ("Atlas, check the build. And Nova, check the calendar.")
+  because its model didn't delegate on the first, only the one named first
+  acts and the second request is dropped; nothing goes to the wrong
+  Dispatcher. The person's remedy is to ask again.
   A muted or gone participant never sends. A declined delegation is closed
   out at once with a fixed "not for you" tool result, and nothing is sent.
   Others hear, and may use what they hear as context. Approvals stay
