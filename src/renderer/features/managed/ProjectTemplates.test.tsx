@@ -195,4 +195,62 @@ describe('ProjectTemplatesSection when the inventory can\'t be read', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect(rows()).toHaveLength(3);
   });
+
+  describe('with two reads out at once', () => {
+    const fewer = { ...inventory, items: inventory.items.slice(0, 1) };
+    /** Holds every read open, so a test settles them in the order it wants. */
+    const hold = () => {
+      const reads: Array<{ resolve: (answer: never) => void; reject: (err: Error) => void }> = [];
+      vi.spyOn(m(), 'projectTemplates').mockImplementation(() => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }));
+      return reads;
+    };
+    const settle = (fn: () => void) => act(async () => { fn(); });
+
+    it('a first load the newer read overtakes still shows when that one fails', async () => {
+      const refresh = listen();
+      const reads = hold();
+      render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+      await refresh();
+      await settle(() => reads[0].resolve(ok([inventory])));
+      expect(rows()).toHaveLength(3);
+      expect(screen.queryByRole('alert')).toBeNull();
+      await settle(() => reads[1].reject(new Error('read failed')));
+      expect(rows()).toHaveLength(3);
+      expect(screen.getByRole('alert').textContent).toBe('Couldn\'t refresh');
+    });
+
+    it('an older refresh that works replaces the rows when the newer one fails', async () => {
+      const refresh = listen();
+      const reads = hold();
+      render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+      await settle(() => reads[0].resolve(ok([inventory])));
+      await refresh();
+      await refresh();
+      await settle(() => reads[1].resolve(ok([fewer])));
+      await settle(() => reads[2].reject(new Error('read failed')));
+      expect(rows()).toHaveLength(1);
+      expect(screen.getByRole('alert').textContent).toBe('Couldn\'t refresh');
+    });
+
+    it('an older read that works late doesn\'t clear the newer failure', async () => {
+      const refresh = listen();
+      const reads = hold();
+      render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+      await refresh();
+      await settle(() => reads[1].reject(new Error('read failed')));
+      await settle(() => reads[0].resolve(ok([inventory])));
+      expect(rows()).toHaveLength(3);
+      expect(screen.getByRole('alert').textContent).toBe('Couldn\'t refresh');
+    });
+
+    it('an older read that works late doesn\'t replace newer rows', async () => {
+      const refresh = listen();
+      const reads = hold();
+      render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+      await refresh();
+      await settle(() => reads[1].resolve(ok([fewer])));
+      await settle(() => reads[0].resolve(ok([inventory])));
+      expect(rows()).toHaveLength(1);
+    });
+  });
 });

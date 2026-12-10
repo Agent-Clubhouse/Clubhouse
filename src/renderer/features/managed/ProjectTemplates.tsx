@@ -35,10 +35,17 @@ function useProjectTemplates(): { value: ProjectTemplatesInventory[] | null; fai
   useEffect(() => {
     let cancelled = false;
     let latest = 0;
+    let applied = 0;
     const load = () => {
       const id = ++latest;
       void unwrap(managed().projectTemplates())
-        .then((v) => { if (!cancelled && id === latest) { setValue(v); setFailed(false); } })
+        .then((v) => {
+          // Shown if newer than what's there, even with another read still out: that one may fail.
+          if (cancelled || id < applied) return;
+          applied = id;
+          setValue(v);
+          if (id === latest) setFailed(false);
+        })
         .catch(() => { /* telemetry-exempt: shown to the person */ if (!cancelled && id === latest) setFailed(true); });
     };
     load();
