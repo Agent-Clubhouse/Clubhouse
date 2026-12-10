@@ -18,7 +18,7 @@ import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from '../
 import { useCallScreenFocus } from '../useCallScreenFocus';
 import { VoiceCallTimer } from '../VoiceCallTimer';
 import type { GroupParticipant, GroupSnapshot } from './group-contract';
-import { CALL_NOT_UPDATING, STATUS_WORDS } from './group-words';
+import { ANSWERS_NEXT, CALL_NOT_UPDATING, STATUS_WORDS } from './group-words';
 
 export interface GroupCallViewProps {
   snapshot: GroupSnapshot;
@@ -57,6 +57,7 @@ function clock(s: number): string {
 function Participant({ p, reducedMotion, props }: { p: GroupParticipant; reducedMotion: boolean; props: GroupCallViewProps }) {
   const live = p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking' || p.status === 'muted';
   const muted = p.status === 'muted';
+  const next = props.snapshot.addressedId === p.id && (p.status === 'listening' || p.status === 'waiting');
   const level = useRef(0);
   useAudioLevel(props.streams?.[p.id] ?? null, (l) => { level.current = l; }, props.levelDeps);
   // Removing this computer's own Dispatcher ends the call, so it is asked about first.
@@ -78,7 +79,7 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipant; reduced
       <span className="text-sm text-ctp-text font-medium text-center break-words">{p.label}</span>
       <span className="text-xs text-ctp-subtext0 text-center">{p.providerLabel}, voice {p.voiceLabel}</span>
       <span className="text-xs text-ctp-subtext1" role="status">
-        {STATUS_WORDS[p.status]}{p.queued > 0 ? `, ${p.queued} ${p.queued === 1 ? 'reply' : 'replies'} waiting` : ''}
+        {STATUS_WORDS[p.status]}{next ? `, ${ANSWERS_NEXT}` : ''}{p.queued > 0 ? `, ${p.queued} ${p.queued === 1 ? 'reply' : 'replies'} waiting` : ''}
       </span>
       {confirming ? (
         <div className="flex flex-col items-center gap-1" data-testid="group-call-remove-confirm">
@@ -91,7 +92,7 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipant; reduced
       ) : (
         <div className="flex flex-wrap justify-center gap-1">
           {live && !muted && props.snapshot.addressedId !== p.id && (
-            <Button kind="ghost" onClick={() => props.onTalkTo(p.id)}>{p.queued > 0 ? 'Let speak' : 'Talk to'}</Button>
+            <Button kind="ghost" onClick={() => props.onTalkTo(p.id)}>{p.queued > 0 ? 'Let speak' : 'Answer next'}</Button>
           )}
           {live && <Button kind="quiet" aria-label={`${muted ? 'Unmute' : 'Mute'} ${p.label}`} onClick={() => props.onMute(p.id, !muted)}>{muted ? 'Unmute' : 'Mute'}</Button>}
           <Button kind="danger" aria-label={`Remove ${p.label}`} onClick={() => (p.primary ? setConfirming(true) : props.onRemove(p.id))}>Remove</Button>

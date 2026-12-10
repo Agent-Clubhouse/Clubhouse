@@ -58,14 +58,18 @@ export const UNAVAILABLE_WORDS: Record<Exclude<GroupUnavailableReason, 'already_
 
 export const STATUS_WORDS: Record<GroupStatus, string> = {
   connecting: 'Connecting',
-  listening: 'Listening to you',
-  waiting: 'Waiting',
+  // Both hear the person; which one answers next is shown beside this.
+  listening: 'Listening',
+  waiting: 'Listening',
   speaking: 'Speaking',
-  muted: 'Muted',
+  muted: 'Muted, still hears you',
   paused: 'Connection lost',
   left: 'Left the call',
   ended: 'Left the call',
 };
+
+/** The participant main would have answer next (the person's pick). */
+export const ANSWERS_NEXT = 'answers next';
 
 export const joinedWords = (name: string) => `${name} joined`;
 export const leftWords = (name: string) => `${name} left`;

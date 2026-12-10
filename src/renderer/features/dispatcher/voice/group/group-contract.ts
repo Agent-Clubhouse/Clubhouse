@@ -23,6 +23,8 @@ export type GroupParticipant = Omit<GroupParticipantView, 'status'> & {
   status: GroupStatus;
   /** This computer's own leg: ending it ends the call. */
   primary?: boolean;
+  /** Whether this leg is sent the microphone: true for every live leg, muted ones included. */
+  hearsMic?: boolean;
 };
 
 export interface GroupNoticeView {
