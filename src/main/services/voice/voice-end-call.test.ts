@@ -7,7 +7,7 @@ import { appLog } from '../log-service';
 import { CHECKING_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
 import type { VoiceDispatcherPort } from './dispatcher-port';
 import {
-  END_CALL_CONFIRM_MS, END_CALL_INSTRUCTION, GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE, STAYING_LINE, VoiceEndCall,
+  CONFIRM_INPUT_QUIET_MS, END_CALL_CONFIRM_MS, END_CALL_INSTRUCTION, GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE, STAYING_LINE, VoiceEndCall,
   WAITING_PERSON_LINE, WAITING_REQUEST_LINE, isConfirmYes, isHangUp, unclearHangUp, unclearHangUpLine,
 } from './voice-end-call';
 
@@ -257,11 +257,11 @@ describe('deferred while something is waiting', () => {
     personAsks('d1', 'Bye.');
     session.say(WAITING_REQUEST_LINE);
     session.say('Yes.');
-    advance(GOODBYE_GRACE_MS);
+    advance(CONFIRM_INPUT_QUIET_MS);
     expect(end).not.toHaveBeenCalled();
     session.speechStarted();
     session.hear('Yes.');
-    advance(GOODBYE_GRACE_MS);
+    advance(CONFIRM_INPUT_QUIET_MS);
     expect(end).toHaveBeenCalledTimes(1);
   });
 
@@ -271,9 +271,9 @@ describe('deferred while something is waiting', () => {
     session.say(WAITING_PERSON_LINE);
     session.speechStarted();
     session.hear('Yes');
-    advance(GOODBYE_GRACE_MS - 1);
+    advance(CONFIRM_INPUT_QUIET_MS - 1);
     session.hear(' but wait.');
-    advance(GOODBYE_GRACE_MS * 2);
+    advance(CONFIRM_INPUT_QUIET_MS * 2);
     expect(end).not.toHaveBeenCalled();
   });
 
@@ -302,7 +302,7 @@ describe('deferred while something is waiting', () => {
     session.hear('Yeah.');
     session.say('Okay.');
     session.say(' Hanging up.');
-    advance(GOODBYE_GRACE_MS);
+    advance(CONFIRM_INPUT_QUIET_MS);
     expect(end).toHaveBeenCalledTimes(1);
   });
 
@@ -514,10 +514,66 @@ describe('waiting for goodbye playback to drain (#5254)', () => {
     session.speechStarted();
     session.hear('Yeah.');
     session.say('Okay, hanging up.');
-    advance(GOODBYE_GRACE_MS);
+    advance(CONFIRM_INPUT_QUIET_MS);
     expect(onGoodbyeStarted).not.toHaveBeenCalled();
     expect(end).toHaveBeenCalledTimes(1);
     advance(GOODBYE_CAP_MS * 2);
     expect(end).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a clear goodbye: a one-word sign-off and a quick end (#5479)', () => {
+  it.each([
+    "Okay, that's it for now, bye",
+    "Alright, that's all for now, goodbye.",
+    'Great, thanks so much, bye bye',
+  ])('"%s" is a hang-up whether its parts end in commas or periods', (text) => {
+    expect(isHangUp(text)).toBe(true);
+    expect(isHangUp(text.replace(/,/g, '.'))).toBe(true);
+  });
+
+  it.each([
+    'Okay, run the tests, bye', "Not yet, that's all, bye", 'Thanks, check the build, then bye', 'Okay, so what failed, bye?', 'Yeah, bye?',
+    // An affirmation answering a question, not a goodbye.
+    "Yes, that's it.", "Yeah, that's all", "Yes. That's it.", "Sure, that's it",
+  ])('"%s" is still not', (text) => {
+    expect(isHangUp(text)).toBe(false);
+  });
+
+  it.each(['Yeah. Bye.', 'Sure, bye', 'Yes, hang up', "Okay, that's it for now, bye"])('"%s" is still a hang-up', (text) => {
+    expect(isHangUp(text)).toBe(true);
+  });
+
+  it('the goodbye is one word, and the voice is told to say only what comes back', () => {
+    expect(GOODBYE_LINE).toMatch(/^\S+$/);
+    expect(END_CALL_INSTRUCTION).toContain('say exactly those words and nothing more');
+  });
+
+  function sayBye(onGoodbyeStarted = vi.fn()): VoiceEndCall {
+    const ender = new VoiceEndCall(session, { pendingRequests: () => 0, waitingOnPerson: () => false, end, onGoodbyeStarted, ...timers });
+    session.speechStarted();
+    session.hear('Okay, bye.');
+    expect(ender.delegated('d1', 'Okay, bye.')).toBe(true);
+    return ender;
+  }
+
+  it('a goodbye that has played by 1.5 s ends the call then', () => {
+    const ender = sayBye();
+    advance(1_200);
+    ender.playbackDrained();
+    advance(299);
+    expect(end).not.toHaveBeenCalled();
+    advance(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(appLog).toHaveBeenCalledWith('voice:end-call', 'info', 'Voice hang-up ending the call', { meta: { after: 'drain' } });
+  });
+
+  it('with no drain reported (a caller that never sends it), the call still ends 4 s after the goodbye began', () => {
+    sayBye();
+    advance(3_999);
+    expect(end).not.toHaveBeenCalled();
+    advance(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(appLog).toHaveBeenCalledWith('voice:end-call', 'info', 'Voice hang-up ending the call', { meta: { after: 'cap' } });
   });
 });

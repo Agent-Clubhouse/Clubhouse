@@ -2069,6 +2069,23 @@ describe('hanging up by voice: the goodbye plays before the call ends (#5254)', 
     expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
   });
 
+  it('logs a spoken hang-up apart from the caller\'s end request; both send hangup (#5479)', async () => {
+    const endedLog = () => vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'Phone voice session ended').map((c) => c[3]);
+    const spoken = await saidBye();
+    vi.mocked(appLog).mockClear();
+    spoken.drain();
+    await advance(GOODBYE_GRACE_MS);
+    expect(ended(spoken.env)).toEqual([{ type: 'voice.ended', sessionId: spoken.sessionId, reason: 'hangup' }]);
+    expect(endedLog()).toEqual([{ meta: { reason: 'hangup', by: 'voice' } }]);
+
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    vi.mocked(appLog).mockClear();
+    await env.broker.hangUp(PHONE, { sessionId });
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+    expect(endedLog()).toEqual([{ meta: { reason: 'hangup', by: 'caller' } }]);
+  });
+
   it('ends at the cap when no drain arrives, and ignores one that comes later', async () => {
     const { env, s, sessionId, drain } = await saidBye();
     await advance(GOODBYE_CAP_MS - 1);

@@ -287,6 +287,14 @@ export interface AnnexVoiceBroker {
   liveSessionIds(): string[];
 }
 
+/**
+ * Who hung up, for the local log only (#5479): every one of these ends with the
+ * wire reason 'hangup', so the log is the only place they are told apart. The
+ * caller's own end request, a spoken hang-up (or a drop during its goodbye), a
+ * caller gone quiet, or the group call it was handed over to.
+ */
+type HangUpBy = 'caller' | 'voice' | 'quiet' | 'group';
+
 /** One session, from its start until it is forgotten. */
 interface Call {
   id: string;
@@ -646,7 +654,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
    * `cancelCode`); a live one tells the phone voice.ended and closes the
    * bridge, the meter and the backend's control connection.
    */
-  async function end(call: Call, reason: VoiceBrokerEndReason, cancelCode: VoiceBrokerRefusalCode = 'failed'): Promise<void> {
+  async function end(call: Call, reason: VoiceBrokerEndReason, cancelCode: VoiceBrokerRefusalCode = 'failed', by?: HangUpBy): Promise<void> {
     if (call.state === 'ended') return;
     if (call.state === 'starting') {
       call.cancelled ??= cancelCode;
@@ -669,7 +677,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     for (const off of call.offs.splice(0)) off();
     call.meter?.stop();
     flushTurn(call);
-    log(NS, 'info', 'Phone voice session ended', { meta: { reason } });
+    log(NS, 'info', 'Phone voice session ended', { meta: { reason, ...(by && { by }) } });
     send(call, { type: 'voice.ended', sessionId: call.id, reason });
     // The one cleanup for every ending: the call log writes the memory page and the summary, then the caller is told.
     // A group leg has no call log of its own: the hosting computer keeps the call's one record.
@@ -763,7 +771,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       else if (call.group && !groupCallsAllowed()) await end(call, 'revoked', 'group_calls_off');
       else if (auth !== 'ok') await end(call, 'revoked', auth);
       // The caller went quiet (no ping) and so did the media: it was terminated. A suspended caller with a live call keeps it.
-      else if (call.state === 'live' && at - call.lastPing > limits.silenceMs && at - call.lastMedia > limits.silenceMs) await end(call, 'hangup');
+      else if (call.state === 'live' && at - call.lastPing > limits.silenceMs && at - call.lastMedia > limits.silenceMs) await end(call, 'hangup', 'failed', 'quiet');
     }
   }
 
@@ -1058,7 +1066,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       const endCall = new VoiceEndCall(live, {
         pendingRequests: () => call.bridge?.pending?.length ?? 0,
         waitingOnPerson: () => port.waitingOnPerson() !== null,
-        end: () => { void end(call, 'hangup'); },
+        end: () => { void end(call, 'hangup', 'failed', 'voice'); },
         onGoodbyeStarted: () => { if (call.state === 'live') send(call, { type: 'voice.ending', sessionId: call.id }); },
         setTimer,
         clearTimer,
@@ -1094,7 +1102,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         }
       }));
       // A drop during the goodbye is still the person's hang-up, so it isn't resumable.
-      call.offs.push(live.onClosed((closed) => { void end(call, endCall.isEnding ? 'hangup' : endReasonOfBackend(closed.reason)); }));
+      call.offs.push(live.onClosed((closed) => {
+        void (endCall.isEnding ? end(call, 'hangup', 'failed', 'voice') : end(call, endReasonOfBackend(closed.reason)));
+      }));
       const attend = attention(call, port);
       call.attend = attend;
       // After the change's other listeners, so what it changed is there to read.
@@ -1251,7 +1261,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       background: '',
       // The group call ended: so does the phone's call, after the group's last snapshot has gone out. Its cap
       // (shortened to the call's 30 minutes) is the call's lifetime cap, as the group call says, to the second.
-      release: (reason) => { queueMicrotask(() => { void end(call, reason === 'cap' ? 'lifetime_cap' : 'hangup'); }); },
+      release: (reason) => { queueMicrotask(() => { void (reason === 'cap' ? end(call, 'lifetime_cap') : end(call, 'hangup', 'failed', 'group')); }); },
     };
   }
 
@@ -1452,7 +1462,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (!v || !hasKeys(v, ['sessionId']) || !isSessionId(v.sessionId)) return voiceBrokerRefusal('bad_request');
     const call = liveCallFor(caller, v.sessionId);
     if (!call) return voiceBrokerRefusal('session_gone');
-    await end(call, 'hangup');
+    await end(call, 'hangup', 'failed', 'caller');
     return { status: 200, body: { ended: true } };
   }
 
