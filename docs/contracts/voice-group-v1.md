@@ -331,8 +331,13 @@ Meaning changes, no shape change:
     - one word of a longer name counts when the other participant's name
       doesn't share it, it has 3+ letters and isn't generic (macbook, pro,
       mac, imac, pc, computer, laptop, desktop, dispatcher, the, and, for).
-    The earliest named wins; at the same place the longest name wins ("Atlas
-    Mini" over "Atlas", "Atlas 2" over "Atlas"). A name STANDS across pauses, new speech starts
+    Who is named, in order: a name that STARTS the words ("Atlas, tell Nova
+    …", "Atlas, send the notes to Nova"); else a name at the very END set
+    off by a comma ("delete the branch Atlas made, Nova"); else the earliest
+    name. Without the comma a trailing name is just a later one ("delete the
+    branch Atlas made Nova" is Atlas's: a known limit). At the same place
+    the longest name wins ("Atlas Mini" over "Atlas", "Atlas 2" over
+    "Atlas"). A name STANDS across pauses, new speech starts
     and later words naming no one, until the named participant answers (takes
     the floor), the person names someone else or picks, or it is muted or
     leaves;
@@ -357,12 +362,14 @@ Floor rules (primary only):
   bridge takes the person's words its delegation carries WHEN THE DELEGATION
   ARRIVES (words said later never replace them) and asks the screen, before
   anything is sent, queued or spoken:
-  - the words name someone: only the participant named FIRST (the rule
-    above: earliest, then longest) may act, at once: "Nova, delete the
+  - the words name someone: only the participant so named (the rule above:
+    the opening name, a comma-set closing name, else the earliest; then the
+    longest) may act, at once: "Nova, delete the
     branch Atlas made" is Nova's alone; "Atlas, tell Nova the build is
     green" is Atlas's alone;
-  - the words name no one: a name standing when the delegation arrived (or
-    while it waits) decides the same way; else only the one chosen to answer
+  - the words name no one: a name standing when the delegation arrived, or
+    one the person says while it waits (a late ", Nova"; muted and gone
+    participants count), decides the same way; else only the one chosen to answer
     (`addressedId`: the topic, the last speaker, then call order) acts,
     decided 1.2 s after the person's last words (so a name the scribe
     transcribes late still counts), and at most 10 s after the delegation
@@ -375,6 +382,9 @@ Floor rules (primary only):
   because its model didn't delegate on the first, only the one named first
   acts and the second request is dropped; nothing goes to the wrong
   Dispatcher. The person's remedy is to ask again.
+  Also accepted (fails safe): a request naming no one, followed within the
+  1.2 s settle by words naming another participant (a new request to
+  them), is declined for the first participant. Remedy: ask again.
   A muted or gone participant never sends. A declined delegation is closed
   out at once with a fixed "not for you" tool result, and nothing is sent.
   Others hear, and may use what they hear as context. Approvals stay
