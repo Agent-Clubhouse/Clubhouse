@@ -9,8 +9,10 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { useUIStore } from '../../stores/uiStore';
 import { openDispatcher } from '../dispatcher/dispatcherNav';
+import { rendererLog } from '../../plugins/renderer-logger';
 
 vi.mock('../dispatcher/dispatcherNav', () => ({ openDispatcher: vi.fn() }));
+vi.mock('../../plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
 
 const plan: ImportPlan = {
   id: 'plan', agentId: 'dispatcher', url: 'https://github.com/user/chosen-repo.git',
@@ -297,5 +299,122 @@ describe('repository import polling backoff (#4722, #4700)', () => {
 
     await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
     expect(manage).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('repository import polling while an active import stops changing (#5436)', () => {
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const manage = () => vi.mocked(window.clubhouse.annexClient.projectManagement);
+  const reads = () => manage().mock.calls.filter((call) => call[1] === 'imports').length;
+  let current: ImportStatus;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(rendererLog).mockClear();
+    current = receipt();
+  });
+
+  /** The Settings panel for a paired computer, which answers with `current`. */
+  const panel = async () => {
+    manage().mockImplementation(async (_machine, operation) => operation === 'imports'
+      ? { status: 'completed', computer: 'Studio', imports: [{ ...current }] }
+      : { status: 'completed', computer: 'Studio' });
+    render(<RepositoryImportsPanel machine="host" computer="Studio" />);
+    await act(async () => {});
+  };
+
+  /** Three unchanged reads in: the next one is 15 s away. */
+  const backOff = async () => {
+    await wait(1_000);
+    await wait(5_000);
+    await wait(15_000);
+  };
+
+  /** Exactly one read, `ms` from now and not before. */
+  const nextReadIn = async (ms: number) => {
+    const before = reads();
+    await wait(ms - 1);
+    expect(reads()).toBe(before);
+    await wait(1);
+    expect(reads()).toBe(before + 1);
+  };
+
+  it('backs off from 1 s to 5 s to 15 s, and stays there', async () => {
+    await panel();
+    expect(reads()).toBe(1);
+    await nextReadIn(1_000);
+    await nextReadIn(5_000);
+    await nextReadIn(15_000);
+    await nextReadIn(15_000);
+  });
+
+  it('is capped at 15 s for the closed local launcher, not its 60 s idle rate', async () => {
+    const listImports = vi.mocked(window.clubhouse.project.listImports);
+    listImports.mockResolvedValue({ ok: true, value: [receipt()] });
+    render(<RepositoryImports />);
+    await act(async () => {});
+    await backOff();
+    expect(listImports).toHaveBeenCalledTimes(4);
+    await wait(15_000);
+    expect(listImports).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    ['phase', { phase: 'checking_out' as const }],
+    ['progress', { progress: 13 }],
+    ['update time', { updatedAt: 2 }],
+  ])('returns to 1 s when the %s changes', async (_name, change) => {
+    await panel();
+    await backOff();
+    current = receipt(change);
+    await nextReadIn(15_000);
+    await nextReadIn(1_000);
+    await nextReadIn(5_000);
+  });
+
+  it('goes to the idle rate once a retired receipt is no longer active', async () => {
+    await panel();
+    await backOff();
+    current = receipt({ retirement: { id: 'r', importId: 'owned-import', agentId: plan.agentId, destination: plan.destination,
+      outcome: { phase: 'interrupted' }, reviewedAt: 1, phase: 'completed' } });
+    await nextReadIn(15_000);
+    await nextReadIn(15_000);
+  });
+
+  it('reads at once on a manual refresh and follows closely again', async () => {
+    const listImports = vi.mocked(window.clubhouse.project.listImports);
+    listImports.mockResolvedValue({ ok: true, value: [receipt()] });
+    render(<RepositoryImports />);
+    await act(async () => {});
+    await backOff();
+    fireEvent.click(screen.getByTestId('repository-imports-open'));
+    await act(async () => {});
+    expect(listImports).toHaveBeenCalledTimes(5);
+    await wait(999);
+    expect(listImports).toHaveBeenCalledTimes(5);
+    await wait(1);
+    expect(listImports).toHaveBeenCalledTimes(6);
+  });
+
+  it('reads at once after a cancellation and follows closely again', async () => {
+    await panel();
+    await backOff();
+    const before = reads();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel this import' }));
+    await act(async () => {});
+    expect(reads()).toBe(before + 1);
+    await nextReadIn(1_000);
+    await nextReadIn(5_000);
+  });
+
+  it('logs once, with no receipt details, after 11 minutes without a change', async () => {
+    await panel();
+    await wait(10 * 60_000);
+    expect(rendererLog).not.toHaveBeenCalled();
+    await wait(2 * 60_000);
+    expect(rendererLog).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(rendererLog).mock.calls[0]).toEqual(['core:project', 'warn', 'An active repository import has not changed for a long time']);
+    await wait(20 * 60_000);
+    expect(rendererLog).toHaveBeenCalledTimes(1);
   });
 });
