@@ -4,10 +4,18 @@
  */
 import type { GroupCallEndReason } from '../../../../../shared/voice-group';
 import type { GroupErrorCode, GroupStatus, GroupUnavailableReason } from './group-contract';
+import type { GroupLegSetupFailure } from './group-leg-media';
 
 export const NOBODY_TO_ADD = 'No one can be added right now. A Dispatcher can join when its computer is paired, has group voice calls turned on and has voice set up.';
 export const CANDIDATES_FAILED = "Couldn't check who can join. Try again.";
-export const ADD_MIC_FAILED = "The microphone couldn't start, so no one was added. Your call goes on.";
+/** Why a new leg couldn't be set up in this window. Nothing was sent to anyone. */
+export const ADD_SETUP_FAILED: Record<GroupLegSetupFailure, string> = {
+  microphone: "The microphone couldn't start, so no one was added. Your call goes on.",
+  data_channel: "This window couldn't open the voice data channel, so no one was added. Your call goes on.",
+  connection: "The voice connection couldn't be set up, so no one was added. Your call goes on.",
+};
+/** Main answered an Add without saying which leg is this call, so everything was ended. */
+export const ADD_UNSAFE_ENDED = "Adding them didn't work, so the call was ended.";
 export const CALL_NOT_UPDATING = "The call's status isn't updating.";
 
 const REFUSED: Record<GroupErrorCode, string> = {
@@ -69,6 +77,7 @@ export const GROUP_ENDED_WORDS: Record<GroupCallEndReason, string | null> = {
   stopped: null,
   cap: 'The call reached its time limit.',
   backend: 'The call ended.',
-  turned_off: 'Group voice calls were turned off.',
+  // Main gives this reason for the Dispatcher stopping too.
+  turned_off: 'The call ended because voice, group calls or the Dispatcher was turned off.',
   failed: 'The call lost its connection.',
 };

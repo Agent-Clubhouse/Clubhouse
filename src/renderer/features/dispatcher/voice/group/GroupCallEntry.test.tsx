@@ -402,6 +402,66 @@ describe('empty, refused and failed', () => {
     expect(bridge.endAll).not.toHaveBeenCalled();
   });
 
+  it('names the setup step that failed, and blames the microphone only when it did', async () => {
+    await call();
+    await openConfirm();
+    getUserMedia.mockRejectedValueOnce(new Error('raw detail'));
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    expect(await screen.findByRole('alert')).toHaveTextContent("The microphone couldn't start");
+    bridge.prepareMedia.mockImplementationOnce(async () => ({ ok: true, value: { dataChannel: { portId: 'p1', label: 'events' } } }));
+    fireEvent.click(await screen.findByTestId('group-call-candidate'));
+    fireEvent.click(await screen.findByTestId('group-call-start'));
+    expect(await screen.findByText(/couldn't open the voice data channel/)).toBeInTheDocument();
+    vi.stubGlobal('RTCPeerConnection', class extends FakePeer {
+      constructor() { super(); peers.push(this); this.createOffer.mockRejectedValue(new Error('raw detail')); }
+    });
+    fireEvent.click(await screen.findByTestId('group-call-candidate'));
+    fireEvent.click(await screen.findByTestId('group-call-start'));
+    expect(await screen.findByText(/The voice connection couldn't be set up/)).toBeInTheDocument();
+    expect(screen.queryByText(/microphone couldn't start|raw detail/)).toBeNull();
+    expect(bridge.add).not.toHaveBeenCalled();
+  });
+
+  it('ends everything when main answers an add without naming the leg that was this call', async () => {
+    bridge.add.mockImplementation(async () => ({
+      ok: true as const,
+      value: { callId: 'live_1', legs: [{ id: 'leg-a', hostId: 'this-computer' }, { id: 'leg-b', hostId: 'peer:laptop', answerSdp: FAKE_ANSWER }] },
+    }));
+    await call();
+    await openConfirm();
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    await waitFor(() => expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent("Adding them didn't work, so the call was ended."));
+    expect(group()).toBeNull();
+    expect(bridge.endAll).toHaveBeenCalled();
+    expect(stopSession).toHaveBeenCalledWith('live_1');
+    expect(streams).toHaveLength(2);
+    expect(streams.every((s) => s.tracks.every((t) => t.readyState === 'ended'))).toBe(true);
+    expect(peers.every((p) => p.close.mock.calls.length > 0)).toBe(true);
+    expect(useVoiceCallStore.getState().grouped).toBe(false);
+  });
+
+  it('opens the new leg\'s microphone silent, and it stays so until main\'s picture routes it', async () => {
+    let atOffer: boolean | undefined;
+    bridge.add.mockImplementation(async () => { atOffer = novaTrack().enabled; return started(); });
+    bridge.getSnapshot.mockImplementation(async () => null);
+    await call();
+    await openConfirm();
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    await waitFor(() => expect(peers[1]?.setRemoteDescription).toHaveBeenCalled());
+    expect(atOffer).toBe(false);
+    expect(novaTrack().enabled).toBe(false);
+    push(snapshot(1, 'listening', { addressedId: 'leg-b' }));
+    expect(novaTrack().enabled).toBe(true);
+  });
+
+  it('silences a leg the picture no longer lists', async () => {
+    await upgrade();
+    push(snapshot(2, 'listening', { addressedId: 'leg-b' }));
+    expect(novaTrack().enabled).toBe(true);
+    push(snapshot(3, 'waiting', { participants: [snapshot(3).participants[0]], addressedId: 'leg-b' }));
+    expect(novaTrack().enabled).toBe(false);
+  });
+
   it('hanging up while the add is in flight ends both what was and what main made', async () => {
     let answer: (v: ReturnType<typeof started>) => void = () => undefined;
     bridge.add.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
@@ -415,5 +475,65 @@ describe('empty, refused and failed', () => {
     expect(bridge.endAll).toHaveBeenCalled();
     expect(group()).toBeNull();
     expect(streams.every((s) => s.tracks.every((t) => t.readyState === 'ended'))).toBe(true);
+  });
+});
+
+describe('the Dispatcher stopping', () => {
+  const stopDispatcher = () => act(() => {
+    useAgentStore.setState((s) => ({ agents: { ...s.agents, [CHAT]: { ...s.agents[CHAT], status: 'sleeping' } } }));
+  });
+  const allMicsEnded = () => streams.every((s) => s.tracks.every((t) => t.readyState === 'ended'));
+
+  it('mid group call ends it for everyone, with every microphone', async () => {
+    await upgrade();
+    stopDispatcher();
+    expect(bridge.endAll).toHaveBeenCalledTimes(1);
+    expect(allMicsEnded()).toBe(true);
+    expect(peers.every((p) => p.close.mock.calls.length > 0)).toBe(true);
+    expect(group()).toBeNull();
+    expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent('Voice ended because the Dispatcher stopped.');
+    // Main ending it too, later, changes nothing.
+    push(snapshot(2, 'ended', { state: 'ended', endReason: 'turned_off' }));
+    expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent('Voice ended because the Dispatcher stopped.');
+    expect(bridge.endAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('after main already ended the group call is nothing to do', async () => {
+    await upgrade();
+    push(snapshot(2, 'ended', { state: 'ended', endReason: 'turned_off' }));
+    stopDispatcher();
+    expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent('voice, group calls or the Dispatcher was turned off');
+    expect(bridge.endAll).not.toHaveBeenCalled();
+    expect(allMicsEnded()).toBe(true);
+  });
+
+  it('still ends it when this computer\'s own leg has already left', async () => {
+    await upgrade();
+    act(() => { peers[0].fail(); });
+    stopDispatcher();
+    expect(bridge.endAll).toHaveBeenCalled();
+    expect(allMicsEnded()).toBe(true);
+  });
+
+  it('while an agent is being added stops the session and what main made', async () => {
+    let answer: (v: ReturnType<typeof started>) => void = () => undefined;
+    bridge.add.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await call();
+    await openConfirm();
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    await waitFor(() => expect(bridge.add).toHaveBeenCalled());
+    stopDispatcher();
+    expect(stopSession).toHaveBeenCalledWith('live_1');
+    await act(async () => { answer(started()); });
+    expect(bridge.endAll).toHaveBeenCalled();
+    expect(allMicsEnded()).toBe(true);
+  });
+
+  it('voice being turned off ends the group call here too', async () => {
+    await upgrade();
+    flags[VOICE_DISPATCHER_FLAG] = false;
+    act(() => { for (const l of [...flagListeners]) l(false); });
+    expect(bridge.endAll).toHaveBeenCalled();
+    expect(allMicsEnded()).toBe(true);
   });
 });

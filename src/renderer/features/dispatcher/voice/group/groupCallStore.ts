@@ -16,10 +16,10 @@ import {
   GROUP_SNAPSHOT_STALE_MS, LOCAL_GROUP_HOST_ID, groupBridge as bridge,
   type GroupConsent, type GroupHosts, type GroupParticipant, type GroupResult, type GroupSnapshot, type GroupStatus,
 } from './group-contract';
-import { openGroupLegMedia, type GroupLegMedia } from './group-leg-media';
+import { GroupLegSetupError, openGroupLegMedia, type GroupLegMedia } from './group-leg-media';
 import { groupMediaRoutes } from './group-media-route';
 import {
-  ADD_MIC_FAILED, CANDIDATES_FAILED, GROUP_ENDED_WORDS, couldNotJoinWords, joinedWords, leftWords, lostWords, refusalWords,
+  ADD_SETUP_FAILED, ADD_UNSAFE_ENDED, CANDIDATES_FAILED, GROUP_ENDED_WORDS, couldNotJoinWords, joinedWords, leftWords, lostWords, refusalWords,
 } from './group-words';
 
 /** How long a "joined" or "left" notice stays. */
@@ -182,10 +182,10 @@ async function confirmAdd(): Promise<void> {
       onStream: () => { if (legId) streamArrived(legId); },
       onLost: () => { if (legId) lost(legId); },
     });
-  } catch {
+  } catch (err) {
     // telemetry-exempt: nothing was sent; the person is told in the panel.
     cancelPrepared();
-    giveUp(ADD_MIC_FAILED);
+    giveUp(ADD_SETUP_FAILED[err instanceof GroupLegSetupError ? err.failure : 'connection']);
     return;
   }
   if (abandoned()) { media.close(); cancelPrepared(); return; }
@@ -210,9 +210,18 @@ async function confirmAdd(): Promise<void> {
 
   const leg = started.value.legs.find((l) => l.hostId === hostId);
   if (starting) {
-    const adopted = started.value.legs.find((l) => l.adopted);
     offEarly?.();
-    enter(started.value.callId, adopted?.id ?? null);
+    const adopted = started.value.legs.find((l) => l.adopted);
+    if (!adopted) {
+      // Which session is this window's call is unknown: nothing may keep the microphone. End it all.
+      media.close();
+      void Promise.resolve(bridge().endAll()).catch((): void => undefined);
+      own.notJoiningGroup();
+      set({ add: CLOSED });
+      own.stop(ADD_UNSAFE_ENDED);
+      return;
+    }
+    enter(started.value.callId, adopted.id);
   }
   if (!call) { media.close(); return; }
   set({ add: CLOSED });
@@ -243,22 +252,21 @@ function lost(legId: string): void {
 }
 
 /** The call is a group call now. */
-function enter(callId: string, adoptedId: string | null): void {
+function enter(callId: string, adoptedId: string): void {
   const current: Call = {
     callId, adoptedId, media: new Map(), statuses: new Map(), joined: new Set(), said: new Set(), staleTimer: null, drain: null, off: () => undefined,
   };
   // This computer's Dispatcher was on the call already: it doesn't "join".
-  if (adoptedId) {
-    current.statuses.set(adoptedId, 'listening');
-    current.joined.add(adoptedId);
-  }
+  current.statuses.set(adoptedId, 'listening');
+  current.joined.add(adoptedId);
   call = current;
   voiceCall.enterGroup({
     hangUp: () => finish(null, true),
     setMuted: () => route(),
+    stop: (message) => finish(message, true),
     dispose: () => finish(null, true),
   });
-  if (adoptedId) hostedVoiceCall()?.joinedGroup(() => lost(adoptedId));
+  hostedVoiceCall()?.joinedGroup(() => lost(adoptedId));
   current.off = bridge().onSnapshot(apply);
   heardFrom(current);
 }
@@ -343,6 +351,10 @@ function route(): void {
     const stream = streamOf(c, p.id);
     if (stream) streams[p.id] = stream;
   }
+  // A leg held here that the snapshot doesn't list is sent nothing and not heard.
+  const silent = { sendMic: false, play: false };
+  for (const [legId, media] of c.media) if (!routes[legId]) media.setRoute(silent);
+  if (c.adoptedId && !routes[c.adoptedId]) hostedVoiceCall()?.setGroupRoute(false, false);
   const before = get().streams;
   if (Object.keys(streams).length !== Object.keys(before).length || Object.entries(streams).some(([id, s]) => before[id] !== s)) {
     set({ streams });
@@ -377,7 +389,8 @@ function finish(message: string | null, tellMain: boolean): void {
   stopWatching(c);
   if (tellMain) void Promise.resolve(bridge().endAll()).catch((): void => undefined);
   for (const media of c.media.values()) media.close();
-  if (c.adoptedId) hostedVoiceCall()?.leaveGroup();
+  // Whatever the legs said, the window's own call lets its microphone go (nothing to do if it already has).
+  hostedVoiceCall()?.leaveGroup();
   set({ ...INITIAL });
   voiceCall.groupEnded(message);
 }

@@ -22,6 +22,16 @@ export interface GroupLegMedia {
   close(): void;
 }
 
+export type GroupLegSetupFailure = 'microphone' | 'data_channel' | 'connection';
+
+/** Setting up a leg's media failed at this step. Carries no system error text. */
+export class GroupLegSetupError extends Error {
+  constructor(readonly failure: GroupLegSetupFailure) {
+    super(`group leg setup failed: ${failure}`);
+    this.name = 'GroupLegSetupError';
+  }
+}
+
 export interface GroupLegEvents {
   /** The participant's voice arrived. */
   onStream(): void;
@@ -62,11 +72,15 @@ export async function openGroupLegMedia(prep: GroupCallMediaPrep, events: GroupL
     closePort();
   };
 
+  /** The step under way, so a failure is told as what it was. */
+  let step: GroupLegSetupFailure = 'data_channel';
   try {
     if (port && !deps.dataPort) throw new Error('no data port in this window');
+    step = 'microphone';
     mic = await deps.getUserMedia(VOICE_MIC_CONSTRAINTS);
     for (const track of mic.getAudioTracks()) track.enabled = false;
     player.muted = true;
+    step = 'connection';
     peer = deps.createPeer();
     peer.ontrack = (event) => {
       remote = event.streams[0] ?? null;
@@ -76,6 +90,7 @@ export async function openGroupLegMedia(prep: GroupCallMediaPrep, events: GroupL
     peer.onconnectionstatechange = () => { if (peer?.connectionState === 'failed') lost(); };
     for (const track of mic.getAudioTracks()) peer.addTrack(track, mic);
     if (port && deps.dataPort) {
+      step = 'data_channel';
       relay = relayVoiceDataChannel(peer, port.portId, port.label, deps.dataPort, {
         current: () => !closed,
         fail: lost,
@@ -83,6 +98,7 @@ export async function openGroupLegMedia(prep: GroupCallMediaPrep, events: GroupL
         closedByMain: close,
       });
     }
+    step = 'connection';
     await peer.setLocalDescription(await peer.createOffer());
     const sdp = peer.localDescription?.sdp;
     if (!sdp) throw new Error('no offer');
@@ -101,9 +117,9 @@ export async function openGroupLegMedia(prep: GroupCallMediaPrep, events: GroupL
       stream: () => remote,
       close,
     };
-  } catch (err) {
-    // telemetry-exempt: nothing is left open; the caller tells the person in plain words.
+  } catch {
+    // telemetry-exempt: nothing is left open; the caller tells the person which step failed, in plain words.
     close();
-    throw err;
+    throw new GroupLegSetupError(step);
   }
 }

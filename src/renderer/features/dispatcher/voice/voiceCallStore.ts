@@ -93,7 +93,9 @@ let hungUp = false;
 export interface GroupCallHooks {
   hangUp(): void;
   setMuted(muted: boolean): void;
-  /** The window's call is going away (voice off, the shell unmounting). */
+  /** End the call for everyone and say why: the Dispatcher stopped, or voice was turned off. */
+  stop(message: string): void;
+  /** The window's call is going away (the shell unmounting). */
   dispose(): void;
 }
 let group: GroupCallHooks | null = null;
@@ -273,13 +275,17 @@ export const voiceCall = {
   },
   /** Voice was turned off while a call was on: end it and say so. */
   turnedOff(): void {
-    // A group call is ended by main when voice is turned off, and says so itself.
-    if (!owner || group || owner.call.getState().phase === 'idle') return;
+    if (!owner) return;
+    // Main ends a group call too; whichever gets there first, the other finds nothing to end.
+    if (group) { group.stop(TURNED_OFF); return; }
+    if (owner.call.getState().phase === 'idle') return;
     owner.call.stop(TURNED_OFF);
   },
   /** The Dispatcher chat stopped outside a settings save: end the call and say why. */
   dispatcherStopped(): void {
-    if (!owner || group || owner.call.getState().phase === 'idle') return;
+    if (!owner) return;
+    if (group) { group.stop(DISPATCHER_STOPPED); return; }
+    if (owner.call.getState().phase === 'idle') return;
     owner.call.stop(DISPATCHER_STOPPED);
   },
   /** Back to the chat; the call goes on, in the pill. */
