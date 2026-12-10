@@ -21,7 +21,6 @@ import * as agentConfigModule from './agent-config';
 import * as managedAgentService from './managed-agents';
 import * as projectStore from './project-store';
 import { currentSettingsOrigin } from './settings-audit';
-import { resetAllSettingsStoresForTests } from './settings-store';
 import { TEST_CONTROLLER, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
 
 const { suiteCredentials, request, startAndPair, asUnpaired } = createAnnexServerTestHarness({
