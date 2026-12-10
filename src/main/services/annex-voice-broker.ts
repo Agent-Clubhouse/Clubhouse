@@ -996,7 +996,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // A group leg can't hang the call up by voice: the person ends it on the hosting computer.
       call.bridge = createBridge(
         live, port, liveBackend, call.group ? () => false : (id, request) => endCall.delegated(id, request),
-        call.group ? (id) => askHost(call, live, id) : undefined,
+        call.group ? (id, words) => askHost(call, live, id, words.length) : undefined,
       );
       // An ended leg's waiting delegations are declined (nothing is said: the session is gone).
       call.offs.push(() => { for (const decide of [...call.verdicts.values()]) decide(false); });
@@ -1064,7 +1064,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
    * VOICE_BROKER_GROUP_DELEGATION_WAIT_MS to answer; no answer, too many
    * waiting, or the call ending is a no. A no closes the delegation at once.
    */
-  function askHost(call: Call, session: VoiceBackendSession, delegationId: string): Promise<boolean> {
+  function askHost(call: Call, session: VoiceBackendSession, delegationId: string, heardChars: number): Promise<boolean> {
     const decline = (): false => {
       // An ended call says nothing: its session is closing.
       if (call.state === 'live' && !session.isClosed) {
@@ -1093,7 +1093,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         resolve(proceed && call.state === 'live' ? true : decline());
       }
       call.verdicts.set(delegationId, decide);
-      send(call, { type: 'voice.group.delegation', sessionId: call.id, delegationId });
+      send(call, { type: 'voice.group.delegation', sessionId: call.id, delegationId, heardChars });
     });
   }
 

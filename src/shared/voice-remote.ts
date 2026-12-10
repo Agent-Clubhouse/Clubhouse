@@ -124,7 +124,8 @@ export type RemoteVoiceEvent =
   /** Something waits on the person on the host, or cleared when resolved/cancelled/stopped (#5270). */
   | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string }
   /** A group leg's Dispatcher was asked to act: this computer (hosting the group call) answers whether it may. */
-  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string };
+  /** `heardChars`: the length of the words that leg's bridge judged; absent from an older computer (then a no). */
+  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string; heardChars?: number };
 
 export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention', 'voice.group.delegation'] as const;
 export type RemoteVoiceEventType = (typeof REMOTE_VOICE_EVENT_TYPES)[number];
@@ -161,7 +162,12 @@ export function parseRemoteVoiceEvent(type: unknown, payload: unknown): RemoteVo
         ? { type, sessionId, kind: p.kind, agentId: p.agentId }
         : null;
     case 'voice.group.delegation':
-      return isSafeRemoteVoiceId(p.delegationId) ? { type, sessionId, delegationId: p.delegationId } : null;
+      if (!isSafeRemoteVoiceId(p.delegationId)) return null;
+      // Kept only as a whole count in range; anything else is left out, and a delegation without one is a no here.
+      return {
+        type, sessionId, delegationId: p.delegationId,
+        ...(typeof p.heardChars === 'number' && Number.isInteger(p.heardChars) && p.heardChars >= 0 && p.heardChars <= 10_000_000 && { heardChars: p.heardChars }),
+      };
   }
   return null;
 }

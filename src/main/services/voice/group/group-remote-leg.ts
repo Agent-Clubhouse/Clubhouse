@@ -242,8 +242,9 @@ export class RemoteLegSession implements VoiceBackendSession {
         if (!screen) return;
         const sessionId = this.sessionId;
         const answer = (proceed: boolean): void => { if (!this.closed) void this.port.answerDelegation(sessionId, event.delegationId, proceed); };
-        // Words that lost their start may have lost a name, or be judged on other words than that computer's: no (the person asks again).
-        if (cut) { answer(false); return; }
+        // Words that lost their start, or that aren't the words that computer judged (a lost or cut transcript frame,
+        // or no count from it), may have lost a name: no (the person asks again).
+        if (cut || event.heardChars !== words.length) { answer(false); return; }
         const verdict = screen(event.delegationId, words);
         if (typeof verdict === 'boolean') answer(verdict);
         else void verdict.then(answer, () => answer(false));

@@ -325,9 +325,13 @@ export type VoiceBrokerEvent =
    * A group leg (#5189 ruling 6, voice-group-v1 §11): its Dispatcher was asked
    * to act. The hosting computer judges whether this participant is the one
    * the person asked, and answers POST …/session/{id}/group/delegation within
-   * VOICE_BROKER_GROUP_DELEGATION_WAIT_MS; no answer is a no. Ids only.
+   * VOICE_BROKER_GROUP_DELEGATION_WAIT_MS; no answer is a no. Ids only, and
+   * `heardChars`: how many characters (UTF-16 units) the words this leg's
+   * bridge judged have, never the words. The hosting computer rebuilt them
+   * from this leg's voice.transcript events; a different count (a lost frame,
+   * a cut delta), or none, is a no there.
    */
-  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string };
+  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string; heardChars: number };
 
 /** Why a Dispatcher can't take a call from this caller right now. Advisory. */
 export const VOICE_BROKER_UNAVAILABLE_REASONS = [

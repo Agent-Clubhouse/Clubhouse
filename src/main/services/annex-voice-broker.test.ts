@@ -2370,7 +2370,8 @@ describe('a group leg asks the hosting computer before its Dispatcher acts (#518
   it('the hosting computer is told the ids only, and its yes lets the delegation go', async () => {
     const { env, sessionId, screen, s } = await leg();
     const pending = screen('call_1', 'nova delete that branch');
-    expect(asked(env)).toEqual([{ type: 'voice.group.delegation', sessionId, delegationId: 'call_1' }]);
+    // Ids and the judged words' length only, never the words.
+    expect(asked(env)).toEqual([{ type: 'voice.group.delegation', sessionId, delegationId: 'call_1', heardChars: 'nova delete that branch'.length }]);
     expect(JSON.stringify(env.events)).not.toContain('delete that branch');
     expect(await verdict(env, sessionId, { delegationId: 'call_1', proceed: true })).toEqual({ status: 200, body: { applied: true } });
     await expect(pending).resolves.toBe(true);
@@ -2441,7 +2442,8 @@ describe('a group leg asks the hosting computer before its Dispatcher acts (#518
     s.delegate('call_1');
     s.hear(' Thanks.');
     await flush();
-    expect(asked(env)).toEqual([{ type: 'voice.group.delegation', sessionId, delegationId: 'call_1' }]);
+    // The real bridge: the words it judged are those heard since the last delegation, trimmed.
+    expect(asked(env)).toEqual([{ type: 'voice.group.delegation', sessionId, delegationId: 'call_1', heardChars: 'Nova, check the build.'.length }]);
     expect(env.port.port.sendVoiceMessage).not.toHaveBeenCalled();
     await verdict(env, sessionId, { delegationId: 'call_1', proceed: true });
     await flush();
