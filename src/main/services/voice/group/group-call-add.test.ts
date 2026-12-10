@@ -615,6 +615,25 @@ describe('review of #5405, item 1: the call ends after a quiet period (contract 
     await t.call.endAll();
     expect(quiet()).toHaveLength(0);
   });
+
+  it('§9h: a one-leg group (the added leg ended) stays a group: same call, quiet end, and Add again', async () => {
+    const { t, one, quiet } = await inCall();
+    const callId = t.last().callId;
+    const peer = t.last().participants[1].id;
+    await t.call.endLeg(peer);
+    expect(t.last()).toMatchObject({ state: 'active', callId });
+    expect(one.isClosed).toBe(false);
+    // Add again, on the same call.
+    t.remote.answerWith({ ok: true, sessionId: 'vb_2', answerSdp: 'v=0 answer remote 2', expiresAt: '2030-01-01T00:00:00Z' });
+    const again = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer again'));
+    expect(again.callId).toBe(callId);
+    await t.call.endLeg(again.legs.find((l) => l.hostId !== GROUP_LOCAL_HOST_ID)!.id);
+    expect(quiet()).toHaveLength(1);
+    t.fire(QUIET);
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'idle', callId });
+    expect(one.isClosed).toBe(true);
+  });
 });
 
 describe('review of #5405: the handover, re-instruction and mutation-pass pins', () => {
@@ -647,7 +666,7 @@ describe('review of #5405: the handover, re-instruction and mutation-pass pins',
     const one = await t.startOneToOne();
     const consent = t.call.prepareAdd(PEER);
     const start = t.remote.port.start as unknown as ReturnType<typeof vi.fn>;
-    const real = start.getMockImplementation()!;
+    const real = start.getMockImplementation() as (...args: unknown[]) => Promise<unknown>;
     start.mockImplementationOnce(async (...args: unknown[]) => { enabled = false; return real(...args); });
     await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'off' });
     expect(t.adopt).not.toHaveBeenCalled();
@@ -659,7 +678,7 @@ describe('review of #5405: the handover, re-instruction and mutation-pass pins',
   it('item 2: the adopted 1:1 session is given the group rules where its provider can change them', async () => {
     const t = setup();
     const one = await t.startOneToOne();
-    const update = vi.fn(() => true);
+    const update = vi.fn((_text: string) => true);
     (one as unknown as { updateInstructions: (text: string) => boolean }).updateInstructions = update;
     await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
     expect(update).toHaveBeenCalledTimes(1);
