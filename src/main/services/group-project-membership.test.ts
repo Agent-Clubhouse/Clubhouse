@@ -86,7 +86,7 @@ import { initGroupProjectLifecycle, _resetLifecycleForTesting } from './group-pr
 import { roleModeOf, setGroupProjectRole } from './group-project-roles';
 import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 import {
-  _resetMembershipForTesting, _setMembershipBaselineForTesting, _whenMembershipMigrationIdleForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
+  _resetMembershipForTesting, _setMembershipBaselineForTesting, _whenMembershipIdleForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
   GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, releaseCreationMembershipBindings, releaseMembershipBindings, onMembershipChanged, setAutomaticMembership, confirmUnlinkedMembers, quickMemberName, memberPolicyKey, reconcileMembership, recordMemberDisabledTools, savedMemberDisabledTools, watchGroupProjectMembership,
 } from './group-project-membership';
 
@@ -592,7 +592,7 @@ describe('migration', () => {
   });
 });
 
-describe('waiting for the startup migration (#5398)', () => {
+describe('waiting for pending membership writes (#5398)', () => {
   const held = () => {
     let release!: () => void;
     let fail!: (error: Error) => void;
@@ -600,6 +600,13 @@ describe('waiting for the startup migration (#5398)', () => {
     return { promise, release, fail };
   };
   const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  /** Watch membership; `change` is a project change, which only arms the 250 ms reconcile timer. */
+  const watching = () => {
+    let change!: () => void;
+    vi.mocked(projectStore.onProjectsChanged).mockImplementationOnce((listener) => { change = listener as () => void; return () => undefined; });
+    const stop = watchGroupProjectMembership();
+    return { change, stop };
+  };
 
   beforeEach(async () => {
     groupProjectRegistry._setForTesting(gp('gp_idle'));
@@ -617,7 +624,7 @@ describe('waiting for the startup migration (#5398)', () => {
     membershipBindingSource.afterRebuild!(true);
     await vi.waitFor(() => expect(reserve).toHaveBeenCalled());
     let idle = false;
-    const waiting = _whenMembershipMigrationIdleForTesting().then(() => { idle = true; });
+    const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
     await turn();
     expect(idle).toBe(false);
     expect(await seq()).toBe(before);
@@ -635,7 +642,7 @@ describe('waiting for the startup migration (#5398)', () => {
     membershipBindingSource.afterRebuild!(true);
     await vi.waitFor(() => expect(calls).toBe(1));
     let idle = false;
-    const waiting = _whenMembershipMigrationIdleForTesting().then(() => { idle = true; });
+    const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
     _setMembershipBaselineForTesting(new Map(), false);
     membershipBindingSource.afterRebuild!(true);
     await vi.waitFor(() => expect(calls).toBe(2));
@@ -646,6 +653,51 @@ describe('waiting for the startup migration (#5398)', () => {
     gates[1].release();
     await waiting;
     expect(idle).toBe(true);
+  });
+
+  it('waits for the write of a reconcile the watch timer started', async () => {
+    const internals = groupProjectHost as unknown as { reserveSeq: (...args: unknown[]) => Promise<number> };
+    const original = internals.reserveSeq.bind(internals);
+    const gate = held();
+    const seq = async (): Promise<number> => JSON.parse(await fsp.readFile(hostStatePath('gp_idle'), 'utf-8')).seq;
+    const before = await seq();
+    const reserve = vi.spyOn(internals, 'reserveSeq').mockImplementation(async (...args) => { await gate.promise; return original(...args); });
+    const watch = watching();
+    try {
+      watch.change();
+      await vi.waitFor(() => expect(reserve).toHaveBeenCalled(), { timeout: 2000 });
+      let idle = false;
+      const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
+      await turn();
+      expect(idle).toBe(false);
+      expect(await seq()).toBe(before);
+      gate.release();
+      await waiting;
+      expect(await seq()).toBeGreaterThan(before);
+    } finally { watch.stop(); }
+  });
+
+  it('also waits for a watch reconcile started while it was waiting', async () => {
+    const list = groupProjectHost.list.bind(groupProjectHost);
+    const gates = [held(), held()];
+    let calls = 0;
+    vi.spyOn(groupProjectHost, 'list').mockImplementation(async () => { await gates[calls++]?.promise; return list(); });
+    vi.mocked(appLog).mockClear();
+    membershipBindingSource.afterRebuild!(true);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    let idle = false;
+    const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
+    const watch = watching();
+    try {
+      watch.change();
+      await vi.waitFor(() => expect(calls).toBe(2), { timeout: 2000 });
+      gates[0].fail(new Error('migration ends first'));
+      await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith('core:group-project', 'warn', expect.stringContaining('migration deferred'), expect.anything()));
+      await turn();
+      expect(idle).toBe(false);
+      gates[1].release();
+      await waiting;
+    } finally { watch.stop(); }
   });
 });
 

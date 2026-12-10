@@ -203,12 +203,12 @@ export function registerCopyToolsSimHooks(): void {
 }
 
 /**
- * Finish what `m` still has to write (#5398): the startup migration first, which
- * nothing else awaits, then the registry and boards it may have changed. Dropping
- * the boards also clears their debounced write timers.
+ * Finish what `m` still has to write (#5398): the startup migration and any running
+ * reconcile first, then the registry and boards they may have changed. Dropping the
+ * boards also clears their debounced write timers. Stop watchers before this.
  */
 async function settle(m: Machine): Promise<void> {
-  await m.membership!._whenMembershipMigrationIdleForTesting();
+  await m.membership!._whenMembershipIdleForTesting();
   await as(m, async () => { await m.host!.groupProjectHost.flushRegistry(); await m.host!.groupProjectHost.flushBoards(); });
   m.bulletin!._resetAllBoardsForTesting();
 }
@@ -232,6 +232,8 @@ export const bindB = () => as(B, async () => {
 });
 /** Every module of B loaded again, so only what is on disk survives. */
 export const restartB = async () => {
+  // A quit ends the watchers; left on, the old modules could write after this.
+  for (const stop of stops.splice(0)) stop();
   await settle(B);
   B.host!.groupProjectHost._resetForTesting();
   B.registry!.groupProjectRegistry._resetForTesting();

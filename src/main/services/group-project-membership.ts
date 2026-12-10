@@ -1357,13 +1357,18 @@ export function _resetMembershipForTesting(): void {
   hadAgents.clear();
 }
 
-/** For tests: resolves once no migration is pending, including one started while waiting. */
-export async function _whenMembershipMigrationIdleForTesting(): Promise<void> {
-  let waited: Promise<unknown>;
+/**
+ * For tests: resolves once no migration or queued reconcile is pending, including
+ * one started while waiting. A watch timer that has not fired is not pending; stop it first.
+ */
+export async function _whenMembershipIdleForTesting(): Promise<void> {
+  let migrations: Promise<unknown>;
+  let reconciles: Promise<unknown>;
   do {
-    waited = migrationRuns;
-    await waited;
-  } while (waited !== migrationRuns);
+    migrations = migrationRuns;
+    reconciles = reconcileChain;
+    await Promise.allSettled([migrations, reconciles]);
+  } while (migrations !== migrationRuns || reconciles !== reconcileChain);
 }
 
 /** For tests: mark the first rebuild done without running one. */
