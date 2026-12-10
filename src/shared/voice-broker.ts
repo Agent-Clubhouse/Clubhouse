@@ -17,7 +17,7 @@
  * only: never SDP, a key, a provider token or a provider's error text.
  */
 import { VOICE_OFFER_MAX_CHARS } from './voice';
-import type { GroupCallSnapshot } from './voice-group';
+import type { GroupCallErrorCode, GroupCallSnapshot } from './voice-group';
 
 /** Longest offer SDP the phone may send. The same limit as the desktop window's. */
 export const VOICE_BROKER_OFFER_MAX_CHARS = VOICE_OFFER_MAX_CHARS;
@@ -233,6 +233,34 @@ export type VoiceBrokerGroupControlAction = (typeof VOICE_BROKER_GROUP_CONTROL_A
 const CONTROL_NEEDS_LEG: ReadonlySet<string> = new Set(['address', 'mute', 'unmute', 'drained', 'media_lost', 'end_leg']);
 
 export interface VoiceBrokerGroupControl { action: VoiceBrokerGroupControlAction; legId?: string }
+
+/**
+ * A group route's refusal from the group call itself (voice-group-v1 §6): a
+ * GROUP_CALL_ERROR_CODES code and its fixed text. Who may ask (pairing, the
+ * session, a malformed body) is refused as on every voice route
+ * (VoiceBrokerRefusal: not_paired, session_gone, bad_request …).
+ */
+export interface VoiceBrokerGroupRefusal {
+  code: GroupCallErrorCode;
+  message: string;
+}
+
+/** A group route's answer. */
+export type VoiceBrokerGroupResult<T> = { status: 200; body: T } | { status: number; body: VoiceBrokerRefusal | VoiceBrokerGroupRefusal };
+
+/** POST …/group/{callId}/control's answer. */
+export interface VoiceBrokerGroupControlAnswer { ok: true }
+
+/** HTTP status for a group refusal. */
+export function voiceBrokerGroupRefusalStatus(code: GroupCallErrorCode): number {
+  switch (code) {
+    case 'not_owner': return 403;
+    case 'bad_media': return 400;
+    case 'unknown_host': return 404;
+    case 'not_active': return 410;
+    default: return 409;
+  }
+}
 
 function exactKeys(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;

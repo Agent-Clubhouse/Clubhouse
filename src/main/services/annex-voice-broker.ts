@@ -70,8 +70,16 @@ import {
   type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
   VOICE_BROKER_DELEGATION_ID, VOICE_BROKER_GROUP_DELEGATION_WAIT_MS, VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX,
   parseVoiceBrokerGroupDelegationVerdict, type VoiceBrokerGroupDelegationAnswer,
+  parseVoiceBrokerGroupAdd, parseVoiceBrokerGroupControl, parseVoiceBrokerGroupPrepareAdd, voiceBrokerGroupRefusalStatus,
+  type VoiceBrokerGroupControlAnswer, type VoiceBrokerGroupRefusal, type VoiceBrokerGroupResult,
 } from '../../shared/voice-broker';
-import { GROUP_CALL_CONTRACT_VERSION } from '../../shared/voice-group';
+import {
+  GROUP_CALL_CONTRACT_VERSION, GROUP_CALL_ERROR_CODES, GROUP_CALL_TRANSCRIPT_MAX,
+  type GroupCallConsentRequest, type GroupCallErrorCode, type GroupCallHosts, type GroupCallSnapshot, type GroupCallStartedView,
+} from '../../shared/voice-group';
+import type { VoiceTranscriptTurn } from '../../shared/voice';
+import { registerVoiceHandover, type VoiceHandoverSource, type VoiceSessionHandover } from './voice/voice-handover';
+import type { GroupPhonePort } from './voice/group/group-phone';
 import { isVoiceGroupCallsEnabled } from './voice/group/group-call-flag';
 import { GROUP_DELEGATION_DECLINED, groupLegInstructions } from './voice/group/group-instructions';
 import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
@@ -216,6 +224,17 @@ export interface AnnexVoiceBrokerDeps {
   newSessionId?: () => string;
   limits?: Partial<VoiceBrokerLimits>;
   log?: typeof appLog;
+  /**
+   * This computer's group call, for a phone that adds a Dispatcher to its call
+   * (voice-group-v1 §6). Production: voice/group/group-phone.ts over the one
+   * coordinator. Without it the group routes answer `off`.
+   */
+  group?: () => GroupPhonePort | null;
+  /**
+   * Where the broker offers its live 1:1 call for a group call to adopt
+   * (voice-handover.ts, as 'phone'); null on dispose. Tests stand in.
+   */
+  registerHandover?: (source: VoiceHandoverSource | null) => void;
 }
 
 export interface AnnexVoiceBroker {
@@ -254,6 +273,16 @@ export interface AnnexVoiceBroker {
    * leg's delegations (ruling 6). Only the caller that started the leg.
    */
   groupDelegation(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerGroupDelegationAnswer>>;
+  /** GET /api/v1/mobile/voice/group/hosts?sessionId=, as body { sessionId }: who the phone can add to its call. */
+  groupHosts(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallHosts>>;
+  /** POST /api/v1/mobile/voice/group/prepare-add { sessionId, hostId }: the confirmation to show. */
+  groupPrepareAdd(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallConsentRequest>>;
+  /** POST /api/v1/mobile/voice/group/add { consentId, offerSdp }: the person confirmed; the new leg's answer. */
+  groupAdd(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallStartedView>>;
+  /** GET /api/v1/mobile/voice/group/{callId}/snapshot, as body { callId }: the whole call (resync pull). */
+  groupSnapshot(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallSnapshot>>;
+  /** POST /api/v1/mobile/voice/group/{callId}/control, as body { callId, control }. */
+  groupControl(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<VoiceBrokerGroupControlAnswer>>;
   /** For status and tests: live session ids. */
   liveSessionIds(): string[];
 }
@@ -303,6 +332,21 @@ interface Call {
   group: boolean;
   /** A group leg's delegations waiting for the hosting computer's verdict (ruling 6), by id. */
   verdicts: Map<string, (proceed: boolean) => void>;
+  /** Its backend's provider id, once live. */
+  providerId: string;
+  /**
+   * This phone's 1:1 call was handed over to this computer's group call
+   * (voice-group-v1 §6): the group call holds its session now. The call stays
+   * live here for the phone's binding and heartbeat, says nothing of its own
+   * (no voice.transcript: the group snapshot is the only transcript, §9i), and
+   * ends with the group call. It can't be resumed.
+   */
+  handedOver: boolean;
+  /** Its turns so far, redacted and bounded, for a group call's catch-up and transcript. */
+  said: VoiceTranscriptTurn[];
+  saidSeq: number;
+  /** After the handover: the group transcript entries last pushed to the phone (id → content), for its deltas (§9a). */
+  groupSent: Map<string, string>;
 }
 
 class Refused extends Error {
@@ -609,6 +653,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     for (const off of call.offs.splice(0)) off();
     call.meter?.stop();
     flushTurn(call);
+    // A handed-over call's group call ends with it (the phone hung up, went quiet, or was revoked).
+    if (call.handedOver) void endGroupOf(call);
     log(NS, 'info', 'Phone voice session ended', { meta: { reason } });
     send(call, { type: 'voice.ended', sessionId: call.id, reason });
     // The one cleanup for every ending: the call log writes the memory page and the summary, then the caller is told.
@@ -762,6 +808,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const text = cutMarked(redact(said.text).trim(), VOICE_BROKER_TURN_MAX_CHARS);
     if (!text) return;
     const turn: VoiceBrokerTranscriptTurn = { at: said.at, speaker: said.speaker, text };
+    call.said.push({ seq: call.saidSeq++, speaker: said.speaker, at: Date.parse(said.at), text });
+    if (call.said.length > GROUP_CALL_TRANSCRIPT_MAX) call.said.splice(0, call.said.length - GROUP_CALL_TRANSCRIPT_MAX);
     call.logged = call.logged.then(() => deps.callLog.append(call.id, turn)).catch(logFailure('Voice call turn not saved'));
   }
 
@@ -807,6 +855,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   function resumable(caller: VoiceBrokerCaller, oldId: string): Call | { code: VoiceBrokerRefusalCode; reason?: VoiceBrokerResumeReason } {
     const old = calls.get(oldId);
     if (!old || old.state === 'starting' || !sameBinding(old.caller, caller)) return { code: 'session_gone' };
+    // Handed over to a group call: the group call has its session; it is never picked up again as a 1:1 call.
+    if (old.handedOver) return { code: 'session_gone' };
     if (old.resumedBy !== null) return { code: 'resume_refused', reason: 'already_resumed' };
     if (old.chainDepth >= limits.resumesPerChain) return { code: 'resume_refused', reason: 'chain_cap' };
     // Past the window (or the chain's lifetime cap), it has expired. An ended call is forgotten after the window too.
@@ -878,6 +928,11 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       logged: Promise.resolve(),
       group: parsed.group !== null,
       verdicts: new Map(),
+      providerId: '',
+      handedOver: false,
+      said: [],
+      saidSeq: 0,
+      groupSent: new Map(),
     };
     if (!isSessionId(call.id) || calls.has(call.id)) return voiceBrokerRefusal('failed');
     // Nothing was awaited since the busy check, so the reservation is free or already the broker's.
@@ -979,6 +1034,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       const port = portFor();
       call.pendingSession = null;
       call.session = live;
+      call.providerId = liveBackend.info.id;
       call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, deps.usage);
       call.meter.start();
       // As on desktop: it can only end this call and speak on the delegation, never send or answer anything.
@@ -1110,6 +1166,256 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const decide = call.verdicts.get(verdict.delegationId);
     decide?.(verdict.proceed);
     return { status: 200, body: { applied: decide !== undefined } };
+  }
+
+  // ---- The phone's group call (voice-group-v1 §6) --------------------------------------------
+
+  /** The phone's live 1:1 call a group call could adopt now: live, not a leg, not saying goodbye, not handed over. */
+  function handoverable(): Call | null {
+    for (const call of calls.values()) {
+      if (call.state === 'live' && !call.group && !call.handedOver && call.session && !call.session.isClosed && !call.endCall?.isEnding) return call;
+    }
+    return null;
+  }
+
+  /** Its words so far, redacted: what was handed to the call log, then the turn still being said. */
+  function turnsOf(call: Call): VoiceTranscriptTurn[] {
+    const turns = [...call.said];
+    const open = call.turn ? cutMarked(redact(call.turn.text).trim(), VOICE_BROKER_TURN_MAX_CHARS) : '';
+    if (call.turn && open) turns.push({ seq: call.saidSeq, speaker: call.turn.speaker, at: Date.parse(call.turn.at), text: open });
+    return turns;
+  }
+
+  /**
+   * The group call adopts this phone call's session (voice-handover.ts). The
+   * broker lets go of the session's events, its bridge and its meter (the
+   * group call meters and bridges this computer's leg itself) and keeps the
+   * call live for the phone's binding, heartbeat and the shared voice slot,
+   * which goes when the group call ends.
+   */
+  async function handOver(sessionId: string): Promise<VoiceSessionHandover | null> {
+    const call = handoverable();
+    if (!call || call.id !== sessionId || !call.session) return null;
+    call.handedOver = true;
+    flushTurn(call);
+    const turns = turnsOf(call);
+    const session = call.session;
+    const bridge = call.bridge;
+    const meter = call.meter;
+    call.bridge = null;
+    call.meter = null;
+    call.endCall = null;
+    call.attend = null;
+    // From here no voice.transcript, voice.mode or voice.attention goes to the phone for this session (§9i),
+    // and the session closing is the group call's to handle.
+    for (const off of call.offs.splice(0)) off();
+    meter?.stop();
+    if (bridge) await bounded(() => bridge.stop(), 'Voice broker bridge stop');
+    if (call.state !== 'live' || session.isClosed) {
+      // It ended while its bridge stopped: nothing is handed over, and it ends as a drop (resumable).
+      call.handedOver = false;
+      await end(call, 'provider_error');
+      return null;
+    }
+    // The group call has the session now: this call's ending never closes it.
+    call.session = null;
+    log(NS, 'info', 'Phone voice session handed over to a group call');
+    return {
+      session,
+      providerId: call.providerId,
+      turns,
+      // A phone call starts with no Dispatcher call background.
+      background: '',
+      // The group call ended: so does the phone's call, after the group's last snapshot has gone out.
+      release: () => { queueMicrotask(() => { void end(call, 'hangup'); }); },
+    };
+  }
+
+  const registerHandover = deps.registerHandover ?? ((source: VoiceHandoverSource | null) => registerVoiceHandover(source, 'phone'));
+  registerHandover({
+    handoverableId: () => handoverable()?.id ?? null,
+    turns: (id) => { const call = handoverable(); return call && call.id === id ? turnsOf(call) : []; },
+    providerId: (id) => { const call = handoverable(); return call && call.id === id ? call.providerId : null; },
+    handOver,
+  });
+
+  /** The group call this handed-over call is in, ended. */
+  async function endGroupOf(call: Call): Promise<void> {
+    const group = deps.group?.() ?? null;
+    if (!group || group.snapshot()?.callId !== call.id) return;
+    await group.endAll().catch((err: unknown) => {
+      // telemetry-exempt: logged by kind; the coordinator's own teardown bound still frees voice.
+      log(NS, 'warn', 'Group call did not end with the phone call', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    });
+  }
+
+  function groupRefusal(code: GroupCallErrorCode, message: string): { status: number; body: VoiceBrokerGroupRefusal } {
+    return { status: voiceBrokerGroupRefusalStatus(code), body: { code, message } };
+  }
+
+  /** A coordinator refusal as its fixed code and text; anything else as `failed`. */
+  function groupRefusalOf(err: unknown): { status: number; body: VoiceBrokerGroupRefusal } {
+    const e = err as { name?: unknown; code?: unknown; message?: unknown } | null;
+    if (e && e.name === 'GroupCallError' && (GROUP_CALL_ERROR_CODES as readonly unknown[]).includes(e.code) && typeof e.message === 'string') {
+      return groupRefusal(e.code as GroupCallErrorCode, e.message.slice(0, 200));
+    }
+    log(NS, 'warn', 'Phone group call request failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    return groupRefusal('failed', 'The group call could not do that.');
+  }
+
+  const GROUP_OFF = (): { status: number; body: VoiceBrokerGroupRefusal } => groupRefusal('off', 'Group calls are off on this computer.');
+
+  /** The group call the phone may use now, or why not. */
+  function groupFor(): GroupPhonePort | { status: number; body: VoiceBrokerGroupRefusal } {
+    const group = deps.group?.() ?? null;
+    return group && groupCallsAllowed() ? group : GROUP_OFF();
+  }
+
+  /** The group call this handed-over call is, while it is on. */
+  function activeGroupOf(call: Call, group: GroupPhonePort): GroupCallSnapshot | null {
+    const snapshot = group.snapshot();
+    return call.handedOver && snapshot && snapshot.callId === call.id && snapshot.state === 'active' ? snapshot : null;
+  }
+
+  /** The pending phone Add confirmation: whose it is, and for which call. One at a time, like the coordinator's. */
+  let phoneConsent: { id: string; caller: VoiceBrokerCaller; callId: string } | null = null;
+
+  /**
+   * Push the group call to the phone (§6, §9a): only the transcript entries
+   * that changed since the last push (none on a keepalive); everything else whole.
+   */
+  function pushGroup(call: Call, snapshot: GroupCallSnapshot): void {
+    if (call.state !== 'live' || snapshot.callId !== call.id) return;
+    const seen = new Set<string>();
+    const changed = snapshot.transcript.filter((entry) => {
+      seen.add(entry.id);
+      const content = JSON.stringify([entry.participantId, entry.speaker, entry.text, entry.final]);
+      if (call.groupSent.get(entry.id) === content) return false;
+      call.groupSent.set(entry.id, content);
+      return true;
+    });
+    // Entries the group call evicted are forgotten here too (§9f), so this stays bounded.
+    for (const id of [...call.groupSent.keys()]) if (!seen.has(id)) call.groupSent.delete(id);
+    send(call, { type: 'voice.group.snapshot', sessionId: call.id, snapshot: { ...snapshot, transcript: changed, transcriptDelta: true } });
+  }
+
+  /** After an Add answered ok: the phone hears of every change from here (§9e). Once per call. */
+  function followGroup(call: Call, group: GroupPhonePort): void {
+    // A handed-over call's only subscription is this one (its 1:1 listeners went at the handover).
+    if (!call.handedOver || call.state !== 'live' || call.offs.length > 0) return;
+    call.offs.push(group.onSnapshot((snapshot) => pushGroup(call, snapshot)));
+    const now = group.snapshot();
+    if (now) pushGroup(call, now);
+  }
+
+  async function groupHosts(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallHosts>> {
+    forgetOld();
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const v = plainObject(body);
+    if (!v || !hasKeys(v, ['sessionId']) || !isSessionId(v.sessionId)) return voiceBrokerRefusal('bad_request');
+    const call = liveCallFor(caller, v.sessionId);
+    if (!call) return voiceBrokerRefusal('session_gone');
+    if (call.group) return groupRefusal('not_upgradable', 'Add works during a call with this computer\'s Dispatcher.');
+    const group = groupFor();
+    if ('status' in group) return group;
+    try {
+      return { status: 200, body: await group.hosts() };
+    } catch (err) {
+      // telemetry-exempt: logged by kind in groupRefusalOf; the phone gets the fixed refusal.
+      return groupRefusalOf(err);
+    }
+  }
+
+  async function groupPrepareAdd(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallConsentRequest>> {
+    forgetOld();
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const parsed = parseVoiceBrokerGroupPrepareAdd(body);
+    if (!parsed) return voiceBrokerRefusal('bad_request');
+    const call = liveCallFor(caller, parsed.sessionId);
+    if (!call) return voiceBrokerRefusal('session_gone');
+    if (call.group) return groupRefusal('not_upgradable', 'Add works during a call with this computer\'s Dispatcher.');
+    const group = groupFor();
+    if ('status' in group) return group;
+    // Its own group call (a one-leg group may Add again, §9h), or its 1:1 call that the Add would upgrade.
+    if (call.handedOver && !activeGroupOf(call, group)) return groupRefusal('not_active', 'That call has ended.');
+    if (!call.handedOver && handoverable() !== call) return groupRefusal('not_upgradable', 'Add works during a call with this computer\'s Dispatcher.');
+    try {
+      const consent = group.prepareAdd(parsed.hostId);
+      if (!call.handedOver && consent.upgradeOf !== call.id) throw new Error('upgrade of another call');
+      phoneConsent = { id: consent.id, caller: { ...call.caller }, callId: call.id };
+      return { status: 200, body: consent };
+    } catch (err) {
+      // telemetry-exempt: logged by kind in groupRefusalOf; the phone gets the fixed refusal.
+      return groupRefusalOf(err);
+    }
+  }
+
+  async function groupAdd(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallStartedView>> {
+    forgetOld();
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const parsed = parseVoiceBrokerGroupAdd(body);
+    if (!parsed) return voiceBrokerRefusal('bad_request');
+    const consent = phoneConsent;
+    // Another device's, another pairing's, a used or an unknown confirmation read alike.
+    if (!consent || consent.id !== parsed.consentId || !sameBinding(consent.caller, caller)) {
+      return groupRefusal('no_consent', 'Confirm where your audio goes before adding a Dispatcher.');
+    }
+    phoneConsent = null;
+    const call = liveCallFor(caller, consent.callId);
+    if (!call) return voiceBrokerRefusal('session_gone');
+    const group = groupFor();
+    if ('status' in group) return group;
+    let started: GroupCallStartedView;
+    try {
+      started = await group.add(parsed.consentId, parsed.offerSdp);
+    } catch (err) {
+      // telemetry-exempt: logged by kind in groupRefusalOf. A refused Add leaves the 1:1 call as it was (§9d).
+      return groupRefusalOf(err);
+    }
+    // The phone's call ended while the leg was added: the group call ended with it.
+    if (call.state !== 'live' || !call.handedOver || started.callId !== call.id) return voiceBrokerRefusal('session_gone');
+    followGroup(call, group);
+    return { status: 200, body: started };
+  }
+
+  async function groupSnapshot(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallSnapshot>> {
+    forgetOld();
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const v = plainObject(body);
+    if (!v || !hasKeys(v, ['callId']) || !isSessionId(v.callId)) return voiceBrokerRefusal('bad_request');
+    const call = liveCallFor(caller, v.callId);
+    if (!call || !call.handedOver) return voiceBrokerRefusal('session_gone');
+    const group = groupFor();
+    if ('status' in group) return group;
+    const snapshot = group.snapshot();
+    if (!snapshot || snapshot.callId !== call.id) return groupRefusal('not_active', 'That call has ended.');
+    // A pull is the whole call, transcript and all (§9a).
+    return { status: 200, body: snapshot };
+  }
+
+  async function groupControl(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<VoiceBrokerGroupControlAnswer>> {
+    forgetOld();
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const v = plainObject(body);
+    const control = v && hasKeys(v, ['callId', 'control']) && isSessionId(v.callId) ? parseVoiceBrokerGroupControl(v.control) : null;
+    if (!v || !control) return voiceBrokerRefusal('bad_request');
+    const call = liveCallFor(caller, v.callId as string);
+    if (!call || !call.handedOver) return voiceBrokerRefusal('session_gone');
+    const group = groupFor();
+    if ('status' in group) return group;
+    if (!activeGroupOf(call, group)) return groupRefusal('not_active', 'That call has ended.');
+    try {
+      await group.control(control);
+    } catch (err) {
+      // telemetry-exempt: logged by kind in groupRefusalOf; the phone gets the fixed refusal.
+      return groupRefusalOf(err);
+    }
+    return { status: 200, body: { ok: true } };
   }
 
   async function hangUp(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerHangUpAnswer>> {
@@ -1352,6 +1658,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       await endAll(() => true, 'revoked', 'failed');
     } finally {
       registerBusy(null);
+      registerHandover(null);
+      phoneConsent = null;
       calls.clear();
       // Whatever a start stuck past dispose still holds: the broker is gone, so the shared reservation is too.
       // Such a start closes its session as soon as its backend answers, and never meters it.
@@ -1372,7 +1680,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   return {
-    start: trackedStart, renegotiate, hangUp, groupDelegation, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
+    start: trackedStart, renegotiate, hangUp, groupDelegation, groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
     liveSessionIds: () => [...calls.values()].filter((c) => c.state === 'live').map((c) => c.id),
   };
 }
