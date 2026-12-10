@@ -186,7 +186,8 @@ describe('Agent parts library page', () => {
     reload(parts.slice(1));
     await waitFor(() => expect(within(dialog).queryByTestId('managed-delete-confirm')).toBeNull());
     expect(within(dialog).getByRole('alert').textContent).toBe(message);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    // The footer's button; the title bar's X is named Close too.
+    fireEvent.click(within(dialog).getByText('Close'));
     await waitFor(() => expect(screen.queryByTestId('managed-delete-dialog')).toBeNull());
     expect(del).toHaveBeenCalledTimes(1);
   });
