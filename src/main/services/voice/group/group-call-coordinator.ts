@@ -871,6 +871,7 @@ export class GroupCallCoordinator {
     try {
       if (!session.updateInstructions(instructions)) this.log(NS, 'warn', 'group call: the adopted session\'s instructions were not updated');
     } catch (err) {
+      // telemetry-exempt: voice may not import telemetry (voice-approval-boundary); logged by kind, the call goes on.
       this.log(NS, 'warn', 'group call: updating the adopted session\'s instructions failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     }
   }
@@ -1180,6 +1181,7 @@ export class GroupCallCoordinator {
     try {
       meter.stop();
     } catch (err) {
+      // telemetry-exempt: voice may not import telemetry (voice-approval-boundary); logged by kind, usage already recorded.
       this.log(NS, 'warn', 'group call leg meter failed to stop', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     }
   }
