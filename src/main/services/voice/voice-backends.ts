@@ -29,7 +29,7 @@ import {
   forgetObservedAzureAuthStatus,
   getObservedAzureAuthStatus,
 } from './azure-voice-wiring';
-import { readVoiceChoices, saveAzureVoiceEndpoint, savedVoiceFor, saveVoiceChoice } from './voice-settings';
+import { readVoiceChoices, savedVoiceFor, saveVoiceChoices, type VoiceChoicesUpdate } from './voice-settings';
 import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled } from './voice-credentials';
 import {
   buildVoiceDisclosureContext,
@@ -181,20 +181,33 @@ export function voiceSettingsState(): VoiceSettingsState {
  * is saved. Applies from the next session: a session's voice is fixed once it starts.
  */
 export async function saveVoiceSettingsChoice(update: VoiceChoiceUpdate): Promise<VoiceSettingsState> {
+  await saveVoiceSettingsUpdate(update);
+  return voiceSettingsState();
+}
+
+/** Save nonsecret choices/configuration atomically, without reading credentials or checking sign-in. */
+export async function saveVoiceSettingsUpdate(update: VoiceChoicesUpdate): Promise<void> {
   // With Voice off nothing is written: the choice waits until the person turns it on.
   if (!isVoiceEnabled()) throw new Error('Voice is turned off in Experimental settings.');
-  const available = availableVoiceBackends();
-  const backend = available.find((b) => b.info.id === update.provider);
+  const previousProvider = selectedVoiceBackend().info.id;
+  const provider = update.provider ?? previousProvider;
+  const backend = availableVoiceBackends().find((b) => b.info.id === provider);
   if (!backend) throw new Error('That voice provider is not available.');
   if (update.voice !== undefined && !backend.info.voices.some((v) => v.id === update.voice)) {
     throw new Error(`${backend.info.label} has no voice with that name.`);
   }
-  const previousProvider = selectedVoiceBackend().info.id;
-  await saveVoiceChoice(update.provider, update.voice);
-  if (previousProvider !== update.provider) {
-    invalidatePendingVoiceDisclosures();
+  const configChanged = update.azureEndpoint !== undefined || update.azureTenantId !== undefined;
+  if (configChanged && !isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off in Experimental settings.');
+  const previousTenant = readVoiceChoices().azureTenantId;
+  const saved = await saveVoiceChoices({
+    ...update,
+    ...((update.provider !== undefined || update.voice !== undefined) ? { provider } : {}),
+  });
+  if (saved.azureTenantId !== previousTenant) {
+    lastAzureSignInCheck = undefined;
+    forgetObservedAzureAuthStatus();
   }
-  return voiceSettingsState();
+  if (previousProvider !== provider || configChanged) invalidatePendingVoiceDisclosures();
 }
 
 /**
@@ -203,13 +216,6 @@ export async function saveVoiceSettingsChoice(update: VoiceChoiceUpdate): Promis
  */
 export async function saveAzureVoiceSettingsConfig(update: VoiceAzureConfigUpdate): Promise<VoiceSettingsState> {
   if (!isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off in Experimental settings.');
-  const previousTenant = readVoiceChoices().azureTenantId;
-  const saved = await saveAzureVoiceEndpoint(update.endpoint, update.tenantId);
-  if (saved.azureTenantId !== previousTenant) {
-    // The last sign-in result was for the tenant before.
-    lastAzureSignInCheck = undefined;
-    forgetObservedAzureAuthStatus();
-  }
-  invalidatePendingVoiceDisclosures();
+  await saveVoiceSettingsUpdate({ azureEndpoint: update.endpoint, azureTenantId: update.tenantId });
   return voiceSettingsState();
 }

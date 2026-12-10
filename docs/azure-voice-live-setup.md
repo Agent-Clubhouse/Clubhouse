@@ -200,6 +200,43 @@ The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.tes
    - In **Settings > Dispatcher > Voice**, choose **Azure Voice Live**, enter your `https://<your-resource>.services.ai.azure.com` Foundry resource endpoint, save it, and review/accept the Azure Voice Live disclosure.
    - Paired-device (phone) calls are not available for Azure Voice Live in this preview.
 
+### Nonsecret Dispatcher configuration
+
+Once Voice and Azure Voice Live are enabled, an authorized caller can submit
+one `update_voice_settings` request:
+
+```json
+{
+  "azure_endpoint": "https://your-resource.cognitiveservices.azure.com/",
+  "azure_tenant_id": "00000000-0000-0000-0000-000000000000",
+  "provider": "azure-voice-live",
+  "voice": "en-US-Harper:MAI-Voice-2-Flash"
+}
+```
+
+Use the **resource endpoint**, not a project URL such as
+`https://your-resource.services.ai.azure.com/api/projects/your-project`.
+The existing endpoint validator permits only https custom-subdomain Foundry
+resource hosts, without credentials, ports, paths, query strings or fragments.
+The endpoint is normalized to its lower-case origin; the optional tenant is
+normalized as a GUID. Omit either field to preserve it, or use `""` to clear
+only that field (clearing the endpoint preserves an omitted tenant).
+
+The existing `settings.app.write` grant applies, including Ask first with the
+exact nonsecret arguments, approval binding, and a queued authorization recheck.
+Invalid input neither asks nor writes. Endpoint, tenant, provider and voice are
+saved together in one audited voice-settings write. `get_voice_settings` and
+update results expose only `azure_config.configured`, `tenant_configured` and
+`needs_config` when an endpoint is missing, never endpoint/tenant values.
+Audit events record that these fields changed, not their values.
+
+These tools never read credentials, authenticate, request tokens, manage Azure
+resources, test/start calls, open the microphone or accept a disclosure.
+An `AIServices` resource in a supported region such as `eastus2`, with an
+advertised Voice Live endpoint, meets structural prerequisites only. Harper
+availability, RBAC and authentication require separately permitted live
+validation; they cannot be inferred from ARM GET or configuration status.
+
 ## How it handles the credential
 
 - **Headers only.** The credential is sent as `Authorization: Bearer <token>` (Entra) or `api-key: <key>`, never in the URL.
