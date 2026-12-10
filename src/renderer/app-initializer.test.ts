@@ -20,6 +20,8 @@ const {
   mockInitializePluginSystem,
   mockStartWelcomeTour,
   mockRendererLog,
+  mockMarkRendererReady,
+  mockProcessResumeQueue,
 } = vi.hoisted(() => ({
   mockLoadProjects: vi.fn().mockResolvedValue(undefined),
   mockLoadNotificationSettings: vi.fn().mockResolvedValue(undefined),
@@ -38,6 +40,17 @@ const {
   mockInitializePluginSystem: vi.fn().mockResolvedValue(undefined),
   mockStartWelcomeTour: vi.fn().mockResolvedValue(false),
   mockRendererLog: vi.fn(),
+  mockMarkRendererReady: vi.fn(),
+  mockProcessResumeQueue: vi.fn(),
+}));
+
+vi.mock('./telemetry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./telemetry')>(),
+  markRendererReady: mockMarkRendererReady,
+}));
+
+vi.mock('./services/resume-queue', () => ({
+  processResumeQueue: mockProcessResumeQueue,
 }));
 
 vi.mock('./stores/projectStore', () => ({
@@ -131,6 +144,7 @@ import { initApp } from './app-initializer';
 import { initUpdateListener } from './stores/updateStore';
 import { initPluginUpdateListener } from './stores/pluginUpdateStore';
 import { useToastStore } from './stores/toastStore';
+import { useOrchestratorStore } from './stores/orchestratorStore';
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
@@ -450,5 +464,116 @@ describe('initApp – theme changes during startup', () => {
       expect(listeners.size).toBe(0);
       vi.useRealTimers();
     }
+  });
+});
+
+describe('initApp – CLI availability checks (#5444)', () => {
+  let cleanups: (() => void)[] = [];
+
+  function slowCheck() {
+    let finish!: () => void;
+    const promise = new Promise<void>((resolve) => { finish = resolve; });
+    mockCheckOrchestratorAvailability.mockImplementation(() => promise);
+    return finish;
+  }
+
+  async function start(): Promise<() => void> {
+    const done = vi.fn();
+    void initApp().then(done);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledTimes(1);
+    const cleanup = done.mock.calls[0][0] as () => void;
+    cleanups.push(cleanup);
+    return cleanup;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    cleanups = [];
+    mockMarkRendererReady.mockClear();
+    mockProcessResumeQueue.mockClear();
+    mockCheckOrchestratorAvailability.mockClear();
+    mockStartWelcomeTour.mockClear();
+    mockStartWelcomeTour.mockResolvedValue(false);
+    mockCheckWhatsNew.mockClear();
+    mockInitializePluginSystem.mockClear();
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    vi.mocked(window.clubhouse.app.getPendingResumes).mockClear();
+    vi.mocked(window.clubhouse.app.getPendingResumes).mockResolvedValue({ sessions: [{ agentId: 'a1' }] });
+  });
+
+  afterEach(() => {
+    for (const cleanup of cleanups) cleanup();
+    vi.useRealTimers();
+  });
+
+  it('starts plugins and reports ready while a check never resolves', async () => {
+    slowCheck();
+    await start();
+    expect(mockCheckOrchestratorAvailability).toHaveBeenCalledTimes(1);
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(mockMarkRendererReady).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds session resume, the welcome tour and What\'s New until the checks are in', async () => {
+    const finish = slowCheck();
+    await start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(window.clubhouse.app.getPendingResumes).not.toHaveBeenCalled();
+    expect(mockProcessResumeQueue).not.toHaveBeenCalled();
+    expect(mockStartWelcomeTour).not.toHaveBeenCalled();
+    expect(mockCheckWhatsNew).not.toHaveBeenCalled();
+
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockProcessResumeQueue).toHaveBeenCalledWith({ sessions: [{ agentId: 'a1' }] });
+    expect(mockStartWelcomeTour).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mockStartWelcomeTour).toHaveBeenCalledTimes(1);
+    expect(mockCheckWhatsNew).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not open the welcome tour when the checks finish after cleanup', async () => {
+    const finish = slowCheck();
+    const cleanup = await start();
+    cleanup();
+    finish();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mockStartWelcomeTour).not.toHaveBeenCalled();
+  });
+
+  it('logs a failed check and still resumes sessions', async () => {
+    mockCheckOrchestratorAvailability.mockRejectedValue(new Error('no bridge'));
+    await start();
+    expect(mockRendererLog).toHaveBeenCalledWith('core:orchestrators', 'warn', 'CLI availability checks failed', { meta: { error: 'no bridge' } });
+    expect(mockProcessResumeQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves no CLI marked while checking, and every CLI at its real value afterwards', async () => {
+    const actual = await vi.importActual<typeof import('./stores/orchestratorStore')>('./stores/orchestratorStore');
+    actual.useOrchestratorStore.setState({ allOrchestrators: [], availability: {} });
+    vi.mocked(useOrchestratorStore.getState).mockImplementation(actual.useOrchestratorStore.getState);
+    window.clubhouse.app.getOrchestratorSettings = vi.fn().mockResolvedValue({ enabled: ['claude-code'] });
+    window.clubhouse.agent.getOrchestrators = vi.fn().mockResolvedValue([{ id: 'claude-code' }, { id: 'codex-cli' }, { id: 'copilot-cli' }]);
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    window.clubhouse.agent.checkOrchestrator = vi.fn(async (_path?: string, id?: string) => {
+      await gate;
+      if (id === 'copilot-cli') throw new Error('ipc failed');
+      return id === 'claude-code' ? { available: true } : { available: false, error: 'Codex not found' };
+    });
+
+    await start();
+    expect(window.clubhouse.agent.checkOrchestrator).toHaveBeenCalledTimes(3);
+    expect(actual.useOrchestratorStore.getState().availability).toEqual({});
+
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actual.useOrchestratorStore.getState().availability).toEqual({
+      'claude-code': { available: true },
+      'codex-cli': { available: false, error: 'Codex not found' },
+      'copilot-cli': { available: false, error: 'Check failed' },
+    });
   });
 });

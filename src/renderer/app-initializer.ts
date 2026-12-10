@@ -36,21 +36,36 @@ import { startWelcomeTourIfDue } from './features/welcome-tour/welcomeTourStore'
 
 // ─── Settings Loading ───────────────────────────────────────────────────────
 
-async function loadAllSettings(): Promise<void> {
-  // All store loads are independent — run them in parallel. Availability
-  // requires the orchestrator list loaded by loadSettings first.
-  await Promise.all([
+/**
+ * Start every settings load. Startup waits for `settingsLoaded`.
+ *
+ * CLI availability is not part of it (#5444): the checks start as soon as the
+ * CLI list is in and run alongside. `availabilityChecked` settles when they
+ * finish, for the later steps that must not run ahead of them.
+ */
+function loadAllSettings(): { settingsLoaded: Promise<unknown>; availabilityChecked: Promise<void> } {
+  // Availability requires the orchestrator list loaded by loadSettings first.
+  const orchestratorsLoaded = Promise.resolve(useOrchestratorStore.getState().loadSettings());
+  const availabilityChecked = orchestratorsLoaded
+    .then(() => useOrchestratorStore.getState().checkAllAvailability())
+    .catch((err: unknown) => {
+      rendererLog('core:orchestrators', 'warn', 'CLI availability checks failed', {
+        meta: { error: err instanceof Error ? err.message : String(err) },
+      });
+    });
+  // All store loads are independent — run them in parallel.
+  const settingsLoaded = Promise.all([
     useProjectStore.getState().loadProjects(),
     useNotificationStore.getState().loadSettings(),
     useThemeStore.getState().loadTheme(),
-    Promise.resolve(useOrchestratorStore.getState().loadSettings())
-      .then(() => useOrchestratorStore.getState().checkAllAvailability()),
+    orchestratorsLoaded,
     useLoggingStore.getState().loadSettings(),
     useHeadlessStore.getState().loadSettings(),
     useBadgeSettingsStore.getState().loadSettings(),
     useSessionSettingsStore.getState().loadSettings(),
     useUpdateStore.getState().loadSettings(),
   ]);
+  return { settingsLoaded, availabilityChecked };
 }
 
 // ─── Public API ─────────────────────────────────────────────────────────────
@@ -77,7 +92,8 @@ export async function initApp(): Promise<() => void> {
 
   // 1. Load all settings first — stores must be populated before anything
   //    that reads from them.
-  await loadAllSettings();
+  const { settingsLoaded, availabilityChecked } = loadAllSettings();
+  await settingsLoaded;
   const settingsLoadedMs = Date.now();
 
   // 2. Initialize plugin system (must be after settings are loaded)
@@ -111,19 +127,29 @@ export async function initApp(): Promise<() => void> {
 
   // 5. After startup (delayed): the welcome tour if it's due (#2814), and
   //    otherwise What's New. Never both at one launch: What's New keeps its
-  //    record, so it shows at a later one.
-  const whatsNewTimer = setTimeout(() => {
-    void startWelcomeTourIfDue().then((opened) => {
-      if (!opened) void useUpdateStore.getState().checkWhatsNew();
-    });
-  }, 1000);
-  cleanups.push(() => clearTimeout(whatsNewTimer));
+  //    record, so it shows at a later one. The tour draws CLI rows and picks
+  //    its scenes from availability, so the delay starts once the checks are in.
+  let whatsNewTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  void availabilityChecked.then(() => {
+    if (disposed) return;
+    whatsNewTimer = setTimeout(() => {
+      void startWelcomeTourIfDue().then((opened) => {
+        if (!opened) void useUpdateStore.getState().checkWhatsNew();
+      });
+    }, 1000);
+  });
+  cleanups.push(() => {
+    disposed = true;
+    clearTimeout(whatsNewTimer);
+  });
 
   // 6. The classic onboarding modal was removed: delete its saved state.
   cleanupRemovedOnboardingState();
 
-  // 7. Check for pending session resumes after an update restart
-  window.clubhouse.app.getPendingResumes().then((state: unknown) => {
+  // 7. Check for pending session resumes after an update restart. Resumed rows
+  //    appear once the CLI checks are in (#5444).
+  availabilityChecked.then(() => window.clubhouse.app.getPendingResumes()).then((state: unknown) => {
     if (state && typeof state === 'object' && 'sessions' in state) {
       const typed = state as RestartSessionState;
       if (typed.sessions.length > 0) {

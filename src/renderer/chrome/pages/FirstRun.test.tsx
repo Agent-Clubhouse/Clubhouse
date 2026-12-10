@@ -44,6 +44,15 @@ describe('FirstRun', () => {
     expect(window.clubhouse.agent.checkOrchestrator).toHaveBeenCalledWith(undefined, 'copilot-cli');
   });
 
+  it('calls no CLI missing while its check is still running (#5444)', () => {
+    window.clubhouse.agent.checkOrchestrator = vi.fn(() => new Promise<never>(() => {}));
+    render(<FirstRun />);
+    const clis = screen.getByTestId('first-run-clis');
+    expect(within(clis).getAllByText('checking')).toHaveLength(2);
+    expect(within(clis).queryByRole('button', { name: 'Install' })).toBeNull();
+    expect(clis.textContent).not.toContain('not found');
+  });
+
   it('links a missing Antigravity CLI to the install page named by its descriptor (#3801)', async () => {
     useOrchestratorStore.setState({
       allOrchestrators: [

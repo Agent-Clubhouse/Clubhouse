@@ -120,6 +120,18 @@ describe('OrchestratorSettingsView', () => {
         expect(dot).toBeInTheDocument();
       });
 
+      it('does not call a CLI missing while its check is still running (#5444)', async () => {
+        await act(async () => { useOrchestratorStore.setState({
+          availability: {},
+          checkAllAvailability: vi.fn(() => new Promise<void>(() => {})),
+        }); });
+        await renderSettled(<OrchestratorSettingsView />);
+        const row = screen.getByTestId('orchestrator-row-claude-code');
+        expect(within(row).getByText('Checking')).toBeInTheDocument();
+        expect(within(row).queryByText('Not found')).toBeNull();
+        expect(screen.queryByTitle('CLI not found. Install it to enable.')).toBeNull();
+      });
+
       it('shows error for unavailable orchestrator', async () => {
         await act(async () => { useOrchestratorStore.setState({
           availability: { 'claude-code': { available: false, error: 'CLI not found at /usr/bin/claude' } },
