@@ -1263,6 +1263,24 @@ describe('review of #5415 at caffda22d: the yes binds the request, not the speec
     expect(actors().sort()).toEqual(['atlas:a-1', 'nova:n-1']);
   });
 
+  it('P4: a delegation that arrived before the yes and is declined after it doesn\'t free its leg (only one sent after the yes does)', async () => {
+    const { t, speak, both, atlasDelegates, novaDelegates, advance, actors } = await bothLegs();
+    speak('delete that branch');
+    novaDelegates('n-1');
+    await advance(100);
+    both(' the old one');
+    atlasDelegates('a-1');
+    await advance(2_000);
+    // Nobody named: Atlas (call order) is told yes; Nova's n-1, decided after that yes, is a no.
+    expect(actors()).toEqual(['atlas:a-1']);
+    expect(t.remote.verdicts).toEqual([['vb_1', 'n-1', false]]);
+    // Nova's words since n-1 still hold " the old one", said before the yes: still bound, a no.
+    speak(' nova, do it');
+    novaDelegates('n-2');
+    await advance(3_000);
+    expect(actors()).toEqual(['atlas:a-1']);
+  });
+
   it('N5: the granted leg\'s reply playing out doesn\'t free Atlas\'s earlier words: a no, and asked again it goes', async () => {
     const { t, peer, speak, atlasDelegates, novaDelegates, advance, actors } = await bothLegs();
     t.call.pickNext(peer);
@@ -1336,3 +1354,31 @@ describe('review of #5415 at caffda22d: the words handed to the screen', () => {
     expect(screen.mock.calls).toEqual([['d1', 'and the deploy'], ['d2', 'thanks']]);
   });
 });
+
+describe('review of #5420, B3: a phone call\'s own time limit bounds the group call it becomes', () => {
+  it('the confirmation, remainingS and the group\'s own end all follow the time left on the 1:1 call', async () => {
+    let limitAt = 0;
+    let clockNow = 0;
+    const t = setup({
+      now: () => clockNow,
+      upgradable: () => (t.oneToOne.live && t.oneToOne.session
+        ? { sessionId: t.oneToOne.session.id, turns: () => t.turns, remainingS: () => Math.max(0, (limitAt - clockNow) / 1000) }
+        : null),
+    });
+    clockNow = 28 * 60_000;
+    limitAt = 30 * 60_000;
+    await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    expect(consent.capS).toBe(120);
+    // The person takes 10 s to confirm: the group call still ends at the 30-minute mark.
+    clockNow += 10_000;
+    await t.call.add(consent.id, fakeOffer('peer'));
+    expect(t.last().remainingS).toBe(110);
+    expect(t.timers.some((x) => !x.cleared && x.ms === 110_000)).toBe(true);
+    clockNow += 110_000;
+    t.fire(110_000);
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'cap' });
+  });
+});
+

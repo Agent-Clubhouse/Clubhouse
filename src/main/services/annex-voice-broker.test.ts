@@ -2653,6 +2653,88 @@ describe('a phone adds a Dispatcher to its call (#5189, voice-group-v1 §6)', ()
     expect(codeOf(resumed)).toBe('session_gone');
   });
 
+  describe('review of #5420 at 95c4b0a3d', () => {
+    async function upgradedWith(over: Partial<AnnexVoiceBrokerDeps>) {
+      const g = groupWorld();
+      const env = setup({ group: () => g.port, registerHandover: g.registerHandover, groupCallsAllowed: () => true, ...over });
+      const { sessionId } = await okStart(env);
+      return { g, env, sessionId };
+    }
+    const beat = (sessionId: string, seq: number) => ({ type: 'voice.heartbeat', sessionId, seq });
+
+    it('B2: after the upgrade, media keeps the call up with no heartbeat for 120 s (a backgrounded phone); silence still ends it', async () => {
+      const { g, env, sessionId } = await upgradedWith({ limits: { silenceMs: 60_000 } });
+      await add(env, g, sessionId);
+      // The group call has the session; its media still counts here.
+      for (let i = 0; i < 8; i++) { await advance(15_000); env.sessions[0].hear('still talking '); }
+      expect(ended(env)).toEqual([]);
+      expect(g.port.endAll).not.toHaveBeenCalled();
+      await advance(60_000 + VOICE_BROKER_LIMITS.recheckMs);
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+      expect(g.port.endAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('snapshots keep flowing after the upgrade while attention and media stay subscribed; attention still reaches the phone', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await add(env, g, sessionId);
+      const pushed = groupEvents(env).length;
+      g.change([entry('g1', 'nova, check', false)]);
+      expect(groupEvents(env)).toHaveLength(pushed + 1);
+      await env.port.wait([{ key: 'grant:r1', line: 'secret-line r1', agentId: 'a1', requestId: 'r1', cardKind: 'grant' }]);
+      expect(env.events.map((e) => e.event).filter((e) => e.type === 'voice.attention'))
+        .toEqual([{ type: 'voice.attention', sessionId, kind: 'approval', agentId: 'a1', requestId: 'r1', cardKind: 'grant' }]);
+      // A heartbeat still brings attention up to date (call.attend stays).
+      env.broker.heartbeat(PHONE, beat(sessionId, 1));
+      g.change([entry('g1', 'nova, check the calendar', true)]);
+      expect(groupEvents(env)).toHaveLength(pushed + 2);
+    });
+
+    it('B3: the 30 minutes run from the call\'s first start into the group: minute 28 leaves ~120 s, and at 30 the group gets its final snapshot, then lifetime_cap', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await advance(VOICE_BROKER_LIMITS.lifetimeMs - 120_000);
+      expect(g.source().remainingS?.(sessionId)).toBe(120);
+      await add(env, g, sessionId);
+      expect(g.source().remainingS?.(sessionId) ?? null).toBeNull();
+      await advance(119_000);
+      expect(ended(env)).toEqual([]);
+      await advance(1_000);
+      expect(g.port.endAll).toHaveBeenCalledTimes(1);
+      const types = env.events.map((e) => e.event.type);
+      expect(groupEvents(env).at(-1)?.snapshot.state).toBe('ended');
+      expect(types.lastIndexOf('voice.group.snapshot')).toBeLessThan(types.indexOf('voice.ended'));
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+      expect(env.reservation.call).toBe(false);
+    });
+
+    it('B3: the phone\'s call ending waits for its group call to end before letting the voice slot go', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await add(env, g, sessionId);
+      let finish = (): void => undefined;
+      g.port.endAll.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = () => { void g.end().then(resolve); }; }));
+      const hung = env.broker.hangUp(PHONE, { sessionId });
+      await flush();
+      // Its legs are still closing: the call is not over and the slot is held.
+      expect(ended(env)).toEqual([]);
+      expect(env.reservation.call).toBe(true);
+      finish();
+      expect(await hung).toEqual({ status: 200, body: { ended: true } });
+      expect(groupEvents(env).at(-1)?.snapshot.state).toBe('ended');
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+      expect(env.reservation.call).toBe(false);
+    });
+
+    it('control is the owner\'s alone: another paired phone naming the call is session_gone, and nothing reaches the group call', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await add(env, g, sessionId);
+      for (const action of ['mute', 'end_all'] as const) {
+        const control = action === 'mute' ? { action, legId: `${sessionId}-2` } : { action };
+        expect(codeOf(await env.broker.groupControl(OTHER_PHONE, { callId: sessionId, control }))).toBe('session_gone');
+      }
+      expect(g.port.control).not.toHaveBeenCalled();
+      expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    });
+  });
+
   it('the handover source offers only a live 1:1 call, with its words so far', async () => {
     const { g, env, sessionId } = await upgraded();
     const s = env.sessions[0];

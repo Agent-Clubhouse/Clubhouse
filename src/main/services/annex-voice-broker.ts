@@ -347,6 +347,12 @@ interface Call {
   saidSeq: number;
   /** After the handover: the group transcript entries last pushed to the phone (id → content), for its deltas (§9a). */
   groupSent: Map<string, string>;
+  /** Subscriptions that stay through a handover (the attention notices: §9i stops only the transcript). */
+  keepAtHandover: Array<() => void>;
+  /** The phone follows its group call's snapshots (followGroup ran). */
+  followingGroup: boolean;
+  /** Its ending is ending its group call first (end()): nothing else ends it meanwhile. */
+  groupEnding: boolean;
 }
 
 class Refused extends Error {
@@ -646,6 +652,16 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       call.cancelled ??= cancelCode;
       return;
     }
+    if (call.handedOver) {
+      if (call.groupEnding) return;
+      // A handed-over call's group call ends with it (the phone hung up, went quiet, ran out of time, or was
+      // revoked), first: the phone still follows it, so it gets the final 'ended' snapshot, and the voice slot
+      // isn't let go while the group call's legs are still closing.
+      call.groupEnding = true;
+      await endGroupOf(call);
+      // Something else may have ended it meanwhile (state is read again after the await).
+      if ((call.state as Call['state']) === 'ended') return;
+    }
     call.state = 'ended';
     call.endedAt = now();
     call.endReason = reason;
@@ -653,8 +669,6 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     for (const off of call.offs.splice(0)) off();
     call.meter?.stop();
     flushTurn(call);
-    // A handed-over call's group call ends with it (the phone hung up, went quiet, or was revoked).
-    if (call.handedOver) void endGroupOf(call);
     log(NS, 'info', 'Phone voice session ended', { meta: { reason } });
     send(call, { type: 'voice.ended', sessionId: call.id, reason });
     // The one cleanup for every ending: the call log writes the memory page and the summary, then the caller is told.
@@ -933,6 +947,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       said: [],
       saidSeq: 0,
       groupSent: new Map(),
+      keepAtHandover: [],
+      followingGroup: false,
+      groupEnding: false,
     };
     if (!isSessionId(call.id) || calls.has(call.id)) return voiceBrokerRefusal('failed');
     // Nothing was awaited since the busy check, so the reservation is free or already the broker's.
@@ -1081,7 +1098,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       const attend = attention(call, port);
       call.attend = attend;
       // After the change's other listeners, so what it changed is there to read.
-      call.offs.push(port.onAsksChanged(() => queueMicrotask(attend)));
+      const offAsks = port.onAsksChanged(() => queueMicrotask(attend));
+      call.offs.push(offAsks);
+      // A group call is still the phone's call: what waits on the person keeps being told (§9i stops only the transcript).
+      call.keepAtHandover = [offAsks];
     } catch (err) {
       return failStart(err);
     }
@@ -1205,10 +1225,13 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     call.bridge = null;
     call.meter = null;
     call.endCall = null;
-    call.attend = null;
-    // From here no voice.transcript, voice.mode or voice.attention goes to the phone for this session (§9i),
-    // and the session closing is the group call's to handle.
-    for (const off of call.offs.splice(0)) off();
+    // From here no voice.transcript or voice.mode goes to the phone for this session (§9i), and the session
+    // closing is the group call's to handle. Its attention notices go on (call.attend stays: heartbeat calls it).
+    const keep = new Set(call.keepAtHandover);
+    for (const off of call.offs.splice(0)) if (!keep.has(off)) off();
+    call.offs.push(...keep);
+    // The silence check still needs to see media: a backgrounded phone keeps its call while media flows (voice-broker-v1).
+    call.offs.push(session.onEvent(() => { if (call.state === 'live') call.lastMedia = now(); }));
     meter?.stop();
     if (bridge) await bounded(() => bridge.stop(), 'Voice broker bridge stop');
     if (call.state !== 'live' || session.isClosed) {
@@ -1226,8 +1249,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       turns,
       // A phone call starts with no Dispatcher call background.
       background: '',
-      // The group call ended: so does the phone's call, after the group's last snapshot has gone out.
-      release: () => { queueMicrotask(() => { void end(call, 'hangup'); }); },
+      // The group call ended: so does the phone's call, after the group's last snapshot has gone out. At the
+      // call's 30 minutes (the group call's cap was shortened to them) that is its lifetime cap.
+      release: () => { queueMicrotask(() => { void end(call, now() >= call.deadline ? 'lifetime_cap' : 'hangup'); }); },
     };
   }
 
@@ -1236,13 +1260,15 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     handoverableId: () => handoverable()?.id ?? null,
     turns: (id) => { const call = handoverable(); return call && call.id === id ? turnsOf(call) : []; },
     providerId: (id) => { const call = handoverable(); return call && call.id === id ? call.providerId : null; },
+    // Its 30 minutes run from the call's first start, into the group call (voice-broker-v1's bound).
+    remainingS: (id) => { const call = handoverable(); return call && call.id === id ? Math.max(0, (call.deadline - now()) / 1000) : null; },
     handOver,
   });
 
   /** The group call this handed-over call is in, ended. */
   async function endGroupOf(call: Call): Promise<void> {
     const group = deps.group?.() ?? null;
-    if (!group || group.snapshot()?.callId !== call.id) return;
+    if (!group || !activeGroupOf(call, group)) return;
     await group.endAll().catch((err: unknown) => {
       // telemetry-exempt: logged by kind; the coordinator's own teardown bound still frees voice.
       log(NS, 'warn', 'Group call did not end with the phone call', { meta: { kind: err instanceof Error ? err.name : typeof err } });
@@ -1301,8 +1327,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
 
   /** After an Add answered ok: the phone hears of every change from here (§9e). Once per call. */
   function followGroup(call: Call, group: GroupPhonePort): void {
-    // A handed-over call's only subscription is this one (its 1:1 listeners went at the handover).
-    if (!call.handedOver || call.state !== 'live' || call.offs.length > 0) return;
+    if (!call.handedOver || call.state !== 'live' || call.followingGroup) return;
+    call.followingGroup = true;
     call.offs.push(group.onSnapshot((snapshot) => pushGroup(call, snapshot)));
     const now = group.snapshot();
     if (now) pushGroup(call, now);

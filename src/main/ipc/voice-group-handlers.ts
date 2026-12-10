@@ -23,6 +23,7 @@ import {
 } from '../../shared/voice-group';
 import { appLog } from '../services/log-service';
 import type { GroupCallCoordinator } from '../services/voice/group/group-call-coordinator';
+import { installGroupRemoteTransport } from '../services/voice/group/group-remote-transport';
 import { grantMicToken } from '../services/voice/mic-token';
 import {
   claimVoiceDataPort, closeVoiceDataPort, createVoiceDataPort, type VoiceDataPortSender,
@@ -30,18 +31,11 @@ import {
 import { arrayArg, booleanArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 
 /**
- * The coordinator pulls in the agent system through the bridge, so it loads on first use. On that
- * first load it is given the paired-call transport its remote legs use.
+ * The coordinator pulls in the agent system through the bridge, so it loads on first use. The
+ * paired-call transport its remote legs use is installed at registration (startup), so the phone's
+ * group routes, which load the service on their own, have it too.
  */
-let transportGiven = false;
-const groupService = async () => {
-  const svc = await import('../services/voice/group/group-call-service');
-  if (!transportGiven) {
-    transportGiven = true;
-    svc.setGroupRemoteTransport?.(productionRemoteTransport);
-  }
-  return svc;
-};
+const groupService = () => import('../services/voice/group/group-call-service');
 
 const ID_MAX = 128;
 
@@ -285,6 +279,7 @@ async function productionRemoteTransport(): Promise<import('../services/voice/gr
 }
 
 export function registerVoiceGroupHandlers(): void {
+  installGroupRemoteTransport(productionRemoteTransport);
   ipcMain.handle(IPC.VOICE_GROUP.HOSTS, withHostValidatedArgs(
     [],
     async (): Promise<GroupCallHosts> => (await groupService()).groupCallHosts(),
@@ -544,7 +539,6 @@ export function registerVoiceGroupHandlers(): void {
 
 /** Tests only. */
 export function _resetVoiceGroupHandlersForTesting(): void {
-  transportGiven = false;
   oneToOneOwner = () => null;
   owner?.off();
   owner = null;

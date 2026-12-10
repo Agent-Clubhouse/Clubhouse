@@ -32,6 +32,7 @@ import { GroupCallCoordinator } from '../services/voice/group/group-call-coordin
 import { localLegSource } from '../services/voice/group/group-leg';
 import { _resetVoiceGroupHandlersForTesting, registerVoiceGroupHandlers, setOneToOneOwnerLookup } from './voice-group-handlers';
 import { grantMicToken } from '../services/voice/mic-token';
+import { installGroupRemoteTransport, installedGroupRemoteTransport } from '../services/voice/group/group-remote-transport';
 import { _resetVoiceDataPortsForTesting, hasActiveVoiceDataPort } from '../services/voice/voice-data-port';
 import { AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL } from '../../shared/voice';
 import type { FakeVoiceSession } from '../../../test/fake-voice-backend';
@@ -441,14 +442,20 @@ describe('Add over IPC: the adopted 1:1 call\'s data port', () => {
 
 describe('review of #5415: the paired-call transport main gives the group call (real wiring)', () => {
   it('a remote leg\'s verdict goes to the shared caller\'s answerGroupDelegation, as it is', async () => {
-    const svc = await import('../services/voice/group/group-call-service');
-    vi.mocked(svc.setGroupRemoteTransport).mockClear();
-    await call(IPC.VOICE_GROUP.CANDIDATES, createMockHostEvent({ id: 5 }));
-    const provider = vi.mocked(svc.setGroupRemoteTransport).mock.calls[0]?.[0];
+    registerVoiceGroupHandlers();
+    const provider = installedGroupRemoteTransport();
     expect(provider).toBeTypeOf('function');
     const transport = await provider!();
     await transport.answerDelegation(-1, 'vb_1', 'd1', true);
     await transport.answerDelegation(-1, 'vb_1', 'd2', false);
     expect(remote.answerGroupDelegation.mock.calls).toEqual([[-1, 'vb_1', 'd1', true], [-1, 'vb_1', 'd2', false]]);
+  });
+
+  it('review of #5420, B1: it is installed when the handlers register (startup), before any group IPC, so the phone\'s routes have it', () => {
+    installGroupRemoteTransport(null);
+    handlers.clear();
+    registerVoiceGroupHandlers();
+    // No voiceGroup IPC has run: the phone path (annex-voice-host → group-call-service) reads it from here.
+    expect(installedGroupRemoteTransport()).toBeTypeOf('function');
   });
 });
