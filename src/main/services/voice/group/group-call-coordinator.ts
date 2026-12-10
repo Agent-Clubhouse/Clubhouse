@@ -294,15 +294,33 @@ export function namedIn(text: string, labels: ReadonlyArray<{ id: string; label:
 }
 
 /**
- * Who `text` names first: the earliest name; at the same place, the longest
- * ("Atlas Mini" over "Atlas"). Null when it names no one.
+ * Who `text` is addressed to, by name. In order: a name that STARTS it
+ * ("Atlas, tell Nova …"); else a name at the very END set off by a comma
+ * ("… the branch Atlas made, Nova"); else the earliest name. At the same
+ * place the longest name wins ("Atlas Mini" over "Atlas"). Null when it names
+ * no one. Without the comma a trailing name is just a later name.
  */
 export function firstNamed(text: string, labels: ReadonlyArray<{ id: string; label: string }>): string | null {
-  let first: { id: string; at: number; length: number } | null = null;
-  for (const [id, m] of namedIn(text, labels)) {
-    if (first === null || m.at < first.at || (m.at === first.at && m.length > first.length)) first = { id, ...m };
+  const best = (found: Map<string, { at: number; length: number }>, fits: (m: { at: number; length: number }) => boolean): string | null => {
+    let first: { id: string; at: number; length: number } | null = null;
+    for (const [id, m] of found) {
+      if (!fits(m)) continue;
+      if (first === null || m.at < first.at || (m.at === first.at && m.length > first.length)) first = { id, ...m };
+    }
+    return first?.id ?? null;
+  };
+  const found = namedIn(text, labels);
+  if (found.size === 0) return null;
+  const opening = best(found, (m) => m.at === 0);
+  if (opening !== null) return opening;
+  // The words after the last comma, end punctuation aside, are exactly one participant's name.
+  const tail = /,([^,]*)$/u.exec(text.replace(/[\s.!?]+$/u, ''))?.[1] ?? '';
+  const tailWords = nameWords(tail).length;
+  if (tailWords > 0) {
+    const trailing = best(namedIn(tail, labels), (m) => m.at === 0 && m.length === tailWords);
+    if (trailing !== null) return trailing;
   }
-  return first?.id ?? null;
+  return best(found, () => true);
 }
 
 /** Destinations are the same when everything the person confirmed is unchanged. */
@@ -324,6 +342,8 @@ export class GroupCallCoordinator {
   /** When the person was last heard (scribe), for settling who may delegate. */
   private personAt = 0;
   private answerWaitTimer: unknown;
+  /** Delegations waiting for the person's words to settle (ruling 6): the name the person said meanwhile, if any. */
+  private readonly holds = new Set<{ standing: string | null }>();
   private transcript: GroupTranscript;
   private startedAt = 0;
   private capS: number;
@@ -907,10 +927,11 @@ export class GroupCallCoordinator {
    */
   private screenDelegation(
     legId: string, epoch: number, said: string, decide: (proceed: boolean) => void,
-    since = this.now(), standing: string | null = null,
+    since = this.now(), hold: { standing: string | null } = { standing: null },
   ): void {
     const leg = this.legs.find((l) => l.id === legId);
     const usable = this.state === 'active' && !!leg && leg.epoch === epoch && leg.phase === 'live' && !this.floor.isMuted(legId);
+    this.holds.delete(hold);
     const decline = (why: string): void => {
       this.log(NS, 'info', 'group call: a delegation was declined (ruling 6)', { meta: { why } });
       decide(false);
@@ -922,11 +943,14 @@ export class GroupCallCoordinator {
       else decline('named_other');
       return;
     }
-    const stands = this.floor.isNamed ? this.floor.addressed : standing;
+    if (this.floor.isNamed) hold.standing = this.floor.addressed;
+    const stands = hold.standing;
     // Bounded: a person who never stops talking doesn't hold it for ever.
     const wait = Math.min(this.personAt + DELEGATION_SETTLE_MS, since + DELEGATION_HOLD_MAX_MS) - this.now();
     if (wait > 0) {
-      (this.deps.setTimer ?? setTimeout)(() => this.screenDelegation(legId, epoch, said, decide, since, stands), wait);
+      // A name the person says while it waits (noteNamed) stands for it, even if that one is muted or gone before the decision.
+      this.holds.add(hold);
+      (this.deps.setTimer ?? setTimeout)(() => this.screenDelegation(legId, epoch, said, decide, since, hold), wait);
       return;
     }
     if ((stands ?? this.floor.addressed) === legId) decide(true);
@@ -1116,6 +1140,11 @@ export class GroupCallCoordinator {
           this.personAt = this.now();
           this.armAnswerWait();
           const choice = this.chooseFor(this.personText);
+          if (this.holds.size > 0) {
+            // Muted and gone participants count here too: a request to one of them is acted on by nobody.
+            const named = firstNamed(this.personText, this.nameLabels());
+            if (named !== null) for (const hold of this.holds) hold.standing = named;
+          }
           this.apply(this.floor.address(choice?.id ?? null, choice?.named ?? false));
         } else {
           const holder = this.floor.audible === leg.id;
