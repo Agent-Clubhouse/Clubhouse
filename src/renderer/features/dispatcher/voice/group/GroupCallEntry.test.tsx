@@ -462,6 +462,17 @@ describe('empty, refused and failed', () => {
     expect(novaTrack().enabled).toBe(false);
   });
 
+  it('silences this computer\'s own leg when the picture no longer lists it', async () => {
+    await upgrade();
+    push(snapshot(2, 'waiting', { audibleId: 'leg-a' }));
+    expect(ownTrack().enabled).toBe(true);
+    const player = document.querySelector('audio')!;
+    expect(player.muted).toBe(false);
+    push(snapshot(3, 'waiting', { participants: [snapshot(3).participants[1]], audibleId: 'leg-a' }));
+    expect(ownTrack().enabled).toBe(false);
+    expect(player.muted).toBe(true);
+  });
+
   it('hanging up while the add is in flight ends both what was and what main made', async () => {
     let answer: (v: ReturnType<typeof started>) => void = () => undefined;
     bridge.add.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
