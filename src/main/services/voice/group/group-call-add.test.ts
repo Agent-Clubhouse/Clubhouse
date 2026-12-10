@@ -372,3 +372,41 @@ describe('after an Add: mute, remove, the grace and the primary', () => {
     expect(t.timers.filter((x) => !x.cleared && x.ms === GROUP_CALL_SNAPSHOT_KEEPALIVE_MS)).toHaveLength(0);
   });
 });
+
+describe('this computer\'s Dispatcher turned off or stopped', () => {
+  async function inCall() {
+    let dispatcherOn = true;
+    const t = setup({ localDispatcherAvailable: () => dispatcherOn });
+    const one = await t.startOneToOne();
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    return { t, one, off: () => { dispatcherOn = false; } };
+  }
+
+  it('ends the call, closing every leg (no billed microphone stays live), and lets the voice slot go', async () => {
+    const { t, one, off } = await inCall();
+    // Still on: nothing happens.
+    await t.call.dispatcherChanged();
+    expect(t.last().state).toBe('active');
+    off();
+    await t.call.dispatcherChanged();
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
+    expect(one.isClosed).toBe(true);
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(t.released).toHaveBeenCalled();
+  });
+
+  it('a settings save checks it too, even with group calls still on', async () => {
+    const { t, off } = await inCall();
+    off();
+    await t.call.settingsChanged();
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
+  });
+
+  it('with no call it changes nothing', async () => {
+    const idle = setup({ localDispatcherAvailable: () => false });
+    await idle.call.dispatcherChanged();
+    expect(idle.call.snapshot()).toBeNull();
+  });
+});

@@ -100,6 +100,12 @@ export interface GroupAdopted {
 
 export interface GroupCallDeps {
   isEnabled: () => boolean;
+  /**
+   * This computer's Dispatcher is on and running. When it is not, a call
+   * with this computer's leg in it ends (the leg has no Dispatcher behind it,
+   * and its microphone must not stay live). Defaults to true.
+   */
+  localDispatcherAvailable?: () => boolean;
   /** The live 1:1 call with this computer's Dispatcher, if there is one now. */
   upgradable?: () => GroupUpgradable | null;
   /** Take that call's session over, without hanging up. Null when it ended or is ending. */
@@ -642,7 +648,25 @@ export class GroupCallCoordinator {
     if (!this.deps.isEnabled()) {
       this.pending = null;
       await this.endAll('turned_off');
+      return;
     }
+    await this.dispatcherChanged();
+  }
+
+  /**
+   * This computer's Dispatcher changed (turned off, or its chat stopped). A
+   * call with this computer's leg in it ends: nothing would answer that leg,
+   * and the person's microphone must not stay live to it. A call made only of
+   * other computers' legs goes on.
+   */
+  async dispatcherChanged(): Promise<void> {
+    if (this.state !== 'active') return;
+    if (this.deps.localDispatcherAvailable?.() ?? true) return;
+    const hasLocal = this.legs.some((l) => l.candidate.hostId === GROUP_LOCAL_HOST_ID && !gone(l.phase));
+    if (!hasLocal) return;
+    this.log(NS, 'info', 'group call ended: this computer\'s Dispatcher is off or stopped');
+    this.pending = null;
+    await this.endAll('turned_off');
   }
 
   onSnapshot(listener: (snapshot: GroupCallSnapshot) => void): () => void {
