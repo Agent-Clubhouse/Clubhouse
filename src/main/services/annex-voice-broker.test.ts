@@ -16,8 +16,10 @@ import type { ChatEvent } from '../../shared/chat';
 import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import {
   VOICE_BROKER_END_REASONS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_REFUSAL_TEXT, VOICE_BROKER_SESSION_ID,
+  VOICE_BROKER_GROUP_DELEGATION_WAIT_MS, VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX,
   type VoiceBrokerEvent,
 } from '../../shared/voice-broker';
+import { GROUP_DELEGATION_DECLINED } from './voice/group/group-instructions';
 import { parseRemoteVoiceEvent } from '../../shared/voice-remote';
 import { appLog } from './log-service';
 import { CALL_GREETING_INSTRUCTION, CALL_GREETING_TRIGGER } from './voice/voice-greeting';
@@ -2337,5 +2339,114 @@ describe('a group call leg for another computer (#5189, voice-group-v1 §4)', ()
       .toMatchObject({ enabled: false, reasons: ['busy'] });
     release!();
     expect((env.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: { enabled: boolean } }).group.enabled).toBe(true);
+  });
+});
+
+describe('a group leg asks the hosting computer before its Dispatcher acts (#5189 ruling 6, 1d)', () => {
+  const group = { group: { version: 1, callId: 'call-1' } };
+  type Screen = (delegationId: string, words: string) => boolean | Promise<boolean>;
+  async function leg(over: Partial<AnnexVoiceBrokerDeps> = {}) {
+    const screens: Array<Screen | undefined> = [];
+    const env = setup({
+      groupCallsAllowed: () => true,
+      createBridge: (_session, _port, _backend, _endCall, screen) => { screens.push(screen); return { stop: async () => undefined }; },
+      ...over,
+    });
+    const res = await env.broker.start(PHONE, startBody(group));
+    const sessionId = (res.body as { sessionId: string }).sessionId;
+    return { env, sessionId, screen: screens[0]!, screens, s: env.sessions[0] };
+  }
+  const asked = (env: Env) => env.events.filter((e) => e.event.type === 'voice.group.delegation').map((e) => e.event);
+  const verdict = (env: Env, sessionId: string, v: unknown, caller: VoiceBrokerCaller = PHONE) => env.broker.groupDelegation(caller, { sessionId, verdict: v });
+
+  it('a 1:1 call has no screen; a group leg\'s does', async () => {
+    const screens: Array<Screen | undefined> = [];
+    const env = setup({ groupCallsAllowed: () => true, createBridge: (_a, _b, _c, _d, screen) => { screens.push(screen); return { stop: async () => undefined }; } });
+    await env.broker.start(PHONE, startBody());
+    expect(screens).toEqual([undefined]);
+    expect(typeof (await leg()).screen).toBe('function');
+  });
+
+  it('the hosting computer is told the ids only, and its yes lets the delegation go', async () => {
+    const { env, sessionId, screen, s } = await leg();
+    const pending = screen('call_1', 'nova delete that branch');
+    expect(asked(env)).toEqual([{ type: 'voice.group.delegation', sessionId, delegationId: 'call_1' }]);
+    expect(JSON.stringify(env.events)).not.toContain('delete that branch');
+    expect(await verdict(env, sessionId, { delegationId: 'call_1', proceed: true })).toEqual({ status: 200, body: { applied: true } });
+    await expect(pending).resolves.toBe(true);
+    expect(s.answers).toEqual([]);
+  });
+
+  it('a no closes the delegation at once with the fixed tool result', async () => {
+    const { env, sessionId, screen, s } = await leg();
+    const pending = screen('call_1', '');
+    await verdict(env, sessionId, { delegationId: 'call_1', proceed: false });
+    await expect(pending).resolves.toBe(false);
+    expect(s.answers).toEqual([{ delegationId: 'call_1', text: GROUP_DELEGATION_DECLINED, kind: 'final' }]);
+  });
+
+  it('fails closed: no answer in VOICE_BROKER_GROUP_DELEGATION_WAIT_MS is a no; a late yes changes nothing', async () => {
+    const { env, sessionId, screen, s } = await leg();
+    let result: boolean | undefined;
+    void Promise.resolve(screen('call_1', '')).then((r) => { result = r; });
+    await advance(VOICE_BROKER_GROUP_DELEGATION_WAIT_MS - 1);
+    expect(result).toBeUndefined();
+    await advance(1);
+    expect(result).toBe(false);
+    expect(s.linesFor('call_1')).toEqual([GROUP_DELEGATION_DECLINED]);
+    expect(await verdict(env, sessionId, { delegationId: 'call_1', proceed: true })).toEqual({ status: 200, body: { applied: false } });
+  });
+
+  it('at most VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX wait: one more is declined without asking', async () => {
+    const { env, screen, s } = await leg();
+    for (let i = 0; i < VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX; i++) void screen(`call_${i}`, '');
+    expect(asked(env)).toHaveLength(VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX);
+    await expect(Promise.resolve(screen('call_x', ''))).resolves.toBe(false);
+    expect(asked(env)).toHaveLength(VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX);
+    expect(s.linesFor('call_x')).toEqual([GROUP_DELEGATION_DECLINED]);
+  });
+
+  it('the leg ending declines what waits, saying nothing on the closed session', async () => {
+    const { env, sessionId, screen, s } = await leg();
+    const pending = screen('call_1', '');
+    await env.broker.hangUp(PHONE, { sessionId });
+    await expect(pending).resolves.toBe(false);
+    expect(s.answers).toEqual([]);
+  });
+
+  it('the verdict route: strict body, owner only, group legs only', async () => {
+    const { env, sessionId, screen } = await leg();
+    const pending = screen('call_1', '');
+    for (const bad of [{ delegationId: 'call_1' }, { delegationId: 'call_1', proceed: 'yes' }, { delegationId: 'call_1', proceed: true, extra: 1 }, { delegationId: 'a b', proceed: true }, null, [1]]) {
+      expect((await verdict(env, sessionId, bad)).status).toBe(400);
+    }
+    expect((await verdict(env, sessionId, { delegationId: 'call_1', proceed: true }, OTHER_PHONE)).body).toMatchObject({ code: 'session_gone' });
+    expect((await verdict(env, sessionId, { delegationId: 'call_1', proceed: true }, REPAIRED)).status).not.toBe(200);
+    expect((await verdict(env, `vb_${'f'.repeat(32)}`, { delegationId: 'call_1', proceed: true })).body).toMatchObject({ code: 'session_gone' });
+    // Still waiting: none of those reached it.
+    expect(await verdict(env, sessionId, { delegationId: 'call_1', proceed: true })).toEqual({ status: 200, body: { applied: true } });
+    await expect(pending).resolves.toBe(true);
+    const oneToOne = setup();
+    const res = await oneToOne.broker.start(OTHER_PHONE, startBody());
+    const id = (res.body as { sessionId: string }).sessionId;
+    expect((await oneToOne.broker.groupDelegation(OTHER_PHONE, { sessionId: id, verdict: { delegationId: 'call_1', proceed: true } })).status).toBe(400);
+  });
+
+  it('the real bridge: nothing goes to the Dispatcher until the yes, then the words it took', async () => {
+    const env = setup({ groupCallsAllowed: () => true }, true);
+    const res = await env.broker.start(PHONE, startBody(group));
+    const sessionId = (res.body as { sessionId: string }).sessionId;
+    const s = env.sessions[0];
+    s.hear('Nova, check the build.');
+    s.delegate('call_1');
+    s.hear(' Thanks.');
+    await flush();
+    expect(asked(env)).toEqual([{ type: 'voice.group.delegation', sessionId, delegationId: 'call_1' }]);
+    expect(env.port.port.sendVoiceMessage).not.toHaveBeenCalled();
+    await verdict(env, sessionId, { delegationId: 'call_1', proceed: true });
+    await flush();
+    expect(env.port.port.sendVoiceMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(env.port.port.sendVoiceMessage.mock.calls[0])).toContain('Nova, check the build.');
+    expect(JSON.stringify(env.port.port.sendVoiceMessage.mock.calls[0])).not.toContain('Thanks');
   });
 });

@@ -1076,7 +1076,7 @@ export class GroupCallCoordinator {
       },
       changed: () => this.emit(),
       // Only the leg chosen to answer hands the person's request to its Dispatcher. Enforced for this
-      // computer's own leg; a paired computer's leg is bridged there (enforcement there is pending, §11).
+      // computer's own leg; a paired computer's leg is bridged there and asks for this computer's verdict (screenWith below).
       ...(leg.source.remote ? {} : {
         screen: (id: string, said: string, decide: (proceed: boolean) => void) => this.screenDelegation(id, epoch, said, decide),
       }),

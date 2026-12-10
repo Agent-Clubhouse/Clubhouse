@@ -9,7 +9,7 @@ import {
   GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_SNAPSHOT_KEEPALIVE_MS, GROUP_LOCAL_HOST_ID,
   type GroupCallSnapshot,
 } from '../../../../shared/voice-group';
-import type { VoiceBrokerGroupAvailability, VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
+import { VOICE_BROKER_GROUP_DELEGATION_WAIT_MS, type VoiceBrokerGroupAvailability, type VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
 import type { RemoteVoiceEvent, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
 import type { VoiceTranscriptTurn } from '../../../../shared/voice';
 import type { VoiceBackendSession } from '../backend';
@@ -33,14 +33,16 @@ function fakePort() {
   const listeners = new Set<(machine: string, event: RemoteVoiceEvent) => void>();
   const starts: Array<{ machine: string; offerSdp: string; group: VoiceBrokerGroupStart }> = [];
   const stops: string[] = [];
+  const verdicts: Array<[string, string, boolean]> = [];
   let answer: RemoteVoiceStartResult = { ok: true, sessionId: 'vb_1', answerSdp: 'v=0 answer remote', expiresAt: '2030-01-01T00:00:00Z' };
   const port: RemoteLegPort = {
     start: vi.fn(async (machine, offerSdp, group) => { starts.push({ machine, offerSdp, group }); return answer; }),
     stop: vi.fn(async (sessionId) => { stops.push(sessionId); }),
     onEvent: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    answerDelegation: vi.fn(async (sessionId: string, delegationId: string, proceed: boolean) => { verdicts.push([sessionId, delegationId, proceed]); }),
   };
   return {
-    port, starts, stops,
+    port, starts, stops, verdicts,
     answerWith: (next: RemoteVoiceStartResult) => { answer = next; },
     send: (machine: string, event: RemoteVoiceEvent) => { for (const l of [...listeners]) l(machine, event); },
     listenerCount: () => listeners.size,
@@ -789,5 +791,104 @@ describe('review of #5405: (e) and nit 9', () => {
     expect(refresh).toHaveBeenCalledWith(PEER);
     expect(t.remote.starts).toHaveLength(0);
     expect(t.adopt).not.toHaveBeenCalled();
+  });
+});
+
+describe('1d: a paired computer\'s leg asks this computer before its Dispatcher acts (ruling 6)', () => {
+  async function inCall() {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const started = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const [primary, peer] = started.legs.map((l) => l.id);
+    /** The person speaks: both legs hear it (the remote one reports its words as events). */
+    const person = (text: string): void => {
+      one.emit({ type: 'speech_started' });
+      one.emit({ type: 'transcript', speaker: 'person', delta: text });
+      t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: text });
+    };
+    const novaDelegates = (id: string): void => { t.remote.send('laptop-fp', { type: 'voice.group.delegation', sessionId: 'vb_1', delegationId: id }); };
+    return { t, one, primary, peer, person, novaDelegates };
+  }
+
+  it('words naming Nova: yes at once; naming Atlas: no at once', async () => {
+    const { t, person, novaDelegates } = await inCall();
+    person('nova, check the calendar. ');
+    novaDelegates('r1');
+    person('atlas, check the build. ');
+    novaDelegates('r2');
+    await flush();
+    expect(t.remote.verdicts).toEqual([['vb_1', 'r1', true], ['vb_1', 'r2', false]]);
+  });
+
+  it('words naming no one: only if Nova is the one chosen, once the person\'s words settle', async () => {
+    const { t, peer, person, novaDelegates } = await inCall();
+    person('what is the status');
+    novaDelegates('r1');
+    await flush();
+    expect(t.remote.verdicts).toEqual([]);
+    t.tick(1_200);
+    t.fire(1_200);
+    await flush();
+    // Atlas is chosen (call order): Nova's is a no.
+    expect(t.remote.verdicts).toEqual([['vb_1', 'r1', false]]);
+    t.call.pickNext(peer);
+    person('and the deploy');
+    novaDelegates('r2');
+    t.tick(1_200);
+    t.fire(1_200);
+    await flush();
+    expect(t.remote.verdicts.at(-1)).toEqual(['vb_1', 'r2', true]);
+  });
+
+  it('the words it carries are those that leg heard since its last delegation, as its bridge keeps them', async () => {
+    const { t, person, novaDelegates } = await inCall();
+    person('nova, check the calendar. ');
+    // Nova spoke; the person then says more: those words start again.
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'on it' });
+    person('thanks');
+    novaDelegates('r1');
+    t.tick(1_200);
+    t.fire(1_200);
+    await flush();
+    // Only "thanks" goes with it: it names no one, and Nova (the last speaker) is chosen: yes.
+    expect(t.remote.verdicts).toEqual([['vb_1', 'r1', true]]);
+    person('atlas, check the build');
+    novaDelegates('r2');
+    novaDelegates('r3');
+    await flush();
+    // r3 carries nothing: nameless, the standing name is Atlas's now.
+    t.tick(1_200);
+    t.fire(1_200);
+    await flush();
+    expect(t.remote.verdicts.slice(1)).toEqual([['vb_1', 'r2', false], ['vb_1', 'r3', false]]);
+  });
+
+  it('decided inside the other computer\'s wait, even while the person keeps talking', async () => {
+    const { t, one, person, novaDelegates } = await inCall();
+    person('status');
+    novaDelegates('r1');
+    for (let i = 0; i < 3; i++) {
+      t.tick(1_000);
+      one.emit({ type: 'transcript', speaker: 'person', delta: ' more' });
+      for (const x of t.timers.filter((y) => !y.cleared && y.ms <= 1_200)) { x.cleared = true; x.fn(); }
+      await flush();
+    }
+    expect(t.remote.verdicts).toHaveLength(1);
+    expect(VOICE_BROKER_GROUP_DELEGATION_WAIT_MS).toBe(3_000);
+  });
+
+  it('a muted Nova\'s delegations are a no; a leg with no screen answers nothing', async () => {
+    const { t, peer, person, novaDelegates } = await inCall();
+    t.call.setMuted(peer, true);
+    person('nova, check the calendar');
+    novaDelegates('r1');
+    await flush();
+    expect(t.remote.verdicts).toEqual([['vb_1', 'r1', false]]);
+    const port = fakePort();
+    const session = new RemoteLegSession('m', port.port);
+    session.bind('vb_9', 'v=0');
+    port.send('m', { type: 'voice.group.delegation', sessionId: 'vb_9', delegationId: 'x' });
+    await flush();
+    expect(port.verdicts).toEqual([]);
   });
 });

@@ -1066,7 +1066,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
    */
   function askHost(call: Call, session: VoiceBackendSession, delegationId: string): Promise<boolean> {
     const decline = (): false => {
-      if (!session.isClosed) {
+      // An ended call says nothing: its session is closing.
+      if (call.state === 'live' && !session.isClosed) {
         try {
           session.answer(delegationId, GROUP_DELEGATION_DECLINED, 'final');
         } catch {

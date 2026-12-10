@@ -515,3 +515,38 @@ describe('a group call leg (#5189, voice-group-v1 §4)', () => {
     expect(plain.ok && 'group' in plain).toBe(false);
   });
 });
+
+describe('the group delegation verdict (#5189 ruling 6, 1d)', () => {
+  it('POSTs exactly { delegationId, proceed } to the leg\'s host, for the owner\'s own live session only', async () => {
+    const { c, host } = caller();
+    await c.start(WIN, MACHINE, OFFER);
+    await c.answerGroupDelegation(WIN, 'vs_1', 'call_1', false);
+    await c.answerGroupDelegation(WIN + 1, 'vs_1', 'call_2', true);
+    await c.answerGroupDelegation(WIN, 'vs_9', 'call_3', true);
+    await c.answerGroupDelegation(WIN, 'vs_1', 'bad id', true);
+    const posts = host.calls.filter((x) => x.input.path.endsWith('/group/delegation'));
+    expect(posts).toEqual([{ machine: MACHINE, input: expect.objectContaining({
+      method: 'POST', path: '/api/v1/mobile/voice/session/vs_1/group/delegation', body: JSON.stringify({ delegationId: 'call_1', proceed: false }),
+    }) }]);
+    expect(posts[0].input.timeoutMs).toBeLessThanOrEqual(3_000);
+  });
+
+  it('never throws: a refusal or a failed request is logged by status or kind only', async () => {
+    const host = fakeHost({ 'POST /api/v1/mobile/voice/session/vs_1/group/delegation': new Error('boom secret') });
+    const { c, log } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.answerGroupDelegation(WIN, 'vs_1', 'call_1', true)).resolves.toBeUndefined();
+    expect(JSON.stringify(log.mock.calls)).not.toContain('boom secret');
+    expectCleanLogs(log);
+  });
+
+  it('voice.group.delegation reaches the owner as an event; a bad one is dropped', async () => {
+    const { c } = caller();
+    const heard = vi.fn();
+    c.onEvent(heard);
+    await c.start(WIN, MACHINE, OFFER);
+    c.receive(MACHINE, 'voice.group.delegation', { sessionId: 'vs_1', delegationId: 'call_1', words: 'never kept' });
+    c.receive(MACHINE, 'voice.group.delegation', { sessionId: 'vs_1', delegationId: 'a b' });
+    expect(heard.mock.calls).toEqual([[WIN, MACHINE, { type: 'voice.group.delegation', sessionId: 'vs_1', delegationId: 'call_1' }]]);
+  });
+});
