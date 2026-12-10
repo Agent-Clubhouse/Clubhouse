@@ -1202,14 +1202,14 @@ describe('review of #5415 at caffda22d: the yes binds the request, not the speec
     expect(actors()).toEqual(['nova:n-1']);
   });
 
-  it('the request is over once the person\'s next exchange settles: then the other leg may be told yes', async () => {
+  it('Atlas\'s first delegation since the yes still carries the request: a no; its next, all said after the yes, goes', async () => {
     const { t, peer, speak, atlasDelegates, novaDelegates, advance, actors } = await bothLegs();
     t.call.pickNext(peer);
     speak('delete that branch');
     novaDelegates('n-1');
     await advance(1_500);
     speak('atlas, check the build');
-    // Too soon: still the same request as far as anyone can tell. A no; the person asks again.
+    // Its bridge's words still begin with the request Nova was told yes for. A no; the person asks again.
     atlasDelegates('a-1');
     await advance(1_300);
     speak('atlas, check the build');
@@ -1218,7 +1218,52 @@ describe('review of #5415 at caffda22d: the yes binds the request, not the speec
     expect(actors().sort()).toEqual(['atlas:a-2', 'nova:n-1']);
   });
 
-  it('the request is over once the granted leg\'s reply has played out', async () => {
+  it('review of #5415 at ba76a58b6, B1\' Q1: a late delegation after the next exchange settled still can\'t act on the same request', async () => {
+    const { t, peer, speak, atlasDelegates, novaDelegates, advance, actors } = await bothLegs();
+    t.call.pickNext(peer);
+    speak('delete that branch');
+    novaDelegates('n-1');
+    await advance(1_500);
+    expect(actors()).toEqual(['nova:n-1']);
+    speak(', atlas');
+    await advance(1_500);
+    // Atlas's tool call lands after the person stopped: its words are "delete that branch, atlas".
+    atlasDelegates('a-1');
+    await advance(3_000);
+    expect(actors()).toEqual(['nova:n-1']);
+  });
+
+  it('B1\' Q2: a wordless duplicated speech start, a pick of Atlas, time, then Atlas\'s nameless delegation: only Nova acts', async () => {
+    const { t, one, primary, peer, speak, atlasDelegates, novaDelegates, advance, actors } = await bothLegs();
+    t.call.pickNext(peer);
+    speak('delete that branch');
+    novaDelegates('n-1');
+    await advance(1_500);
+    one.emit({ type: 'speech_started' });
+    t.call.pickNext(primary);
+    await advance(1_500);
+    atlasDelegates('a-1');
+    await advance(3_000);
+    expect(actors()).toEqual(['nova:n-1']);
+  });
+
+  it('B1\' Q4: no reply, a minute, then a new request wholly said after the yes goes to Atlas', async () => {
+    const { t, peer, speak, atlasDelegates, novaDelegates, advance, actors } = await bothLegs();
+    t.call.pickNext(peer);
+    speak('delete that branch');
+    // Atlas's bridge delegated these words before the yes (not chosen): its words start afresh.
+    atlasDelegates('a-0');
+    novaDelegates('n-1');
+    await advance(1_500);
+    expect(actors()).toEqual(['nova:n-1']);
+    await advance(60_000);
+    speak('atlas, check the build');
+    atlasDelegates('a-1');
+    await advance(100);
+    expect(actors().sort()).toEqual(['atlas:a-1', 'nova:n-1']);
+  });
+
+  it('N5: the granted leg\'s reply playing out doesn\'t free Atlas\'s earlier words: a no, and asked again it goes', async () => {
     const { t, peer, speak, atlasDelegates, novaDelegates, advance, actors } = await bothLegs();
     t.call.pickNext(peer);
     speak('delete that branch');
@@ -1228,8 +1273,12 @@ describe('review of #5415 at caffda22d: the yes binds the request, not the speec
     t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'Deleted it.' });
     t.call.playbackDrained(peer);
     speak(' atlas, check the build');
-    atlasDelegates('a-2');
+    atlasDelegates('a-1');
     await advance(1_300);
+    expect(actors()).toEqual(['nova:n-1']);
+    speak('atlas, check the build');
+    atlasDelegates('a-2');
+    await advance(100);
     expect(actors().sort()).toEqual(['atlas:a-2', 'nova:n-1']);
   });
 
