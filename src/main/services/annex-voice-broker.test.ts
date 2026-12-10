@@ -2308,7 +2308,7 @@ describe('a group call leg for another computer (#5189, voice-group-v1 §4)', ()
   });
 
   it('the catalog adds the group block only for a caller that asks, with this host\'s label, provider and voice', () => {
-    const env = setup({ groupCallsAllowed: () => true, dispatcherName: () => 'Nova' });
+    const env = setup({ groupCallsAllowed: () => true, voiceEnabled: () => true, dispatcherName: () => 'Nova' });
     expect((env.broker.availability(PHONE).body as { group?: unknown }).group).toBeUndefined();
     const group = (env.broker.availability(PHONE, { capabilities: ['group_call'] }).body as { group: Record<string, unknown> }).group;
     expect(group).toMatchObject({ version: 1, enabled: true, reasons: [], label: 'Nova', requiresDataChannel: false });
@@ -2317,7 +2317,7 @@ describe('a group call leg for another computer (#5189, voice-group-v1 §4)', ()
   });
 
   it('the catalog says why a group leg would be refused', () => {
-    const off = setup({ groupCallsAllowed: () => false });
+    const off = setup({ groupCallsAllowed: () => false, voiceEnabled: () => true });
     expect((off.broker.availability(PHONE, { capabilities: ['group_call'] }).body as { group: { enabled: boolean; reasons: string[] } }).group)
       .toMatchObject({ enabled: false, reasons: ['group_calls_off'] });
     const noCalls = setup({ groupCallsAllowed: () => true });

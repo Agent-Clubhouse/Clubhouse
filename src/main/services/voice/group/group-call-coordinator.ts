@@ -323,7 +323,7 @@ export class GroupCallCoordinator {
     // The new leg, before anything of the 1:1 call is touched.
     let fresh: VoiceBackendSession;
     try {
-      fresh = await source.open(offer, { callId: sessionId, ...(catchUp && { catchUp }) });
+      fresh = await source.open(offer, { callId: sessionId, ...(catchUp ? { catchUp } : {}) });
       await fresh.attach();
       if (fresh.isClosed) throw new GroupCallError('failed', 'That Dispatcher could not join.');
     } catch (err) {
@@ -716,7 +716,7 @@ export class GroupCallCoordinator {
       // A fast rejoin: the replaced session's bridge finishes stopping first.
       if (leg.stopping) await leg.stopping;
       if (stale() || callId === null) return null;
-      inner = await leg.source.open(offer, { callId, ...(catchUp && { catchUp }) });
+      inner = await leg.source.open(offer, { callId, ...(catchUp ? { catchUp } : {}) });
       if (stale()) {
         await inner.close();
         return null;

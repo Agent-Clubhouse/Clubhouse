@@ -29,8 +29,19 @@ import {
 } from '../services/voice/voice-data-port';
 import { arrayArg, booleanArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 
-/** The coordinator pulls in the agent system through the bridge, so it loads on first use. */
-const groupService = () => import('../services/voice/group/group-call-service');
+/**
+ * The coordinator pulls in the agent system through the bridge, so it loads on first use. On that
+ * first load it is given the paired-call transport its remote legs use.
+ */
+let transportGiven = false;
+const groupService = async () => {
+  const svc = await import('../services/voice/group/group-call-service');
+  if (!transportGiven) {
+    transportGiven = true;
+    svc.setGroupRemoteTransport?.(productionRemoteTransport);
+  }
+  return svc;
+};
 
 const ID_MAX = 128;
 
@@ -240,9 +251,6 @@ async function productionRemoteTransport(): Promise<import('../services/voice/gr
 }
 
 export function registerVoiceGroupHandlers(): void {
-  void groupService().then((svc) => { svc.setGroupRemoteTransport(productionRemoteTransport); }).catch((err: unknown) => {
-    appLog('voice:group', 'warn', 'group call remote legs unavailable', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-  });
   ipcMain.handle(IPC.VOICE_GROUP.HOSTS, withHostValidatedArgs(
     [],
     async (): Promise<GroupCallHosts> => (await groupService()).groupCallHosts(),
@@ -483,6 +491,7 @@ export function registerVoiceGroupHandlers(): void {
 
 /** Tests only. */
 export function _resetVoiceGroupHandlersForTesting(): void {
+  transportGiven = false;
   owner?.off();
   owner = null;
   prepared = null;

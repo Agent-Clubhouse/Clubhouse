@@ -159,7 +159,7 @@ function ended(current: Active, reason: VoiceEndReason | 'group', options: { sil
   if (active === current) active = null;
   if (!current.stopping && !starting) current.release();
   // Handed over to a group call: the session goes on there, so nobody is told it ended.
-  if (options.silent) return;
+  if (options.silent || reason === 'group') return;
   for (const listener of endedListeners) {
     try { listener({ sessionId: current.session.id, reason }); } catch (err) {
       // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
