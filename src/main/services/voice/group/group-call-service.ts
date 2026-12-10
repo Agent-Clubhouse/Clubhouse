@@ -55,6 +55,8 @@ export interface GroupRemoteTransport {
   stop(owner: number, sessionId: string): Promise<void>;
   availability(machine: string, capabilities: readonly ('provider_reason' | 'group_call')[]): Promise<RemoteVoiceAvailabilityResult>;
   onEvent(listener: (owner: number, machine: string, event: RemoteVoiceEvent) => void): () => void;
+  /** Ruling 6: the verdict on a remote leg's delegation (POST …/group/delegation). Never throws. */
+  answerDelegation(owner: number, sessionId: string, delegationId: string, proceed: boolean): Promise<void>;
   owner: number;
   /** Paired computers: machine key, the name the person gave it, and whether it can be reached now. */
   computers(): Array<{ machine: string; label: string; state: 'connected' | 'offline' | 'unpaired' }>;
@@ -77,6 +79,7 @@ function portFor(transport: GroupRemoteTransport): RemoteLegPort {
     start: (machine, offerSdp, group) => transport.start(transport.owner, machine, offerSdp, undefined, group),
     stop: (sessionId) => transport.stop(transport.owner, sessionId),
     onEvent: (listener) => transport.onEvent((owner, machine, event) => { if (owner === transport.owner) listener(machine, event); }),
+    answerDelegation: (sessionId, delegationId, proceed) => transport.answerDelegation(transport.owner, sessionId, delegationId, proceed),
   };
   remotePortMade = { transport, port };
   return port;

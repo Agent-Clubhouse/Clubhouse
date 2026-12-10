@@ -32,6 +32,16 @@ export interface RemoteLegPort {
   stop(sessionId: string): Promise<void>;
   /** Events for sessions the group owns, with the computer they came from. */
   onEvent(listener: (machine: string, event: RemoteVoiceEvent) => void): () => void;
+  /** Ruling 6: this computer's verdict on one of the leg's delegations. Never throws; no verdict is a no there. */
+  answerDelegation(sessionId: string, delegationId: string, proceed: boolean): Promise<void>;
+}
+
+/** Ruling 6 for a paired computer's leg: may this delegation, with the person's words it carries, go to that Dispatcher? */
+export type RemoteDelegationScreen = (delegationId: string, words: string) => boolean | Promise<boolean>;
+
+/** A session whose delegations this computer judges (a remote leg). */
+export function screensRemotely(session: VoiceBackendSession): session is VoiceBackendSession & { screenWith(screen: RemoteDelegationScreen): void } {
+  return session instanceof RemoteLegSession;
 }
 
 /** A remote leg's start was refused; `code` is the group call's fixed code for why. */
@@ -86,6 +96,9 @@ export function remoteCandidate(machine: string, computerLabel: string, group: V
   };
 }
 
+/** Most of the person's words kept for a remote leg's next delegation. */
+const HEARD_MAX = 4_000;
+
 export function remoteLegSource(machine: string, candidate: GroupCallCandidate, port: RemoteLegPort): GroupLegSource {
   return {
     candidate,
@@ -124,6 +137,14 @@ export class RemoteLegSession implements VoiceBackendSession {
   private answer_ = '';
   private closed = false;
   private personTalking = false;
+  /**
+   * The person's words the leg's next delegation carries, kept as that
+   * computer's bridge keeps them: since the last delegation, started again
+   * when the person speaks after the voice did.
+   */
+  private heard = '';
+  private heardComplete = false;
+  private screen: RemoteDelegationScreen | null = null;
   private readonly early: RemoteVoiceEvent[] = [];
   private readonly eventListeners = new Set<(event: VoiceEvent) => void>();
   private readonly closedListeners = new Set<(closed: VoiceBackendClosed) => void>();
@@ -172,6 +193,11 @@ export class RemoteLegSession implements VoiceBackendSession {
     throw new Error('remote_leg_has_no_local_bridge');
   }
 
+  /** The coordinator's ruling-6 screen for this leg's delegations. Without one, none is answered (each is a no there). */
+  screenWith(screen: RemoteDelegationScreen): void {
+    this.screen = screen;
+  }
+
   close(): Promise<VoiceBackendClosed> {
     if (this.closing) return this.closing;
     const wasClosed = this.closed;
@@ -190,11 +216,31 @@ export class RemoteLegSession implements VoiceBackendSession {
         // The paired contract has no speech start of its own: the person's first words of a turn stand for it.
         if (event.speaker === 'person' && !this.personTalking) this.emit({ type: 'speech_started' });
         this.personTalking = event.speaker === 'person';
+        if (event.speaker === 'person') {
+          if (this.heardComplete) { this.heard = ''; this.heardComplete = false; }
+          this.heard = (this.heard + event.delta).slice(-HEARD_MAX);
+        } else if (this.heard) {
+          this.heardComplete = true;
+        }
         this.emit({ type: 'transcript', speaker: event.speaker, delta: event.delta });
         return;
       case 'voice.mode':
         this.emit({ type: 'mode', mode: event.mode });
         return;
+      case 'voice.group.delegation': {
+        const words = this.heard.trim();
+        this.heard = '';
+        this.heardComplete = false;
+        this.emit({ type: 'delegation', id: event.delegationId });
+        const screen = this.screen;
+        if (!screen) return;
+        const sessionId = this.sessionId;
+        const answer = (proceed: boolean): void => { if (!this.closed) void this.port.answerDelegation(sessionId, event.delegationId, proceed); };
+        const verdict = screen(event.delegationId, words);
+        if (typeof verdict === 'boolean') answer(verdict);
+        else void verdict.then(answer, () => answer(false));
+        return;
+      }
       case 'voice.ended':
         // The other computer's provider dropped: the leg pauses (and leaves after the grace). Any other end ends it.
         this.finish(event.reason === 'provider_error' ? 'connection_lost' : 'provider_ended');

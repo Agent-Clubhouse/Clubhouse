@@ -275,6 +275,7 @@ async function productionRemoteTransport(): Promise<import('../services/voice/gr
     stop: (owner, sessionId) => caller.stop(owner, sessionId),
     availability: (machine, capabilities) => caller.availability(machine, capabilities),
     onEvent: (listener) => caller.onEvent(listener),
+    answerDelegation: (owner, sessionId, delegationId, proceed) => caller.answerGroupDelegation(owner, sessionId, delegationId, proceed),
     computers: () => annex.getSatellites().map((sat) => ({
       machine: sat.fingerprint.toLowerCase(),
       label: sat.alias || sat.host || 'Paired computer',

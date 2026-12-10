@@ -49,7 +49,8 @@ import { appLog } from '../../log-service';
 import type { VoiceBackendClosed, VoiceBackendSession } from '../backend';
 import { GroupFloor, type FloorEffects } from './group-floor';
 import { FloorGatedSession, type GroupLegEvent, type GroupLegSource } from './group-leg';
-import { GroupLegRefused } from './group-remote-leg';
+import { GroupLegRefused, screensRemotely } from './group-remote-leg';
+import { VOICE_BROKER_GROUP_DELEGATION_WAIT_MS } from '../../../../shared/voice-broker';
 import { GroupTranscript } from './group-transcript';
 
 const NS = 'voice:group';
@@ -240,6 +241,8 @@ function nameWord(w: string): boolean {
 const DELEGATION_SETTLE_MS = 1_200;
 /** The longest a delegation waits for the person to finish: then it is decided on what is known. */
 const DELEGATION_HOLD_MAX_MS = 10_000;
+/** A paired computer's leg waits VOICE_BROKER_GROUP_DELEGATION_WAIT_MS for the verdict: it is decided in time to arrive. */
+const REMOTE_DELEGATION_HOLD_MAX_MS = VOICE_BROKER_GROUP_DELEGATION_WAIT_MS - 700;
 /** After the person's last words, how long who is next has to start answering before others' replies may go. */
 const GROUP_ANSWER_WAIT_MS = 6_000;
 
@@ -343,7 +346,7 @@ export class GroupCallCoordinator {
   private personAt = 0;
   private answerWaitTimer: unknown;
   /** Delegations waiting for the person's words to settle (ruling 6): the name the person said meanwhile, if any. */
-  private readonly holds = new Set<{ standing: string | null }>();
+  private readonly holds = new Set<{ standing: string | null; maxMs?: number }>();
   private transcript: GroupTranscript;
   private startedAt = 0;
   private capS: number;
@@ -927,7 +930,7 @@ export class GroupCallCoordinator {
    */
   private screenDelegation(
     legId: string, epoch: number, said: string, decide: (proceed: boolean) => void,
-    since = this.now(), hold: { standing: string | null } = { standing: null },
+    since = this.now(), hold: { standing: string | null; maxMs?: number } = { standing: null },
   ): void {
     const leg = this.legs.find((l) => l.id === legId);
     const usable = this.state === 'active' && !!leg && leg.epoch === epoch && leg.phase === 'live' && !this.floor.isMuted(legId);
@@ -946,7 +949,7 @@ export class GroupCallCoordinator {
     if (this.floor.isNamed) hold.standing = this.floor.addressed;
     const stands = hold.standing;
     // Bounded: a person who never stops talking doesn't hold it for ever.
-    const wait = Math.min(this.personAt + DELEGATION_SETTLE_MS, since + DELEGATION_HOLD_MAX_MS) - this.now();
+    const wait = Math.min(this.personAt + DELEGATION_SETTLE_MS, since + (hold.maxMs ?? DELEGATION_HOLD_MAX_MS)) - this.now();
     if (wait > 0) {
       // A name the person says while it waits (noteNamed) stands for it, even if that one is muted or gone before the decision.
       this.holds.add(hold);
@@ -1079,6 +1082,12 @@ export class GroupCallCoordinator {
       }),
     }, leg.source.supportsAnnounce);
     leg.gated = gated;
+    // A paired computer's leg: its delegations wait there for this verdict (1d), within that computer's own wait.
+    if (screensRemotely(inner)) {
+      inner.screenWith((id, said) => new Promise<boolean>((resolve) => {
+        this.screenDelegation(leg.id, epoch, said, resolve, this.now(), { standing: null, maxMs: REMOTE_DELEGATION_HOLD_MAX_MS });
+      }));
+    }
     leg.unsubscribe.push(
       gated.onEvent((event) => { if (leg.epoch === epoch) this.onLegEvent(leg, event as GroupLegEvent); }),
       gated.onClosed((closed) => { if (leg.epoch === epoch) void this.onLegClosed(leg, closed); }),
