@@ -3,6 +3,7 @@
  * settlement, restart recovery, and explicit retry tests.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -135,6 +136,12 @@ const WAIT_MS = 10_000;
 // A test chains several such waits, so its own bound is a few of them.
 const TEST_TIMEOUT_MS = 45_000;
 const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+// The codes a briefly locked file gives a Windows rename (as settings-store's RENAME_RETRY_CODES).
+const RENAME_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+// 40 tries 50 ms apart: a lock is waited out for about 2 s of real time, then the error goes through.
+const RENAME_LOCK_TRIES = 40;
+const RENAME_LOCK_RETRY_MS = 50;
 
 /**
  * Wait until `check` passes, polling on real timers. Unlike vi.waitFor it never advances fake
@@ -157,6 +164,8 @@ async function settled(check: () => unknown): Promise<void> {
 // A timed-out test is not cancelled: vitest stops waiting, but its body keeps posting and
 // writing inside the next test. Teardown waits for it first (as #5419 did for the storage test).
 let testBody: Promise<void> = Promise.resolve();
+// Under the 30 s hook timeout, so a body that never ends can't make teardown skip its cleanup.
+const BODY_SETTLE_MS = 20_000;
 function tracked(body: () => Promise<void>): () => Promise<void> {
   return () => {
     const running = body();
@@ -183,19 +192,44 @@ beforeEach(async () => {
   fx.durableConfig = { agentConfig: { id: 'dev', name: 'dev', lastSessionId: 'sess-1' } };
   fx.wakeWired.mockReset();
   _setDeliveryLedgerWriteHookForTesting(null);
+  // On Windows a rename over a file that is briefly locked (antivirus, indexer) fails with one of
+  // these codes, and the product retries it on setTimeout (settings-store renameOver), which these
+  // tests fake and settled() never advances: the write would hang. The lock is retried here on real
+  // time instead, so it never reaches the product's faked backoff. Other errors go through as they are.
+  const rename = fs.promises.rename;
+  vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await rename.call(fs.promises, from, to);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (attempt >= RENAME_LOCK_TRIES || !code || !RENAME_LOCK_CODES.has(code)) throw err;
+        await new Promise<void>((resolve) => { realSetTimeout(resolve, RENAME_LOCK_RETRY_MS); });
+      }
+    }
+  });
 });
 
 afterEach(async () => {
-  await testBody;
+  let bodyTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([testBody, new Promise<void>((resolve) => { bodyTimer = realSetTimeout(resolve, BODY_SETTLE_MS); })]);
+  realClearTimeout(bodyTimer);
   vi.useRealTimers();
   _setDeliveryLedgerWriteHookForTesting(null);
-  // Delivery work a failed test left running (a ledger or board write still in flight) finishes
-  // here, not inside the next test's home directory.
-  await _whenDeliveryIdleForTesting();
-  await restartProcess();
-  if (fx.home) {
-    await removeTestTempDir(fx.home);
-    fx.home = '';
+  try {
+    // Delivery work a failed test left running (a ledger or board write still in flight) finishes
+    // here, not inside the next test's home directory.
+    await _whenDeliveryIdleForTesting();
+  } finally {
+    // Even when delivery is still busy, this test's state and home directory go.
+    try {
+      await restartProcess();
+    } finally {
+      if (fx.home) {
+        await removeTestTempDir(fx.home);
+        fx.home = '';
+      }
+    }
   }
 });
 
