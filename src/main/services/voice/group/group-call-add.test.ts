@@ -410,3 +410,98 @@ describe('this computer\'s Dispatcher turned off or stopped', () => {
     expect(idle.call.snapshot()).toBeNull();
   });
 });
+
+describe('all hear: every live leg gets the microphone, one is heard (1b)', () => {
+  async function upgraded() {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const started = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const [primary, peer] = started.legs.map((l) => l.id);
+    const person = (delta: string): void => {
+      // Both legs hear the person; the remote leg starts its utterance on the first words.
+      one.emit({ type: 'speech_started' });
+      one.emit({ type: 'transcript', speaker: 'person', delta });
+      t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta });
+    };
+    const atlas = (delta: string): void => { one.emit({ type: 'transcript', speaker: 'voice', delta }); };
+    const nova = (delta: string): void => { t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta }); };
+    const heard = (text: string): boolean => t.last().transcript.some((e) => e.text === text);
+    return { t, one, primary, peer, person, atlas, nova, heard };
+  }
+
+  it('every live leg hears the person, a muted one too; not while paused', async () => {
+    const { t, primary, peer } = await upgraded();
+    expect(t.last().participants.map((p) => p.hearsMic)).toEqual([true, true]);
+    t.call.setMuted(peer, true);
+    expect(t.last().participants.map((p) => [p.status, p.hearsMic])).toEqual([['listening', true], ['muted', true]]);
+    t.call.setMuted(peer, false);
+    await t.call.legMediaLost(peer);
+    expect(t.last().participants.find((p) => p.id === peer)!.hearsMic).toBe(false);
+    expect(t.last().participants.find((p) => p.id === primary)!.hearsMic).toBe(true);
+    await t.call.endAll();
+    expect(t.last().participants.every((p) => !p.hearsMic)).toBe(true);
+  });
+
+  it('the person\'s words appear once, though every leg heard them', async () => {
+    const { t, person } = await upgraded();
+    person('status please');
+    expect(t.last().transcript.filter((e) => e.text === 'status please')).toHaveLength(1);
+  });
+
+  it('a name picks who answers: the named one is heard, the other is not', async () => {
+    const { t, peer, person, atlas, nova, heard } = await upgraded();
+    person('nova what is the deploy doing');
+    expect(t.last().addressedId).toBe(peer);
+    atlas('i can answer');
+    expect(heard('i can answer')).toBe(false);
+    nova('deploy is halfway');
+    expect(heard('deploy is halfway')).toBe(true);
+    expect(t.last().audibleId).toBe(peer);
+  });
+
+  it('the computer\'s name counts as a name', async () => {
+    const { t, peer, person } = await upgraded();
+    person('ask the laptop');
+    expect(t.last().addressedId).toBe(peer);
+  });
+
+  it('without a name, a follow-up goes to whoever said those words last; otherwise the last speaker', async () => {
+    const { t, primary, peer, person, nova, heard } = await upgraded();
+    person('nova anything new');
+    nova('the pipeline cache is cold');
+    t.call.playbackDrained(peer);
+    person('why is the cache cold');
+    expect(t.last().addressedId).toBe(peer);
+    person('ok thanks');
+    // Nothing named and no shared words: the last speaker.
+    expect(t.last().addressedId).toBe(peer);
+    expect(heard('the pipeline cache is cold')).toBe(true);
+    expect(primary).not.toBe(peer);
+  });
+
+  it('the person speaking stops whoever is heard', async () => {
+    const { t, one, primary, person, atlas } = await upgraded();
+    person('atlas go on');
+    atlas('here is a long answer');
+    expect(t.last().audibleId).toBe(primary);
+    const before = one.cancels;
+    person('stop');
+    expect(t.last().audibleId).toBeNull();
+    expect(one.cancels).toBeGreaterThan(before);
+  });
+
+  it('the floor passes at most twice per exchange; a third turn needs the person', async () => {
+    const { t, primary, peer, person, atlas, nova, heard } = await upgraded();
+    person('atlas what do you think');
+    atlas('first view');
+    t.call.playbackDrained(primary);
+    nova('second view');
+    expect(heard('second view')).toBe(true);
+    t.call.playbackDrained(peer);
+    atlas('third view');
+    expect(heard('third view')).toBe(false);
+    person('atlas once more');
+    atlas('fourth view');
+    expect(heard('fourth view')).toBe(true);
+  });
+});

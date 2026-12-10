@@ -10,8 +10,8 @@ const SNAP: GroupCallSnapshot = {
   notices: [],
   state: 'active',
   participants: [
-    { id: 'a', hostId: 'desk', label: 'Atlas', providerLabel: 'Azure Voice Live', voiceLabel: 'Ava', status: 'speaking', queued: 0, primary: true },
-    { id: 'b', hostId: 'laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: 'waiting', queued: 1, primary: false },
+    { id: 'a', hostId: 'desk', label: 'Atlas', providerLabel: 'Azure Voice Live', voiceLabel: 'Ava', status: 'speaking', queued: 0, primary: true, hearsMic: true },
+    { id: 'b', hostId: 'laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: 'waiting', queued: 1, primary: false, hearsMic: true },
   ],
   addressedId: 'a',
   audibleId: 'a',

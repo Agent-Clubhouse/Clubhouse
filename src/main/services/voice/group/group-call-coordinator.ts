@@ -8,10 +8,15 @@
  * - Each participant is a leg made by its host's own backend, credentials and
  *   configured voice (GroupLegSource), wrapped in a FloorGatedSession that
  *   the host's existing Dispatcher bridge runs on.
- * - One audible Dispatcher at a time (GroupFloor). Replies wait in line; the
- *   person can interrupt, pick who goes next, or mute a participant. Only the
- *   addressed participant is sent the microphone; the snapshot says which, and
- *   which one is heard, so the renderer routes audio the same way.
+ * - Every live participant hears the person (the snapshot's `hearsMic`), a
+ *   muted one too. One Dispatcher is heard at a time (GroupFloor): the one
+ *   the person names, else the one whose topic it is, else the last speaker,
+ *   else call order (`addressedId`, an indicator), or the one the person
+ *   picks. The person speaking takes the floor and stops whoever is heard.
+ *   Within one exchange the floor passes at most twice, within about 20 s;
+ *   more needs the person to speak again. Replies wait in line; the person
+ *   can interrupt, pick who goes next, or mute a participant. The person's
+ *   words are kept from one leg only, so they appear once.
  * - One transient transcript, attributed per participant (GroupTranscript).
  * - A dropped connection pauses that leg only: its held replies are dropped
  *   and its session is gone (no audio, no billing). Rejoining makes a fresh
@@ -171,6 +176,9 @@ interface Leg {
   epoch: number;
   /** The last stop of this leg's session and bridge; a rejoin waits for it. */
   stopping?: Promise<void>;
+  /** Its latest reply's words (for choosing by topic), and whether that reply is still going. */
+  reply: string;
+  replyOpen: boolean;
 }
 
 /** Per leg: its id and media answer, or failed when that leg could not connect. */
@@ -178,6 +186,16 @@ export type GroupCallStarted = GroupCallStartedView;
 
 let idCounter = 0;
 const defaultId = (): string => `g${Date.now().toString(36)}${(++idCounter).toString(36)}`;
+
+/** Most of the person's current words, and of a reply, kept for choosing who answers. */
+const PERSON_TEXT_MAX = 2_000;
+/** Shorter words don't count toward a topic. */
+const TOPIC_WORD_MIN = 4;
+
+/** Lower-case words, letters and digits only. */
+function words(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
 
 /** Destinations are the same when everything the person confirmed is unchanged. */
 export function sameCandidate(a: GroupCallCandidate, b: GroupCallCandidate): boolean {
@@ -191,7 +209,9 @@ export class GroupCallCoordinator {
   private state: 'idle' | 'active' | 'ended' = 'idle';
   private endReason: GroupCallEndReason | undefined;
   private legs: Leg[] = [];
-  private floor = new GroupFloor();
+  private floor = new GroupFloor(() => this.now());
+  /** What the person has said in their current utterance, from the scribe leg. */
+  private personText = '';
   private transcript: GroupTranscript;
   private startedAt = 0;
   private capS: number;
@@ -356,16 +376,17 @@ export class GroupCallCoordinator {
     this.inflight = new Set();
     this.state = 'active';
     this.endReason = undefined;
-    this.floor = new GroupFloor();
+    this.floor = new GroupFloor(() => this.now());
+    this.personText = '';
     this.transcript = this.newTranscript();
     this.notices = [];
     this.startedAt = this.now();
     this.capS = consent.capS;
     const primary: Leg = {
-      id: `${sessionId}-1`, order: 0, primary: true, wasLive: false, candidate: { ...local.candidate }, source: local, phase: 'connecting', unsubscribe: [], epoch: 1,
+      id: `${sessionId}-1`, order: 0, primary: true, wasLive: false, candidate: { ...local.candidate }, source: local, phase: 'connecting', unsubscribe: [], epoch: 1, reply: '', replyOpen: false,
     };
     const added: Leg = {
-      id: `${sessionId}-2`, order: 1, primary: false, wasLive: false, candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 1,
+      id: `${sessionId}-2`, order: 1, primary: false, wasLive: false, candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 1, reply: '', replyOpen: false,
     };
     this.legs = [primary, added];
     this.transcript.seed(adopted.turns, primary.id, local.candidate.label);
@@ -405,7 +426,7 @@ export class GroupCallCoordinator {
     const callId = this.callId;
     const leg: Leg = {
       id: `${callId}-${this.legs.length + 1}`, order: this.legs.length, primary: false, wasLive: false,
-      candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 0,
+      candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 0, reply: '', replyOpen: false,
     };
     this.legs.push(leg);
     const catchUp = this.catchUpOf(this.transcript.view().map((e) => ({ speaker: e.speaker, text: e.text })));
@@ -504,7 +525,8 @@ export class GroupCallCoordinator {
     this.inflight = new Set();
     this.state = 'active';
     this.endReason = undefined;
-    this.floor = new GroupFloor();
+    this.floor = new GroupFloor(() => this.now());
+    this.personText = '';
     this.transcript = this.newTranscript();
     this.notices = [];
     this.startedAt = this.now();
@@ -512,7 +534,7 @@ export class GroupCallCoordinator {
     const joining = picked.map(({ source, offer }, order) => {
       const leg: Leg = {
         id: `${this.callId}-${order + 1}`, order, primary: source.candidate.hostId === GROUP_LOCAL_HOST_ID, wasLive: false,
-        candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 0,
+        candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 0, reply: '', replyOpen: false,
       };
       return { leg, offer };
     });
@@ -570,6 +592,8 @@ export class GroupCallCoordinator {
   playbackDrained(legId: string): void {
     if (this.state !== 'active') return;
     this.transcript.closeVoice(legId);
+    const drainedLeg = this.legs.find((l) => l.id === legId);
+    if (drainedLeg) drainedLeg.replyOpen = false;
     this.apply(this.floor.drained(legId));
     this.emit();
   }
@@ -691,6 +715,8 @@ export class GroupCallCoordinator {
         status: this.statusOf(leg),
         queued: leg.gated?.heldCount ?? 0,
         primary: leg.primary,
+        // Every live leg hears the person, a muted one too; only the floor holder is heard.
+        hearsMic: this.state === 'active' && leg.phase === 'live',
       })),
       addressedId: this.state === 'active' ? this.floor.addressed : null,
       audibleId: this.state === 'active' ? this.floor.audible : null,
@@ -717,6 +743,43 @@ export class GroupCallCoordinator {
     const done = (): void => { inflight.delete(work); };
     work.then(done, done);
     return work;
+  }
+
+  /** The live leg whose transcription of the person is kept: the first in call order (the primary while it is live). */
+  private scribe(): Leg | undefined {
+    return this.legs.find((l) => l.phase === 'live');
+  }
+
+  /**
+   * Who should answer what the person is saying: a participant named in it,
+   * then the one whose latest reply it follows up on (shared words), else
+   * none (the floor falls back to the last speaker, then call order).
+   */
+  private chooseFor(text: string): string | null {
+    const live = this.legs.filter((l) => l.phase === 'live' && !this.floor.isMuted(l.id));
+    if (live.length < 2) return live[0]?.id ?? null;
+    const said = words(text);
+    if (said.length === 0) return null;
+    // Names: a word of a participant's label (or its computer's) that no other participant shares.
+    const namesOf = (l: Leg): Set<string> => new Set([...words(l.candidate.label), ...words(l.candidate.computerLabel ?? '')]);
+    const names = new Map(live.map((l) => [l.id, namesOf(l)]));
+    let named: { id: string; at: number } | null = null;
+    for (const l of live) {
+      const own = [...names.get(l.id)!].filter((w) => live.every((o) => o === l || !names.get(o.id)!.has(w)));
+      const at = said.findIndex((w) => own.includes(w));
+      if (at >= 0 && (named === null || at < named.at)) named = { id: l.id, at };
+    }
+    if (named) return named.id;
+    // Topic: the most words shared with a participant's latest reply; a tie names no one.
+    const asked = new Set(said.filter((w) => w.length >= TOPIC_WORD_MIN));
+    let best: { id: string; score: number } | null = null;
+    let tie = false;
+    for (const l of live) {
+      const score = new Set(words(l.reply).filter((w) => asked.has(w))).size;
+      if (score === 0) continue;
+      if (best === null || score > best.score) { best = { id: l.id, score }; tie = false; } else if (score === best.score) tie = true;
+    }
+    return best && !tie ? best.id : null;
   }
 
   private statusOf(leg: Leg): GroupParticipantStatus {
@@ -811,15 +874,27 @@ export class GroupCallCoordinator {
 
   private onLegEvent(leg: Leg, event: GroupLegEvent): void {
     if (this.state !== 'active' || leg.phase !== 'live') return;
+    // Every live leg hears the person; their words are kept from one of them only (the scribe).
+    const scribe = this.scribe() === leg;
     switch (event.type) {
       case 'speech_started':
-        this.transcript.personStarted(leg.id, event.utterance);
+        // Any leg hearing the person stops whoever is heard at once: the person takes the floor.
         this.apply(this.floor.personSpoke());
+        for (const l of this.legs) l.replyOpen = false;
+        if (scribe) {
+          this.transcript.personStarted(leg.id, event.utterance);
+          this.personText = '';
+        }
         break;
       case 'transcript':
         if (event.speaker === 'person') {
+          if (!scribe) return;
           this.transcript.personWords(leg.id, event.delta, event.utterance);
+          this.personText = (this.personText + event.delta).slice(-PERSON_TEXT_MAX);
+          this.floor.address(this.chooseFor(this.personText));
         } else if (this.floor.heard(leg.id)) {
+          if (!leg.replyOpen) { leg.reply = ''; leg.replyOpen = true; }
+          leg.reply = (leg.reply + event.delta).slice(-PERSON_TEXT_MAX);
           this.transcript.voiceWords(leg.id, leg.candidate.label, event.delta);
           this.armWatchdog(leg.id);
         } else {

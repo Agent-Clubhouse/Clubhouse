@@ -1,6 +1,6 @@
 # Group voice calls, contract v1 (#5189)
 
-Status: AGREED v1 (2026-12-09; draft 1 plus clarifications §9). Owner of the shapes: `src/shared/voice-group.ts`.
+Status: AGREED v1 (2026-12-09; draft 1 plus clarifications §9, plus delta 2 in §11). Owner of the shapes: `src/shared/voice-group.ts`.
 Experimental, behind `voiceGroupCalls` (and `voiceDispatcher`) on every computer
 that takes part.
 
@@ -76,7 +76,8 @@ GroupParticipantStatus = 'connecting' | 'listening' | 'waiting' | 'speaking' | '
   | 'ended'
 
 GroupParticipantView { id; hostId; label; providerLabel; voiceLabel; status; queued;
-  primary: boolean }            // NEW: the primary's own leg. Ending it ends the call.
+  primary: boolean;             // NEW: the primary's own leg. Ending it ends the call.
+  hearsMic: boolean }           // DELTA 2 (§11): send the person's mic to this leg
 
 // NEW: joined / left notices, newest last, at most 10.
 GroupCallNotice { id: string; kind: 'joined' | 'left'; participantId: string; label: string; at: number /* epoch ms */ }
@@ -200,7 +201,7 @@ transcript entries changed since the previous seq
 
 `sessionId` is the phone's 1:1 broker session with the primary; after the
 upgrade the group `callId` equals it. The phone gates its mic per leg from
-`addressedId` (and `audibleId` for playback); no per-frame mute orders. One
+`hearsMic` (delta 2, §11) and plays only `audibleId`; no per-frame mute orders. One
 CallKit call for the whole group; `end_all` ends it, ending B's leg doesn't.
 B's leg on the phone: offer goes to the primary (`add`), never to B.
 `phoneJoinable: false` (`provider_needs_data_channel`) for Azure hosts.
@@ -273,8 +274,55 @@ g. **Notices.** `notices[].at` is the primary's epoch ms, for display only. The
   refused (`provider_needs_data_channel`).
 - Add is unavailable from a 1:1 call to ANOTHER computer's Dispatcher
   (`not_upgradable`).
-- The microphone goes to the addressed leg only (as today). The 2026-12-08
-  decision that the person's voice reaches every agent is a follow-up.
+- Participants do not hear each other's voices: each leg hears the person
+  only. The floor rules in §11 still cap how often it passes per exchange.
 - A remote leg's replies are held by the floor at playback (only the audible
   leg is played, and words without the floor are not kept); they are not
   queued for later, since that leg's Dispatcher bridge runs on its own host.
+
+## 11. Delta 2: every agent hears the person (agreed 2026-12-09)
+
+Shape (additive; `GROUP_CALL_CONTRACT_VERSION` stays 1):
+
+```ts
+GroupParticipantView.hearsMic: boolean
+// true for every LIVE leg, muted ones included (a muted agent still hears,
+// it is never heard); false while connecting, paused, left or ended.
+```
+
+Clients:
+
+- `sendMic = snapshot.state === 'active' && p.hearsMic && !personMuted`
+- `play = reachable && snapshot.audibleId === p.id` (unchanged)
+- An older client that ignores `hearsMic` keeps sending the mic to
+  `addressedId` only. That is safe: that agent just misses context.
+
+Meaning changes, no shape change:
+
+- `addressedId` is an indicator only: who the floor goes to next. In order:
+  - a participant the person NAMED (a word of its label or its computer's
+    label that the other participant doesn't share; the earliest named wins);
+  - else the participant whose latest reply shares the most words (4+
+    letters) with what the person said (the topic; a tie names no one);
+  - else the last speaker, else call order.
+  - The person's `pick` overrides that until the picked participant has had
+    its turn.
+- Statuses are unchanged; a muted participant is `muted`, with `hearsMic: true`.
+
+Floor rules (primary only):
+
+- The person speaking (any leg's speech start) takes the floor: whoever is
+  heard is stopped, and a new exchange starts.
+- Only the floor holder is heard. A free floor goes first to who is next.
+- Within one exchange, the floor passes at most `GROUP_FLOOR_EXCHANGE_TURNS = 2`
+  times in all.
+- No new participant takes the floor `GROUP_FLOOR_EXCHANGE_MS = 20000` after
+  the exchange's first turn.
+- Replies that can't go wait in line until the person speaks again (or picks).
+- The person's words are kept in the transcript from ONE leg (the first live
+  leg in call order, the primary while it is live), so they appear once.
+
+Also in 1b: the call ends (`endReason: 'turned_off'`) when the primary's own
+Dispatcher is turned off or its chat stops, while the primary's own leg is
+in the call, however the call was started (desktop or phone).
+
