@@ -10,17 +10,17 @@ const h = vi.hoisted(() => ({
   checked: vi.fn(async () => undefined),
 }));
 
-vi.mock('../../dispatcher/dispatcher-service', () => ({
+vi.mock('../services/dispatcher/dispatcher-service', () => ({
   onDispatcherChanged: (fn: (state: { enabled: boolean; running: boolean }) => void) => { h.changed.push(fn); return () => { h.changed.splice(h.changed.indexOf(fn), 1); }; },
   getDispatcherChatAgentId: () => 'chat-1',
 }));
-vi.mock('../../agent-exit-broadcast', () => ({
+vi.mock('../services/agent-exit-broadcast', () => ({
   onAgentExit: (fn: (agentId: string, code: number) => void) => { h.exits.push(fn); return () => { h.exits.splice(h.exits.indexOf(fn), 1); }; },
 }));
-vi.mock('./group-call-service', () => ({ onGroupCallDispatcherChanged: h.checked }));
-vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../services/voice/group/group-call-service', () => ({ onGroupCallDispatcherChanged: h.checked }));
+vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 
-import { _unwatchDispatcherForGroupCallsForTesting, watchDispatcherForGroupCalls } from './group-call-dispatcher-watch';
+import { _unwatchDispatcherForGroupCallsForTesting, watchDispatcherForGroupCalls } from './voice-group-dispatcher-watch';
 
 const settle = async (): Promise<void> => { await vi.waitFor(() => undefined); for (let i = 0; i < 20; i++) await Promise.resolve(); };
 

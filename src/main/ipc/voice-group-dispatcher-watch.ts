@@ -7,9 +7,9 @@
  * The group call service is loaded on use: a Dispatcher change before any
  * group call was ever made costs nothing.
  */
-import { onAgentExit } from '../../agent-exit-broadcast';
-import { getDispatcherChatAgentId, onDispatcherChanged } from '../../dispatcher/dispatcher-service';
-import { appLog } from '../../log-service';
+import { onAgentExit } from '../services/agent-exit-broadcast';
+import { getDispatcherChatAgentId, onDispatcherChanged } from '../services/dispatcher/dispatcher-service';
+import { appLog } from '../services/log-service';
 
 const NS = 'voice:group';
 
@@ -17,7 +17,7 @@ let installed: (() => void) | null = null;
 
 async function check(): Promise<void> {
   try {
-    await (await import('./group-call-service')).onGroupCallDispatcherChanged();
+    await (await import('../services/voice/group/group-call-service')).onGroupCallDispatcherChanged();
   } catch (err) {
     appLog(NS, 'warn', 'Could not check the group call after a Dispatcher change', {
       meta: { errorType: err instanceof Error ? err.name : typeof err },

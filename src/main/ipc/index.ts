@@ -27,7 +27,7 @@ import { registerGoobersHandlers } from './goobers-handlers';
 import { registerVoiceHandlers } from './voice-handlers';
 import { registerVoiceRemoteHandlers } from './voice-remote-handlers';
 import { registerVoiceGroupHandlers } from './voice-group-handlers';
-import { watchDispatcherForGroupCalls } from '../services/voice/group/group-call-dispatcher-watch';
+import { watchDispatcherForGroupCalls } from './voice-group-dispatcher-watch';
 import { registerTelemetrySettingsHandlers } from './telemetry-settings-handlers';
 import { registerFeedbackHandlers } from './feedback-handlers';
 import { registerDispatcherHandlers } from './dispatcher-handlers';
