@@ -53,7 +53,7 @@ export const STATUS_WORDS: Record<GroupStatus, string> = {
   listening: 'Listening to you',
   waiting: 'Waiting',
   speaking: 'Speaking',
-  muted: 'Muted',
+  muted: 'Muted, still hears you',
   paused: 'Connection lost',
   left: 'Left the call',
   ended: 'Left the call',

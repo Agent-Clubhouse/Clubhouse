@@ -19,15 +19,20 @@ describe('groupMediaRoutes', () => {
     expect(Object.values(groupMediaRoutes(snap({}), true)).map((r) => r.sendMic)).toEqual([false, false]);
   });
 
-  it('a muted or still-connecting participant is not sent the mic while the other is', () => {
-    for (const status of ['muted', 'connecting'] as const) {
-      const routes = groupMediaRoutes(snap({ participants: [p('a', 'listening'), p('b', status)] }), false);
-      expect(routes).toEqual({ a: { sendMic: true, play: false }, b: { sendMic: false, play: false } });
-    }
+  it('a muted participant is listen-only: sent the mic, never played, even as the audible one', () => {
+    const muted = { participants: [p('a', 'listening'), p('b', 'muted')], audibleId: 'b' };
+    expect(groupMediaRoutes(snap(muted), false).b).toEqual({ sendMic: true, play: false });
+    // The person's own mute still stops it.
+    expect(groupMediaRoutes(snap(muted), true).b).toEqual({ sendMic: false, play: false });
   });
 
-  it('paused, muted, departed and ended participants get nothing, and an ended call routes nothing', () => {
-    const routes = groupMediaRoutes(snap({ participants: [p('a', 'paused'), p('b', 'muted')], addressedId: 'a', audibleId: 'b' }), false);
+  it('a still-connecting participant is not sent the mic yet', () => {
+    const routes = groupMediaRoutes(snap({ participants: [p('a', 'listening'), p('b', 'connecting')] }), false);
+    expect(routes).toEqual({ a: { sendMic: true, play: false }, b: { sendMic: false, play: false } });
+  });
+
+  it('paused, departed and ended participants get nothing, and an ended call routes nothing', () => {
+    const routes = groupMediaRoutes(snap({ participants: [p('a', 'paused'), p('b', 'paused')], addressedId: 'a', audibleId: 'b' }), false);
     expect(routes).toEqual({ a: { sendMic: false, play: false }, b: { sendMic: false, play: false } });
     const gone = groupMediaRoutes(snap({ participants: [p('a', 'left'), p('b', 'ended')], addressedId: 'a', audibleId: 'b' }), false);
     expect(Object.values(gone).some((r) => r.sendMic || r.play)).toBe(false);

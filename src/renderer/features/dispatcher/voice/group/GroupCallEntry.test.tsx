@@ -245,10 +245,11 @@ describe('Add on a live call', () => {
     push(snapshot(2, 'listening', { addressedId: 'leg-b' }));
     expect(ownTrack().enabled).toBe(true);
     expect(novaTrack().enabled).toBe(true);
-    // An agent the person muted is sent nothing; the other still is.
+    // An agent the person muted is listen-only: it still gets the microphone.
     push(snapshot(3, 'muted'));
     expect(ownTrack().enabled).toBe(true);
-    expect(novaTrack().enabled).toBe(false);
+    expect(novaTrack().enabled).toBe(true);
+    expect(screen.getAllByTestId('group-call-participant')[1]).toHaveTextContent('Muted, still hears you');
   });
 
   it('a 1:1 ended notice for the adopted session does not end the group call', async () => {

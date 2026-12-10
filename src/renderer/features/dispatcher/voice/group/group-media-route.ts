@@ -6,7 +6,9 @@
  *   other's input relies on the microphone's echo cancellation.
  * - Only the audible participant is played. A voice the floor did not grant
  *   is never heard, even if its backend talks anyway.
- * - A paused, departed, ended or muted participant gets neither.
+ * - A muted participant is listen-only: it is still sent the microphone, and
+ *   is never played.
+ * - A connecting, paused, departed or ended participant gets neither.
  *
  * The call applies this to each leg's sender track (enabled) and audio
  * element (muted). Pure, so it is tested without WebRTC.
@@ -22,10 +24,10 @@ export function groupMediaRoutes(snapshot: GroupSnapshot, personMuted: boolean):
   const routes: Record<string, GroupLegRoute> = {};
   const active = snapshot.state === 'active';
   for (const p of snapshot.participants) {
-    const reachable = active && (p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking');
+    const onCall = active && (p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking' || p.status === 'muted');
     routes[p.id] = {
-      sendMic: reachable && !personMuted,
-      play: reachable && snapshot.audibleId === p.id,
+      sendMic: onCall && !personMuted,
+      play: onCall && p.status !== 'muted' && snapshot.audibleId === p.id,
     };
   }
   return routes;
