@@ -45,7 +45,7 @@ export const EXPERIMENTAL_FEATURES: Array<{
   {
     id: VOICE_GROUP_CALLS_FLAG,
     label: 'Group voice calls',
-    description: 'Experimental. Talk with two Dispatchers in one call when Voice with the Dispatcher is on. Each Dispatcher uses its own computer\'s voice provider and voice, and you confirm where your audio goes before the call starts. One Dispatcher speaks at a time. Voice never approves anything.',
+    description: 'Experimental. Talk with two Dispatchers in one call when Voice with the Dispatcher is on: during a call, tap Add. Each Dispatcher uses its own computer\'s voice provider and voice, and you confirm where your audio goes before another one joins. One Dispatcher speaks at a time. Voice never approves anything.',
   },
 ];
 

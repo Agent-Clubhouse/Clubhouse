@@ -11,7 +11,7 @@ import type { Agent } from '../../../../shared/types';
 import type { RemoteVoiceAvailabilityResult } from '../../../../shared/voice-remote';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { openDispatcher } from '../dispatcherNav';
-import { useVoiceCallStore } from '../voice/voiceCallStore';
+import { localCallOn, useVoiceCallStore } from '../voice/voiceCallStore';
 import { useRemoteVoiceAvailability } from './remote-voice-availability';
 import { remoteVoiceCall, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
 
@@ -36,7 +36,7 @@ export function RemoteVoiceCallButton({ agent, readAvailability }: RemoteVoiceCa
   const { available, machine, computer } = useRemoteVoiceAvailability(hosted ? satelliteId : null, readAvailability);
   const activeMachine = useRemoteVoiceCallStore((s) => s.machine);
   const activePhase = useRemoteVoiceCallStore((s) => s.call.phase);
-  const localLive = useVoiceCallStore((s) => s.call.phase !== 'idle');
+  const localLive = useVoiceCallStore(localCallOn);
 
   const isActiveHere = !!machine && activeMachine === machine && activePhase !== 'idle';
   if (!hosted || !machine || (!available && !isActiveHere)) return null;
