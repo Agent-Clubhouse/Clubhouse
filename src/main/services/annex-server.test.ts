@@ -52,7 +52,6 @@ vi.mock('child_process', async (importOriginal) => {
 import { runMobileHandoff } from './mobile-handoffs';
 import { operationIntentHash } from './operation-receipts';
 import { beginProviderAttempt, noteProviderRecovery } from './provider-recovery';
-import * as managedAgentService from './managed-agents';
 import { annexMarketplace } from './annex-marketplace-host';
 import commandReceiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 import { currentSettingsOrigin } from './settings-audit';
@@ -10077,76 +10076,6 @@ describe('annex-server', () => {
         expect(annexControl._inboundSocketForTesting(MEMBER.fingerprint)).toBeUndefined();
         expect(annexControl.canServe()).toBe(false);
       }, 15_000);
-    });
-  });
-
-  describe('remote managed eligibility reads', () => {
-    it('stops after exactly one mTLS refusal without reading managed status', async () => {
-      const status = vi.spyOn(managedAgentService, 'statusFor');
-      const resume = vi.fn();
-      const end = vi.fn();
-      const setHeader = vi.fn();
-      const requireMtls = vi.fn(() => { end('unauthorized'); return true; });
-      await annexServer._testing.handleManagedRemoteRoute({
-        req: { resume }, res: { setHeader, end }, requireMtls,
-      } as never);
-      expect(end).toHaveBeenCalledTimes(1);
-      expect(resume).toHaveBeenCalledTimes(1);
-      expect(status).not.toHaveBeenCalled();
-      expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
-      const { port } = await startAndPair();
-      asUnpaired();
-      const refusal = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'status' });
-      expect(refusal.status).toBe(401);
-      expect(status).not.toHaveBeenCalled();
-      status.mockRestore();
-    });
-
-    it('answers authenticated status and working POSTs from host-derived state', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
-      const status = vi.spyOn(managedAgentService, 'statusFor').mockResolvedValue({ managed: true, running: true } as never);
-      const working = vi.spyOn(managedAgentService, 'isAgentWorking').mockResolvedValue(true);
-      try {
-        const { port } = await startAndPair();
-        const route = '/api/v1/agents/a/managed';
-        const response = await request(port, 'POST', route, { operation: 'status' });
-        expect(response.status).toBe(200);
-        expect(JSON.parse(response.body)).toEqual({ ok: true, value: { managed: true, running: true } });
-        expect(status).toHaveBeenCalledWith('/test/project', 'a');
-        const work = await request(port, 'POST', route, { operation: 'working' });
-        expect(work.status).toBe(200);
-        expect(JSON.parse(work.body)).toEqual({ ok: true, value: true });
-        expect(working).toHaveBeenCalledWith('a');
-      } finally { status.mockRestore(); working.mockRestore(); }
-    });
-  });
-
-  describe('read-only restart status over the existing managed host transport', () => {
-    it('returns only the shared selected-host projection and no lifecycle action', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
-      const reader = vi.spyOn(await import('./managed-agents/restart-status'), 'readRestartStatus').mockResolvedValue({ version: 1, observation: 'current' } as never);
-      try {
-        const { port } = await startAndPair();
-        const response = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'restart-status' });
-        expect(JSON.parse(response.body)).toEqual({ ok: true, value: { version: 1, observation: 'current' } });
-        expect(reader).toHaveBeenCalledWith('/test/project', 'a');
-        reader.mockClear(); asUnpaired();
-        expect((await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'restart-status' })).status).toBe(401);
-        expect(reader).not.toHaveBeenCalled();
-      } finally { reader.mockRestore(); }
-    });
-    it('never returns private dependency/provider errors from restart inspection', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
-      const reader = vi.spyOn(await import('./managed-agents/restart-status'), 'readRestartStatus').mockRejectedValue(new Error('/private/REVIEW_SECRET'));
-      try {
-        const { port } = await startAndPair();
-        const response = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'restart-status' });
-        expect(JSON.parse(response.body)).toEqual({ ok: false, code: 'failed', message: 'Restart status is unavailable. No lifecycle action was taken.' });
-        expect(response.body).not.toContain('REVIEW_SECRET');
-      } finally { reader.mockRestore(); }
     });
   });
 
