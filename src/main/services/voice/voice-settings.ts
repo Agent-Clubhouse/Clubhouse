@@ -1,7 +1,7 @@
 /**
  * The person's voice choices, set in Dispatcher settings: which provider the
- * next call uses, and a voice for each provider. Saved as ids only, in a JSON
- * file under userData. A provider or voice this build no longer offers is
+ * next call uses, a voice for each provider, and nonsecret Azure configuration.
+ * Saved in a JSON file under userData. A provider or voice this build no longer offers is
  * kept on disk but never used: voice-backends.ts falls back to the first
  * available provider and that provider's default voice.
  */
@@ -16,6 +16,15 @@ export interface VoiceChoices {
   /** Non-secret Azure Foundry resource endpoint (`https://<resource>.<host>`), or '' when unset. */
   azureEndpoint?: string;
   /** Optional tenant ID (GUID) the Azure token is requested for. */
+  azureTenantId?: string;
+}
+
+export interface VoiceChoicesUpdate {
+  provider?: string;
+  voice?: string;
+  /** Omitted preserves the saved value; '' clears it. */
+  azureEndpoint?: string;
+  /** Omitted preserves the saved value; '' clears it. */
   azureTenantId?: string;
 }
 
@@ -50,7 +59,7 @@ export function savedVoiceFor(choices: VoiceChoices, providerId: string): string
   return voice;
 }
 
-// A person's choices, so changes go to the settings audit (ids and validated host only; never a key or token).
+// Audit records field changes, never endpoint/tenant values or credentials.
 const makeStore = () => createSettingsStore<VoiceChoices>('voice-settings.json', { provider: '', voices: {} }, clean, { audit: { key: 'voice' } });
 let store: ReturnType<typeof makeStore> | undefined;
 function disk() {
@@ -69,16 +78,7 @@ export function readVoiceChoices(): VoiceChoices {
 
 /** Save a provider choice, and that provider's voice when given. Ids only; checked by the caller against what's offered. */
 export async function saveVoiceChoice(provider: string, voice?: string): Promise<VoiceChoices> {
-  const current = readVoiceChoices();
-  const others = Object.entries(current.voices).filter(([id]) => id !== provider);
-  const next = clean({
-    provider,
-    voices: voice === undefined ? current.voices : Object.fromEntries([...others, [provider, voice]]),
-    ...(current.azureEndpoint ? { azureEndpoint: current.azureEndpoint } : {}),
-    ...(current.azureTenantId ? { azureTenantId: current.azureTenantId } : {}),
-  });
-  await disk().save(next);
-  return next;
+  return saveVoiceChoices({ provider, voice });
 }
 
 /**
@@ -87,19 +87,26 @@ export async function saveVoiceChoice(provider: string, voice?: string): Promise
  * either is invalid.
  */
 export async function saveAzureVoiceEndpoint(endpoint: string, tenantId?: string): Promise<VoiceChoices> {
-  const trimmed = endpoint.trim();
+  return saveVoiceChoices({ azureEndpoint: endpoint, azureTenantId: tenantId });
+}
+
+/** Validate configuration before saving the choices and configuration together in one store write. */
+export async function saveVoiceChoices(update: VoiceChoicesUpdate): Promise<VoiceChoices> {
+  const current = readVoiceChoices();
+  const trimmed = (update.azureEndpoint ?? current.azureEndpoint ?? '').trim();
   const normalized = trimmed === '' ? '' : normalizeAzureVoiceEndpoint(trimmed);
   if (trimmed !== '' && !normalized) {
     throw new Error('Enter a valid https Azure Foundry resource endpoint (e.g. https://<your-resource>.cognitiveservices.azure.com).');
   }
-  const current = readVoiceChoices();
-  const tenant = tenantId === undefined ? current.azureTenantId ?? '' : normalizeAzureTenantId(tenantId);
+  const tenant = update.azureTenantId === undefined ? current.azureTenantId ?? '' : normalizeAzureTenantId(update.azureTenantId);
   if (tenant === null) {
     throw new Error('Enter the tenant ID as a GUID (00000000-0000-0000-0000-000000000000), or leave it empty.');
   }
+  const provider = update.provider ?? current.provider;
+  const others = Object.entries(current.voices).filter(([id]) => id !== provider);
   const next = clean({
-    provider: current.provider,
-    voices: current.voices,
+    provider,
+    voices: update.voice === undefined ? current.voices : Object.fromEntries([...others, [provider, update.voice]]),
     ...(normalized ? { azureEndpoint: normalized } : {}),
     ...(tenant ? { azureTenantId: tenant } : {}),
   });

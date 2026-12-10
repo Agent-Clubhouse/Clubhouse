@@ -333,7 +333,17 @@ presence list, is not part of it.
   `get_voice_settings` (`settings.app.read`) and change them with
   `update_voice_settings` (`settings.app.write`, Ask first by default, #5312).
   Both are this computer only. They return provider and voice ids and the
-  paired-call support, never a key, token or endpoint, and a change never starts
+  paired-call support, never a key, token, endpoint or tenant value. Azure
+  providers expose only `azure_config.configured`, `tenant_configured` and
+  `needs_config` when the endpoint is missing, not authentication or service
+  availability. `update_voice_settings` also accepts nonsecret `azure_endpoint`
+  (validated https custom-subdomain Foundry resource endpoint, no project path)
+  and `azure_tenant_id` (GUID). Omitted fields preserve saved values; `""` clears
+  only that field. Endpoint, tenant, provider and voice save together in one
+  audited store write; endpoint/tenant audit values are omitted. Azure config
+  requires both Voice and Azure Voice Live enabled. Ask first retains the exact
+  nonsecret arguments and authorization is rechecked in the write queue.
+  A change never authenticates, manages Azure resources, tests or starts
   a call, opens the microphone or answers an approval. Provider, voice and
   paired calls need Voice on; paired calls need a provider that can take them;
   a build without Preview refuses every change. `voice-control-settings.ts`
