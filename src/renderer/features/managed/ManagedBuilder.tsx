@@ -104,8 +104,9 @@ export function useBuilderSetup(target: BuilderTarget): {
         reportChromeActionFailed('managed_setup_save', err);
       }
       setError(null);
-      failed.current = mine;
-      setSaveFailure({ save: mine, reason: errorText(err), showing: 'edit' });
+      // An older refusal answering late must not replace a newer one, here or in the message.
+      failed.current = Math.max(failed.current, mine);
+      setSaveFailure((f) => (f && f.save > mine ? f : { save: mine, reason: errorText(err), showing: 'edit' }));
       reload();
     }
   }, [projectPath, agentId, reload]);

@@ -323,7 +323,7 @@ describe('Managed TemplatesSettingsView and ManagedBuilder telemetry (#4729)', (
     async function renderBuilder() {
       vi.spyOn(window.clubhouse.managed, 'listParts').mockResolvedValue({
         ok: true,
-        value: [makePart('shared', { name: 'Shared rules' }), makePart('other', { name: 'Other rules' })],
+        value: [makePart('shared', { name: 'Shared rules' }), makePart('other', { name: 'Other rules' }), makePart('third', { name: 'Third rules' })],
       });
       render(<ManagedBuilder target={{ kind: 'agent', agent: AGENT }} tab="instructions" />);
       await screen.findByRole('button', { name: 'Remove Shared rules' });
@@ -410,6 +410,33 @@ describe('Managed TemplatesSettingsView and ManagedBuilder telemetry (#4729)', (
       await answerFirst();
       expectSavedAfterFirst();
       expect(read).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps the newest refusal when an older one answers late and a middle save then succeeds', async () => {
+      const three = { ok: true as const, value: { ...saved.value, blocks: ['shared', 'other', 'third'] } };
+      const read = vi.spyOn(window.clubhouse.managed, 'getSetup')
+        .mockResolvedValueOnce(three)
+        .mockResolvedValueOnce(three)
+        .mockResolvedValueOnce(three)
+        .mockResolvedValue({ ok: true, value: { ...saved.value, blocks: ['third'] } });
+      let answerOldest!: (v: typeof refused) => void;
+      let answerMiddle!: (v: typeof saved) => void;
+      vi.spyOn(window.clubhouse.managed, 'saveSetup')
+        .mockImplementationOnce(() => new Promise((resolve) => { answerOldest = resolve; }))
+        .mockImplementationOnce(() => new Promise((resolve) => { answerMiddle = resolve; }))
+        .mockResolvedValueOnce(refused);
+      await renderBuilder();
+      await remove('Shared rules');
+      await remove('Other rules');
+      await remove('Third rules');
+
+      await act(async () => { answerOldest({ ...refused, message: 'Older refusal.' }); });
+      await act(async () => { answerMiddle(saved); });
+      // Still there after the middle save succeeds, and still about the newest edit.
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save. Showing the setup that's saved now. Disk full.");
+      expect(screen.getByRole('button', { name: 'Remove Third rules' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Remove Shared rules' })).not.toBeInTheDocument();
+      expect(read).toHaveBeenCalledTimes(4);
     });
 
     it('keeps it when an earlier save finishes after the failed one', async () => {
