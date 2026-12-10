@@ -40,7 +40,12 @@ const REFUSED: Record<GroupCallErrorCode, string> = {
   not_upgradable: "This call can't take another Dispatcher.",
 };
 
-export function refusalWords(code: GroupCallErrorCode): string {
+/**
+ * A refusal in plain words. `not_upgradable` covers different things to do about
+ * it, so main's own fixed text is shown for it when given; no other message is.
+ */
+export function refusalWords(code: GroupCallErrorCode, message?: string): string {
+  if (code === 'not_upgradable' && message) return message;
   return REFUSED[code] ?? REFUSED.failed;
 }
 

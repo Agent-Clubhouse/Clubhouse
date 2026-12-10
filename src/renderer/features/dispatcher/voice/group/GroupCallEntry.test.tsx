@@ -514,9 +514,15 @@ describe('empty, refused and failed', () => {
     if (step === 'getUserMedia') await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(bridge.cancelPrepared).toHaveBeenCalledTimes(1);
-    await openConfirm();
-    await finishOld();
+    // Picked again, and main has not answered yet when the old setup finishes.
+    let picked: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => { picked = resolve; });
+    bridge.prepareAdd.mockImplementationOnce(async () => { await answered; return { ok: true, value: { id: 'k2', participants: [ATLAS, NOVA], capS: 1200, upgradeOf: 'live_1' } }; });
+    fireEvent.click(screen.getByTestId('voice-call-add'));
+    fireEvent.click(await screen.findByTestId('group-call-candidate'));
     expect(bridge.prepareAdd).toHaveBeenCalledTimes(2);
+    await finishOld();
+    await act(async () => { picked(); });
     expect(bridge.cancelPrepared).toHaveBeenCalledTimes(1);
     expect(bridge.add).not.toHaveBeenCalled();
     // The newer confirmation still adds.
@@ -584,6 +590,24 @@ describe('empty, refused and failed', () => {
     expect(stopSession).toHaveBeenCalledWith('live_1');
     expect(group()).toBeNull();
     expect(screen.queryByTestId('group-call-confirm')).toBeNull();
+  });
+
+  const CALL_AGAIN = 'This call uses a different voice provider than this computer is set to now. End it and call again to add a Dispatcher.';
+
+  it.each([
+    ['picking', CALL_AGAIN, CALL_AGAIN],
+    ['picking', '', "This call can't take another Dispatcher."],
+    ['confirming', CALL_AGAIN, CALL_AGAIN],
+  ])('says what main says when the call can\'t be added to (%s, "%s")', async (step, message, shown) => {
+    const refusal = async () => ({ ok: false as const, code: 'not_upgradable' as const, message });
+    if (step === 'picking') bridge.prepareAdd.mockImplementation(refusal);
+    else bridge.add.mockImplementation(refusal);
+    await call();
+    fireEvent.click(await screen.findByTestId('voice-call-add'));
+    fireEvent.click(await screen.findByTestId('group-call-candidate'));
+    if (step === 'confirming') fireEvent.click(await screen.findByTestId('group-call-start'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(shown);
+    expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active');
   });
 
   it('Add pressed again closes the list', async () => {

@@ -133,7 +133,7 @@ async function pick(hostId: string): Promise<void> {
     if (result.ok && get().add.step === 'closed') cancelPrepared();
     return;
   }
-  if (result.ok === false) { void openAdd(refusalWords(result.code)); return; }
+  if (result.ok === false) { void openAdd(refusalWords(result.code, result.message)); return; }
   set({ add: { step: 'confirm', consent: result.value, hostId, busy: false } });
 }
 
@@ -194,7 +194,7 @@ async function confirmAdd(): Promise<void> {
 
   const prep = await answer(() => bridge().prepareMedia(hostId));
   if (abandoned()) { dropPrepared(); return; }
-  if (prep.ok === false) { dropPrepared(); giveUp(refusalWords(prep.code)); return; }
+  if (prep.ok === false) { dropPrepared(); giveUp(refusalWords(prep.code, prep.message)); return; }
   let legId: string | null = null;
   try {
     media = await openGroupLegMedia(prep.value, {
@@ -238,7 +238,7 @@ async function confirmAdd(): Promise<void> {
       if (own.liveSessionId) own.stop(ADD_CALL_LOST);
       return;
     }
-    giveUp(cancelled ? null : refusalWords(started.code));
+    giveUp(cancelled ? null : refusalWords(started.code, started.message));
     if (cancelled) set({ add: CLOSED });
     return;
   }
@@ -459,7 +459,7 @@ function finish(message: string | null, tellMain: boolean): void {
 /** A control main can refuse: say why. */
 async function control(run: () => Promise<GroupCallResult<unknown>>): Promise<void> {
   const result = await answer(run);
-  if (result.ok === false && call) say(refusalWords(result.code));
+  if (result.ok === false && call) say(refusalWords(result.code, result.message));
 }
 
 function stopWatching(c: Call): void {
