@@ -532,8 +532,16 @@ describe('a clear goodbye: a one-word sign-off and a quick end (#5479)', () => {
     expect(isHangUp(text.replace(/,/g, '.'))).toBe(true);
   });
 
-  it.each(['Okay, run the tests, bye', "Not yet, that's all, bye", 'Thanks, check the build, then bye', 'Okay, so what failed, bye?'])('"%s" is still not', (text) => {
+  it.each([
+    'Okay, run the tests, bye', "Not yet, that's all, bye", 'Thanks, check the build, then bye', 'Okay, so what failed, bye?', 'Yeah, bye?',
+    // An affirmation answering a question, not a goodbye.
+    "Yes, that's it.", "Yeah, that's all", "Yes. That's it.", "Sure, that's it",
+  ])('"%s" is still not', (text) => {
     expect(isHangUp(text)).toBe(false);
+  });
+
+  it.each(['Yeah. Bye.', 'Sure, bye', 'Yes, hang up', "Okay, that's it for now, bye"])('"%s" is still a hang-up', (text) => {
+    expect(isHangUp(text)).toBe(true);
   });
 
   it('the goodbye is one word, and the voice is told to say only what comes back', () => {

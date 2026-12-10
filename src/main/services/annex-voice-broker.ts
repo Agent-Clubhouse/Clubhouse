@@ -287,7 +287,6 @@ export interface AnnexVoiceBroker {
   liveSessionIds(): string[];
 }
 
-/** One session, from its start until it is forgotten. */
 /**
  * Who hung up, for the local log only (#5479): every one of these ends with the
  * wire reason 'hangup', so the log is the only place they are told apart. The
@@ -296,6 +295,7 @@ export interface AnnexVoiceBroker {
  */
 type HangUpBy = 'caller' | 'voice' | 'quiet' | 'group';
 
+/** One session, from its start until it is forgotten. */
 interface Call {
   id: string;
   caller: VoiceBrokerCaller;

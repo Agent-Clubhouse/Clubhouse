@@ -138,6 +138,8 @@ export function isHangUp(text: string): boolean {
   if (text.includes('?') || NOT_A_HANG_UP.test(words(text))) return false;
   const parts = partsOf(text);
   const last = parts.pop() ?? '';
+  // "Yes, that's it" answers a question: it confirms, it doesn't say goodbye (#5480 review).
+  if (/^(?:that's|that is) (?:it|all)$/.test(core(last)) && parts.some((p) => ACK.has(core(p)))) return false;
   return parts.length > 0 && isHangUpPhrase(last) && parts.every(isClosing);
 }
 
