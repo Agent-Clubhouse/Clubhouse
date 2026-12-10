@@ -388,6 +388,20 @@ describe('empty, refused and failed', () => {
     expect(bridge.add).not.toHaveBeenCalled();
   });
 
+  it('Add pressed again while adding changes nothing', async () => {
+    let answer: (v: ReturnType<typeof started>) => void = () => undefined;
+    bridge.add.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await call();
+    await openConfirm();
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    await waitFor(() => expect(bridge.add).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('voice-call-add'));
+    expect(screen.getByTestId('group-call-confirm')).toBeInTheDocument();
+    await act(async () => { answer(started()); });
+    expect(await screen.findByTestId('group-call')).toBeInTheDocument();
+    expect(bridge.endAll).not.toHaveBeenCalled();
+  });
+
   it('hanging up while the add is in flight ends both what was and what main made', async () => {
     let answer: (v: ReturnType<typeof started>) => void = () => undefined;
     bridge.add.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));

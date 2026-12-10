@@ -120,7 +120,8 @@ async function pick(hostId: string): Promise<void> {
   const mine = ++attempt;
   const result = await answer(() => bridge().prepareAdd(hostId));
   if (mine !== attempt) {
-    if (result.ok) cancelPrepared();
+    // Backed out meanwhile. A newer pick keeps its own confirmation in main.
+    if (result.ok && get().add.step === 'closed') cancelPrepared();
     return;
   }
   if (result.ok === false) { void openAdd(refusalWords(result.code)); return; }
@@ -396,7 +397,15 @@ function stopWatching(c: Call): void {
 }
 
 export const groupCall = {
-  openAdd: () => openAdd(),
+  /** The Add control. Pressed again while one is being added, it does nothing. */
+  openAdd: () => {
+    const add = get().add;
+    if (add.step === 'confirm') {
+      if (add.busy) return Promise.resolve();
+      cancelPrepared();
+    }
+    return openAdd();
+  },
   pick,
   confirmAdd,
   cancelAdd,

@@ -8,7 +8,7 @@ import type { LevelMeterDeps } from './useAudioLevel';
 import { voiceTranscript } from './voice-transcript';
 import { useVoiceCallStore, voiceCall } from './voiceCallStore';
 import { GroupCallScreen, useGroupAddPanel } from './group/GroupCallScreen';
-import { groupCall } from './group/groupCallStore';
+import { groupCall, useGroupCallStore } from './group/groupCallStore';
 import { useVoiceGroupCallsFlag } from './group/useVoiceGroupCallsFlag';
 
 interface Props {
@@ -47,7 +47,9 @@ export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMot
   const since = useVoiceCallStore((s) => s.since);
   const ready = useVoiceCallStore((s) => s.ready);
   const chime = useVoiceCallStore((s) => s.chime);
+  // Until the group call's first picture arrives, the call screen stays as it was.
   const grouped = useVoiceCallStore((s) => s.grouped);
+  const pictured = useGroupCallStore((s) => s.snapshot !== null);
   const groupOn = useVoiceGroupCallsFlag();
   const addPanel = useGroupAddPanel(groupOn && phase === 'live');
   // While the call screen is up, everything behind it is inert: Tab stays on the screen.
@@ -56,7 +58,7 @@ export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMot
   // Going away with the screen up (another view opened): what was behind it comes back.
   useEffect(() => () => onScreenChange?.(false), [onScreenChange]);
   if (!screenUp) return null;
-  if (grouped && screen === 'shown') {
+  if (grouped && pictured && screen === 'shown') {
     return <GroupCallScreen addOn={groupOn} approvals={approvals?.(voiceCall.hide)} levelDeps={levelDeps} reducedMotion={reducedMotion} />;
   }
   return (
