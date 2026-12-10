@@ -15,7 +15,7 @@ const ROOT = path.resolve(__dirname, '../..');
 const read = (file: string) => readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
 const WORKFLOW = read('.github/workflows/validate.yml');
 const OVERRIDE = 'CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK';
-const FACTS_FROM_BUILD = "CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ needs.build.result == 'success' && format('{0}/main-bundle-facts/main-bundle-facts.json', runner.temp) || '' }}";
+const FACTS_FROM_BUILD = "CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ steps.facts.outcome == 'success' && format('{0}/main-bundle-facts/main-bundle-facts.json', runner.temp) || '' }}";
 
 describe('chunkGuardEnabled', () => {
   it.each(['linux', 'win32', 'darwin'])('on %s keeps the default and override unless delegated', platform => {
@@ -104,7 +104,9 @@ describe('chunk guard wiring in Validate', () => {
     const job = workflowJob('copilot-sdk-chunk');
     expect(job).toContain('needs: [changes, build]\n    if: ${{ !cancelled() && ');
     expect(job).not.toContain("needs.build.result == 'success' && needs.changes");
-    expect(job).toContain("if: needs.build.result == 'success'\n        uses: actions/download-artifact@v8\n        with:\n          name: main-bundle-facts-${{ matrix.os }}\n          path: ${{ runner.temp }}/main-bundle-facts\n");
+    // The download runs wherever the Claude and telemetry step does, a failed
+    // koffi check included, and only a successful one sets the variable.
+    expect(job).toContain("id: facts\n        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.build.result == 'success' }}\n        uses: actions/download-artifact@v8\n        with:\n          name: main-bundle-facts-${{ matrix.os }}\n          path: ${{ runner.temp }}/main-bundle-facts\n");
     expect(job).toContain(`- run: node scripts/check-copilot-sdk-chunk.mjs --static-only\n        env:\n`);
     expect(job.split(FACTS_FROM_BUILD)).toHaveLength(3);
   });

@@ -179,6 +179,7 @@ Where `Build app` runs, no guard builds the app's main bundle again (#5452, #545
 
 - **Set means required.** A guard given a missing, cut-off, development or app-less file fails; it never falls back to a build of its own (`scripts/main-bundle-facts.js`).
 - **A failed build leg** leaves the variable empty in every chunk leg, and the guards build the bundle themselves, so they still run.
+- **The variable follows the download.** It is set only when the download succeeded. A failed download fails the job, and the Claude and telemetry guards build the bundle themselves.
 - **The Claude smoke** isn't part of the app, so the guard still builds that one small entry and runs it.
 - **Locally,** `node scripts/check-<name>.mjs` builds the app's entry itself. To check a packaged build instead, run `CLUBHOUSE_EMIT_MAIN_BUNDLE_FACTS=/tmp/facts.json npm run package`, then the guard with `CLUBHOUSE_MAIN_BUNDLE_FACTS=/tmp/facts.json`.
 
