@@ -1,3 +1,4 @@
+// Not wired into the app yet: kept for #5187 (the writer is separate work).
 /**
  * The durable record of chat queue messages whose delivery is unknown (#5187).
  *

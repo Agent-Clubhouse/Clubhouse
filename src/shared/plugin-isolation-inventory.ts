@@ -1,3 +1,4 @@
+// Not wired into the app yet: kept for #4939 (tests check it against the API today).
 /**
  * Exhaustive PluginAPI method inventory for isolated community plugin execution (#4939).
  *
