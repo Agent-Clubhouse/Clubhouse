@@ -61,7 +61,8 @@ import {
   type RuntimeTranscriptSlice,
   type SessionEndReason,
 } from '../../../shared/chat';
-import { appendChatEvent, readChatTranscript } from './chat-transcript';
+import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
+import { appendChatEvent, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage } from './chat-transcript';
 import { emitLocalQueueTransition } from '../scribe/queue-telemetry';
 import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
@@ -2092,6 +2093,18 @@ export class ChatAgentRuntime implements AgentRuntime {
       tail: opts?.tail,
     });
     return { kind: 'chat', events, lastSeq: events.length ? events[events.length - 1].seq : undefined };
+  }
+
+  /** `readTranscript()` cut to a chat page (#4449): the same session, after the same pending writes. */
+  async readTranscriptPage(opts: Omit<RuntimeTranscriptPageOptions, 'sessionId'>): Promise<RuntimeTranscriptPage> {
+    await this.emitChain;
+    return readChatTranscriptPage(this.agentId, { ...opts, sessionId: this.sessionId });
+  }
+
+  /** What `findFullEvent(readTranscript().events, sessionId, seq)` finds, from only the blocks that can hold it (#4449). */
+  async readTranscriptEvent(sessionId: string, seq: number): Promise<ChatEvent | undefined> {
+    await this.emitChain;
+    return readChatTranscriptEvent(this.agentId, { sessionId: this.sessionId, eventSessionId: sessionId, seq });
   }
 
   // ── Internals ──────────────────────────────────────────────────────────
