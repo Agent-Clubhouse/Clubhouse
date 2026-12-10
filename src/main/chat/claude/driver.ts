@@ -653,10 +653,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
    * Whether the result's `usage` is documented as the main loop alone (per turn) and `modelUsage` as
    * every query-pipeline call (main loop, Task subagents, sidechains, compaction), cumulative across
    * turns, carried over by a resume and reset by /clear. That is the Agent SDK's declaration of
-   * SDKResultMessage in the version package.json pins (@anthropic-ai/claude-agent-sdk 0.3.332,
-   * sdk.d.ts around line 6584, as inspected by the orchestrator). Inclusive still leaves out calls
-   * outside the query pipeline (the permission classifier, token-count probes), and the totals are
-   * estimates. The stream-json CLI transport has no such statement of its own, so its figures stay unscoped.
+   * SDKResultMessage in the version package.json pins (@anthropic-ai/claude-agent-sdk 0.3.336,
+   * sdk.d.ts around line 6608; unchanged from 0.3.332). Inclusive still leaves out helper calls
+   * outside the query pipeline (token-count probes), counts auto mode's permission classifier only
+   * where it is billed, and the totals are estimates. The stream-json CLI transport has no such
+   * statement of its own, so its figures stay unscoped.
    */
   private get measuredCoverage(): boolean {
     return this.driverId === 'claude_agent_sdk';

@@ -86,8 +86,8 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
       ...(opts.autocompact && { extraArgs: { autocompact: opts.autocompact } }),
       // Top-level only: the Clubhouse bridge is a stdio server, never an in-process SDK server
       // or one inside an agent definition (SDK 0.3.327 ignores those). Delivery is pinned to the
-      // command line, today's default: the SDK plans to default to 'initialize', which a user's
-      // Claude Code older than the SDK's bundled one can't read, so the session would fail to start.
+      // command line: SDK 0.3.333 made 'initialize' the default, which needs Claude Code 2.1.326
+      // or newer, so a user's older install would fail to start the session.
       mcpServers: opts.mcpServers as Options['mcpServers'],
       mcpServersDelivery: 'argv',
       resume: opts.resume,
