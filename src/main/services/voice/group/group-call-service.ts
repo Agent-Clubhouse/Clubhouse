@@ -22,19 +22,19 @@ import {
 } from '../../../../shared/voice-group';
 import type { RemoteVoiceAvailabilityResult, RemoteVoiceErrorCode, RemoteVoiceEvent, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
 import type { VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
-import type { VoiceBackendSession } from '../backend';
+import type { VoiceBackend, VoiceBackendSession } from '../backend';
 import { redactLiveText } from '../live-redaction';
-import { handOverVoiceSession, handoverTurns, handoverableVoiceSessionId } from '../voice-handover';
+import { handOverVoiceSession, handoverProviderId, handoverTurns, handoverableVoiceSessionId } from '../voice-handover';
 import { createDispatcherPort } from '../dispatcher-port';
 import { VoiceDispatcherBridge } from '../dispatcher-bridge';
 import { isVoiceDisclosureAccepted } from '../disclosure';
-import { disclosureContextForBackend, selectedVoice, selectedVoiceBackend } from '../voice-backends';
+import { availableVoiceBackends, disclosureContextForBackend, selectedVoice, selectedVoiceBackend } from '../voice-backends';
 import { isOtherVoiceBusy } from '../voice-busy';
 import { voiceInstructions } from '../voice-instructions';
 import { stopVoiceSample } from '../voice-preview';
 import { appLog } from '../../log-service';
 import { reserveVoiceCall } from '../voice-reservation';
-import { VoiceUsageMeter } from '../usage';
+import { VoiceUsageMeter, type VoiceUsageDeps } from '../usage';
 import { AZURE_VOICE_LIVE_PROVIDER_ID, resolveVoicePricingMode } from '../../../../shared/voice';
 import { isVoiceAzureEnabled } from '../voice-credentials';
 import { GroupCallCoordinator, type GroupCallDeps, type GroupDelegationScreen, type GroupLegBridge } from './group-call-coordinator';
@@ -201,14 +201,26 @@ function localBridge(session: VoiceBackendSession, screen?: GroupDelegationScree
   return { stop: () => bridge.stop() };
 }
 
-function localMeter(onStandbyEnd: () => void): VoiceUsageMeter {
-  const info = selectedVoiceBackend().info;
-  // Same provider, pricing and rates as a 1:1 call; the group call's quiet end replaces its Clubhouse-side inactivity end.
+/** The backend a leg runs on, by its provider id (the selected one when the id is unknown here). */
+function backendInfoOf(providerId: string): VoiceBackend['info'] {
+  const found = availableVoiceBackends().find((b) => b.info.id === providerId);
+  if (found) return found.info;
+  appLog('voice:group', 'warn', 'group call meter: the leg\'s provider is not known here; metered as the selected one');
+  return selectedVoiceBackend().info;
+}
+
+export function localMeter(providerId: string, onStandbyEnd: () => void, usage: VoiceUsageDeps = {}): VoiceUsageMeter {
+  const info = backendInfoOf(providerId);
+  // Same provider, pricing and rates as a 1:1 call on the leg's own provider. The group call's quiet end replaces
+  // its Clubhouse-side inactivity end, and its standby end too: this leg in standby while the person talks to
+  // another participant must not end the whole call. The call-wide quiet end (and the cap) bound it.
   const meter = new VoiceUsageMeter(onStandbyEnd, {
+    ...usage,
     providerId: info.id,
     pricingMode: resolveVoicePricingMode(info),
     activePerMin: info.activePerMin,
     standbyPerMin: info.standbyPerMin,
+    standbyEndMinutes: Infinity,
   });
   meter.start();
   return meter;
@@ -221,18 +233,18 @@ export function productionGroupCallDeps(): GroupCallDeps {
     // Azure Voice Live has its own switch: turning it off ends a call with this computer's Azure leg.
     localProviderEnabled: (providerId) => providerId !== AZURE_VOICE_LIVE_PROVIDER_ID || isVoiceAzureEnabled(),
     // This computer's own leg is metered as a 1:1 call is, so its minutes count in "Voice used today".
-    meter: (leg, onStandbyEnd) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localMeter(onStandbyEnd) : null),
+    meter: (leg, onStandbyEnd) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localMeter(leg.providerId, onStandbyEnd) : null),
     sources: () => [...localSources(), ...remoteSources],
     refresh: (hostId) => refreshRemoteSource(hostId),
     // A paired computer's leg runs its own Dispatcher bridge there: nothing runs here for it.
     bridge: (leg, session, screen) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localBridge(session, screen) : { stop: async (): Promise<void> => undefined }),
     upgradable: () => {
       const sessionId = handoverableVoiceSessionId();
-      return sessionId === null ? null : { sessionId, turns: () => handoverTurns(sessionId) };
+      return sessionId === null ? null : { sessionId, providerId: handoverProviderId(sessionId), turns: () => handoverTurns(sessionId) };
     },
     adopt: async (sessionId) => {
       const handed = await handOverVoiceSession(sessionId);
-      return handed ? { session: handed.session, turns: handed.turns, release: handed.release } : null;
+      return handed ? { session: handed.session, turns: handed.turns, background: handed.background, release: handed.release } : null;
     },
     redact: (text) => redactLiveText(text),
     reserve: () => (isOtherVoiceBusy() ? null : reserveVoiceCall()),
