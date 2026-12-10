@@ -56,6 +56,25 @@ record, never from the body or the path.
 | `GET /session/{id}/summary` | `summary(caller, {sessionId})` | `VoiceBrokerSummaryAnswer` ([§8](#retrieval)) |
 | `GET /session/{id}/transcript?cursor=` | `transcript(caller, {sessionId, cursor?})` | `VoiceBrokerTranscriptPage` ([§8](#retrieval)) |
 | `GET /catalog` | `availability(caller)` for the per-Dispatcher block | see [§10](#catalog) |
+| `POST /session/{id}/group/delegation` | `groupDelegation(caller, {sessionId, verdict: body})`, body exactly `{delegationId, proceed}` | `{applied: boolean}` (false: that delegation had already been declined) |
+
+- **Group delegation verdict** (#5189 ruling 6; desktop callers hosting a
+  group call only). For a group leg, each delegation waits for this verdict
+  before anything goes to the Dispatcher. The leg sends
+  `voice.group.delegation {sessionId, delegationId, heardChars}` (ids and
+  a count only, never the words: `heardChars` is the length, in UTF-16 units,
+  of the words the leg's bridge judged). The hosting computer rebuilds those
+  words from the leg's `voice.transcript` events and answers no when its
+  count differs (a frame lost across a reconnect, or a cut delta) or is
+  missing. Desktop callers only: a phone never hosts a group leg, so nothing
+  changes for it. Only the caller that started the leg may answer: anyone else gets
+  `session_gone`. A 1:1 session, or a body with any other keys, gets
+  `bad_request`. No answer within `VOICE_BROKER_GROUP_DELEGATION_WAIT_MS =
+  3000` is a no (fail-closed). At most
+  `VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX = 8` wait at once; one more
+  is declined without asking. A no closes the delegation at once with the
+  fixed group tool result. A caller that never answers gets every
+  delegation on its legs declined.
 
 - **Heartbeat.** The caller sends a `voice.heartbeat` frame over the
   existing paired event connection, and the server passes each one to
@@ -213,6 +232,9 @@ On the wire each one is the paired event connection's envelope,
     Dispatcher is off; or the host went to sleep or quit.
   - `provider_error`: the backend ended the call or its media dropped.
   - `replaced`: a resume took over.
+- `voice.group.delegation {delegationId, heardChars}`. A group leg only: its
+  Dispatcher was asked to act, and waits for the caller's verdict
+  (`POST …/group/delegation`, [§2](#routes)).
 - `voice.summary_ready {messageId?}`. The host's cleanup has finished.
   `messageId` is the Dispatcher chat message holding the call's summary
   card ([§9](#card)).

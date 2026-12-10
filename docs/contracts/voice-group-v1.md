@@ -286,6 +286,11 @@ h. **A group stays a group.** Once `add` answered ok, the call is a group
    hanging up meanwhile abandons it and, if `add` answers ok, ends the whole
    call (`end_all`). Ending the new leg on a Cancel is the renderer's
    follow-up.
+i. **One transcript after an upgrade.** For a phone call upgraded to a
+   group, once `add` answered ok the group snapshot's transcript is the
+   ONLY transcript source: the 1:1 turns first, with stable ids, then the
+   group's. The phone routes (PR 2) stop sending that session's 1:1
+   `voice.transcript` events after the upgrade, so nothing appears twice.
 
 ## 10. Limits in v1
 
@@ -388,10 +393,19 @@ Floor rules (primary only):
   A muted or gone participant never sends. A declined delegation is closed
   out at once with a fixed "not for you" tool result, and nothing is sent.
   Others hear, and may use what they hear as context. Approvals stay
-  tap-only regardless. ENFORCED ON THE PRIMARY'S OWN LEG ONLY in this
-  version: a paired computer's leg is bridged on that computer, so its
-  enforcement (B asks the primary before delegating) is pending, PR 1d,
-  required before group calls leave experimental.
+  tap-only regardless. Enforced on every leg (1d). A paired computer's leg
+  is bridged on that computer: each of its delegations waits there for
+  this computer's verdict (voice-broker-v1 §2,
+  `voice.group.delegation` → `POST …/group/delegation`). This computer
+  judges the words that leg carries, which it rebuilds from the leg's
+  transcript events the way that leg's bridge keeps them. It decides within
+  2.3 s, inside the leg's 3 s wait. No verdict is a no.
+  One decision binds every leg: once one participant is told yes, another
+  participant's first delegation after that is acted on only if every word
+  it carries was said after the yes. Neither time nor a reply ends this.
+  Also accepted (N5, fails safe): if the person makes a new request to
+  that participant while it still holds words from before the yes that it
+  never delegated, the request is declined. Remedy: ask again.
 - Within one exchange, the floor passes at most `GROUP_FLOOR_EXCHANGE_TURNS = 2`
   times in all.
 - No new participant takes the floor `GROUP_FLOOR_EXCHANGE_MS = 20000` after

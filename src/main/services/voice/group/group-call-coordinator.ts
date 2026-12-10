@@ -49,7 +49,8 @@ import { appLog } from '../../log-service';
 import type { VoiceBackendClosed, VoiceBackendSession } from '../backend';
 import { GroupFloor, type FloorEffects } from './group-floor';
 import { FloorGatedSession, type GroupLegEvent, type GroupLegSource } from './group-leg';
-import { GroupLegRefused } from './group-remote-leg';
+import { GroupLegRefused, screensRemotely } from './group-remote-leg';
+import { VOICE_BROKER_GROUP_DELEGATION_WAIT_MS } from '../../../../shared/voice-broker';
 import { GroupTranscript } from './group-transcript';
 
 const NS = 'voice:group';
@@ -246,8 +247,26 @@ function nameWord(w: string): boolean {
 const DELEGATION_SETTLE_MS = 1_200;
 /** The longest a delegation waits for the person to finish: then it is decided on what is known. */
 const DELEGATION_HOLD_MAX_MS = 10_000;
+/** A paired computer's leg waits VOICE_BROKER_GROUP_DELEGATION_WAIT_MS for the verdict: it is decided in time to arrive. */
+const REMOTE_DELEGATION_HOLD_MAX_MS = VOICE_BROKER_GROUP_DELEGATION_WAIT_MS - 700;
 /** After the person's last words, how long who is next has to start answering before others' replies may go. */
 const GROUP_ANSWER_WAIT_MS = 6_000;
+
+/** A delegation waiting on the person (ruling 6). */
+interface DelegationHold {
+  /** A name the person said while it waited: it stands for this delegation. */
+  standing: string | null;
+  /** The longest it waits from its arrival (DELEGATION_HOLD_MAX_MS by default). */
+  maxMs?: number;
+  /**
+   * A paired computer's leg (1d): its yes is final once sent, so it is never
+   * given before the person's words have settled (the same
+   * DELEGATION_SETTLE_MS), named or not; unsettled at maxMs is a no.
+   */
+  remote?: boolean;
+  /** How many yeses had been given when it arrived (`yeses`): it came after the current one when this is at least its `n`. */
+  yesesAtArrival?: number;
+}
 
 /** Lower-case words, letters and digits only. */
 function words(text: string): string[] {
@@ -349,7 +368,22 @@ export class GroupCallCoordinator {
   private personAt = 0;
   private answerWaitTimer: unknown;
   /** Delegations waiting for the person's words to settle (ruling 6): the name the person said meanwhile, if any. */
-  private readonly holds = new Set<{ standing: string | null }>();
+  private readonly holds = new Set<DelegationHold>();
+  /**
+   * Ruling 6, one decision per request: the leg last told yes (the `n`th yes),
+   * what the person has said since (`since`, the scribe's words, at most
+   * PERSON_TEXT_MAX), and the other legs whose first delegation since then
+   * has been screened (`screened`). A leg's delegation carries every word its
+   * bridge heard since its previous one, so until a leg has delegated once
+   * after the yes, its words may still hold the request told yes, however
+   * late they come: its delegation is screened only when all of its words
+   * were said after the yes (a new request); any other is a no (the person
+   * asks again). Once screened, that bridge's words start after the yes, and
+   * the leg is screened as before. Neither time nor a reply ends this; the
+   * next yes, the call ending, or a new call does.
+   */
+  private toldYes: { legId: string; n: number; since: string; screened: Set<string> } | null = null;
+  private yeses = 0;
   private transcript: GroupTranscript;
   private startedAt = 0;
   private capS: number;
@@ -537,6 +571,7 @@ export class GroupCallCoordinator {
     this.endReason = undefined;
     this.floor = new GroupFloor(() => this.now());
     this.personText = '';
+    this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
     this.startedAt = this.now();
@@ -687,6 +722,7 @@ export class GroupCallCoordinator {
     this.endReason = undefined;
     this.floor = new GroupFloor(() => this.now());
     this.personText = '';
+    this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
     this.startedAt = this.now();
@@ -805,6 +841,8 @@ export class GroupCallCoordinator {
     this.clearKeepalive();
     this.clearQuiet();
     this.clearAnswerWait();
+    // N3: nothing of this call's decisions outlives it.
+    this.endYes();
     for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
     // Transient by default: the call's words go with the call, at once, not after teardown.
     this.transcript.clear();
@@ -936,38 +974,75 @@ export class GroupCallCoordinator {
    * - they name no one: a name standing when it arrived (or while it waits)
    *   decides the same way; else the one chosen to answer (the topic, the last
    *   speaker, then call order), once the person's words have settled.
-   * A muted or gone leg never sends.
+   * A muted or gone leg never sends. One decision binds every leg: once one
+   * leg was told yes, another leg's first delegation since is a no unless its
+   * words were all said after that yes (`toldYes`). A
+   * paired computer's leg is never told yes before the person's words have
+   * settled; if they haven't by its deadline, it is a no (the person asks
+   * again).
    */
   private screenDelegation(
     legId: string, epoch: number, said: string, decide: (proceed: boolean) => void,
-    since = this.now(), hold: { standing: string | null } = { standing: null },
+    since = this.now(), hold: DelegationHold = { standing: null },
   ): void {
     const leg = this.legs.find((l) => l.id === legId);
     const usable = this.state === 'active' && !!leg && leg.epoch === epoch && leg.phase === 'live' && !this.floor.isMuted(legId);
     this.holds.delete(hold);
+    const arrived = (hold.yesesAtArrival ??= this.yeses);
     const decline = (why: string): void => {
       this.log(NS, 'info', 'group call: a delegation was declined (ruling 6)', { meta: { why } });
+      // Its first delegation since the yes is screened: what its bridge hears next was all said after that yes.
+      const yes = this.toldYes;
+      if (yes !== null && yes.legId !== legId && arrived >= yes.n) yes.screened.add(legId);
       decide(false);
     };
+    const sayYes = (): void => {
+      if (this.sameRequestAsOther(legId, said)) { decline('decided_for_other'); return; }
+      this.toldYes = { legId, n: ++this.yeses, since: '', screened: new Set() };
+      decide(true);
+    };
     if (!usable) { decline('not_live'); return; }
+    // Another leg was told yes for these words (or can't be told apart from them): a no, at once (fail safe: the person asks again).
+    if (this.sameRequestAsOther(legId, said)) { decline('decided_for_other'); return; }
     const named = firstNamed(said, this.nameLabels());
-    if (named !== null) {
-      if (named === legId) decide(true);
-      else decline('named_other');
-      return;
-    }
+    if (named !== null && named !== legId) { decline('named_other'); return; }
+    // Named here, on this computer's own leg: decided at once (its bridge holds the request until then).
+    if (named !== null && !hold.remote) { sayYes(); return; }
     if (this.floor.isNamed) hold.standing = this.floor.addressed;
     const stands = hold.standing;
+    const settledAt = this.personAt + DELEGATION_SETTLE_MS;
+    const deadline = since + (hold.maxMs ?? DELEGATION_HOLD_MAX_MS);
     // Bounded: a person who never stops talking doesn't hold it for ever.
-    const wait = Math.min(this.personAt + DELEGATION_SETTLE_MS, since + DELEGATION_HOLD_MAX_MS) - this.now();
+    const wait = Math.min(settledAt, deadline) - this.now();
     if (wait > 0) {
       // A name the person says while it waits (noteNamed) stands for it, even if that one is muted or gone before the decision.
       this.holds.add(hold);
       (this.deps.setTimer ?? setTimeout)(() => this.screenDelegation(legId, epoch, said, decide, since, hold), wait);
       return;
     }
-    if ((stands ?? this.floor.addressed) === legId) decide(true);
+    // A paired computer's yes can't be taken back: words still coming at its deadline are a no.
+    if (hold.remote && settledAt > this.now()) { decline('not_settled'); return; }
+    // Its own words named it; a name said since only counts against it (named words stand first).
+    if (named === legId) { sayYes(); return; }
+    if ((stands ?? this.floor.addressed) === legId) sayYes();
     else decline(stands !== null ? 'named_other' : 'not_chosen');
+  }
+
+  /**
+   * Another leg was told yes, this leg hasn't delegated since (its words may
+   * still hold that request), and these words aren't all words the person
+   * said after that yes (as whole consecutive words, on the scribe). When in
+   * doubt, true.
+   */
+  private sameRequestAsOther(legId: string, said: string): boolean {
+    const yes = this.toldYes;
+    if (yes === null || yes.legId === legId || yes.screened.has(legId)) return false;
+    return indexOfWords(words(yes.since), words(said)) < 0;
+  }
+
+  /** Nothing of the last yes binds any more: the call ended or a new one began. */
+  private endYes(): void {
+    this.toldYes = null;
   }
 
   /**
@@ -1086,12 +1161,18 @@ export class GroupCallCoordinator {
       },
       changed: () => this.emit(),
       // Only the leg chosen to answer hands the person's request to its Dispatcher. Enforced for this
-      // computer's own leg; a paired computer's leg is bridged there (enforcement there is pending, §11).
+      // computer's own leg; a paired computer's leg is bridged there and asks for this computer's verdict (screenWith below).
       ...(leg.source.remote ? {} : {
         screen: (id: string, said: string, decide: (proceed: boolean) => void) => this.screenDelegation(id, epoch, said, decide),
       }),
     }, leg.source.supportsAnnounce);
     leg.gated = gated;
+    // A paired computer's leg: its delegations wait there for this verdict (1d), within that computer's own wait.
+    if (screensRemotely(inner)) {
+      inner.screenWith((id, said) => new Promise<boolean>((resolve) => {
+        this.screenDelegation(leg.id, epoch, said, resolve, this.now(), { standing: null, maxMs: REMOTE_DELEGATION_HOLD_MAX_MS, remote: true });
+      }));
+    }
     leg.unsubscribe.push(
       gated.onEvent((event) => { if (leg.epoch === epoch) this.onLegEvent(leg, event as GroupLegEvent); }),
       gated.onClosed((closed) => { if (leg.epoch === epoch) void this.onLegClosed(leg, closed); }),
@@ -1151,6 +1232,8 @@ export class GroupCallCoordinator {
           this.transcript.personWords(leg.id, event.delta, event.utterance);
           this.personText = (this.personText + event.delta).slice(-PERSON_TEXT_MAX);
           this.personAt = this.now();
+          // What the person says after a yes: words wholly within it can be a new request.
+          if (this.toldYes) this.toldYes.since = (this.toldYes.since + event.delta).slice(-PERSON_TEXT_MAX);
           this.armAnswerWait();
           const choice = this.chooseFor(this.personText);
           if (this.holds.size > 0) {

@@ -11,6 +11,12 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/voice/mic-token', () => ({ grantMicToken: vi.fn() }));
+const remote = vi.hoisted(() => ({ answerGroupDelegation: vi.fn(async () => undefined) }));
+vi.mock('./voice-remote-handlers', () => ({
+  GROUP_REMOTE_OWNER: -1,
+  sharedRemoteVoiceCaller: async () => ({ answerGroupDelegation: remote.answerGroupDelegation }),
+}));
+vi.mock('../services/annex-client', () => ({ getSatellites: () => [], remoteVoicePeerState: () => 'offline' }));
 
 const h = vi.hoisted(() => ({ coordinator: null as unknown }));
 vi.mock('../services/voice/group/group-call-service', () => ({
@@ -310,6 +316,7 @@ describe('Add over IPC (#5189): a live 1:1 call becomes a group call', () => {
       start: vi.fn(async () => answer),
       stop: vi.fn(async () => undefined),
       onEvent: () => () => undefined,
+      answerDelegation: vi.fn(async () => undefined),
     };
     const peer = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', {
       version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
@@ -412,7 +419,7 @@ describe('Add over IPC: the adopted 1:1 call\'s data port', () => {
     const peer = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', {
       version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
       voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false,
-    }), { start: async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 r', expiresAt: '2030-01-01T00:00:00Z' }), stop: async () => undefined, onEvent: () => () => undefined });
+    }), { start: async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 r', expiresAt: '2030-01-01T00:00:00Z' }), stop: async () => undefined, onEvent: () => () => undefined, answerDelegation: async () => undefined });
     coordinator = new GroupCallCoordinator({
       isEnabled: () => true,
       sources: () => [localLegSource(backend, { hostId: 'this-computer', label: 'Atlas', instructions: () => 'r', voice: () => 'gpt-live-voice-a' }), peer],
@@ -429,5 +436,19 @@ describe('Add over IPC: the adopted 1:1 call\'s data port', () => {
     expect(hasActiveVoiceDataPort(portId)).toBe(true);
     expect(await call(IPC.VOICE_GROUP.END_ALL, event)).toEqual({ ok: true, value: null });
     expect(hasActiveVoiceDataPort(portId)).toBe(false);
+  });
+});
+
+describe('review of #5415: the paired-call transport main gives the group call (real wiring)', () => {
+  it('a remote leg\'s verdict goes to the shared caller\'s answerGroupDelegation, as it is', async () => {
+    const svc = await import('../services/voice/group/group-call-service');
+    vi.mocked(svc.setGroupRemoteTransport).mockClear();
+    await call(IPC.VOICE_GROUP.CANDIDATES, createMockHostEvent({ id: 5 }));
+    const provider = vi.mocked(svc.setGroupRemoteTransport).mock.calls[0]?.[0];
+    expect(provider).toBeTypeOf('function');
+    const transport = await provider!();
+    await transport.answerDelegation(-1, 'vb_1', 'd1', true);
+    await transport.answerDelegation(-1, 'vb_1', 'd2', false);
+    expect(remote.answerGroupDelegation.mock.calls).toEqual([[-1, 'vb_1', 'd1', true], [-1, 'vb_1', 'd2', false]]);
   });
 });

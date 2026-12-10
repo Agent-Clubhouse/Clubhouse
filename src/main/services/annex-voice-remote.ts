@@ -23,7 +23,7 @@
 import { randomUUID } from 'crypto';
 import {
   REMOTE_VOICE_CATALOG_PATH, REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, availabilityFromCatalog, groupAvailabilityFromCatalog, isRemoteVoiceRefusalCode, isRemoteVoiceRestartResponse,
-  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceOfferPath, remoteVoiceSessionPath,
+  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceGroupDelegationPath, remoteVoiceOfferPath, remoteVoiceSessionPath,
   type RemoteVoiceAvailabilityResult, type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceRestartResult, type RemoteVoiceStartRequest,
   type RemoteVoiceStartResult,
 } from '../../shared/voice-remote';
@@ -64,6 +64,8 @@ export type RemoteVoiceOwner = number;
 
 const START_TIMEOUT_MS = 20_000;
 const STOP_TIMEOUT_MS = 10_000;
+/** A group delegation verdict is only useful inside the host's wait (VOICE_BROKER_GROUP_DELEGATION_WAIT_MS). */
+const VERDICT_TIMEOUT_MS = 3_000;
 /** The answer is at most an SDP plus a little JSON. */
 const MAX_RESPONSE = VOICE_OFFER_MAX_CHARS + 4_096;
 /** The catalog: providers with their voices, and the availability block. */
@@ -196,6 +198,29 @@ export class RemoteVoiceCaller {
     this.forget(sessionId);
     if (session.ended) return;
     await this.hangUp(session.machine, sessionId);
+  }
+
+  /**
+   * This computer hosts the group call: its verdict on one of a group leg's
+   * delegations (voice.group.delegation), POSTed to the leg's host. Only the
+   * owner's own live session. Never throws: a verdict that doesn't arrive
+   * is a no there (the host declines after its wait).
+   */
+  async answerGroupDelegation(owner: RemoteVoiceOwner, sessionId: string, delegationId: string, proceed: boolean): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.owner !== owner || session.ended || !isSafeRemoteVoiceId(delegationId)) return;
+    try {
+      const response = await this.deps.request(session.machine, {
+        method: 'POST', path: remoteVoiceGroupDelegationPath(sessionId), body: JSON.stringify({ delegationId, proceed }),
+        headers: { 'content-type': 'application/json' }, timeoutMs: VERDICT_TIMEOUT_MS, maxResponseBytes: 4_096,
+      });
+      if (response.status < 200 || response.status >= 300) {
+        this.deps.log('info', 'Group delegation verdict refused by the host', { machine: session.machine, status: response.status });
+      }
+    } catch (err) {
+      // telemetry-exempt: the host declines a delegation with no verdict; only the error's kind is logged.
+      this.deps.log('info', 'Group delegation verdict not delivered', { machine: session.machine, kind: errorKind(err) });
+    }
   }
 
   /**

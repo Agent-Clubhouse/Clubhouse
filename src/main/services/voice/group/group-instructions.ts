@@ -10,6 +10,14 @@
 import { GROUP_CALL_CATCH_UP_MAX_CHARS } from '../../../../shared/voice-group';
 
 /**
+ * The tool result a declined group delegation is closed with (ruling 6), so
+ * the voice model and the bridge never wait on it, here or on a paired
+ * computer's leg. Its spoken reply is not heard: the floor never gives this
+ * leg the person's answer.
+ */
+export const GROUP_DELEGATION_DECLINED = 'The person asked another participant on this call. Do not act on it, and stay silent.';
+
+/**
  * Every angle bracket goes: nothing inside can close the fence or open a new
  * one, however it is nested ("<cat<catch-up>ch-up>" can't rebuild a tag).
  */

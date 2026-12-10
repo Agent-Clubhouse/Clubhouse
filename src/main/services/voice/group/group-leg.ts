@@ -104,12 +104,8 @@ type Held = { type: 'answer'; delegationId: string; text: string; kind: VoiceAns
 /** Most replies held for one leg; older ones are dropped first. */
 const HELD_MAX = 8;
 
-/**
- * The tool result a screened-out delegation is closed with, so the voice
- * model and the bridge never wait on it. Its spoken reply is not heard: the
- * floor never gives this leg the person's answer.
- */
-export const GROUP_DELEGATION_DECLINED = 'The person asked another participant on this call. Do not act on it, and stay silent.';
+export { GROUP_DELEGATION_DECLINED } from './group-instructions';
+import { GROUP_DELEGATION_DECLINED } from './group-instructions';
 
 export interface FloorGate {
   /**

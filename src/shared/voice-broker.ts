@@ -204,6 +204,34 @@ export interface VoiceBrokerHangUpAnswer {
   ended: true;
 }
 
+/** A group leg waits this long for the hosting computer's answer on a delegation; then it is declined. */
+export const VOICE_BROKER_GROUP_DELEGATION_WAIT_MS = 3_000;
+/** Most delegations a group leg holds for an answer at once; one more is declined at once. */
+export const VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX = 8;
+/** A delegation id, as the event carries it and the answer names it. */
+export const VOICE_BROKER_DELEGATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/** POST /api/v1/mobile/voice/session/{id}/group/delegation body: may this group leg act? */
+export interface VoiceBrokerGroupDelegationVerdict {
+  delegationId: string;
+  proceed: boolean;
+}
+
+/** POST …/group/delegation answer: whether the verdict reached a delegation still waiting (false: it had been declined already). */
+export interface VoiceBrokerGroupDelegationAnswer {
+  applied: boolean;
+}
+
+/** The verdict body, exactly these two keys, or null. */
+export function parseVoiceBrokerGroupDelegationVerdict(value: unknown): VoiceBrokerGroupDelegationVerdict | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const keys = Object.keys(v);
+  if (keys.length !== 2 || !keys.includes('delegationId') || !keys.includes('proceed')) return null;
+  if (typeof v.delegationId !== 'string' || !VOICE_BROKER_DELEGATION_ID.test(v.delegationId) || typeof v.proceed !== 'boolean') return null;
+  return { delegationId: v.delegationId, proceed: v.proceed };
+}
+
 /** What each broker call answers: 200 and its body, or a refusal with its status. */
 export type VoiceBrokerResult<T> = { status: 200; body: T } | { status: number; body: VoiceBrokerRefusal };
 
@@ -292,7 +320,18 @@ export type VoiceBrokerEvent =
    * `messageId` is the Dispatcher chat message holding the call's summary
    * card, updated in place.
    */
-  | { type: 'voice.summary_ready'; sessionId: string; messageId?: string };
+  | { type: 'voice.summary_ready'; sessionId: string; messageId?: string }
+  /**
+   * A group leg (#5189 ruling 6, voice-group-v1 §11): its Dispatcher was asked
+   * to act. The hosting computer judges whether this participant is the one
+   * the person asked, and answers POST …/session/{id}/group/delegation within
+   * VOICE_BROKER_GROUP_DELEGATION_WAIT_MS; no answer is a no. Ids only, and
+   * `heardChars`: how many characters (UTF-16 units) the words this leg's
+   * bridge judged have, never the words. The hosting computer rebuilt them
+   * from this leg's voice.transcript events; a different count (a lost frame,
+   * a cut delta), or none, is a no there.
+   */
+  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string; heardChars: number };
 
 /** Why a Dispatcher can't take a call from this caller right now. Advisory. */
 export const VOICE_BROKER_UNAVAILABLE_REASONS = [

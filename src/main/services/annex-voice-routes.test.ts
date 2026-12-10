@@ -18,6 +18,7 @@ function fakeBroker(): AnnexVoiceBroker & Record<string, ReturnType<typeof vi.fn
     recheck: vi.fn(async () => undefined),
     dispose: vi.fn(async () => undefined),
     liveSessionIds: vi.fn(() => []),
+    groupDelegation: vi.fn(async () => ({ status: 200, body: { applied: true } })),
   } as never;
 }
 
@@ -41,6 +42,7 @@ describe('voice routes', () => {
     ['GET', '/api/v1/mobile/voice/session/vb_0123/transcript', 'transcript'],
     ['GET', '/api/v1/mobile/voice/session/vb_0123/transcript?cursor=abc', 'transcript'],
     ['GET', '/api/v1/mobile/voice/catalog', 'catalog'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/delegation', 'groupDelegation'],
   ])('%s %s is %s', (method, url, kind) => {
     expect(route(method, url)?.kind).toBe(kind);
   });
@@ -52,12 +54,15 @@ describe('voice routes', () => {
     ['DELETE', '/api/v1/mobile/voice/session/'],
     ['GET', '/api/v1/mobile/voice/catalog?x=1'],
     ['POST', '/api/v1/mobile/voice/session?x=1'],
+    ['GET', '/api/v1/mobile/voice/session/vb_0123/group/delegation'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/delegation?x=1'],
+    ['POST', '/api/v1/mobile/voice/session/a/b/group/delegation'],
   ])('%s %s is no voice route', (method, url) => {
     expect(route(method, url)).toBeNull();
   });
 
-  it('only start and renegotiate read a body', () => {
-    expect((Object.keys(VOICE_ROUTES) as VoiceRouteKind[]).filter(voiceRouteTakesBody)).toEqual(['start', 'renegotiate']);
+  it('only start, renegotiate and the group delegation verdict read a body', () => {
+    expect((Object.keys(VOICE_ROUTES) as VoiceRouteKind[]).filter(voiceRouteTakesBody)).toEqual(['start', 'renegotiate', 'groupDelegation']);
   });
 });
 
@@ -187,6 +192,17 @@ function fakeResponse() {
   };
   return res;
 }
+
+describe('the group delegation verdict route (#5189 ruling 6, 1d)', () => {
+  it('goes to the broker as { sessionId from the path, verdict: the body as it is }', async () => {
+    const broker = fakeBroker();
+    const url = '/api/v1/mobile/voice/session/vb_0123/group/delegation';
+    const body = { delegationId: 'call_1', proceed: true, sessionId: 'vb_other' };
+    const answer = await answerVoiceRoute(() => broker, caller, 'groupDelegation', url, route('POST', url)!.match, body);
+    expect(mock(broker.groupDelegation)).toHaveBeenCalledWith(caller, { sessionId: 'vb_0123', verdict: body });
+    expect(answer).toEqual({ status: 200, body: { applied: true } });
+  });
+});
 
 describe('writeVoiceAnswer', () => {
   const words = { status: 200, body: { summary: 'private words' } };
