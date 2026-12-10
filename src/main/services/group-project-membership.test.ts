@@ -29,6 +29,8 @@ const fx = vi.hoisted(() => ({
   satellites: [] as Array<{ fingerprint: string; alias: string; state: string; snapshot: unknown; snapshotUnavailable?: boolean }>,
   linkChanged: null as null | (() => void),
   snapshotChanged: null as null | (() => void),
+  /** Holds the next read of the Canvas stores, once. */
+  canvasRead: null as null | Promise<void>,
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.home } }));
@@ -54,9 +56,14 @@ vi.mock('./annex-client', () => ({
 vi.mock('./quick-agent-events', () => ({ knownQuickAgents: () => fx.quick }));
 // Every Canvas store, read strictly for migration.
 vi.mock('./canvas-store-reader', () => ({
-  readAllCanvasStores: async () => fx.canvasUnreadable
-    ? [{ location: { scope: 'project', projectId: 'proj_b', projectName: 'Beta', projectPath: 'x', kvDir: 'x' }, canvases: null, wires: null, problems: ['Project folder is unavailable: ENOENT'] }]
-    : [],
+  readAllCanvasStores: async () => {
+    const held = fx.canvasRead;
+    fx.canvasRead = null;
+    await held;
+    return fx.canvasUnreadable
+      ? [{ location: { scope: 'project', projectId: 'proj_b', projectName: 'Beta', projectPath: 'x', kvDir: 'x' }, canvases: null, wires: null, problems: ['Project folder is unavailable: ENOENT'] }]
+      : [];
+  },
 }));
 vi.mock('./canvas-wire-source', () => ({
   canvasWireBindingSource: {
@@ -157,6 +164,7 @@ beforeEach(async () => {
   fx.quick = new Map();
   fx.canvasWires = [];
   fx.canvasUnreadable = false;
+  fx.canvasRead = null;
   fx.linkGroups = []; fx.satellites = []; fx.linkChanged = null; fx.snapshotChanged = null;
   groupProjectRegistry._resetForTesting();
   restart();
@@ -653,6 +661,26 @@ describe('waiting for pending membership writes (#5398)', () => {
     gates[1].release();
     await waiting;
     expect(idle).toBe(true);
+  });
+
+  it('waits for a failed run that is still reporting, not only for its retry', async () => {
+    const reporting = held();
+    fx.canvasRead = reporting.promise;
+    vi.spyOn(groupProjectHost, 'list').mockRejectedValueOnce(new Error('first run')).mockRejectedValueOnce(new Error('retry'));
+    vi.mocked(appLog).mockClear();
+    const reported = () => vi.mocked(appLog).mock.calls.filter(([, , message]) => message.includes('migration deferred')).length;
+    membershipBindingSource.afterRebuild!(true);
+    // The first run has failed and its handler is reading the Canvas stores.
+    await vi.waitFor(() => expect(fx.canvasRead).toBeNull());
+    membershipBindingSource.afterRebuild!(true);
+    let idle = false;
+    const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
+    await vi.waitFor(() => expect(reported()).toBe(1));
+    await turn();
+    expect(idle).toBe(false);
+    reporting.release();
+    await waiting;
+    expect(reported()).toBe(2);
   });
 
   it('waits for the write of a reconcile the watch timer started', async () => {

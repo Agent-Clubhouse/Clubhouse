@@ -499,7 +499,8 @@ export const membershipBindingSource: PersistedBindingSource = {
       appLog('core:group-project', 'warn', 'Group project membership migration deferred: a Canvas store could not be read completely', { meta: { error: err instanceof Error ? err.message : String(err) } });
     });
     // A failed run allows a retry while its handler is still finishing, so keep both.
-    migrationRuns = Promise.allSettled([migrationRuns, run]);
+    // This also marks a throw from that handler as handled. Ends in nothing, so no run's result is retained.
+    migrationRuns = Promise.allSettled([migrationRuns, run]).then((): undefined => undefined);
   },
 };
 
