@@ -32,11 +32,12 @@ const nameOf = (c: GroupCallCandidate) => (c.computerLabel ? `${c.label} · ${c.
 
 export function GroupCallConfirm({ add, onPick, onConfirm, onCancel }: Props) {
   const busy = add.step === 'confirm' && add.busy;
+  const cancelling = add.step === 'confirm' && !!add.cancelling;
   // The panel takes focus as it opens and as it moves to the confirmation.
   const panel = useRef<HTMLElement>(null);
   useEffect(() => { panel.current?.focus({ preventScroll: true }); }, [add.step]);
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape' || busy) return;
+    if (e.key !== 'Escape' || cancelling) return;
     e.preventDefault();
     e.stopPropagation();
     onCancel();
@@ -68,8 +69,8 @@ export function GroupCallConfirm({ add, onPick, onConfirm, onCancel }: Props) {
         </ul>
         <p className="text-xs text-ctp-subtext0">The group call ends after {minutes(add.consent.capS)}.</p>
         <div className="flex gap-2 justify-end">
-          <Button kind="quiet" onClick={onCancel} disabled={busy}>Cancel</Button>
-          <Button kind="primary" disabled={busy} onClick={onConfirm} data-testid="group-call-start">{busy ? 'Adding' : 'Add to call'}</Button>
+          <Button kind="quiet" onClick={onCancel} disabled={cancelling}>Cancel</Button>
+          <Button kind="primary" disabled={busy} onClick={onConfirm} data-testid="group-call-start">{cancelling ? 'Cancelling' : busy ? 'Adding' : 'Add to call'}</Button>
         </div>
       </section>
     );
