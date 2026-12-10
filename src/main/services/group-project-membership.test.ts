@@ -611,6 +611,8 @@ describe('waiting for the startup migration (#5398)', () => {
     const internals = groupProjectHost as unknown as { reserveSeq: (...args: unknown[]) => Promise<number> };
     const original = internals.reserveSeq.bind(internals);
     const gate = held();
+    const seq = async (): Promise<number> => JSON.parse(await fsp.readFile(hostStatePath('gp_idle'), 'utf-8')).seq;
+    const before = await seq();
     const reserve = vi.spyOn(internals, 'reserveSeq').mockImplementation(async (...args) => { await gate.promise; return original(...args); });
     membershipBindingSource.afterRebuild!(true);
     await vi.waitFor(() => expect(reserve).toHaveBeenCalled());
@@ -618,10 +620,10 @@ describe('waiting for the startup migration (#5398)', () => {
     const waiting = _whenMembershipMigrationIdleForTesting().then(() => { idle = true; });
     await turn();
     expect(idle).toBe(false);
-    await expect(fsp.access(hostStatePath('gp_idle'))).rejects.toThrow();
+    expect(await seq()).toBe(before);
     gate.release();
     await waiting;
-    expect(JSON.parse(await fsp.readFile(hostStatePath('gp_idle'), 'utf-8')).seq).toBeGreaterThan(0);
+    expect(await seq()).toBeGreaterThan(before);
   });
 
   it('also waits for a retry started while it was waiting', async () => {
