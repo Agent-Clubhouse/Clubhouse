@@ -69,6 +69,13 @@ export interface GroupLegBridge {
   stop(): Promise<void>;
 }
 
+/**
+ * Ruling 6, for a leg bridged on this computer: may this delegation, with the
+ * person's words it carries, go to the leg's Dispatcher? The bridge passes it
+ * as VoiceBridgeOptions.screen; a refused delegation is already closed.
+ */
+export type GroupDelegationScreen = (delegationId: string, words: string) => boolean | Promise<boolean>;
+
 /** Which leg, and which (re)join of it, a bridge serves. */
 export interface GroupLegKey {
   legId: string;
@@ -154,7 +161,7 @@ export interface GroupCallDeps {
    * per (re)join, so a bridge keyed by it never collides with the one a fast
    * rejoin replaces; the replaced one has finished stopping before this runs.
    */
-  bridge: (leg: GroupLegKey, session: VoiceBackendSession) => GroupLegBridge;
+  bridge: (leg: GroupLegKey, session: VoiceBackendSession, screen?: GroupDelegationScreen) => GroupLegBridge;
   /**
    * How long the floor may stay with a participant with no words heard from it
    * before it counts as drained. Covers a drain report the renderer never sent.
@@ -220,23 +227,64 @@ const PERSON_TEXT_MAX = 2_000;
 /** Shorter words don't count toward a topic. */
 const TOPIC_WORD_MIN = 4;
 
-/** A word only counts toward a name with this many letters or more. */
+/** A word of a longer Dispatcher name only counts as a name with this many letters or more. */
 const NAME_WORD_MIN = 3;
-/** Words that name a kind of computer or role, never one participant. */
+/** Words that name a kind of computer or role, never one participant (unless it is the whole name). */
 const GENERIC_NAME_WORDS: ReadonlySet<string> = new Set([
   'macbook', 'pro', 'mac', 'imac', 'pc', 'computer', 'laptop', 'desktop', 'dispatcher', 'the', 'and', 'for',
 ]);
 function nameWord(w: string): boolean {
   return w.length >= NAME_WORD_MIN && !GENERIC_NAME_WORDS.has(w);
 }
-/** After the person's last words, how long a delegation waits for who they named. */
+/** After the person's last words, how long a delegation naming no one waits for who is chosen. */
 const DELEGATION_SETTLE_MS = 1_200;
+/** The longest a delegation waits for the person to finish: then it is decided on what is known. */
+const DELEGATION_HOLD_MAX_MS = 10_000;
 /** After the person's last words, how long who is next has to start answering before others' replies may go. */
 const GROUP_ANSWER_WAIT_MS = 6_000;
 
 /** Lower-case words, letters and digits only. */
 function words(text: string): string[] {
   return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/** Where `part` first appears in `said` as whole consecutive words, or -1. */
+function indexOfWords(said: readonly string[], part: readonly string[]): number {
+  if (part.length === 0) return -1;
+  const wanted = part.join(' ');
+  for (let i = 0; i + part.length <= said.length; i++) {
+    if (said.slice(i, i + part.length).join(' ') === wanted) return i;
+  }
+  return -1;
+}
+
+/**
+ * Which participants `text` names, each with where its name first appears.
+ * A name is a participant's whole Dispatcher name (case aside, a possessive
+ * dropped: "Jo", "Mac"), or one word of a longer one of 3+ letters, not
+ * generic, that no other participant's name shares. Never a computer's name.
+ * Whole words only: "Nova's" is "nova" then "s".
+ */
+export function namedIn(text: string, labels: ReadonlyArray<{ id: string; label: string }>): Map<string, number> {
+  const said = words(text);
+  const named = new Map<string, number>();
+  if (said.length === 0) return named;
+  const full = labels.map((l) => ({ id: l.id, words: words(l.label.replace(/['\u2019]s\b/giu, '')) }));
+  const key = (ws: readonly string[]): string => ws.join(' ');
+  for (const l of full) {
+    // Two participants with the same name: neither is named by it.
+    const unique = (ws: readonly string[]): boolean => full.every((o) => o === l || key(o.words) !== key(ws));
+    let at = unique(l.words) ? indexOfWords(said, l.words) : -1;
+    if (l.words.length > 1) {
+      for (const part of l.words) {
+        if (!nameWord(part) || full.some((o) => o !== l && o.words.includes(part))) continue;
+        const i = said.indexOf(part);
+        if (i >= 0 && (at < 0 || i < at)) at = i;
+      }
+    }
+    if (at >= 0) named.set(l.id, at);
+  }
+  return named;
 }
 
 /** Destinations are the same when everything the person confirmed is unchanged. */
@@ -828,24 +876,33 @@ export class GroupCallCoordinator {
   }
 
   /**
-   * Ruling 6: may this leg hand the person's request to its Dispatcher? Only
-   * the leg chosen to answer (not muted) may. Decided once the person's words
-   * have settled, so a name transcribed after the delegation still counts.
+   * Ruling 6: may this leg hand the person's request to its Dispatcher? Judged
+   * on the words its delegation carries: words naming this leg send; words
+   * naming another participant are declined; words naming no one send only
+   * from the one chosen to answer (a standing name, the topic, the last
+   * speaker, then call order), once the person's words have settled, so only
+   * one Dispatcher ever acts on them. A muted or gone leg never sends.
    */
-  private screenDelegation(legId: string, epoch: number, decide: (proceed: boolean) => void): void {
-    const verdict = (): boolean => {
-      const leg = this.legs.find((l) => l.id === legId);
-      return this.state === 'active' && !!leg && leg.epoch === epoch && leg.phase === 'live'
-        && this.floor.addressed === legId && !this.floor.isMuted(legId);
+  private screenDelegation(legId: string, epoch: number, said: string, decide: (proceed: boolean) => void, since = this.now()): void {
+    const leg = this.legs.find((l) => l.id === legId);
+    const usable = this.state === 'active' && !!leg && leg.epoch === epoch && leg.phase === 'live' && !this.floor.isMuted(legId);
+    const decline = (why: string): void => {
+      this.log(NS, 'info', 'group call: a delegation was declined (ruling 6)', { meta: { why } });
+      decide(false);
     };
-    const wait = this.personAt + DELEGATION_SETTLE_MS - this.now();
-    if (wait <= 0) {
-      const ok = verdict();
-      if (!ok) this.log(NS, 'info', 'group call: a delegation from a participant not chosen to answer was declined');
-      decide(ok);
+    if (!usable) { decline('not_live'); return; }
+    const live = this.legs.filter((l) => l.phase === 'live');
+    const named = namedIn(said, live.map((l) => ({ id: l.id, label: l.candidate.label })));
+    if (named.has(legId)) { decide(true); return; }
+    if (named.size > 0) { decline('named_other'); return; }
+    // Bounded: a person who never stops talking doesn't hold it for ever.
+    const wait = Math.min(this.personAt + DELEGATION_SETTLE_MS, since + DELEGATION_HOLD_MAX_MS) - this.now();
+    if (wait > 0) {
+      (this.deps.setTimer ?? setTimeout)(() => this.screenDelegation(legId, epoch, said, decide, since), wait);
       return;
     }
-    (this.deps.setTimer ?? setTimeout)(() => this.screenDelegation(legId, epoch, decide), wait);
+    if (this.floor.addressed === legId) decide(true);
+    else decline('not_chosen');
   }
 
   /** Who is next has this long after the person's last words to start answering; then the others' replies may go. */
@@ -880,14 +937,10 @@ export class GroupCallCoordinator {
     if (live.length < 2) return live[0] ? { id: live[0].id, named: false } : null;
     const said = words(text);
     if (said.length === 0) return null;
-    // Names: a word of a participant's Dispatcher name (never its computer's) that no other participant
-    // shares, 3+ letters, not a generic word; whole words only. "Nova's" is "nova" (the 's is its own word).
-    const names = new Map(live.map((l) => [l.id, new Set(words(l.candidate.label).filter(nameWord))]));
+    // A name first (namedIn): the one named earliest.
     let named: { id: string; at: number } | null = null;
-    for (const l of live) {
-      const own = [...names.get(l.id)!].filter((w) => live.every((o) => o === l || !names.get(o.id)!.has(w)));
-      const at = said.findIndex((w) => own.includes(w));
-      if (at >= 0 && (named === null || at < named.at)) named = { id: l.id, at };
+    for (const [id, at] of namedIn(text, live.map((l) => ({ id: l.id, label: l.candidate.label })))) {
+      if (named === null || at < named.at) named = { id, at };
     }
     if (named) return { id: named.id, named: true };
     // Topic: the most words shared with a participant's latest reply; a tie names no one.
@@ -960,7 +1013,9 @@ export class GroupCallCoordinator {
       changed: () => this.emit(),
       // Only the leg chosen to answer hands the person's request to its Dispatcher. Enforced for this
       // computer's own leg; a paired computer's leg is bridged there (enforcement there is pending, §11).
-      ...(leg.source.remote ? {} : { screen: (id: string, decide: (proceed: boolean) => void) => this.screenDelegation(id, epoch, decide) }),
+      ...(leg.source.remote ? {} : {
+        screen: (id: string, said: string, decide: (proceed: boolean) => void) => this.screenDelegation(id, epoch, said, decide),
+      }),
     }, leg.source.supportsAnnounce);
     leg.gated = gated;
     leg.unsubscribe.push(
@@ -974,7 +1029,8 @@ export class GroupCallCoordinator {
       else if (!inner.isClosed) await inner.close().catch((): undefined => undefined);
       return false;
     }
-    leg.bridge = this.deps.bridge({ legId: leg.id, hostId: leg.candidate.hostId, epoch, key: `${leg.id}#${epoch}` }, gated);
+    const screen: GroupDelegationScreen | undefined = leg.source.remote ? undefined : (id, said) => gated.screenDelegation(id, said);
+    leg.bridge = this.deps.bridge({ legId: leg.id, hostId: leg.candidate.hostId, epoch, key: `${leg.id}#${epoch}` }, gated, screen);
     leg.phase = 'live';
     leg.wasLive = true;
     leg.meter = this.deps.meter?.({ legId: leg.id, hostId: leg.candidate.hostId }, () => { void this.endAll('idle'); }) ?? undefined;
@@ -1024,21 +1080,33 @@ export class GroupCallCoordinator {
           this.armAnswerWait();
           const choice = this.chooseFor(this.personText);
           this.apply(this.floor.address(choice?.id ?? null, choice?.named ?? false));
-        } else if (this.floor.heard(leg.id)) {
+        } else {
+          const holder = this.floor.audible === leg.id;
+          if (!this.floor.heard(leg.id)) {
+            // A turn that ran past the exchange's time is cut: the floor frees and the next in line goes.
+            if (holder) { this.cut(leg); return; }
+            // Talking without the floor: it is not played, not kept, and stopped where the backend can.
+            leg.gated?.cancelSpeech?.();
+            return;
+          }
           if (!leg.replyOpen) { leg.reply = ''; leg.replyOpen = true; }
           leg.reply = (leg.reply + event.delta).slice(-PERSON_TEXT_MAX);
           this.transcript.voiceWords(leg.id, leg.candidate.label, event.delta);
           this.armWatchdog(leg.id);
-        } else {
-          // Talking without the floor: it is not played, not kept, and stopped where the backend can.
-          leg.gated?.cancelSpeech?.();
-          return;
         }
         break;
       default:
         // Delegations, usage, mode and errors are the leg's own bridge's business.
         return;
     }
+    this.emit();
+  }
+
+  /** The floor holder's turn ran past the exchange's time and was cut: stop it, and the next in line goes now. */
+  private cut(leg: Leg): void {
+    leg.gated?.cancelSpeech?.();
+    this.transcript.closeVoice(leg.id);
+    this.apply(this.floor.passOn());
     this.emit();
   }
 

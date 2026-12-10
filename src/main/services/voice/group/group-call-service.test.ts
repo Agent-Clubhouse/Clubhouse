@@ -117,7 +117,9 @@ describe('group call service', () => {
     expect(backend.last.settings).toMatchObject({ voice: 'gpt-live-voice-b', instructions: expect.stringMatching(/^rules for Atlas\nThis is a group call/) });
     expect(h.bridgeOptions).toHaveLength(1);
     const options = h.bridgeOptions[0] as Record<string, unknown>;
-    expect(Object.keys(options).sort()).toEqual(['supportsAnnounce', 'supportsCancelSpeech']);
+    // Only the ruling-6 screen besides the backend's abilities.
+    expect(Object.keys(options).sort()).toEqual(['screen', 'supportsAnnounce', 'supportsCancelSpeech']);
+    expect(typeof options.screen).toBe('function');
     // Review of #5405 item 2: this computer's leg is told no greeting and no spoken hang-up.
     expect(h.instructionOptions.at(-1)).toEqual({ greeting: false, hangUp: false });
   });

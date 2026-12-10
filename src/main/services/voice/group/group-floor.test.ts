@@ -236,4 +236,47 @@ describe('GroupFloor', () => {
     expect(f.heard('a')).toBe(false);
     expect(f.heard('b')).toBe(true);
   });
+
+  it('a name stands across speech starts and nameless words until the named one answers or another is named', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('b', true);
+    expect(f.isNamed).toBe(true);
+    f.personSpoke();
+    f.address(null);
+    f.address('a');
+    expect(f.addressed).toBe('b');
+    // Another name replaces it.
+    f.address('a', true);
+    expect(f.addressed).toBe('a');
+    // The named one answering ends it: nameless words choose again (the last speaker).
+    expect(f.request('a')).toBe('go');
+    expect(f.isNamed).toBe(false);
+    f.drained('a');
+    f.personSpoke();
+    f.address('b');
+    expect(f.addressed).toBe('b');
+  });
+
+  it('a pick ends a standing name; a named participant muted or gone ends it too', () => {
+    const f = floor();
+    f.address('b', true);
+    f.pick('a');
+    expect(f.isNamed).toBe(false);
+    const g = floor();
+    g.address('b', true);
+    g.setMuted('b', true);
+    expect(g.isNamed).toBe(false);
+    expect(g.addressed).toBe('a');
+  });
+
+  it('passOn after a cut: the next in line with room goes; nothing while someone is heard', () => {
+    const f = floor();
+    expect(f.request('a')).toBe('go');
+    expect(f.request('b')).toBe('hold');
+    expect(f.passOn()).toEqual({});
+    f.interrupt();
+    expect(f.passOn()).toEqual({ grant: 'b' });
+    expect(f.audible).toBe('b');
+  });
 });

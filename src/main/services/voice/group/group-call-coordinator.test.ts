@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
-import { localLegSource, type GroupLegSource } from './group-leg';
+import { GROUP_DELEGATION_DECLINED, localLegSource, type GroupLegSource } from './group-leg';
 import type { VoiceBackendSession } from '../backend';
 
 const log = vi.fn();
@@ -776,5 +776,167 @@ describe('review of #5345 at 558f8e370: ending a paused leg keeps its stop', () 
     await vi.advanceTimersByTimeAsync(0);
     expect(t.released).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('ruling 6 on the words each delegation carries (review of #5408, delta 2)', () => {
+  /**
+   * Each leg's bridge, as VoiceDispatcherBridge does it: the person's words
+   * since the last delegation go with the next one, taken when it arrives,
+   * and the screen judges those. What each sent, by label.
+   */
+  function screened(labels: { desk?: string; laptop?: string } = {}) {
+    const sent: string[] = [];
+    const declinedIds: string[] = [];
+    const gated: Record<string, VoiceBackendSession> = {};
+    const sources = (azure: FakeVoiceBackend, gpt: FakeVoiceBackend): GroupLegSource[] => [
+      localLegSource(azure, { hostId: 'desk', label: labels.desk ?? 'Atlas', instructions: () => 'atlas rules', voice: () => 'azure-voice-live-voice-b' }),
+      localLegSource(gpt, { hostId: 'laptop', label: labels.laptop ?? 'Nova', instructions: () => 'nova rules', voice: () => 'gpt-live-voice-a' }),
+    ];
+    let holder: { azure: FakeVoiceBackend; gpt: FakeVoiceBackend } | null = null;
+    const t = setup({
+      sources: () => sources(holder!.azure, holder!.gpt),
+      bridge: ({ hostId }, session, screen) => {
+        gated[hostId] = session;
+        let heard = '';
+        session.onEvent((e) => {
+          if (e.type === 'transcript' && e.speaker === 'person') heard += e.delta;
+          if (e.type !== 'delegation') return;
+          const words = heard.trim();
+          heard = '';
+          const go = (ok: boolean): void => { if (ok) sent.push(`${hostId}: ${words}`); else declinedIds.push(e.id); };
+          const verdict = screen ? screen(e.id, words) : true;
+          if (typeof verdict === 'boolean') go(verdict); else void verdict.then(go);
+        });
+        return { stop: async () => undefined };
+      },
+    });
+    holder = { azure: t.azure, gpt: t.gpt };
+    const fire = (ms: number): void => { for (const x of t.timers.filter((y) => !y.cleared && y.ms === ms)) { x.cleared = true; x.fn(); } };
+    return { t, sent, declinedIds, fire, gated };
+  }
+  const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  /** The person speaks: every leg hears it (the first one is the scribe). */
+  const say = (sessions: FakeVoiceSession[], text: string): void => {
+    for (const s of sessions) s.emit({ type: 'speech_started' });
+    for (const s of sessions) s.emit({ type: 'transcript', speaker: 'person', delta: text });
+  };
+
+  it('HIGH 1: "Atlas," a pause, then "check the build": the name stands; Nova\'s nameless delegation is declined, Atlas\'s sends', async () => {
+    const { t, sent, declinedIds, fire } = screened();
+    const { a, sa, sb } = await started(t);
+    // Heard on the scribe; Nova's own transcription missed it (or delegated on it already).
+    sa.emit({ type: 'speech_started' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'atlas, ' });
+    expect(t.last().addressedId).toBe(a);
+    // The pause: a new speech start, and words naming no one.
+    say([sa, sb], 'check the build');
+    expect(t.last().addressedId).toBe(a);
+    sb.emit({ type: 'delegation', id: 'n1' });
+    t.tick(1_200);
+    fire(1_200);
+    await flush();
+    expect(declinedIds).toEqual(['n1']);
+    expect(sb.spoken).toContainEqual({ type: 'answer', delegationId: 'n1', text: GROUP_DELEGATION_DECLINED, kind: 'final' });
+    sa.emit({ type: 'delegation', id: 'a1' });
+    await flush();
+    // Atlas's words carry its name: it sends at once, with all its words.
+    expect(sent).toEqual(['desk: atlas, check the build']);
+  });
+
+  it('HIGH 1: the standing name ends when the named one answers; then nameless words go to the last speaker as before', async () => {
+    const { t } = screened();
+    const { a, b, sa, sb } = await started(t);
+    say([sa, sb], 'nova');
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'the pipeline cache is cold' });
+    t.call.playbackDrained(b);
+    say([sa, sb], 'atlas');
+    say([sa, sb], 'anything new');
+    expect(t.last().addressedId).toBe(a);
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'all green' });
+    t.call.playbackDrained(a);
+    // Atlas answered: its name no longer stands, so the topic picks Nova.
+    say([sa, sb], 'why is the cache cold');
+    expect(t.last().addressedId).toBe(b);
+  });
+
+  it('MEDIUM 3: "Atlas, check the build" then "and Nova, check the calendar": each sends its own request', async () => {
+    const { t, sent, declinedIds } = screened();
+    const { b, sa, sb } = await started(t);
+    say([sa, sb], 'atlas check the build. ');
+    sa.emit({ type: 'delegation', id: 'a1' });
+    say([sa, sb], 'and nova check the calendar.');
+    expect(t.last().addressedId).toBe(b);
+    sb.emit({ type: 'delegation', id: 'n1' });
+    await flush();
+    expect(sent).toEqual(['desk: atlas check the build.', 'laptop: atlas check the build. and nova check the calendar.']);
+    expect(declinedIds).toEqual([]);
+  });
+
+  it('nobody named, Nova chosen (the last speaker): Atlas is declined and Nova sends; only one acts', async () => {
+    const { t, sent, declinedIds, fire } = screened();
+    const { b, sa, sb } = await started(t);
+    t.call.pickNext(b);
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'hello' });
+    t.call.playbackDrained(b);
+    say([sa, sb], 'what is the status');
+    expect(t.last().addressedId).toBe(b);
+    sa.emit({ type: 'delegation', id: 'a1' });
+    sb.emit({ type: 'delegation', id: 'n1' });
+    // Nameless: decided once the person's words have settled.
+    expect(sent).toEqual([]);
+    t.tick(1_200);
+    fire(1_200);
+    await flush();
+    expect(declinedIds).toEqual(['a1']);
+    expect(sent).toEqual(['laptop: what is the status']);
+  });
+
+  it('LOW a: a nameless delegation waits at most 10 s while the person goes on talking', async () => {
+    const { t, sent, fire } = screened();
+    const { sa, sb } = await started(t);
+    say([sa, sb], 'status');
+    sa.emit({ type: 'delegation', id: 'a1' });
+    // The person keeps talking: each settle check (1.2 s after their last words) moves it on.
+    let due = 1_200;
+    for (let i = 0; i < 8; i++) {
+      t.tick(1_000);
+      sa.emit({ type: 'transcript', speaker: 'person', delta: ' more' });
+      t.tick(200);
+      fire(due);
+      due = 1_000;
+    }
+    await flush();
+    expect(sent).toEqual([]);
+    // 9.6 s in: the next check is the cap, not the settle.
+    t.tick(400);
+    fire(400);
+    await flush();
+    expect(sent).toEqual(['desk: status']);
+  });
+
+  it('MEDIUM 4: a short or generic word that is the whole Dispatcher name names it', async () => {
+    const { t } = screened({ desk: 'Jo', laptop: 'Mac' });
+    const { a, b, sa, sb } = await started(t);
+    say([sa, sb], 'mac what is up');
+    expect(t.last().addressedId).toBe(b);
+    say([sa, sb], 'jo’s turn now');
+    expect(t.last().addressedId).toBe(a);
+  });
+
+  it('LOW b: a turn cut at the exchange\'s time frees the floor at once, and the renderer hears it', async () => {
+    const { t, gated } = screened();
+    const { a, b, sa, sb } = await started(t);
+    say([sa, sb], 'atlas go');
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'one' });
+    t.call.playbackDrained(a);
+    gated.laptop.answer('n1', 'my turn', 'final');
+    expect(t.last().audibleId).toBe(b);
+    t.tick(20_000);
+    const before = t.snaps.length;
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'still going' });
+    expect(t.snaps.length).toBeGreaterThan(before);
+    expect(t.last().audibleId).toBeNull();
+    expect(sb.cancels).toBeGreaterThan(0);
   });
 });
