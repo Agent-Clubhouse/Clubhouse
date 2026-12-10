@@ -93,6 +93,79 @@ describe('ProjectTemplatesSection', () => {
   });
 });
 
+describe('ProjectTemplateDialog while the preview is read again (#5406)', () => {
+  const answer = (item: number, hash: string): ProjectTemplateReview => ({
+    item: { ...inventory.items[item], hash }, projectName: 'Demo', description: '', notes: [], suggestedName: 'Reviewer', refs: [], settings: [], permissions: [permission],
+  });
+  const changed = (hash: string): ProjectTemplateReview => ({
+    ...answer(1, hash), current: { id: 't-release', name: 'Release', consumers: 0 }, push: { changes: [], targets: [] },
+  });
+  /** Holds every preview read open, so a test settles them in the order it wants. */
+  const hold = () => {
+    const reads: Array<{ resolve: (review: ProjectTemplateReview) => Promise<void>; reject: () => Promise<void> }> = [];
+    vi.spyOn(m(), 'reviewProjectTemplate').mockImplementation(() => new Promise((resolve, reject) => {
+      reads.push({
+        resolve: (review) => act(async () => { resolve(ok(review)); }),
+        reject: () => act(async () => { reject(new Error('read failed')); }),
+      });
+    }));
+    return reads;
+  };
+  const open = async (name: string) => {
+    render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name }));
+  };
+  const tick = () => fireEvent.click(screen.getByTestId('managed-project-template-approve'));
+  const disabled = (testId: string) => (screen.getByTestId(testId) as HTMLButtonElement).disabled;
+
+  it.each([
+    ['Update', 'Review the change to Release', 'managed-project-template-continue', () => changed('h2')],
+    ['Add', 'Review Reviewer', 'managed-project-template-add', () => answer(0, 'h1')],
+  ])('%s is unavailable while the read is pending, and stays so when it fails', async (_name, button, testId, review) => {
+    const reads = hold();
+    await open(button);
+    await reads[0].resolve(review());
+    expect(disabled(testId)).toBe(false);
+    tick();
+    expect(disabled(testId)).toBe(true);
+    await reads[1].reject();
+    expect(screen.getByRole('alert').textContent).toBe('Something went wrong. Try again.');
+    expect(disabled(testId)).toBe(true);
+  });
+
+  it('an older response can\'t make Update available', async () => {
+    const reads = hold();
+    await open('Review the change to Release');
+    await reads[0].resolve(changed('h2'));
+    tick();
+    tick();
+    expect(reads).toHaveLength(3);
+    expect(disabled('managed-project-template-continue')).toBe(true);
+    await reads[1].resolve(changed('h-ticked'));
+    expect(disabled('managed-project-template-continue')).toBe(true);
+    await reads[2].resolve(changed('h-unticked'));
+    expect(disabled('managed-project-template-continue')).toBe(false);
+  });
+
+  it('a later read that works clears the alert, and Update sends its tick and hash', async () => {
+    const update = vi.spyOn(m(), 'updateProjectTemplate').mockResolvedValue(ok({ failed: [] }));
+    const reads = hold();
+    await open('Review the change to Release');
+    await reads[0].resolve(changed('h2'));
+    tick();
+    await reads[1].reject();
+    expect(screen.getByRole('alert')).toBeTruthy();
+    tick();
+    await reads[2].resolve(changed('h3'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    tick();
+    await reads[3].resolve(changed('h4'));
+    fireEvent.click(screen.getByTestId('managed-project-template-continue'));
+    fireEvent.click(within(await screen.findByTestId('managed-template-push-dialog')).getByTestId('managed-template-save-only'));
+    await waitFor(() => expect(update).toHaveBeenCalledWith('/repo', 't-release', 'h4', { approvePermissions: true, targets: [] }));
+  });
+});
+
 describe('ProjectTemplatesSection when the inventory can\'t be read', () => {
   const failure = { ok: false, code: 'failed', message: 'Something went wrong.' } as never;
   /** Captures main's "something changed" listener, which is what starts a background refresh. */

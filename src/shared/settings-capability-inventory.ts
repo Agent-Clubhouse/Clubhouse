@@ -210,7 +210,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/PartLibraryView.tsx","sha256":"d6927569df260a0b6af0346de0160f986550a874cb57251bf2937a6c79925a51"},
     {"file":"src/renderer/features/managed/PersonaCopiesOffer.tsx","sha256":"d718a8984ae7bae97c889f8dcea689cb03980a0e963e323be010da6eacbdb540"},
     {"file":"src/renderer/features/managed/ProjectParts.tsx","sha256":"554b7fa4d9c948a299f9d5381720428027c8c3c22a178621a47f244bc320c1f9"},
-    {"file":"src/renderer/features/managed/ProjectTemplates.tsx","sha256":"6f2e20ae09e399dd4c5e0de3adccd2b17f6b92c71264924f4bd52c49de1e7f49"},
+    {"file":"src/renderer/features/managed/ProjectTemplates.tsx","sha256":"620e5578b453372eec35aadc832ab0b08c1b334555d81bfe2688ffccb77c3664"},
     {"file":"src/renderer/features/managed/SetupChangedBar.tsx","sha256":"5e012523e87cb1b3ef9855378b22a080ae897bdf071f9134a6b25c16e892da00"},
     {"file":"src/renderer/features/managed/StaleEditDialog.tsx","sha256":"00ca04b57d041c717b3230f7ed3570762c99944f48681ce30fc770fe0629f14f"},
     {"file":"src/renderer/features/managed/SwitchAgentsSettingsView.tsx","sha256":"c6146bac18dadca77ad73da94c125de749581194f997ced4e0783b199dbf9005"},
