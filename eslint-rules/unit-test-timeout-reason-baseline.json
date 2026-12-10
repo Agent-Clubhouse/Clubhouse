@@ -36,7 +36,7 @@
     "src/main/services/annex-server-file-system-routes.test.ts": 24,
     "src/main/services/annex-server-pinned-peer-identity.test.ts": 1,
     "src/main/services/annex-server-snapshot-frames.test.ts": 36,
-    "src/main/services/annex-server.test.ts": 88,
+    "src/main/services/annex-server.test.ts": 85,
     "src/main/services/annex-tls.test.ts": 9,
     "src/main/services/connection-sources.test.ts": 1,
     "src/main/services/delete-patch-artifacts.test.ts": 2,
