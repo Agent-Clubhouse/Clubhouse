@@ -2330,7 +2330,7 @@ describe('a group call leg for another computer (#5189, voice-group-v1 §4)', ()
   });
 
   it('nit 8: the catalog says busy while this computer is in its own group call (it holds the shared voice slot)', () => {
-    const env = setup({ groupCallsAllowed: () => true });
+    const env = setup({ groupCallsAllowed: () => true, voiceEnabled: () => true, dispatcherName: () => 'Nova' });
     const release = env.reservation.reserveCall();
     expect(release).not.toBeNull();
     expect((env.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: { enabled: boolean; reasons: string[] } }).group)
