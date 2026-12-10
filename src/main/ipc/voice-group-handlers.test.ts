@@ -310,6 +310,7 @@ describe('Add over IPC (#5189): a live 1:1 call becomes a group call', () => {
       start: vi.fn(async () => answer),
       stop: vi.fn(async () => undefined),
       onEvent: () => () => undefined,
+      answerDelegation: vi.fn(async () => undefined),
     };
     const peer = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', {
       version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
@@ -412,7 +413,7 @@ describe('Add over IPC: the adopted 1:1 call\'s data port', () => {
     const peer = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', {
       version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
       voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false,
-    }), { start: async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 r', expiresAt: '2030-01-01T00:00:00Z' }), stop: async () => undefined, onEvent: () => () => undefined });
+    }), { start: async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 r', expiresAt: '2030-01-01T00:00:00Z' }), stop: async () => undefined, onEvent: () => () => undefined, answerDelegation: async () => undefined });
     coordinator = new GroupCallCoordinator({
       isEnabled: () => true,
       sources: () => [localLegSource(backend, { hostId: 'this-computer', label: 'Atlas', instructions: () => 'r', voice: () => 'gpt-live-voice-a' }), peer],
