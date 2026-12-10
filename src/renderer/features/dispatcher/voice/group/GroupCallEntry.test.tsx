@@ -43,7 +43,7 @@ function snapshot(seq: number, nova: GroupParticipantStatus = 'waiting', over: P
     state: 'active',
     participants: [
       { id: 'leg-a', hostId: 'this-computer', label: 'Atlas', providerLabel: 'Azure Voice Live', voiceLabel: 'Ava', status: 'listening', queued: 0, primary: true, hearsMic: true },
-      { id: 'leg-b', hostId: 'peer:laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: nova, queued: 0, primary: false, hearsMic: true },
+      { id: 'leg-b', hostId: 'peer:laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: nova, queued: 0, primary: false, hearsMic: ['listening', 'waiting', 'speaking', 'muted'].includes(nova) },
     ],
     addressedId: 'leg-a',
     audibleId: null,
@@ -239,12 +239,17 @@ describe('Add on a live call', () => {
     expect(screen.getByRole('region', { name: 'Call transcript' })).toHaveTextContent('What is left?');
     // Two on the call is the most: no Add.
     expect(add()).toBeNull();
-    // The microphone goes only to the addressed one.
+    // The microphone goes to both, addressed or not.
     expect(ownTrack().enabled).toBe(true);
-    expect(novaTrack().enabled).toBe(false);
-    push(snapshot(2, 'listening', { addressedId: 'leg-b' }));
-    expect(ownTrack().enabled).toBe(false);
     expect(novaTrack().enabled).toBe(true);
+    push(snapshot(2, 'listening', { addressedId: 'leg-b' }));
+    expect(ownTrack().enabled).toBe(true);
+    expect(novaTrack().enabled).toBe(true);
+    // An agent the person muted is listen-only: it still gets the microphone.
+    push(snapshot(3, 'muted'));
+    expect(ownTrack().enabled).toBe(true);
+    expect(novaTrack().enabled).toBe(true);
+    expect(screen.getAllByTestId('group-call-participant')[1]).toHaveTextContent('Muted, still hears you');
   });
 
   it('a 1:1 ended notice for the adopted session does not end the group call', async () => {
@@ -388,18 +393,116 @@ describe('empty, refused and failed', () => {
     expect(bridge.add).not.toHaveBeenCalled();
   });
 
-  it('Add pressed again while adding changes nothing', async () => {
-    let answer: (v: ReturnType<typeof started>) => void = () => undefined;
+  /** Confirms an add whose answer main holds back; call the result to give it. */
+  async function addInFlight() {
+    let answer: (v: unknown) => void = () => undefined;
     bridge.add.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
     await call();
     await openConfirm();
     fireEvent.click(screen.getByTestId('group-call-start'));
     await waitFor(() => expect(bridge.add).toHaveBeenCalled());
-    fireEvent.click(screen.getByTestId('voice-call-add'));
-    expect(screen.getByTestId('group-call-confirm')).toBeInTheDocument();
-    await act(async () => { answer(started()); });
-    expect(await screen.findByTestId('group-call')).toBeInTheDocument();
+    return (value: unknown = started()) => act(async () => { answer(value); });
+  }
+
+  it.each([
+    ['Cancel', () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
+    ['Escape', () => fireEvent.keyDown(screen.getByTestId('group-call-confirm'), { key: 'Escape' })],
+    ['Add pressed again', () => fireEvent.click(screen.getByTestId('voice-call-add'))],
+  ])('%s while the add is in flight waits for the answer, then ends only the new one', async (_name, backOut) => {
+    const answer = await addInFlight();
+    backOut();
+    expect(screen.getByTestId('group-call-start')).toHaveTextContent('Cancelling');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(bridge.endLeg).not.toHaveBeenCalled();
+    expect(bridge.cancelPrepared).not.toHaveBeenCalled();
+    await answer();
+    expect(bridge.endLeg).toHaveBeenCalledTimes(1);
+    expect(bridge.endLeg).toHaveBeenCalledWith('leg-b');
     expect(bridge.endAll).not.toHaveBeenCalled();
+    // A one-leg group: this call goes on, and the one backed out of got no audio and no notice.
+    expect(group()).toBeInTheDocument();
+    expect(ownTrack().readyState).toBe('live');
+    expect(peers[0].close).not.toHaveBeenCalled();
+    expect(novaTrack().readyState).toBe('ended');
+    expect(peers[1].close).toHaveBeenCalled();
+    expect(peers[1].setRemoteDescription).not.toHaveBeenCalled();
+    push(snapshot(2, 'listening'));
+    push(snapshot(3, 'ended'));
+    expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
+    expect(screen.queryByText(/Nova (joined|left|couldn)/)).toBeNull();
+    expect(add()).toBeInTheDocument();
+  });
+
+  it('cancelling an add to a one-leg group ends only the new one too', async () => {
+    await upgrade();
+    push(snapshot(2, 'ended'));
+    let answer: (v: unknown) => void = () => undefined;
+    bridge.add.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await openConfirm();
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    await waitFor(() => expect(bridge.add).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await act(async () => { answer({ ok: true, value: { callId: 'live_1', legs: [{ id: 'leg-c', hostId: 'peer:laptop', answerSdp: FAKE_ANSWER }] } }); });
+    expect(bridge.endLeg).toHaveBeenCalledWith('leg-c');
+    expect(bridge.endAll).not.toHaveBeenCalled();
+    expect(group()).toBeInTheDocument();
+    expect(ownTrack().readyState).toBe('live');
+    expect(streams.at(-1)!.tracks[0].readyState).toBe('ended');
+  });
+
+  it('a cancelled add that main refuses leaves the 1:1 call as it was', async () => {
+    const answer = await addInFlight();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await answer({ ok: false, code: 'busy', message: '' });
+    expect(screen.queryByTestId('group-call-confirm')).toBeNull();
+    expect(screen.queryByTestId('group-call-pick')).toBeNull();
+    expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active');
+    expect(ownTrack().readyState).toBe('live');
+    expect(novaTrack().readyState).toBe('ended');
+    expect(bridge.endLeg).not.toHaveBeenCalled();
+    expect(bridge.endAll).not.toHaveBeenCalled();
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it('Cancel before anything is sent stops there', async () => {
+    let prepared: (v: unknown) => void = () => undefined;
+    bridge.prepareMedia.mockImplementation(() => new Promise((resolve) => { prepared = resolve; }));
+    await call();
+    await openConfirm();
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByTestId('group-call-confirm')).toBeNull();
+    await act(async () => { prepared({ ok: true, value: {} }); });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(bridge.add).not.toHaveBeenCalled();
+    expect(bridge.cancelPrepared).toHaveBeenCalled();
+    expect(ownTrack().readyState).toBe('live');
+  });
+
+  it.each([
+    ['on the call screen', false],
+    ['after Cancel', true],
+  ])('ends this call when the add answers that it has gone (%s)', async (_name, cancelled) => {
+    const answer = await addInFlight();
+    if (cancelled) fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    // No 1:1 ended notice comes: main had taken the session over before it dropped.
+    await answer({ ok: false, code: 'not_active', message: '' });
+    expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent('Your call dropped while they were being added, so it was ended.');
+    expect(ownTrack().readyState).toBe('ended');
+    expect(novaTrack().readyState).toBe('ended');
+    expect(peers.every((p) => p.close.mock.calls.length > 0)).toBe(true);
+    expect(stopSession).toHaveBeenCalledWith('live_1');
+    expect(group()).toBeNull();
+    expect(screen.queryByTestId('group-call-confirm')).toBeNull();
+  });
+
+  it('Add pressed again closes the list', async () => {
+    await call();
+    fireEvent.click(await screen.findByTestId('voice-call-add'));
+    await screen.findByTestId('group-call-pick');
+    fireEvent.click(screen.getByTestId('voice-call-add'));
+    expect(screen.queryByTestId('group-call-pick')).toBeNull();
+    expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active');
   });
 
   it('names the setup step that failed, and blames the microphone only when it did', async () => {

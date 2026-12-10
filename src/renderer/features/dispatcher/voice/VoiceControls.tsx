@@ -74,7 +74,7 @@ export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMot
       since={since}
       endedMessage={screen === 'ended' ? error : null}
       approvals={screen === 'shown' ? approvals?.(voiceCall.hide) : undefined}
-      onAdd={groupOn && phase === 'live' && screen === 'shown' ? () => { void groupCall.openAdd(); } : undefined}
+      onAdd={groupOn && phase === 'live' && screen === 'shown' ? () => { void groupCall.toggleAdd(); } : undefined}
       addPanel={screen === 'shown' ? addPanel : undefined}
       onHangUp={voiceCall.hangUp}
       onHide={voiceCall.hide}

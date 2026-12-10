@@ -15,6 +15,8 @@ export const ADD_SETUP_FAILED: Record<GroupLegSetupFailure, string> = {
 };
 /** Main answered an Add without saying which leg is this call, so everything was ended. */
 export const ADD_UNSAFE_ENDED = "Adding them didn't work, so the call was ended.";
+/** The call dropped while someone was being added to it. */
+export const ADD_CALL_LOST = 'Your call dropped while they were being added, so it was ended.';
 export const CALL_NOT_UPDATING = "The call's status isn't updating.";
 
 const REFUSED: Record<GroupCallErrorCode, string> = {
@@ -57,14 +59,18 @@ export const UNAVAILABLE_WORDS: Record<Exclude<GroupCallUnavailableReason, 'alre
 
 export const STATUS_WORDS: Record<GroupParticipantStatus, string> = {
   connecting: 'Connecting',
-  listening: 'Listening to you',
-  waiting: 'Waiting',
+  // Both hear the person; which one answers next is shown beside this.
+  listening: 'Listening',
+  waiting: 'Listening',
   speaking: 'Speaking',
-  muted: 'Muted',
+  muted: 'Muted, still hears you',
   paused: 'Connection lost',
   left: 'Left the call',
   ended: 'Left the call',
 };
+
+/** Shown beside whoever main would have answer next (the snapshot's addressedId). */
+export const ANSWERS_NEXT = 'answers next';
 
 export const joinedWords = (name: string) => `${name} joined`;
 export const leftWords = (name: string) => `${name} left`;

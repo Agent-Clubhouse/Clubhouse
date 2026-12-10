@@ -20,7 +20,7 @@ import {
 import { GroupLegSetupError, openGroupLegMedia, type GroupLegMedia } from './group-leg-media';
 import { groupMediaRoutes } from './group-media-route';
 import {
-  ADD_SETUP_FAILED, ADD_UNSAFE_ENDED, CANDIDATES_FAILED, GROUP_ENDED_WORDS, couldNotJoinWords, joinedWords, leftWords, lostWords, refusalWords,
+  ADD_CALL_LOST, ADD_SETUP_FAILED, ADD_UNSAFE_ENDED, CANDIDATES_FAILED, GROUP_ENDED_WORDS, couldNotJoinWords, joinedWords, leftWords, lostWords, refusalWords,
 } from './group-words';
 
 /** How long a "joined" or "left" notice stays. */
@@ -30,8 +30,11 @@ export type GroupAddState =
   | { step: 'closed' }
   /** Who can join; null while it is read. */
   | { step: 'list'; hosts: GroupCallHosts | null; error: string | null }
-  /** Where the audio would go, before any of it does. */
-  | { step: 'confirm'; consent: GroupCallConsentRequest; hostId: string; busy: boolean };
+  /**
+   * Where the audio would go, before any of it does. `sent`: main has the add.
+   * `cancelling`: the person backed out after that, so its answer is awaited.
+   */
+  | { step: 'confirm'; consent: GroupCallConsentRequest; hostId: string; busy: boolean; sent?: boolean; cancelling?: boolean };
 
 export interface GroupNotice {
   id: number;
@@ -64,6 +67,8 @@ interface Call {
   joined: Set<string>;
   /** Main's notices already shown. */
   said: Set<string>;
+  /** Legs added after the person had cancelled: being ended, and never announced. */
+  dropped: Set<string>;
   staleTimer: ReturnType<typeof setTimeout> | null;
   drain: { legId: string; stream: MediaStream; watch: PlaybackDrainWatch; heard: string } | null;
   off: () => void;
@@ -146,8 +151,13 @@ function cancelPrepared(): void {
 
 function cancelAdd(): void {
   const add = get().add;
-  // Once the person confirmed, main may already be adding them: only the call ending stops that.
-  if (add.step === 'closed' || (add.step === 'confirm' && add.busy && localCallOn(useVoiceCallStore.getState()))) return;
+  if (add.step === 'closed') return;
+  // Main has the add and it can't be taken back (contract §9h): wait for the answer, then end only the new one.
+  // The call ending is different: it ends whatever main makes.
+  if (add.step === 'confirm' && add.sent && localCallOn(useVoiceCallStore.getState())) {
+    set({ add: { ...add, cancelling: true } });
+    return;
+  }
   attempt++;
   if (add.step === 'confirm') cancelPrepared();
   set({ add: CLOSED });
@@ -163,8 +173,10 @@ async function confirmAdd(): Promise<void> {
   const name = consent.participants.find((p) => p.hostId === hostId)?.label ?? 'They';
   set({ add: { ...add, busy: true } });
 
-  /** Stopped waiting: the call ended or the panel was closed meanwhile. */
+  /** Stopped waiting: the call ended, or the person backed out before anything was sent. */
   const abandoned = () => mine !== attempt;
+  /** Give up this confirmation, never a newer one's. */
+  const dropPrepared = () => { if (!abandoned() || get().add.step !== 'confirm') cancelPrepared(); };
   let media: GroupLegMedia | null = null;
   let latest: GroupCallSnapshot | null = null;
   let offEarly: (() => void) | null = null;
@@ -176,8 +188,8 @@ async function confirmAdd(): Promise<void> {
   };
 
   const prep = await answer(() => bridge().prepareMedia(hostId));
-  if (abandoned()) return;
-  if (prep.ok === false) { cancelPrepared(); giveUp(refusalWords(prep.code)); return; }
+  if (abandoned()) { dropPrepared(); return; }
+  if (prep.ok === false) { dropPrepared(); giveUp(refusalWords(prep.code)); return; }
   let legId: string | null = null;
   try {
     media = await openGroupLegMedia(prep.value, {
@@ -186,11 +198,11 @@ async function confirmAdd(): Promise<void> {
     });
   } catch (err) {
     // telemetry-exempt: nothing was sent; the person is told in the panel.
-    cancelPrepared();
+    dropPrepared();
     giveUp(ADD_SETUP_FAILED[err instanceof GroupLegSetupError ? err.failure : 'connection']);
     return;
   }
-  if (abandoned()) { media.close(); cancelPrepared(); return; }
+  if (abandoned()) { media.close(); dropPrepared(); return; }
 
   const starting = call === null;
   if (starting) {
@@ -199,6 +211,7 @@ async function confirmAdd(): Promise<void> {
     offEarly = bridge().onSnapshot((snapshot) => { latest = snapshot; });
   }
   const offer = media.offer;
+  set({ add: { ...add, busy: true, sent: true } });
   const started = await answer(() => bridge().add(consent.id, offer));
   if (abandoned() || (starting && !own.liveSessionId)) {
     offEarly?.();
@@ -208,7 +221,22 @@ async function confirmAdd(): Promise<void> {
     if (started.ok) void Promise.resolve(bridge().endAll()).catch((): void => undefined);
     return;
   }
-  if (started.ok === false) { giveUp(refusalWords(started.code)); return; }
+  const now = get().add;
+  const cancelled = now.step === 'confirm' && !!now.cancelling;
+  if (started.ok === false) {
+    if (starting && started.code === 'not_active') {
+      // That 1:1 call is gone. Main may already have taken it over, and then no ended event comes: end it here.
+      offEarly?.();
+      media.close();
+      set({ add: CLOSED });
+      own.notJoiningGroup(); // An end that did arrive keeps its own words.
+      if (own.liveSessionId) own.stop(ADD_CALL_LOST);
+      return;
+    }
+    giveUp(cancelled ? null : refusalWords(started.code));
+    if (cancelled) set({ add: CLOSED });
+    return;
+  }
 
   const leg = started.value.legs.find((l) => l.hostId === hostId);
   if (starting) {
@@ -227,7 +255,14 @@ async function confirmAdd(): Promise<void> {
   }
   if (!call) { media.close(); return; }
   set({ add: CLOSED });
-  if (!leg || leg.failed || !leg.answerSdp) {
+  if (cancelled) {
+    // The call stays a group; only the one the person backed out of goes.
+    media.close();
+    if (leg) {
+      call.dropped.add(leg.id);
+      if (!leg.failed) void control(() => bridge().endLeg(leg.id));
+    }
+  } else if (!leg || leg.failed || !leg.answerSdp) {
     media.close();
     say(couldNotJoinWords(name));
     if (leg) call.statuses.set(leg.id, 'ended');
@@ -256,7 +291,7 @@ function lost(legId: string): void {
 /** The call is a group call now. */
 function enter(callId: string, adoptedId: string): void {
   const current: Call = {
-    callId, adoptedId, media: new Map(), statuses: new Map(), joined: new Set(), said: new Set(), staleTimer: null, drain: null, off: () => undefined,
+    callId, adoptedId, media: new Map(), statuses: new Map(), joined: new Set(), said: new Set(), dropped: new Set(), staleTimer: null, drain: null, off: () => undefined,
   };
   // This computer's Dispatcher was on the call already: it doesn't "join".
   current.statuses.set(adoptedId, 'listening');
@@ -298,7 +333,7 @@ function apply(snapshot: GroupCallSnapshot): void {
   for (const n of snapshot.notices) {
     if (c.said.has(n.id)) continue;
     c.said.add(n.id);
-    if (!snapshot.participants.some((p) => p.id === n.participantId)) say(n.kind === 'joined' ? joinedWords(n.label) : leftWords(n.label));
+    if (!c.dropped.has(n.participantId) && !snapshot.participants.some((p) => p.id === n.participantId)) say(n.kind === 'joined' ? joinedWords(n.label) : leftWords(n.label));
   }
   set({ snapshot });
   route();
@@ -306,6 +341,7 @@ function apply(snapshot: GroupCallSnapshot): void {
 
 /** What changed for one participant: say so, and let a departed one's media go. */
 function note(c: Call, p: GroupParticipantView): void {
+  if (c.dropped.has(p.id)) return;
   const was = c.statuses.get(p.id);
   c.statuses.set(p.id, p.status);
   if (connected(p.status)) {
@@ -412,15 +448,8 @@ function stopWatching(c: Call): void {
 }
 
 export const groupCall = {
-  /** The Add control. Pressed again while one is being added, it does nothing. */
-  openAdd: () => {
-    const add = get().add;
-    if (add.step === 'confirm') {
-      if (add.busy) return Promise.resolve();
-      cancelPrepared();
-    }
-    return openAdd();
-  },
+  /** The Add control: opens the list, and pressed again closes it, as Cancel does. */
+  toggleAdd: () => (get().add.step === 'closed' ? openAdd() : Promise.resolve(cancelAdd())),
   pick,
   confirmAdd,
   cancelAdd,
