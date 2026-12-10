@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ATTR } from '../../shared/telemetry/attributes';
+import { ManagedUiError } from '../features/managed/managedApi';
+import { ReviewedOperationError } from '../features/remote/reviewed-operation';
 import {
   FLUSH_AT_ITEMS,
   FLUSH_INTERVAL_MS,
@@ -102,6 +104,28 @@ describe('renderer telemetry facade', () => {
     flushTelemetry();
     const items = bridge.emit.mock.calls[0][0].items;
     expect(items.map((i: { name: string }) => i.name)).toEqual(['clubhouse.renderer.unresponsive_count']);
+  });
+
+  it('forwards a stable type for an error class the packaged build renamed (#5413)', () => {
+    _setStateForTests({ enabled: true, level: 'standard' });
+    class PanelLoadError extends Error {
+      constructor() { super('x'); this.name = 'PanelLoadError'; }
+    }
+    Object.defineProperty(PanelLoadError, 'name', { value: 'a' });
+    tel.exception(new PanelLoadError(), { handled: true });
+    flushTelemetry();
+    expect(bridge.emit.mock.calls[0][0].items[0]).toMatchObject({ t: 'exception', errorType: 'PanelLoadError' });
+  });
+
+  it.each([
+    ['ManagedUiError', ManagedUiError, () => new ManagedUiError('failed', 'x')],
+    ['ReviewedOperationError', ReviewedOperationError, () => new ReviewedOperationError(false, undefined, 'managed_setup_stale')],
+  ] as const)('forwards %s, not its code, once its class is renamed', (expected, cls, make) => {
+    _setStateForTests({ enabled: true, level: 'standard' });
+    Object.defineProperty(cls, 'name', { value: 'a', configurable: true });
+    tel.exception(make(), { handled: true });
+    flushTelemetry();
+    expect(bridge.emit.mock.calls[0][0].items[0]).toMatchObject({ t: 'exception', errorType: expected });
   });
 
   it('records spans with outcome and rethrows errors unchanged', () => {

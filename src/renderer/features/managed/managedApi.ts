@@ -29,6 +29,7 @@ const MESSAGES: Record<ManagedErrorCode, string> = {
 };
 
 export class ManagedUiError extends Error {
+  readonly telemetryName = 'ManagedUiError';
   constructor(readonly code: ManagedErrorCode, message: string) {
     super(message);
   }

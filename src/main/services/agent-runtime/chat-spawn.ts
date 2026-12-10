@@ -268,7 +268,7 @@ export type ChatStartResult = 'chat' | 'terminal' | 'cancelled' | 'failed';
 
 
 /** A start refused before any driver ran it, with the reason to show. */
-class ChatStartRefusedError extends Error {}
+class ChatStartRefusedError extends Error { readonly telemetryName = 'ChatStartRefusedError'; }
 
 /** Why an explicit-failure start ended in 'failed', for the caller to announce after the agent's exit. */
 function chatStartFailed(facts: ChatStartFacts, providerId: string, reason: string): 'failed' {

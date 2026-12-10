@@ -182,7 +182,7 @@ async function restorePreservedIcon(project: Project, selected?: string): Promis
 }
 
 /** Thrown when a parsed registry does not have a shape we can safely accept. */
-class InvalidStoreError extends Error {}
+class InvalidStoreError extends Error { readonly telemetryName = 'InvalidStoreError'; }
 
 function isValidProject(entry: unknown): entry is Project {
   if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return false;

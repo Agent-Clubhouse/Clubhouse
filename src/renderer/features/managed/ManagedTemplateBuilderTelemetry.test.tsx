@@ -276,7 +276,11 @@ describe('Managed TemplatesSettingsView and ManagedBuilder telemetry (#4729)', (
     expect(getSetupSpy).toHaveBeenCalledTimes(2);
     expect(flushEmitted(telemetryBridge)).toEqual([]);
     await act(async () => { resolveReload1(initialSetup); });
-    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    // The re-read puts the saved values back, and the message stays to say why (#5421).
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save. Showing the setup that's saved now. Setup changed elsewhere.");
+    expect(screen.getByRole('button', { name: 'Remove Shared rules' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
     // 2. saveSetup operational failure: reports managed_setup_save and redacts secret.
     saveSetupSpy.mockResolvedValueOnce({ ok: false, code: 'failed', message: 'Save setup failed: secret-setup-canary' });
@@ -286,7 +290,11 @@ describe('Managed TemplatesSettingsView and ManagedBuilder telemetry (#4729)', (
     expectActionFailed(flushEmitted(telemetryBridge), 'managed_setup_save', 'secret-setup-canary', 'ManagedUiError');
     telemetryBridge.emit.mockClear();
     await act(async () => { resolveReload2(initialSetup); });
-    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save. Showing the setup that's saved now. Save setup failed: secret-setup-canary");
+    // Showing and dismissing it reports nothing more.
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(flushEmitted(telemetryBridge)).toEqual([]);
 
     // 3. forkPart expected not_found refusal: inline alert, 0 telemetry.
     forkSpy.mockResolvedValueOnce({ ok: false, code: 'not_found', message: 'Part missing.' });
@@ -306,6 +314,67 @@ describe('Managed TemplatesSettingsView and ManagedBuilder telemetry (#4729)', (
     fireEvent.click(screen.getByRole('button', { name: 'Put Forked rules back to shared' }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Back failed: secret-back-canary'));
     expectActionFailed(flushEmitted(telemetryBridge), 'managed_part_back_to_shared', 'secret-back-canary', 'ManagedUiError');
+  });
+
+  describe('after a failed setup save (#5421)', () => {
+    const saved = { ok: true as const, value: { version: 1 as const, blocks: ['shared', 'other'], skills: [], mcps: [] } };
+    const refused = { ok: false as const, code: 'failed' as const, message: 'Disk full.' };
+
+    async function renderBuilder() {
+      vi.spyOn(window.clubhouse.managed, 'listParts').mockResolvedValue({
+        ok: true,
+        value: [makePart('shared', { name: 'Shared rules' }), makePart('other', { name: 'Other rules' })],
+      });
+      render(<ManagedBuilder target={{ kind: 'agent', agent: AGENT }} tab="instructions" />);
+      await screen.findByRole('button', { name: 'Remove Shared rules' });
+    }
+    const remove = (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name: `Remove ${name}` })); });
+
+    it('says the values may not be saved when the re-read fails too, until a save succeeds', async () => {
+      vi.spyOn(window.clubhouse.managed, 'getSetup')
+        .mockResolvedValueOnce(saved)
+        .mockResolvedValue({ ok: false, code: 'failed', message: 'Read failed.' });
+      const save = vi.spyOn(window.clubhouse.managed, 'saveSetup').mockResolvedValueOnce(refused);
+      await renderBuilder();
+
+      await remove('Shared rules');
+      expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual(['Disk full.', 'Read failed.']);
+      expect(screen.getByText('These values may not be saved.')).toBeInTheDocument();
+      // The edit is still on screen, and there is no dismissing a state that isn't settled.
+      expect(screen.queryByRole('button', { name: 'Remove Shared rules' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+
+      save.mockResolvedValueOnce(saved);
+      await remove('Other rules');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText('These values may not be saved.')).not.toBeInTheDocument();
+    });
+
+    it('keeps the message until the next successful save', async () => {
+      vi.spyOn(window.clubhouse.managed, 'getSetup').mockResolvedValue(saved);
+      vi.spyOn(window.clubhouse.managed, 'saveSetup').mockResolvedValueOnce(refused).mockResolvedValue(saved);
+      await renderBuilder();
+
+      await remove('Shared rules');
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save. Showing the setup that's saved now. Disk full.");
+      expect(screen.queryByText('These values may not be saved.')).not.toBeInTheDocument();
+      await remove('Shared rules');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('keeps it when an earlier save finishes after the failed one', async () => {
+      vi.spyOn(window.clubhouse.managed, 'getSetup').mockResolvedValue(saved);
+      let finishFirst!: (v: typeof saved) => void;
+      vi.spyOn(window.clubhouse.managed, 'saveSetup')
+        .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }))
+        .mockResolvedValueOnce(refused);
+      await renderBuilder();
+
+      await remove('Shared rules');
+      await remove('Other rules');
+      await act(async () => { finishFirst(saved); });
+      expect(screen.getByTestId('managed-save-failure')).toHaveTextContent('Disk full.');
+    });
   });
 
   it('keeps background mount reads in ManagedBuilder and PreviewPane exempt from action_failed telemetry', async () => {
