@@ -46,6 +46,15 @@ describe('GroupCallView', () => {
     expect(screen.getByText('2:05 left')).toBeInTheDocument();
   });
 
+  it.each([
+    ['listening', true], ['waiting', true], ['speaking', false], ['muted', false], ['paused', false], ['connecting', false],
+  ] as const)('says the one main would have answer next only while it is just listening (%s)', (status, said) => {
+    renderView({ snapshot: { ...SNAP, participants: [{ ...SNAP.participants[0], status }, SNAP.participants[1]], addressedId: 'a' } });
+    const atlas = screen.getAllByTestId('group-call-participant')[0];
+    if (said) expect(atlas).toHaveTextContent('answers next');
+    else expect(atlas).not.toHaveTextContent('answers next');
+  });
+
   it('wires interrupt, talk to, mute, remove, own mute, hide and hang up', () => {
     const props = renderView();
     const nova = screen.getAllByTestId('group-call-participant')[1];

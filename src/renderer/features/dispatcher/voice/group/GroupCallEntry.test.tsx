@@ -55,6 +55,8 @@ function snapshot(seq: number, nova: GroupParticipantStatus = 'waiting', over: P
 }
 const push = (s: GroupCallSnapshot) => act(() => { for (const l of [...snapshots]) l(s); });
 
+type Control = { ok: true; value: null } | { ok: false; code: 'failed'; message: string };
+
 const bridge = {
   hosts: vi.fn(async () => hostList),
   candidates: vi.fn(async () => hostList.eligible),
@@ -62,12 +64,12 @@ const bridge = {
   cancelPrepared: vi.fn(async () => undefined),
   prepareMedia: vi.fn(),
   add: vi.fn(),
-  legMediaLost: vi.fn(async () => ({ ok: true, value: null })),
+  legMediaLost: vi.fn(async (): Promise<Control> => ({ ok: true, value: null })),
   playbackDrained: vi.fn(async () => ({ ok: true, value: null })),
   interrupt: vi.fn(async () => ({ ok: true, value: null })),
   pick: vi.fn(async () => ({ ok: true, value: null })),
   mute: vi.fn(async () => ({ ok: true, value: null })),
-  endLeg: vi.fn(async () => ({ ok: true, value: null })),
+  endLeg: vi.fn(async (): Promise<Control> => ({ ok: true, value: null })),
   endAll: vi.fn(async () => ({ ok: true, value: null })),
   getSnapshot: vi.fn(async (): Promise<GroupCallSnapshot | null> => snapshot(1)),
   onSnapshot: (l: (s: GroupCallSnapshot) => void) => { snapshots.add(l); return () => { snapshots.delete(l); }; },
@@ -426,7 +428,11 @@ describe('empty, refused and failed', () => {
     expect(novaTrack().readyState).toBe('ended');
     expect(peers[1].close).toHaveBeenCalled();
     expect(peers[1].setRemoteDescription).not.toHaveBeenCalled();
+    // While main still has it, it is not shown: nothing to talk to, mute or remove.
     push(snapshot(2, 'listening'));
+    expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Answer next|Mute Nova|Remove Nova/ })).toBeNull();
+    expect(add()).toBeNull();
     push(snapshot(3, 'ended'));
     expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
     expect(screen.queryByText(/Nova (joined|left|couldn)/)).toBeNull();
@@ -448,6 +454,96 @@ describe('empty, refused and failed', () => {
     expect(group()).toBeInTheDocument();
     expect(ownTrack().readyState).toBe('live');
     expect(streams.at(-1)!.tracks[0].readyState).toBe('ended');
+  });
+
+  const refused = { ok: false as const, code: 'failed' as const, message: '' };
+  const threw = (): Promise<never> => Promise.reject(new Error('gone'));
+
+  it.each([
+    ['refused', async () => refused],
+    ['thrown', threw],
+  ])('asks once more when ending the backed-out leg is %s', async (_name, first) => {
+    bridge.endLeg.mockImplementationOnce(first);
+    const answer = await addInFlight();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await answer();
+    await waitFor(() => expect(bridge.endLeg).toHaveBeenCalledTimes(2));
+    await act(async () => undefined);
+    expect(bridge.endLeg).toHaveBeenLastCalledWith('leg-b');
+    expect(bridge.legMediaLost).not.toHaveBeenCalled();
+  });
+
+  it('reports the backed-out leg lost when main will not end it', async () => {
+    bridge.endLeg.mockImplementationOnce(async () => refused).mockImplementationOnce(threw);
+    const answer = await addInFlight();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await answer();
+    await waitFor(() => expect(bridge.legMediaLost).toHaveBeenCalledWith('leg-b'));
+    await act(async () => undefined);
+    expect(bridge.endLeg).toHaveBeenCalledTimes(2);
+    expect(bridge.endAll).not.toHaveBeenCalled();
+    push(snapshot(2, 'paused'));
+    expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
+  });
+
+  it('shows the backed-out leg again when main takes neither, so it can be removed', async () => {
+    bridge.endLeg.mockImplementationOnce(async () => refused).mockImplementationOnce(async () => refused);
+    bridge.legMediaLost.mockImplementationOnce(async () => refused);
+    const answer = await addInFlight();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await answer();
+    expect(await screen.findByText('Nova is still on the call. Use Remove to end it.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Nova' }));
+    expect(bridge.endLeg).toHaveBeenCalledTimes(3);
+  });
+
+  /** Holds the step before the add is sent; call the result to let it finish. */
+  function holdSetup(step: 'prepareMedia' | 'getUserMedia') {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    if (step === 'prepareMedia') bridge.prepareMedia.mockImplementationOnce(async () => { await held; return { ok: true, value: {} }; });
+    else getUserMedia.mockImplementationOnce(async () => { await held; const s = new FakeStream(); streams.push(s); return s; });
+    return () => act(async () => { release(); });
+  }
+
+  it.each(['prepareMedia', 'getUserMedia'] as const)('a Cancel during %s never cancels the confirmation picked after it', async (step) => {
+    await call();
+    await openConfirm();
+    const finishOld = holdSetup(step);
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    if (step === 'getUserMedia') await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(bridge.cancelPrepared).toHaveBeenCalledTimes(1);
+    // Picked again, and main has not answered yet when the old setup finishes.
+    let picked: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => { picked = resolve; });
+    bridge.prepareAdd.mockImplementationOnce(async () => { await answered; return { ok: true, value: { id: 'k2', participants: [ATLAS, NOVA], capS: 1200, upgradeOf: 'live_1' } }; });
+    fireEvent.click(screen.getByTestId('voice-call-add'));
+    fireEvent.click(await screen.findByTestId('group-call-candidate'));
+    expect(bridge.prepareAdd).toHaveBeenCalledTimes(2);
+    await finishOld();
+    await act(async () => { picked(); });
+    expect(bridge.cancelPrepared).toHaveBeenCalledTimes(1);
+    expect(bridge.add).not.toHaveBeenCalled();
+    // The newer confirmation still adds.
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    expect(await screen.findByTestId('group-call')).toBeInTheDocument();
+  });
+
+  it.each(['prepareMedia', 'getUserMedia'] as const)('a group call ending during %s still has main forget the confirmation', async (step) => {
+    await upgrade();
+    push(snapshot(2, 'ended'));
+    await openConfirm();
+    const finishOld = holdSetup(step);
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    if (step === 'getUserMedia') await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(3));
+    push(snapshot(3, 'ended', { state: 'ended', endReason: 'cap' }));
+    expect(group()).toBeNull();
+    expect(bridge.cancelPrepared).not.toHaveBeenCalled();
+    await finishOld();
+    expect(bridge.cancelPrepared).toHaveBeenCalledTimes(1);
+    expect(bridge.add).toHaveBeenCalledTimes(1);
+    expect(streams.every((s) => s.tracks.every((t) => t.readyState === 'ended'))).toBe(true);
   });
 
   it('a cancelled add that main refuses leaves the 1:1 call as it was', async () => {
@@ -494,6 +590,24 @@ describe('empty, refused and failed', () => {
     expect(stopSession).toHaveBeenCalledWith('live_1');
     expect(group()).toBeNull();
     expect(screen.queryByTestId('group-call-confirm')).toBeNull();
+  });
+
+  const CALL_AGAIN = 'This call uses a different voice provider than this computer is set to now. End it and call again to add a Dispatcher.';
+
+  it.each([
+    ['picking', CALL_AGAIN, CALL_AGAIN],
+    ['picking', '', "This call can't take another Dispatcher."],
+    ['confirming', CALL_AGAIN, CALL_AGAIN],
+  ])('says what main says when the call can\'t be added to (%s, "%s")', async (step, message, shown) => {
+    const refusal = async () => ({ ok: false as const, code: 'not_upgradable' as const, message });
+    if (step === 'picking') bridge.prepareAdd.mockImplementation(refusal);
+    else bridge.add.mockImplementation(refusal);
+    await call();
+    fireEvent.click(await screen.findByTestId('voice-call-add'));
+    fireEvent.click(await screen.findByTestId('group-call-candidate'));
+    if (step === 'confirming') fireEvent.click(await screen.findByTestId('group-call-start'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(shown);
+    expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active');
   });
 
   it('Add pressed again closes the list', async () => {
