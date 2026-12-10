@@ -239,12 +239,16 @@ describe('Add on a live call', () => {
     expect(screen.getByRole('region', { name: 'Call transcript' })).toHaveTextContent('What is left?');
     // Two on the call is the most: no Add.
     expect(add()).toBeNull();
-    // The microphone goes only to the addressed one.
+    // The microphone goes to both, addressed or not.
+    expect(ownTrack().enabled).toBe(true);
+    expect(novaTrack().enabled).toBe(true);
+    push(snapshot(2, 'listening', { addressedId: 'leg-b' }));
+    expect(ownTrack().enabled).toBe(true);
+    expect(novaTrack().enabled).toBe(true);
+    // An agent the person muted is sent nothing; the other still is.
+    push(snapshot(3, 'muted'));
     expect(ownTrack().enabled).toBe(true);
     expect(novaTrack().enabled).toBe(false);
-    push(snapshot(2, 'listening', { addressedId: 'leg-b' }));
-    expect(ownTrack().enabled).toBe(false);
-    expect(novaTrack().enabled).toBe(true);
   });
 
   it('a 1:1 ended notice for the adopted session does not end the group call', async () => {

@@ -1,8 +1,9 @@
 /**
  * How the renderer routes a group call's audio (#5189), from main's snapshot.
  *
- * - The microphone goes only to the addressed participant, so the other one
- *   neither hears the person nor the first one's voice through the speakers.
+ * - The microphone goes to every participant on the call, whoever is
+ *   addressed. Keeping one Dispatcher's voice from the speakers out of the
+ *   other's input relies on the microphone's echo cancellation.
  * - Only the audible participant is played. A voice the floor did not grant
  *   is never heard, even if its backend talks anyway.
  * - A paused, departed, ended or muted participant gets neither.
@@ -23,7 +24,7 @@ export function groupMediaRoutes(snapshot: GroupSnapshot, personMuted: boolean):
   for (const p of snapshot.participants) {
     const reachable = active && (p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking');
     routes[p.id] = {
-      sendMic: reachable && !personMuted && snapshot.addressedId === p.id,
+      sendMic: reachable && !personMuted,
       play: reachable && snapshot.audibleId === p.id,
     };
   }

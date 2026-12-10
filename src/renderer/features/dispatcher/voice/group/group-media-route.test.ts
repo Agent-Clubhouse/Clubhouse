@@ -11,12 +11,19 @@ const snap = (over: Partial<GroupSnapshot>): GroupSnapshot => ({
 });
 
 describe('groupMediaRoutes', () => {
-  it('sends the mic only to the addressed participant and plays only the audible one', () => {
-    expect(groupMediaRoutes(snap({}), false)).toEqual({ a: { sendMic: true, play: false }, b: { sendMic: false, play: true } });
+  it('sends the mic to every participant, addressed or not, and plays only the audible one', () => {
+    expect(groupMediaRoutes(snap({}), false)).toEqual({ a: { sendMic: true, play: false }, b: { sendMic: true, play: true } });
   });
 
   it('the person muting stops the mic everywhere', () => {
-    expect(groupMediaRoutes(snap({}), true).a.sendMic).toBe(false);
+    expect(Object.values(groupMediaRoutes(snap({}), true)).map((r) => r.sendMic)).toEqual([false, false]);
+  });
+
+  it('a muted or still-connecting participant is not sent the mic while the other is', () => {
+    for (const status of ['muted', 'connecting'] as const) {
+      const routes = groupMediaRoutes(snap({ participants: [p('a', 'listening'), p('b', status)] }), false);
+      expect(routes).toEqual({ a: { sendMic: true, play: false }, b: { sendMic: false, play: false } });
+    }
   });
 
   it('paused, muted, departed and ended participants get nothing, and an ended call routes nothing', () => {
