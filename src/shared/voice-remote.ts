@@ -37,6 +37,11 @@ export type { VoiceBrokerAvailability, VoiceBrokerUnavailableReason };
 
 export const REMOTE_VOICE_SESSION_PATH = '/api/v1/mobile/voice/session';
 
+/** POST: the hosting computer's verdict on a group leg's delegation (VoiceBrokerGroupDelegationVerdict). */
+export function remoteVoiceGroupDelegationPath(sessionId: string): string {
+  return `${remoteVoiceSessionPath(sessionId)}/group/delegation`;
+}
+
 export function remoteVoiceSessionPath(sessionId: string): string {
   return `${REMOTE_VOICE_SESSION_PATH}/${encodeURIComponent(sessionId)}`;
 }
@@ -117,9 +122,11 @@ export type RemoteVoiceEvent =
   | { type: 'voice.ending'; sessionId: string }
   | { type: 'voice.ended'; sessionId: string; reason: RemoteVoiceEndReason }
   /** Something waits on the person on the host, or cleared when resolved/cancelled/stopped (#5270). */
-  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string };
+  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string }
+  /** A group leg's Dispatcher was asked to act: this computer (hosting the group call) answers whether it may. */
+  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string };
 
-export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention'] as const;
+export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention', 'voice.group.delegation'] as const;
 export type RemoteVoiceEventType = (typeof REMOTE_VOICE_EVENT_TYPES)[number];
 
 export function isRemoteVoiceEventType(value: unknown): value is RemoteVoiceEventType {
@@ -153,6 +160,8 @@ export function parseRemoteVoiceEvent(type: unknown, payload: unknown): RemoteVo
       return (p.kind === 'approval' || p.kind === 'cleared') && isSafeRemoteVoiceId(p.agentId)
         ? { type, sessionId, kind: p.kind, agentId: p.agentId }
         : null;
+    case 'voice.group.delegation':
+      return isSafeRemoteVoiceId(p.delegationId) ? { type, sessionId, delegationId: p.delegationId } : null;
   }
   return null;
 }

@@ -17,13 +17,15 @@ export const VOICE_ROUTES = {
   summary: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/summary$/ },
   transcript: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/transcript(\?.*)?$/ },
   catalog: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/catalog(\?capabilities=[A-Za-z0-9_,&=%.-]*)?$/ },
+  // A group leg's delegation verdict from the computer hosting the group call (#5189 ruling 6). Owner only.
+  groupDelegation: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/group\/delegation$/ },
 } as const;
 
 export type VoiceRouteKind = keyof typeof VOICE_ROUTES;
 
-/** The routes that take a JSON body: POST /session and PUT …/offer. */
+/** The routes that take a JSON body: POST /session, PUT …/offer and POST …/group/delegation. */
 export function voiceRouteTakesBody(kind: VoiceRouteKind): boolean {
-  return kind === 'start' || kind === 'renegotiate';
+  return kind === 'start' || kind === 'renegotiate' || kind === 'groupDelegation';
 }
 
 /** A body's cap, checked before it is parsed. An offer is at most 65,536 UTF-16 units of ASCII SDP; the rest is small. */
@@ -194,6 +196,8 @@ async function brokerAnswer(
       return answerOf(await broker().renegotiate(caller, { sessionId, offerSdp: fields.offerSdp }));
     }
     case 'hangUp': return answerOf(await broker().hangUp(caller, { sessionId }));
+    // The body is checked whole by the broker: exactly { delegationId, proceed }.
+    case 'groupDelegation': return answerOf(await broker().groupDelegation(caller, { sessionId, verdict: body }));
     case 'summary': return answerOf(await broker().summary(caller, { sessionId }));
     case 'transcript': {
       const cursor = new URL(url, 'http://annex').searchParams.get('cursor');

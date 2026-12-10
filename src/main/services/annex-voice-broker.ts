@@ -68,10 +68,12 @@ import {
   VOICE_BROKER_SILENCE_MS, VOICE_BROKER_SUMMARY_MAX_CHARS, VOICE_BROKER_TURN_MAX_CHARS,
   VOICE_BROKER_GROUP_CALL_ID, VOICE_BROKER_GROUP_CATCH_UP_MAX_CHARS,
   type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
+  VOICE_BROKER_DELEGATION_ID, VOICE_BROKER_GROUP_DELEGATION_WAIT_MS, VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX,
+  parseVoiceBrokerGroupDelegationVerdict, type VoiceBrokerGroupDelegationAnswer,
 } from '../../shared/voice-broker';
 import { GROUP_CALL_CONTRACT_VERSION } from '../../shared/voice-group';
 import { isVoiceGroupCallsEnabled } from './voice/group/group-call-flag';
-import { groupLegInstructions } from './voice/group/group-instructions';
+import { GROUP_DELEGATION_DECLINED, groupLegInstructions } from './voice/group/group-instructions';
 import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { VoiceBackend, VoiceBackendSession } from './voice/backend';
@@ -203,6 +205,8 @@ export interface AnnexVoiceBrokerDeps {
      * and a string is the request to send on instead (voice-end-call.ts).
      */
     endCall: (delegationId: string, request: string) => boolean | string,
+    /** A group leg only: asks the hosting computer before a delegation goes to the Dispatcher (VoiceBridgeOptions.screen). */
+    screen?: (delegationId: string, words: string) => boolean | Promise<boolean>,
   ) => BrokerBridge;
   usage?: VoiceUsageDeps;
   /** Wall-clock milliseconds. */
@@ -244,6 +248,12 @@ export interface AnnexVoiceBroker {
   recheck(): Promise<void>;
   /** App quit: every call ends, and nothing starts again. */
   dispose(): Promise<void>;
+  /**
+   * POST /api/v1/mobile/voice/session/{id}/group/delegation, as body
+   * { sessionId, verdict }: the hosting computer's answer on one of this group
+   * leg's delegations (ruling 6). Only the caller that started the leg.
+   */
+  groupDelegation(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerGroupDelegationAnswer>>;
   /** For status and tests: live session ids. */
   liveSessionIds(): string[];
 }
@@ -291,6 +301,8 @@ interface Call {
    * spoken hang-up and no opening greeting.
    */
   group: boolean;
+  /** A group leg's delegations waiting for the hosting computer's verdict (ruling 6), by id. */
+  verdicts: Map<string, (proceed: boolean) => void>;
 }
 
 class Refused extends Error {
@@ -525,9 +537,11 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const redact = deps.redact ?? redactSecretValues;
   /** Signs transcript cursors. New each launch, so a cursor never outlives the process. */
   const cursorKey = randomBytes(32);
-  const createBridge = deps.createBridge ?? ((session, port, backend, endCall): BrokerBridge => {
+  const createBridge = deps.createBridge ?? ((session, port, backend, endCall, screen): BrokerBridge => {
     const notices = new TapNotices(port);
-    const bridge = new VoiceDispatcherBridge(session, port, { ...brokerBridgeOptions(backend), consent: notices, consentDelivery: notices, endCall });
+    const bridge = new VoiceDispatcherBridge(session, port, {
+      ...brokerBridgeOptions(backend), consent: notices, consentDelivery: notices, endCall, ...(screen ? { screen } : {}),
+    });
     return {
       get pending() { return bridge.pending; },
       stop: () => {
@@ -863,6 +877,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       turn: null,
       logged: Promise.resolve(),
       group: parsed.group !== null,
+      verdicts: new Map(),
     };
     if (!isSessionId(call.id) || calls.has(call.id)) return voiceBrokerRefusal('failed');
     // Nothing was awaited since the busy check, so the reservation is free or already the broker's.
@@ -979,7 +994,12 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // Every ending stops it, so a late or stray playbackDrained does nothing.
       call.offs.push(() => endCall.stop());
       // A group leg can't hang the call up by voice: the person ends it on the hosting computer.
-      call.bridge = createBridge(live, port, liveBackend, call.group ? () => false : (id, request) => endCall.delegated(id, request));
+      call.bridge = createBridge(
+        live, port, liveBackend, call.group ? () => false : (id, request) => endCall.delegated(id, request),
+        call.group ? (id) => askHost(call, live, id) : undefined,
+      );
+      // An ended leg's waiting delegations are declined (nothing is said: the session is gone).
+      call.offs.push(() => { for (const decide of [...call.verdicts.values()]) decide(false); });
       if (!call.group) call.logged = deps.callLog.begin(call.id, { owner: call.caller, chainId: call.chainId, startedAt: new Date(now()).toISOString() })
         .catch(logFailure('Voice call log not started'));
       call.offs.push(live.onEvent((event) => {
@@ -1035,6 +1055,60 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     // session from a stored one, which voice never stores (store: false).
     // So a network switch starts again with resumeOf.
     return voiceBrokerRefusal('renegotiate_unsupported');
+  }
+
+  /**
+   * Ruling 6 on a group leg: the hosting computer says whether this
+   * participant is the one the person asked. It is told the delegation's id
+   * (never its words: it heard them itself) and has
+   * VOICE_BROKER_GROUP_DELEGATION_WAIT_MS to answer; no answer, too many
+   * waiting, or the call ending is a no. A no closes the delegation at once.
+   */
+  function askHost(call: Call, session: VoiceBackendSession, delegationId: string): Promise<boolean> {
+    const decline = (): false => {
+      if (!session.isClosed) {
+        try {
+          session.answer(delegationId, GROUP_DELEGATION_DECLINED, 'final');
+        } catch {
+          // telemetry-exempt: the session ended meanwhile; nothing waits on a closed session.
+        }
+      }
+      return false;
+    };
+    if (call.state !== 'live' || !VOICE_BROKER_DELEGATION_ID.test(delegationId) || call.verdicts.has(delegationId)
+      || call.verdicts.size >= VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX) {
+      log(NS, 'info', 'Group leg delegation declined without asking', { meta: { waiting: call.verdicts.size } });
+      return Promise.resolve(decline());
+    }
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimer(() => {
+        if (!call.verdicts.has(delegationId)) return;
+        log(NS, 'info', 'Group leg delegation declined: no answer from the hosting computer');
+        decide(false);
+      }, VOICE_BROKER_GROUP_DELEGATION_WAIT_MS);
+      function decide(proceed: boolean): void {
+        if (!call.verdicts.delete(delegationId)) return;
+        clearTimer(timer);
+        resolve(proceed && call.state === 'live' ? true : decline());
+      }
+      call.verdicts.set(delegationId, decide);
+      send(call, { type: 'voice.group.delegation', sessionId: call.id, delegationId });
+    });
+  }
+
+  async function groupDelegation(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerGroupDelegationAnswer>> {
+    forgetOld();
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const v = plainObject(body);
+    const verdict = v && hasKeys(v, ['sessionId', 'verdict']) && isSessionId(v.sessionId) ? parseVoiceBrokerGroupDelegationVerdict(v.verdict) : null;
+    if (!v || !verdict) return voiceBrokerRefusal('bad_request');
+    const call = liveCallFor(caller, v.sessionId as string);
+    if (!call) return voiceBrokerRefusal('session_gone');
+    if (!call.group) return voiceBrokerRefusal('bad_request');
+    const decide = call.verdicts.get(verdict.delegationId);
+    decide?.(verdict.proceed);
+    return { status: 200, body: { applied: decide !== undefined } };
   }
 
   async function hangUp(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerHangUpAnswer>> {
@@ -1297,7 +1371,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   return {
-    start: trackedStart, renegotiate, hangUp, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
+    start: trackedStart, renegotiate, hangUp, groupDelegation, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
     liveSessionIds: () => [...calls.values()].filter((c) => c.state === 'live').map((c) => c.id),
   };
 }
