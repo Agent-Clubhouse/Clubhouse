@@ -137,8 +137,8 @@ export async function unattendedArtifactDestination(
 ): Promise<ArtifactDestinationReview> {
   await authority.authorize(); authority.current(); artifact.assertCurrent();
   if (!path.isAbsolute(selected)) return fail('invalid');
-  const leaf = fs.lstatSync(selected, { bigint: true });
-  if (!leaf.isDirectory() || leaf.isSymbolicLink()) return fail('unsafe_entry');
+  // Downloads itself may be a link (#5357). Resolve it once: captureParents requires the result and every
+  // ancestor to be a real directory, and publication rechecks them and writes only there.
   const folder = fs.realpathSync(selected);
   const destination: Destination = { folder, name: safeReceivedFileName(artifact.manifest.file.name), manifest: artifact.manifest.manifest_sha256, parents: captureParents(folder), numbered: true };
   assertFolder(destination);
