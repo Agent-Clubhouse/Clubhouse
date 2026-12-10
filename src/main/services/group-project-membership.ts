@@ -492,14 +492,19 @@ export const membershipBindingSource: PersistedBindingSource = {
     holdCopyTools();
     if (!complete || migrated) return;
     migrated = true;
-    void migrateLegacyGroupProjects().then(() => { migrationDeferred = null; }, async (err) => {
+    const run = migrateLegacyGroupProjects().then(() => { migrationDeferred = null; }, async (err) => {
       // telemetry-exempt: legacy group projects stay on their wires and the next rebuild retries; logged
       migrated = false;
       migrationDeferred = await canvasProblemSummary();
       appLog('core:group-project', 'warn', 'Group project membership migration deferred: a Canvas store could not be read completely', { meta: { error: err instanceof Error ? err.message : String(err) } });
     });
+    // A failed run allows a retry while its handler is still finishing, so keep both.
+    migrationRuns = Promise.allSettled([migrationRuns, run]);
   },
 };
+
+/** Every migration started so far, so a test can wait for their writes. */
+let migrationRuns: Promise<unknown> = Promise.resolve();
 
 /**
  * Give every group project without a record one: a new project group auto-joins; one
@@ -1348,7 +1353,17 @@ export function _resetMembershipForTesting(): void {
   listeners.clear();
   stopWatching?.();
   reconcileChain = Promise.resolve();
+  migrationRuns = Promise.resolve();
   hadAgents.clear();
+}
+
+/** For tests: resolves once no migration is pending, including one started while waiting. */
+export async function _whenMembershipMigrationIdleForTesting(): Promise<void> {
+  let waited: Promise<unknown>;
+  do {
+    waited = migrationRuns;
+    await waited;
+  } while (waited !== migrationRuns);
 }
 
 /** For tests: mark the first rebuild done without running one. */

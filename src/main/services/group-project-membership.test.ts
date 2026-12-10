@@ -79,13 +79,14 @@ import {
 } from './persisted-bindings';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
+import { hostStatePath } from './group-project-paths';
 import * as coverageService from './group-project-coverage';
 import { listCoverage } from './group-project-coverage';
 import { initGroupProjectLifecycle, _resetLifecycleForTesting } from './group-project-lifecycle';
 import { roleModeOf, setGroupProjectRole } from './group-project-roles';
 import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 import {
-  _resetMembershipForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
+  _resetMembershipForTesting, _setMembershipBaselineForTesting, _whenMembershipMigrationIdleForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
   GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, releaseCreationMembershipBindings, releaseMembershipBindings, onMembershipChanged, setAutomaticMembership, confirmUnlinkedMembers, quickMemberName, memberPolicyKey, reconcileMembership, recordMemberDisabledTools, savedMemberDisabledTools, watchGroupProjectMembership,
 } from './group-project-membership';
 
@@ -588,6 +589,61 @@ describe('migration', () => {
     await answerAutoJoinOffer('gp_old', false);
     expect(membersOf('gp_old')).toEqual([]);
     expect((await describeMembership('gp_old')).autoJoinOffer?.state).toBe('dismissed');
+  });
+});
+
+describe('waiting for the startup migration (#5398)', () => {
+  const held = () => {
+    let release!: () => void;
+    let fail!: (error: Error) => void;
+    const promise = new Promise<void>((resolve, reject) => { release = resolve; fail = reject; });
+    return { promise, release, fail };
+  };
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  beforeEach(async () => {
+    groupProjectRegistry._setForTesting(gp('gp_idle'));
+    await updateMembership('gp_idle', (d) => { d.membershipPolicy = 'project-3546'; d.autoJoin = true; });
+    await membershipBindingSource.collect();
+  });
+
+  it('resolves only after the migration\'s host state write settles', async () => {
+    const internals = groupProjectHost as unknown as { reserveSeq: (...args: unknown[]) => Promise<number> };
+    const original = internals.reserveSeq.bind(internals);
+    const gate = held();
+    const reserve = vi.spyOn(internals, 'reserveSeq').mockImplementation(async (...args) => { await gate.promise; return original(...args); });
+    membershipBindingSource.afterRebuild!(true);
+    await vi.waitFor(() => expect(reserve).toHaveBeenCalled());
+    let idle = false;
+    const waiting = _whenMembershipMigrationIdleForTesting().then(() => { idle = true; });
+    await turn();
+    expect(idle).toBe(false);
+    await expect(fsp.access(hostStatePath('gp_idle'))).rejects.toThrow();
+    gate.release();
+    await waiting;
+    expect(JSON.parse(await fsp.readFile(hostStatePath('gp_idle'), 'utf-8')).seq).toBeGreaterThan(0);
+  });
+
+  it('also waits for a retry started while it was waiting', async () => {
+    const list = groupProjectHost.list.bind(groupProjectHost);
+    const gates = [held(), held()];
+    let calls = 0;
+    vi.spyOn(groupProjectHost, 'list').mockImplementation(async () => { await gates[calls++]?.promise; return list(); });
+    vi.mocked(appLog).mockClear();
+    membershipBindingSource.afterRebuild!(true);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    let idle = false;
+    const waiting = _whenMembershipMigrationIdleForTesting().then(() => { idle = true; });
+    _setMembershipBaselineForTesting(new Map(), false);
+    membershipBindingSource.afterRebuild!(true);
+    await vi.waitFor(() => expect(calls).toBe(2));
+    gates[0].fail(new Error('first run fails'));
+    await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith('core:group-project', 'warn', expect.stringContaining('migration deferred'), expect.anything()));
+    await turn();
+    expect(idle).toBe(false);
+    gates[1].release();
+    await waiting;
+    expect(idle).toBe(true);
   });
 });
 
