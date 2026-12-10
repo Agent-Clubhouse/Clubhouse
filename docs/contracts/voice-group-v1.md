@@ -1,0 +1,280 @@
+# Group voice calls, contract v1 (#5189)
+
+Status: AGREED v1 (2026-12-09; draft 1 plus clarifications §9). Owner of the shapes: `src/shared/voice-group.ts`.
+Experimental, behind `voiceGroupCalls` (and `voiceDispatcher`) on every computer
+that takes part.
+
+## 1. Model
+
+- One **primary** host owns the call: its coordinator holds the floor, the
+  queue, mute state, the cap and the ONE transcript. The primary is the
+  computer the person's 1:1 call was with (desktop: this computer's own
+  Dispatcher; phone: the host the phone called).
+- Each participant is a **leg**: a voice session made by that participant's
+  own host, with its own provider, key and configured voice. Providers can
+  differ per leg (Azure Voice Live on the primary plus GPT-Live on B).
+- At most `GROUP_CALL_MAX_PARTICIPANTS = 2` Dispatchers.
+- **Media never goes through a host.** Every leg is the person's device ↔ that
+  leg's provider, exactly as in a paired 1:1 call. Only offer/answer SDP and
+  text events cross Annex.
+- **Signalling for a remote leg is relayed by the primary.** The person's
+  device gives its offer for host B's leg to the primary; the primary starts
+  B's leg over the EXISTING paired-call route (`POST /api/v1/mobile/voice/session`)
+  as B's authenticated paired caller, and hands back B's answer. B never needs
+  to be paired with the phone, and no token is minted: B's trust is its own
+  pairing with the primary (see §8, where this differs from Go's proposal).
+- **Consent is per host, from its own switches.** B takes a group leg only if
+  voice, "Allow calls from paired devices" AND group calls are on there.
+  Otherwise it refuses before any backend session is made; nothing reaches it.
+- Nothing said on the call (by the person, B, or the catch-up) can approve
+  anything. Approvals stay taps on host-backed cards.
+
+## 2. Version and capability
+
+- `GROUP_CALL_CONTRACT_VERSION = 1` (integer).
+- Capability token `group_call` (added to `VOICE_BROKER_CAPABILITIES`).
+  - On the catalog: `GET /api/v1/mobile/voice/catalog?capabilities=group_call`
+    adds `availability.group` (§4). A host that doesn't know the token ignores
+    it and sends no `group` block: the caller treats that host as
+    `host_outdated` and hides Add for it.
+  - The version the caller reads is `availability.group.version`. A missing or
+    lower value than the caller needs means Add is hidden.
+- Flag: the same `voiceGroupCalls` key on every desktop. It is NOT mirrored
+  between computers. A caller reads each host's state from
+  `availability.group.enabled` and its own local switch; the phone has its own
+  local switch.
+
+## 3. Shapes (shared/voice-group.ts)
+
+Unchanged from today unless marked NEW / CHANGED.
+
+```ts
+GroupCallCandidate {
+  hostId: string;            // 'this-computer' for the primary's own Dispatcher; 'peer:<machine>' for a paired computer
+  label, providerId, providerLabel, audioRecipient, voice, voiceLabel: string;
+  activePerMin: number | null;
+  requiresDataChannel: boolean;   // NEW: the leg needs a renderer data channel (Azure Voice Live)
+  phoneJoinable: boolean;         // NEW: a phone can carry this leg today (false when requiresDataChannel)
+  computerLabel?: string;         // NEW: the paired computer's name; absent for the primary's own Dispatcher
+}
+
+// NEW: a host the person can see but can't add now, with a fixed reason.
+GroupCallUnavailable { hostId: string; label: string; reason: GroupCallUnavailableReason }
+GroupCallUnavailableReason =
+  'host_offline' | 'not_paired' | 'group_calls_off' | 'voice_calls_off'
+  | 'voice_not_configured' | 'provider_needs_data_channel' | 'host_outdated'
+  | 'not_allowed' | 'busy' | 'already_in_call'
+
+// NEW: what the Add list shows.
+GroupCallHosts { eligible: GroupCallCandidate[]; unavailable: GroupCallUnavailable[] }
+
+GroupCallConsentRequest { id; participants: GroupCallCandidate[] /* existing + new */; capS; upgradeOf?: string /* NEW: the 1:1 call id being upgraded */ }
+
+GroupParticipantStatus = 'connecting' | 'listening' | 'waiting' | 'speaking' | 'muted'
+  | 'paused'   // connection lost, inside the grace
+  | 'left'     // NEW: grace passed; gone from the call. Re-adding is a fresh join.
+  | 'ended'
+
+GroupParticipantView { id; hostId; label; providerLabel; voiceLabel; status; queued;
+  primary: boolean }            // NEW: the primary's own leg. Ending it ends the call.
+
+// NEW: joined / left notices, newest last, at most 10.
+GroupCallNotice { id: string; kind: 'joined' | 'left'; participantId: string; label: string; at: number /* epoch ms */ }
+
+GroupCallSnapshot {
+  callId;                       // after an upgrade: the 1:1 call's id (same call id)
+  seq: number;                  // NEW: +1 on every change; a keepalive resend keeps it
+  state; endReason?; participants; addressedId; audibleId;
+  transcript: GroupTranscriptEntryView[];   // stable entry ids; includes the 1:1 turns before the upgrade
+  notices: GroupCallNotice[];   // NEW
+  remainingS;
+}
+
+GroupCallStartedView { callId; legs: Array<{ id; hostId; answerSdp?; failed?: true;
+  adopted?: true }> }           // NEW: the upgraded 1:1 leg: it keeps its existing peer connection, no answerSdp
+
+GROUP_CALL_SNAPSHOT_KEEPALIVE_MS = 4_000   // NEW: full snapshot resent this often while active, same seq
+GROUP_CALL_SNAPSHOT_STALE_MS = 10_000      // NEW: a client marks the group degraded after this long without one
+GROUP_CALL_LEAVE_GRACE_MS = 1_500          // NEW: paused → left
+GROUP_CALL_CATCH_UP_MAX_CHARS = 2_000      // NEW
+```
+
+Error codes (`GROUP_CALL_ERROR_CODES`), fixed text only. Existing:
+`off, busy, too_many, unknown_host, no_consent, consent_changed, bad_media,
+not_active, not_paused, not_owner, failed`. NEW: `host_offline,
+group_calls_off, voice_calls_off, voice_not_configured,
+provider_needs_data_channel, host_outdated, not_upgradable`.
+Mapping to Go's names: `max_participants` = `too_many`, `consent_stale` =
+`consent_changed`, `cap_reached` is an END reason (`cap`), not a refusal.
+
+## 4. Primary → host B (desktop to desktop; implemented in this PR)
+
+Reuses the paired-call routes and events of voice-broker-v1 unchanged, plus:
+
+**Catalog** `GET …/catalog?capabilities=group_call` → `availability.group`:
+
+```ts
+{
+  version: 1,
+  enabled: boolean,               // a group leg would get past B's checks now
+  reasons: GroupCallUnavailableReason[],   // empty when enabled
+  label: string,                  // B's Dispatcher name
+  providerId, providerLabel, audioRecipient, voice, voiceLabel: string,
+  activePerMin: number | null,
+  requiresDataChannel: boolean,
+}
+```
+
+Advisory; the start checks everything again.
+
+**Start** `POST …/session`, the existing body plus:
+
+```ts
+group: { version: 1, callId: string /* primary's opaque id, [A-Za-z0-9._:-]{1,128} */, catchUp?: string /* ≤ 2000, redacted on the primary */ }
+```
+
+B, for a start with `group`:
+- refuses `group_calls_off` (409, fixed text) when its own group switch is off,
+  and every existing refusal as today (`voice_off`, `dispatcher_off`,
+  `provider_unsupported_for_paired_calls`/`failed` for Azure, …), before any
+  backend session;
+- runs its own Dispatcher on its own provider and voice, with group
+  instructions: no spoken hang-up, no opening greeting except saying its name;
+- adds `catchUp` as background context only, marked as not instructions;
+- keeps no call log, transcript or summary for the leg (the primary's is the
+  only one);
+- sends the usual `voice.transcript` / `voice.mode` / `voice.attention` /
+  `voice.ended` events to the primary, which owns the floor and transcript.
+
+An older B rejects the unknown `group` key as `bad_request`: fail closed.
+
+Hang-up, heartbeat (`voice.heartbeat` every 15 s, by the primary for B's
+leg), resume and limits are exactly voice-broker-v1.
+
+## 5. Desktop IPC (renderer ↔ primary main)
+
+Existing calls stay. NEW:
+
+- `voiceGroup.hosts(): GroupCallHosts` — usable before and during a call;
+  hosts already on the call are `already_in_call`.
+- `voiceGroup.prepareAdd(hostId): GroupCallResult<GroupCallConsentRequest>` —
+  during a live 1:1 call with this computer's Dispatcher, or a group call with
+  room. Nothing connects.
+- `voiceGroup.prepareMedia(hostId)` — as today, for the new leg's offer.
+- `voiceGroup.add(consentId, offer): GroupCallResult<GroupCallStartedView>` —
+  upgrades in place: the 1:1 session becomes leg 1 (`adopted: true`,
+  `primary: true`), keeps its peer connection and call id; only the new leg
+  gets an `answerSdp`. The 1:1 overlay must not hang up its peer; the 1:1
+  service stops treating it as a 1:1 call (no 1:1 ended event fires for it).
+- `voiceGroup.legMediaLost(legId)` — the renderer's peer connection for that
+  leg failed: the leg pauses, and leaves after `GROUP_CALL_LEAVE_GRACE_MS`.
+- Snapshots: pushed on every change (seq +1) and resent every
+  `GROUP_CALL_SNAPSHOT_KEEPALIVE_MS` with the same seq.
+- `endLeg(primaryLegId)` = `endAll` (the UI confirms first).
+
+Not upgradable in v1: a 1:1 call to ANOTHER computer's Dispatcher
+(`not_upgradable`), because that host would have to switch a live 1:1 session
+to group mode.
+
+## 6. Phone ↔ primary (shape only; implemented in a follow-up PR)
+
+New routes in the same voice route table (`annex-voice-routes.ts`
+`VOICE_ROUTES`, which the Annex server registers generically: no
+`annex-server.ts` change), all under the phone's paired mTLS auth and voice
+admission:
+
+| Route | Body → answer |
+|---|---|
+| `GET /api/v1/mobile/voice/group/hosts?sessionId=` | → `GroupCallHosts` |
+| `POST /api/v1/mobile/voice/group/prepare-add` | `{ sessionId, hostId }` → `GroupCallConsentRequest` |
+| `POST /api/v1/mobile/voice/group/add` | `{ consentId, offerSdp }` → `GroupCallStartedView` |
+| `GET /api/v1/mobile/voice/group/{callId}/snapshot` | → `GroupCallSnapshot` (resync pull) |
+| `POST /api/v1/mobile/voice/group/{callId}/control` | `{ action: 'address' \| 'mute' \| 'unmute' \| 'interrupt' \| 'drained' \| 'media_lost' \| 'end_leg' \| 'end_all', legId? }` → `{ ok: true }` |
+
+Refusals are `{ code, message }` with a `GROUP_CALL_ERROR_CODES` code.
+Events on the existing voice event channel to the phone's binding:
+`voice.group.snapshot { sessionId, snapshot }` — the full snapshot, pushed on
+change and every 4 s. To keep frames small the pushed snapshot carries only
+transcript entries changed since the previous seq
+(`transcriptDelta: true`); the pull returns all of them.
+
+`sessionId` is the phone's 1:1 broker session with the primary; after the
+upgrade the group `callId` equals it. The phone gates its mic per leg from
+`addressedId` (and `audibleId` for playback); no per-frame mute orders. One
+CallKit call for the whole group; `end_all` ends it, ending B's leg doesn't.
+B's leg on the phone: offer goes to the primary (`add`), never to B.
+`phoneJoinable: false` (`provider_needs_data_channel`) for Azure hosts.
+Each leg's heartbeat: the phone's 1:1 heartbeat to the primary continues; the
+primary heartbeats B's leg.
+
+## 7. Drops and rejoin
+
+A leg whose connection drops is `paused` (audio and its floor turn stop) for
+`GROUP_CALL_LEAVE_GRACE_MS`, then `left` with a `left` notice. The call
+continues. Adding it back is a fresh `prepareAdd` + `add` with fresh consent
+and a fresh catch-up; nothing is replayed. The primary's own leg dropping past
+the grace ends the call.
+
+## 8. Where this differs from Go's proposal
+
+1. **No primary-minted leg token; the primary relays B's signalling.** Phone →
+   B directly would need the phone paired with B, a new token B can verify
+   (a new primary↔B trust mechanism), and B's events and heartbeat would go to
+   the phone instead of the primary that owns the transcript and floor. Relay
+   keeps one coordinator model for desktop and phone, reuses B's existing
+   paired-call route with only the `group` field, and media is still direct
+   (phone ↔ B's provider).
+2. **Refusal names**: existing `too_many` / `consent_changed` kept (renderer
+   already uses them); Go maps `max_participants` / `consent_stale`.
+   `cap_reached` is the `cap` end reason.
+3. **Rejoin**: per the 2026-12-08 decision a dropped agent leaves after the
+   grace, and coming back is a fresh join (`prepareAdd` + `add`), so there is
+   no `rejoinable` state past the grace.
+4. **Snapshot transcript**: full on pull, changed entries only on push.
+5. **No hello change**: the version is read from the catalog's
+   `availability.group.version`, since the hello lives in the reserved
+   `annex-server.ts`.
+
+## 9. Clarifications agreed with the phone side (binding)
+
+a. **Keepalive and transcript pushes.** A keepalive resend has the same `seq`,
+   `transcriptDelta: true` and an EMPTY `transcript` array. A push only adds
+   entries or replaces entries with the same id; it never removes one. A pull
+   returns the full transcript. Clients pull on a seq gap, on reconnect, and
+   after `GROUP_CALL_SNAPSHOT_STALE_MS` without a snapshot.
+b. **interrupt / drained.** `interrupt` cancels whoever is speaking; the queue
+   stays and the floor is NOT advanced (as `GroupFloor.interrupt`). The phone
+   sends `drained { legId }` when a leg's playback finishes; the 15 s drain
+   watchdog (`GROUP_DRAIN_WATCHDOG_MS`) is the backstop. `drained` for a leg
+   that isn't audible, and `interrupt` with nobody speaking, are no-ops, not
+   errors.
+c. **No prepareMedia on the phone's add.** The phone's offer is one audio-only
+   Opus m-line; no data channel.
+d. **Add is atomic on failure.** If B refuses, or its leg fails before it
+   answers, the 1:1 session goes on unchanged: same session, same heartbeat,
+   no group events or snapshots, nothing upgraded. The confirmation is used up
+   either way. The same holds on desktop (the primary opens B's leg before it
+   adopts the 1:1 session).
+e. **Snapshots start only after `add` answered ok.** No `voice.group.snapshot`
+   (desktop: no `voice-group:snapshot`) before that.
+f. **Transcript cap.** The primary evicts oldest-first at
+   `GROUP_CALL_TRANSCRIPT_MAX`. An entry replaced by id keeps its position.
+   Pushes carry no eviction signal: clients trim to the newest MAX in
+   first-seen order. A pull is authoritative.
+g. **Notices.** `notices[].at` is the primary's epoch ms, for display only. The
+   array's order (newest last, at most `GROUP_CALL_NOTICES_MAX`) is
+   authoritative. A leg that never went live gets no `left` notice; the
+   person is told it couldn't join from the add's answer (`failed: true` or a
+   refusal code).
+
+## 10. Limits in v1
+
+- Azure Voice Live can only be the PRIMARY: a paired leg to an Azure host is
+  refused (`provider_needs_data_channel`).
+- Add is unavailable from a 1:1 call to ANOTHER computer's Dispatcher
+  (`not_upgradable`).
+- The microphone goes to the addressed leg only (as today). The 2026-12-08
+  decision that the person's voice reaches every agent is a follow-up.
+- A remote leg's replies are held by the floor at playback (only the audible
+  leg is played, and words without the floor are not kept); they are not
+  queued for later, since that leg's Dispatcher bridge runs on its own host.

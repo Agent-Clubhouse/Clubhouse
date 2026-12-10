@@ -6,10 +6,12 @@ import { GroupCallConfirm } from './GroupCallConfirm';
 
 const SNAP: GroupCallSnapshot = {
   callId: 'c1',
+  seq: 1,
+  notices: [],
   state: 'active',
   participants: [
-    { id: 'a', hostId: 'desk', label: 'Atlas', providerLabel: 'Azure Voice Live', voiceLabel: 'Ava', status: 'speaking', queued: 0 },
-    { id: 'b', hostId: 'laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: 'waiting', queued: 1 },
+    { id: 'a', hostId: 'desk', label: 'Atlas', providerLabel: 'Azure Voice Live', voiceLabel: 'Ava', status: 'speaking', queued: 0, primary: true },
+    { id: 'b', hostId: 'laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: 'waiting', queued: 1, primary: false },
   ],
   addressedId: 'a',
   audibleId: 'a',
@@ -72,9 +74,9 @@ describe('GroupCallView', () => {
 });
 
 const CANDS: GroupCallCandidate[] = [
-  { hostId: 'desk', label: 'Atlas', providerId: 'azure-voice-live', providerLabel: 'Azure Voice Live', audioRecipient: 'Microsoft Azure', voice: 'ava', voiceLabel: 'Ava', activePerMin: null },
-  { hostId: 'laptop', label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI', voice: 'marin', voiceLabel: 'Marin', activePerMin: 0.12 },
-  { hostId: 'third', label: 'Sage', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI', voice: 'marin', voiceLabel: 'Marin', activePerMin: 0.12 },
+  { hostId: 'desk', label: 'Atlas', providerId: 'azure-voice-live', providerLabel: 'Azure Voice Live', audioRecipient: 'Microsoft Azure', voice: 'ava', voiceLabel: 'Ava', activePerMin: null, requiresDataChannel: true, phoneJoinable: false },
+  { hostId: 'laptop', label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI', voice: 'marin', voiceLabel: 'Marin', activePerMin: 0.12, requiresDataChannel: false, phoneJoinable: true },
+  { hostId: 'third', label: 'Sage', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI', voice: 'marin', voiceLabel: 'Marin', activePerMin: 0.12, requiresDataChannel: false, phoneJoinable: true },
 ];
 
 describe('GroupCallConfirm', () => {

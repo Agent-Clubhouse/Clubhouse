@@ -18,7 +18,7 @@ import { IPC } from '../../shared/ipc-channels';
 import { AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL, isVoiceMediaOffer, type VoiceMediaOffer } from '../../shared/voice';
 import {
   GROUP_CALL_ERROR_CODES, GROUP_CALL_MAX_OFFERS, GROUP_CALL_MAX_PARTICIPANTS,
-  type GroupCallCandidate, type GroupCallConsentRequest, type GroupCallErrorCode, type GroupCallMediaPrep, type GroupCallResult,
+  type GroupCallCandidate, type GroupCallConsentRequest, type GroupCallErrorCode, type GroupCallHosts, type GroupCallMediaPrep, type GroupCallResult,
   type GroupCallSnapshot, type GroupCallStartedView,
 } from '../../shared/voice-group';
 import { appLog } from '../services/log-service';
@@ -29,8 +29,19 @@ import {
 } from '../services/voice/voice-data-port';
 import { arrayArg, booleanArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 
-/** The coordinator pulls in the agent system through the bridge, so it loads on first use. */
-const groupService = () => import('../services/voice/group/group-call-service');
+/**
+ * The coordinator pulls in the agent system through the bridge, so it loads on first use. On that
+ * first load it is given the paired-call transport its remote legs use.
+ */
+let transportGiven = false;
+const groupService = async () => {
+  const svc = await import('../services/voice/group/group-call-service');
+  if (!transportGiven) {
+    transportGiven = true;
+    svc.setGroupRemoteTransport?.(productionRemoteTransport);
+  }
+  return svc;
+};
 
 const ID_MAX = 128;
 
@@ -44,6 +55,16 @@ const preparedPorts = new Map<string, string>();
 let portSender: number | null = null;
 /** Claimed data ports, by leg. */
 const legPorts = new Map<string, string>();
+/** A 1:1 call's data port, by its session id, from its hand-over until the Add that adopted it answers. */
+const handedOverPorts = new Map<string, string>();
+
+/**
+ * The 1:1 call's window handed its session over to a group call: its data port
+ * (Azure Voice Live) now belongs to the adopted leg, and closes with it.
+ */
+export function noteHandedOverDataPort(sessionId: string, portId: string): void {
+  handedOverPorts.set(sessionId, portId);
+}
 
 function windowIdOf(sender: WebContents): number | null {
   try {
@@ -84,7 +105,7 @@ function closeAllPorts(reason: string, senderId: number): void {
 function reapPorts(snapshot: GroupCallSnapshot): void {
   for (const [legId, portId] of [...legPorts]) {
     const status = snapshot.participants.find((p) => p.id === legId)?.status;
-    if (snapshot.state === 'ended' || status === undefined || status === 'paused' || status === 'ended') {
+    if (snapshot.state === 'ended' || status === undefined || status === 'paused' || status === 'left' || status === 'ended') {
       closeVoiceDataPort(portId, 'session_ended');
       legPorts.delete(legId);
     }
@@ -220,7 +241,98 @@ async function control(sender: WebContents, run: (svc: Awaited<ReturnType<typeof
   }
 }
 
+/** The paired-call transport for remote legs: the one caller windows share, and the paired computers. */
+async function productionRemoteTransport(): Promise<import('../services/voice/group/group-call-service').GroupRemoteTransport> {
+  const remote = await import('./voice-remote-handlers');
+  const annex = await import('../services/annex-client');
+  const caller = await remote.sharedRemoteVoiceCaller();
+  return {
+    owner: remote.GROUP_REMOTE_OWNER,
+    start: (owner, machine, offerSdp, resumeOf, group) => caller.start(owner, machine, offerSdp, resumeOf, group),
+    stop: (owner, sessionId) => caller.stop(owner, sessionId),
+    availability: (machine, capabilities) => caller.availability(machine, capabilities),
+    onEvent: (listener) => caller.onEvent(listener),
+    computers: () => annex.getSatellites().map((sat) => ({
+      machine: sat.fingerprint.toLowerCase(),
+      label: sat.alias || sat.host || 'Paired computer',
+      state: annex.remoteVoicePeerState(sat.fingerprint),
+    })),
+  };
+}
+
 export function registerVoiceGroupHandlers(): void {
+  ipcMain.handle(IPC.VOICE_GROUP.HOSTS, withHostValidatedArgs(
+    [],
+    async (): Promise<GroupCallHosts> => (await groupService()).groupCallHosts(),
+    IPC.VOICE_GROUP.HOSTS,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.PREPARE_ADD, withHostValidatedArgs(
+    [stringArg({ minLength: 1, maxLength: ID_MAX })],
+    async (event, hostId): Promise<GroupCallResult<GroupCallConsentRequest>> => {
+      const coordinator = (await groupService()).groupCallCoordinator();
+      if (coordinator.active && !isOwner(event.sender)) return NOT_OWNER;
+      try {
+        const consent = coordinator.prepareAdd(hostId);
+        prepared = { consentId: consent.id, senderId: event.sender.id };
+        return { ok: true, value: consent };
+      } catch (err) {
+        // telemetry-exempt: answered as a fixed code; unexpected errors are logged in fail().
+        return fail(err);
+      }
+    },
+    IPC.VOICE_GROUP.PREPARE_ADD,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.ADD, withHostValidatedArgs(
+    [stringArg({ minLength: 1, maxLength: ID_MAX }), offerArg()],
+    async (event, consentId, offer): Promise<GroupCallResult<GroupCallStartedView>> => {
+      const coordinator = (await groupService()).groupCallCoordinator();
+      const upgrading = !coordinator.active;
+      if (!upgrading && !isOwner(event.sender)) return NOT_OWNER;
+      if (prepared?.consentId !== consentId || prepared.senderId !== event.sender.id) {
+        return { ok: false, code: 'no_consent', message: 'Confirm where your audio goes before adding a Dispatcher.' };
+      }
+      prepared = null;
+      const hostId = coordinator.pendingAddHost();
+      if (hostId === null || !claimOfferPort(event.sender, hostId, offer)) {
+        coordinator.cancelPrepared();
+        closePreparedPorts('add_failed', event.sender.id);
+        return hostId === null ? { ok: false, code: 'no_consent', message: 'Confirm where your audio goes before adding a Dispatcher.' } : BAD_PORT;
+      }
+      closePreparedPorts('unused', event.sender.id);
+      try {
+        const started = await coordinator.add(consentId, offer);
+        // Snapshots go to this window only once the Add answered ok; an upgraded 1:1 call is this window's now.
+        if (upgrading) claim(event.sender, coordinator);
+        const added = started.legs.find((l) => l.hostId === hostId);
+        const adopted = started.legs.find((l) => l.adopted);
+        const adoptedPort = handedOverPorts.get(started.callId);
+        handedOverPorts.delete(started.callId);
+        if (adopted && adoptedPort !== undefined) legPorts.set(adopted.id, adoptedPort);
+        if (offer.dataPortId !== undefined) {
+          if (added && !added.failed) legPorts.set(added.id, offer.dataPortId);
+          else closeVoiceDataPort(offer.dataPortId, 'start_failed');
+        }
+        const now = coordinator.snapshot();
+        if (now) {
+          reapPorts(now);
+          if (upgrading && !event.sender.isDestroyed()) event.sender.send(IPC.VOICE_GROUP.SNAPSHOT, now);
+        }
+        return { ok: true, value: started };
+      } catch (err) {
+        // telemetry-exempt: answered as a fixed code; unexpected errors are logged in fail(). A refused Add changes nothing.
+        if (offer.dataPortId !== undefined) closeVoiceDataPort(offer.dataPortId, 'start_failed');
+        // A 1:1 session adopted and then lost while the Add finished: its port goes with it.
+        for (const [sessionId, portId] of handedOverPorts) { closeVoiceDataPort(portId, 'session_ended'); handedOverPorts.delete(sessionId); }
+        return fail(err);
+      }
+    },
+    IPC.VOICE_GROUP.ADD,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.LEG_MEDIA_LOST, withHostValidatedArgs(
+    [stringArg({ minLength: 1, maxLength: ID_MAX })],
+    (event, legId) => control(event.sender, (svc) => svc.groupCallCoordinator().legMediaLost(legId)),
+    IPC.VOICE_GROUP.LEG_MEDIA_LOST,
+  ));
   ipcMain.handle(IPC.VOICE_GROUP.CANDIDATES, withHostValidatedArgs(
     [],
     async (): Promise<GroupCallCandidate[]> => (await groupService()).groupCallCoordinator().candidates(),
@@ -395,11 +507,13 @@ export function registerVoiceGroupHandlers(): void {
 
 /** Tests only. */
 export function _resetVoiceGroupHandlersForTesting(): void {
+  transportGiven = false;
   owner?.off();
   owner = null;
   prepared = null;
   preparedPorts.clear();
   legPorts.clear();
+  handedOverPorts.clear();
   portSender = null;
   unsubscribe?.();
   unsubscribe = null;

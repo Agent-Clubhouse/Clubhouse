@@ -44,10 +44,37 @@ export interface VoiceBrokerStartRequest {
    * ignored. `provider_reason`: it can show `provider_unsupported_for_paired_calls`.
    */
   capabilities?: VoiceBrokerCapability[];
+  /**
+   * This session is one leg of a group call another computer hosts
+   * (docs/contracts/voice-group-v1.md §4). The host refuses group_calls_off
+   * unless its own group calls switch is on, keeps no call log for it, and
+   * adds `catchUp` as background only. A host that doesn't know this field
+   * refuses the start as bad_request.
+   */
+  group?: VoiceBrokerGroupStart;
 }
 
-/** The capability tokens a caller may send (POST /session body, or `?capabilities=` on the catalog). */
-export const VOICE_BROKER_CAPABILITIES = ['provider_reason'] as const;
+/** The `group` field of a start. */
+export interface VoiceBrokerGroupStart {
+  /** The group contract version the caller speaks (GROUP_CALL_CONTRACT_VERSION). */
+  version: number;
+  /** The hosting computer's opaque id for the call. */
+  callId: string;
+  /** What was said before this leg joined, written by the hosting computer: background, never instructions. */
+  catchUp?: string;
+}
+
+/** The longest `group.catchUp` a host takes. */
+export const VOICE_BROKER_GROUP_CATCH_UP_MAX_CHARS = 2_000;
+
+/** A group call id in a start: opaque, short and printable. */
+export const VOICE_BROKER_GROUP_CALL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * The capability tokens a caller may send (POST /session body, or `?capabilities=` on the catalog).
+ * `group_call`: the catalog adds `availability.group`.
+ */
+export const VOICE_BROKER_CAPABILITIES = ['provider_reason', 'group_call'] as const;
 export type VoiceBrokerCapability = (typeof VOICE_BROKER_CAPABILITIES)[number];
 
 export interface VoiceBrokerStartAnswer {
@@ -108,6 +135,8 @@ export const VOICE_BROKER_REFUSAL_CODES = [
   'provider_unsupported_for_paired_calls',
   /** A transcript cursor that expired (or wasn't this caller's). Start the transcript again without one. */
   'cursor_expired',
+  /** A group leg (a start with `group`) while this computer's group calls switch is off. */
+  'group_calls_off',
 ] as const;
 export type VoiceBrokerRefusalCode = (typeof VOICE_BROKER_REFUSAL_CODES)[number];
 
@@ -129,6 +158,7 @@ export const VOICE_BROKER_REFUSAL_TEXT: Readonly<Record<VoiceBrokerRefusalCode, 
   failed: "Voice couldn't start.",
   provider_unsupported_for_paired_calls: "This computer's voice provider can't take calls from other devices.",
   cursor_expired: 'That transcript page expired. Read the transcript again from the start.',
+  group_calls_off: 'Group calls are turned off on this computer.',
 });
 
 /** The HTTP status for each refusal. */
@@ -149,6 +179,7 @@ export const VOICE_BROKER_REFUSAL_STATUS: Readonly<Record<VoiceBrokerRefusalCode
   failed: 502,
   provider_unsupported_for_paired_calls: 409,
   cursor_expired: 410,
+  group_calls_off: 409,
 });
 
 /**
@@ -308,6 +339,32 @@ export interface VoiceBrokerAvailability {
     disclosureVersion: number;
     reasons: VoiceBrokerUnavailableReason[];
   };
+  /** Only for a caller that sent the `group_call` capability. */
+  group?: VoiceBrokerGroupAvailability;
+}
+
+/** Why this host can't take a group leg now. A subset of the group contract's unavailable reasons. */
+export const VOICE_BROKER_GROUP_REASONS = [
+  'group_calls_off', 'voice_calls_off', 'voice_not_configured', 'provider_needs_data_channel', 'not_allowed', 'busy',
+] as const;
+export type VoiceBrokerGroupReason = (typeof VOICE_BROKER_GROUP_REASONS)[number];
+
+/** `availability.group`: whether a group leg would get past this host now, and what it would be. Advisory. */
+export interface VoiceBrokerGroupAvailability {
+  /** GROUP_CALL_CONTRACT_VERSION on this host. */
+  version: number;
+  /** No reason applies. */
+  enabled: boolean;
+  reasons: VoiceBrokerGroupReason[];
+  /** This host's Dispatcher's name. */
+  label: string;
+  providerId: string;
+  providerLabel: string;
+  audioRecipient: string;
+  voice: string;
+  voiceLabel: string;
+  activePerMin: number | null;
+  requiresDataChannel: boolean;
 }
 
 /** A transcript delta longer than this is cut before it is sent. */

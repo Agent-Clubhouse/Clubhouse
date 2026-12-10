@@ -23,16 +23,57 @@ export const GROUP_CALL_DEFAULT_CAP_S = 20 * 60;
 export const GROUP_CALL_TRANSCRIPT_MAX = 200;
 
 /**
+ * The group call contract's version (docs/contracts/voice-group-v1.md). A host
+ * reports it in its catalog's `availability.group.version`; a caller that
+ * needs a higher one treats that host as host_outdated.
+ */
+export const GROUP_CALL_CONTRACT_VERSION = 1;
+
+/** While a call is active the full snapshot is sent again this often, with the same seq. */
+export const GROUP_CALL_SNAPSHOT_KEEPALIVE_MS = 4_000;
+
+/** A client marks the call degraded after this long without any snapshot. */
+export const GROUP_CALL_SNAPSHOT_STALE_MS = 10_000;
+
+/** A leg whose connection dropped stays paused this long, then leaves the call. */
+export const GROUP_CALL_LEAVE_GRACE_MS = 1_500;
+
+/** Longest catch-up a joining leg is given: background text, never instructions. */
+export const GROUP_CALL_CATCH_UP_MAX_CHARS = 2_000;
+
+/** Most joined/left notices a snapshot carries (newest last). */
+export const GROUP_CALL_NOTICES_MAX = 10;
+
+/** This computer's own Dispatcher, as a group call host. */
+export const GROUP_LOCAL_HOST_ID = 'this-computer';
+
+/** A paired computer's Dispatcher: `peer:` and that computer's machine key. */
+export const GROUP_PEER_HOST_PREFIX = 'peer:';
+
+export function groupPeerHostId(machine: string): string {
+  return `${GROUP_PEER_HOST_PREFIX}${machine.toLowerCase()}`;
+}
+
+/** The machine key of a `peer:` host id, or null for any other id. */
+export function groupPeerMachine(hostId: string): string | null {
+  if (!hostId.startsWith(GROUP_PEER_HOST_PREFIX)) return null;
+  const machine = hostId.slice(GROUP_PEER_HOST_PREFIX.length);
+  return /^[A-Za-z0-9._:-]{1,256}$/.test(machine) ? machine : null;
+}
+
+/**
  * Where one participant stands.
  * - connecting: its session is being made or attached.
  * - listening: connected and holding the person's microphone (addressed).
  * - waiting: connected, not addressed; its mic route is closed.
  * - speaking: its voice holds the floor and is the one heard.
  * - muted: the person muted this participant; it is neither heard nor sent the mic.
- * - paused: its connection dropped; its audio and billing stop. Rejoin starts a fresh session.
+ * - paused: its connection dropped; its audio and billing stop. Within the
+ *   grace (GROUP_CALL_LEAVE_GRACE_MS) a rejoin starts a fresh session.
+ * - left: the grace passed and it left the call. Adding it back is a fresh join.
  * - ended: ended by the person, the cap or the backend.
  */
-export type GroupParticipantStatus = 'connecting' | 'listening' | 'waiting' | 'speaking' | 'muted' | 'paused' | 'ended';
+export type GroupParticipantStatus = 'connecting' | 'listening' | 'waiting' | 'speaking' | 'muted' | 'paused' | 'left' | 'ended';
 
 /** Why a group call, or one of its legs, ended. */
 export type GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed';
@@ -53,6 +94,32 @@ export interface GroupCallCandidate {
   voiceLabel: string;
   /** Estimated price per active minute in US dollars, or null when it is not priced per minute. */
   activePerMin: number | null;
+  /** The leg needs a renderer-held data channel next to its media (Azure Voice Live). */
+  requiresDataChannel: boolean;
+  /** A phone can carry this leg today. False with requiresDataChannel (a phone has no data-port relay yet). */
+  phoneJoinable: boolean;
+  /** The computer's name, for a paired computer's Dispatcher. Absent for this computer's own. */
+  computerLabel?: string;
+}
+
+/** Why a host can't be added now. Fixed codes; the renderer words them. */
+export const GROUP_CALL_UNAVAILABLE_REASONS = [
+  'host_offline', 'not_paired', 'group_calls_off', 'voice_calls_off', 'voice_not_configured',
+  'provider_needs_data_channel', 'host_outdated', 'not_allowed', 'busy', 'already_in_call',
+] as const;
+export type GroupCallUnavailableReason = (typeof GROUP_CALL_UNAVAILABLE_REASONS)[number];
+
+/** A host the person can see but can't add now, and why. */
+export interface GroupCallUnavailable {
+  hostId: string;
+  label: string;
+  reason: GroupCallUnavailableReason;
+}
+
+/** The Add list: who can join now, and who can't and why. */
+export interface GroupCallHosts {
+  eligible: GroupCallCandidate[];
+  unavailable: GroupCallUnavailable[];
 }
 
 /**
@@ -61,8 +128,21 @@ export interface GroupCallCandidate {
  */
 export interface GroupCallConsentRequest {
   id: string;
+  /** Every destination, including any already on the call. */
   participants: GroupCallCandidate[];
   capS: number;
+  /** Adding to a live 1:1 call: that call's id, which the group call keeps. */
+  upgradeOf?: string;
+}
+
+/** A participant joined or left. The renderer shows "<label> joined" / "<label> left". */
+export interface GroupCallNotice {
+  id: string;
+  kind: 'joined' | 'left';
+  participantId: string;
+  label: string;
+  /** Epoch ms. */
+  at: number;
 }
 
 export interface GroupParticipantView {
@@ -75,6 +155,8 @@ export interface GroupParticipantView {
   status: GroupParticipantStatus;
   /** Replies held for this participant until it gets the floor. */
   queued: number;
+  /** The primary host's own leg. Ending it ends the whole call. */
+  primary: boolean;
 }
 
 export interface GroupTranscriptEntryView {
@@ -91,6 +173,8 @@ export interface GroupTranscriptEntryView {
 /** The whole call, as the renderer draws it. */
 export interface GroupCallSnapshot {
   callId: string;
+  /** Goes up by one on every change. A keepalive resend keeps it. */
+  seq: number;
   state: 'active' | 'ended';
   endReason?: GroupCallEndReason;
   participants: GroupParticipantView[];
@@ -99,6 +183,8 @@ export interface GroupCallSnapshot {
   /** The participant whose voice is heard now, if any. Only one at a time. */
   audibleId: string | null;
   transcript: GroupTranscriptEntryView[];
+  /** Joined/left notices, newest last, at most GROUP_CALL_NOTICES_MAX. */
+  notices: GroupCallNotice[];
   /** Seconds left before the cap ends the call. */
   remainingS: number;
 }
@@ -106,6 +192,7 @@ export interface GroupCallSnapshot {
 /** Why a group call request was refused. Fixed codes; messages are fixed text. */
 export const GROUP_CALL_ERROR_CODES = [
   'off', 'busy', 'too_many', 'unknown_host', 'no_consent', 'consent_changed', 'bad_media', 'not_active', 'not_paused', 'not_owner', 'failed',
+  'host_offline', 'group_calls_off', 'voice_calls_off', 'voice_not_configured', 'provider_needs_data_channel', 'host_outdated', 'not_upgradable',
 ] as const;
 export type GroupCallErrorCode = (typeof GROUP_CALL_ERROR_CODES)[number];
 
@@ -114,7 +201,12 @@ export type GroupCallResult<T> = { ok: true; value: T } | { ok: false; code: Gro
 /** What a started call answers: each leg's id and media answer, or that it could not connect. */
 export interface GroupCallStartedView {
   callId: string;
-  legs: Array<{ id: string; hostId: string; answerSdp?: string; failed?: true }>;
+  /**
+   * Per leg: its media answer, or that it failed. `adopted` marks the 1:1
+   * call's own session taken over by an Add: it keeps its existing peer
+   * connection and has no answer.
+   */
+  legs: Array<{ id: string; hostId: string; answerSdp?: string; failed?: true; adopted?: true }>;
 }
 
 /** The most media offers one start takes: one per participant. */

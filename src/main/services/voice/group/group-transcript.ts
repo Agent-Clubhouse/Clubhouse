@@ -100,6 +100,22 @@ export class GroupTranscript {
     this.openPerson.delete(legId);
   }
 
+  /**
+   * A 1:1 call became this group call: its words so far (already redacted)
+   * open the transcript, final and attributed: the voice's to that call's
+   * leg, the person's to the person.
+   */
+  seed(turns: ReadonlyArray<{ speaker: 'person' | 'voice'; at: number; text: string }>, legId: string, label: string): void {
+    for (const turn of turns) {
+      if (!turn.text) continue;
+      const voice = turn.speaker === 'voice';
+      const entry = this.add(legId, voice ? legId : null, voice ? label : this.personLabel, undefined);
+      entry.startedAt = Number.isFinite(turn.at) ? turn.at : entry.startedAt;
+      this.append(entry, turn.text);
+      entry.final = true;
+    }
+  }
+
   view(): GroupTranscriptEntryView[] {
     return [...this.entries]
       .filter((e) => e.text.length > 0)

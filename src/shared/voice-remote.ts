@@ -30,6 +30,7 @@ import {
   VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_END_REASONS, VOICE_BROKER_REFUSAL_CODES, VOICE_BROKER_UNAVAILABLE_REASONS,
   type VoiceBrokerAvailability, type VoiceBrokerEndReason, type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer,
   type VoiceBrokerStartAnswer, type VoiceBrokerStartRequest, type VoiceBrokerUnavailableReason,
+  VOICE_BROKER_GROUP_REASONS, type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
 } from './voice-broker';
 
 export type { VoiceBrokerAvailability, VoiceBrokerUnavailableReason };
@@ -63,7 +64,7 @@ export function isRemoteVoiceStartRequest(value: unknown): value is RemoteVoiceS
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   const keys = Object.keys(v);
-  const allowed = ['offerSdp', 'clientSessionId', 'disclosureVersion', 'resumeOf'];
+  const allowed = ['offerSdp', 'clientSessionId', 'disclosureVersion', 'resumeOf', 'capabilities', 'group'];
   return keys.every((k) => allowed.includes(k))
     && isOfferSdp(v.offerSdp) && typeof v.clientSessionId === 'string' && VOICE_BROKER_CLIENT_SESSION_ID.test(v.clientSessionId)
     && typeof v.disclosureVersion === 'number' && Number.isSafeInteger(v.disclosureVersion) && v.disclosureVersion > 0
@@ -212,6 +213,7 @@ export function remoteVoiceErrorMessage(code: RemoteVoiceErrorCode, peer: Remote
     case 'resume_refused': return `${name} couldn't pick the call back up. Call again.`;
     case 'renegotiate_unsupported': return `The call with ${name} lost its connection.`;
     case 'provider_unsupported_for_paired_calls': return `${computer}'s voice provider can't take calls from paired devices.`;
+    case 'group_calls_off': return `Group calls are turned off on ${computer}. Turn them on in that computer's Experimental settings.`;
     case 'off': return 'Voice is turned off in Experimental settings.';
     case 'disclosure': return 'Read and accept how voice works before calling.';
     case 'unreachable': return `${computer} isn't connected right now. Check that it's on and paired, then call again.`;
@@ -269,8 +271,34 @@ export function availabilityFromCatalog(body: unknown): VoiceBrokerAvailability 
   };
 }
 
+/**
+ * The catalog's `availability.group` block (voice-group-v1 §4), rebuilt with
+ * only its known fields; unknown reasons are dropped. Null when the host sent
+ * none (it doesn't know group calls) or it isn't well formed.
+ */
+export function groupAvailabilityFromCatalog(body: unknown): VoiceBrokerGroupAvailability | null {
+  const availability = body && typeof body === 'object' && !Array.isArray(body) ? (body as { availability?: unknown }).availability : undefined;
+  const raw = availability && typeof availability === 'object' && !Array.isArray(availability) ? (availability as { group?: unknown }).group : undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const g = raw as Record<string, unknown>;
+  const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
+  if (typeof g.version !== 'number' || !Number.isSafeInteger(g.version) || g.version < 1) return null;
+  if (typeof g.enabled !== 'boolean' || typeof g.requiresDataChannel !== 'boolean') return null;
+  if (!Array.isArray(g.reasons) || g.reasons.length > 16 || !g.reasons.every((r) => typeof r === 'string' && r.length <= 64)) return null;
+  if (!text(g.label, 128) || !text(g.providerId, 100) || !text(g.providerLabel, 100) || !text(g.audioRecipient, 200)
+    || !text(g.voice, 100) || !text(g.voiceLabel, 100)) return null;
+  if (g.activePerMin !== null && (typeof g.activePerMin !== 'number' || !Number.isFinite(g.activePerMin) || g.activePerMin < 0)) return null;
+  return {
+    version: g.version,
+    enabled: g.enabled,
+    reasons: g.reasons.filter((r): r is VoiceBrokerGroupReason => (VOICE_BROKER_GROUP_REASONS as readonly string[]).includes(r)),
+    label: g.label, providerId: g.providerId, providerLabel: g.providerLabel, audioRecipient: g.audioRecipient,
+    voice: g.voice, voiceLabel: g.voiceLabel, activePerMin: g.activePerMin as number | null, requiresDataChannel: g.requiresDataChannel,
+  };
+}
+
 export type RemoteVoiceAvailabilityResult =
-  | { ok: true; availability: VoiceBrokerAvailability }
+  | { ok: true; availability: VoiceBrokerAvailability; group?: VoiceBrokerGroupAvailability }
   | { ok: false; code: RemoteVoiceErrorCode };
 
 /**
