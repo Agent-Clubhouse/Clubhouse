@@ -258,33 +258,51 @@ function indexOfWords(said: readonly string[], part: readonly string[]): number 
   return -1;
 }
 
+/** Lower-case words with a possessive dropped ("Nova's", "Nova’s" are "nova"): spoken words and names alike. */
+function nameWords(text: string): string[] {
+  return words(text.replace(/['\u2019]s\b/giu, ''));
+}
+
 /**
- * Which participants `text` names, each with where its name first appears.
- * A name is a participant's whole Dispatcher name (case aside, a possessive
- * dropped: "Jo", "Mac"), or one word of a longer one of 3+ letters, not
- * generic, that no other participant's name shares. Never a computer's name.
- * Whole words only: "Nova's" is "nova" then "s".
+ * Which participants `text` names, each with where its name first appears and
+ * how many words matched. A name is a participant's whole Dispatcher name
+ * (case aside, a possessive dropped: "Jo", "Mac", "Jo's Mac"), or one word of
+ * a longer one of 3+ letters, not generic, that no other participant's name
+ * shares. Never a computer's name. Whole words only.
  */
-export function namedIn(text: string, labels: ReadonlyArray<{ id: string; label: string }>): Map<string, number> {
-  const said = words(text);
-  const named = new Map<string, number>();
+export function namedIn(text: string, labels: ReadonlyArray<{ id: string; label: string }>): Map<string, { at: number; length: number }> {
+  const said = nameWords(text);
+  const named = new Map<string, { at: number; length: number }>();
   if (said.length === 0) return named;
-  const full = labels.map((l) => ({ id: l.id, words: words(l.label.replace(/['\u2019]s\b/giu, '')) }));
+  const full = labels.map((l) => ({ id: l.id, words: nameWords(l.label) }));
   const key = (ws: readonly string[]): string => ws.join(' ');
   for (const l of full) {
     // Two participants with the same name: neither is named by it.
-    const unique = (ws: readonly string[]): boolean => full.every((o) => o === l || key(o.words) !== key(ws));
-    let at = unique(l.words) ? indexOfWords(said, l.words) : -1;
+    const unique = full.every((o) => o === l || key(o.words) !== key(l.words));
+    const at = unique ? indexOfWords(said, l.words) : -1;
+    let best = at >= 0 ? { at, length: l.words.length } : null;
     if (l.words.length > 1) {
       for (const part of l.words) {
         if (!nameWord(part) || full.some((o) => o !== l && o.words.includes(part))) continue;
         const i = said.indexOf(part);
-        if (i >= 0 && (at < 0 || i < at)) at = i;
+        if (i >= 0 && (best === null || i < best.at)) best = { at: i, length: 1 };
       }
     }
-    if (at >= 0) named.set(l.id, at);
+    if (best) named.set(l.id, best);
   }
   return named;
+}
+
+/**
+ * Who `text` names first: the earliest name; at the same place, the longest
+ * ("Atlas Mini" over "Atlas"). Null when it names no one.
+ */
+export function firstNamed(text: string, labels: ReadonlyArray<{ id: string; label: string }>): string | null {
+  let first: { id: string; at: number; length: number } | null = null;
+  for (const [id, m] of namedIn(text, labels)) {
+    if (first === null || m.at < first.at || (m.at === first.at && m.length > first.length)) first = { id, ...m };
+  }
+  return first?.id ?? null;
 }
 
 /** Destinations are the same when everything the person confirmed is unchanged. */
@@ -877,14 +895,20 @@ export class GroupCallCoordinator {
   }
 
   /**
-   * Ruling 6: may this leg hand the person's request to its Dispatcher? Judged
-   * on the words its delegation carries: words naming this leg send; words
-   * naming another participant are declined; words naming no one send only
-   * from the one chosen to answer (a standing name, the topic, the last
-   * speaker, then call order), once the person's words have settled, so only
-   * one Dispatcher ever acts on them. A muted or gone leg never sends.
+   * Ruling 6: may this leg hand the person's request to its Dispatcher? Only
+   * one Dispatcher ever acts on what the person said. Judged on the words its
+   * delegation carries:
+   * - they name someone: only the one named first (firstNamed) may act. If
+   *   that is a participant now muted or gone, nobody does;
+   * - they name no one: a name standing when it arrived (or while it waits)
+   *   decides the same way; else the one chosen to answer (the topic, the last
+   *   speaker, then call order), once the person's words have settled.
+   * A muted or gone leg never sends.
    */
-  private screenDelegation(legId: string, epoch: number, said: string, decide: (proceed: boolean) => void, since = this.now()): void {
+  private screenDelegation(
+    legId: string, epoch: number, said: string, decide: (proceed: boolean) => void,
+    since = this.now(), standing: string | null = null,
+  ): void {
     const leg = this.legs.find((l) => l.id === legId);
     const usable = this.state === 'active' && !!leg && leg.epoch === epoch && leg.phase === 'live' && !this.floor.isMuted(legId);
     const decline = (why: string): void => {
@@ -892,18 +916,33 @@ export class GroupCallCoordinator {
       decide(false);
     };
     if (!usable) { decline('not_live'); return; }
-    const live = this.legs.filter((l) => l.phase === 'live');
-    const named = namedIn(said, live.map((l) => ({ id: l.id, label: l.candidate.label })));
-    if (named.has(legId)) { decide(true); return; }
-    if (named.size > 0) { decline('named_other'); return; }
+    const named = firstNamed(said, this.nameLabels());
+    if (named !== null) {
+      if (named === legId) decide(true);
+      else decline('named_other');
+      return;
+    }
+    const stands = this.floor.isNamed ? this.floor.addressed : standing;
     // Bounded: a person who never stops talking doesn't hold it for ever.
     const wait = Math.min(this.personAt + DELEGATION_SETTLE_MS, since + DELEGATION_HOLD_MAX_MS) - this.now();
     if (wait > 0) {
-      (this.deps.setTimer ?? setTimeout)(() => this.screenDelegation(legId, epoch, said, decide, since), wait);
+      (this.deps.setTimer ?? setTimeout)(() => this.screenDelegation(legId, epoch, said, decide, since, stands), wait);
       return;
     }
-    if (this.floor.addressed === legId) decide(true);
-    else decline('not_chosen');
+    if ((stands ?? this.floor.addressed) === legId) decide(true);
+    else decline(stands !== null ? 'named_other' : 'not_chosen');
+  }
+
+  /**
+   * Every participant's name, muted and gone ones too (words naming one of
+   * them were not meant for anyone else). A leg that left gives way to a
+   * later one with the same name.
+   */
+  private nameLabels(): Array<{ id: string; label: string }> {
+    const present = this.legs.filter((l) => !gone(l.phase));
+    const left = this.legs.filter((l) => gone(l.phase) && !present.some((p) => p.candidate.label === l.candidate.label));
+    const unique = left.filter((l, i) => !left.slice(i + 1).some((o) => o.candidate.label === l.candidate.label));
+    return [...present, ...unique].map((l) => ({ id: l.id, label: l.candidate.label }));
   }
 
   /** Who is next has this long after the person's last words to start answering; then the others' replies may go. */
@@ -938,12 +977,9 @@ export class GroupCallCoordinator {
     if (live.length < 2) return live[0] ? { id: live[0].id, named: false } : null;
     const said = words(text);
     if (said.length === 0) return null;
-    // A name first (namedIn): the one named earliest.
-    let named: { id: string; at: number } | null = null;
-    for (const [id, at] of namedIn(text, live.map((l) => ({ id: l.id, label: l.candidate.label })))) {
-      if (named === null || at < named.at) named = { id, at };
-    }
-    if (named) return { id: named.id, named: true };
+    // A name first: the one named earliest (firstNamed).
+    const named = firstNamed(text, live.map((l) => ({ id: l.id, label: l.candidate.label })));
+    if (named) return { id: named, named: true };
     // Topic: the most words shared with a participant's latest reply; a tie names no one.
     const asked = new Set(said.filter((w) => w.length >= TOPIC_WORD_MIN));
     let best: { id: string; score: number } | null = null;
