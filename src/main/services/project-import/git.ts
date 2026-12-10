@@ -175,7 +175,12 @@ function execute(binary: string, args: string[], env: NodeJS.ProcessEnv, options
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const abort = () => {
       stop();
-      killTimer ??= setTimeout(() => { child.kill('SIGKILL'); }, 2_000);
+      killTimer ??= setTimeout(() => {
+        child.kill('SIGKILL');
+        // A helper Git started can outlive it holding these pipes, and 'close' waits for them (#5436).
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, 2_000);
     };
     options.signal?.addEventListener('abort', abort, { once: true });
     child.stdout?.on('data', (data: Buffer) => {
