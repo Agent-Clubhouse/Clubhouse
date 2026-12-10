@@ -761,6 +761,8 @@ async function currentScan(handle: fsp.FileHandle, file: string, id: string, sta
   if (!scan) {
     scan = { sessionId: id, dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs, scanned: 0, boundary: Buffer.alloc(0), blocks: [], fold: chatSessionFold(), queued: [] };
   }
+  // Out of the cache while it grows: a read that fails partway must not leave it half updated.
+  scans.delete(file);
   if (stat.size > scan.scanned) {
     const target = scan;
     target.scanned = await scanLines(handle, target.scanned, stat.size, (text, start, end) => scanLine(target, text, start, end));

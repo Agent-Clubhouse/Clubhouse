@@ -30,6 +30,8 @@ import { latestSlashCommands } from '../annex-chat-echo';
 import { buildChatPage } from '../annex-chat-pages';
 import { findFullEvent } from '../annex-full-events';
 
+const realOpen = vi.mocked(fsp.open).getMockImplementation()!;
+
 const AGENT = 'agent-r';
 const CAPS = { ...MINIMAL_CHAT_CAPABILITIES, modelSwitch: 'live' as const, liveLevels: ['ask' as const, 'auto' as const] };
 const GROUP = { ownAgentIds: new Set([AGENT]) };
@@ -225,22 +227,23 @@ function requestsFor(maxSeq: number, queued: string[]): Partial<PageRequest>[] {
   return out;
 }
 
-/** Counts bytes read through file handles opened on `file`. */
-function countReads(file: string): { bytes: () => number; reset: () => void } {
+/** Counts bytes read through file handles opened on `file`; `fail` makes a read at that position throw EIO. */
+function countReads(file: string, fail?: (position: number) => boolean): { bytes: () => number; reset: () => void; stopFailing: () => void } {
   let bytes = 0;
-  const actualOpen = vi.mocked(fsp.open).getMockImplementation()!;
+  let failing = fail;
   vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
-    const handle = await actualOpen(...args);
+    const handle = await realOpen(...args);
     if (String(args[0]) !== file) return handle;
     const read = handle.read.bind(handle) as (...a: unknown[]) => Promise<{ bytesRead: number; buffer: Buffer }>;
     (handle as unknown as { read: unknown }).read = async (...a: unknown[]) => {
+      if (failing?.(a[3] as number)) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
       const result = await read(...a);
       bytes += result.bytesRead;
       return result;
     };
     return handle;
   });
-  return { bytes: () => bytes, reset: () => { bytes = 0; } };
+  return { bytes: () => bytes, reset: () => { bytes = 0; }, stopFailing: () => { failing = undefined; } };
 }
 
 const FIXTURES: Array<[string, FixtureOptions]> = [
@@ -254,6 +257,7 @@ const FIXTURES: Array<[string, FixtureOptions]> = [
 
 beforeEach(() => {
   resetTranscriptCache();
+  vi.mocked(fsp.open).mockImplementation(realOpen);
   vi.mocked(fsp.open).mockClear();
   vi.mocked(fsp.readFile).mockClear();
   fs.rmSync(path.join(tmpRoot, 'agent-logs'), { recursive: true, force: true });
@@ -424,5 +428,66 @@ describe('ranged reads take part of the file (#4449)', () => {
     } finally {
       parse.mockRestore();
     }
+  });
+});
+
+describe('the kept scan of a file (#4449)', () => {
+  const chunkLine = (seq: number, text: string, sessionId = 's1') => JSON.stringify(event('agent_message_chunk', seq, { messageId: 'm', text }, sessionId));
+  const requestLine = (seq: number, requestId: string) => JSON.stringify(event('permission_request', seq, { requestId, title: 'Allow', options: [] }));
+  const queuedLine = (seq: number, messageId: string) => JSON.stringify(event('user_message', seq, { messageId, content: [{ type: 'text', text: 'waiting' }], source: 'annex', delivery: 'queued' }));
+  const lines = (from: number, count: number, text: string, sessionId = 's1') => Array.from({ length: count }, (_, i) => chunkLine(from + i, text, sessionId)).join('\n') + '\n';
+
+  it('a scan that fails partway is not kept half done, so no queued row comes twice', async () => {
+    const start = `${requestLine(1, 'early')}\n${queuedLine(2, 'q-early')}\n${lines(3, 10, 'start')}`;
+    const file = await writeFixture(start);
+    const queuedIds = ['q-early', 'q-late'];
+    await expectSamePages([], [{ live: true, limit: 2, queuedIds }]);
+    const scanned = fs.statSync(file).size;
+    // More than two 1 MiB scan steps, with a queued row in the first.
+    fs.appendFileSync(file, `${queuedLine(13, 'q-late')}\n${lines(14, 3_000, 'z'.repeat(1_000))}`);
+    const io = countReads(file, (position) => position >= scanned + 1024 * 1024);
+    await expect(readChatTranscriptPage(AGENT, { sessionId: 's1', limit: 2, whole: true })).rejects.toThrow('EIO');
+    io.stopFailing();
+    // Each older queued row once, then the newest three.
+    const page = await readChatTranscriptPage(AGENT, { sessionId: 's1', limit: 2, whole: true });
+    expect(page.events.map((e) => e.seq)).toEqual([2, 13, 3_011, 3_012, 3_013]);
+    // A page across many blocks: each line once, in order.
+    const wide = await readChatTranscriptPage(AGENT, { sessionId: 's1', limit: 2000, beforeSeq: 2_500 });
+    expect(wide.events.map((e) => e.seq)).toEqual(Array.from({ length: 2001 }, (_, i) => 499 + i));
+    await expectSamePages([], [{ live: true, limit: 2, queuedIds }, { live: true, limit: 2, beforeSeq: 500, queuedIds }, { live: false, limit: 2000, beforeSeq: 2_500 }]);
+  });
+
+  it('rebuilds when a longer file replaces it on the same inode (the 64-byte check)', async () => {
+    const file = await writeFixture(`${requestLine(1, 'a-req')}\n${lines(2, 30, 'aaaa')}`);
+    await expectSamePages([], [{ live: true, limit: 5 }]);
+    const inode = fs.statSync(file).ino;
+    fs.writeFileSync(file, `${requestLine(1, 'b-req')}\n${lines(2, 60, 'bbbbbbbb')}`);
+    expect(fs.statSync(file).ino).toBe(inode);
+    await expectSamePages([], [{ live: true, limit: 5 }, { live: true, limit: 5, beforeSeq: 10 }]);
+  });
+
+  it('rebuilds when a file with the same tail replaces it on another inode', async () => {
+    const before = `${requestLine(1, 'a-req')}\n${lines(2, 30, 'same')}`;
+    const file = await writeFixture(before);
+    await expectSamePages([], [{ live: true, limit: 5 }]);
+    const inode = fs.statSync(file).ino;
+    // The same bytes where the scan ended, a different request at the start, and more after.
+    fs.writeFileSync(`${file}.next`, `${before.replace('"a-req"', '"c-req"')}${lines(32, 5, 'more')}`);
+    fs.renameSync(`${file}.next`, file);
+    expect(fs.statSync(file).ino).not.toBe(inode);
+    await expectSamePages([], [{ live: true, limit: 5 }]);
+  });
+
+  it('keeps the scans of the 16 files read last and drops older ones', async () => {
+    const files: string[] = [];
+    for (let i = 0; i < 17; i++) files.push(await writeFixture(lines(1, 3_000, 'w'.repeat(200), `lru-${i}`), `lru-${i}`));
+    for (let i = 0; i < 17; i++) await readChatTranscriptPage(AGENT, { sessionId: `lru-${i}`, limit: 2, beforeSeq: 5 });
+    const size = fs.statSync(files[0]).size;
+    const newest = countReads(files[16]);
+    await readChatTranscriptPage(AGENT, { sessionId: 'lru-16', limit: 2, beforeSeq: 5 });
+    expect(newest.bytes()).toBeLessThan(size / 2);
+    const oldest = countReads(files[0]);
+    await readChatTranscriptPage(AGENT, { sessionId: 'lru-0', limit: 2, beforeSeq: 5 });
+    expect(oldest.bytes()).toBeGreaterThanOrEqual(size);
   });
 });
