@@ -55,6 +55,12 @@ import type { ManagedRestartReceipt } from './activation-receipts';
 import { replaceAsciiControl } from '../../../shared/ascii-control';
 
 export class ManagedError extends Error {
+  /**
+   * What the remote write mapper goes by. It covers subclasses, and the packaged
+   * build renames classes, so a class name can't be relied on.
+   */
+  readonly isManagedError = true;
+
   constructor(readonly code: ManagedErrorCode, message?: string) {
     super(message ?? code);
   }

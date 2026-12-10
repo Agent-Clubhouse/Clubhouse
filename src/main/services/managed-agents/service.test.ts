@@ -156,6 +156,19 @@ describe('a delete that fails part way (#5393)', () => {
     expect(agents.get('b')!.managed!.blocks).toEqual([part.id]);
   });
 
+  it('doesn\'t call a copy unused once its agent has it', async () => {
+    const { state } = failingFor(null);
+    const part = await sharedPart();
+    // One metadata write for each of the three copies, then the cleanup, which fails.
+    const update = state.update.bind(state);
+    let writes = 0;
+    vi.spyOn(state, 'update').mockImplementation((...args) => (++writes === 4 ? Promise.reject(new Error('disk full')) : update(...args)));
+    await expect(user(() => service.deletePart({ id: part.id, expectedRevision: part.revision, mode: 'copy' }))).rejects.toMatchObject({
+      message: 'Rules was deleted from the library, but the cleanup didn\'t finish. Agents updated: a, b, c. Templates that still list it: Reviewer.',
+    });
+    expect(writes).toBe(4);
+  });
+
   it('says the templates are left when only their cleanup fails', async () => {
     const { state, onChanged } = failingFor(null);
     const part = await sharedPart();
