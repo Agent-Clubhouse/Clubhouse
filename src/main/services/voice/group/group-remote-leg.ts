@@ -144,6 +144,8 @@ export class RemoteLegSession implements VoiceBackendSession {
    */
   private heard = '';
   private heardComplete = false;
+  /** The words kept for the next delegation passed HEARD_MAX and lost their start: they can't be judged as said. */
+  private heardCut = false;
   private screen: RemoteDelegationScreen | null = null;
   private readonly early: RemoteVoiceEvent[] = [];
   private readonly eventListeners = new Set<(event: VoiceEvent) => void>();
@@ -217,8 +219,10 @@ export class RemoteLegSession implements VoiceBackendSession {
         if (event.speaker === 'person' && !this.personTalking) this.emit({ type: 'speech_started' });
         this.personTalking = event.speaker === 'person';
         if (event.speaker === 'person') {
-          if (this.heardComplete) { this.heard = ''; this.heardComplete = false; }
-          this.heard = (this.heard + event.delta).slice(-HEARD_MAX);
+          if (this.heardComplete) { this.heard = ''; this.heardComplete = false; this.heardCut = false; }
+          const heard = this.heard + event.delta;
+          if (heard.length > HEARD_MAX) this.heardCut = true;
+          this.heard = heard.slice(-HEARD_MAX);
         } else if (this.heard) {
           this.heardComplete = true;
         }
@@ -229,13 +233,17 @@ export class RemoteLegSession implements VoiceBackendSession {
         return;
       case 'voice.group.delegation': {
         const words = this.heard.trim();
+        const cut = this.heardCut;
         this.heard = '';
         this.heardComplete = false;
+        this.heardCut = false;
         this.emit({ type: 'delegation', id: event.delegationId });
         const screen = this.screen;
         if (!screen) return;
         const sessionId = this.sessionId;
         const answer = (proceed: boolean): void => { if (!this.closed) void this.port.answerDelegation(sessionId, event.delegationId, proceed); };
+        // Words that lost their start may have lost a name, or be judged on other words than that computer's: no (the person asks again).
+        if (cut) { answer(false); return; }
         const verdict = screen(event.delegationId, words);
         if (typeof verdict === 'boolean') answer(verdict);
         else void verdict.then(answer, () => answer(false));

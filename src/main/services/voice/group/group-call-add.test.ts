@@ -810,10 +810,17 @@ describe('1d: a paired computer\'s leg asks this computer before its Dispatcher 
     return { t, one, primary, peer, person, novaDelegates };
   }
 
-  it('words naming Nova: yes at once; naming Atlas: no at once', async () => {
+  it('words naming Nova: yes once the person\'s words settle (never before); naming Atlas: no at once', async () => {
     const { t, person, novaDelegates } = await inCall();
     person('nova, check the calendar. ');
     novaDelegates('r1');
+    await flush();
+    // A yes to the other computer can't be taken back: it waits for the same settle as this computer's leg.
+    expect(t.remote.verdicts).toEqual([]);
+    t.tick(1_200);
+    t.fire(1_200);
+    await flush();
+    expect(t.remote.verdicts).toEqual([['vb_1', 'r1', true]]);
     person('atlas, check the build. ');
     novaDelegates('r2');
     await flush();
@@ -873,7 +880,8 @@ describe('1d: a paired computer\'s leg asks this computer before its Dispatcher 
       for (const x of t.timers.filter((y) => !y.cleared && y.ms <= 1_200)) { x.cleared = true; x.fn(); }
       await flush();
     }
-    expect(t.remote.verdicts).toHaveLength(1);
+    // Still talking at the deadline: a no, in time (the person asks again).
+    expect(t.remote.verdicts).toEqual([['vb_1', 'r1', false]]);
     expect(VOICE_BROKER_GROUP_DELEGATION_WAIT_MS).toBe(3_000);
   });
 
@@ -970,5 +978,136 @@ describe('review of #5414 at ebd6a9cf0', () => {
     // Still paused (the grace hasn't run): its seconds stopped growing when it paused.
     expect(t.call.active).toBe(true);
     expect(local.seconds()).toBe(5);
+  });
+});
+
+describe('review of #5415 at 27e509e6a: one decision per utterance binds both legs (ruling 6)', () => {
+  /**
+   * This computer's leg (Atlas) screened as its bridge does, and the paired
+   * computer's leg (Nova) answered through its verdicts, on one clock whose
+   * timers run when due. Both Dispatchers hear the person and may delegate.
+   */
+  async function bothLegs() {
+    let clock = 1_000;
+    const due: Array<{ at: number; fn: () => void; cleared: boolean }> = [];
+    const acted: string[] = [];
+    const t = setup({
+      now: () => clock,
+      setTimer: (fn, ms) => { const x = { at: clock + ms, fn, cleared: false }; due.push(x); return x; },
+      clearTimer: (x) => { (x as { cleared: boolean }).cleared = true; },
+      bridge: ({ hostId }, session, screen) => {
+        let heard = '';
+        session.onEvent((e) => {
+          if (e.type === 'transcript' && e.speaker === 'person') heard += e.delta;
+          if (e.type !== 'delegation') return;
+          const words = heard;
+          heard = '';
+          const go = (ok: boolean): void => { if (ok) acted.push(`atlas:${e.id}`); };
+          if (hostId !== GROUP_LOCAL_HOST_ID) return;
+          const verdict = screen ? screen(e.id, words) : true;
+          if (typeof verdict === 'boolean') go(verdict); else void verdict.then(go);
+        });
+        return { stop: async () => undefined };
+      },
+    });
+    const one = await t.startOneToOne();
+    const started = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const peer = started.legs[1].id;
+    const both = (delta: string): void => {
+      one.emit({ type: 'transcript', speaker: 'person', delta });
+      t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta });
+    };
+    const speak = (delta: string): void => { one.emit({ type: 'speech_started' }); both(delta); };
+    /** Both Dispatchers take the request. */
+    const delegate = (id: string): void => {
+      one.emit({ type: 'delegation', id: `a-${id}` });
+      t.remote.send('laptop-fp', { type: 'voice.group.delegation', sessionId: 'vb_1', delegationId: `n-${id}` });
+    };
+    const advance = async (ms: number): Promise<void> => {
+      const end = clock + ms;
+      while (clock < end) {
+        clock = Math.min(end, clock + 50);
+        for (const x of due.filter((y) => !y.cleared && y.at <= clock)) { x.cleared = true; x.fn(); }
+        await flush();
+      }
+    };
+    /** Who acted: this computer's Dispatcher (Atlas), and the paired one (Nova) where it was told yes. */
+    const actors = (): string[] => [...acted, ...t.remote.verdicts.filter((v) => v[2]).map((v) => `nova:${v[1]}`)];
+    return { t, one, peer, both, speak, delegate, advance, actors };
+  }
+
+  it('Z3: Nova is chosen, the person goes on past its deadline and ends ", Atlas": only Atlas acts', async () => {
+    const { t, peer, both, speak, delegate, advance, actors } = await bothLegs();
+    t.call.pickNext(peer);
+    speak('delete that branch');
+    delegate('1');
+    for (const more of [' the old one', ' from last week', ' that we merged']) { await advance(1_000); both(more); }
+    await advance(500);
+    both(', atlas');
+    await advance(3_000);
+    expect(actors()).toEqual(['atlas:a-1']);
+    // Nova was told no, in time: words were still coming at its deadline.
+    expect(t.remote.verdicts).toEqual([['vb_1', 'n-1', false]]);
+  });
+
+  it('Z3b: the same with ", Atlas" inside Nova\'s deadline: only Atlas acts', async () => {
+    const { t, peer, both, speak, delegate, advance, actors } = await bothLegs();
+    t.call.pickNext(peer);
+    speak('delete that branch');
+    delegate('1');
+    await advance(1_000);
+    both(' the old one, atlas');
+    await advance(4_000);
+    expect(actors()).toEqual(['atlas:a-1']);
+  });
+
+  it('Z1: "Atlas, delete that branch": only Atlas acts', async () => {
+    const { speak, delegate, advance, actors } = await bothLegs();
+    speak('atlas, delete that branch');
+    delegate('1');
+    await advance(3_000);
+    expect(actors()).toEqual(['atlas:a-1']);
+  });
+
+  it('Z2: naming no one, Atlas chosen (call order): only Atlas acts', async () => {
+    const { speak, delegate, advance, actors } = await bothLegs();
+    speak('delete that branch');
+    delegate('1');
+    await advance(3_000);
+    expect(actors()).toEqual(['atlas:a-1']);
+  });
+
+  it('Z2b: "Nova, delete that branch": only Nova acts, after the words settle', async () => {
+    const { t, speak, delegate, advance, actors } = await bothLegs();
+    speak('nova, delete that branch');
+    delegate('1');
+    await advance(1_000);
+    expect(t.remote.verdicts).toEqual([]);
+    await advance(2_000);
+    expect(actors()).toEqual(['nova:n-1']);
+  });
+
+  it('once one leg was told yes, the other is a no for that utterance, whoever the floor names after', async () => {
+    const { t, one, peer, advance, actors } = await bothLegs();
+    // Nova's computer missed the name: its words carry none, so only the one decision can stop it.
+    one.emit({ type: 'speech_started' });
+    one.emit({ type: 'transcript', speaker: 'person', delta: 'atlas, delete that branch' });
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: 'delete that branch' });
+    one.emit({ type: 'delegation', id: 'a-1' });
+    // Atlas was told yes. The person then picks Nova on the screen, and Nova's delegation for the same words arrives.
+    t.call.pickNext(peer);
+    t.remote.send('laptop-fp', { type: 'voice.group.delegation', sessionId: 'vb_1', delegationId: 'n-1' });
+    await advance(3_000);
+    expect(actors()).toEqual(['atlas:a-1']);
+  });
+
+  it('Y3: words that passed the kept length (their start lost) are a no for the paired leg, even ending in its name', async () => {
+    const { t, peer, both, speak, advance } = await bothLegs();
+    t.call.pickNext(peer);
+    speak('x '.repeat(2_100));
+    both(', nova');
+    t.remote.send('laptop-fp', { type: 'voice.group.delegation', sessionId: 'vb_1', delegationId: 'n-y3' });
+    await advance(3_000);
+    expect(t.remote.verdicts).toEqual([['vb_1', 'n-y3', false]]);
   });
 });

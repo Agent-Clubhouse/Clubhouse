@@ -252,6 +252,22 @@ const REMOTE_DELEGATION_HOLD_MAX_MS = VOICE_BROKER_GROUP_DELEGATION_WAIT_MS - 70
 /** After the person's last words, how long who is next has to start answering before others' replies may go. */
 const GROUP_ANSWER_WAIT_MS = 6_000;
 
+/** A delegation waiting on the person (ruling 6). */
+interface DelegationHold {
+  /** A name the person said while it waited: it stands for this delegation. */
+  standing: string | null;
+  /** The longest it waits from its arrival (DELEGATION_HOLD_MAX_MS by default). */
+  maxMs?: number;
+  /**
+   * A paired computer's leg (1d): its yes is final once sent, so it is never
+   * given before the person's words have settled (the same
+   * DELEGATION_SETTLE_MS), named or not; unsettled at maxMs is a no.
+   */
+  remote?: boolean;
+  /** The person's utterance it belongs to (set when it arrives). */
+  utterance?: number;
+}
+
 /** Lower-case words, letters and digits only. */
 function words(text: string): string[] {
   return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -352,7 +368,15 @@ export class GroupCallCoordinator {
   private personAt = 0;
   private answerWaitTimer: unknown;
   /** Delegations waiting for the person's words to settle (ruling 6): the name the person said meanwhile, if any. */
-  private readonly holds = new Set<{ standing: string | null; maxMs?: number }>();
+  private readonly holds = new Set<DelegationHold>();
+  /** The person's utterance (counted at each speech start, scribe), so one decision binds every leg. */
+  private utterance = 0;
+  /**
+   * Ruling 6, one decision per utterance: the leg told yes for it. Every other
+   * leg's delegation for the same utterance is declined, so a later word can
+   * never hand the request to a second Dispatcher.
+   */
+  private granted: { utterance: number; legId: string } | null = null;
   private transcript: GroupTranscript;
   private startedAt = 0;
   private capS: number;
@@ -939,37 +963,53 @@ export class GroupCallCoordinator {
    * - they name no one: a name standing when it arrived (or while it waits)
    *   decides the same way; else the one chosen to answer (the topic, the last
    *   speaker, then call order), once the person's words have settled.
-   * A muted or gone leg never sends.
+   * A muted or gone leg never sends. One decision per utterance binds every
+   * leg: once one leg was told yes, every other leg's delegation for that
+   * utterance is a no. A paired computer's leg is never told yes before the
+   * person's words have settled; if they haven't by its deadline, it is a no
+   * (the person asks again).
    */
   private screenDelegation(
     legId: string, epoch: number, said: string, decide: (proceed: boolean) => void,
-    since = this.now(), hold: { standing: string | null; maxMs?: number } = { standing: null },
+    since = this.now(), hold: DelegationHold = { standing: null },
   ): void {
     const leg = this.legs.find((l) => l.id === legId);
     const usable = this.state === 'active' && !!leg && leg.epoch === epoch && leg.phase === 'live' && !this.floor.isMuted(legId);
     this.holds.delete(hold);
+    hold.utterance ??= this.utterance;
+    const utterance = hold.utterance;
     const decline = (why: string): void => {
       this.log(NS, 'info', 'group call: a delegation was declined (ruling 6)', { meta: { why } });
       decide(false);
     };
+    const grant = (): void => {
+      if (this.granted && this.granted.utterance === utterance && this.granted.legId !== legId) { decline('decided_for_other'); return; }
+      this.granted = { utterance, legId };
+      decide(true);
+    };
     if (!usable) { decline('not_live'); return; }
+    if (this.granted && this.granted.utterance === utterance && this.granted.legId !== legId) { decline('decided_for_other'); return; }
     const named = firstNamed(said, this.nameLabels());
-    if (named !== null) {
-      if (named === legId) decide(true);
-      else decline('named_other');
-      return;
-    }
+    if (named !== null && named !== legId) { decline('named_other'); return; }
+    // Named here, on this computer's own leg: decided at once (its bridge holds the request until then).
+    if (named !== null && !hold.remote) { grant(); return; }
     if (this.floor.isNamed) hold.standing = this.floor.addressed;
     const stands = hold.standing;
+    const settledAt = this.personAt + DELEGATION_SETTLE_MS;
+    const deadline = since + (hold.maxMs ?? DELEGATION_HOLD_MAX_MS);
     // Bounded: a person who never stops talking doesn't hold it for ever.
-    const wait = Math.min(this.personAt + DELEGATION_SETTLE_MS, since + (hold.maxMs ?? DELEGATION_HOLD_MAX_MS)) - this.now();
+    const wait = Math.min(settledAt, deadline) - this.now();
     if (wait > 0) {
       // A name the person says while it waits (noteNamed) stands for it, even if that one is muted or gone before the decision.
       this.holds.add(hold);
       (this.deps.setTimer ?? setTimeout)(() => this.screenDelegation(legId, epoch, said, decide, since, hold), wait);
       return;
     }
-    if ((stands ?? this.floor.addressed) === legId) decide(true);
+    // A paired computer's yes can't be taken back: words still coming at its deadline are a no.
+    if (hold.remote && settledAt > this.now()) { decline('not_settled'); return; }
+    // Its own words named it; a name said since only counts against it (named words stand first).
+    if (named === legId) { grant(); return; }
+    if ((stands ?? this.floor.addressed) === legId) grant();
     else decline(stands !== null ? 'named_other' : 'not_chosen');
   }
 
@@ -1098,7 +1138,7 @@ export class GroupCallCoordinator {
     // A paired computer's leg: its delegations wait there for this verdict (1d), within that computer's own wait.
     if (screensRemotely(inner)) {
       inner.screenWith((id, said) => new Promise<boolean>((resolve) => {
-        this.screenDelegation(leg.id, epoch, said, resolve, this.now(), { standing: null, maxMs: REMOTE_DELEGATION_HOLD_MAX_MS });
+        this.screenDelegation(leg.id, epoch, said, resolve, this.now(), { standing: null, maxMs: REMOTE_DELEGATION_HOLD_MAX_MS, remote: true });
       }));
     }
     leg.unsubscribe.push(
@@ -1150,6 +1190,7 @@ export class GroupCallCoordinator {
         this.apply(this.floor.personSpoke());
         for (const l of this.legs) l.replyOpen = false;
         this.transcript.personStarted(leg.id, event.utterance);
+        this.utterance++;
         this.personText = '';
         this.personAt = this.now();
         this.armAnswerWait();

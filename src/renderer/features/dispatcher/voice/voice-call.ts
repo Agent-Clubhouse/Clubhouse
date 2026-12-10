@@ -137,7 +137,7 @@ export class VoiceCall {
   private heldEnd: (() => void) | null = null;
   /** Told when a group leg's connection fails here, which only this window sees. */
   private groupLost: (() => void) | null = null;
-  /** Whether a group call's floor sends the microphone here. Always true on a call of its own. */
+  /** Whether a group call sends the microphone here. Always true on a call of its own. */
   private routed = true;
 
   constructor(private readonly deps: VoiceCallDeps) {}

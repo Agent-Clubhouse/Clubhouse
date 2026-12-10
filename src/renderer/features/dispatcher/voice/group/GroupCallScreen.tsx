@@ -53,7 +53,7 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
       onMute={(id, next) => { void groupCall.mute(id, next); }}
       onRemove={(id) => { void groupCall.remove(id); }}
       onInterrupt={() => { void groupCall.interrupt(); }}
-      onAdd={addOn && room ? () => { void groupCall.openAdd(); } : undefined}
+      onAdd={addOn && room ? () => { void groupCall.toggleAdd(); } : undefined}
       addPanel={addPanel}
       approvals={approvals}
       primaryAgent={agent}
