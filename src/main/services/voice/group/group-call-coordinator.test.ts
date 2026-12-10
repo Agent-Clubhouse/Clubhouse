@@ -214,15 +214,21 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(a).not.toBe(b);
   });
 
-  it('speaking to the addressed Dispatcher stops the other one mid-reply', async () => {
+  it('the picked one answers first; the other\'s reply waits; the person speaking stops whoever is heard', async () => {
     const t = setup();
     const { a, b, sa, sb } = await started(t);
     t.call.pickNext(b);
+    // Review of #5408 (MEDIUM 1): the other's reply can't take the floor before the picked one answers.
     t.bridged[0].session.answer('d1', 'Atlas reply', 'final');
-    expect(t.last().audibleId).toBe(a);
-    sb.emit({ type: 'speech_started', utterance: 'u1' });
-    expect(sa.cancels).toBe(1);
     expect(t.last().audibleId).toBeNull();
+    expect(sa.spoken).toEqual([]);
+    t.bridged[1].session.answer('d2', 'Nova reply', 'final');
+    expect(t.last().audibleId).toBe(b);
+    // The person speaks (heard on the scribe, the first leg): the one heard stops.
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(sb.cancels).toBe(1);
+    expect(t.last().audibleId).toBeNull();
+    expect(a).not.toBe(b);
   });
 
   it('a voice heard without the floor is stopped and not kept', async () => {
