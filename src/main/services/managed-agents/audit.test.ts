@@ -115,6 +115,17 @@ describe('managed agents settings audit (D13)', () => {
     ]);
   });
 
+  it('records a delete that failed part way, since the part is gone (#5393)', async () => {
+    const part = await user(() => service.createPart({ name: 'Rules', content: { kind: 'block', content: 'one' } }));
+    // Listed under another key, so the setup write finds no such agent and fails.
+    agents.set('listed-only', { id: 'a1', name: 'ada', color: 'indigo', createdAt: '2026-11-07T00:00:00.000Z', managed: { version: 1, blocks: [part.id], skills: [], mcps: [] } });
+    await expect(user(() => service.deletePart({ id: part.id, expectedRevision: part.revision, mode: 'remove' }))).rejects.toThrow('didn\'t finish');
+    expect((await managedRows()).map((r) => [r.key, r.targetId])).toEqual([
+      ['managed.part.created', part.id],
+      ['managed.part.deleted', part.id],
+    ]);
+  });
+
   it('records template save, push and delete, and the helper settings with their values', async () => {
     const template = await user(() => service.saveTemplate({ name: 'Release', description: 'Ships', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, settings: {} }));
     await user(() => service.pushTemplate(template.id, { setup: { blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] }, settings: {} }, []));
