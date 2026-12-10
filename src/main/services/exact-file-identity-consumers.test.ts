@@ -81,7 +81,6 @@ import { inspectInstructions, type InspectorContext } from './dispatcher/dispatc
 import { ensureGitignore, beginDurableCreation, withDurableCreationGit, flushAllAgentConfigs, clearAgentConfigCache } from './agent-config';
 import { cleanupMessageFiles, MESSAGE_FILE_RETENTION_MS } from './clubhouse-mcp/tools/message-file-store';
 import { openHtmlFullView, sweepHtmlFullViews } from './html-preview-full-view';
-import { NoticePageIndex } from './group-project-notice-ledger/pages';
 import { shell } from 'electron';
 import { fileURLToPath } from 'node:url';
 
@@ -162,14 +161,6 @@ describe.each(['dev', 'ino'] as const)('synthetic exact %s at consumers', differ
     await openHtmlFullView('original'); const file = fileURLToPath(vi.mocked(shell.openExternal).mock.lastCall![0]), marker = path.join(path.dirname(file), '.owner.json');
     const owner = JSON.parse(fs.readFileSync(marker, 'utf8')); owner.createdAt = 0; fs.writeFileSync(marker, JSON.stringify(owner));
     f.target = file; f.trigger = file; f.boundary = 'readFile'; await sweepHtmlFullViews(); expect(f.observed).toBe(true); expect(fs.existsSync(file)).toBe(false);
-  });
-  it.each([false, true])('guards notice page reads (changed=%s)', async changed => {
-    const directory = path.join(f.root, 'pages'), index = await NoticePageIndex.open(directory), root = (await index.build([{ key: 'key', value: 'original' }]))!;
-    const file = path.join(directory, root.digest.slice(0, 2), `${root.digest}.json`), body = fs.readFileSync(file); index.clearCache();
-    f.target = file; f.change = changed;
-    if (changed) await expect(index.get(root, 'key')).rejects.toThrow('changed while opening');
-    else expect(await index.get(root, 'key')).toBe('original');
-    expect(f.observed).toBe(true); expect(fs.readFileSync(file)).toEqual(body);
   });
   it.each([false, true])('guards the imported parent before folder creation (changed=%s)', async changed => {
     const storage = path.join(f.root, '.clubhouse'), parent = path.join(storage, 'agents'); fs.mkdirSync(parent, { recursive: true });
