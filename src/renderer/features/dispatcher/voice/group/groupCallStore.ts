@@ -13,9 +13,10 @@ import { create } from 'zustand';
 import { watchPlaybackDrain, type PlaybackDrainWatch } from '../useAudioLevel';
 import { hostedVoiceCall, localCallOn, useVoiceCallStore, voiceCall } from '../voiceCallStore';
 import {
-  GROUP_SNAPSHOT_STALE_MS, LOCAL_GROUP_HOST_ID, groupBridge as bridge,
-  type GroupConsent, type GroupHosts, type GroupParticipant, type GroupResult, type GroupSnapshot, type GroupStatus,
-} from './group-contract';
+  GROUP_CALL_SNAPSHOT_STALE_MS, GROUP_LOCAL_HOST_ID,
+  type GroupCallConsentRequest, type GroupCallHosts, type GroupCallResult, type GroupCallSnapshot,
+  type GroupParticipantStatus, type GroupParticipantView,
+} from '../../../../../shared/voice-group';
 import { GroupLegSetupError, openGroupLegMedia, type GroupLegMedia } from './group-leg-media';
 import { groupMediaRoutes } from './group-media-route';
 import {
@@ -28,9 +29,9 @@ export const GROUP_NOTICE_MS = 6_000;
 export type GroupAddState =
   | { step: 'closed' }
   /** Who can join; null while it is read. */
-  | { step: 'list'; hosts: GroupHosts | null; error: string | null }
+  | { step: 'list'; hosts: GroupCallHosts | null; error: string | null }
   /** Where the audio would go, before any of it does. */
-  | { step: 'confirm'; consent: GroupConsent; hostId: string; busy: boolean };
+  | { step: 'confirm'; consent: GroupCallConsentRequest; hostId: string; busy: boolean };
 
 export interface GroupNotice {
   id: number;
@@ -40,7 +41,7 @@ export interface GroupNotice {
 export interface GroupCallState {
   add: GroupAddState;
   /** The group call, once the call is one. */
-  snapshot: GroupSnapshot | null;
+  snapshot: GroupCallSnapshot | null;
   /** No snapshot for a while: what is shown may be out of date. */
   stale: boolean;
   notices: GroupNotice[];
@@ -58,7 +59,7 @@ interface Call {
   /** This computer's leg while it still runs on the window's own call; null once it is gone. */
   adoptedId: string | null;
   media: Map<string, GroupLegMedia>;
-  statuses: Map<string, GroupStatus>;
+  statuses: Map<string, GroupParticipantStatus>;
   /** Participants who have been connected: only they can "leave". */
   joined: Set<string>;
   /** Main's notices already shown. */
@@ -74,6 +75,7 @@ let attempt = 0;
 let noticeId = 0;
 const noticeTimers = new Set<ReturnType<typeof setTimeout>>();
 
+const bridge = () => window.clubhouse.voiceGroup;
 const set = useGroupCallStore.setState;
 const get = useGroupCallStore.getState;
 
@@ -94,7 +96,7 @@ async function openAdd(error: string | null = null): Promise<void> {
     const hosts = await bridge().hosts();
     if (mine !== attempt) return;
     // Who is on the call already is never offered again.
-    const here = new Set(get().snapshot?.participants.filter(present).map((p) => p.hostId) ?? [LOCAL_GROUP_HOST_ID]);
+    const here = new Set(get().snapshot?.participants.filter(present).map((p) => p.hostId) ?? [GROUP_LOCAL_HOST_ID]);
     set({
       add: {
         step: 'list',
@@ -112,7 +114,7 @@ async function openAdd(error: string | null = null): Promise<void> {
 }
 
 /** Still part of the call (connected, connecting or inside the grace after a drop). */
-export function present(p: GroupParticipant): boolean {
+export function present(p: GroupParticipantView): boolean {
   return p.status !== 'ended' && p.status !== 'left';
 }
 
@@ -129,7 +131,7 @@ async function pick(hostId: string): Promise<void> {
 }
 
 /** A call into main that never rejects: a thrown one is a plain failure. */
-async function answer<T>(run: () => Promise<GroupResult<T>>): Promise<GroupResult<T>> {
+async function answer<T>(run: () => Promise<GroupCallResult<T>>): Promise<GroupCallResult<T>> {
   try {
     return await run();
   } catch {
@@ -164,7 +166,7 @@ async function confirmAdd(): Promise<void> {
   /** Stopped waiting: the call ended or the panel was closed meanwhile. */
   const abandoned = () => mine !== attempt;
   let media: GroupLegMedia | null = null;
-  let latest: GroupSnapshot | null = null;
+  let latest: GroupCallSnapshot | null = null;
   let offEarly: (() => void) | null = null;
   const giveUp = (error: string | null) => {
     offEarly?.();
@@ -274,14 +276,14 @@ function enter(callId: string, adoptedId: string): void {
 /** A snapshot arrived: it is stale again only after another quiet spell. */
 function heardFrom(c: Call): void {
   if (c.staleTimer !== null) clearTimeout(c.staleTimer);
-  c.staleTimer = setTimeout(() => { if (call === c) set({ stale: true }); }, GROUP_SNAPSHOT_STALE_MS);
+  c.staleTimer = setTimeout(() => { if (call === c) set({ stale: true }); }, GROUP_CALL_SNAPSHOT_STALE_MS);
   if (get().stale) set({ stale: false });
 }
 
-const connected = (status: GroupStatus) => status === 'listening' || status === 'waiting' || status === 'speaking' || status === 'muted';
+const connected = (status: GroupParticipantStatus) => status === 'listening' || status === 'waiting' || status === 'speaking' || status === 'muted';
 
 /** Main's latest picture of the call. */
-function apply(snapshot: GroupSnapshot): void {
+function apply(snapshot: GroupCallSnapshot): void {
   const c = call;
   if (!c || snapshot.callId !== c.callId) return;
   if (snapshot.state === 'ended') {
@@ -289,11 +291,11 @@ function apply(snapshot: GroupSnapshot): void {
     return;
   }
   // An older one never replaces a newer one.
-  if ((snapshot.seq ?? 0) < (get().snapshot?.seq ?? 0)) return;
+  if (snapshot.seq < (get().snapshot?.seq ?? 0)) return;
   heardFrom(c);
   for (const p of snapshot.participants) note(c, p);
   // Main's own notices, for what the statuses didn't already say.
-  for (const n of snapshot.notices ?? []) {
+  for (const n of snapshot.notices) {
     if (c.said.has(n.id)) continue;
     c.said.add(n.id);
     if (!snapshot.participants.some((p) => p.id === n.participantId)) say(n.kind === 'joined' ? joinedWords(n.label) : leftWords(n.label));
@@ -303,7 +305,7 @@ function apply(snapshot: GroupSnapshot): void {
 }
 
 /** What changed for one participant: say so, and let a departed one's media go. */
-function note(c: Call, p: GroupParticipant): void {
+function note(c: Call, p: GroupParticipantView): void {
   const was = c.statuses.get(p.id);
   c.statuses.set(p.id, p.status);
   if (connected(p.status)) {
@@ -362,7 +364,7 @@ function route(): void {
   watchDrain(c, snapshot);
 }
 
-function watchDrain(c: Call, snapshot: GroupSnapshot): void {
+function watchDrain(c: Call, snapshot: GroupCallSnapshot): void {
   const legId = snapshot.audibleId;
   const stream = legId ? streamOf(c, legId) : null;
   const heard = snapshot.transcript.filter((line) => line.participantId === legId).map((line) => line.text).join('\n');
@@ -396,7 +398,7 @@ function finish(message: string | null, tellMain: boolean): void {
 }
 
 /** A control main can refuse: say why. */
-async function control(run: () => Promise<GroupResult<unknown>>): Promise<void> {
+async function control(run: () => Promise<GroupCallResult<unknown>>): Promise<void> {
   const result = await answer(run);
   if (result.ok === false && call) say(refusalWords(result.code));
 }

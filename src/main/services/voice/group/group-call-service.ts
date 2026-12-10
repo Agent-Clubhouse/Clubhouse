@@ -3,8 +3,13 @@
  *
  * - Sources: this computer's Dispatcher, on the voice backend and voice this
  *   computer has selected, offered only while the Dispatcher is on and that
- *   backend's disclosure has been accepted. A paired computer's Dispatcher
- *   (a remote leg over the voice broker) comes in a later slice.
+ *   backend's disclosure has been accepted; and each paired computer's
+ *   Dispatcher whose catalog said, at the last hosts() read, that it would
+ *   take a group leg (group-remote-leg.ts). That computer checks again at the
+ *   start, with its own switches.
+ * - Add: the live 1:1 call with this computer's Dispatcher is handed over in
+ *   place (voice-session-service handOverVoiceSession), only after the new leg
+ *   has answered.
  * - Bridge: the existing Dispatcher bridge, run on the leg's gated session.
  *   A group leg never gets a consent arbiter (no spoken approvals), an end-call
  *   handler or the call log: approvals stay taps on host-backed cards, and the
@@ -12,7 +17,14 @@
  * - Admission: the one voice call slot (shared with single calls, voice samples
  *   and paired-device calls). A voice sample still playing is stopped first.
  */
+import {
+  GROUP_LOCAL_HOST_ID, groupPeerHostId, type GroupCallHosts, type GroupCallUnavailable, type GroupCallUnavailableReason,
+} from '../../../../shared/voice-group';
+import type { RemoteVoiceAvailabilityResult, RemoteVoiceErrorCode, RemoteVoiceEvent, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
+import type { VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
 import type { VoiceBackendSession } from '../backend';
+import { redactLiveText } from '../live-redaction';
+import { handOverVoiceSession, handoverTurns, handoverableVoiceSessionId } from '../voice-handover';
 import { createDispatcherPort } from '../dispatcher-port';
 import { VoiceDispatcherBridge } from '../dispatcher-bridge';
 import { isVoiceDisclosureAccepted } from '../disclosure';
@@ -20,13 +32,121 @@ import { disclosureContextForBackend, selectedVoice, selectedVoiceBackend } from
 import { isOtherVoiceBusy } from '../voice-busy';
 import { voiceInstructions } from '../voice-instructions';
 import { stopVoiceSample } from '../voice-preview';
+import { appLog } from '../../log-service';
 import { reserveVoiceCall } from '../voice-reservation';
 import { GroupCallCoordinator, type GroupCallDeps, type GroupLegBridge } from './group-call-coordinator';
 import { isVoiceGroupCallsEnabled } from './group-call-flag';
 import { localLegSource, type GroupLegSource } from './group-leg';
+import { remoteCandidate, remoteLegSource, unavailableReasonOf, type RemoteLegPort } from './group-remote-leg';
 
 /** This computer, as a group call host. */
-export const LOCAL_GROUP_HOST_ID = 'this-computer';
+export const LOCAL_GROUP_HOST_ID = GROUP_LOCAL_HOST_ID;
+
+/**
+ * The paired-call transport, as group calls use it: the one paired-call
+ * caller (shared with windows), the owner its group legs go under, and the
+ * paired computers. Set by the IPC layer at registration; tests stand in.
+ */
+export interface GroupRemoteTransport {
+  start(owner: number, machine: string, offerSdp: string, resumeOf: undefined, group: VoiceBrokerGroupStart): Promise<RemoteVoiceStartResult>;
+  stop(owner: number, sessionId: string): Promise<void>;
+  availability(machine: string, capabilities: readonly ('provider_reason' | 'group_call')[]): Promise<RemoteVoiceAvailabilityResult>;
+  onEvent(listener: (owner: number, machine: string, event: RemoteVoiceEvent) => void): () => void;
+  owner: number;
+  /** Paired computers: machine key, the name the person gave it, and whether it can be reached now. */
+  computers(): Array<{ machine: string; label: string; state: 'connected' | 'offline' | 'unpaired' }>;
+}
+
+let remoteTransport: (() => Promise<GroupRemoteTransport>) | null = null;
+let remotePortMade: { transport: GroupRemoteTransport; port: RemoteLegPort } | null = null;
+/** Paired computers' sources, from the last hosts() read: only those that said they'd take a group leg. */
+let remoteSources: GroupLegSource[] = [];
+
+export function setGroupRemoteTransport(provider: (() => Promise<GroupRemoteTransport>) | null): void {
+  remoteTransport = provider;
+  remotePortMade = null;
+  remoteSources = [];
+}
+
+function portFor(transport: GroupRemoteTransport): RemoteLegPort {
+  if (remotePortMade?.transport === transport) return remotePortMade.port;
+  const port: RemoteLegPort = {
+    start: (machine, offerSdp, group) => transport.start(transport.owner, machine, offerSdp, undefined, group),
+    stop: (sessionId) => transport.stop(transport.owner, sessionId),
+    onEvent: (listener) => transport.onEvent((owner, machine, event) => { if (owner === transport.owner) listener(machine, event); }),
+  };
+  remotePortMade = { transport, port };
+  return port;
+}
+
+/** The Add list's reason for a paired computer whose catalog couldn't be read. */
+function unreadableReason(code: RemoteVoiceErrorCode): GroupCallUnavailableReason {
+  switch (code) {
+    case 'not_paired': return 'not_paired';
+    case 'not_allowed': return 'not_allowed';
+    case 'bad_answer': return 'host_outdated';
+    case 'off': return 'voice_not_configured';
+    default: return 'host_offline';
+  }
+}
+
+/**
+ * Who can be added now, and who can't and why: this computer's Dispatcher and
+ * every paired computer's, each read fresh. Paired computers that would take
+ * a group leg become the sources prepare/prepareAdd pick from.
+ */
+export async function groupCallHosts(): Promise<GroupCallHosts> {
+  const coordinator = groupCallCoordinator();
+  if (!isVoiceGroupCallsEnabled()) { remoteSources = []; return { eligible: [], unavailable: [] }; }
+  const inCall = coordinator.hostsInCall();
+  // The live 1:1 call's Dispatcher is this computer's: it is on the call already.
+  if (!coordinator.active && handoverableVoiceSessionId() !== null) inCall.add(GROUP_LOCAL_HOST_ID);
+  const eligible: GroupCallHosts['eligible'] = [];
+  const unavailable: GroupCallUnavailable[] = [];
+  const local = localSources()[0];
+  if (local && inCall.has(GROUP_LOCAL_HOST_ID)) unavailable.push({ hostId: GROUP_LOCAL_HOST_ID, label: local.candidate.label, reason: 'already_in_call' });
+  else if (local) eligible.push({ ...local.candidate });
+  else unavailable.push({ hostId: GROUP_LOCAL_HOST_ID, label: localLabel(), reason: inCall.has(GROUP_LOCAL_HOST_ID) ? 'already_in_call' : 'voice_not_configured' });
+
+  const transport = remoteTransport ? await remoteTransport().catch((err: unknown): null => {
+    // telemetry-exempt: logged by kind; with no transport, only this computer's Dispatcher is listed.
+    appLog('voice:group', 'warn', 'group call hosts: paired computers unreadable', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    return null;
+  }) : null;
+  const found: GroupLegSource[] = [];
+  if (transport) {
+    const port = portFor(transport);
+    const rows = await Promise.all(transport.computers().map(async (computer) => {
+      const hostId = groupPeerHostId(computer.machine);
+      if (inCall.has(hostId)) return { unavailable: { hostId, label: computer.label, reason: 'already_in_call' as const } };
+      if (computer.state === 'unpaired') return { unavailable: { hostId, label: computer.label, reason: 'not_paired' as const } };
+      if (computer.state === 'offline') return { unavailable: { hostId, label: computer.label, reason: 'host_offline' as const } };
+      const read = await transport.availability(computer.machine, ['provider_reason', 'group_call']).catch((err: unknown): RemoteVoiceAvailabilityResult => {
+        // telemetry-exempt: logged by kind; the computer is listed as offline.
+        appLog('voice:group', 'warn', 'group call hosts: a catalog read failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+        return { ok: false, code: 'unreachable' };
+      });
+      if (read.ok === false) return { unavailable: { hostId, label: computer.label, reason: unreadableReason(read.code) } };
+      const reason = unavailableReasonOf(read.group);
+      if (reason || !read.group) return { unavailable: { hostId, label: read.group?.label ?? computer.label, reason: reason ?? 'host_outdated' } };
+      return { source: remoteLegSource(computer.machine, remoteCandidate(computer.machine, computer.label, read.group), port) };
+    }));
+    for (const row of rows) {
+      if ('source' in row && row.source) { found.push(row.source); eligible.push({ ...row.source.candidate }); } else if ('unavailable' in row && row.unavailable) unavailable.push(row.unavailable);
+    }
+  }
+  remoteSources = found;
+  return { eligible, unavailable };
+}
+
+function localLabel(): string {
+  try {
+    return createDispatcherPort().displayName() || 'This computer';
+  } catch {
+    // telemetry-exempt: a label only; the Dispatcher being off is the reason shown.
+    return 'This computer';
+  }
+}
 
 function localSources(): GroupLegSource[] {
   const port = createDispatcherPort();
@@ -56,11 +176,18 @@ function localBridge(session: VoiceBackendSession): GroupLegBridge {
 export function productionGroupCallDeps(): GroupCallDeps {
   return {
     isEnabled: isVoiceGroupCallsEnabled,
-    sources: localSources,
-    bridge: (leg, session) => {
-      if (leg.hostId !== LOCAL_GROUP_HOST_ID) throw new Error('remote legs are not wired yet');
-      return localBridge(session);
+    sources: () => [...localSources(), ...remoteSources],
+    // A paired computer's leg runs its own Dispatcher bridge there: nothing runs here for it.
+    bridge: (leg, session) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localBridge(session) : { stop: async (): Promise<void> => undefined }),
+    upgradable: () => {
+      const sessionId = handoverableVoiceSessionId();
+      return sessionId === null ? null : { sessionId, turns: () => handoverTurns(sessionId) };
     },
+    adopt: async (sessionId) => {
+      const handed = await handOverVoiceSession(sessionId);
+      return handed ? { session: handed.session, turns: handed.turns, release: handed.release } : null;
+    },
+    redact: (text) => redactLiveText(text),
     reserve: () => (isOtherVoiceBusy() ? null : reserveVoiceCall()),
     // A call ends any voice test first, and opens nothing until it has drained: never two billed sessions at once.
     drainBeforeOpen: () => stopVoiceSample(),
@@ -84,4 +211,6 @@ export async function onGroupCallSettingsChanged(): Promise<void> {
 export function _setGroupCallDepsForTesting(deps?: GroupCallDeps): void {
   depsOverride = deps;
   coordinator = null;
+  remoteSources = [];
+  remotePortMade = null;
 }

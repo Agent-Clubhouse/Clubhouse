@@ -100,7 +100,8 @@ describe('group call service', () => {
 
   it('INFO 1: runs the real bridge with no consent arbiter, end-call handler or call log', async () => {
     await start();
-    expect(backend.last.settings).toMatchObject({ voice: 'gpt-live-voice-b', instructions: 'rules for Atlas' });
+    // This host's own instructions, then the group call rules (group-instructions.ts).
+    expect(backend.last.settings).toMatchObject({ voice: 'gpt-live-voice-b', instructions: expect.stringMatching(/^rules for Atlas\nThis is a group call/) });
     expect(h.bridgeOptions).toHaveLength(1);
     const options = h.bridgeOptions[0] as Record<string, unknown>;
     expect(Object.keys(options).sort()).toEqual(['supportsAnnounce', 'supportsCancelSpeech']);

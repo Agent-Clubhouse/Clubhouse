@@ -2217,3 +2217,111 @@ describe('hanging up by voice: the goodbye plays before the call ends (#5254)', 
     expect(endings(env).map((e) => e.event)).toEqual([{ type: 'voice.ending', sessionId }]);
   });
 });
+
+describe('a group call leg for another computer (#5189, voice-group-v1 §4)', () => {
+  const group = (extra: Record<string, unknown> = {}) => ({ group: { version: 1, callId: 'call-1', ...extra } });
+
+  it('refuses group_calls_off before any session while this computer\'s group calls are off; a 1:1 call still starts', async () => {
+    const env = setup({ groupCallsAllowed: () => false });
+    const refused = await env.broker.start(PHONE, startBody(group()));
+    expect(refused).toEqual({ status: 409, body: { code: 'group_calls_off', message: VOICE_BROKER_REFUSAL_TEXT.group_calls_off } });
+    expect(env.create).not.toHaveBeenCalled();
+    expect(env.reservation.call).toBe(false);
+    await okStart(env);
+    expect(env.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a malformed group field as bad_request', async () => {
+    const env = setup({ groupCallsAllowed: () => true });
+    for (const bad of [
+      { group: { version: 1 } },
+      { group: { version: 2, callId: 'c' } },
+      { group: { version: 1, callId: 'bad id/with slash' } },
+      { group: { version: 1, callId: 'c', catchUp: 'x'.repeat(2_001) } },
+      { group: { version: 1, callId: 'c', extra: true } },
+      { group: 'yes' },
+    ]) {
+      expect((await env.broker.start(PHONE, startBody(bad))).body).toMatchObject({ code: 'bad_request' });
+    }
+    expect(env.create).not.toHaveBeenCalled();
+  });
+
+  it('starts with the catch-up as fenced background, keeps no call log and asks for no greeting', async () => {
+    const sessions: FakeVoiceSession[] = [];
+    const create = vi.fn(async (_media: unknown, _settings: { instructions: string }) => {
+      const s = new FakeVoiceSession(`live_${sessions.length + 1}`);
+      sessions.push(s);
+      return s;
+    });
+    const env = setup({ groupCallsAllowed: () => true, backend: fakeVoiceBackend(create, FAKE_OPENING_PROMPT_VOICE_INFO) });
+    const res = await env.broker.start(PHONE, startBody(group({ catchUp: 'Person: is the build green?' })));
+    expect(res.status).toBe(200);
+    const instructions = create.mock.calls[0][1].instructions;
+    expect(instructions).toContain('This is a group call');
+    expect(instructions).toContain('<catch-up>\nPerson: is the build green?\n</catch-up>');
+    expect(instructions).toMatch(/background only/);
+    expect(sessions[0].startPrompts).toEqual([]);
+    const sessionId = (res.body as { sessionId: string }).sessionId;
+    sessions[0].emit({ type: 'transcript', speaker: 'voice', delta: 'Nova here.' });
+    await flush();
+    // Words still go to the hosting computer, which keeps the one transcript; nothing is logged here.
+    expect(env.events.map((e) => e.event)).toContainEqual({ type: 'voice.transcript', sessionId, speaker: 'voice', delta: 'Nova here.' });
+    await env.broker.hangUp(PHONE, { sessionId });
+    await flush();
+    expect(env.callLog.log.begin).not.toHaveBeenCalled();
+    expect(env.callLog.log.append).not.toHaveBeenCalled();
+    expect(env.callLog.log.finish).not.toHaveBeenCalled();
+    expect(env.events.some((e) => e.event.type === 'voice.summary_ready')).toBe(false);
+  });
+
+  it('a group leg can\'t hang up by voice: its bridge gets no spoken hang-up', async () => {
+    const endCalls: Array<(id: string, request: string) => boolean | string> = [];
+    const env = setup({
+      groupCallsAllowed: () => true,
+      createBridge: (_s, _p, _b, endCall) => { endCalls.push(endCall); return { stop: async () => undefined }; },
+    });
+    await env.broker.start(PHONE, startBody(group()));
+    expect(endCalls[0]('d1', 'hang up')).toBe(false);
+  });
+
+  it('ends a live group leg when group calls are turned off here, and leaves a 1:1 call alone', async () => {
+    let on = true;
+    const env = setup({ groupCallsAllowed: () => on });
+    const res = await env.broker.start(PHONE, startBody(group()));
+    expect(res.status).toBe(200);
+    on = false;
+    await env.broker.recheck();
+    expect(env.events.map((e) => e.event)).toContainEqual({ type: 'voice.ended', sessionId: (res.body as { sessionId: string }).sessionId, reason: 'revoked' });
+    const one = await okStart(env);
+    await env.broker.recheck();
+    expect(env.broker.liveSessionIds()).toEqual([one.sessionId]);
+  });
+
+  it('a resume keeps what the call was: a group leg only as a group leg', async () => {
+    const env = setup({ groupCallsAllowed: () => true });
+    const res = await env.broker.start(PHONE, startBody(group()));
+    const sessionId = (res.body as { sessionId: string }).sessionId;
+    env.sessions[0].end('connection_lost');
+    await flush();
+    expect((await env.broker.start(PHONE, startBody({ resumeOf: sessionId }))).body).toMatchObject({ code: 'session_gone' });
+    expect((await env.broker.start(PHONE, startBody({ resumeOf: sessionId, ...group() }))).status).toBe(200);
+  });
+
+  it('the catalog adds the group block only for a caller that asks, with this host\'s label, provider and voice', () => {
+    const env = setup({ groupCallsAllowed: () => true, voiceEnabled: () => true, dispatcherName: () => 'Nova' });
+    expect((env.broker.availability(PHONE).body as { group?: unknown }).group).toBeUndefined();
+    const group = (env.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: Record<string, unknown> }).group;
+    expect(group).toMatchObject({ version: 1, enabled: true, reasons: [], label: 'Nova', requiresDataChannel: false });
+    expect(typeof group.providerId).toBe('string');
+    expect(typeof group.voiceLabel).toBe('string');
+  });
+
+  it('the catalog says why a group leg would be refused', () => {
+    const off = setup({ groupCallsAllowed: () => false, voiceEnabled: () => true });
+    expect((off.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: { enabled: boolean; reasons: string[] } }).group)
+      .toMatchObject({ enabled: false, reasons: ['group_calls_off'] });
+    const noCalls = setup({ groupCallsAllowed: () => true });
+    noCalls.flags.voice = false;
+    expect((noCalls.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: { reasons: string[] } }).group.reasons).toContain('voice_calls_off');
+  });
+});

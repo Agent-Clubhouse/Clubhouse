@@ -1113,6 +1113,10 @@ export function createBridgeMock() {
       endAll: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),
       getSnapshot: async () => null,
       onSnapshot: () => () => {},
+      hosts: async () => ({ eligible: [], unavailable: [] }),
+      prepareAdd: async () => ({ ok: false as const, code: 'off' as const, message: 'Group voice calls are off.' }),
+      add: async () => ({ ok: false as const, code: 'off' as const, message: 'Group voice calls are off.' }),
+      legMediaLost: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),
     },
     goobers: {
       getState: async () => null,

@@ -13,7 +13,11 @@ vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/voice/mic-token', () => ({ grantMicToken: vi.fn() }));
 
 const h = vi.hoisted(() => ({ coordinator: null as unknown }));
-vi.mock('../services/voice/group/group-call-service', () => ({ groupCallCoordinator: () => h.coordinator }));
+vi.mock('../services/voice/group/group-call-service', () => ({
+  groupCallCoordinator: () => h.coordinator,
+  groupCallHosts: async () => ({ eligible: [], unavailable: [] }),
+  setGroupRemoteTransport: vi.fn(),
+}));
 
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
@@ -292,5 +296,104 @@ describe('review of #5345: ownership moves only on admission', () => {
     expect(JSON.stringify(sentToOther)).not.toContain('owner-only words');
     // The previous owner still owns its (ended) call, whose words are gone.
     expect(JSON.stringify(await call(IPC.VOICE_GROUP.GET_SNAPSHOT, event))).not.toContain('owner-only words');
+  });
+});
+
+describe('Add over IPC (#5189): a live 1:1 call becomes a group call', () => {
+  async function upgradeSetup(answer: { ok: true; sessionId: string; answerSdp: string; expiresAt: string } | { ok: false; code: 'group_calls_off' }) {
+    const { remoteLegSource, remoteCandidate } = await import('../services/voice/group/group-remote-leg');
+    const oneToOne = await backend.create(fakeOffer('one'), { instructions: '1:1', idleTimeoutS: 60, voice: 'gpt-live-voice-a' });
+    await oneToOne.attach();
+    const port = {
+      start: vi.fn(async () => answer),
+      stop: vi.fn(async () => undefined),
+      onEvent: () => () => undefined,
+    };
+    const peer = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', {
+      version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+      voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false,
+    }), port);
+    const adopt = vi.fn(async () => ({ session: oneToOne, turns: [], release: vi.fn() }));
+    coordinator = new GroupCallCoordinator({
+      isEnabled: () => enabled,
+      sources: () => [localLegSource(backend, { hostId: 'this-computer', label: 'Atlas', instructions: () => 'rules', voice: () => 'gpt-live-voice-a' }), peer],
+      bridge: () => ({ stop: async () => undefined }),
+      upgradable: () => ({ sessionId: oneToOne.id, turns: () => [] }),
+      adopt,
+      setTimer: () => 0,
+      clearTimer: () => undefined,
+    });
+    h.coordinator = coordinator;
+    const event = createMockHostEvent({ id: 41 });
+    const sent: unknown[] = [];
+    (event.sender as unknown as { send: (c: string, p: unknown) => void }).send = (c, p) => { if (c === IPC.VOICE_GROUP.SNAPSHOT) sent.push(p); };
+    return { event, sent, adopt, oneToOne, port };
+  }
+
+  it('prepareAdd then add: the 1:1 leg is adopted, the window owns the call, and snapshots start after the answer', async () => {
+    const t = await upgradeSetup({ ok: true, sessionId: 'vb_1', answerSdp: 'v=0 remote', expiresAt: '2030-01-01T00:00:00Z' });
+    const consent = await call(IPC.VOICE_GROUP.PREPARE_ADD, t.event, 'peer:laptop-fp') as { ok: true; value: { id: string; upgradeOf: string } };
+    expect(consent).toMatchObject({ ok: true, value: { upgradeOf: t.oneToOne.id } });
+    expect(t.sent).toEqual([]);
+    const added = await call(IPC.VOICE_GROUP.ADD, t.event, consent.value.id, fakeOffer('peer')) as { ok: true; value: { callId: string; legs: unknown[] } };
+    expect(added).toMatchObject({ ok: true, value: { callId: t.oneToOne.id } });
+    expect(added.value.legs).toEqual([
+      { id: `${t.oneToOne.id}-1`, hostId: 'this-computer', adopted: true },
+      { id: `${t.oneToOne.id}-2`, hostId: 'peer:laptop-fp', answerSdp: 'v=0 remote' },
+    ]);
+    expect(t.sent.at(-1)).toMatchObject({ state: 'active', callId: t.oneToOne.id });
+    // Another window can't control it.
+    expect(await call(IPC.VOICE_GROUP.END_ALL, createMockHostEvent({ id: 99 }))).toMatchObject({ ok: false, code: 'not_owner' });
+    expect(await call(IPC.VOICE_GROUP.LEG_MEDIA_LOST, t.event, `${t.oneToOne.id}-2`)).toEqual({ ok: true, value: null });
+    expect(coordinator.snapshot()!.participants[1].status).toBe('paused');
+  });
+
+  it('a refused add answers its code, changes nothing and sends no snapshot', async () => {
+    const t = await upgradeSetup({ ok: false, code: 'group_calls_off' });
+    const consent = await call(IPC.VOICE_GROUP.PREPARE_ADD, t.event, 'peer:laptop-fp') as { ok: true; value: { id: string } };
+    expect(await call(IPC.VOICE_GROUP.ADD, t.event, consent.value.id, fakeOffer('peer'))).toMatchObject({ ok: false, code: 'group_calls_off' });
+    expect(t.adopt).not.toHaveBeenCalled();
+    expect(t.oneToOne.isClosed).toBe(false);
+    expect(t.sent).toEqual([]);
+    expect(coordinator.active).toBe(false);
+  });
+
+  it('add refuses another window\'s confirmation', async () => {
+    const t = await upgradeSetup({ ok: true, sessionId: 'vb_1', answerSdp: 'v=0 remote', expiresAt: '2030-01-01T00:00:00Z' });
+    const consent = await call(IPC.VOICE_GROUP.PREPARE_ADD, t.event, 'peer:laptop-fp') as { ok: true; value: { id: string } };
+    expect(await call(IPC.VOICE_GROUP.ADD, createMockHostEvent({ id: 99 }), consent.value.id, fakeOffer('peer'))).toMatchObject({ ok: false, code: 'no_consent' });
+    expect(t.port.start).not.toHaveBeenCalled();
+  });
+});
+
+describe('Add over IPC: the adopted 1:1 call\'s data port', () => {
+  it('goes to the adopted leg and closes when the group call ends', async () => {
+    const { noteHandedOverDataPort } = await import('./voice-group-handlers');
+    const { createVoiceDataPort } = await import('../services/voice/voice-data-port');
+    const event = createMockHostEvent({ id: 41 });
+    const { portId } = createVoiceDataPort({ senderId: 41, windowId: 0, isDestroyed: () => false, sendFrame: () => undefined, sendClose: () => undefined });
+    const oneToOne = await backend.create(fakeOffer('one'), { instructions: '1:1', idleTimeoutS: 60, voice: 'gpt-live-voice-a' });
+    await oneToOne.attach();
+    const { remoteLegSource, remoteCandidate } = await import('../services/voice/group/group-remote-leg');
+    const peer = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', {
+      version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+      voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false,
+    }), { start: async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 r', expiresAt: '2030-01-01T00:00:00Z' }), stop: async () => undefined, onEvent: () => () => undefined });
+    coordinator = new GroupCallCoordinator({
+      isEnabled: () => true,
+      sources: () => [localLegSource(backend, { hostId: 'this-computer', label: 'Atlas', instructions: () => 'r', voice: () => 'gpt-live-voice-a' }), peer],
+      bridge: () => ({ stop: async () => undefined }),
+      upgradable: () => ({ sessionId: oneToOne.id, turns: () => [] }),
+      // As voice-handlers does on the hand-over: the 1:1 window passes its port on.
+      adopt: async (id) => { noteHandedOverDataPort(id, portId); return { session: oneToOne, turns: [], release: () => undefined }; },
+      setTimer: () => 0,
+      clearTimer: () => undefined,
+    });
+    h.coordinator = coordinator;
+    const consent = await call(IPC.VOICE_GROUP.PREPARE_ADD, event, 'peer:laptop-fp') as { ok: true; value: { id: string } };
+    expect(await call(IPC.VOICE_GROUP.ADD, event, consent.value.id, fakeOffer('peer'))).toMatchObject({ ok: true });
+    expect(hasActiveVoiceDataPort(portId)).toBe(true);
+    expect(await call(IPC.VOICE_GROUP.END_ALL, event)).toEqual({ ok: true, value: null });
+    expect(hasActiveVoiceDataPort(portId)).toBe(false);
   });
 });

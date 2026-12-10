@@ -140,8 +140,9 @@ describe('mixed providers, one leg each', () => {
   it('each leg is its host\'s own backend with its own voice and instructions, bridged separately', async () => {
     const t = setup();
     const { result, sa, sb } = await started(t);
-    expect(sa.settings).toMatchObject({ voice: 'azure-voice-live-voice-b', instructions: 'atlas rules' });
-    expect(sb.settings).toMatchObject({ voice: 'gpt-live-voice-a', instructions: 'nova rules' });
+    // Each host's own instructions, then the group call rules (group-instructions.ts).
+    expect(sa.settings).toMatchObject({ voice: 'azure-voice-live-voice-b', instructions: expect.stringMatching(/^atlas rules\nThis is a group call/) });
+    expect(sb.settings).toMatchObject({ voice: 'gpt-live-voice-a', instructions: expect.stringMatching(/^nova rules\nThis is a group call/) });
     expect(sa.media.offerSdp).toBe('v=0 offer desk');
     expect(sb.media.offerSdp).toBe('v=0 offer laptop');
     expect(result.legs.map((l) => l.answerSdp)).toEqual([sa.answerSdp, sb.answerSdp]);

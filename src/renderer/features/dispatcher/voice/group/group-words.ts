@@ -2,8 +2,7 @@
  * What a group call says to the person (#5189). Fixed words chosen here from
  * main's fixed codes: no provider or system error text is ever shown.
  */
-import type { GroupCallEndReason } from '../../../../../shared/voice-group';
-import type { GroupErrorCode, GroupStatus, GroupUnavailableReason } from './group-contract';
+import type { GroupCallEndReason, GroupCallErrorCode, GroupCallUnavailableReason, GroupParticipantStatus } from '../../../../../shared/voice-group';
 import type { GroupLegSetupFailure } from './group-leg-media';
 
 export const NOBODY_TO_ADD = 'No one can be added right now. A Dispatcher can join when its computer is paired, has group voice calls turned on and has voice set up.';
@@ -18,7 +17,7 @@ export const ADD_SETUP_FAILED: Record<GroupLegSetupFailure, string> = {
 export const ADD_UNSAFE_ENDED = "Adding them didn't work, so the call was ended.";
 export const CALL_NOT_UPDATING = "The call's status isn't updating.";
 
-const REFUSED: Record<GroupErrorCode, string> = {
+const REFUSED: Record<GroupCallErrorCode, string> = {
   off: 'Group voice calls are turned off in Experimental settings.',
   busy: 'Voice is busy with something else. Try again in a moment.',
   too_many: 'A group call has at most two Dispatchers.',
@@ -39,12 +38,12 @@ const REFUSED: Record<GroupErrorCode, string> = {
   not_upgradable: "This call can't take another Dispatcher.",
 };
 
-export function refusalWords(code: GroupErrorCode): string {
+export function refusalWords(code: GroupCallErrorCode): string {
   return REFUSED[code] ?? REFUSED.failed;
 }
 
 /** Why a listed computer can't be added. */
-export const UNAVAILABLE_WORDS: Record<Exclude<GroupUnavailableReason, 'already_in_call'>, string> = {
+export const UNAVAILABLE_WORDS: Record<Exclude<GroupCallUnavailableReason, 'already_in_call'>, string> = {
   host_offline: 'Offline',
   not_paired: 'Not paired',
   group_calls_off: 'Group voice calls are off there',
@@ -56,7 +55,7 @@ export const UNAVAILABLE_WORDS: Record<Exclude<GroupUnavailableReason, 'already_
   busy: 'Busy with another call',
 };
 
-export const STATUS_WORDS: Record<GroupStatus, string> = {
+export const STATUS_WORDS: Record<GroupParticipantStatus, string> = {
   connecting: 'Connecting',
   listening: 'Listening to you',
   waiting: 'Waiting',

@@ -19,6 +19,7 @@ import type { GroupCallCandidate } from '../../../../shared/voice-group';
 import type {
   VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
 } from '../backend';
+import { groupLegInstructions } from './group-instructions';
 
 /**
  * A VoiceEvent, plus the per-leg utterance id a backend may name the person's
@@ -26,9 +27,19 @@ import type {
  */
 export type GroupLegEvent = VoiceEvent & { utterance?: string };
 
+/** What a leg is opened with besides its media. */
+export interface GroupLegOpenOptions {
+  /** The group call's id on this computer. */
+  callId: string;
+  /** For a leg joining a call in progress: what was said so far, as background only. Redacted. */
+  catchUp?: string;
+}
+
 /** Where a leg's sessions come from: one host's own voice backend and settings. */
 export interface GroupLegSource {
   readonly candidate: GroupCallCandidate;
+  /** A paired computer's leg: its Dispatcher bridge runs on that computer, not here. */
+  readonly remote?: boolean;
   readonly supportsCancelSpeech: boolean;
   readonly supportsAnnounce: boolean;
   /**
@@ -38,7 +49,7 @@ export interface GroupLegSource {
    */
   readonly requiresDataChannel: boolean;
   /** Make a fresh session for this leg. Each (re)join gets its own. */
-  open(media: VoiceMediaOffer): Promise<VoiceBackendSession>;
+  open(media: VoiceMediaOffer, options: GroupLegOpenOptions): Promise<VoiceBackendSession>;
 }
 
 /** Builds a leg's settings: the host's instructions and its configured voice. */
@@ -68,13 +79,15 @@ export function localLegSource(backend: VoiceBackend, settings: LocalLegSettings
       voice,
       voiceLabel: info.voices.find((v) => v.id === voice)?.label ?? voice,
       activePerMin: info.activePerMin,
+      requiresDataChannel: info.requiresDataChannel === true,
+      phoneJoinable: info.requiresDataChannel !== true,
     },
     supportsCancelSpeech: info.supportsCancelSpeech === true,
     supportsAnnounce: info.supportsAnnounce,
     requiresDataChannel: info.requiresDataChannel === true,
-    open: (media) => {
+    open: (media, options) => {
       const sessionSettings: VoiceSessionSettings = {
-        instructions: settings.instructions(),
+        instructions: `${settings.instructions()}\n${groupLegInstructions(options.catchUp)}`,
         idleTimeoutS: info.standbyAfterS,
         voice,
       };

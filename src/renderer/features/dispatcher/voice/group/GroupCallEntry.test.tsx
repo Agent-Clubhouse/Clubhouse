@@ -16,7 +16,7 @@ import { VoiceCallButton } from '../VoiceCallButton';
 import { VoiceCallPill } from '../VoiceCallPill';
 import { resetVoiceCallStoreForTests, useVoiceCallStore } from '../voiceCallStore';
 import { FAKE_ANSWER, FakePeer, FakeStream } from '../__tests__/voice-fakes';
-import type { GroupCandidate, GroupHosts, GroupSnapshot, GroupStatus } from './group-contract';
+import type { GroupCallCandidate, GroupCallHosts, GroupCallSnapshot, GroupParticipantStatus } from '../../../../../shared/voice-group';
 import { resetGroupCallStoreForTests } from './groupCallStore';
 
 const CHAT = 'disp_chat';
@@ -25,18 +25,18 @@ const peers: FakePeer[] = [];
 let flags: Record<string, boolean>;
 const flagListeners = new Set<(enabled: boolean) => void>();
 const ended = new Set<(e: VoiceSessionEnded) => void>();
-const snapshots = new Set<(s: GroupSnapshot) => void>();
+const snapshots = new Set<(s: GroupCallSnapshot) => void>();
 
-const candidate = (over: Partial<GroupCandidate>): GroupCandidate => ({
+const candidate = (over: Partial<GroupCallCandidate>): GroupCallCandidate => ({
   hostId: 'peer:laptop', label: 'Nova', computerLabel: 'Laptop', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
   voice: 'marin', voiceLabel: 'Marin', activePerMin: 0.12, requiresDataChannel: false, phoneJoinable: true, ...over,
 });
 const ATLAS = candidate({ hostId: 'this-computer', label: 'Atlas', computerLabel: undefined, audioRecipient: 'Microsoft Azure', providerLabel: 'Azure Voice Live', voiceLabel: 'Ava', activePerMin: null });
 const NOVA = candidate({});
 
-let hostList: GroupHosts;
+let hostList: GroupCallHosts;
 
-function snapshot(seq: number, nova: GroupStatus = 'waiting', over: Partial<GroupSnapshot> = {}): GroupSnapshot {
+function snapshot(seq: number, nova: GroupParticipantStatus = 'waiting', over: Partial<GroupCallSnapshot> = {}): GroupCallSnapshot {
   return {
     callId: 'live_1',
     seq,
@@ -53,7 +53,7 @@ function snapshot(seq: number, nova: GroupStatus = 'waiting', over: Partial<Grou
     ...over,
   };
 }
-const push = (s: GroupSnapshot) => act(() => { for (const l of [...snapshots]) l(s); });
+const push = (s: GroupCallSnapshot) => act(() => { for (const l of [...snapshots]) l(s); });
 
 const bridge = {
   hosts: vi.fn(async () => hostList),
@@ -69,8 +69,8 @@ const bridge = {
   mute: vi.fn(async () => ({ ok: true, value: null })),
   endLeg: vi.fn(async () => ({ ok: true, value: null })),
   endAll: vi.fn(async () => ({ ok: true, value: null })),
-  getSnapshot: vi.fn(async (): Promise<GroupSnapshot | null> => snapshot(1)),
-  onSnapshot: (l: (s: GroupSnapshot) => void) => { snapshots.add(l); return () => { snapshots.delete(l); }; },
+  getSnapshot: vi.fn(async (): Promise<GroupCallSnapshot | null> => snapshot(1)),
+  onSnapshot: (l: (s: GroupCallSnapshot) => void) => { snapshots.add(l); return () => { snapshots.delete(l); }; },
 };
 
 const getUserMedia = vi.fn(async () => { const s = new FakeStream(); streams.push(s); return s; });

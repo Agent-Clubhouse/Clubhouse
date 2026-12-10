@@ -1,0 +1,374 @@
+/**
+ * Group voice calls (#5189): remote legs to a paired computer's Dispatcher,
+ * the in-place Add that turns a live 1:1 call into a group call, the leave
+ * grace, notices, seq and keepalive. Scripted backends and a fake paired-call
+ * transport only: no network, audio or paid session.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_SNAPSHOT_KEEPALIVE_MS, GROUP_LOCAL_HOST_ID,
+  type GroupCallSnapshot,
+} from '../../../../shared/voice-group';
+import type { VoiceBrokerGroupAvailability, VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
+import type { RemoteVoiceEvent, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
+import type { VoiceTranscriptTurn } from '../../../../shared/voice';
+import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
+import { GroupCallCoordinator, type GroupAdopted, type GroupCallDeps } from './group-call-coordinator';
+import { localLegSource, type GroupLegSource } from './group-leg';
+import { RemoteLegSession, groupCodeForRemote, remoteCandidate, remoteLegSource, unavailableReasonOf, type RemoteLegPort } from './group-remote-leg';
+
+const PEER = 'peer:laptop-fp';
+
+function groupBlock(overrides: Partial<VoiceBrokerGroupAvailability> = {}): VoiceBrokerGroupAvailability {
+  return {
+    version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live',
+    audioRecipient: 'GPT-Live Inc.', voice: 'gpt-live-voice-a', voiceLabel: 'GPT-Live A', activePerMin: 0.1, requiresDataChannel: false,
+    ...overrides,
+  };
+}
+
+/** The paired-call transport, scripted: what the other computer answers, and its events. */
+function fakePort() {
+  const listeners = new Set<(machine: string, event: RemoteVoiceEvent) => void>();
+  const starts: Array<{ machine: string; offerSdp: string; group: VoiceBrokerGroupStart }> = [];
+  const stops: string[] = [];
+  let answer: RemoteVoiceStartResult = { ok: true, sessionId: 'vb_1', answerSdp: 'v=0 answer remote', expiresAt: '2030-01-01T00:00:00Z' };
+  const port: RemoteLegPort = {
+    start: vi.fn(async (machine, offerSdp, group) => { starts.push({ machine, offerSdp, group }); return answer; }),
+    stop: vi.fn(async (sessionId) => { stops.push(sessionId); }),
+    onEvent: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  };
+  return {
+    port, starts, stops,
+    answerWith: (next: RemoteVoiceStartResult) => { answer = next; },
+    send: (machine: string, event: RemoteVoiceEvent) => { for (const l of [...listeners]) l(machine, event); },
+    listenerCount: () => listeners.size,
+  };
+}
+
+function setup(overrides: Partial<GroupCallDeps> = {}) {
+  const local = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live', { supportsAnnounce: false }));
+  const remote = fakePort();
+  const localSource = localLegSource(local, { hostId: GROUP_LOCAL_HOST_ID, label: 'Atlas', instructions: () => 'atlas rules', voice: () => 'azure-voice-live-voice-b' });
+  const peerSource = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', groupBlock()), remote.port);
+  let sources: GroupLegSource[] = [localSource, peerSource];
+  // The live 1:1 call with this computer's Dispatcher.
+  const oneToOne = { session: null as FakeVoiceSession | null, live: true };
+  const turns: VoiceTranscriptTurn[] = [
+    { seq: 0, speaker: 'person', at: 500, text: 'what is the build doing' },
+    { seq: 1, speaker: 'voice', at: 600, text: 'it is green' },
+  ];
+  const released = vi.fn();
+  const adopt = vi.fn(async (sessionId: string): Promise<GroupAdopted | null> => (
+    oneToOne.live && oneToOne.session && sessionId === oneToOne.session.id ? { session: oneToOne.session, turns, release: released } : null
+  ));
+  let clock = 1_000;
+  const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+  let ids = 0;
+  const bridged: string[] = [];
+  const deps: GroupCallDeps = {
+    isEnabled: () => true,
+    sources: () => sources,
+    bridge: ({ hostId }) => { bridged.push(hostId); return { stop: async () => undefined }; },
+    reserve: () => vi.fn(),
+    upgradable: () => (oneToOne.live && oneToOne.session ? { sessionId: oneToOne.session.id, turns: () => turns } : null),
+    adopt,
+    redact: (text) => text.replace(/sk-[a-z0-9]+/g, '[redacted]'),
+    now: () => clock,
+    setTimer: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
+    clearTimer: (t) => { (t as { cleared: boolean }).cleared = true; },
+    newId: () => `id${++ids}`,
+    log: vi.fn(),
+    ...overrides,
+  };
+  const call = new GroupCallCoordinator(deps);
+  const snaps: GroupCallSnapshot[] = [];
+  call.onSnapshot((s) => snaps.push(s));
+  return {
+    call, local, remote, oneToOne, adopt, released, timers, snaps, bridged, turns,
+    setSources: (next: GroupLegSource[]) => { sources = next; },
+    tick: (ms: number) => { clock += ms; },
+    /** Run the live timers due at `ms` (grace, keepalive). */
+    fire: (ms: number) => { for (const t of timers.filter((x) => !x.cleared && x.ms === ms)) { t.cleared = true; t.fn(); } },
+    last: () => call.snapshot()!,
+    startOneToOne: async () => {
+      const session = await local.create(fakeOffer('one-to-one'), { instructions: '1:1', idleTimeoutS: 60, voice: 'azure-voice-live-voice-b' }) as FakeVoiceSession;
+      await session.attach();
+      oneToOne.session = session;
+      return session;
+    },
+  };
+}
+
+const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+
+beforeEach(() => { vi.clearAllMocks(); });
+
+describe('remote leg: the paired-call transport, refusals and events', () => {
+  it('maps each paired-call refusal to a fixed group code', () => {
+    expect(groupCodeForRemote('group_calls_off')).toBe('group_calls_off');
+    expect(groupCodeForRemote('voice_off')).toBe('voice_calls_off');
+    expect(groupCodeForRemote('key_missing')).toBe('voice_not_configured');
+    expect(groupCodeForRemote('dispatcher_off')).toBe('voice_not_configured');
+    expect(groupCodeForRemote('provider_unsupported_for_paired_calls')).toBe('provider_needs_data_channel');
+    expect(groupCodeForRemote('unreachable')).toBe('host_offline');
+    expect(groupCodeForRemote('bad_request')).toBe('host_outdated');
+    expect(groupCodeForRemote('busy')).toBe('busy');
+    expect(groupCodeForRemote('rate_limited')).toBe('failed');
+  });
+
+  it('reads a host\'s catalog block: enabled, a reason, or outdated when it has none', () => {
+    expect(unavailableReasonOf(groupBlock())).toBeNull();
+    expect(unavailableReasonOf(groupBlock({ enabled: false, reasons: ['group_calls_off'] }))).toBe('group_calls_off');
+    expect(unavailableReasonOf(null)).toBe('host_outdated');
+    expect(unavailableReasonOf(groupBlock({ version: 0 }))).toBe('host_outdated');
+    const c = remoteCandidate('Laptop-FP', 'Laptop', groupBlock({ requiresDataChannel: true }));
+    expect(c).toMatchObject({ hostId: 'peer:laptop-fp', label: 'Nova', computerLabel: 'Laptop', phoneJoinable: false, requiresDataChannel: true });
+  });
+
+  it('the start carries the group call id, version and catch-up; a refusal throws its code and stops listening', async () => {
+    const remote = fakePort();
+    const source = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', groupBlock()), remote.port);
+    remote.answerWith({ ok: false, code: 'group_calls_off' });
+    await expect(source.open(fakeOffer('l'), { callId: 'call-1', catchUp: 'You: hi' })).rejects.toMatchObject({ code: 'group_calls_off' });
+    expect(remote.starts).toEqual([{ machine: 'laptop-fp', offerSdp: 'v=0 offer l', group: { version: 1, callId: 'call-1', catchUp: 'You: hi' } }]);
+    expect(remote.listenerCount()).toBe(0);
+  });
+
+  it('feeds the other computer\'s words in as a session\'s events, and a provider drop as a lost connection', async () => {
+    const remote = fakePort();
+    const session = await remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', groupBlock()), remote.port)
+      .open(fakeOffer('l'), { callId: 'c' }) as RemoteLegSession;
+    const events: unknown[] = [];
+    const closed: unknown[] = [];
+    session.onEvent((e) => events.push(e));
+    session.onClosed((c) => closed.push(c));
+    expect(session.answerSdp).toBe('v=0 answer remote');
+    remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: 'hey ' });
+    remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: 'nova' });
+    remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'hi' });
+    // Another session's, or another computer's, events are not this leg's.
+    remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_other', speaker: 'voice', delta: 'nope' });
+    remote.send('desk-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'nope' });
+    expect(events).toEqual([
+      { type: 'speech_started' },
+      { type: 'transcript', speaker: 'person', delta: 'hey ' },
+      { type: 'transcript', speaker: 'person', delta: 'nova' },
+      { type: 'transcript', speaker: 'voice', delta: 'hi' },
+    ]);
+    remote.send('laptop-fp', { type: 'voice.ended', sessionId: 'vb_1', reason: 'provider_error' });
+    expect(closed).toEqual([{ reason: 'connection_lost' }]);
+    // Already ended there: closing here doesn't hang up again.
+    await session.close();
+    expect(remote.stops).toEqual([]);
+  });
+
+  it('closing a live remote leg hangs it up on the other computer', async () => {
+    const remote = fakePort();
+    const session = await remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', groupBlock()), remote.port).open(fakeOffer('l'), { callId: 'c' });
+    await session.close();
+    await session.close();
+    expect(remote.stops).toEqual(['vb_1']);
+    expect(session.isClosed).toBe(true);
+  });
+});
+
+describe('Add: a live 1:1 call becomes a group call in place', () => {
+  it('prepareAdd lists the 1:1 Dispatcher and the new one, names the call, and connects nothing', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    expect(consent.upgradeOf).toBe(one.id);
+    expect(consent.participants.map((p) => p.hostId)).toEqual([GROUP_LOCAL_HOST_ID, PEER]);
+    expect(t.remote.starts).toHaveLength(0);
+    expect(t.adopt).not.toHaveBeenCalled();
+  });
+
+  it('without a live 1:1 call there is nothing to add to', () => {
+    const t = setup();
+    expect(() => t.call.prepareAdd(PEER)).toThrow(expect.objectContaining({ code: 'not_upgradable' }));
+  });
+
+  it('the new leg answers first, then the 1:1 session is adopted: same session, same call id, its words kept', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    const started = await t.call.add(consent.id, fakeOffer('peer'));
+    expect(started.callId).toBe(one.id);
+    expect(started.legs).toEqual([
+      { id: `${one.id}-1`, hostId: GROUP_LOCAL_HOST_ID, adopted: true },
+      { id: `${one.id}-2`, hostId: PEER, answerSdp: 'v=0 answer remote' },
+    ]);
+    // Opened before the adoption, with the call's words as catch-up.
+    expect(t.remote.starts[0].group).toEqual({ version: 1, callId: one.id, catchUp: 'Person: what is the build doing\nAtlas: it is green' });
+    expect(t.adopt).toHaveBeenCalledWith(one.id);
+    expect(one.isClosed).toBe(false);
+    // No new local session: the 1:1 one is the primary leg.
+    expect(t.local.sessions).toHaveLength(1);
+    const snap = t.last();
+    expect(snap.callId).toBe(one.id);
+    expect(snap.participants.map((p) => [p.label, p.primary, p.status])).toEqual([['Atlas', true, 'listening'], ['Nova', false, 'waiting']]);
+    expect(snap.transcript.map((e) => [e.speaker, e.text, e.final])).toEqual([['You', 'what is the build doing', true], ['Atlas', 'it is green', true]]);
+    expect(snap.notices.map((n) => [n.kind, n.label])).toEqual([['joined', 'Atlas'], ['joined', 'Nova']]);
+    // The local leg runs this computer's bridge; the remote one runs on its own computer.
+    expect(t.bridged).toEqual([GROUP_LOCAL_HOST_ID, PEER]);
+  });
+
+  it('the catch-up is redacted before it leaves this computer', async () => {
+    const t = setup();
+    await t.startOneToOne();
+    t.turns.push({ seq: 2, speaker: 'person', at: 700, text: 'my key is sk-abc123' });
+    const consent = t.call.prepareAdd(PEER);
+    await t.call.add(consent.id, fakeOffer('peer'));
+    expect(t.remote.starts[0].group.catchUp).toContain('[redacted]');
+    expect(t.remote.starts[0].group.catchUp).not.toContain('sk-abc123');
+  });
+
+  it.each(['group_calls_off', 'voice_off', 'provider_unsupported_for_paired_calls', 'unreachable'] as const)(
+    'ATOMIC: the other computer refuses (%s): the 1:1 call goes on unchanged, with no group call and no snapshot',
+    async (refusal) => {
+      const t = setup();
+      const one = await t.startOneToOne();
+      t.remote.answerWith({ ok: false, code: refusal });
+      const consent = t.call.prepareAdd(PEER);
+      await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: groupCodeForRemote(refusal) });
+      expect(t.adopt).not.toHaveBeenCalled();
+      expect(one.isClosed).toBe(false);
+      expect(t.call.active).toBe(false);
+      expect(t.call.snapshot()).toBeNull();
+      expect(t.snaps).toEqual([]);
+      expect(t.timers).toEqual([]);
+      // The confirmation was used up.
+      await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'no_consent' });
+    },
+  );
+
+  it('ATOMIC: the 1:1 call ended while the new leg connected: the new leg is hung up and nothing starts', async () => {
+    const t = setup();
+    await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    t.oneToOne.live = false;
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'not_active' });
+    expect(t.call.active).toBe(false);
+    expect(t.snaps).toEqual([]);
+  });
+
+  it('a destination that changed after the confirmation refuses before anything connects', async () => {
+    const t = setup();
+    await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    const remote = fakePort();
+    t.setSources([
+      localLegSource(t.local, { hostId: GROUP_LOCAL_HOST_ID, label: 'Atlas', instructions: () => 'x', voice: () => 'azure-voice-live-voice-b' }),
+      remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', groupBlock({ voice: 'gpt-live-voice-b' })), remote.port),
+    ]);
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'consent_changed' });
+    expect(remote.starts).toHaveLength(0);
+    expect(t.adopt).not.toHaveBeenCalled();
+  });
+
+  it('a Start confirmation is not an Add confirmation, and the reverse', async () => {
+    const t = setup();
+    await t.startOneToOne();
+    const add = t.call.prepareAdd(PEER);
+    await expect(t.call.start(add.id, { [PEER]: fakeOffer('p') })).rejects.toMatchObject({ code: 'no_consent' });
+    const start = t.call.prepare([PEER]);
+    await expect(t.call.add(start.id, fakeOffer('p'))).rejects.toMatchObject({ code: 'no_consent' });
+  });
+});
+
+describe('after an Add: mute, remove, the grace and the primary', () => {
+  async function upgraded() {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    const started = await t.call.add(consent.id, fakeOffer('peer'));
+    const [primary, peer] = started.legs.map((l) => l.id);
+    return { t, one, primary, peer };
+  }
+
+  it('the remote leg\'s words go into the one transcript, here; words without the floor are not kept', async () => {
+    const { t } = await upgraded();
+    // The person talks to the primary; the remote voice talking over it is not kept.
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'unasked' });
+    expect(t.last().transcript.some((e) => e.text === 'unasked')).toBe(false);
+    // Addressed, it takes the free floor and is heard.
+    t.call.pickNext(t.last().participants[1].id);
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'Nova here' });
+    expect(t.last().transcript.at(-1)).toMatchObject({ speaker: 'Nova', text: 'Nova here' });
+    expect(t.last().audibleId).toBe(t.last().participants[1].id);
+  });
+
+  it('removing the remote leg hangs it up on the other computer and leaves the 1:1 Dispatcher on', async () => {
+    const { t, one, peer } = await upgraded();
+    await t.call.endLeg(peer);
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(one.isClosed).toBe(false);
+    expect(t.last().state).toBe('active');
+    expect(t.last().notices.at(-1)).toMatchObject({ kind: 'left', label: 'Nova' });
+  });
+
+  it('muting the remote leg takes it off the floor and the microphone', async () => {
+    const { t, peer } = await upgraded();
+    t.call.pickNext(peer);
+    t.call.setMuted(peer, true);
+    expect(t.last().participants[1].status).toBe('muted');
+    expect(t.last().addressedId).not.toBe(peer);
+  });
+
+  it('ending the primary\'s leg ends the whole call, and the voice slot the 1:1 call held is let go', async () => {
+    const { t, one, primary } = await upgraded();
+    await t.call.endLeg(primary);
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' });
+    expect(one.isClosed).toBe(true);
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('a dropped remote leg pauses, then leaves after the grace with a "left" notice; the call goes on', async () => {
+    const { t, peer } = await upgraded();
+    t.remote.send('laptop-fp', { type: 'voice.ended', sessionId: 'vb_1', reason: 'provider_error' });
+    await flush();
+    expect(t.last().participants.find((p) => p.id === peer)?.status).toBe('paused');
+    t.fire(GROUP_CALL_LEAVE_GRACE_MS);
+    await flush();
+    expect(t.last().participants.find((p) => p.id === peer)?.status).toBe('left');
+    expect(t.last().state).toBe('active');
+    expect(t.last().notices.at(-1)).toMatchObject({ kind: 'left', participantId: peer, label: 'Nova' });
+    // Gone for good: coming back is a fresh Add.
+    await expect(t.call.rejoin(peer, fakeOffer('again'))).rejects.toMatchObject({ code: 'not_paused' });
+    const again = t.call.prepareAdd(PEER);
+    expect(again.participants.map((p) => p.hostId)).toEqual([GROUP_LOCAL_HOST_ID, PEER]);
+  });
+
+  it('a lost peer connection reported by the renderer pauses the leg the same way', async () => {
+    const { t, peer } = await upgraded();
+    await t.call.legMediaLost(peer);
+    expect(t.last().participants[1].status).toBe('paused');
+    expect(t.remote.stops).toEqual(['vb_1']);
+  });
+
+  it('the primary leaving past the grace ends the call', async () => {
+    const { t, one } = await upgraded();
+    one.end({ reason: 'connection_lost' });
+    await flush();
+    t.fire(GROUP_CALL_LEAVE_GRACE_MS);
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'backend' });
+  });
+
+  it('seq goes up on every change; the keepalive resends the same snapshot with the same seq', async () => {
+    const { t, primary } = await upgraded();
+    const before = t.last().seq;
+    t.call.setMuted(primary, true);
+    expect(t.last().seq).toBe(before + 1);
+    const count = t.snaps.length;
+    t.fire(GROUP_CALL_SNAPSHOT_KEEPALIVE_MS);
+    expect(t.snaps).toHaveLength(count + 1);
+    expect(t.snaps.at(-1)!.seq).toBe(before + 1);
+    // It re-arms while active, and stops with the call.
+    expect(t.timers.filter((x) => !x.cleared && x.ms === GROUP_CALL_SNAPSHOT_KEEPALIVE_MS)).toHaveLength(1);
+    await t.call.endAll();
+    expect(t.timers.filter((x) => !x.cleared && x.ms === GROUP_CALL_SNAPSHOT_KEEPALIVE_MS)).toHaveLength(0);
+  });
+});

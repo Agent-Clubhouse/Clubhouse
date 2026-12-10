@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { GroupCandidate, GroupSnapshot } from './group-contract';
+import type { GroupCallCandidate, GroupCallSnapshot } from '../../../../../shared/voice-group';
 import { GroupCallView, type GroupCallViewProps } from './GroupCallView';
 import { GroupCallConfirm } from './GroupCallConfirm';
 
-const SNAP: GroupSnapshot = {
+const SNAP: GroupCallSnapshot = {
   callId: 'c1',
   seq: 1,
   state: 'active',
@@ -77,7 +77,7 @@ describe('GroupCallView', () => {
   });
 });
 
-const CANDS: GroupCandidate[] = [
+const CANDS: GroupCallCandidate[] = [
   { hostId: 'this-computer', label: 'Atlas', providerId: 'azure-voice-live', providerLabel: 'Azure Voice Live', audioRecipient: 'Microsoft Azure', voice: 'ava', voiceLabel: 'Ava', activePerMin: null, requiresDataChannel: true, phoneJoinable: false },
   { hostId: 'peer:laptop', label: 'Nova', computerLabel: 'Laptop', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI', voice: 'marin', voiceLabel: 'Marin', activePerMin: 0.12, requiresDataChannel: false, phoneJoinable: true },
 ];

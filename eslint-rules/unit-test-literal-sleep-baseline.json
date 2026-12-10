@@ -52,7 +52,7 @@
     "src/main/services/framebriar/feedback-service.test.ts": 1,
     "src/main/services/git-watcher.git.test.ts": 6,
     "src/main/services/goobers-event-stream.test.ts": 2,
-    "src/main/services/goobers-service.test.ts": 2,
+    "src/main/services/goobers-service.test.ts": 1,
     "src/main/services/group-project-host.test.ts": 1,
     "src/main/services/group-project-membership.test.ts": 1,
     "src/main/services/group-project-network-write-authority.sim.test.ts": 2,

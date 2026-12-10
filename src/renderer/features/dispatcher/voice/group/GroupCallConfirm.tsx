@@ -7,7 +7,7 @@
  */
 import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { Button } from '../../../../components/Button';
-import type { GroupCandidate, GroupUnavailableReason } from './group-contract';
+import type { GroupCallCandidate, GroupCallUnavailableReason } from '../../../../../shared/voice-group';
 import type { GroupAddState } from './groupCallStore';
 import { NOBODY_TO_ADD, UNAVAILABLE_WORDS } from './group-words';
 
@@ -18,7 +18,7 @@ interface Props {
   onCancel: () => void;
 }
 
-function price(c: GroupCandidate): string {
+function price(c: GroupCallCandidate): string {
   return c.activePerMin === null ? 'Price not known' : `About $${c.activePerMin.toFixed(2)} a minute`;
 }
 
@@ -28,7 +28,7 @@ function minutes(s: number): string {
 }
 
 /** The Dispatcher's name, and which computer's it is when it isn't this one's. */
-const nameOf = (c: GroupCandidate) => (c.computerLabel ? `${c.label} · ${c.computerLabel}` : c.label);
+const nameOf = (c: GroupCallCandidate) => (c.computerLabel ? `${c.label} · ${c.computerLabel}` : c.label);
 
 export function GroupCallConfirm({ add, onPick, onConfirm, onCancel }: Props) {
   const busy = add.step === 'confirm' && add.busy;
@@ -104,7 +104,7 @@ export function GroupCallConfirm({ add, onPick, onConfirm, onCancel }: Props) {
           {hosts.unavailable.map((h) => (
             <li key={h.hostId} className="flex justify-between gap-3 text-xs px-3" data-testid="group-call-unavailable">
               <span className="text-ctp-subtext1 truncate">{h.label}</span>
-              <span className="text-ctp-subtext0 text-right">{UNAVAILABLE_WORDS[h.reason as Exclude<GroupUnavailableReason, 'already_in_call'>] ?? "Can't be added"}</span>
+              <span className="text-ctp-subtext0 text-right">{UNAVAILABLE_WORDS[h.reason as Exclude<GroupCallUnavailableReason, 'already_in_call'>] ?? "Can't be added"}</span>
             </li>
           ))}
         </ul>

@@ -17,11 +17,11 @@ import { CallIndicator } from '../indicator/CallIndicator';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from '../useAudioLevel';
 import { useCallScreenFocus } from '../useCallScreenFocus';
 import { VoiceCallTimer } from '../VoiceCallTimer';
-import type { GroupParticipant, GroupSnapshot } from './group-contract';
+import type { GroupParticipantView, GroupCallSnapshot } from '../../../../../shared/voice-group';
 import { CALL_NOT_UPDATING, STATUS_WORDS } from './group-words';
 
 export interface GroupCallViewProps {
-  snapshot: GroupSnapshot;
+  snapshot: GroupCallSnapshot;
   /** No snapshot for a while: what is shown may be out of date. */
   stale?: boolean;
   /** Who joined or left, newest last. */
@@ -54,7 +54,7 @@ function clock(s: number): string {
   return `${m}:${String(s % 60).padStart(2, '0')}`;
 }
 
-function Participant({ p, reducedMotion, props }: { p: GroupParticipant; reducedMotion: boolean; props: GroupCallViewProps }) {
+function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; reducedMotion: boolean; props: GroupCallViewProps }) {
   const live = p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking' || p.status === 'muted';
   const muted = p.status === 'muted';
   const level = useRef(0);

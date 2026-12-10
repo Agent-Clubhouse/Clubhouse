@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { GroupParticipant, GroupSnapshot, GroupStatus } from './group-contract';
+import type { GroupParticipantView, GroupCallSnapshot, GroupParticipantStatus } from '../../../../../shared/voice-group';
 import { groupMediaRoutes } from './group-media-route';
 
-const p = (id: string, status: GroupStatus): GroupParticipant => ({
+const p = (id: string, status: GroupParticipantStatus): GroupParticipantView => ({
   id, hostId: id, label: id, providerLabel: 'P', voiceLabel: 'V', status, queued: 0, primary: id === 'a',
 });
 
-const snap = (over: Partial<GroupSnapshot>): GroupSnapshot => ({
+const snap = (over: Partial<GroupCallSnapshot>): GroupCallSnapshot => ({
   callId: 'c', seq: 1, state: 'active', participants: [p('a', 'listening'), p('b', 'speaking')], addressedId: 'a', audibleId: 'b', transcript: [], notices: [], remainingS: 60, ...over,
 });
 

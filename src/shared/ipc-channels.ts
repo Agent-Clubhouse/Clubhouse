@@ -1151,6 +1151,20 @@ export const IPC = {
     GET_SNAPSHOT: 'voice-group:get-snapshot',
     /** Main → the window that started the call: a GroupCallSnapshot. */
     SNAPSHOT: 'voice-group:snapshot',
+    /** Renderer → main: who can be added now, and who can't and why. Answers GroupCallHosts. */
+    HOSTS: 'voice-group:hosts',
+    /**
+     * Renderer → main: (hostId). Add one Dispatcher to the live 1:1 call with this computer's Dispatcher, or to the
+     * group call. Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>.
+     */
+    PREPARE_ADD: 'voice-group:prepare-add',
+    /**
+     * Renderer → main: (consentId, media offer for the new leg). Answers GroupCallResult<GroupCallStartedView>.
+     * A 1:1 call is adopted in place as the `adopted` leg; on a refusal it goes on unchanged.
+     */
+    ADD: 'voice-group:add',
+    /** Renderer → main: (legId). That leg's peer connection failed: it pauses, then leaves after the grace. */
+    LEG_MEDIA_LOST: 'voice-group:leg-media-lost',
   },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',

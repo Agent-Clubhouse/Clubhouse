@@ -10,14 +10,14 @@
  * The call applies this to each leg's sender track (enabled) and audio
  * element (muted). Pure, so it is tested without WebRTC.
  */
-import type { GroupSnapshot } from './group-contract';
+import type { GroupCallSnapshot } from '../../../../../shared/voice-group';
 
 export interface GroupLegRoute {
   sendMic: boolean;
   play: boolean;
 }
 
-export function groupMediaRoutes(snapshot: GroupSnapshot, personMuted: boolean): Record<string, GroupLegRoute> {
+export function groupMediaRoutes(snapshot: GroupCallSnapshot, personMuted: boolean): Record<string, GroupLegRoute> {
   const routes: Record<string, GroupLegRoute> = {};
   const active = snapshot.state === 'active';
   for (const p of snapshot.participants) {
