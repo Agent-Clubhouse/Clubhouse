@@ -60,6 +60,7 @@ export function useBuilderSetup(target: BuilderTarget): {
   const [error, setError] = useState<string | null>(null);
   const [saveFailure, setSaveFailure] = useState<SaveFailure | null>(null);
   const saves = useRef(0);
+  const failed = useRef(0);
   const projectPath = target.kind === 'agent' ? target.agent.projectPath : undefined;
   const agentId = target.kind === 'agent' ? target.agent.agentId : undefined;
   const seq = useRef(0);
@@ -96,12 +97,16 @@ export function useBuilderSetup(target: BuilderTarget): {
       setError(null);
       // An earlier save that finishes late says nothing about a later one that failed.
       setSaveFailure((f) => (f && f.save > mine ? f : null));
+      // The bump above dropped any re-read of that later failure. With nothing newer in flight, read again.
+      if (failed.current > mine && failed.current === saves.current) reload();
     } catch (err) {
       if (!(err instanceof ManagedUiError) || err.code === 'failed') {
         reportChromeActionFailed('managed_setup_save', err);
       }
       setError(null);
-      setSaveFailure({ save: mine, reason: errorText(err), showing: 'edit' });
+      // An older refusal answering late must not replace a newer one, here or in the message.
+      failed.current = Math.max(failed.current, mine);
+      setSaveFailure((f) => (f && f.save > mine ? f : { save: mine, reason: errorText(err), showing: 'edit' }));
       reload();
     }
   }, [projectPath, agentId, reload]);
@@ -219,7 +224,7 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
     <div data-testid={`managed-builder-${tab}`} className="flex flex-col gap-3">
       {saveFailure && (
         <p role="alert" className="text-xs text-ctp-error" data-testid="managed-save-failure">
-          {saveFailure.showing === 'saved' ? `Couldn't save. Showing the setup that's saved now. ${saveFailure.reason}` : saveFailure.reason}
+          {saveFailure.showing === 'saved' ? `Couldn't save. Showing the setup that's saved now. ${saveFailure.reason}` : `Couldn't save. ${saveFailure.reason}`}
           {saveFailure.showing === 'saved' && (
             <>{' '}<button type="button" onClick={dismissSaveFailure} className="text-ctp-link hover:underline cursor-pointer focus-ring">Dismiss</button></>
           )}
