@@ -7,7 +7,7 @@
  */
 
 import { removeTestTempDir } from '../../../test/temp-dir';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as http from 'http';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -18,14 +18,11 @@ import { downloadFile } from './auto-update-service';
 
 const TIMEOUT_MS = 10_000;
 
-async function waitForRemoval(filePath: string, timeoutMs = 2_000): Promise<boolean> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (!fs.existsSync(filePath)) return true;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  return !fs.existsSync(filePath);
-}
+/**
+ * The partial file is unlinked by a callback `downloadFile` does not expose, after its promise has
+ * already rejected, so the destination being absent is the only observable. Poll for it, bounded.
+ */
+const REMOVAL_WAIT = { timeout: 2_000, interval: 20 };
 
 describe('downloadFile — interrupted downloads (real server)', () => {
   let server: http.Server;
@@ -56,7 +53,7 @@ describe('downloadFile — interrupted downloads (real server)', () => {
     const dest = path.join(tmpDir, 'update.zip');
 
     await expect(downloadFile(`${baseUrl}/update.zip`, dest, undefined, () => {})).rejects.toThrow();
-    expect(await waitForRemoval(dest)).toBe(true);
+    await vi.waitFor(() => expect(fs.existsSync(dest)).toBe(false), REMOVAL_WAIT);
   }, TIMEOUT_MS);
 
   it('rejects and removes the partial file when a chunked response is cut off', async () => {
@@ -69,7 +66,7 @@ describe('downloadFile — interrupted downloads (real server)', () => {
     const dest = path.join(tmpDir, 'update.zip');
 
     await expect(downloadFile(`${baseUrl}/update.zip`, dest, undefined, () => {})).rejects.toThrow();
-    expect(await waitForRemoval(dest)).toBe(true);
+    await vi.waitFor(() => expect(fs.existsSync(dest)).toBe(false), REMOVAL_WAIT);
   }, TIMEOUT_MS);
 
   it('still resolves and keeps the file for a complete download', async () => {
