@@ -72,6 +72,15 @@ describe('remote voice wire shapes', () => {
     expect(parseRemoteVoiceEvent('voice.other', { sessionId: 's1' })).toBeNull();
   });
 
+  it('keeps a group delegation\'s heardChars (a whole count in range), and leaves out any other value', () => {
+    const d = (extra: Record<string, unknown>) => parseRemoteVoiceEvent('voice.group.delegation', { sessionId: 's1', delegationId: 'd1', ...extra });
+    expect(d({ heardChars: 24 })).toEqual({ type: 'voice.group.delegation', sessionId: 's1', delegationId: 'd1', heardChars: 24 });
+    expect(d({ heardChars: 0 })).toEqual({ type: 'voice.group.delegation', sessionId: 's1', delegationId: 'd1', heardChars: 0 });
+    for (const bad of [undefined, -1, 1.5, '24', 10_000_001, null]) {
+      expect(d({ heardChars: bad })).toEqual({ type: 'voice.group.delegation', sessionId: 's1', delegationId: 'd1' });
+    }
+  });
+
   it('keeps ids out of the path', () => {
     expect(remoteVoiceSessionPath('a/b')).toBe('/api/v1/mobile/voice/session/a%2Fb');
   });

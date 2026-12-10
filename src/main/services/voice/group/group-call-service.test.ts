@@ -64,8 +64,10 @@ vi.mock('../voice-instructions', () => ({
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
 import {
-  LOCAL_GROUP_HOST_ID, _setGroupCallDepsForTesting, groupCallCoordinator, localMeter, onGroupCallSettingsChanged,
+  LOCAL_GROUP_HOST_ID, _setGroupCallDepsForTesting, groupCallCoordinator, groupCallHosts, localMeter, onGroupCallSettingsChanged,
+  setGroupRemoteTransport, type GroupRemoteTransport,
 } from './group-call-service';
+import type { RemoteVoiceEvent } from '../../../../shared/voice-remote';
 
 let backend: FakeVoiceBackend;
 
@@ -221,5 +223,48 @@ describe('review of #5405, item 1: a group call is metered and ends when quiet',
     h.meters[0].onIdle();
     await vi.waitFor(() => expect(groupCallCoordinator().snapshot()).toMatchObject({ state: 'ended', endReason: 'idle' }));
     expect(backend.last.isClosed).toBe(true);
+  });
+});
+
+describe('review of #5415: a paired leg\'s verdict reaches the paired-call transport (real wiring, portFor)', () => {
+  it('a delegation naming that leg is answered proceed=true through transport.answerDelegation, once the words settle', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const listeners = new Set<(owner: number, machine: string, event: RemoteVoiceEvent) => void>();
+    const transport: GroupRemoteTransport = {
+      owner: 7,
+      start: vi.fn(async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 b', expiresAt: '2030-01-01T00:00:00Z' })),
+      stop: vi.fn(async () => undefined),
+      availability: vi.fn(async () => ({
+        ok: true as const,
+        availability: {} as never,
+        group: {
+          version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+          voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false,
+        },
+      })),
+      onEvent: (l) => { listeners.add(l); return () => { listeners.delete(l); }; },
+      answerDelegation: vi.fn(async () => undefined),
+      computers: () => [{ machine: 'laptop', label: 'Laptop', state: 'connected' as const }],
+    };
+    try {
+      setGroupRemoteTransport(async () => transport);
+      const hosts = await groupCallHosts();
+      expect(hosts.eligible.map((c) => c.hostId)).toEqual([LOCAL_GROUP_HOST_ID, 'peer:laptop']);
+      const c = groupCallCoordinator();
+      const consent = c.prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']);
+      await c.start(consent.id, { [LOCAL_GROUP_HOST_ID]: fakeOffer('x'), 'peer:laptop': fakeOffer('y') });
+      const words = 'nova, check the calendar';
+      backend.last.emit({ type: 'speech_started' });
+      backend.last.emit({ type: 'transcript', speaker: 'person', delta: words });
+      const send = (event: RemoteVoiceEvent) => { for (const l of [...listeners]) l(7, 'laptop', event); };
+      send({ type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: words });
+      send({ type: 'voice.group.delegation', sessionId: 'vb_1', delegationId: 'd1', heardChars: words.length });
+      await vi.advanceTimersByTimeAsync(1_300);
+      expect(transport.answerDelegation).toHaveBeenCalledWith(7, 'vb_1', 'd1', true);
+      await c.endAll();
+    } finally {
+      setGroupRemoteTransport(null);
+      vi.useRealTimers();
+    }
   });
 });

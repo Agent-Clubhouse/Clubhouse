@@ -61,8 +61,13 @@ record, never from the body or the path.
 - **Group delegation verdict** (#5189 ruling 6; desktop callers hosting a
   group call only). For a group leg, each delegation waits for this verdict
   before anything goes to the Dispatcher. The leg sends
-  `voice.group.delegation {sessionId, delegationId}` (ids only, never the
-  words). Only the caller that started the leg may answer: anyone else gets
+  `voice.group.delegation {sessionId, delegationId, heardChars}` (ids and
+  a count only, never the words: `heardChars` is the length, in UTF-16 units,
+  of the words the leg's bridge judged). The hosting computer rebuilds those
+  words from the leg's `voice.transcript` events and answers no when its
+  count differs (a frame lost across a reconnect, or a cut delta) or is
+  missing. Desktop callers only: a phone never hosts a group leg, so nothing
+  changes for it. Only the caller that started the leg may answer: anyone else gets
   `session_gone`. A 1:1 session, or a body with any other keys, gets
   `bad_request`. No answer within `VOICE_BROKER_GROUP_DELEGATION_WAIT_MS =
   3000` is a no (fail-closed). At most
@@ -227,7 +232,7 @@ On the wire each one is the paired event connection's envelope,
     Dispatcher is off; or the host went to sleep or quit.
   - `provider_error`: the backend ended the call or its media dropped.
   - `replaced`: a resume took over.
-- `voice.group.delegation {delegationId}`. A group leg only: its
+- `voice.group.delegation {delegationId, heardChars}`. A group leg only: its
   Dispatcher was asked to act, and waits for the caller's verdict
   (`POST …/group/delegation`, [§2](#routes)).
 - `voice.summary_ready {messageId?}`. The host's cleanup has finished.
