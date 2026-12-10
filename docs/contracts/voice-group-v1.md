@@ -417,6 +417,12 @@ Floor rules (primary only):
   judges the words that leg carries, which it rebuilds from the leg's
   transcript events the way that leg's bridge keeps them. It decides within
   2.3 s, inside the leg's 3 s wait. No verdict is a no.
+  One decision binds every leg: once one participant is told yes, another
+  participant's first delegation after that is acted on only if every word
+  it carries was said after the yes. Neither time nor a reply ends this.
+  Also accepted (N5, fails safe): if the person makes a new request to
+  that participant while it still holds words from before the yes that it
+  never delegated, the request is declined. Remedy: ask again.
 - Within one exchange, the floor passes at most `GROUP_FLOOR_EXCHANGE_TURNS = 2`
   times in all.
 - No new participant takes the floor `GROUP_FLOOR_EXCHANGE_MS = 20000` after
