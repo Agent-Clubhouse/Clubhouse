@@ -726,6 +726,10 @@ interface ProjectReadSenderHandle {
   callerId: string; machine: string; epoch: AnnexDeliveryEpoch; expires: number;
   current(): boolean; busy: boolean; used: boolean;
 }
+const projectReadPairings = new HumanPairingLifetimes(fingerprint => {
+  const peer = annexPeers.listPeers().find(peer => peer.fingerprint.toLowerCase() === fingerprint);
+  return peer ? { peer, session: false } : undefined;
+}, annexPeers.trustOf);
 const projectReadHandles = new Map<string, ProjectReadSenderHandle>();
 const projectReadHandleKey = (callerId: string, v: ProjectReadFollowUp) => JSON.stringify([callerId, v.operationId, v.requestId]);
 let projectReadHandleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -739,13 +743,14 @@ function sweepProjectReadHandles() {
 /** No response/catalog variables are in the retained authority closure's scope. */
 function projectReadSourceAuthority(machine: string, owner: AgentCallTransport, authorize: () => boolean) {
   const publication = captureControllerPublication(machine);
+  const pairing = projectReadPairings.capture(machine);
   const self = selfFingerprint();
   const trust = () => { const peer = annexPeers.listPeers().find(p => p.fingerprint.toLowerCase() === machine); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
   const originalTrust = trust();
   const runOriginal = AsyncLocalStorage.snapshot();
   return { epoch: publication.epoch, current: () => {
     try { return !!self && selfFingerprint() === self && owner === transport && owner.connected(machine) && directMember(machine) && publication.current()
-      && !!originalTrust && trust() === originalTrust && runOriginal(authorize); }
+      && pairing.current() && !!originalTrust && trust() === originalTrust && runOriginal(authorize); }
     catch { return false; /* telemetry-exempt: an unreadable original grant cannot continue a read. */ }
   } };
 }
@@ -930,6 +935,7 @@ export async function forwardActionsRead(callerId: string, machineRef: string, a
 /** A newly accepted pairing with `machine` starts new read lifetimes on this sending side too (#4129). */
 export function renewAgentReadPairings(machine: string): void {
   const fingerprint = machine.toLowerCase();
+  projectReadPairings.renew(fingerprint);
   actionsReadPairings.renew(fingerprint);
   dispatcherReadPairings.renew(fingerprint);
   wakePairings.renew(fingerprint);
@@ -2927,6 +2933,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
   remoteDispatcher = options.remoteDispatcher;
   federation = options.federation;
   if (options.listDirections) listDirections = options.listDirections;
+  const offProjectReadPairings = onDevicePresenceChanged(() => projectReadPairings.observe());
   const offActionsPairings = onDevicePresenceChanged(() => actionsReadPairings.observe());
   const offDispatcherReadPairings = onDevicePresenceChanged(() => dispatcherReadPairings.observe());
   const offPairingRenewed = onPairingRenewed(renewAgentReadPairings);
@@ -2957,6 +2964,7 @@ export function startAgentCalls(options: StartAgentCallsOptions): () => void {
     projectReadHandles.clear(); sweepProjectReadHandles();
     actionsReadHandles.clear(); sweepActionsReadHandles();
     offConnected();
+    offProjectReadPairings();
     offActionsPairings();
     offDispatcherReadPairings();
     offPairingRenewed();
