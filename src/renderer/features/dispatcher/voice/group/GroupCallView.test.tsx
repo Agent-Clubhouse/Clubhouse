@@ -38,7 +38,8 @@ describe('GroupCallView', () => {
     expect(atlas).toHaveTextContent('Atlas');
     expect(atlas).toHaveTextContent('Azure Voice Live, voice Ava');
     expect(atlas).toHaveTextContent('Speaking');
-    expect(nova).toHaveTextContent('Waiting, 1 reply waiting');
+    expect(nova).toHaveTextContent('Listening, 1 reply waiting');
+    expect(nova).not.toHaveTextContent('answers next');
     const transcript = screen.getByRole('region', { name: 'Call transcript' });
     expect(within(transcript).getByText('You')).toBeInTheDocument();
     expect(within(transcript).getByText('All green').closest('li')).toHaveAttribute('data-final', 'false');
@@ -65,9 +66,19 @@ describe('GroupCallView', () => {
     expect(screen.queryByTestId('voice-call-add')).toBeNull();
   });
 
+  it('marks who answers next and offers the others that pick', () => {
+    const idle = SNAP.participants.map((x) => ({ ...x, status: 'waiting' as const, queued: 0 }));
+    const props = renderView({ snapshot: { ...SNAP, participants: idle, addressedId: 'a', audibleId: null } });
+    const [atlas, nova] = screen.getAllByTestId('group-call-participant');
+    expect(atlas).toHaveTextContent('Listening, answers next');
+    expect(within(atlas).queryByRole('button', { name: 'Answer next' })).toBeNull();
+    fireEvent.click(within(nova).getByRole('button', { name: 'Answer next' }));
+    expect(props.onTalkTo).toHaveBeenCalledWith('b');
+  });
+
   it('hides who left, shows notices and says when the status stops updating', () => {
     renderView({
-      snapshot: { ...SNAP, participants: [SNAP.participants[0], { ...SNAP.participants[1], status: 'left', queued: 0 }] },
+      snapshot: { ...SNAP, participants: [SNAP.participants[0], { ...SNAP.participants[1], status: 'left', queued: 0, hearsMic: false }] },
       notices: [{ id: 1, text: 'Nova left' }],
       stale: true,
     });
@@ -94,10 +105,18 @@ describe('GroupCallConfirm', () => {
     expect(h.onCancel).toHaveBeenCalled();
   });
 
-  it('cannot be confirmed twice or backed out of once it is adding', () => {
+  it('cannot be confirmed twice, and can still be backed out of while adding', () => {
     const h = handlers();
     render(<GroupCallConfirm add={{ step: 'confirm', consent: { id: 'k1', participants: CANDS, capS: 1200 }, hostId: 'peer:laptop', busy: true }} {...h} />);
     expect(screen.getByTestId('group-call-start')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(h.onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot be backed out of again while it is already cancelling', () => {
+    const h = handlers();
+    render(<GroupCallConfirm add={{ step: 'confirm', consent: { id: 'k1', participants: CANDS, capS: 1200 }, hostId: 'peer:laptop', busy: true, sent: true, cancelling: true }} {...h} />);
+    expect(screen.getByTestId('group-call-start')).toHaveTextContent('Cancelling');
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     fireEvent.keyDown(screen.getByTestId('group-call-confirm'), { key: 'Escape' });
     expect(h.onCancel).not.toHaveBeenCalled();
