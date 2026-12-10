@@ -24,7 +24,7 @@ describe('GroupFloor', () => {
   it('does not put a leg in line when it asks not to wait', () => {
     const f = floor();
     f.request('a');
-    expect(f.request('b', false)).toBe('hold');
+    expect(f.request('b', false)).toBe('drop');
     expect(f.isWaiting('b')).toBe(false);
     expect(f.drained('a')).toEqual({});
   });
@@ -102,16 +102,17 @@ describe('GroupFloor', () => {
     // The same participant going on is not a new turn.
     expect(f.heard('a')).toBe(true);
     f.drained('a');
-    expect(f.heard('b')).toBe(true);
+    // The other is never heard on its own; its result (a bridge reply) may follow the answer.
+    expect(f.heard('b')).toBe(false);
+    expect(f.request('b')).toBe('go');
     f.drained('b');
     // A third turn (back to a) waits for the person.
     expect(f.heard('a')).toBe(false);
     expect(f.request('a')).toBe('hold');
-    expect(f.drained('b')).toEqual({});
     expect(f.audible).toBeNull();
     f.personSpoke();
     f.address('a');
-    // A new exchange: the reply in line goes once the floor is free.
+    // A new exchange: the reply in line, from who is next, goes.
     expect(f.request('a')).toBe('go');
   });
 
@@ -127,6 +128,60 @@ describe('GroupFloor', () => {
     expect(f.heard('b')).toBe(false);
     expect(f.request('b')).toBe('hold');
     expect(f.drained('a')).toEqual({});
+  });
+
+  it('a turn after the answer that runs past the exchange\'s time is cut; the answer itself is not', () => {
+    let clock = 0;
+    const f = floor(() => clock);
+    f.personSpoke();
+    f.address('a');
+    expect(f.heard('a')).toBe(true);
+    clock += GROUP_FLOOR_EXCHANGE_MS + 1;
+    expect(f.heard('a')).toBe(true);
+    f.drained('a');
+    const g = floor(() => clock);
+    clock = 0;
+    g.personSpoke();
+    g.address('a');
+    g.heard('a');
+    g.drained('a');
+    expect(g.request('b')).toBe('go');
+    expect(g.heard('b')).toBe(true);
+    clock += GROUP_FLOOR_EXCHANGE_MS;
+    expect(g.heard('b')).toBe(false);
+    expect(g.audible).toBeNull();
+  });
+
+  it('a name heard once a later turn is running does not hand the floor back (the turns === 1 guard)', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('a');
+    f.heard('a');
+    f.drained('a');
+    expect(f.request('b')).toBe('go');
+    expect(f.address('a', true)).toEqual({});
+    expect(f.audible).toBe('b');
+  });
+
+  it('while the person waits for who is next, the other\'s progress lines drop and its results wait for the answer', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('b');
+    expect(f.request('a', false)).toBe('drop');
+    expect(f.request('a')).toBe('hold');
+    expect(f.audible).toBeNull();
+    expect(f.heard('a')).toBe(false);
+    expect(f.heard('b')).toBe(true);
+    expect(f.drained('b')).toEqual({ grant: 'a' });
+  });
+
+  it('who is next saying nothing in time lets the others\' waiting results go', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('b');
+    expect(f.request('a')).toBe('hold');
+    expect(f.answerWaitOver()).toEqual({ grant: 'a' });
+    expect(f.answerWaitOver()).toEqual({});
   });
 
   it('next falls back to the last speaker, then call order; a muted one is never next', () => {

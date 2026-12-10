@@ -13,6 +13,10 @@
  *   participants at most GROUP_FLOOR_EXCHANGE_TURNS times in all, and no new
  *   participant takes it after GROUP_FLOOR_EXCHANGE_MS: a further exchange
  *   needs the person to speak again. Replies that can't go wait in line.
+ * - Only who is next is heard answering the person. Until it has taken the
+ *   floor (or the caller says the wait is over), another participant's
+ *   progress lines are dropped and its results wait; its own voice is never
+ *   heard on its own.
  * - Waiting: participants with a reply held until the floor is free, first
  *   come first served. The person can interrupt or pick who goes next.
  * - Muted: never given the floor (it still hears the person).
@@ -25,6 +29,9 @@
 export const GROUP_FLOOR_EXCHANGE_TURNS = 2;
 /** No new participant takes the floor this long after an exchange's first turn. */
 export const GROUP_FLOOR_EXCHANGE_MS = 20_000;
+
+/** A participant's reply: heard now, held in line, or dropped. */
+export type FloorAnswer = 'go' | 'hold' | 'drop';
 
 export interface FloorEffects {
   /** Stop this participant's voice now. */
@@ -45,6 +52,10 @@ export class GroupFloor {
   private turns = 0;
   private lastSpeaker: string | null = null;
   private firstTurnAt: number | null = null;
+  /** The participant whose turn is running counts as this exchange turn (1 = the answer to the person). */
+  private turnOfAudible = 0;
+  /** The person spoke and who is next has not answered yet: nobody else is heard meanwhile. */
+  private awaiting = false;
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -77,18 +88,20 @@ export class GroupFloor {
 
   /**
    * A participant has a reply. It speaks now if the floor is free (or already
-   * its own) and the exchange has room; otherwise it waits in line, unless
-   * `wait` is false.
+   * its own) and the exchange has room. While the person waits for who is
+   * next, another participant's reply waits in line (`wait`) or is dropped.
    */
-  request(id: string, wait = true): 'go' | 'hold' {
-    if (!this.members.includes(id) || this.muted.has(id)) return 'hold';
+  request(id: string, wait = true): FloorAnswer {
+    if (!this.members.includes(id) || this.muted.has(id)) return wait ? 'hold' : 'drop';
     if (this.audibleId === id) return 'go';
-    if (this.audibleId === null && (this.waiting.length === 0 || this.waiting[0] === id) && this.room(id)) {
+    const blocked = this.awaiting && id !== this.addressedId;
+    if (!blocked && this.audibleId === null && (this.waiting.length === 0 || this.waiting[0] === id) && this.room(id)) {
       this.dropWaiting(id);
       this.take(id);
       return 'go';
     }
-    if (wait && !this.waiting.includes(id)) this.waiting.push(id);
+    if (!wait) return 'drop';
+    if (!this.waiting.includes(id)) this.waiting.push(id);
     return 'hold';
   }
 
@@ -108,6 +121,7 @@ export class GroupFloor {
     this.audibleId = null;
     this.turns = 0;
     this.firstTurnAt = null;
+    this.awaiting = true;
     return audible === null ? {} : { cancel: audible };
   }
 
@@ -127,7 +141,18 @@ export class GroupFloor {
     this.audibleId = null;
     this.turns = 0;
     this.firstTurnAt = null;
+    this.awaiting = true;
     return { cancel: audible };
+  }
+
+  /**
+   * Who is next said nothing in time: the others' waiting replies may go
+   * (first in line, if the floor is free and the exchange has room).
+   */
+  answerWaitOver(): FloorEffects {
+    if (!this.awaiting) return {};
+    this.awaiting = false;
+    return this.audibleId === null ? this.next() : {};
   }
 
   /** The person interrupts: whoever speaks stops. Replies already in line stay there. */
@@ -148,6 +173,7 @@ export class GroupFloor {
     this.picked = true;
     this.turns = 0;
     this.firstTurnAt = null;
+    this.awaiting = true;
     const audible = this.audibleId;
     const cancel = audible !== null && audible !== id ? audible : undefined;
     const waited = this.waiting.includes(id);
@@ -176,13 +202,19 @@ export class GroupFloor {
 
   /**
    * A voice was heard from a participant; returns true if it may keep talking.
-   * A free floor goes first to who is next, then (after that turn) to another
-   * participant while the exchange has room.
+   * Only who is next is heard on its own; a turn after the answer that runs
+   * past the exchange's time is cut (the floor frees).
    */
   heard(id: string): boolean {
-    if (this.audibleId === id) return true;
+    if (this.audibleId === id) {
+      if (this.turnOfAudible >= 2 && this.firstTurnAt !== null && this.now() - this.firstTurnAt >= GROUP_FLOOR_EXCHANGE_MS) {
+        this.audibleId = null;
+        return false;
+      }
+      return true;
+    }
     if (this.audibleId !== null || !this.members.includes(id) || this.muted.has(id)) return false;
-    if (this.turns === 0 && id !== this.addressedId) return false;
+    if (id !== this.addressedId) return false;
     if (!this.room(id)) return false;
     this.take(id);
     return true;
@@ -202,12 +234,14 @@ export class GroupFloor {
       this.turns += 1;
       if (this.firstTurnAt === null) this.firstTurnAt = this.now();
     }
+    this.turnOfAudible = this.turns;
+    if (id === this.addressedId) this.awaiting = false;
     this.lastSpeaker = id;
     if (this.picked && id === this.addressedId) this.picked = false;
   }
 
   private next(): FloorEffects {
-    const id = this.waiting.find((w) => !this.muted.has(w) && this.room(w));
+    const id = this.waiting.find((w) => !this.muted.has(w) && this.room(w) && (!this.awaiting || w === this.addressedId));
     if (id === undefined) return {};
     this.dropWaiting(id);
     this.take(id);

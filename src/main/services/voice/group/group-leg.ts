@@ -101,12 +101,28 @@ type Held = { type: 'answer'; delegationId: string; text: string; kind: VoiceAns
 /** Most replies held for one leg; older ones are dropped first. */
 const HELD_MAX = 8;
 
+/** Delegations remembered per leg while screened; older ones are forgotten first. */
+const SCREENED_MAX = 32;
+
+/**
+ * The tool result a screened-out delegation is closed with, so the voice
+ * model and the bridge never wait on it. Its spoken reply is not heard: the
+ * floor never gives this leg the person's answer.
+ */
+export const GROUP_DELEGATION_DECLINED = 'The person asked another participant on this call. Do not act on it, and stay silent.';
+
 export interface FloorGate {
   /**
    * May this leg be heard now? Asking may grant it the floor. With `wait`
    * false, a leg that can't speak now is not put in line.
    */
-  request(legId: string, wait: boolean): 'go' | 'hold';
+  request(legId: string, wait: boolean): 'go' | 'hold' | 'drop';
+  /**
+   * May this leg hand the person's request to its Dispatcher? Only the leg
+   * chosen to answer may. `decide` is called once, now or shortly (the choice
+   * may wait for the person's words). Absent: every delegation goes through.
+   */
+  screen?(legId: string, decide: (proceed: boolean) => void): void;
   /** The held count changed; the coordinator refreshes its snapshot. */
   changed(): void;
 }
@@ -114,6 +130,8 @@ export interface FloorGate {
 export class FloorGatedSession implements VoiceBackendSession {
   private held: Held[] = [];
   private dropped = false;
+  /** Each delegation's screening: decided once, whatever the number of listeners. */
+  private readonly screened = new Map<string, { state: 'pending' | 'go' | 'drop'; waiters: Array<() => void> }>();
 
   constructor(
     readonly legId: string,
@@ -128,7 +146,29 @@ export class FloorGatedSession implements VoiceBackendSession {
   get heldCount(): number { return this.held.length; }
 
   attach(): Promise<void> { return this.inner.attach(); }
-  onEvent(listener: (event: VoiceEvent) => void): () => void { return this.inner.onEvent(listener); }
+  onEvent(listener: (event: VoiceEvent) => void): () => void {
+    const screen = this.gate.screen;
+    if (!screen) return this.inner.onEvent(listener);
+    return this.inner.onEvent((event) => {
+      if (event.type !== 'delegation') { listener(event); return; }
+      let entry = this.screened.get(event.id);
+      if (!entry) {
+        const made: { state: 'pending' | 'go' | 'drop'; waiters: Array<() => void> } = { state: 'pending', waiters: [] };
+        entry = made;
+        this.screened.set(event.id, made);
+        if (this.screened.size > SCREENED_MAX) this.screened.delete(this.screened.keys().next().value as string);
+        screen.call(this.gate, this.legId, (proceed) => {
+          if (made.state !== 'pending') return;
+          made.state = proceed ? 'go' : 'drop';
+          const waiters = made.waiters.splice(0);
+          if (!proceed) { this.decline(event.id); return; }
+          for (const run of waiters) run();
+        });
+      }
+      if (entry.state === 'go') listener(event);
+      else if (entry.state === 'pending') entry.waiters.push(() => listener(event));
+    });
+  }
   onClosed(listener: (closed: VoiceBackendClosed) => void): () => void { return this.inner.onClosed(listener); }
 
   answer(delegationId: string, text: string, kind: VoiceAnswerKind): void {
@@ -181,10 +221,21 @@ export class FloorGatedSession implements VoiceBackendSession {
     this.gate.changed();
   }
 
+  /** Close a screened-out delegation at once, so nothing waits on it. */
+  private decline(delegationId: string): void {
+    if (this.dropped || this.inner.isClosed) return;
+    try {
+      this.inner.answer(delegationId, GROUP_DELEGATION_DECLINED, 'final');
+    } catch {
+      // telemetry-exempt: the session ended meanwhile; nothing waits on a closed session.
+    }
+  }
+
   /** The leg paused or ended: drop everything held and take no more. Never replayed. */
   dropHeld(): void {
     this.dropped = true;
     this.held = [];
+    this.screened.clear();
   }
 
   close(): Promise<VoiceBackendClosed> {
