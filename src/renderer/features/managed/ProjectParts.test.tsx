@@ -174,6 +174,34 @@ describe('ProjectPartsSection', () => {
     expect(alert.textContent).not.toMatch(/try again/i);
     expect(screen.queryByTestId('managed-project-part-update')).toBeNull();
     expect(screen.queryByTestId('managed-project-part-keep')).toBeNull();
+    expect(screen.queryByText(/Nothing changes until you pick/)).toBeNull();
+  });
+
+  it('keeps the may-have-been-saved warning beside main\'s text when the state can\'t be read', async () => {
+    vi.spyOn(m(), 'reviewProjectPart')
+      .mockResolvedValueOnce(ok(changeAt(3, 'Never deploy on Fridays.')))
+      .mockResolvedValueOnce(failed('failed'));
+    vi.spyOn(m(), 'updateProjectPart').mockResolvedValue(failed('failed', 'ENOSPC: no space left on device.'));
+    await openChange();
+    fireEvent.click(screen.getByTestId('managed-project-part-update'));
+    expect((await screen.findByRole('alert')).textContent)
+      .toBe('ENOSPC: no space left on device. It may have been saved. Clubhouse couldn\'t read the current state. Close this, then use Check again.');
+  });
+
+  it('a failed reuse add reads nothing again', async () => {
+    const read = vi.spyOn(m(), 'reviewProjectPart').mockResolvedValue(ok({
+      item: inventory.items[0], projectName: 'Demo', droppedEnvValues: [], dependencies: [], suggestedName: 'review',
+      content: { kind: 'skill', skillName: 'review', files: [{ path: 'SKILL.md', content: 'Review the change.' }] },
+      matches: [{ id: 'lib-review', name: 'Team review', sameContent: true, builtin: false, reusable: true }],
+    } satisfies ProjectPartReview));
+    const add = vi.spyOn(m(), 'addProjectPart').mockResolvedValue(failed('failed', 'disk full'));
+    render(<ProjectPartsSection projectPath="/repo" kind="skill" selected={[]} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review review' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Use Team review/ }));
+    fireEvent.click(screen.getByTestId('managed-project-part-add'));
+    expect((await screen.findByRole('alert')).textContent).toBe('disk full');
+    expect(add).toHaveBeenCalledWith('/repo', 'skill:review', 'h1', { mode: 'reuse', partId: 'lib-review' });
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('a failed Keep mine reads nothing again', async () => {

@@ -38,7 +38,8 @@ function writeFailureText(err: unknown, action: 'add' | 'update', reviewedHash: 
   let outcome: string;
   if (!now) {
     const unfinished = action === 'add' ? 'Adding it' : 'The update';
-    outcome = `${forwarded ? '' : `${unfinished} didn't finish, and it may have been saved. `}Clubhouse couldn't read the current state. Close this, then use Check again.`;
+    const warning = forwarded ? 'It may have been saved.' : `${unfinished} didn't finish, and it may have been saved.`;
+    outcome = `${warning} Clubhouse couldn't read the current state. Close this, then use Check again.`;
   } else if (action === 'add') {
     outcome = part ? `It's in the library as ${part.name}.` : 'Adding it didn\'t finish, and it isn\'t in the library now.';
   } else if (part && now.item.state === 'added' && now.item.hash === reviewedHash) {
@@ -248,7 +249,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
               </div>
             ))}
           </pre>
-          <p className="mt-2 text-xs text-ctp-overlay1">Keep mine leaves the part as it is until the repository changes again. Nothing changes until you pick.</p>
+          {!unread && <p className="mt-2 text-xs text-ctp-overlay1">Keep mine leaves the part as it is until the repository changes again. Nothing changes until you pick.</p>}
         </>
       )}
       {review && !change && (
