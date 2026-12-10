@@ -34,6 +34,7 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
   const stale = useGroupCallStore((s) => s.stale);
   const notices = useGroupCallStore((s) => s.notices);
   const streams = useGroupCallStore((s) => s.streams);
+  const dropped = useGroupCallStore((s) => s.dropped);
   const muted = useVoiceCallStore((s) => s.call.muted);
   const agentId = useDispatcherAgentId();
   const agent = useAgentStore((s) => (agentId ? s.agents[agentId] : undefined)) ?? null;
@@ -42,7 +43,7 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
   const room = snapshot.participants.filter(present).length < GROUP_CALL_MAX_PARTICIPANTS;
   return (
     <GroupCallView
-      snapshot={snapshot}
+      snapshot={{ ...snapshot, participants: snapshot.participants.filter((p) => !dropped.includes(p.id)) }}
       stale={stale}
       notices={notices}
       muted={muted}

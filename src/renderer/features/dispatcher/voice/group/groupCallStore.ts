@@ -20,7 +20,7 @@ import {
 import { GroupLegSetupError, openGroupLegMedia, type GroupLegMedia } from './group-leg-media';
 import { groupMediaRoutes } from './group-media-route';
 import {
-  ADD_CALL_LOST, ADD_SETUP_FAILED, ADD_UNSAFE_ENDED, CANDIDATES_FAILED, GROUP_ENDED_WORDS, couldNotJoinWords, joinedWords, leftWords, lostWords, refusalWords,
+  ADD_CALL_LOST, ADD_SETUP_FAILED, ADD_UNSAFE_ENDED, CANDIDATES_FAILED, GROUP_ENDED_WORDS, couldNotJoinWords, joinedWords, leftWords, lostWords, refusalWords, stillOnWords,
 } from './group-words';
 
 /** How long a "joined" or "left" notice stays. */
@@ -50,10 +50,12 @@ export interface GroupCallState {
   notices: GroupNotice[];
   /** Each participant's voice, for its indicator. */
   streams: Record<string, MediaStream>;
+  /** Legs added after the person had cancelled: being ended, never announced, and not shown. */
+  dropped: string[];
 }
 
 const CLOSED: GroupAddState = { step: 'closed' };
-const INITIAL: GroupCallState = { add: CLOSED, snapshot: null, stale: false, notices: [], streams: {} };
+const INITIAL: GroupCallState = { add: CLOSED, snapshot: null, stale: false, notices: [], streams: {}, dropped: [] };
 
 export const useGroupCallStore = create<GroupCallState>(() => ({ ...INITIAL }));
 
@@ -67,8 +69,6 @@ interface Call {
   joined: Set<string>;
   /** Main's notices already shown. */
   said: Set<string>;
-  /** Legs added after the person had cancelled: being ended, and never announced. */
-  dropped: Set<string>;
   staleTimer: ReturnType<typeof setTimeout> | null;
   drain: { legId: string; stream: MediaStream; watch: PlaybackDrainWatch; heard: string } | null;
   off: () => void;
@@ -77,6 +77,8 @@ interface Call {
 let call: Call | null = null;
 /** Bumped whenever an add is abandoned, so a late answer is dropped. */
 let attempt = 0;
+/** The attempt whose confirmation finish() left with main: it was still being set up, and nothing cancelled it. */
+let stranded = 0;
 let noticeId = 0;
 const noticeTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -175,8 +177,11 @@ async function confirmAdd(): Promise<void> {
 
   /** Stopped waiting: the call ended, or the person backed out before anything was sent. */
   const abandoned = () => mine !== attempt;
-  /** Give up this confirmation, never a newer one's. */
-  const dropPrepared = () => { if (!abandoned() || get().add.step !== 'confirm') cancelPrepared(); };
+  /**
+   * Have main forget this confirmation. An abandoned add does so only if nothing has yet, and nothing
+   * has happened since: cancelAdd cancels as it abandons, and a later cancel would wipe a newer one.
+   */
+  const dropPrepared = () => { if (!abandoned() || (stranded === mine && attempt === mine + 1)) cancelPrepared(); };
   let media: GroupLegMedia | null = null;
   let latest: GroupCallSnapshot | null = null;
   let offEarly: (() => void) | null = null;
@@ -259,8 +264,8 @@ async function confirmAdd(): Promise<void> {
     // The call stays a group; only the one the person backed out of goes.
     media.close();
     if (leg) {
-      call.dropped.add(leg.id);
-      if (!leg.failed) void control(() => bridge().endLeg(leg.id));
+      set((s) => ({ dropped: [...s.dropped, leg.id] }));
+      if (!leg.failed) void endDropped(leg.id, name);
     }
   } else if (!leg || leg.failed || !leg.answerSdp) {
     media.close();
@@ -283,6 +288,22 @@ async function confirmAdd(): Promise<void> {
   route();
 }
 
+/**
+ * End a leg the person backed out of: asked twice, then reported as a lost
+ * connection, which ends it too. If main takes neither, it is shown again so
+ * it can be removed by hand.
+ */
+async function endDropped(legId: string, name: string): Promise<void> {
+  const c = call;
+  for (const run of [() => bridge().endLeg(legId), () => bridge().endLeg(legId), () => bridge().legMediaLost(legId)]) {
+    if (call !== c) return;
+    if ((await answer(run)).ok) return;
+  }
+  if (call !== c || !get().snapshot?.participants.some((p) => p.id === legId && present(p))) return;
+  set((s) => ({ dropped: s.dropped.filter((id) => id !== legId) }));
+  say(stillOnWords(name));
+}
+
 /** This window saw a leg's connection fail. */
 function lost(legId: string): void {
   if (call) void Promise.resolve(bridge().legMediaLost(legId)).catch((): void => undefined);
@@ -291,7 +312,7 @@ function lost(legId: string): void {
 /** The call is a group call now. */
 function enter(callId: string, adoptedId: string): void {
   const current: Call = {
-    callId, adoptedId, media: new Map(), statuses: new Map(), joined: new Set(), said: new Set(), dropped: new Set(), staleTimer: null, drain: null, off: () => undefined,
+    callId, adoptedId, media: new Map(), statuses: new Map(), joined: new Set(), said: new Set(), staleTimer: null, drain: null, off: () => undefined,
   };
   // This computer's Dispatcher was on the call already: it doesn't "join".
   current.statuses.set(adoptedId, 'listening');
@@ -333,7 +354,7 @@ function apply(snapshot: GroupCallSnapshot): void {
   for (const n of snapshot.notices) {
     if (c.said.has(n.id)) continue;
     c.said.add(n.id);
-    if (!c.dropped.has(n.participantId) && !snapshot.participants.some((p) => p.id === n.participantId)) say(n.kind === 'joined' ? joinedWords(n.label) : leftWords(n.label));
+    if (!get().dropped.includes(n.participantId) && !snapshot.participants.some((p) => p.id === n.participantId)) say(n.kind === 'joined' ? joinedWords(n.label) : leftWords(n.label));
   }
   set({ snapshot });
   route();
@@ -341,7 +362,7 @@ function apply(snapshot: GroupCallSnapshot): void {
 
 /** What changed for one participant: say so, and let a departed one's media go. */
 function note(c: Call, p: GroupParticipantView): void {
-  if (c.dropped.has(p.id)) return;
+  if (get().dropped.includes(p.id)) return;
   const was = c.statuses.get(p.id);
   c.statuses.set(p.id, p.status);
   if (connected(p.status)) {
@@ -423,6 +444,8 @@ function finish(message: string | null, tellMain: boolean): void {
   const c = call;
   if (!c) return;
   call = null;
+  const add = get().add;
+  stranded = add.step === 'confirm' && add.busy && !add.sent ? attempt : 0;
   attempt++;
   stopWatching(c);
   if (tellMain) void Promise.resolve(bridge().endAll()).catch((): void => undefined);

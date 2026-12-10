@@ -74,6 +74,8 @@ export const ANSWERS_NEXT = 'answers next';
 
 export const joinedWords = (name: string) => `${name} joined`;
 export const leftWords = (name: string) => `${name} left`;
+/** Backed out of, but main would not end it. */
+export const stillOnWords = (name: string) => `${name} is still on the call. Use Remove to end it.`;
 export const lostWords = (name: string) => `${name} left. The connection was lost.`;
 export const couldNotJoinWords = (name: string) => `${name} couldn't join. The call goes on without them.`;
 
