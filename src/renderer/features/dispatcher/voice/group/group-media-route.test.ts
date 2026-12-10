@@ -3,7 +3,7 @@ import type { GroupParticipantView, GroupCallSnapshot, GroupParticipantStatus } 
 import { groupMediaRoutes } from './group-media-route';
 
 const p = (id: string, status: GroupParticipantStatus): GroupParticipantView => ({
-  id, hostId: id, label: id, providerLabel: 'P', voiceLabel: 'V', status, queued: 0, primary: id === 'a',
+  id, hostId: id, label: id, providerLabel: 'P', voiceLabel: 'V', status, queued: 0, primary: id === 'a', hearsMic: false,
 });
 
 const snap = (over: Partial<GroupCallSnapshot>): GroupCallSnapshot => ({

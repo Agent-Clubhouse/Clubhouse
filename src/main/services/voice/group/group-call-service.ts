@@ -34,7 +34,7 @@ import { voiceInstructions } from '../voice-instructions';
 import { stopVoiceSample } from '../voice-preview';
 import { appLog } from '../../log-service';
 import { reserveVoiceCall } from '../voice-reservation';
-import { GroupCallCoordinator, type GroupCallDeps, type GroupLegBridge } from './group-call-coordinator';
+import { GroupCallCoordinator, type GroupCallDeps, type GroupDelegationScreen, type GroupLegBridge } from './group-call-coordinator';
 import { isVoiceGroupCallsEnabled } from './group-call-flag';
 import { localLegSource, type GroupLegSource } from './group-leg';
 import { remoteCandidate, remoteLegSource, unavailableReasonOf, type RemoteLegPort } from './group-remote-leg';
@@ -163,12 +163,14 @@ function localSources(): GroupLegSource[] {
   })];
 }
 
-function localBridge(session: VoiceBackendSession): GroupLegBridge {
+function localBridge(session: VoiceBackendSession, screen?: GroupDelegationScreen): GroupLegBridge {
   const backend = selectedVoiceBackend();
   // No consent, endCall or call options: a group leg never answers an approval and keeps no call log.
+  // The screen (ruling 6) judges each delegation on the words the bridge took when it arrived.
   const bridge = new VoiceDispatcherBridge(session, createDispatcherPort(), {
     supportsAnnounce: backend.info.supportsAnnounce,
     supportsCancelSpeech: backend.info.supportsCancelSpeech,
+    ...(screen ? { screen } : {}),
   });
   return { stop: () => bridge.stop() };
 }
@@ -176,9 +178,10 @@ function localBridge(session: VoiceBackendSession): GroupLegBridge {
 export function productionGroupCallDeps(): GroupCallDeps {
   return {
     isEnabled: isVoiceGroupCallsEnabled,
+    localDispatcherAvailable: () => createDispatcherPort().available(),
     sources: () => [...localSources(), ...remoteSources],
     // A paired computer's leg runs its own Dispatcher bridge there: nothing runs here for it.
-    bridge: (leg, session) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localBridge(session) : { stop: async (): Promise<void> => undefined }),
+    bridge: (leg, session, screen) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localBridge(session, screen) : { stop: async (): Promise<void> => undefined }),
     upgradable: () => {
       const sessionId = handoverableVoiceSessionId();
       return sessionId === null ? null : { sessionId, turns: () => handoverTurns(sessionId) };
@@ -205,6 +208,15 @@ export function groupCallCoordinator(): GroupCallCoordinator {
 /** Experimental settings were saved: a group call ends if voice or group calls were turned off. */
 export async function onGroupCallSettingsChanged(): Promise<void> {
   await coordinator?.settingsChanged();
+}
+
+/**
+ * This computer's Dispatcher was turned off, its state changed, or an agent
+ * exited (its chat may have stopped): a group call with this computer's leg
+ * in it ends if the Dispatcher is no longer there to answer it.
+ */
+export async function onGroupCallDispatcherChanged(): Promise<void> {
+  await coordinator?.dispatcherChanged();
 }
 
 /** Tests only. */

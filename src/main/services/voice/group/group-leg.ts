@@ -101,12 +101,26 @@ type Held = { type: 'answer'; delegationId: string; text: string; kind: VoiceAns
 /** Most replies held for one leg; older ones are dropped first. */
 const HELD_MAX = 8;
 
+/**
+ * The tool result a screened-out delegation is closed with, so the voice
+ * model and the bridge never wait on it. Its spoken reply is not heard: the
+ * floor never gives this leg the person's answer.
+ */
+export const GROUP_DELEGATION_DECLINED = 'The person asked another participant on this call. Do not act on it, and stay silent.';
+
 export interface FloorGate {
   /**
    * May this leg be heard now? Asking may grant it the floor. With `wait`
    * false, a leg that can't speak now is not put in line.
    */
-  request(legId: string, wait: boolean): 'go' | 'hold';
+  request(legId: string, wait: boolean): 'go' | 'hold' | 'drop';
+  /**
+   * May this leg hand the person's request (`words`, as its bridge took them
+   * when the delegation arrived) to its Dispatcher? Only per ruling 6.
+   * `decide` is called once, now or shortly (the choice may wait for the
+   * person's words to settle). Absent: every delegation goes through.
+   */
+  screen?(legId: string, words: string, decide: (proceed: boolean) => void): void;
   /** The held count changed; the coordinator refreshes its snapshot. */
   changed(): void;
 }
@@ -179,6 +193,35 @@ export class FloorGatedSession implements VoiceBackendSession {
       }
     }
     this.gate.changed();
+  }
+
+  /**
+   * The bridge's screen (VoiceBridgeOptions.screen): may this delegation, with
+   * the words it carries, go to the Dispatcher? A refused one is closed at once.
+   */
+  screenDelegation(delegationId: string, words: string): boolean | Promise<boolean> {
+    const screen = this.gate.screen;
+    if (!screen) return true;
+    let now: boolean | undefined;
+    let settle: ((proceed: boolean) => void) | undefined;
+    screen.call(this.gate, this.legId, words, (proceed: boolean) => {
+      if (now !== undefined) return;
+      now = proceed;
+      if (!proceed) this.decline(delegationId);
+      settle?.(proceed);
+    });
+    if (now !== undefined) return now;
+    return new Promise<boolean>((resolve) => { settle = resolve; });
+  }
+
+  /** Close a screened-out delegation at once, so nothing waits on it. */
+  private decline(delegationId: string): void {
+    if (this.dropped || this.inner.isClosed) return;
+    try {
+      this.inner.answer(delegationId, GROUP_DELEGATION_DECLINED, 'final');
+    } catch {
+      // telemetry-exempt: the session ended meanwhile; nothing waits on a closed session.
+    }
   }
 
   /** The leg paused or ended: drop everything held and take no more. Never replayed. */

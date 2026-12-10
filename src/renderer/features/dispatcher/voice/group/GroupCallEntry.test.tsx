@@ -42,8 +42,8 @@ function snapshot(seq: number, nova: GroupParticipantStatus = 'waiting', over: P
     seq,
     state: 'active',
     participants: [
-      { id: 'leg-a', hostId: 'this-computer', label: 'Atlas', providerLabel: 'Azure Voice Live', voiceLabel: 'Ava', status: 'listening', queued: 0, primary: true },
-      { id: 'leg-b', hostId: 'peer:laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: nova, queued: 0, primary: false },
+      { id: 'leg-a', hostId: 'this-computer', label: 'Atlas', providerLabel: 'Azure Voice Live', voiceLabel: 'Ava', status: 'listening', queued: 0, primary: true, hearsMic: true },
+      { id: 'leg-b', hostId: 'peer:laptop', label: 'Nova', providerLabel: 'GPT-Live', voiceLabel: 'Marin', status: nova, queued: 0, primary: false, hearsMic: true },
     ],
     addressedId: 'leg-a',
     audibleId: null,

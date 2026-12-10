@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { GroupFloor } from './group-floor';
+import { GROUP_FLOOR_EXCHANGE_MS, GroupFloor } from './group-floor';
 
-function floor() {
-  const f = new GroupFloor();
+function floor(now: () => number = () => 0) {
+  const f = new GroupFloor(now);
   f.join('a');
   f.join('b');
   return f;
@@ -24,7 +24,7 @@ describe('GroupFloor', () => {
   it('does not put a leg in line when it asks not to wait', () => {
     const f = floor();
     f.request('a');
-    expect(f.request('b', false)).toBe('hold');
+    expect(f.request('b', false)).toBe('drop');
     expect(f.isWaiting('b')).toBe(false);
     expect(f.drained('a')).toEqual({});
   });
@@ -36,14 +36,15 @@ describe('GroupFloor', () => {
     expect(f.audible).toBe('a');
   });
 
-  it('the person speaking stops a speaker who is not addressed, never the addressed one', () => {
+  it('the person speaking takes the floor: whoever is heard stops, the next one included', () => {
     const f = floor();
     f.request('a');
-    expect(f.personSpoke()).toEqual({});
-    f.drained('a');
-    f.request('b');
-    expect(f.personSpoke()).toEqual({ cancel: 'b' });
+    expect(f.personSpoke()).toEqual({ cancel: 'a' });
     expect(f.audible).toBeNull();
+    f.address('b');
+    expect(f.request('b')).toBe('go');
+    expect(f.personSpoke()).toEqual({ cancel: 'b' });
+    expect(f.personSpoke()).toEqual({});
   });
 
   it('interrupt keeps the line; pick addresses and grants a waiting leg', () => {
@@ -83,5 +84,199 @@ describe('GroupFloor', () => {
     expect(f.leave('a')).toEqual({ grant: 'b' });
     expect(f.addressed).toBe('b');
     expect(f.request('a')).toBe('hold');
+  });
+
+  it('a free floor goes first to who is next; the other is not heard until that turn', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('b');
+    expect(f.heard('a')).toBe(false);
+    expect(f.heard('b')).toBe(true);
+    expect(f.audible).toBe('b');
+  });
+
+  it('within one exchange the floor passes at most twice; the person speaking opens a new one', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('a');
+    expect(f.heard('a')).toBe(true);
+    // The same participant going on is not a new turn.
+    expect(f.heard('a')).toBe(true);
+    f.drained('a');
+    // The other is never heard on its own; its result (a bridge reply) may follow the answer.
+    expect(f.heard('b')).toBe(false);
+    expect(f.request('b')).toBe('go');
+    f.drained('b');
+    // A third turn (back to a) waits for the person.
+    expect(f.heard('a')).toBe(false);
+    expect(f.request('a')).toBe('hold');
+    expect(f.audible).toBeNull();
+    f.personSpoke();
+    f.address('a');
+    // A new exchange: the reply in line, from who is next, goes.
+    expect(f.request('a')).toBe('go');
+  });
+
+  it('no new participant takes the floor once the exchange is past its time', () => {
+    let clock = 0;
+    const f = floor(() => clock);
+    f.personSpoke();
+    f.address('a');
+    expect(f.heard('a')).toBe(true);
+    clock += GROUP_FLOOR_EXCHANGE_MS;
+    expect(f.heard('a')).toBe(true);
+    f.drained('a');
+    expect(f.heard('b')).toBe(false);
+    expect(f.request('b')).toBe('hold');
+    expect(f.drained('a')).toEqual({});
+  });
+
+  it('a turn after the answer that runs past the exchange\'s time is cut; the answer itself is not', () => {
+    let clock = 0;
+    const f = floor(() => clock);
+    f.personSpoke();
+    f.address('a');
+    expect(f.heard('a')).toBe(true);
+    clock += GROUP_FLOOR_EXCHANGE_MS + 1;
+    expect(f.heard('a')).toBe(true);
+    f.drained('a');
+    const g = floor(() => clock);
+    clock = 0;
+    g.personSpoke();
+    g.address('a');
+    g.heard('a');
+    g.drained('a');
+    expect(g.request('b')).toBe('go');
+    expect(g.heard('b')).toBe(true);
+    clock += GROUP_FLOOR_EXCHANGE_MS;
+    expect(g.heard('b')).toBe(false);
+    expect(g.audible).toBeNull();
+  });
+
+  it('a name heard once a later turn is running does not hand the floor back (the turns === 1 guard)', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('a');
+    f.heard('a');
+    f.drained('a');
+    expect(f.request('b')).toBe('go');
+    expect(f.address('a', true)).toEqual({});
+    expect(f.audible).toBe('b');
+  });
+
+  it('while the person waits for who is next, the other\'s progress lines drop and its results wait for the answer', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('b');
+    expect(f.request('a', false)).toBe('drop');
+    expect(f.request('a')).toBe('hold');
+    expect(f.audible).toBeNull();
+    expect(f.heard('a')).toBe(false);
+    expect(f.heard('b')).toBe(true);
+    expect(f.drained('b')).toEqual({ grant: 'a' });
+  });
+
+  it('who is next saying nothing in time lets the others\' waiting results go', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('b');
+    expect(f.request('a')).toBe('hold');
+    expect(f.answerWaitOver()).toEqual({ grant: 'a' });
+    expect(f.answerWaitOver()).toEqual({});
+  });
+
+  it('next falls back to the last speaker, then call order; a muted one is never next', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address(null);
+    expect(f.addressed).toBe('a');
+    f.address('b');
+    f.heard('b');
+    f.drained('b');
+    f.personSpoke();
+    f.address(null);
+    expect(f.addressed).toBe('b');
+    f.setMuted('b', true);
+    f.address('b');
+    expect(f.addressed).toBe('a');
+  });
+
+  it('a pick stands over what the person says until the picked one has had its turn', () => {
+    const f = floor();
+    f.pick('b');
+    f.personSpoke();
+    f.address('a');
+    expect(f.addressed).toBe('b');
+    expect(f.heard('b')).toBe(true);
+    f.drained('b');
+    f.personSpoke();
+    f.address('a');
+    expect(f.addressed).toBe('a');
+  });
+
+  it('a muted participant is never heard', () => {
+    const f = floor();
+    f.setMuted('a', true);
+    f.personSpoke();
+    f.address('a');
+    expect(f.heard('a')).toBe(false);
+    expect(f.addressed).toBe('b');
+  });
+
+  it('a name heard after a reply began hands the floor over; a topic guess does not', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address(null);
+    expect(f.heard('a')).toBe(true);
+    expect(f.address('a', true)).toEqual({});
+    expect(f.address('b', false)).toEqual({});
+    expect(f.audible).toBe('a');
+    expect(f.address('b', true)).toEqual({ cancel: 'a' });
+    expect(f.audible).toBeNull();
+    expect(f.heard('a')).toBe(false);
+    expect(f.heard('b')).toBe(true);
+  });
+
+  it('a name stands across speech starts and nameless words until the named one answers or another is named', () => {
+    const f = floor();
+    f.personSpoke();
+    f.address('b', true);
+    expect(f.isNamed).toBe(true);
+    f.personSpoke();
+    f.address(null);
+    f.address('a');
+    expect(f.addressed).toBe('b');
+    // Another name replaces it.
+    f.address('a', true);
+    expect(f.addressed).toBe('a');
+    // The named one answering ends it: nameless words choose again (the last speaker).
+    expect(f.request('a')).toBe('go');
+    expect(f.isNamed).toBe(false);
+    f.drained('a');
+    f.personSpoke();
+    f.address('b');
+    expect(f.addressed).toBe('b');
+  });
+
+  it('a pick ends a standing name; a named participant muted or gone ends it too', () => {
+    const f = floor();
+    f.address('b', true);
+    f.pick('a');
+    expect(f.isNamed).toBe(false);
+    const g = floor();
+    g.address('b', true);
+    g.setMuted('b', true);
+    expect(g.isNamed).toBe(false);
+    expect(g.addressed).toBe('a');
+  });
+
+  it('passOn after a cut: the next in line with room goes; nothing while someone is heard', () => {
+    const f = floor();
+    expect(f.request('a')).toBe('go');
+    expect(f.request('b')).toBe('hold');
+    expect(f.passOn()).toEqual({});
+    f.interrupt();
+    expect(f.passOn()).toEqual({ grant: 'b' });
+    expect(f.audible).toBe('b');
   });
 });

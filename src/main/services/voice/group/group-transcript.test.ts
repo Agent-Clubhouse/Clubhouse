@@ -34,12 +34,14 @@ describe('GroupTranscript', () => {
     expect(rows(tr)).toEqual(['You: one', 'You~: two']);
   });
 
-  it('a reply finalizes the person\'s words on that leg only; closing a leg finalizes all of it', () => {
+  it('a reply finalizes what the person was saying (every leg hears them, one keeps their words); closing a leg finalizes all of it', () => {
     const { tr } = make();
     tr.personWords('a', 'hi');
     tr.personWords('b', 'there');
     tr.voiceWords('a', 'Atlas', 'hello');
-    expect(rows(tr)).toEqual(['You: hi', 'You~: there', 'Atlas~: hello']);
+    expect(rows(tr)).toEqual(['You: hi', 'You: there', 'Atlas~: hello']);
+    tr.personWords('b', 'again');
+    expect(rows(tr)).toContain('You~: again');
     tr.closeLeg('b');
     tr.closeVoice('a');
     expect(tr.view().every((e) => e.final)).toBe(true);

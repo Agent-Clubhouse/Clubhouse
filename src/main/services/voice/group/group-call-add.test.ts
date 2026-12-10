@@ -12,9 +12,10 @@ import {
 import type { VoiceBrokerGroupAvailability, VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
 import type { RemoteVoiceEvent, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
 import type { VoiceTranscriptTurn } from '../../../../shared/voice';
+import type { VoiceBackendSession } from '../backend';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
 import { GroupCallCoordinator, type GroupAdopted, type GroupCallDeps } from './group-call-coordinator';
-import { localLegSource, type GroupLegSource } from './group-leg';
+import { GROUP_DELEGATION_DECLINED, localLegSource, type GroupLegSource } from './group-leg';
 import { RemoteLegSession, groupCodeForRemote, remoteCandidate, remoteLegSource, unavailableReasonOf, type RemoteLegPort } from './group-remote-leg';
 
 const PEER = 'peer:laptop-fp';
@@ -372,3 +373,259 @@ describe('after an Add: mute, remove, the grace and the primary', () => {
     expect(t.timers.filter((x) => !x.cleared && x.ms === GROUP_CALL_SNAPSHOT_KEEPALIVE_MS)).toHaveLength(0);
   });
 });
+
+describe('this computer\'s Dispatcher turned off or stopped', () => {
+  async function inCall() {
+    let dispatcherOn = true;
+    const t = setup({ localDispatcherAvailable: () => dispatcherOn });
+    const one = await t.startOneToOne();
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    return { t, one, off: () => { dispatcherOn = false; } };
+  }
+
+  it('ends the call, closing every leg (no billed microphone stays live), and lets the voice slot go', async () => {
+    const { t, one, off } = await inCall();
+    // Still on: nothing happens.
+    await t.call.dispatcherChanged();
+    expect(t.last().state).toBe('active');
+    off();
+    await t.call.dispatcherChanged();
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
+    expect(one.isClosed).toBe(true);
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(t.released).toHaveBeenCalled();
+  });
+
+  it('a settings save checks it too, even with group calls still on', async () => {
+    const { t, off } = await inCall();
+    off();
+    await t.call.settingsChanged();
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
+  });
+
+  it('with no call it changes nothing', async () => {
+    const idle = setup({ localDispatcherAvailable: () => false });
+    await idle.call.dispatcherChanged();
+    expect(idle.call.snapshot()).toBeNull();
+  });
+});
+
+describe('all hear: every live leg gets the microphone, one is heard (1b)', () => {
+  async function upgraded() {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const started = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const [primary, peer] = started.legs.map((l) => l.id);
+    const person = (delta: string): void => {
+      // Both legs hear the person; the remote leg starts its utterance on the first words.
+      one.emit({ type: 'speech_started' });
+      one.emit({ type: 'transcript', speaker: 'person', delta });
+      t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta });
+    };
+    const atlas = (delta: string): void => { one.emit({ type: 'transcript', speaker: 'voice', delta }); };
+    const nova = (delta: string): void => { t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta }); };
+    const heard = (text: string): boolean => t.last().transcript.some((e) => e.text === text);
+    return { t, one, primary, peer, person, atlas, nova, heard };
+  }
+
+  it('every live leg hears the person, a muted one too; not while paused', async () => {
+    const { t, primary, peer } = await upgraded();
+    expect(t.last().participants.map((p) => p.hearsMic)).toEqual([true, true]);
+    t.call.setMuted(peer, true);
+    expect(t.last().participants.map((p) => [p.status, p.hearsMic])).toEqual([['listening', true], ['muted', true]]);
+    t.call.setMuted(peer, false);
+    await t.call.legMediaLost(peer);
+    expect(t.last().participants.find((p) => p.id === peer)!.hearsMic).toBe(false);
+    expect(t.last().participants.find((p) => p.id === primary)!.hearsMic).toBe(true);
+    await t.call.endAll();
+    expect(t.last().participants.every((p) => !p.hearsMic)).toBe(true);
+  });
+
+  it('the person\'s words appear once, though every leg heard them', async () => {
+    const { t, person } = await upgraded();
+    person('status please');
+    expect(t.last().transcript.filter((e) => e.text === 'status please')).toHaveLength(1);
+  });
+
+  it('a name picks who answers: the named one is heard, the other is not', async () => {
+    const { t, peer, person, atlas, nova, heard } = await upgraded();
+    person('nova what is the deploy doing');
+    expect(t.last().addressedId).toBe(peer);
+    atlas('i can answer');
+    expect(heard('i can answer')).toBe(false);
+    nova('deploy is halfway');
+    expect(heard('deploy is halfway')).toBe(true);
+    expect(t.last().audibleId).toBe(peer);
+  });
+
+  it('MEDIUM 4: the computer\'s name, short words and generic words never pick a participant', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const remote = fakePort();
+    t.setSources([
+      localLegSource(t.local, { hostId: GROUP_LOCAL_HOST_ID, label: 'Atlas', instructions: () => 'atlas rules', voice: () => 'azure-voice-live-voice-b' }),
+      remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Sam\'s MacBook Pro', groupBlock()), remote.port),
+    ]);
+    const started = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const [primary, peer] = started.legs.map((l) => l.id);
+    const say = (text: string): string | null => {
+      one.emit({ type: 'speech_started' });
+      one.emit({ type: 'transcript', speaker: 'person', delta: text });
+      return t.last().addressedId;
+    };
+    expect(say('what\'s the status')).toBe(primary);
+    expect(say('is the pro plan on')).toBe(primary);
+    expect(say('ask sam about the macbook')).toBe(primary);
+    // The Dispatcher's own name, possessive included, does.
+    expect(say('what is nova\'s take')).toBe(peer);
+  });
+
+  it('without a name, a follow-up goes to whoever said those words last; otherwise the last speaker', async () => {
+    const { t, primary, peer, person, nova, heard } = await upgraded();
+    person('nova anything new');
+    nova('the pipeline cache is cold');
+    t.call.playbackDrained(peer);
+    person('why is the cache cold');
+    expect(t.last().addressedId).toBe(peer);
+    person('ok thanks');
+    // Nothing named and no shared words: the last speaker.
+    expect(t.last().addressedId).toBe(peer);
+    expect(heard('the pipeline cache is cold')).toBe(true);
+    expect(primary).not.toBe(peer);
+  });
+
+  it('the person speaking stops whoever is heard', async () => {
+    const { t, one, primary, person, atlas } = await upgraded();
+    person('atlas go on');
+    atlas('here is a long answer');
+    expect(t.last().audibleId).toBe(primary);
+    const before = one.cancels;
+    person('stop');
+    expect(t.last().audibleId).toBeNull();
+    expect(one.cancels).toBeGreaterThan(before);
+  });
+
+  it('MEDIUM 2: the participant not named is never heard answering, even once the named one is done', async () => {
+    const { t, peer, person, atlas, nova, heard } = await upgraded();
+    person('nova what do you think');
+    nova('first view');
+    t.call.playbackDrained(peer);
+    atlas('my view too');
+    expect(heard('my view too')).toBe(false);
+    expect(t.last().audibleId).toBeNull();
+  });
+
+  it('MEDIUM 1: this computer\'s bridge reply can\'t take the floor from the one named before it answers', async () => {
+    let atlasBridge: VoiceBackendSession | null = null;
+    const t = setup({ bridge: ({ hostId }, session) => { if (hostId === GROUP_LOCAL_HOST_ID) atlasBridge = session; return { stop: async () => undefined }; } });
+    const one = await t.startOneToOne();
+    const [, peer] = (await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'))).legs.map((l) => l.id);
+    one.emit({ type: 'speech_started' });
+    one.emit({ type: 'transcript', speaker: 'person', delta: 'nova how is the deploy' });
+    // Atlas's bridge: a progress line (dropped) and a result (waits), while Nova has not started.
+    atlasBridge!.answer('d0', 'checking', 'interim');
+    atlasBridge!.answer('d0', 'build is green', 'final');
+    expect(one.spoken).toEqual([]);
+    expect(t.last().audibleId).toBeNull();
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'halfway' });
+    expect(t.last().audibleId).toBe(peer);
+    expect(t.last().transcript.some((e) => e.text === 'halfway')).toBe(true);
+    // Once Nova is done, Atlas's result goes.
+    t.call.playbackDrained(peer);
+    expect(one.spoken).toEqual([{ type: 'answer', delegationId: 'd0', text: 'build is green', kind: 'final' }]);
+  });
+
+  it('MEDIUM 3: a late person transcript from the other computer does not cut the answer or open an exchange', async () => {
+    const { t, one, primary, person, atlas, heard } = await upgraded();
+    person('atlas go on');
+    atlas('here is the answer');
+    expect(t.last().audibleId).toBe(primary);
+    // Nova's own (unheard) voice ends that leg's person turn, so late person words there make up a speech start.
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'unheard' });
+    const cancels = one.cancels;
+    // Words of the person's last turn arrive late on the paired computer's leg.
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: 'late words' });
+    expect(t.last().audibleId).toBe(primary);
+    expect(one.cancels).toBe(cancels);
+    atlas(' still going');
+    expect(heard('here is the answer still going')).toBe(true);
+  });
+
+  it('a name that arrives after the other one began answering hands it the floor', async () => {
+    const { t, one, peer, atlas, nova, heard } = await upgraded();
+    one.emit({ type: 'speech_started' });
+    // Atlas (call order) starts before the person's words are in.
+    atlas('sure');
+    expect(heard('sure')).toBe(true);
+    const before = one.cancels;
+    one.emit({ type: 'transcript', speaker: 'person', delta: 'nova how is it going' });
+    expect(t.last().addressedId).toBe(peer);
+    expect(t.last().audibleId).toBeNull();
+    expect(one.cancels).toBeGreaterThan(before);
+    nova('fine');
+    expect(heard('fine')).toBe(true);
+  });
+});
+
+describe('ruling 6: only the leg chosen to answer hands the request to its Dispatcher (this computer\'s leg)', () => {
+  async function inCall() {
+    const delegations: string[] = [];
+    const t = setup({
+      // As VoiceDispatcherBridge: the person's words since the last delegation go with it, and are screened.
+      bridge: ({ hostId }, session, screen) => {
+        let heard = '';
+        session.onEvent((e) => {
+          if (e.type === 'transcript' && e.speaker === 'person') heard += e.delta;
+          if (e.type !== 'delegation') return;
+          const words = heard;
+          heard = '';
+          const go = (ok: boolean): void => { if (ok) delegations.push(`${hostId}:${e.id}`); };
+          const verdict = screen ? screen(e.id, words) : true;
+          if (typeof verdict === 'boolean') go(verdict); else void verdict.then(go);
+        });
+        return { stop: async () => undefined };
+      },
+    });
+    const one = await t.startOneToOne();
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const person = (text: string): void => {
+      one.emit({ type: 'speech_started' });
+      one.emit({ type: 'transcript', speaker: 'person', delta: text });
+    };
+    return { t, one, delegations, person };
+  }
+
+  it('"Nova, delete that branch": this computer\'s leg does not act on it; its delegation is closed out at once', async () => {
+    const { one, delegations, person } = await inCall();
+    person('nova delete that branch');
+    one.emit({ type: 'delegation', id: 'd1' });
+    // Its words name another participant: declined at once.
+    expect(delegations).toEqual([]);
+    expect(one.spoken).toContainEqual({ type: 'answer', delegationId: 'd1', text: GROUP_DELEGATION_DECLINED, kind: 'final' });
+  });
+
+  it('a delegation that arrives before the name is transcribed waits for it', async () => {
+    const { t, one, delegations } = await inCall();
+    one.emit({ type: 'speech_started' });
+    one.emit({ type: 'delegation', id: 'd2' });
+    one.emit({ type: 'transcript', speaker: 'person', delta: 'atlas check the build' });
+    expect(delegations).toEqual([]);
+    t.tick(1_200);
+    t.fire(1_200);
+    await flush();
+    expect(delegations).toEqual([`${GROUP_LOCAL_HOST_ID}:d2`]);
+    expect(one.spoken).toEqual([]);
+  });
+
+  it('a muted leg hears but never delegates', async () => {
+    const { t, one, delegations, person } = await inCall();
+    t.call.setMuted(t.last().participants[0].id, true);
+    person('atlas check the build');
+    one.emit({ type: 'delegation', id: 'd3' });
+    expect(delegations).toEqual([]);
+    expect(one.spoken.map((x) => x.type === 'answer' && x.text)).toEqual([GROUP_DELEGATION_DECLINED]);
+  });
+});
+

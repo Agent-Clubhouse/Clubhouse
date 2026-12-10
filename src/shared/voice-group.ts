@@ -157,6 +157,12 @@ export interface GroupParticipantView {
   queued: number;
   /** The primary host's own leg. Ending it ends the whole call. */
   primary: boolean;
+  /**
+   * Send the person's microphone to this participant. True for every live
+   * leg, muted ones included (a muted participant still hears, it is never
+   * heard). False while connecting, paused, left or ended. Contract delta 2.
+   */
+  hearsMic: boolean;
 }
 
 export interface GroupTranscriptEntryView {
@@ -178,7 +184,12 @@ export interface GroupCallSnapshot {
   state: 'active' | 'ended';
   endReason?: GroupCallEndReason;
   participants: GroupParticipantView[];
-  /** The participant the person is talking to: the only one sent the microphone. */
+  /**
+   * Who the floor goes to next: the participant the person named, else the
+   * one whose topic it is, else the last speaker, else call order; or the
+   * one the person picked. An indicator only: the microphone follows each
+   * participant's `hearsMic`.
+   */
   addressedId: string | null;
   /** The participant whose voice is heard now, if any. Only one at a time. */
   audibleId: string | null;

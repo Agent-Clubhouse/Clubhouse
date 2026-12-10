@@ -75,10 +75,10 @@ export class GroupTranscript {
     this.append(entry, delta);
   }
 
-  /** Words a participant's voice said. A reply closes what the person said on that leg. */
+  /** Words a participant's voice said. A reply closes what the person was saying (on any leg). */
   voiceWords(legId: string, speaker: string, delta: string): void {
-    this.finalize(this.openPerson.get(legId));
-    this.openPerson.delete(legId);
+    for (const open of this.openPerson.values()) this.finalize(open);
+    this.openPerson.clear();
     let entry = this.openVoice.get(legId);
     if (!entry) {
       entry = this.add(legId, legId, speaker, undefined);
