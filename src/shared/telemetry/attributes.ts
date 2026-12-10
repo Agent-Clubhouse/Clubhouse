@@ -1088,6 +1088,7 @@ export const ATTR = {
     'PUT /api/v1/mobile/voice/session/:id/offer',
     'GET /api/v1/mobile/voice/session/:id/summary',
     'GET /api/v1/mobile/voice/session/:id/transcript',
+    'POST /api/v1/mobile/voice/session/:id/group/delegation',
     'GET /api/v1/mobile/voice/catalog',
     'POST /api/v1/network/agent-call',
     'GET /api/v1/network/agent-call-receipt',

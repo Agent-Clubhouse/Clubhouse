@@ -116,6 +116,71 @@ describe('failed fork reconciliation (#5233)', () => {
   });
 });
 
+describe('a delete that fails part way (#5393)', () => {
+  /** A service whose setup writes fail for `broken`, with the state store to spy on. */
+  function failingFor(broken: string | null, onChanged = vi.fn()) {
+    const state = createManagedStateStore(path.join(root, 'managed'));
+    service = createManagedAgentsService({
+      catalog: createAssetCatalogStore({ dir: path.join(root, 'catalog') }), state,
+      listProjects: async () => [{ path: '/p', name: 'Project' }],
+      listAgents: async () => [...agents.values()],
+      getAgent: async (_p, id) => agents.get(id) ?? null,
+      setManagedSetup: async (_p, id, setup) => {
+        if (id === broken) throw new Error('disk full');
+        agents.get(id)!.managed = setup!;
+      },
+      isRunning: () => false,
+      onChanged,
+    });
+    return { state, onChanged };
+  }
+
+  async function sharedPart() {
+    const part = await user(() => service.createPart({ name: 'Rules', content: { kind: 'block', content: 'text' } }));
+    for (const id of ['a', 'b', 'c']) agent(id, { blocks: [part.id] });
+    await user(() => service.templateFromAgent('/p', 'a', 'Reviewer'));
+    return part;
+  }
+
+  it('says which agents got a copy, which didn\'t, and which templates still list it', async () => {
+    const { onChanged } = failingFor('b');
+    const part = await sharedPart();
+    onChanged.mockClear();
+    await expect(user(() => service.deletePart({ id: part.id, expectedRevision: part.revision, mode: 'copy' }))).rejects.toMatchObject({
+      code: 'failed',
+      message: 'Rules was deleted from the library, but the cleanup didn\'t finish. Agents updated: a. Not updated: b, c. It\'s skipped when they start. Copies made but not given to an agent: Rules, b. Templates that still list it: Reviewer.',
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    await expectCode(user(() => service.getPart(part.id)), 'not_found');
+    expect(agents.get('a')!.managed!.blocks).not.toContain(part.id);
+    expect(agents.get('b')!.managed!.blocks).toEqual([part.id]);
+  });
+
+  it('doesn\'t call a copy unused once its agent has it', async () => {
+    const { state } = failingFor(null);
+    const part = await sharedPart();
+    // One metadata write for each of the three copies, then the cleanup, which fails.
+    const update = state.update.bind(state);
+    let writes = 0;
+    vi.spyOn(state, 'update').mockImplementation((...args) => (++writes === 4 ? Promise.reject(new Error('disk full')) : update(...args)));
+    await expect(user(() => service.deletePart({ id: part.id, expectedRevision: part.revision, mode: 'copy' }))).rejects.toMatchObject({
+      message: 'Rules was deleted from the library, but the cleanup didn\'t finish. Agents updated: a, b, c. Templates that still list it: Reviewer.',
+    });
+    expect(writes).toBe(4);
+  });
+
+  it('says the templates are left when only their cleanup fails', async () => {
+    const { state, onChanged } = failingFor(null);
+    const part = await sharedPart();
+    onChanged.mockClear();
+    vi.spyOn(state, 'update').mockRejectedValueOnce(new Error('disk full'));
+    await expect(user(() => service.deletePart({ id: part.id, expectedRevision: part.revision, mode: 'remove' }))).rejects.toMatchObject({
+      message: 'Rules was deleted from the library, but the cleanup didn\'t finish. Agents updated: a, b, c. Templates that still list it: Reviewer.',
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('built-ins', () => {
   it('installs every built-in once and leaves an unchanged one alone on a second run', async () => {
     const blocks = await user(() => service.listParts('block'));

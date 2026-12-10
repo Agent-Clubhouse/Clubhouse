@@ -55,6 +55,12 @@ import type { ManagedRestartReceipt } from './activation-receipts';
 import { replaceAsciiControl } from '../../../shared/ascii-control';
 
 export class ManagedError extends Error {
+  /**
+   * What the remote write mapper goes by. It covers subclasses, and the packaged
+   * build renames classes, so a class name can't be relied on.
+   */
+  readonly isManagedError = true;
+
   constructor(readonly code: ManagedErrorCode, message?: string) {
     super(message ?? code);
   }
@@ -79,6 +85,23 @@ export interface ManagedPartCreationReceipt {
 export class ManagedPartCreationError extends ManagedError {
   constructor(readonly receipt: ManagedPartCreationReceipt) {
     super('failed', `Library part ${receipt.partId} was created, but ${receipt.unfinishedStage} did not finish. Do not retry creation. ${receipt.recovery}`);
+  }
+}
+
+/**
+ * A delete that stopped after the part left the catalog (#5393). Its content is
+ * gone, so deleting again can't finish the work: the message says what is done
+ * and what is left.
+ */
+export class ManagedPartDeletionError extends ManagedError {
+  constructor(left: { name: string; updated: string[]; notUpdated: string[]; unusedCopies: string[]; templates: string[] }) {
+    super('failed', [
+      `${left.name} was deleted from the library, but the cleanup didn't finish.`,
+      left.updated.length > 0 && `Agents updated: ${left.updated.join(', ')}.`,
+      left.notUpdated.length > 0 && `Not updated: ${left.notUpdated.join(', ')}. It's skipped when they start.`,
+      left.unusedCopies.length > 0 && `Copies made but not given to an agent: ${left.unusedCopies.join(', ')}.`,
+      left.templates.length > 0 && `Templates that still list it: ${left.templates.join(', ')}.`,
+    ].filter(Boolean).join(' '));
   }
 }
 
@@ -952,6 +975,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const content = await contentOf(entry);
       const s0 = await state.read();
       const description = s0.parts[entry.id]?.description;
+      const listedBy = Object.values(s0.templates).filter((t) => listOf({ version: 1, ...t.setup }, entry.kind as ManagedPartKind).includes(entry.id));
       try {
         if (precondition?.catalog) {
           await catalog.deleteAsset({ assetId: entry.id, expectedRevision: input.expectedRevision }, precondition.catalog);
@@ -962,26 +986,46 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
         // telemetry-exempt: rethrown as a ManagedError with a code the caller shows.
         mapCatalogError(err);
       }
-      for (const { projectPath, agent } of users) {
-        const setup = agent.managed!;
-        if (input.mode === 'copy') {
-          const name = await uniqueName(entry.kind as ManagedPartKind, `${entry.name}, ${agent.name}`);
-          const copy = await catalog.createAsset({ kind: entry.kind, name, payload: contentToPayload(content) });
-          await state.update((s) => { s.parts[copy.id] = { ...(description && { description }) }; });
-          await auditManaged('managed.part.created', copy.id);
-          await writeAgentSetup(projectPath, agent.id, replaceIn(setup, entry.id, copy.id), { before: agent });
-        } else {
-          await writeAgentSetup(projectPath, agent.id, replaceIn(setup, entry.id, null), { before: agent });
+      let updated = 0;
+      let unusedCopy: string | undefined;
+      try {
+        for (const { projectPath, agent } of users) {
+          const setup = agent.managed!;
+          if (input.mode === 'copy') {
+            const name = await uniqueName(entry.kind as ManagedPartKind, `${entry.name}, ${agent.name}`);
+            const copy = await catalog.createAsset({ kind: entry.kind, name, payload: contentToPayload(content) });
+            unusedCopy = name;
+            await state.update((s) => { s.parts[copy.id] = { ...(description && { description }) }; });
+            await auditManaged('managed.part.created', copy.id);
+            await writeAgentSetup(projectPath, agent.id, replaceIn(setup, entry.id, copy.id), { before: agent });
+            unusedCopy = undefined;
+          } else {
+            await writeAgentSetup(projectPath, agent.id, replaceIn(setup, entry.id, null), { before: agent });
+          }
+          updated++;
         }
+        await state.update((s) => {
+          for (const t of Object.values(s.templates)) {
+            t.setup = { blocks: t.setup.blocks.filter((x) => x !== entry.id), skills: t.setup.skills.filter((x) => x !== entry.id), mcps: t.setup.mcps.filter((x) => x !== entry.id) };
+          }
+          delete s.parts[entry.id];
+        });
+      } catch (err) {
+        // telemetry-exempt: logged here and rethrown with what is done and what is left.
+        appLog('core:managed', 'warn', 'Library part deletion is incomplete after catalog commit', { meta: { partId: entry.id, updated, users: users.length, error: err instanceof Error ? err.message : String(err) } });
+        const names = users.map(({ agent }) => agent.name);
+        throw new ManagedPartDeletionError({
+          name: entry.name,
+          updated: names.slice(0, updated),
+          notUpdated: names.slice(updated),
+          unusedCopies: unusedCopy ? [unusedCopy] : [],
+          templates: listedBy.map((t) => t.name),
+        });
+      } finally {
+        // The part is gone either way. Refresh libraries so they stop offering it.
+        await auditManaged('managed.part.deleted', entry.id);
+        changed();
       }
-      await state.update((s) => {
-        for (const t of Object.values(s.templates)) {
-          t.setup = { blocks: t.setup.blocks.filter((x) => x !== entry.id), skills: t.setup.skills.filter((x) => x !== entry.id), mcps: t.setup.mcps.filter((x) => x !== entry.id) };
-        }
-        delete s.parts[entry.id];
-      });
-      await auditManaged('managed.part.deleted', entry.id);
-      changed();
     },
 
     // ── Setups ─────────────────────────────────────────────────────────

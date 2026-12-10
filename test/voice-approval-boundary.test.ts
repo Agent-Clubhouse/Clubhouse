@@ -212,7 +212,10 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
 
 /** Every member of the broker's API, the whole surface the Annex server wires. */
 const BROKER_MEMBERS = [
-  'availability', 'dispose', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+  // groupDelegation (#5189 ruling 6): the hosting computer's yes/no on one of this group leg's own delegations.
+  // It only gates whether that delegation goes on to this computer's Dispatcher; it answers no approval and no
+  // Needs-you item.
+  'availability', 'dispose', 'groupDelegation', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
