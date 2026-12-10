@@ -17,6 +17,7 @@ import {
   agentHelperTemplateFixture,
   hostPickFixture,
   deletePatchCommandFixture,
+  actionsHostFixture,
   suiteTls,
 } from './__fixtures__/annex-server-parent-mocks';
 import {
@@ -1163,6 +1164,56 @@ describe('annex-server', () => {
         // F keeps a POST not_retained marker for dedupe, but neither a body nor its publication witness. GET has no seen entry.
         expect(await annexControl._seenShapeForTesting({ fingerprint: peer.fingerprint, pin: peer.tlsCertificateFingerprint! }, input, retiredId)).toEqual(kind === 'review' ? ['kind'] : null);
       } finally { ws.readyState = 3; ws.emit('close', 1000, Buffer.from('inert fixture cleanup')); }
+    });
+  });
+
+  describe('selected-host human Actions routes (#4000)', () => {
+    beforeEach(() => {
+      actionsHostFixture.catalog.mockResolvedValue({ actions: [], usage: [], context: { projects: [], agents: [], devices: [], groupProjects: [], orchestrators: [] } });
+      actionsHostFixture.history.mockReturnValue([]);
+      actionsHostFixture.admission.mockReturnValue({ operation: 'fixture-operation', admission: 'inert-host-admission' });
+      actionsHostFixture.submit.mockImplementation(async (_owner, raw, current) => { current(); return { operation: raw.operation, state: 'completed', runId: 'mock-run' }; });
+      actionsHostFixture.status.mockReturnValue({ operation: 'fixture-operation', state: 'completed', runId: 'mock-run' });
+    });
+    it('issues admission over no-store GET without submitting any Action', async () => {
+      const { port } = await startAndPair();
+      const cache = await new Promise<string | undefined>((resolve, reject) => {
+        const req = https.get({ hostname: '127.0.0.1', port, path: '/api/v1/actions/admission', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, res => {
+          res.resume(); res.on('end', () => resolve(res.headers['cache-control']));
+        });
+        req.on('error', reject);
+      });
+      expect(cache).toBe('no-store'); expect(actionsHostFixture.admission).toHaveBeenCalledTimes(1); expect(actionsHostFixture.submit).not.toHaveBeenCalled();
+    });
+    it.each(['desktop', 'phone'] as const)('uses existing pinned human authority for %s catalog/history/change/status', async kind => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind });
+      expect((await request(port, 'GET', '/api/v1/actions/catalog')).status).toBe(200);
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/actions/admission')).body)).toEqual({ operation: 'fixture-operation', admission: 'inert-host-admission' });
+      expect(actionsHostFixture.submit).not.toHaveBeenCalled();
+      expect((await request(port, 'GET', '/api/v1/actions/history/action%2Fid')).status).toBe(200);
+      expect(actionsHostFixture.history).toHaveBeenCalledWith('action/id', expect.any(Function));
+      const change = { operation: 'fixture-operation', admission: 'inert-host-admission', change: { type: 'run', id: 'host-action', expected: 'a'.repeat(64) } };
+      expect(JSON.parse((await request(port, 'POST', '/api/v1/actions/operations', change)).body)).toMatchObject({ state: 'completed', runId: 'mock-run' });
+      const owner = actionsHostFixture.submit.mock.calls[0][0];
+      expect(owner).toContain(TEST_CONTROLLER.fingerprint);
+      expect((await request(port, 'GET', '/api/v1/actions/operations/fixture-operation')).status).toBe(200);
+      expect(actionsHostFixture.status).toHaveBeenCalledWith(owner, 'fixture-operation', expect.any(Function));
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect((await request(port, 'POST', '/api/v1/actions/operations', change)).status).toBe(401);
+      expect(actionsHostFixture.submit).toHaveBeenCalledTimes(1);
+    });
+    it('refuses original pairing replacement after an awaited host lock before its mocked effect', async () => {
+      const { port } = await startAndPair();
+      let release!: () => void; const effect = vi.fn();
+      actionsHostFixture.submit.mockImplementation(async (_owner, _raw, current) => {
+        await new Promise<void>(resolve => { release = resolve; }); current(); effect(); return { state: 'completed' };
+      });
+      const pending = request(port, 'POST', '/api/v1/actions/operations', { operation: 'fixture', change: {} });
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pairing' }); release();
+      const response = await pending;
+      expect(response.status).toBe(403); expect(JSON.parse(response.body)).toEqual({ error: 'action_authorization_revoked' }); expect(effect).not.toHaveBeenCalled();
     });
   });
 });
