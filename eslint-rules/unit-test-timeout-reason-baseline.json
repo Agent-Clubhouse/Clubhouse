@@ -48,7 +48,6 @@
     "src/main/services/framebriar/feedback-service.sdk.test.ts": 13,
     "src/main/services/goobers-address.test.ts": 2,
     "src/main/services/group-project-delete-stores.test.ts": 1,
-    "src/main/services/group-project-delivery-storage.test.ts": 3,
     "src/main/services/group-project-network.sim.test.ts": 1,
     "src/main/services/group-project-notice-ledger/pages.test.ts": 1,
     "src/main/services/group-project-outcomes.sim.test.ts": 1,
