@@ -24,21 +24,38 @@ export interface VoiceHandoverSource {
   handOver(sessionId: string): Promise<VoiceSessionHandover | null>;
 }
 
-let source: VoiceHandoverSource | null = null;
+/**
+ * Who can hand a live 1:1 call over: the desktop voice session service, and
+ * the phone broker (a phone's call with this computer's Dispatcher). At most
+ * one call is live at a time (one voice slot), so at most one has a call.
+ */
+const sources = new Map<string, VoiceHandoverSource>();
 
-export function registerVoiceHandover(next: VoiceHandoverSource | null): void {
-  source = next;
+/** Register (or with null, remove) a source under its name. The desktop session service is 'desktop'. */
+export function registerVoiceHandover(next: VoiceHandoverSource | null, name = 'desktop'): void {
+  if (next) sources.set(name, next);
+  else sources.delete(name);
+}
+
+function holding(sessionId: string): VoiceHandoverSource | null {
+  for (const source of sources.values()) if (source.handoverableId() === sessionId) return source;
+  return null;
 }
 
 export function handoverableVoiceSessionId(): string | null {
-  return source?.handoverableId() ?? null;
+  for (const source of sources.values()) {
+    const id = source.handoverableId();
+    if (id !== null) return id;
+  }
+  return null;
 }
 
 export function handoverTurns(sessionId: string): VoiceTranscriptTurn[] {
-  return source?.turns(sessionId) ?? [];
+  return holding(sessionId)?.turns(sessionId) ?? [];
 }
 
 export function handOverVoiceSession(sessionId: string): Promise<VoiceSessionHandover | null> {
+  const source = holding(sessionId);
   return source ? source.handOver(sessionId) : Promise.resolve(null);
 }
 

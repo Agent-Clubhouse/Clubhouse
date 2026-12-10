@@ -17,6 +17,7 @@
  * only: never SDP, a key, a provider token or a provider's error text.
  */
 import { VOICE_OFFER_MAX_CHARS } from './voice';
+import type { GroupCallSnapshot } from './voice-group';
 
 /** Longest offer SDP the phone may send. The same limit as the desktop window's. */
 export const VOICE_BROKER_OFFER_MAX_CHARS = VOICE_OFFER_MAX_CHARS;
@@ -222,6 +223,49 @@ export interface VoiceBrokerGroupDelegationAnswer {
   applied: boolean;
 }
 
+/** An id in a group route's body or path: a consent, host or participant id. */
+export const VOICE_BROKER_GROUP_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/** What the phone can ask of its group call (POST …/group/{callId}/control). */
+export const VOICE_BROKER_GROUP_CONTROL_ACTIONS = ['address', 'mute', 'unmute', 'interrupt', 'drained', 'media_lost', 'end_leg', 'end_all'] as const;
+export type VoiceBrokerGroupControlAction = (typeof VOICE_BROKER_GROUP_CONTROL_ACTIONS)[number];
+/** The actions that name a participant. */
+const CONTROL_NEEDS_LEG: ReadonlySet<string> = new Set(['address', 'mute', 'unmute', 'drained', 'media_lost', 'end_leg']);
+
+export interface VoiceBrokerGroupControl { action: VoiceBrokerGroupControlAction; legId?: string }
+
+function exactKeys(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const keys = Object.keys(v);
+  if (!required.every((k) => keys.includes(k)) || !keys.every((k) => required.includes(k) || optional.includes(k))) return null;
+  return v;
+}
+const groupId = (value: unknown): value is string => typeof value === 'string' && VOICE_BROKER_GROUP_ID.test(value);
+
+/** POST …/group/prepare-add: exactly { sessionId, hostId }. */
+export function parseVoiceBrokerGroupPrepareAdd(value: unknown): { sessionId: string; hostId: string } | null {
+  const v = exactKeys(value, ['sessionId', 'hostId']);
+  return v && typeof v.sessionId === 'string' && VOICE_BROKER_SESSION_ID.test(v.sessionId) && groupId(v.hostId)
+    ? { sessionId: v.sessionId, hostId: v.hostId } : null;
+}
+
+/** POST …/group/add: exactly { consentId, offerSdp }. */
+export function parseVoiceBrokerGroupAdd(value: unknown): { consentId: string; offerSdp: string } | null {
+  const v = exactKeys(value, ['consentId', 'offerSdp']);
+  return v && groupId(v.consentId) && typeof v.offerSdp === 'string' && v.offerSdp.startsWith('v=0') && v.offerSdp.length <= VOICE_OFFER_MAX_CHARS
+    ? { consentId: v.consentId, offerSdp: v.offerSdp } : null;
+}
+
+/** POST …/group/{callId}/control: { action, legId? }, legId exactly when the action names a participant. */
+export function parseVoiceBrokerGroupControl(value: unknown): VoiceBrokerGroupControl | null {
+  const v = exactKeys(value, ['action'], ['legId']);
+  if (!v || !(VOICE_BROKER_GROUP_CONTROL_ACTIONS as readonly unknown[]).includes(v.action)) return null;
+  const action = v.action as VoiceBrokerGroupControlAction;
+  if (CONTROL_NEEDS_LEG.has(action)) return groupId(v.legId) ? { action, legId: v.legId } : null;
+  return 'legId' in v ? null : { action };
+}
+
 /** The verdict body, exactly these two keys, or null. */
 export function parseVoiceBrokerGroupDelegationVerdict(value: unknown): VoiceBrokerGroupDelegationVerdict | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -327,7 +371,16 @@ export type VoiceBrokerEvent =
    * the person asked, and answers POST …/session/{id}/group/delegation within
    * VOICE_BROKER_GROUP_DELEGATION_WAIT_MS; no answer is a no. Ids only.
    */
-  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string };
+  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string }
+  /**
+   * The phone's group call (voice-group-v1 §6, §9a), once its call was
+   * upgraded: pushed on every change and every GROUP_CALL_SNAPSHOT_KEEPALIVE_MS.
+   * `transcriptDelta: true`: only the entries changed since the previous push
+   * (none on a keepalive); GET …/group/{callId}/snapshot has them all. After
+   * the upgrade this is the session's only transcript (§9i): no 1:1
+   * voice.transcript events follow.
+   */
+  | { type: 'voice.group.snapshot'; sessionId: string; snapshot: GroupCallSnapshot };
 
 /** Why a Dispatcher can't take a call from this caller right now. Advisory. */
 export const VOICE_BROKER_UNAVAILABLE_REASONS = [
