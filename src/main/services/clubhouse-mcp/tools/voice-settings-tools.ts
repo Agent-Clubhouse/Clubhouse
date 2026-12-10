@@ -1,11 +1,12 @@
 /**
  * Voice settings for the Dispatcher (#5312): get_voice_settings reads this
  * computer's effective voice settings, update_voice_settings changes the
- * provider, voice, voice on/off and "Allow calls from paired devices". Reads
+ * provider, voice, nonsecret Azure config, voice on/off and paired calls. Reads
  * use settings.app.read and changes settings.app.write, so a change goes
  * through the normal grant and Ask first path, like set_theme. The rules live
  * in voice-control-settings; nothing here starts a call, opens the microphone
- * or touches a key, token or endpoint.
+ * or touches a key or token. Azure resource endpoint/tenant changes are nonsecret;
+ * readback exposes only whether they are configured.
  */
 import { appLog } from '../../log-service';
 import {
@@ -32,6 +33,8 @@ function describeChange(args: Record<string, unknown>): string {
   if (typeof args.provider === 'string') parts.push(`use the ${args.provider} voice provider`);
   if (typeof args.voice === 'string') parts.push(`speak in the ${args.voice} voice`);
   if (typeof args.paired_calls === 'boolean') parts.push(args.paired_calls ? 'allow calls from paired devices' : 'stop allowing calls from paired devices');
+  if (typeof args.azure_endpoint === 'string') parts.push(args.azure_endpoint.trim() ? 'set the nonsecret Azure Foundry resource endpoint' : 'clear the Azure Foundry resource endpoint');
+  if (typeof args.azure_tenant_id === 'string') parts.push(args.azure_tenant_id.trim() ? 'set the nonsecret Azure tenant GUID' : 'clear the Azure tenant GUID');
   return `Change this computer's voice settings: ${parts.join(', ') || 'no change'}. No call is started and no key is read.`;
 }
 
@@ -39,7 +42,7 @@ export function registerVoiceSettingsTools(): void {
   describeCallsForAsk('update_voice_settings', describeChange);
 
   registerGlobalTool('get_voice_settings', {
-    description: 'Read this computer\'s effective voice settings: whether Voice is on, the selected provider and voice, the available providers and voices, whether calls from paired devices are allowed and whether the provider can take them, and the experimental flags. No keys, tokens or endpoints.',
+    description: 'Read this computer\'s effective voice settings: whether Voice is on, the selected provider and voice, the available providers and voices, paired-call support, experimental flags, and whether Azure endpoint/tenant are configured. Configuration status does not establish authentication or voice availability. No keys, tokens, endpoint or tenant values; no sign-in check.',
     inputSchema: { type: 'object', properties: {} },
   }, async (agentId, args) => {
     if (Object.keys(args).length > 0) return text('get_voice_settings takes no arguments and reads this computer only.', true);
@@ -53,12 +56,14 @@ export function registerVoiceSettingsTools(): void {
   }, { grant: { actions: ['settings.app.read'], target: 'app' } });
 
   registerGlobalTool('update_voice_settings', {
-    description: 'Change this computer\'s voice settings: turn Voice on or off, choose the provider and voice, and allow or stop calls from paired devices. Give only what to change; read choices with get_voice_settings first. An Ask first settings.app.write grant records the exact call in Needs you; retry with the same arguments after approval. Never starts a call, opens the microphone, answers an approval or touches keys, tokens or endpoints.',
-    inputSchema: { type: 'object', properties: {
+    description: 'Change this computer\'s voice settings: Voice on/off, provider, voice, paired calls, and nonsecret Azure Foundry resource endpoint/optional tenant GUID. Azure configuration requires Voice and Azure Voice Live enabled. Endpoint, tenant, provider and voice can be saved together. Omit fields to preserve; empty Azure strings clear only that field. Read choices with get_voice_settings first. Ask first settings.app.write records the exact call in Needs you; retry unchanged after approval. Never accepts credentials, manages Azure resources, authenticates, tests/starts calls, opens the microphone or answers approval.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {
       enabled: { type: 'boolean', description: 'Turn Voice with the Dispatcher on or off.' },
       provider: { type: 'string', description: 'A provider id from get_voice_settings.' },
       voice: { type: 'string', description: 'A voice id of the provider (the new one if provider is also given).' },
       paired_calls: { type: 'boolean', description: 'Allow calls from paired devices. Needs Voice on and a provider that can take them.' },
+      azure_endpoint: { type: 'string', maxLength: 256, description: 'Nonsecret https custom-subdomain Azure Foundry resource endpoint only (services.ai.azure.com or cognitiveservices.azure.com); no project path, credentials, query or fragment. "" clears; omitted preserves.' },
+      azure_tenant_id: { type: 'string', maxLength: 64, description: 'Optional nonsecret tenant GUID; "" clears; omitted preserves. Does not sign in or request a token.' },
     } },
   }, async (agentId, args) => {
     try {
