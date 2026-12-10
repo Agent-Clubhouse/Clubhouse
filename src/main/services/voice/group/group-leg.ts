@@ -101,9 +101,6 @@ type Held = { type: 'answer'; delegationId: string; text: string; kind: VoiceAns
 /** Most replies held for one leg; older ones are dropped first. */
 const HELD_MAX = 8;
 
-/** Delegations remembered per leg while screened; older ones are forgotten first. */
-const SCREENED_MAX = 32;
-
 /**
  * The tool result a screened-out delegation is closed with, so the voice
  * model and the bridge never wait on it. Its spoken reply is not heard: the
@@ -118,11 +115,12 @@ export interface FloorGate {
    */
   request(legId: string, wait: boolean): 'go' | 'hold' | 'drop';
   /**
-   * May this leg hand the person's request to its Dispatcher? Only the leg
-   * chosen to answer may. `decide` is called once, now or shortly (the choice
-   * may wait for the person's words). Absent: every delegation goes through.
+   * May this leg hand the person's request (`words`, as its bridge took them
+   * when the delegation arrived) to its Dispatcher? Only per ruling 6.
+   * `decide` is called once, now or shortly (the choice may wait for the
+   * person's words to settle). Absent: every delegation goes through.
    */
-  screen?(legId: string, decide: (proceed: boolean) => void): void;
+  screen?(legId: string, words: string, decide: (proceed: boolean) => void): void;
   /** The held count changed; the coordinator refreshes its snapshot. */
   changed(): void;
 }
@@ -130,8 +128,6 @@ export interface FloorGate {
 export class FloorGatedSession implements VoiceBackendSession {
   private held: Held[] = [];
   private dropped = false;
-  /** Each delegation's screening: decided once, whatever the number of listeners. */
-  private readonly screened = new Map<string, { state: 'pending' | 'go' | 'drop'; waiters: Array<() => void> }>();
 
   constructor(
     readonly legId: string,
@@ -146,29 +142,7 @@ export class FloorGatedSession implements VoiceBackendSession {
   get heldCount(): number { return this.held.length; }
 
   attach(): Promise<void> { return this.inner.attach(); }
-  onEvent(listener: (event: VoiceEvent) => void): () => void {
-    const screen = this.gate.screen;
-    if (!screen) return this.inner.onEvent(listener);
-    return this.inner.onEvent((event) => {
-      if (event.type !== 'delegation') { listener(event); return; }
-      let entry = this.screened.get(event.id);
-      if (!entry) {
-        const made: { state: 'pending' | 'go' | 'drop'; waiters: Array<() => void> } = { state: 'pending', waiters: [] };
-        entry = made;
-        this.screened.set(event.id, made);
-        if (this.screened.size > SCREENED_MAX) this.screened.delete(this.screened.keys().next().value as string);
-        screen.call(this.gate, this.legId, (proceed: boolean) => {
-          if (made.state !== 'pending') return;
-          made.state = proceed ? 'go' : 'drop';
-          const waiters = made.waiters.splice(0);
-          if (!proceed) { this.decline(event.id); return; }
-          for (const run of waiters) run();
-        });
-      }
-      if (entry.state === 'go') listener(event);
-      else if (entry.state === 'pending') entry.waiters.push(() => listener(event));
-    });
-  }
+  onEvent(listener: (event: VoiceEvent) => void): () => void { return this.inner.onEvent(listener); }
   onClosed(listener: (closed: VoiceBackendClosed) => void): () => void { return this.inner.onClosed(listener); }
 
   answer(delegationId: string, text: string, kind: VoiceAnswerKind): void {
@@ -221,6 +195,25 @@ export class FloorGatedSession implements VoiceBackendSession {
     this.gate.changed();
   }
 
+  /**
+   * The bridge's screen (VoiceBridgeOptions.screen): may this delegation, with
+   * the words it carries, go to the Dispatcher? A refused one is closed at once.
+   */
+  screenDelegation(delegationId: string, words: string): boolean | Promise<boolean> {
+    const screen = this.gate.screen;
+    if (!screen) return true;
+    let now: boolean | undefined;
+    let settle: ((proceed: boolean) => void) | undefined;
+    screen.call(this.gate, this.legId, words, (proceed: boolean) => {
+      if (now !== undefined) return;
+      now = proceed;
+      if (!proceed) this.decline(delegationId);
+      settle?.(proceed);
+    });
+    if (now !== undefined) return now;
+    return new Promise<boolean>((resolve) => { settle = resolve; });
+  }
+
   /** Close a screened-out delegation at once, so nothing waits on it. */
   private decline(delegationId: string): void {
     if (this.dropped || this.inner.isClosed) return;
@@ -235,7 +228,6 @@ export class FloorGatedSession implements VoiceBackendSession {
   dropHeld(): void {
     this.dropped = true;
     this.held = [];
-    this.screened.clear();
   }
 
   close(): Promise<VoiceBackendClosed> {

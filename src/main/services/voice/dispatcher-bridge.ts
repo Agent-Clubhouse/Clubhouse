@@ -199,6 +199,13 @@ export interface VoiceBridgeOptions {
    * A string is sent on instead of the request: the earlier words of a declined unclear hang-up.
    */
   endCall?: (delegationId: string, request: string) => boolean | string;
+  /**
+   * A group call (#5189 ruling 6): may this delegation go to the Dispatcher?
+   * Called once, with the person's words the delegation carries, taken when
+   * it arrived. False (now or later): nothing is sent, queued or spoken; the
+   * caller has closed the delegation.
+   */
+  screen?: (delegationId: string, words: string) => boolean | Promise<boolean>;
   /** Optional override for port.waitingItems() snapshot reads (#5270). */
   waitingItems?: () => PersonWaitingSnapshot;
   /** UTC epoch milliseconds wall clock for item expiry checks (default Date.now). */
@@ -325,6 +332,7 @@ export class VoiceDispatcherBridge {
   private personSpeaking = false;
   private readonly log: typeof appLog;
   private readonly endCall?: (delegationId: string, request: string) => boolean | string;
+  private readonly screen?: (delegationId: string, words: string) => boolean | Promise<boolean>;
   private readonly call: VoiceCallRef | undefined;
   private readonly consent: VoiceBridgeOptions['consent'];
   private readonly consentDelivery: VoiceBridgeOptions['consentDelivery'];
@@ -345,6 +353,7 @@ export class VoiceDispatcherBridge {
     this.supportsCancelSpeech = options.supportsCancelSpeech === true;
     this.log = options.log ?? appLog;
     this.endCall = options.endCall;
+    this.screen = options.screen;
     this.call = options.call;
     this.consent = options.consent;
     this.consentDelivery = options.consentDelivery;
@@ -451,6 +460,18 @@ export class VoiceDispatcherBridge {
     if (handled === true) return;
     // A declined unclear hang-up: its earlier words go on as the request, instead of the "no".
     const request = typeof handled === 'string' ? handled : heard;
+    // A group call: only the participant chosen to answer passes the request on, judged on these words
+    // (taken now, so what the person says while the choice settles never replaces them).
+    if (this.screen) {
+      const verdict = this.screen(delegationId, request);
+      if (verdict === true) this.start(delegationId, request);
+      else if (verdict !== false) void verdict.then((ok) => { if (ok && !this.stopped) this.start(delegationId, request); });
+      return;
+    }
+    this.start(delegationId, request);
+  }
+
+  private start(delegationId: string, request: string): void {
     const d: Delegation = {
       id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null,
       progress: 0, nextProgressAt: this.now() + PROGRESS_FIRST_MS, work: null, tick: null,

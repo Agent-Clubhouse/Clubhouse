@@ -573,8 +573,18 @@ describe('ruling 6: only the leg chosen to answer hands the request to its Dispa
   async function inCall() {
     const delegations: string[] = [];
     const t = setup({
-      bridge: ({ hostId }, session) => {
-        session.onEvent((e) => { if (e.type === 'delegation') delegations.push(`${hostId}:${e.id}`); });
+      // As VoiceDispatcherBridge: the person's words since the last delegation go with it, and are screened.
+      bridge: ({ hostId }, session, screen) => {
+        let heard = '';
+        session.onEvent((e) => {
+          if (e.type === 'transcript' && e.speaker === 'person') heard += e.delta;
+          if (e.type !== 'delegation') return;
+          const words = heard;
+          heard = '';
+          const go = (ok: boolean): void => { if (ok) delegations.push(`${hostId}:${e.id}`); };
+          const verdict = screen ? screen(e.id, words) : true;
+          if (typeof verdict === 'boolean') go(verdict); else void verdict.then(go);
+        });
         return { stop: async () => undefined };
       },
     });
@@ -588,13 +598,10 @@ describe('ruling 6: only the leg chosen to answer hands the request to its Dispa
   }
 
   it('"Nova, delete that branch": this computer\'s leg does not act on it; its delegation is closed out at once', async () => {
-    const { t, one, delegations, person } = await inCall();
+    const { one, delegations, person } = await inCall();
     person('nova delete that branch');
     one.emit({ type: 'delegation', id: 'd1' });
-    // The choice waits for the person's words to settle.
-    expect(delegations).toEqual([]);
-    t.tick(1_200);
-    t.fire(1_200);
+    // Its words name another participant: declined at once.
     expect(delegations).toEqual([]);
     expect(one.spoken).toContainEqual({ type: 'answer', delegationId: 'd1', text: GROUP_DELEGATION_DECLINED, kind: 'final' });
   });
@@ -607,6 +614,7 @@ describe('ruling 6: only the leg chosen to answer hands the request to its Dispa
     expect(delegations).toEqual([]);
     t.tick(1_200);
     t.fire(1_200);
+    await flush();
     expect(delegations).toEqual([`${GROUP_LOCAL_HOST_ID}:d2`]);
     expect(one.spoken).toEqual([]);
   });
@@ -616,8 +624,6 @@ describe('ruling 6: only the leg chosen to answer hands the request to its Dispa
     t.call.setMuted(t.last().participants[0].id, true);
     person('atlas check the build');
     one.emit({ type: 'delegation', id: 'd3' });
-    t.tick(1_200);
-    t.fire(1_200);
     expect(delegations).toEqual([]);
     expect(one.spoken.map((x) => x.type === 'answer' && x.text)).toEqual([GROUP_DELEGATION_DECLINED]);
   });

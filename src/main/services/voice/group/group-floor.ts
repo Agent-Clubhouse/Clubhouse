@@ -45,6 +45,11 @@ export class GroupFloor {
   private addressedId: string | null = null;
   /** The person picked who goes next: what they said doesn't override it until that participant has had its turn. */
   private picked = false;
+  /**
+   * Who is next was named by the person: it stands across pauses and new
+   * sentences until it has answered, the person names someone else or picks.
+   */
+  private named = false;
   private readonly waiting: string[] = [];
   private readonly muted = new Set<string>();
   private readonly members: string[] = [];
@@ -63,6 +68,7 @@ export class GroupFloor {
   get addressed(): string | null { return this.addressedId; }
   get lastSpoke(): string | null { return this.lastSpeaker; }
   get isPicked(): boolean { return this.picked; }
+  get isNamed(): boolean { return this.named; }
   isMuted(id: string): boolean { return this.muted.has(id); }
   isWaiting(id: string): boolean { return this.waiting.includes(id); }
   /** Live participants in call order. */
@@ -80,7 +86,7 @@ export class GroupFloor {
     if (idx >= 0) this.members.splice(idx, 1);
     this.dropWaiting(id);
     if (this.lastSpeaker === id) this.lastSpeaker = null;
-    if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; }
+    if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; this.named = false; }
     if (this.audibleId !== id) return {};
     this.audibleId = null;
     return this.next();
@@ -129,13 +135,16 @@ export class GroupFloor {
 
   /**
    * Who should answer what the person is saying, from their words (the
-   * caller's choice). A pick by the person stands until that participant has
-   * had its turn.
+   * caller's choice). A pick by the person, or a name, stands until that
+   * participant has had its turn; words naming no one don't override it.
    */
   address(id: string | null, named = false): FloorEffects {
     if (this.picked) return {};
-    const target = id !== null && this.members.includes(id) && !this.muted.has(id) ? id : this.fallback();
+    if (!named && this.named) return {};
+    const valid = id !== null && this.members.includes(id) && !this.muted.has(id);
+    const target = valid ? id : this.fallback();
     this.addressedId = target;
+    this.named = named && valid;
     // The person's words often arrive after a reply has begun. A name heard then
     // hands the floor over: the one who took it first in this exchange stops.
     const audible = this.audibleId;
@@ -173,6 +182,7 @@ export class GroupFloor {
     if (!this.members.includes(id) || this.muted.has(id)) return {};
     this.addressedId = id;
     this.picked = true;
+    this.named = false;
     this.turns = 0;
     this.firstTurnAt = null;
     this.awaiting = true;
@@ -196,7 +206,7 @@ export class GroupFloor {
     }
     this.muted.add(id);
     this.dropWaiting(id);
-    if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; }
+    if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; this.named = false; }
     if (this.audibleId !== id) return {};
     this.audibleId = null;
     return { cancel: id, ...this.next() };
@@ -222,6 +232,14 @@ export class GroupFloor {
     return true;
   }
 
+  /**
+   * A turn was cut (heard() returned false for the one holding the floor):
+   * the floor is free, so the next in line may go.
+   */
+  passOn(): FloorEffects {
+    return this.audibleId === null ? this.next() : {};
+  }
+
   /** May the floor go to this participant within the current exchange? */
   private room(id: string): boolean {
     // The same participant going on is not a new turn.
@@ -237,7 +255,7 @@ export class GroupFloor {
       if (this.firstTurnAt === null) this.firstTurnAt = this.now();
     }
     this.turnOfAudible = this.turns;
-    if (id === this.addressedId) this.awaiting = false;
+    if (id === this.addressedId) { this.awaiting = false; this.named = false; }
     this.lastSpeaker = id;
     if (this.picked && id === this.addressedId) this.picked = false;
   }
