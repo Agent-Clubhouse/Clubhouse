@@ -18,6 +18,7 @@ import * as remoteSnapshots from './remote-snapshots';
 import { setDispatcherAgent as markDispatcher } from '../dispatcher-gate';
 import * as recipientGrantStore from '../../agent-grants-store';
 import { dropCallApprovalsFor } from '../../grant-requests';
+import { normalizeTemplateGrants } from '../../../../shared/agent-grant-changes';
 import { captureFederationInputs, prepareFederationInput, startFederationTurnTracking } from '../../dispatcher-federation-context';
 import { _setLocalWorkStoreForTesting, type LocalWorkFile } from '../../dispatcher-federation-local-work';
 import { publishFromHookEvent, forgetHookTurn } from '../../app-event-bus';
@@ -3914,7 +3915,7 @@ describe('start_helper and the Dispatcher\'s agent.create on my helpers', () => 
   const HANDS_OFF = { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5 } as const;
   type RowMode = 'absent' | 'allow' | 'ask' | 'off';
   /** `absent`: no saved change for the row (its default stands). `allow`: a saved Allow. */
-  const row = { mode: 'absent' as RowMode, revision: 'rev-1', extra: [] as object[], other: [] as object[] };
+  const row = { mode: 'absent' as RowMode, revision: 'rev-1', extra: [] as object[], other: [] as object[], template: [] as object[] };
   const setRow = (mode: RowMode) => { row.mode = mode; row.revision = `rev-${Math.random()}`; };
   const rowChange = (mode: 'allow' | 'ask' | 'off') => ({ action: 'agent.create', target: { kind: 'my_helpers' }, mode, by: 'user', at: 't' });
   let spies: Array<{ mockRestore: () => void }> = [];
@@ -3924,13 +3925,14 @@ describe('start_helper and the Dispatcher\'s agent.create on my helpers', () => 
     row.revision = 'rev-1';
     row.extra = [];
     row.other = [];
+    row.template = [];
     markDispatcher('orch', true);
     mockGetPolicy.mockResolvedValue(HANDS_OFF);
     spies = [
       vi.spyOn(recipientGrantStore, 'getAgentGrantChanges').mockImplementation((id: string) => {
         if (id !== 'orch') return (row.other.length ? { changes: row.other } : undefined) as never;
         const changes = [...row.extra, ...(row.mode === 'absent' ? [] : [rowChange(row.mode)])];
-        return (changes.length ? { changes } : undefined) as never;
+        return (changes.length || row.template.length ? { changes, ...(row.template.length && { template: row.template }) } : undefined) as never;
       }),
       vi.spyOn(recipientGrantStore, 'getAgentGrantRevision').mockImplementation((id: string) => (id === 'orch' ? row.revision : 'legacy')),
     ];
@@ -4157,6 +4159,37 @@ describe('start_helper and the Dispatcher\'s agent.create on my helpers', () => 
     expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
     expect(listStartRequests()).toHaveLength(0);
   });
+
+  // Only the "my helpers" row governs a helper start: its default Allow still covers one under a broader Ask first.
+  for (const project of ['any', 'own'] as const) {
+    it(`a saved agent.create on ${project} project Ask first: no prompt, created`, async () => {
+      row.extra = [{ action: 'agent.create', target: { kind: 'project', project }, mode: 'ask', by: 'user', at: 't' }];
+      const { callerGrants } = await import('../grant-check');
+      expect(callerGrants('orch')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ action: 'agent.create', target: { kind: 'project', project }, mode: 'ask' }),
+        expect.objectContaining({ action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'allow' }),
+      ]));
+      controllableCreation();
+      const result = await start();
+      expect(result.isError).toBeFalsy();
+      expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+      expect(listStartRequests()).toHaveLength(0);
+    });
+  }
+
+  for (const [mode, expected] of [['ask', 'asked'], ['off', 'refused']] as const) {
+    it(`the row ${mode} from the template layer, with no saved change: ${expected}, as a saved one`, async () => {
+      row.template = [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode }];
+      // A state a template can really leave: the row is not one of the Helper control rows a template drops.
+      expect(normalizeTemplateGrants(row.template)).toHaveLength(1);
+      controllableCreation();
+      const result = await start();
+      expect(mockStartDurableCreation).not.toHaveBeenCalled();
+      expect(listStartRequests()).toHaveLength(expected === 'asked' ? 1 : 0);
+      if (expected === 'asked') expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+      else expect(result.isError).toBe(true);
+    });
+  }
 
   it('another agent\'s row Off does not apply to this Dispatcher', async () => {
     row.other = [rowChange('off')];
