@@ -865,12 +865,26 @@ describe('ruling 6 on the words each delegation carries (review of #5408, delta 
     const { b, sa, sb } = await started(t);
     say([sa, sb], 'atlas check the build. ');
     sa.emit({ type: 'delegation', id: 'a1' });
+    // Nova's model delegated on the first sentence too: declined (Atlas was named), its words gone with it.
+    sb.emit({ type: 'delegation', id: 'n0' });
     say([sa, sb], 'and nova check the calendar.');
     expect(t.last().addressedId).toBe(b);
     sb.emit({ type: 'delegation', id: 'n1' });
     await flush();
-    expect(sent).toEqual(['desk: atlas check the build.', 'laptop: atlas check the build. and nova check the calendar.']);
-    expect(declinedIds).toEqual([]);
+    expect(sent).toEqual(['desk: atlas check the build.', 'laptop: and nova check the calendar.']);
+    expect(declinedIds).toEqual(['n0']);
+  });
+
+  it('known limit: one delegation carrying both requests goes to the one named first only', async () => {
+    const { t, sent, declinedIds } = screened();
+    const { sa, sb } = await started(t);
+    say([sa, sb], 'atlas check the build. ');
+    sa.emit({ type: 'delegation', id: 'a1' });
+    say([sa, sb], 'and nova check the calendar.');
+    sb.emit({ type: 'delegation', id: 'n1' });
+    await flush();
+    expect(sent).toEqual(['desk: atlas check the build.']);
+    expect(declinedIds).toEqual(['n1']);
   });
 
   it('nobody named, Nova chosen (the last speaker): Atlas is declined and Nova sends; only one acts', async () => {
@@ -938,5 +952,86 @@ describe('ruling 6 on the words each delegation carries (review of #5408, delta 
     expect(t.snaps.length).toBeGreaterThan(before);
     expect(t.last().audibleId).toBeNull();
     expect(sb.cancels).toBeGreaterThan(0);
+  });
+
+  describe('delta 3: only the one named first acts', () => {
+    it('HIGH: a sentence naming both goes to the one named first; Atlas is declined on "Nova, ... Atlas ..."', async () => {
+      const { t, sent, declinedIds } = screened();
+      const { sa, sb } = await started(t);
+      for (const [n, text] of [[1, 'nova, delete the branch atlas made. '], [2, 'nova, look at atlas\'s branch and delete it. ']] as const) {
+        say([sa, sb], text);
+        sa.emit({ type: 'delegation', id: `a${n}` });
+        sb.emit({ type: 'delegation', id: `n${n}` });
+      }
+      say([sa, sb], 'atlas, tell nova the build is green.');
+      sa.emit({ type: 'delegation', id: 'a3' });
+      sb.emit({ type: 'delegation', id: 'n3' });
+      await flush();
+      expect(declinedIds).toEqual(['a1', 'a2', 'n3']);
+      expect(sent).toEqual([
+        'laptop: nova, delete the branch atlas made.',
+        'laptop: nova, look at atlas\'s branch and delete it.',
+        'desk: atlas, tell nova the build is green.',
+      ]);
+    });
+
+    it('MEDIUM: one name inside another: the longest at the same place wins ("Atlas Mini", "Atlas 2")', async () => {
+      for (const other of ['Atlas Mini', 'Atlas 2']) {
+        const { t, sent, declinedIds } = screened({ laptop: other });
+        const { b, sa, sb } = await started(t);
+        say([sa, sb], `${other.toLowerCase()}, delete that branch.`);
+        expect(t.last().addressedId).toBe(b);
+        sa.emit({ type: 'delegation', id: 'a1' });
+        sb.emit({ type: 'delegation', id: 'n1' });
+        await flush();
+        expect(declinedIds).toEqual(['a1']);
+        expect(sent).toEqual([`laptop: ${other.toLowerCase()}, delete that branch.`]);
+        // Plain "Atlas" is still Atlas.
+        say([sa, sb], 'atlas, status.');
+        sa.emit({ type: 'delegation', id: 'a2' });
+        await flush();
+        expect(sent.at(-1)).toBe('desk: atlas, status.');
+      }
+    });
+
+    it('LOW: a possessive name ("Jo\'s Mac") is named as spoken, with or without the \'s', async () => {
+      const { t } = screened({ laptop: 'Jo\'s Mac' });
+      const { a, b, sa, sb } = await started(t);
+      say([sa, sb], 'jo\'s mac, check the build');
+      expect(t.last().addressedId).toBe(b);
+      say([sa, sb], 'atlas go');
+      say([sa, sb], 'jo mac, and you');
+      expect(t.last().addressedId).toBe(b);
+      expect(a).not.toBe(b);
+    });
+
+    it('ruling: the one named is muted while the request waits: nobody acts, Atlas is declined', async () => {
+      const { t, sent, declinedIds, fire } = screened();
+      const { b, sa, sb } = await started(t);
+      say([sa, sb], 'nova, ');
+      // Atlas's bridge passed its words on with an earlier delegation (declined: Nova was named).
+      sa.emit({ type: 'delegation', id: 'a0' });
+      say([sa, sb], 'check the build');
+      expect(t.last().addressedId).toBe(b);
+      sa.emit({ type: 'delegation', id: 'a1' });
+      t.call.setMuted(b, true);
+      t.tick(1_200);
+      fire(1_200);
+      await flush();
+      expect(declinedIds).toEqual(['a0', 'a1']);
+      expect(sent).toEqual([]);
+    });
+
+    it('ruling: words naming a participant who is muted are acted on by nobody', async () => {
+      const { t, sent, declinedIds } = screened();
+      const { b, sa, sb } = await started(t);
+      t.call.setMuted(b, true);
+      say([sa, sb], 'nova, check the build');
+      sa.emit({ type: 'delegation', id: 'a1' });
+      sb.emit({ type: 'delegation', id: 'n1' });
+      await flush();
+      expect(declinedIds).toEqual(['a1', 'n1']);
+      expect(sent).toEqual([]);
+    });
   });
 });
