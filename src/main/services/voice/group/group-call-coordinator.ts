@@ -105,6 +105,18 @@ export interface GroupUpgradable {
   providerId?: string | null;
   /** Its words so far, redacted, for the catch-up. */
   turns: () => VoiceTranscriptTurn[];
+  /**
+   * Seconds left before the 1:1 call's own time limit ends it (a phone call's
+   * 30 minutes from its first start, voice-broker-v1), or null/absent for none.
+   * The group call it becomes ends then too, and its confirmation says so.
+   */
+  remainingS?: () => number | null;
+}
+
+/** A group call's cap, shortened to what is left of the call it upgrades. At least 1 s. */
+function capWithin(capS: number, upgradable: GroupUpgradable): number {
+  const left = upgradable.remainingS?.() ?? null;
+  return left === null ? capS : Math.max(1, Math.min(capS, Math.floor(left)));
 }
 
 /** The 1:1 call's session, taken over by the group call. */
@@ -472,7 +484,7 @@ export class GroupCallCoordinator {
     if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
     this.assertSameProvider(upgradable, local);
     this.pending = {
-      id: this.newId(), participants: [{ ...local.candidate }, { ...source.candidate }], capS: this.deps.capS ?? GROUP_CALL_DEFAULT_CAP_S, upgradeOf: upgradable.sessionId,
+      id: this.newId(), participants: [{ ...local.candidate }, { ...source.candidate }], capS: capWithin(this.deps.capS ?? GROUP_CALL_DEFAULT_CAP_S, upgradable), upgradeOf: upgradable.sessionId,
     };
     this.pendingAdd = { hostId, upgradeOf: upgradable.sessionId };
     return { ...this.pending, participants: this.pending.participants.map((p) => ({ ...p })) };
@@ -528,6 +540,9 @@ export class GroupCallCoordinator {
     }
     // Before anything is opened: the adopted session is this computer's leg, metered and instructed as its provider.
     this.assertSameProvider(upgradable, local);
+    // The 1:1 call's own time limit, read while it is still the 1:1 call's: the group call ends by then too.
+    const left = upgradable.remainingS?.() ?? null;
+    const limitAt = left === null ? null : this.now() + left * 1000;
     const catchUp = this.catchUpOf(upgradable.turns().map((t) => ({ speaker: t.speaker === 'voice' ? local.candidate.label : 'Person', text: t.text })));
     // The new leg, before anything of the 1:1 call is touched.
     let fresh: VoiceBackendSession;
@@ -575,7 +590,7 @@ export class GroupCallCoordinator {
     this.transcript = this.newTranscript();
     this.notices = [];
     this.startedAt = this.now();
-    this.capS = consent.capS;
+    this.capS = limitAt === null ? consent.capS : Math.max(1, Math.min(consent.capS, Math.floor((limitAt - this.now()) / 1000)));
     const primary: Leg = {
       id: `${sessionId}-1`, order: 0, primary: true, wasLive: false, candidate: { ...local.candidate }, source: local, phase: 'connecting', unsubscribe: [], epoch: 1, reply: '', replyOpen: false,
     };

@@ -68,6 +68,8 @@ import {
   setGroupRemoteTransport, type GroupRemoteTransport,
 } from './group-call-service';
 import type { RemoteVoiceEvent } from '../../../../shared/voice-remote';
+import { installGroupRemoteTransport } from './group-remote-transport';
+import { groupPhonePort } from './group-phone';
 
 let backend: FakeVoiceBackend;
 
@@ -265,6 +267,35 @@ describe('review of #5415: a paired leg\'s verdict reaches the paired-call trans
     } finally {
       setGroupRemoteTransport(null);
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('review of #5420, B1: the phone\'s way in sees paired computers with no desktop group IPC first', () => {
+  it('a transport installed at startup is what the phone port\'s hosts() reads', async () => {
+    const transport: GroupRemoteTransport = {
+      owner: 7,
+      start: vi.fn(async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 b', expiresAt: '2030-01-01T00:00:00Z' })),
+      stop: vi.fn(async () => undefined),
+      availability: vi.fn(async () => ({
+        ok: true as const,
+        availability: {} as never,
+        group: {
+          version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+          voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false,
+        },
+      })),
+      onEvent: () => () => undefined,
+      answerDelegation: vi.fn(async () => undefined),
+      computers: () => [{ machine: 'laptop', label: 'Laptop', state: 'connected' as const }],
+    };
+    // What registerVoiceGroupHandlers does at startup; no voiceGroup IPC handler has run.
+    installGroupRemoteTransport(async () => transport);
+    try {
+      const phone = groupPhonePort(groupCallCoordinator, groupCallHosts);
+      expect((await phone.hosts()).eligible.map((c) => c.hostId)).toContain('peer:laptop');
+    } finally {
+      installGroupRemoteTransport(null);
     }
   });
 });

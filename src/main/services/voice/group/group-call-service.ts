@@ -24,7 +24,7 @@ import type { RemoteVoiceAvailabilityResult, RemoteVoiceErrorCode, RemoteVoiceEv
 import type { VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
 import type { VoiceBackend, VoiceBackendSession } from '../backend';
 import { redactLiveText } from '../live-redaction';
-import { handOverVoiceSession, handoverProviderId, handoverTurns, handoverableVoiceSessionId } from '../voice-handover';
+import { handOverVoiceSession, handoverProviderId, handoverRemainingS, handoverTurns, handoverableVoiceSessionId } from '../voice-handover';
 import { createDispatcherPort } from '../dispatcher-port';
 import { VoiceDispatcherBridge } from '../dispatcher-bridge';
 import { isVoiceDisclosureAccepted } from '../disclosure';
@@ -40,6 +40,7 @@ import { isVoiceAzureEnabled } from '../voice-credentials';
 import { GroupCallCoordinator, type GroupCallDeps, type GroupDelegationScreen, type GroupLegBridge } from './group-call-coordinator';
 import { isVoiceGroupCallsEnabled } from './group-call-flag';
 import { localLegSource, type GroupLegSource } from './group-leg';
+import { installGroupRemoteTransport, installedGroupRemoteTransport, onGroupRemoteTransportChanged } from './group-remote-transport';
 import { remoteCandidate, remoteLegSource, unavailableReasonOf, type RemoteLegPort } from './group-remote-leg';
 
 /** This computer, as a group call host. */
@@ -62,15 +63,19 @@ export interface GroupRemoteTransport {
   computers(): Array<{ machine: string; label: string; state: 'connected' | 'offline' | 'unpaired' }>;
 }
 
-let remoteTransport: (() => Promise<GroupRemoteTransport>) | null = null;
 let remotePortMade: { transport: GroupRemoteTransport; port: RemoteLegPort } | null = null;
 /** Paired computers' sources, from the last hosts() read: only those that said they'd take a group leg. */
 let remoteSources: GroupLegSource[] = [];
 
-export function setGroupRemoteTransport(provider: (() => Promise<GroupRemoteTransport>) | null): void {
-  remoteTransport = provider;
+// A new transport: nothing read from the previous one is kept.
+onGroupRemoteTransportChanged(() => {
   remotePortMade = null;
   remoteSources = [];
+});
+
+/** Install the paired-call transport (group-remote-transport.ts; main does it at startup). */
+export function setGroupRemoteTransport(provider: (() => Promise<GroupRemoteTransport>) | null): void {
+  installGroupRemoteTransport(provider);
 }
 
 function portFor(transport: GroupRemoteTransport): RemoteLegPort {
@@ -114,6 +119,7 @@ export async function groupCallHosts(): Promise<GroupCallHosts> {
   else if (local) eligible.push({ ...local.candidate });
   else unavailable.push({ hostId: GROUP_LOCAL_HOST_ID, label: localLabel(), reason: inCall.has(GROUP_LOCAL_HOST_ID) ? 'already_in_call' : 'voice_not_configured' });
 
+  const remoteTransport = installedGroupRemoteTransport();
   const transport = remoteTransport ? await remoteTransport().catch((err: unknown): null => {
     // telemetry-exempt: logged by kind; with no transport, only this computer's Dispatcher is listed.
     appLog('voice:group', 'warn', 'group call hosts: paired computers unreadable', { meta: { kind: err instanceof Error ? err.name : typeof err } });
@@ -152,6 +158,7 @@ export async function groupCallHosts(): Promise<GroupCallHosts> {
  */
 async function refreshRemoteSource(hostId: string): Promise<void> {
   const machine = groupPeerMachine(hostId);
+  const remoteTransport = installedGroupRemoteTransport();
   if (machine === null || !remoteTransport) return;
   const transport = await remoteTransport();
   const computer = transport.computers().find((c) => c.machine === machine);
@@ -240,7 +247,9 @@ export function productionGroupCallDeps(): GroupCallDeps {
     bridge: (leg, session, screen) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localBridge(session, screen) : { stop: async (): Promise<void> => undefined }),
     upgradable: () => {
       const sessionId = handoverableVoiceSessionId();
-      return sessionId === null ? null : { sessionId, providerId: handoverProviderId(sessionId), turns: () => handoverTurns(sessionId) };
+      return sessionId === null ? null : {
+        sessionId, providerId: handoverProviderId(sessionId), turns: () => handoverTurns(sessionId), remainingS: () => handoverRemainingS(sessionId),
+      };
     },
     adopt: async (sessionId) => {
       const handed = await handOverVoiceSession(sessionId);

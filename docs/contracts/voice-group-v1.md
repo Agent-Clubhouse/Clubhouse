@@ -177,7 +177,7 @@ Not upgradable in v1: a 1:1 call to ANOTHER computer's Dispatcher
 (`not_upgradable`), because that host would have to switch a live 1:1 session
 to group mode.
 
-## 6. Phone ↔ primary (shape only; implemented in a follow-up PR)
+## 6. Phone ↔ primary (implemented in PR 2)
 
 New routes in the same voice route table (`annex-voice-routes.ts`
 `VOICE_ROUTES`, which the Annex server registers generically: no
@@ -192,7 +192,13 @@ admission:
 | `GET /api/v1/mobile/voice/group/{callId}/snapshot` | → `GroupCallSnapshot` (resync pull) |
 | `POST /api/v1/mobile/voice/group/{callId}/control` | `{ action: 'address' \| 'mute' \| 'unmute' \| 'interrupt' \| 'drained' \| 'media_lost' \| 'end_leg' \| 'end_all', legId? }` → `{ ok: true }` |
 
-Refusals are `{ code, message }` with a `GROUP_CALL_ERROR_CODES` code.
+Refusals are `{ code, message }`. Who asks and what they send are checked
+first, with the broker's own codes (voice-broker-v1): `not_paired` (401) for
+a pairing that can't use voice, `session_gone` (410) for a call that isn't
+this caller's (another device's, another pairing's, unknown or ended: alike),
+`bad_request` (400) for a body that isn't exactly the shape. The group call's
+own refusals then carry a `GROUP_CALL_ERROR_CODES` code; `not_owner` is never
+sent to a phone.
 Events on the existing voice event channel to the phone's binding:
 `voice.group.snapshot { sessionId, snapshot }` — the full snapshot, pushed on
 change and every 4 s. To keep frames small the pushed snapshot carries only
@@ -207,6 +213,31 @@ B's leg on the phone: offer goes to the primary (`add`), never to B.
 `phoneJoinable: false` (`provider_needs_data_channel`) for Azure hosts.
 Each leg's heartbeat: the phone's 1:1 heartbeat to the primary continues; the
 primary heartbeats B's leg.
+
+Implementation notes (desktop, PR 2):
+
+- The routes are in `annex-voice-routes.ts`; the broker
+  (`annex-voice-broker.ts`) checks bodies whole and answers the group call's
+  refusals through `voiceBrokerGroupRefusalStatus`: `bad_media` 400,
+  `unknown_host` 404, `not_active` 410, any other code 409.
+- `voice/group/group-phone.ts` is the port between the broker and the
+  coordinator: hosts, prepare-add, add, snapshot, control, end_all and
+  snapshot pushes. A host whose provider needs a data channel lists
+  `phoneJoinable: false` (`provider_needs_data_channel`).
+- On an ok `add` the broker hands its 1:1 session to the coordinator through
+  `voice-handover.ts` (source `'phone'`) with the 1:1 turns as the
+  transcript's start. It stops the 1:1 listeners, so no `voice.transcript`
+  follows (§9i), and the session can no longer be resumed as 1:1.
+- After the upgrade the phone's call keeps its attention notices
+  (`voice.attention`) and its media still counts for the silence check, so a
+  backgrounded phone keeps the call while media flows (voice-broker-v1).
+- The phone's call keeps voice-broker-v1's 30 minutes from its first start:
+  the group call's cap, its confirmation's `capS` and `remainingS` are
+  shortened to what is left of them.
+- However the call ends (end_all, the cap, the phone hanging up, going quiet
+  or being unpaired), the group call ends first and its final `ended`
+  snapshot is sent to the phone's binding; then voice.ended, and only once the group
+  call's legs have closed is the voice slot let go.
 
 ## 7. Drops and rejoin
 
@@ -281,11 +312,11 @@ h. **A group stays a group.** Once `add` answered ok, the call is a group
    new leg (`end_leg`); a refusal needs nothing more. Turning group calls (or
    voice) off ends a group call (`turned_off`); an add in flight from a 1:1
    call is refused (`off`) and the 1:1 call goes on.
-   Desktop renderer today (groupCallStore): Cancel is ignored once the person
-   has confirmed while the call is on (the add completes and the leg stays);
-   hanging up meanwhile abandons it and, if `add` answers ok, ends the whole
-   call (`end_all`). Ending the new leg on a Cancel is the renderer's
-   follow-up.
+   Desktop renderer (groupCallStore) does this: a Cancel after the person
+   confirmed waits for `add`'s answer and, if it is ok, ends only the new
+   leg (`endLeg`); the call stays a group and that leg is never announced.
+   Hanging up meanwhile abandons the add and, if `add` answers ok, ends the
+   whole call (`end_all`).
 i. **One transcript after an upgrade.** For a phone call upgraded to a
    group, once `add` answered ok the group snapshot's transcript is the
    ONLY transcript source: the 1:1 turns first, with stable ids, then the

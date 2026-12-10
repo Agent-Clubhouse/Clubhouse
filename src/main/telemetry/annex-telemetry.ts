@@ -60,6 +60,8 @@ export function routeTemplate(method: string, pattern: RegExp): Parameters<typeo
     // Collapse grouped new/existing MCP routes after their identities have been templated.
     .replace('managed-mcps/(?:new|parts/:id)', 'managed-mcps/:part')
     .replace(/(\/managed-mcps\/:part\/stages\/:id\/chunks)\\\?offset=\(\[0-9\]\+\)$/, '$1')
+    // The phone's group hosts list names its 1:1 session in the query; the route is the path alone.
+    .replace(/(\/voice\/group\/hosts)\\\?sessionId=\(\[A-Za-z0-9_\]\+\)$/, '$1')
     .replace(/\/git\/\([^)]*\)/g, '/git/:op');
   return `${method} ${path}` as Parameters<typeof ATTR.annexRoute>[0];
 }

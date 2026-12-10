@@ -299,7 +299,11 @@ async function endDropped(legId: string, name: string): Promise<void> {
     if (call !== c) return;
     if ((await answer(run)).ok) return;
   }
-  if (call !== c || !get().snapshot?.participants.some((p) => p.id === legId && present(p))) return;
+  const still = get().snapshot?.participants.find((p) => p.id === legId && present(p));
+  if (call !== c || !c || !still) return;
+  // Shown again as it is now: what it was while hidden is not news, so no "joined" follows the "still on" below.
+  c.statuses.set(legId, still.status);
+  if (connected(still.status)) c.joined.add(legId);
   set((s) => ({ dropped: s.dropped.filter((id) => id !== legId) }));
   say(stillOnWords(name));
 }

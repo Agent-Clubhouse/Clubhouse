@@ -32,6 +32,8 @@ import { FAKE_OPENING_PROMPT_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fake
 import * as preview from './voice/voice-preview';
 import * as reservation from './voice/voice-reservation';
 import type { VoiceBrokerAuth, VoiceBrokerCaller, VoiceBrokerEndReason } from '../../shared/voice-broker';
+import type { GroupCallSnapshot } from '../../shared/voice-group';
+import type { VoiceHandoverSource, VoiceSessionHandover } from './voice/voice-handover';
 import type { VoiceCallLog, VoiceCallRecord, VoiceCallTurn } from '../../shared/voice-call-log';
 import {
   VOICE_BROKER_LIMITS, brokerInstructions, createAnnexVoiceBroker, isBrokerOfferSdp,
@@ -2450,5 +2452,301 @@ describe('a group leg asks the hosting computer before its Dispatcher acts (#518
     expect(env.port.port.sendVoiceMessage).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(env.port.port.sendVoiceMessage.mock.calls[0])).toContain('Nova, check the build.');
     expect(JSON.stringify(env.port.port.sendVoiceMessage.mock.calls[0])).not.toContain('Thanks');
+  });
+});
+
+describe('a phone adds a Dispatcher to its call (#5189, voice-group-v1 §6)', () => {
+  const CANDIDATE = {
+    hostId: 'peer:laptop', label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'GPT-Live Inc.',
+    voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false, phoneJoinable: true,
+  };
+  const groupError = (code: string, message = 'That Dispatcher could not join the call.') => Object.assign(new Error(message), { name: 'GroupCallError', code });
+  const entry = (id: string, text: string, final = true) => ({ id, participantId: null, speaker: 'Person', text, final });
+
+  /** The group call, scripted as the coordinator behaves: an Add adopts the phone's call through the broker's handover source. */
+  function groupWorld() {
+    let source: VoiceHandoverSource | null = null;
+    const listeners = new Set<(s: GroupCallSnapshot) => void>();
+    let snap: GroupCallSnapshot | null = null;
+    let handed: VoiceSessionHandover | null = null;
+    const g = {
+      source: () => source!,
+      handed: () => handed,
+      refuseAdd: null as null | ReturnType<typeof groupError>,
+      registerHandover: (next: VoiceHandoverSource | null) => { source = next; },
+      port: {
+        hosts: vi.fn(async () => ({ eligible: [CANDIDATE], unavailable: [] })),
+        prepareAdd: vi.fn((hostId: string) => {
+          if (hostId !== CANDIDATE.hostId) throw groupError('unknown_host', 'That Dispatcher is not available for a group call.');
+          const upgradeOf = snap ? undefined : source!.handoverableId();
+          if (!snap && !upgradeOf) throw groupError('not_upgradable', 'Add works during a call with this computer\'s Dispatcher.');
+          return { id: 'consent-1', participants: [CANDIDATE], capS: 1200, ...(upgradeOf ? { upgradeOf } : {}) };
+        }),
+        add: vi.fn(async (_consentId: string, _offerSdp: string) => {
+          if (g.refuseAdd) throw g.refuseAdd;
+          const id = source!.handoverableId()!;
+          handed = await source!.handOver(id);
+          if (!handed) throw groupError('not_active', 'That call has ended.');
+          snap = {
+            callId: id, seq: 1, state: 'active', participants: [], addressedId: null, audibleId: null,
+            transcript: handed.turns.map((t) => entry(`${id}-t${t.seq}`, t.text)), notices: [], remainingS: 1200,
+          };
+          g.send();
+          return { callId: id, legs: [{ id: `${id}-1`, hostId: 'this-computer', adopted: true as const }, { id: `${id}-2`, hostId: CANDIDATE.hostId, answerSdp: 'v=0 b' }] };
+        }),
+        snapshot: () => snap,
+        control: vi.fn(async (c: { action: string }) => { if (c.action === 'end_all') await g.end(); }),
+        endAll: vi.fn(async () => { await g.end(); }),
+        onSnapshot: (l: (s: GroupCallSnapshot) => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
+      },
+      /** A change: seq goes up. */
+      change: (transcript: GroupCallSnapshot['transcript']) => { snap = { ...snap!, seq: snap!.seq + 1, transcript }; g.send(); },
+      /** A keepalive: the same snapshot again. */
+      send: () => { for (const l of [...listeners]) l(snap!); },
+      /** As the coordinator's endAll: the slot is let go, then the last snapshot goes out. */
+      end: async () => {
+        if (!snap || snap.state === 'ended') return;
+        snap = { ...snap, seq: snap.seq + 1, state: 'ended', endReason: 'stopped', transcript: [] };
+        handed?.release();
+        g.send();
+      },
+      listenerCount: () => listeners.size,
+    };
+    return g;
+  }
+
+  async function upgraded() {
+    const g = groupWorld();
+    const env = setup({ group: () => g.port, registerHandover: g.registerHandover, groupCallsAllowed: () => true });
+    const { sessionId } = await okStart(env);
+    return { g, env, sessionId };
+  }
+
+  const groupEvents = (env: Env) => env.events.map((e) => e.event).filter((e) => e.type === 'voice.group.snapshot') as Array<Extract<VoiceBrokerEvent, { type: 'voice.group.snapshot' }>>;
+
+  async function add(env: Env, g: ReturnType<typeof groupWorld>, sessionId: string) {
+    const prepared = await env.broker.groupPrepareAdd(PHONE, { sessionId, hostId: CANDIDATE.hostId });
+    expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
+    const consent = prepared.body as { id: string; upgradeOf?: string };
+    return env.broker.groupAdd(PHONE, { consentId: consent.id, offerSdp: OFFER });
+  }
+
+  it('lists who can be added, for the owner of a live call only', async () => {
+    const { env, sessionId } = await upgraded();
+    expect(await env.broker.groupHosts(PHONE, { sessionId })).toEqual({ status: 200, body: { eligible: [CANDIDATE], unavailable: [] } });
+    expect(codeOf(await env.broker.groupHosts(OTHER_PHONE, { sessionId }))).toBe('session_gone');
+    expect(codeOf(await env.broker.groupHosts(REPAIRED, { sessionId }))).toBe('not_paired');
+    expect(codeOf(await env.broker.groupHosts(PHONE, { sessionId, x: 1 }))).toBe('bad_request');
+  });
+
+  it('answers off without a group call, or with group calls off here', async () => {
+    const env = setup({ groupCallsAllowed: () => false, group: () => groupWorld().port });
+    const { sessionId } = await okStart(env);
+    expect(await env.broker.groupHosts(PHONE, { sessionId })).toEqual({ status: 409, body: { code: 'off', message: expect.any(String) } });
+    const bare = setup();
+    const started = await okStart(bare);
+    expect(codeOf(await bare.broker.groupHosts(PHONE, { sessionId: started.sessionId }))).toBe('off');
+  });
+
+  it('prepare-add: a strict body, the owner\'s call, and the group call\'s own refusals with their fixed text', async () => {
+    const { env, sessionId } = await upgraded();
+    expect(codeOf(await env.broker.groupPrepareAdd(PHONE, { sessionId, hostId: CANDIDATE.hostId, extra: 1 }))).toBe('bad_request');
+    expect(codeOf(await env.broker.groupPrepareAdd(OTHER_PHONE, { sessionId, hostId: CANDIDATE.hostId }))).toBe('session_gone');
+    expect(await env.broker.groupPrepareAdd(PHONE, { sessionId, hostId: 'peer:gone' }))
+      .toEqual({ status: 404, body: { code: 'unknown_host', message: 'That Dispatcher is not available for a group call.' } });
+    const ok = await env.broker.groupPrepareAdd(PHONE, { sessionId, hostId: CANDIDATE.hostId });
+    expect(ok).toEqual({ status: 200, body: { id: 'consent-1', participants: [CANDIDATE], capS: 1200, upgradeOf: sessionId } });
+  });
+
+  it('add: only the confirmation this caller was given; another device\'s or an unknown one reads as no_consent', async () => {
+    const { g, env, sessionId } = await upgraded();
+    await env.broker.groupPrepareAdd(PHONE, { sessionId, hostId: CANDIDATE.hostId });
+    expect(codeOf(await env.broker.groupAdd(OTHER_PHONE, { consentId: 'consent-1', offerSdp: OFFER }))).toBe('no_consent');
+    expect(codeOf(await env.broker.groupAdd(PHONE, { consentId: 'consent-2', offerSdp: OFFER }))).toBe('no_consent');
+    expect(codeOf(await env.broker.groupAdd(PHONE, { consentId: 'consent-1', offerSdp: 'nope' }))).toBe('bad_request');
+    expect(g.port.add).not.toHaveBeenCalled();
+  });
+
+  it('§9i: after the upgrade the group snapshot is the only transcript: no 1:1 voice.transcript follows for that session', async () => {
+    const { g, env, sessionId } = await upgraded();
+    const s = env.sessions[0];
+    s.hear('what is the build doing');
+    s.say('it is green');
+    // Before the upgrade the 1:1 call's words go out as they come.
+    expect(env.events.filter((e) => e.event.type === 'voice.transcript')).toHaveLength(2);
+    const added = await add(env, g, sessionId);
+    expect(added.status, JSON.stringify(added.body)).toBe(200);
+    expect((added.body as { callId: string }).callId).toBe(sessionId);
+    const before = env.events.length;
+    // The group call has the session now: its words reach the phone only in the group snapshot.
+    s.hear('and the deploy');
+    s.say('also green');
+    s.mode('standby');
+    expect(env.events.slice(before).filter((e) => e.event.type === 'voice.transcript' || e.event.type === 'voice.mode')).toEqual([]);
+    // The 1:1 turns came first, with stable ids, in the group's transcript.
+    expect(groupEvents(env)[0].snapshot.transcript.map((t) => t.text)).toEqual(['what is the build doing', 'it is green']);
+    // The session was handed over, not hung up; the call stays live for the phone's binding and heartbeat.
+    expect(s.isClosed).toBe(false);
+    expect(env.bridges[0].stopped).toBe(true);
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    expect(g.handed()?.session).toBe(s);
+  });
+
+  it('§9a: pushes carry only changed transcript entries; a keepalive carries none; a pull carries all', async () => {
+    const { g, env, sessionId } = await upgraded();
+    env.sessions[0].hear('hello');
+    await add(env, g, sessionId);
+    const first = groupEvents(env).at(-1)!;
+    expect(first).toMatchObject({ sessionId, snapshot: { seq: 1, transcriptDelta: true, transcript: [entry(`${sessionId}-t0`, 'hello')] } });
+    g.change([entry(`${sessionId}-t0`, 'hello'), entry('g1', 'nova, check', false)]);
+    g.change([entry(`${sessionId}-t0`, 'hello'), entry('g1', 'nova, check the calendar', true)]);
+    g.send();
+    const pushed = groupEvents(env).slice(1).map((e) => e.snapshot);
+    expect(pushed.map((p) => [p.seq, p.transcript.map((t) => t.text)])).toEqual([
+      [2, ['nova, check']],
+      [3, ['nova, check the calendar']],
+      // The keepalive: same seq, nothing in the transcript.
+      [3, []],
+    ]);
+    expect(pushed.every((p) => p.transcriptDelta === true)).toBe(true);
+    const pulled = await env.broker.groupSnapshot(PHONE, { callId: sessionId });
+    expect(pulled.status).toBe(200);
+    expect((pulled.body as GroupCallSnapshot).transcript.map((t) => t.text)).toEqual(['hello', 'nova, check the calendar']);
+    expect((pulled.body as GroupCallSnapshot).transcriptDelta).toBeUndefined();
+    expect(codeOf(await env.broker.groupSnapshot(OTHER_PHONE, { callId: sessionId }))).toBe('session_gone');
+  });
+
+  it('§9d/§9e: a refused Add leaves the 1:1 call as it was, and no group snapshot goes out', async () => {
+    const { g, env, sessionId } = await upgraded();
+    g.refuseAdd = groupError('host_offline');
+    expect(await add(env, g, sessionId)).toEqual({ status: 409, body: { code: 'host_offline', message: 'That Dispatcher could not join the call.' } });
+    env.sessions[0].hear('still here');
+    expect(env.events.at(-1)?.event).toEqual({ type: 'voice.transcript', sessionId, speaker: 'person', delta: 'still here' });
+    expect(groupEvents(env)).toEqual([]);
+    expect(env.bridges[0].stopped).toBe(false);
+  });
+
+  it('control: end_all ends the group call, and with it the phone\'s call (after its last snapshot) and the voice slot', async () => {
+    const { g, env, sessionId } = await upgraded();
+    await add(env, g, sessionId);
+    expect(codeOf(await env.broker.groupControl(PHONE, { callId: sessionId, control: { action: 'end_all', legId: 'x' } }))).toBe('bad_request');
+    expect(await env.broker.groupControl(PHONE, { callId: sessionId, control: { action: 'mute', legId: `${sessionId}-2` } })).toEqual({ status: 200, body: { ok: true } });
+    expect(await env.broker.groupControl(PHONE, { callId: sessionId, control: { action: 'end_all' } })).toEqual({ status: 200, body: { ok: true } });
+    await flush();
+    const types = env.events.map((e) => e.event.type);
+    expect(types.lastIndexOf('voice.group.snapshot')).toBeLessThan(types.indexOf('voice.ended'));
+    expect(groupEvents(env).at(-1)?.snapshot.state).toBe('ended');
+    expect(env.events.find((e) => e.event.type === 'voice.ended')?.event).toEqual({ type: 'voice.ended', sessionId, reason: 'hangup' });
+    expect(env.broker.liveSessionIds()).toEqual([]);
+    expect(env.reservation.call).toBe(false);
+    // The group call had the session: the phone's call ending never closed it.
+    expect(env.sessions[0].isClosed).toBe(false);
+    expect(g.listenerCount()).toBe(0);
+  });
+
+  it('the phone hanging up ends the group call; a handed-over call can\'t be resumed', async () => {
+    const { g, env, sessionId } = await upgraded();
+    await add(env, g, sessionId);
+    expect(await env.broker.hangUp(PHONE, { sessionId })).toEqual({ status: 200, body: { ended: true } });
+    expect(g.port.endAll).toHaveBeenCalledTimes(1);
+    const resumed = await env.broker.start(PHONE, startBody({ resumeOf: sessionId }));
+    expect(codeOf(resumed)).toBe('session_gone');
+  });
+
+  describe('review of #5420 at 95c4b0a3d', () => {
+    async function upgradedWith(over: Partial<AnnexVoiceBrokerDeps>) {
+      const g = groupWorld();
+      const env = setup({ group: () => g.port, registerHandover: g.registerHandover, groupCallsAllowed: () => true, ...over });
+      const { sessionId } = await okStart(env);
+      return { g, env, sessionId };
+    }
+    const beat = (sessionId: string, seq: number) => ({ type: 'voice.heartbeat', sessionId, seq });
+
+    it('B2: after the upgrade, media keeps the call up with no heartbeat for 120 s (a backgrounded phone); silence still ends it', async () => {
+      const { g, env, sessionId } = await upgradedWith({ limits: { silenceMs: 60_000 } });
+      await add(env, g, sessionId);
+      // The group call has the session; its media still counts here.
+      for (let i = 0; i < 8; i++) { await advance(15_000); env.sessions[0].hear('still talking '); }
+      expect(ended(env)).toEqual([]);
+      expect(g.port.endAll).not.toHaveBeenCalled();
+      await advance(60_000 + VOICE_BROKER_LIMITS.recheckMs);
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+      expect(g.port.endAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('snapshots keep flowing after the upgrade while attention and media stay subscribed; attention still reaches the phone', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await add(env, g, sessionId);
+      const pushed = groupEvents(env).length;
+      g.change([entry('g1', 'nova, check', false)]);
+      expect(groupEvents(env)).toHaveLength(pushed + 1);
+      await env.port.wait([{ key: 'grant:r1', line: 'secret-line r1', agentId: 'a1', requestId: 'r1', cardKind: 'grant' }]);
+      expect(env.events.map((e) => e.event).filter((e) => e.type === 'voice.attention'))
+        .toEqual([{ type: 'voice.attention', sessionId, kind: 'approval', agentId: 'a1', requestId: 'r1', cardKind: 'grant' }]);
+      // A heartbeat still brings attention up to date (call.attend stays).
+      env.broker.heartbeat(PHONE, beat(sessionId, 1));
+      g.change([entry('g1', 'nova, check the calendar', true)]);
+      expect(groupEvents(env)).toHaveLength(pushed + 2);
+    });
+
+    it('B3: the 30 minutes run from the call\'s first start into the group: minute 28 leaves ~120 s, and at 30 the group gets its final snapshot, then lifetime_cap', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await advance(VOICE_BROKER_LIMITS.lifetimeMs - 120_000);
+      expect(g.source().remainingS?.(sessionId)).toBe(120);
+      await add(env, g, sessionId);
+      expect(g.source().remainingS?.(sessionId) ?? null).toBeNull();
+      await advance(119_000);
+      expect(ended(env)).toEqual([]);
+      await advance(1_000);
+      expect(g.port.endAll).toHaveBeenCalledTimes(1);
+      const types = env.events.map((e) => e.event.type);
+      expect(groupEvents(env).at(-1)?.snapshot.state).toBe('ended');
+      expect(types.lastIndexOf('voice.group.snapshot')).toBeLessThan(types.indexOf('voice.ended'));
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+      expect(env.reservation.call).toBe(false);
+    });
+
+    it('B3: the phone\'s call ending waits for its group call to end before letting the voice slot go', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await add(env, g, sessionId);
+      let finish = (): void => undefined;
+      g.port.endAll.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = () => { void g.end().then(resolve); }; }));
+      const hung = env.broker.hangUp(PHONE, { sessionId });
+      await flush();
+      // Its legs are still closing: the call is not over and the slot is held.
+      expect(ended(env)).toEqual([]);
+      expect(env.reservation.call).toBe(true);
+      finish();
+      expect(await hung).toEqual({ status: 200, body: { ended: true } });
+      expect(groupEvents(env).at(-1)?.snapshot.state).toBe('ended');
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+      expect(env.reservation.call).toBe(false);
+    });
+
+    it('control is the owner\'s alone: another paired phone naming the call is session_gone, and nothing reaches the group call', async () => {
+      const { g, env, sessionId } = await upgraded();
+      await add(env, g, sessionId);
+      for (const action of ['mute', 'end_all'] as const) {
+        const control = action === 'mute' ? { action, legId: `${sessionId}-2` } : { action };
+        expect(codeOf(await env.broker.groupControl(OTHER_PHONE, { callId: sessionId, control }))).toBe('session_gone');
+      }
+      expect(g.port.control).not.toHaveBeenCalled();
+      expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    });
+  });
+
+  it('the handover source offers only a live 1:1 call, with its words so far', async () => {
+    const { g, env, sessionId } = await upgraded();
+    const s = env.sessions[0];
+    s.hear('first');
+    s.say('second');
+    s.hear('third, still going');
+    expect(g.source().handoverableId()).toBe(sessionId);
+    expect(g.source().providerId(sessionId)).toBe(FAKE_VOICE_INFO.id);
+    expect(g.source().turns(sessionId).map((t) => [t.seq, t.speaker, t.text])).toEqual([[0, 'person', 'first'], [1, 'voice', 'second'], [2, 'person', 'third, still going']]);
+    expect(g.source().turns('vb_other')).toEqual([]);
+    await env.broker.hangUp(PHONE, { sessionId });
+    expect(g.source().handoverableId()).toBeNull();
+    expect(await g.source().handOver(sessionId)).toBeNull();
   });
 });

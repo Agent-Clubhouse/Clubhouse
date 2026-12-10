@@ -18,6 +18,16 @@ import { GROUP_CALL_TRANSCRIPT_MAX, type GroupTranscriptEntryView } from '../../
 
 /** Longest text kept in one entry. */
 const ENTRY_TEXT_MAX = 4_000;
+/** The text without C0 control characters other than tab (U+0009) and newline (U+000A). */
+function withoutControls(text: string): string {
+  let out = '';
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a) continue;
+    out += ch;
+  }
+  return out;
+}
 
 interface Entry {
   id: string;
@@ -156,7 +166,9 @@ export class GroupTranscript {
 
   private append(entry: Entry, delta: string): void {
     if (entry.text.length >= ENTRY_TEXT_MAX) return;
-    entry.text = (entry.text + delta).slice(0, ENTRY_TEXT_MAX);
+    // No C0 controls but newline and tab: JSON writes each as 6 bytes, which would put a full transcript past
+    // what a phone takes in one pull (GROUP_CALL_TRANSCRIPT_MAX entries of ENTRY_TEXT_MAX characters).
+    entry.text = (entry.text + withoutControls(delta)).slice(0, ENTRY_TEXT_MAX);
   }
 
   private finalize(entry: Entry | undefined): void {

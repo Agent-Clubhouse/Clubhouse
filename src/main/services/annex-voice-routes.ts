@@ -19,13 +19,19 @@ export const VOICE_ROUTES = {
   catalog: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/catalog(\?capabilities=[A-Za-z0-9_,&=%.-]*)?$/ },
   // A group leg's delegation verdict from the computer hosting the group call (#5189 ruling 6). Owner only.
   groupDelegation: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/group\/delegation$/ },
+  // The phone's group call (voice-group-v1 §6), on its own 1:1 session with this computer. Owner only.
+  groupHosts: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/group\/hosts\?sessionId=([A-Za-z0-9_]+)$/ },
+  groupPrepareAdd: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/group\/prepare-add$/ },
+  groupAdd: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/group\/add$/ },
+  groupSnapshot: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/group\/([^/?#]+)\/snapshot$/ },
+  groupControl: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/group\/([^/?#]+)\/control$/ },
 } as const;
 
 export type VoiceRouteKind = keyof typeof VOICE_ROUTES;
 
-/** The routes that take a JSON body: POST /session, PUT …/offer and POST …/group/delegation. */
+/** The routes that take a JSON body: every POST and PUT. */
 export function voiceRouteTakesBody(kind: VoiceRouteKind): boolean {
-  return kind === 'start' || kind === 'renegotiate' || kind === 'groupDelegation';
+  return VOICE_ROUTES[kind].method === 'POST' || VOICE_ROUTES[kind].method === 'PUT';
 }
 
 /** A body's cap, checked before it is parsed. An offer is at most 65,536 UTF-16 units of ASCII SDP; the rest is small. */
@@ -198,6 +204,12 @@ async function brokerAnswer(
     case 'hangUp': return answerOf(await broker().hangUp(caller, { sessionId }));
     // The body is checked whole by the broker: exactly { delegationId, proceed }.
     case 'groupDelegation': return answerOf(await broker().groupDelegation(caller, { sessionId, verdict: body }));
+    // The phone's group call: bodies are checked whole by the broker; path ids go on as they are.
+    case 'groupHosts': return answerOf(await broker().groupHosts(caller, { sessionId }));
+    case 'groupPrepareAdd': return answerOf(await broker().groupPrepareAdd(caller, body));
+    case 'groupAdd': return answerOf(await broker().groupAdd(caller, body));
+    case 'groupSnapshot': return answerOf(await broker().groupSnapshot(caller, { callId: sessionId }));
+    case 'groupControl': return answerOf(await broker().groupControl(caller, { callId: sessionId, control: body }));
     case 'summary': return answerOf(await broker().summary(caller, { sessionId }));
     case 'transcript': {
       const cursor = new URL(url, 'http://annex').searchParams.get('cursor');

@@ -195,6 +195,13 @@ export interface GroupCallSnapshot {
   /** The participant whose voice is heard now, if any. Only one at a time. */
   audibleId: string | null;
   transcript: GroupTranscriptEntryView[];
+  /**
+   * Phone pushes only (voice.group.snapshot, contract §9a): `transcript`
+   * holds just the entries added or changed since the previous push (none on
+   * a keepalive). Absent on a pull and on every desktop snapshot: the whole
+   * transcript.
+   */
+  transcriptDelta?: true;
   /** Joined/left notices, newest last, at most GROUP_CALL_NOTICES_MAX. */
   notices: GroupCallNotice[];
   /** Seconds left before the cap ends the call. */
