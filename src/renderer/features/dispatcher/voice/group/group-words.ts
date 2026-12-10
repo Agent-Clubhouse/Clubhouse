@@ -15,6 +15,8 @@ export const ADD_SETUP_FAILED: Record<GroupLegSetupFailure, string> = {
 };
 /** Main answered an Add without saying which leg is this call, so everything was ended. */
 export const ADD_UNSAFE_ENDED = "Adding them didn't work, so the call was ended.";
+/** The call dropped while someone was being added to it. */
+export const ADD_CALL_LOST = 'Your call dropped while they were being added, so it was ended.';
 export const CALL_NOT_UPDATING = "The call's status isn't updating.";
 
 const REFUSED: Record<GroupCallErrorCode, string> = {

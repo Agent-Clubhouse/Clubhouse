@@ -105,10 +105,18 @@ describe('GroupCallConfirm', () => {
     expect(h.onCancel).toHaveBeenCalled();
   });
 
-  it('cannot be confirmed twice or backed out of once it is adding', () => {
+  it('cannot be confirmed twice, and can still be backed out of while adding', () => {
     const h = handlers();
     render(<GroupCallConfirm add={{ step: 'confirm', consent: { id: 'k1', participants: CANDS, capS: 1200 }, hostId: 'peer:laptop', busy: true }} {...h} />);
     expect(screen.getByTestId('group-call-start')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(h.onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot be backed out of again while it is already cancelling', () => {
+    const h = handlers();
+    render(<GroupCallConfirm add={{ step: 'confirm', consent: { id: 'k1', participants: CANDS, capS: 1200 }, hostId: 'peer:laptop', busy: true, sent: true, cancelling: true }} {...h} />);
+    expect(screen.getByTestId('group-call-start')).toHaveTextContent('Cancelling');
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     fireEvent.keyDown(screen.getByTestId('group-call-confirm'), { key: 'Escape' });
     expect(h.onCancel).not.toHaveBeenCalled();
