@@ -40,7 +40,12 @@ const REFUSED: Record<GroupCallErrorCode, string> = {
   not_upgradable: "This call can't take another Dispatcher.",
 };
 
-export function refusalWords(code: GroupCallErrorCode): string {
+/**
+ * A refusal in plain words. `not_upgradable` covers different things to do about
+ * it, so main's own fixed text is shown for it when given; no other message is.
+ */
+export function refusalWords(code: GroupCallErrorCode, message?: string): string {
+  if (code === 'not_upgradable' && message) return message;
   return REFUSED[code] ?? REFUSED.failed;
 }
 
@@ -74,6 +79,8 @@ export const ANSWERS_NEXT = 'answers next';
 
 export const joinedWords = (name: string) => `${name} joined`;
 export const leftWords = (name: string) => `${name} left`;
+/** Backed out of, but main would not end it. */
+export const stillOnWords = (name: string) => `${name} is still on the call. Use Remove to end it.`;
 export const lostWords = (name: string) => `${name} left. The connection was lost.`;
 export const couldNotJoinWords = (name: string) => `${name} couldn't join. The call goes on without them.`;
 
