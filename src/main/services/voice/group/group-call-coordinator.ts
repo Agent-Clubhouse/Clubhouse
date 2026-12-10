@@ -417,10 +417,10 @@ export class GroupCallCoordinator {
   private catchUpOf(lines: Array<{ speaker: string; text: string }>): string {
     const redact = this.deps.redact ?? ((text: string): string => text);
     let out = '';
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const text = lines[i].text.replace(/\s+/g, ' ').trim();
+    for (const entry of [...lines].reverse()) {
+      const text = entry.text.replace(/\s+/g, ' ').trim();
       if (!text) continue;
-      const line = `${lines[i].speaker}: ${text}`;
+      const line = `${entry.speaker}: ${text}`;
       if (out.length + line.length + 1 > GROUP_CALL_CATCH_UP_MAX_CHARS) break;
       out = out ? `${line}\n${out}` : line;
     }

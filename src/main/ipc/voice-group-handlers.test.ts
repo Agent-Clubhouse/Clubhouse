@@ -365,3 +365,35 @@ describe('Add over IPC (#5189): a live 1:1 call becomes a group call', () => {
     expect(t.port.start).not.toHaveBeenCalled();
   });
 });
+
+describe('Add over IPC: the adopted 1:1 call\'s data port', () => {
+  it('goes to the adopted leg and closes when the group call ends', async () => {
+    const { noteHandedOverDataPort } = await import('./voice-group-handlers');
+    const { createVoiceDataPort } = await import('../services/voice/voice-data-port');
+    const event = createMockHostEvent({ id: 41 });
+    const { portId } = createVoiceDataPort({ senderId: 41, windowId: 0, isDestroyed: () => false, sendFrame: () => undefined, sendClose: () => undefined });
+    const oneToOne = await backend.create(fakeOffer('one'), { instructions: '1:1', idleTimeoutS: 60, voice: 'gpt-live-voice-a' });
+    await oneToOne.attach();
+    const { remoteLegSource, remoteCandidate } = await import('../services/voice/group/group-remote-leg');
+    const peer = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', {
+      version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+      voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false,
+    }), { start: async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 r', expiresAt: '2030-01-01T00:00:00Z' }), stop: async () => undefined, onEvent: () => () => undefined });
+    coordinator = new GroupCallCoordinator({
+      isEnabled: () => true,
+      sources: () => [localLegSource(backend, { hostId: 'this-computer', label: 'Atlas', instructions: () => 'r', voice: () => 'gpt-live-voice-a' }), peer],
+      bridge: () => ({ stop: async () => undefined }),
+      upgradable: () => ({ sessionId: oneToOne.id, turns: () => [] }),
+      // As voice-handlers does on the hand-over: the 1:1 window passes its port on.
+      adopt: async (id) => { noteHandedOverDataPort(id, portId); return { session: oneToOne, turns: [], release: () => undefined }; },
+      setTimer: () => 0,
+      clearTimer: () => undefined,
+    });
+    h.coordinator = coordinator;
+    const consent = await call(IPC.VOICE_GROUP.PREPARE_ADD, event, 'peer:laptop-fp') as { ok: true; value: { id: string } };
+    expect(await call(IPC.VOICE_GROUP.ADD, event, consent.value.id, fakeOffer('peer'))).toMatchObject({ ok: true });
+    expect(hasActiveVoiceDataPort(portId)).toBe(true);
+    expect(await call(IPC.VOICE_GROUP.END_ALL, event)).toEqual({ ok: true, value: null });
+    expect(hasActiveVoiceDataPort(portId)).toBe(false);
+  });
+});

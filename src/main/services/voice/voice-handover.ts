@@ -41,3 +41,22 @@ export function handoverTurns(sessionId: string): VoiceTranscriptTurn[] {
 export function handOverVoiceSession(sessionId: string): Promise<VoiceSessionHandover | null> {
   return source ? source.handOver(sessionId) : Promise.resolve(null);
 }
+
+const handedOverListeners = new Set<(sessionId: string) => void>();
+
+/**
+ * Told when a 1:1 call was handed over to a group call: its window stops
+ * treating it as its own 1:1 call (no ended event comes for it) and passes on
+ * what the session still needs, such as its data port.
+ */
+export function onVoiceSessionHandedOver(listener: (sessionId: string) => void): () => void {
+  handedOverListeners.add(listener);
+  return () => { handedOverListeners.delete(listener); };
+}
+
+/** The voice session service: this session was just handed over. */
+export function notifyVoiceSessionHandedOver(sessionId: string): void {
+  for (const listener of [...handedOverListeners]) {
+    try { listener(sessionId); } catch { /* telemetry-exempt: one listener failing must not stop the others; the group call owns the session now. */ }
+  }
+}

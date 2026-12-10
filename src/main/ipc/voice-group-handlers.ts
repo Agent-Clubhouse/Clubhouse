@@ -55,6 +55,16 @@ const preparedPorts = new Map<string, string>();
 let portSender: number | null = null;
 /** Claimed data ports, by leg. */
 const legPorts = new Map<string, string>();
+/** A 1:1 call's data port, by its session id, from its hand-over until the Add that adopted it answers. */
+const handedOverPorts = new Map<string, string>();
+
+/**
+ * The 1:1 call's window handed its session over to a group call: its data port
+ * (Azure Voice Live) now belongs to the adopted leg, and closes with it.
+ */
+export function noteHandedOverDataPort(sessionId: string, portId: string): void {
+  handedOverPorts.set(sessionId, portId);
+}
 
 function windowIdOf(sender: WebContents): number | null {
   try {
@@ -294,6 +304,10 @@ export function registerVoiceGroupHandlers(): void {
         // Snapshots go to this window only once the Add answered ok; an upgraded 1:1 call is this window's now.
         if (upgrading) claim(event.sender, coordinator);
         const added = started.legs.find((l) => l.hostId === hostId);
+        const adopted = started.legs.find((l) => l.adopted);
+        const adoptedPort = handedOverPorts.get(started.callId);
+        handedOverPorts.delete(started.callId);
+        if (adopted && adoptedPort !== undefined) legPorts.set(adopted.id, adoptedPort);
         if (offer.dataPortId !== undefined) {
           if (added && !added.failed) legPorts.set(added.id, offer.dataPortId);
           else closeVoiceDataPort(offer.dataPortId, 'start_failed');
@@ -307,6 +321,8 @@ export function registerVoiceGroupHandlers(): void {
       } catch (err) {
         // telemetry-exempt: answered as a fixed code; unexpected errors are logged in fail(). A refused Add changes nothing.
         if (offer.dataPortId !== undefined) closeVoiceDataPort(offer.dataPortId, 'start_failed');
+        // A 1:1 session adopted and then lost while the Add finished: its port goes with it.
+        for (const [sessionId, portId] of handedOverPorts) { closeVoiceDataPort(portId, 'session_ended'); handedOverPorts.delete(sessionId); }
         return fail(err);
       }
     },
@@ -497,6 +513,7 @@ export function _resetVoiceGroupHandlersForTesting(): void {
   prepared = null;
   preparedPorts.clear();
   legPorts.clear();
+  handedOverPorts.clear();
   portSender = null;
   unsubscribe?.();
   unsubscribe = null;

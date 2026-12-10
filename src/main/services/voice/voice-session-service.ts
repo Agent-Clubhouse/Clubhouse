@@ -34,7 +34,7 @@ import { followCall, liveTranscriptTurns } from './voice-call-log';
 import { VoiceEndCall } from './voice-end-call';
 import { requestVoiceCallContext } from './voice-call-context';
 import { isOtherVoiceBusy, setDesktopVoiceBusy } from './voice-busy';
-import { registerVoiceHandover, type VoiceSessionHandover } from './voice-handover';
+import { notifyVoiceSessionHandedOver, registerVoiceHandover, type VoiceSessionHandover } from './voice-handover';
 export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
 export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
 import { voiceInstructions } from './voice-instructions';
@@ -394,6 +394,7 @@ export async function handOverVoiceSession(sessionId: string): Promise<VoiceSess
     current.release();
     return null;
   }
+  notifyVoiceSessionHandedOver(sessionId);
   return { session: current.session, providerId: current.providerId, turns, release: current.release };
 }
 

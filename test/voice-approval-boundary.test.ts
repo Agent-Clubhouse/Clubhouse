@@ -38,6 +38,8 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/voice-group',
   // The phone broker's wire contract (types, limits and fixed refusals).
   'src/shared/voice-broker',
+  // Group calls' remote legs (#5189): the paired-call caller's result and event types. Types only.
+  'src/shared/voice-remote',
   // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.
   'src/shared/voice-call-log',
   'src/main/services/log-service',
