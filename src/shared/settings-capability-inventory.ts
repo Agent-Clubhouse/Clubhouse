@@ -220,7 +220,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/attribution.ts","sha256":"94cef06093247b5b7fe9cc4d71dda8b2db401b9e00eaafadef7d634ee8701aea"},
     {"file":"src/renderer/features/managed/create-managed-agent.ts","sha256":"0d60426ece854d14b0d33e633f843dd3503165d2186ac19d804bbb9798a88f13"},
     {"file":"src/renderer/features/managed/legacy.ts","sha256":"445cc8de4ca216963944691bf80b92919a9e91c15c48014fd12e44c6a93e3489"},
-    {"file":"src/renderer/features/managed/managedApi.ts","sha256":"8f2d78fe0d6960962de21fcf3022f30e6e5f8747bb869c2ac5a069f4b8f85334"},
+    {"file":"src/renderer/features/managed/managedApi.ts","sha256":"f0e1f84d398c52c3e7bfa722680ca4bdc53c9c611f40233d3a505beca8debbea"},
     {"file":"src/renderer/features/managed/partWriteOutcome.ts","sha256":"a1056e7155ad18f43a9fa01bc8c367ba563cff80e4b100ec44113f268fa4fa97"},
     {"file":"src/renderer/features/managed/parts-ui.tsx","sha256":"51151b18fc82af975350bb91625ebd4c9c1812578775bd2a906439cce7bd4773"},
     {"file":"src/renderer/features/managed/restart.tsx","sha256":"16eb58872c0139e4bf099cd0131ed191198948548d9cd8592da67eaeccdcc8f9"},
