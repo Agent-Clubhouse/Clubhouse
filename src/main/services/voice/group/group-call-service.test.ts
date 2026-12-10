@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   otherBusy: false,
   reserved: false,
   backend: null as unknown,
+  /** Every backend this computer has; null: only the selected one. */
+  available: null as unknown[] | null,
   bridgeOptions: [] as unknown[],
   stopSample: vi.fn(async () => undefined),
   instructionOptions: [] as unknown[],
@@ -34,6 +36,7 @@ vi.mock('../dispatcher-bridge', () => ({
 vi.mock('../disclosure', () => ({ isVoiceDisclosureAccepted: () => h.disclosure }));
 vi.mock('../voice-backends', () => ({
   selectedVoiceBackend: () => h.backend,
+  availableVoiceBackends: () => h.available ?? [h.backend],
   selectedVoice: () => 'gpt-live-voice-b',
   disclosureContextForBackend: () => ({ intendedHost: h.intendedHost }),
 }));
@@ -61,7 +64,7 @@ vi.mock('../voice-instructions', () => ({
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
 import {
-  LOCAL_GROUP_HOST_ID, _setGroupCallDepsForTesting, groupCallCoordinator, onGroupCallSettingsChanged,
+  LOCAL_GROUP_HOST_ID, _setGroupCallDepsForTesting, groupCallCoordinator, localMeter, onGroupCallSettingsChanged,
 } from './group-call-service';
 
 let backend: FakeVoiceBackend;
@@ -190,6 +193,26 @@ describe('review of #5405, item 1: a group call is metered and ends when quiet',
     expect(h.meters[0].modes).toEqual(['standby']);
     await groupCallCoordinator().endAll();
     expect(h.meters[0].stopped).toBe(1);
+  });
+
+  it('review of #5414 (b): this leg\'s own standby never ends the call (the call-wide quiet end does)', async () => {
+    h.meters.length = 0;
+    await start();
+    expect(h.meters[0].deps).toMatchObject({ standbyEndMinutes: Infinity });
+  });
+
+  it('review of #5414 (c): a leg is priced by its own provider, not the one selected now', () => {
+    h.meters.length = 0;
+    const other = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live'));
+    h.available = [backend, other];
+    try {
+      localMeter('azure-voice-live', () => undefined).stop();
+    } finally {
+      h.available = null;
+    }
+    expect(h.meters[0].deps).toMatchObject({
+      providerId: 'azure-voice-live', activePerMin: other.info.activePerMin, standbyPerMin: other.info.standbyPerMin, standbyEndMinutes: Infinity,
+    });
   });
 
   it('the meter\'s standby end ends the call as idle', async () => {

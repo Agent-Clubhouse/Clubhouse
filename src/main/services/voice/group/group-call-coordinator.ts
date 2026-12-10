@@ -56,6 +56,8 @@ const NS = 'voice:group';
 
 /** What a refused or failed Add says; the code says why. */
 const ADD_REFUSED_TEXT = 'That Dispatcher could not join the call.';
+/** The live 1:1 call runs on another provider than this computer's leg would (the setting changed during the call). */
+const PROVIDER_CHANGED_TEXT = 'This call uses a different voice provider than this computer is set to now. End it and call again to add a Dispatcher.';
 
 export class GroupCallError extends Error {
   constructor(readonly code: GroupCallErrorCode, message: string) {
@@ -98,6 +100,8 @@ export const GROUP_TEARDOWN_BOUND_MS = 15_000;
 /** A live 1:1 call an Add can upgrade in place. */
 export interface GroupUpgradable {
   sessionId: string;
+  /** The voice provider it runs on, when known (null or absent: not known). An Add is refused unless it is this computer's leg's provider. */
+  providerId?: string | null;
   /** Its words so far, redacted, for the catch-up. */
   turns: () => VoiceTranscriptTurn[];
 }
@@ -106,6 +110,8 @@ export interface GroupUpgradable {
 export interface GroupAdopted {
   session: VoiceBackendSession;
   turns: VoiceTranscriptTurn[];
+  /** The Dispatcher's call background the 1:1 call was started with: its group instructions keep it. */
+  background?: string;
   /** The voice slot the 1:1 call held; the group call lets it go when it ends. */
   release: () => void;
 }
@@ -123,7 +129,7 @@ export interface GroupCallDeps {
    * elsewhere (a paired computer meters its own). `onStandbyEnd` ends the call
    * when the meter's standby limit passes.
    */
-  meter?: (leg: { legId: string; hostId: string }, onStandbyEnd: () => void) => GroupLegMeter | null;
+  meter?: (leg: { legId: string; hostId: string; providerId: string }, onStandbyEnd: () => void) => GroupLegMeter | null;
   /**
    * Read a host's destination afresh (a paired computer's catalog) just
    * before an Add, so the confirmation is checked against what that host
@@ -430,6 +436,7 @@ export class GroupCallCoordinator {
     const local = sources.find((s) => s.candidate.hostId === GROUP_LOCAL_HOST_ID);
     if (!local) throw new GroupCallError('voice_not_configured', 'This computer\'s Dispatcher can\'t join a group call now.');
     if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
+    this.assertSameProvider(upgradable, local);
     this.pending = {
       id: this.newId(), participants: [{ ...local.candidate }, { ...source.candidate }], capS: this.deps.capS ?? GROUP_CALL_DEFAULT_CAP_S, upgradeOf: upgradable.sessionId,
     };
@@ -458,6 +465,8 @@ export class GroupCallCoordinator {
         await this.deps.refresh(meta.hostId).catch((err: unknown) => {
           this.log(NS, 'warn', 'group call add: the host could not be read again', { meta: { kind: err instanceof Error ? err.name : typeof err } });
         });
+        // Group calls may have been turned off while the host was read: nothing is opened then.
+        this.assertEnabled();
       }
       const sources = this.deps.sources();
       const confirmed = consent.participants.find((p) => p.hostId === meta.hostId);
@@ -483,6 +492,8 @@ export class GroupCallCoordinator {
     if (!local || !localConfirmed || !sameCandidate(local.candidate, localConfirmed)) {
       throw new GroupCallError('consent_changed', 'A Dispatcher\'s voice settings changed. Confirm again.');
     }
+    // Before anything is opened: the adopted session is this computer's leg, metered and instructed as its provider.
+    this.assertSameProvider(upgradable, local);
     const catchUp = this.catchUpOf(upgradable.turns().map((t) => ({ speaker: t.speaker === 'voice' ? local.candidate.label : 'Person', text: t.text })));
     // The new leg, before anything of the 1:1 call is touched.
     let fresh: VoiceBackendSession;
@@ -517,7 +528,7 @@ export class GroupCallCoordinator {
       throw new GroupCallError('not_active', 'That call has ended.');
     }
     // The adopted session was told the 1:1 rules (greeting, spoken hang-up): it gets the group rules where its provider allows.
-    this.reinstruct(adopted.session, local);
+    this.reinstruct(adopted.session, local, adopted.background ?? '');
 
     this.release = adopted.release;
     this.callId = sessionId;
@@ -900,8 +911,10 @@ export class GroupCallCoordinator {
   }
 
   /** Give an adopted 1:1 session the group-leg instructions, where its provider can change them mid-call. */
-  private reinstruct(session: VoiceBackendSession, source: GroupLegSource): void {
-    const instructions = source.groupInstructions?.();
+  private reinstruct(session: VoiceBackendSession, source: GroupLegSource, background: string): void {
+    const group = source.groupInstructions?.();
+    // The Dispatcher's call background the 1:1 call was told goes on after the group rules, as at its start.
+    const instructions = group ? group + background : group;
     if (!instructions || !session.updateInstructions) {
       this.log(NS, 'info', 'group call: the adopted session keeps its 1:1 instructions (its provider fixes them at start)');
       return;
@@ -1094,7 +1107,7 @@ export class GroupCallCoordinator {
     leg.bridge = this.deps.bridge({ legId: leg.id, hostId: leg.candidate.hostId, epoch, key: `${leg.id}#${epoch}` }, gated, screen);
     leg.phase = 'live';
     leg.wasLive = true;
-    leg.meter = this.deps.meter?.({ legId: leg.id, hostId: leg.candidate.hostId }, () => { void this.endAll('idle'); }) ?? undefined;
+    leg.meter = this.deps.meter?.({ legId: leg.id, hostId: leg.candidate.hostId, providerId: leg.candidate.providerId }, () => { void this.endAll('idle'); }) ?? undefined;
     this.floor.join(leg.id);
     this.notice('joined', leg);
     this.emit();
@@ -1334,6 +1347,14 @@ export class GroupCallCoordinator {
     const leg = this.state === 'active' ? this.legs.find((l) => l.id === legId) : undefined;
     if (!leg) throw new GroupCallError('not_active', 'That Dispatcher is not in this call.');
     return leg;
+  }
+
+  /** The 1:1 call to be adopted runs on this computer's leg's provider (fixed text otherwise). */
+  private assertSameProvider(upgradable: GroupUpgradable, local: GroupLegSource): void {
+    const providerId = upgradable.providerId;
+    if (typeof providerId === 'string' && providerId !== local.candidate.providerId) {
+      throw new GroupCallError('not_upgradable', PROVIDER_CHANGED_TEXT);
+    }
   }
 
   private assertEnabled(): void {

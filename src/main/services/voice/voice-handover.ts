@@ -12,6 +12,8 @@ export interface VoiceSessionHandover {
   session: VoiceBackendSession;
   providerId: string;
   turns: VoiceTranscriptTurn[];
+  /** The Dispatcher's call background the 1:1 call was started with ('' when none): its new instructions keep it. */
+  background: string;
   release: () => void;
 }
 
@@ -20,6 +22,8 @@ export interface VoiceHandoverSource {
   handoverableId(): string | null;
   /** Its words so far, redacted. */
   turns(sessionId: string): VoiceTranscriptTurn[];
+  /** The voice provider it runs on, or null when it isn't live. */
+  providerId(sessionId: string): string | null;
   /** Hand it over; null when it ended or is ending. */
   handOver(sessionId: string): Promise<VoiceSessionHandover | null>;
 }
@@ -36,6 +40,10 @@ export function handoverableVoiceSessionId(): string | null {
 
 export function handoverTurns(sessionId: string): VoiceTranscriptTurn[] {
   return source?.turns(sessionId) ?? [];
+}
+
+export function handoverProviderId(sessionId: string): string | null {
+  return source?.providerId(sessionId) ?? null;
 }
 
 export function handOverVoiceSession(sessionId: string): Promise<VoiceSessionHandover | null> {

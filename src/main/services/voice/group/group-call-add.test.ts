@@ -791,3 +791,83 @@ describe('review of #5405: (e) and nit 9', () => {
     expect(t.adopt).not.toHaveBeenCalled();
   });
 });
+
+describe('review of #5414 at ebd6a9cf0', () => {
+  /** A meter that counts seconds from its start until it is stopped, on the test clock. */
+  function countingMeters(clock: () => number) {
+    const made: Array<{ leg: { legId: string; hostId: string; providerId: string }; seconds: () => number; stopped: boolean }> = [];
+    const meter: NonNullable<GroupCallDeps['meter']> = (leg) => {
+      const startedAt = clock();
+      const rec = { leg, stopped: false, stoppedAt: 0, seconds: () => ((rec.stopped ? rec.stoppedAt : clock()) - startedAt) / 1000 };
+      made.push(rec);
+      return { setMode: () => undefined, stop: () => { if (!rec.stopped) { rec.stopped = true; rec.stoppedAt = clock(); } } };
+    };
+    return { made, meter };
+  }
+
+  it('(a) the adopted session keeps the Dispatcher\'s call background after the group rules', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    t.adopt.mockImplementationOnce(async () => ({ session: one, turns: t.turns, background: '\n<background>the build is red</background>', release: t.released }));
+    const update = vi.fn((_text: string) => true);
+    (one as unknown as { updateInstructions: (text: string) => boolean }).updateInstructions = update;
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][0]).toMatch(/^atlas rules\nThis is a group call/);
+    expect(update.mock.calls[0][0].endsWith('\n<background>the build is red</background>')).toBe(true);
+  });
+
+  it('(c) each leg is metered as its own provider', async () => {
+    const clock = 0;
+    const m = countingMeters(() => clock);
+    const t = setup({ meter: m.meter, now: () => clock });
+    await t.startOneToOne();
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    expect(m.made.map((r) => r.leg)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ hostId: GROUP_LOCAL_HOST_ID, providerId: 'azure-voice-live' }),
+      expect.objectContaining({ hostId: PEER, providerId: 'gpt-live' }),
+    ]));
+  });
+
+  it('(c) an Add to a 1:1 call on another provider than this computer\'s leg is refused, with fixed text, before anything opens', async () => {
+    let providerId = 'gpt-live';
+    const t = setup({ upgradable: () => (t.oneToOne.session ? { sessionId: t.oneToOne.session.id, providerId, turns: () => t.turns } : null) });
+    await t.startOneToOne();
+    expect(() => t.call.prepareAdd(PEER)).toThrow(expect.objectContaining({ code: 'not_upgradable', message: expect.stringContaining('different voice provider') }));
+    // Same provider at prepare, changed by the add: still refused, and nothing is opened or adopted.
+    providerId = 'azure-voice-live';
+    const consent = t.call.prepareAdd(PEER);
+    providerId = 'gpt-live';
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'not_upgradable' });
+    expect(t.remote.starts).toHaveLength(0);
+    expect(t.adopt).not.toHaveBeenCalled();
+    expect(t.call.active).toBe(false);
+  });
+
+  it('(d) group calls turned off while the host is read again: no leg is opened', async () => {
+    let enabled = true;
+    const t = setup({ isEnabled: () => enabled, refresh: async () => { enabled = false; } });
+    await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'off' });
+    expect(t.remote.starts).toHaveLength(0);
+    expect(t.adopt).not.toHaveBeenCalled();
+  });
+
+  it('(e) a paused local leg stops being metered at once, before its grace runs out', async () => {
+    let clock = 0;
+    const m = countingMeters(() => clock);
+    const t = setup({ meter: m.meter, now: () => clock });
+    await t.startOneToOne();
+    const started = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const local = m.made.find((r) => r.leg.hostId === GROUP_LOCAL_HOST_ID)!;
+    clock += 5_000;
+    expect(local.seconds()).toBe(5);
+    await t.call.legMediaLost(started.legs[0].id);
+    expect(t.last().participants.find((p) => p.hostId === GROUP_LOCAL_HOST_ID)?.status).toBe('paused');
+    clock += 1_000;
+    // Still paused (the grace hasn't run): its seconds stopped growing when it paused.
+    expect(t.call.active).toBe(true);
+    expect(local.seconds()).toBe(5);
+  });
+});

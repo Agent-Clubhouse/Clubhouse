@@ -60,6 +60,7 @@ import { END_CALL_INSTRUCTION, GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE } 
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_OPENING_PROMPT_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 import { VOICE_CONTEXT_WAIT_MS, writeVoiceCallContext, voiceContextBlock } from './voice-call-context';
+import { handoverProviderId } from './voice-handover';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
 const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS, voice: FAKE_VOICE_INFO.defaultVoice };
@@ -728,6 +729,20 @@ describe('desktop call-start background', () => {
       ...CREATE_OPTIONS, instructions: CREATE_OPTIONS.instructions + voiceContextBlock('Current topic: release tests.'),
     });
     expect(writeVoiceCallContext(id, 'late')).toBe(false);
+  });
+
+  it('review of #5414 (a): a handover carries the call background it was started with, and its provider', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    const started = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeVoiceCallContext(sentId(), 'Current topic: release tests.')).toBe(true);
+    await started;
+    expect(handoverProviderId(session.id)).toBe(FAKE_VOICE_INFO.id);
+    expect(handoverProviderId('another')).toBeNull();
+    const handed = await handOverVoiceSession(session.id);
+    expect(handed?.background).toBe(voiceContextBlock('Current topic: release tests.'));
+    handed?.release();
   });
 
   it('times out at the budget with standard instructions only and refuses the late write', async () => {

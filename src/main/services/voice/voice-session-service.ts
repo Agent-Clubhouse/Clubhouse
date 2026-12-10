@@ -68,6 +68,8 @@ export class VoiceServiceError extends Error {
 
 interface Active {
   providerId: string;
+  /** The Dispatcher's call background this call was started with ('' when none). A group call that adopts it keeps it. */
+  background: string;
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
   endCall: VoiceEndCall;
@@ -309,7 +311,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       ...(consent ? { consent, consentDelivery: consent } : {}),
       onPendingUpdates: callLog.setUnspokenUpdates,
     });
-    const current: Active = { providerId: backend.info.id, session, bridge, endCall, consent, meter, callLog, ended: false, release };
+    const current: Active = { providerId: backend.info.id, background, session, bridge, endCall, consent, meter, callLog, ended: false, release };
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
@@ -401,11 +403,16 @@ export async function handOverVoiceSession(sessionId: string): Promise<VoiceSess
     return null;
   }
   notifyVoiceSessionHandedOver(sessionId);
-  return { session: current.session, providerId: current.providerId, turns, release: current.release };
+  return { session: current.session, providerId: current.providerId, turns, background: current.background, release: current.release };
 }
 
 // The group call service reaches the handover through voice-handover.ts, so it never imports this module.
-registerVoiceHandover({ handoverableId: handoverableVoiceSessionId, turns: (id) => liveTranscriptTurns(id), handOver: handOverVoiceSession });
+registerVoiceHandover({
+  handoverableId: handoverableVoiceSessionId,
+  turns: (id) => liveTranscriptTurns(id),
+  providerId: (id) => (active && active.session.id === id ? active.providerId : null),
+  handOver: handOverVoiceSession,
+});
 
 /** After settings are saved: voice ends if its flag, its provider's flag, or the Dispatcher was turned off. */
 export async function onVoiceSettingsChanged(): Promise<void> {
