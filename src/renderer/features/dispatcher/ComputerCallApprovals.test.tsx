@@ -214,6 +214,28 @@ describe("a call to another computer's Dispatcher: the whole list for that compu
     expect(shownKeys()).toEqual(['__app__', LAPTOP_AGENT.id, 'remote_approval:gr_laptop']);
   });
 
+  it('lists a file offer from that computer for review, and not on a call to another computer', () => {
+    clearAgentsAndRequests();
+    useAnnexClientStore.setState({ satellites: [satellite('sat-mini', 'Mac Mini', MINI), satellite('sat-laptop', 'Laptop', LAPTOP)] } as never);
+    // As main records it: Clubhouse's own request, naming the sending computer.
+    const offer = appRequest('offer_mini', ago(5), {
+      agentName: 'Clubhouse', actions: [], toolName: 'file_offer', detail: undefined,
+      fileOfferReview: {
+        offerId: 'offer_1', machine: MINI.toLowerCase(), machineName: 'Mac Mini', sender: { actor: 'human', name: 'Sam' },
+        file: { name: 'notes.txt', size: 12, reportedType: 'text/plain' }, offerExpiresAt: '2099-01-01T00:00:00.000Z',
+      },
+    });
+    useGrantRequestStore.setState({ requests: { offer_mini: offer }, reviewing: null });
+    const { unmount } = render(<ComputerCallApprovals machine={MINI} />);
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 1');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'offer_mini');
+    expect(screen.getByTestId('voice-call-approval')).toHaveTextContent('notes.txt');
+    expect(screen.getByTestId('grant-request-save-file')).toBeEnabled();
+    unmount();
+    render(<ComputerCallApprovals machine={LAPTOP} />);
+    expect(screen.queryByTestId('voice-call-approval')).toBeNull();
+  });
+
   it('shows nothing when nothing waits on that computer', () => {
     useAnnexClientStore.setState({ satellites: [satellite('sat-mini', 'Mac Mini', MINI)] } as never);
     clearAgentsAndRequests();
