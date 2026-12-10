@@ -22,7 +22,9 @@ const {
   mockRendererLog,
   mockMarkRendererReady,
   mockProcessResumeQueue,
+  mockProjects,
 } = vi.hoisted(() => ({
+  mockProjects: [] as { id: string; path: string }[],
   mockLoadProjects: vi.fn().mockResolvedValue(undefined),
   mockLoadNotificationSettings: vi.fn().mockResolvedValue(undefined),
   mockLoadTheme: vi.fn().mockResolvedValue(undefined),
@@ -55,7 +57,7 @@ vi.mock('./services/resume-queue', () => ({
 
 vi.mock('./stores/projectStore', () => ({
   useProjectStore: Object.assign(vi.fn(), {
-    getState: vi.fn(() => ({ loadProjects: mockLoadProjects })),
+    getState: vi.fn(() => ({ loadProjects: mockLoadProjects, projects: mockProjects })),
   }),
 }));
 
@@ -145,6 +147,7 @@ import { initUpdateListener } from './stores/updateStore';
 import { initPluginUpdateListener } from './stores/pluginUpdateStore';
 import { useToastStore } from './stores/toastStore';
 import { useOrchestratorStore } from './stores/orchestratorStore';
+import { useAgentStore } from './stores/agentStore';
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
@@ -575,5 +578,115 @@ describe('initApp – CLI availability checks (#5444)', () => {
       'codex-cli': { available: false, error: 'Codex not found' },
       'copilot-cli': { available: false, error: 'Check failed' },
     });
+  });
+});
+
+describe('initApp – project agents are in before plugins start (#5444)', () => {
+  let cleanups: (() => void)[] = [];
+  // The real agent store remembers each project's first load, so ids are never reused.
+  let projectId = '';
+  let count = 0;
+  const config = () => ({ id: `${projectId}-agent`, name: 'Ada', color: 'indigo', icon: 'ada.png', createdAt: '2026-01-01' });
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  /** What plugins would see the moment they start. */
+  let seen: { status?: string; icon?: string }[] = [];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    cleanups = [];
+    seen = [];
+    projectId = `proj-5444-${++count}`;
+    mockProjects.splice(0, mockProjects.length, { id: projectId, path: `/repo/${projectId}` });
+    mockInitializePluginSystem.mockClear();
+    mockMarkRendererReady.mockClear();
+    // Every CLI check is back at once: nothing else holds start-up back.
+    mockCheckOrchestratorAvailability.mockResolvedValue(undefined);
+    mockInitializePluginSystem.mockImplementation(async () => {
+      const { agents, agentIcons } = useAgentStore.getState();
+      seen = Object.values(agents)
+        .filter((a) => a.projectId === projectId)
+        .map((a) => ({ status: a.status, icon: agentIcons[a.id] }));
+    });
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    vi.mocked(window.clubhouse.app.getPendingResumes).mockResolvedValue(null);
+    window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([config()]);
+    window.clubhouse.agent.getRunningStatuses = vi.fn().mockResolvedValue([`${projectId}-agent`]);
+    window.clubhouse.agent.readIcon = vi.fn().mockResolvedValue('data:image/png;base64,QQ==');
+    window.clubhouse.agent.getBackupInfo = vi.fn().mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    for (const cleanup of cleanups) cleanup();
+    mockProjects.length = 0;
+    vi.useRealTimers();
+  });
+
+  function start() {
+    const done = vi.fn();
+    void initApp().then((cleanup) => { cleanups.push(cleanup); done(); });
+    return done;
+  }
+
+  it('does not start plugins until a slow agent list is in the store', async () => {
+    const list = deferred<unknown[]>();
+    window.clubhouse.agent.listDurable = vi.fn(() => list.promise) as never;
+    const done = start();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+
+    list.resolve([config()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([{ status: 'running', icon: 'data:image/png;base64,QQ==' }]);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins a load the app already started rather than reading the list twice', async () => {
+    const running = deferred<string[]>();
+    window.clubhouse.agent.getRunningStatuses = vi.fn(() => running.promise);
+    // App.tsx's own load, on the project list arriving.
+    void useAgentStore.getState().loadDurableAgents(projectId, `/repo/${projectId}`);
+    start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+    running.resolve([`${projectId}-agent`]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual([{ status: 'running', icon: 'data:image/png;base64,QQ==' }]);
+    expect(window.clubhouse.agent.listDurable).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait for the backup recovery check, which adds no agent', async () => {
+    window.clubhouse.agent.getBackupInfo = vi.fn(() => new Promise<never>(() => {}));
+    const done = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('starts plugins when a project\'s agents cannot be read', async () => {
+    window.clubhouse.agent.listDurable = vi.fn().mockRejectedValue(new Error('unreadable'));
+    const done = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up on an agent list that never answers', async () => {
+    window.clubhouse.agent.listDurable = vi.fn(() => new Promise<never>(() => {}));
+    const done = start();
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(mockRendererLog).toHaveBeenCalledWith('core:agents', 'warn', 'Starting plugins before every agent list loaded');
   });
 });

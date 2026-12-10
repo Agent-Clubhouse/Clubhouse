@@ -64,6 +64,11 @@ export interface AgentCrudSlice {
   ) => Promise<void>;
   reorderAgents: (projectPath: string, orderedIds: string[]) => Promise<void>;
   loadDurableAgents: (projectId: string, projectPath: string) => Promise<void>;
+  /**
+   * Settles once this project's first load has its rows, live statuses and
+   * icons in the store, or has failed. Joins that load, or starts it.
+   */
+  whenDurableAgentsLoaded: (projectId: string, projectPath: string) => Promise<void>;
   /** Re-read loaded agents' display fields and unfinished creation status. */
   syncDurableDisplay: (projectPath: string) => Promise<void>;
   /**

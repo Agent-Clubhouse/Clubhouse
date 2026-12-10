@@ -69,7 +69,19 @@ export function replaceCreatingPlaceholder(state: AgentState, projectId: string,
 export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCrudSlice {
   /** Projects whose live agents this window has already read. */
   const reconciledProjects = new Set<string>();
-  return {
+  /** Each project's first load, for `whenDurableAgentsLoaded`. */
+  const firstLoads = new Map<string, { loaded: Promise<void>; settle: () => void }>();
+  const firstLoadOf = (projectId: string) => {
+    let entry = firstLoads.get(projectId);
+    if (!entry) {
+      let settle!: () => void;
+      const loaded = new Promise<void>((resolve) => { settle = resolve; });
+      entry = { loaded, settle };
+      firstLoads.set(projectId, entry);
+    }
+    return entry;
+  };
+  const slice: AgentCrudSlice = {
     agents: {},
     pendingRecovery: null,
 
@@ -201,6 +213,8 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
           .filter((config) => config.icon && agents[config.id])
           .map((config) => get().loadAgentIcon(agents[config.id])),
       );
+      // What views draw is in; the recovery check below adds nothing to it.
+      firstLoadOf(projectId).settle();
 
       // Check if the backup has more agents — offer recovery if so
       try {
@@ -351,5 +365,17 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
     dismissRecovery: () => {
       set({ pendingRecovery: null });
     },
+
+    whenDurableAgentsLoaded: (projectId, projectPath) => {
+      // The caller that starts a load reports its failure; this one only joins it.
+      if (!firstLoads.has(projectId)) void get().loadDurableAgents(projectId, projectPath).catch(() => {});
+      return firstLoads.get(projectId)?.loaded ?? Promise.resolve();
+    },
   };
+  const load = slice.loadDurableAgents;
+  slice.loadDurableAgents = (projectId, projectPath) => {
+    const { settle } = firstLoadOf(projectId);
+    return load(projectId, projectPath).finally(settle);
+  };
+  return slice;
 }

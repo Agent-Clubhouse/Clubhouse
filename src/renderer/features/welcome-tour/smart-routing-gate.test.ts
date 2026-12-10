@@ -79,13 +79,15 @@ describe('readSmartRoutingClis', () => {
   it('waits for a check that is still running rather than reading its CLIs as missing (#5444)', async () => {
     let finish!: () => void;
     const gate = new Promise<void>((resolve) => { finish = resolve; });
-    window.clubhouse.agent.checkOrchestrator = vi.fn(async () => { await gate; return { available: true }; });
+    const check = vi.fn(async () => { await gate; return { available: true }; });
+    window.clubhouse.agent.checkOrchestrator = check;
     window.clubhouse.app.getOrchestrationSettings = vi.fn(async () => ({ globalHelperCap: 3 })) as never;
     // Startup's own check, not yet back.
     void useOrchestratorStore.getState().checkAllAvailability();
     const settled = vi.fn();
     const read = readSmartRoutingClis().then((clis) => { settled(clis); return clis; });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Two CLIs for startup, two more once the gate asks and is left waiting.
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(4));
     expect(settled).not.toHaveBeenCalled();
     finish();
     await expect(read).resolves.toEqual(['claude-code', 'codex-cli']);

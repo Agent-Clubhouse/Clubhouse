@@ -12,6 +12,7 @@
  */
 
 import { useProjectStore } from './stores/projectStore';
+import { useAgentStore } from './stores/agentStore';
 import { useNotificationStore } from './stores/notificationStore';
 import { useThemeStore } from './stores/themeStore';
 import { useOrchestratorStore } from './stores/orchestratorStore';
@@ -68,6 +69,28 @@ function loadAllSettings(): { settingsLoaded: Promise<unknown>; availabilityChec
   return { settingsLoaded, availabilityChecked };
 }
 
+/** A project folder that never answers must not keep plugins from starting. */
+const AGENT_LOAD_WAIT_MS = 10_000;
+
+/**
+ * Plugin views read the agent list as soon as they start. The CLI checks used
+ * to leave time for it to arrive, so wait for it explicitly (#5444).
+ */
+async function waitForProjectAgents(): Promise<void> {
+  const { whenDurableAgentsLoaded } = useAgentStore.getState();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all(useProjectStore.getState().projects.map((p) => whenDurableAgentsLoaded(p.id, p.path))),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        rendererLog('core:agents', 'warn', 'Starting plugins before every agent list loaded');
+        resolve();
+      }, AGENT_LOAD_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
 // ─── Public API ─────────────────────────────────────────────────────────────
 
 /**
@@ -91,9 +114,10 @@ export async function initApp(): Promise<() => void> {
 
 
   // 1. Load all settings first — stores must be populated before anything
-  //    that reads from them.
+  //    that reads from them — then every project's agents.
   const { settingsLoaded, availabilityChecked } = loadAllSettings();
   await settingsLoaded;
+  await waitForProjectAgents();
   const settingsLoadedMs = Date.now();
 
   // 2. Initialize plugin system (must be after settings are loaded)
