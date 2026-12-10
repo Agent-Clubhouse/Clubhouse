@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectTemplateReview, ProjectTemplatesInventory } from '../../../shared/managed-agents-types';
 import { ProjectTemplatesSection } from './ProjectTemplates';
@@ -90,5 +90,109 @@ describe('ProjectTemplatesSection', () => {
     fireEvent.click(within(dialog).getByTestId('managed-template-save-apply'));
     await waitFor(() => expect(update).toHaveBeenCalledWith('/repo', 't-release', 'h2', { approvePermissions: false, targets: [{ projectPath: '/repo', agentId: 'lead' }] }));
     expect(keep).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProjectTemplatesSection when the inventory can\'t be read', () => {
+  const failure = { ok: false, code: 'failed', message: 'Something went wrong.' } as never;
+  /** Captures main's "something changed" listener, which is what starts a background refresh. */
+  const listen = () => {
+    let changed: () => void = () => {};
+    vi.spyOn(m(), 'onChanged').mockImplementation((cb) => { changed = cb; return () => {}; });
+    return () => act(async () => { changed(); });
+  };
+  const rows = () => screen.queryAllByTestId('managed-project-template-row');
+  const openReview = async () => {
+    vi.spyOn(m(), 'reviewProjectTemplate').mockResolvedValue(ok({
+      item: inventory.items[0], projectName: 'Demo', description: 'Reviews PRs.', notes: [], suggestedName: 'Reviewer', settings: [], permissions: [], refs: [],
+    } satisfies ProjectTemplateReview));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review Reviewer' }));
+    fireEvent.change(await screen.findByTestId('managed-project-template-name'), { target: { value: 'My reviewer' } });
+  };
+  const typedName = () => (screen.getByTestId('managed-project-template-name') as HTMLInputElement).value;
+
+  it.each([
+    ['the call rejects', () => vi.spyOn(m(), 'projectTemplates').mockRejectedValue(new Error('no handler'))],
+    ['main answers with an error', () => vi.spyOn(m(), 'projectTemplates').mockResolvedValue(failure)],
+  ])('a first load where %s says so and offers Retry', async (_name, fail) => {
+    fail();
+    render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+    expect((await screen.findByRole('alert')).textContent).toBe('Couldn\'t load project templates');
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('Retry after a failed first load shows the templates', async () => {
+    vi.spyOn(m(), 'projectTemplates').mockResolvedValueOnce(failure).mockResolvedValue(ok([inventory]));
+    render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('a failed refresh keeps the rows and says so, and Retry recovers', async () => {
+    const refresh = listen();
+    const read = vi.spyOn(m(), 'projectTemplates').mockResolvedValue(ok([inventory]));
+    render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+    await screen.findAllByTestId('managed-project-template-row');
+    read.mockRejectedValue(new Error('read failed'));
+    await refresh();
+    expect(screen.getByRole('alert').textContent).toBe('Couldn\'t refresh');
+    expect(rows()).toHaveLength(3);
+    read.mockResolvedValue(ok([{ ...inventory, items: inventory.items.slice(0, 1) }]));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('an open review stays through a failed refresh', async () => {
+    const refresh = listen();
+    const read = vi.spyOn(m(), 'projectTemplates').mockResolvedValue(ok([inventory]));
+    render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+    await openReview();
+    read.mockResolvedValue(failure);
+    await refresh();
+    expect(screen.getByRole('alert').textContent).toBe('Couldn\'t refresh');
+    expect(screen.getByTestId('managed-project-template-dialog')).toBeTruthy();
+    expect(typedName()).toBe('My reviewer');
+  });
+
+  // Main leaves a project it can't read out of an otherwise good answer.
+  it('a skipped project drops only its own rows, with no notice', async () => {
+    const refresh = listen();
+    const other = { ...inventory, projectPath: '/other', projectId: 'proj-2', projectName: 'Other', items: inventory.items.slice(0, 1), gone: [] };
+    const read = vi.spyOn(m(), 'projectTemplates').mockResolvedValue(ok([inventory, other]));
+    render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    read.mockResolvedValue(ok([other]));
+    await refresh();
+    expect(screen.getAllByTestId('managed-project-templates').map((p) => p.getAttribute('data-project'))).toEqual(['Other']);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('an open review stays when a refresh skips the only project', async () => {
+    const refresh = listen();
+    const read = vi.spyOn(m(), 'projectTemplates').mockResolvedValue(ok([inventory]));
+    render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+    await openReview();
+    read.mockResolvedValue(ok([]));
+    await refresh();
+    expect(rows()).toHaveLength(0);
+    expect(screen.getByTestId('managed-project-template-dialog')).toBeTruthy();
+    expect(typedName()).toBe('My reviewer');
+  });
+
+  it('a read that fails after a newer one worked shows nothing', async () => {
+    const refresh = listen();
+    let failOlder: (err: Error) => void = () => {};
+    const read = vi.spyOn(m(), 'projectTemplates').mockResolvedValue(ok([inventory]));
+    render(<ProjectTemplatesSection onNotice={vi.fn()} />);
+    await screen.findAllByTestId('managed-project-template-row');
+    read.mockImplementationOnce(() => new Promise((_resolve, reject) => { failOlder = reject; }));
+    await refresh();
+    await refresh();
+    await act(async () => { failOlder(new Error('late')); });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(rows()).toHaveLength(3);
   });
 });

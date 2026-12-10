@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { inputClass } from '../agents/agentSettingsUi';
-import { SettingsSection, settingsHelp } from '../settings/SettingsLayout';
+import { SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 import {
   PROJECT_PARTS_FOLDER,
   type ManagedTemplatePushTarget,
@@ -23,22 +23,29 @@ function stateText(item: ProjectTemplateItem): string {
   }
 }
 
-/** Every registered project's checked-in templates, read again whenever managed parts or templates change. */
-function useProjectTemplates(): { value: ProjectTemplatesInventory[] | null; reload: () => void } {
+/**
+ * Every registered project's checked-in templates, read again whenever managed
+ * parts or templates change. A read that fails keeps the last good answer, so
+ * `value` stays null only until one has worked.
+ */
+function useProjectTemplates(): { value: ProjectTemplatesInventory[] | null; failed: boolean; reload: () => void } {
   const [value, setValue] = useState<ProjectTemplatesInventory[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     let cancelled = false;
+    let latest = 0;
     const load = () => {
+      const id = ++latest;
       void unwrap(managed().projectTemplates())
-        .then((v) => { if (!cancelled) setValue(v); })
-        .catch(() => { /* telemetry-exempt: the section just stays hidden */ if (!cancelled) setValue([]); });
+        .then((v) => { if (!cancelled && id === latest) { setValue(v); setFailed(false); } })
+        .catch(() => { /* telemetry-exempt: shown to the person */ if (!cancelled && id === latest) setFailed(true); });
     };
     load();
     const off = managed().onChanged(load);
     return () => { cancelled = true; off(); };
   }, [tick]);
-  return { value, reload: () => setTick((t) => t + 1) };
+  return { value, failed, reload: () => setTick((t) => t + 1) };
 }
 
 /**
@@ -47,42 +54,53 @@ function useProjectTemplates(): { value: ProjectTemplatesInventory[] | null; rel
  * changes, until the person reviews and picks.
  */
 export function ProjectTemplatesSection({ onNotice }: { onNotice: (text: string) => void }) {
-  const { value, reload } = useProjectTemplates();
+  const { value, failed, reload } = useProjectTemplates();
   const [open, setOpen] = useState<{ projectPath: string; item: ProjectTemplateItem } | null>(null);
-  if (!value || value.length === 0) return null;
+  // The dialog sits beside the section, not in it: a background read that fails,
+  // or that skips the open project, must not close a review.
   return (
-    <SettingsSection title="From project repositories">
-      <p className={`${settingsHelp} py-2 border-t border-surface-0`}>
-        Projects can check templates in under {PROJECT_PARTS_FOLDER}/templates. Clubhouse only reads them. A change there waits for you to review it.
-      </p>
-      {value.map((inv) => (
-        <div key={inv.projectId} data-testid="managed-project-templates" data-project={inv.projectName}>
-          <h4 className="text-xs font-medium text-ctp-subtext1 pt-2">{inv.projectName}</h4>
-          <ul>
-            {inv.items.map((item) => (
-              <li key={item.key} data-testid="managed-project-template-row" data-state={item.state} className="flex items-center gap-2.5 py-2 border-t border-surface-0">
-                <div className="flex-1 min-w-0">
-                  <div className="text-[13px] text-ctp-text truncate">{item.name}</div>
-                  <div className={`text-xs ${item.state === 'changed' ? 'text-ctp-warning' : item.state === 'refused' ? 'text-ctp-error' : 'text-ctp-overlay1'}`}>{stateText(item)}</div>
-                </div>
-                {item.state === 'available' && <Button onClick={() => setOpen({ projectPath: inv.projectPath, item })} aria-label={`Review ${item.name}`}>Review</Button>}
-                {(item.state === 'changed' || item.state === 'kept') && <Button onClick={() => setOpen({ projectPath: inv.projectPath, item })} aria-label={`Review the change to ${item.name}`}>Review change</Button>}
-              </li>
-            ))}
-            {inv.gone.map((g) => (
-              <li key={g.key} data-testid="managed-project-template-gone" className="py-2 border-t border-surface-0">
-                <div className="text-[13px] text-ctp-text truncate">{g.templateName}</div>
-                <div className="text-xs text-ctp-overlay1">
-                  {g.unsure
-                    ? 'Not found in the repository. It may be in a file that can\'t be read. The template stays, and so do agents made from it.'
-                    : 'No longer in the repository. The template stays, and so do agents made from it.'}
-                </div>
-              </li>
-            ))}
-          </ul>
-          {inv.notes.length > 0 && <ul className="text-xs text-ctp-overlay1">{inv.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
-        </div>
-      ))}
+    <>
+      {(failed || (value?.length ?? 0) > 0) && (
+        <SettingsSection title="From project repositories">
+          <p className={`${settingsHelp} py-2 border-t border-surface-0`}>
+            Projects can check templates in under {PROJECT_PARTS_FOLDER}/templates. Clubhouse only reads them. A change there waits for you to review it.
+          </p>
+          {failed && (
+            <div className="flex items-center gap-2.5 py-2 border-t border-surface-0">
+              <p role="alert" className={`${settingsError} flex-1`}>{value ? 'Couldn\'t refresh' : 'Couldn\'t load project templates'}</p>
+              <Button onClick={reload}>Retry</Button>
+            </div>
+          )}
+          {value?.map((inv) => (
+            <div key={inv.projectId} data-testid="managed-project-templates" data-project={inv.projectName}>
+              <h4 className="text-xs font-medium text-ctp-subtext1 pt-2">{inv.projectName}</h4>
+              <ul>
+                {inv.items.map((item) => (
+                  <li key={item.key} data-testid="managed-project-template-row" data-state={item.state} className="flex items-center gap-2.5 py-2 border-t border-surface-0">
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[13px] text-ctp-text truncate">{item.name}</div>
+                      <div className={`text-xs ${item.state === 'changed' ? 'text-ctp-warning' : item.state === 'refused' ? 'text-ctp-error' : 'text-ctp-overlay1'}`}>{stateText(item)}</div>
+                    </div>
+                    {item.state === 'available' && <Button onClick={() => setOpen({ projectPath: inv.projectPath, item })} aria-label={`Review ${item.name}`}>Review</Button>}
+                    {(item.state === 'changed' || item.state === 'kept') && <Button onClick={() => setOpen({ projectPath: inv.projectPath, item })} aria-label={`Review the change to ${item.name}`}>Review change</Button>}
+                  </li>
+                ))}
+                {inv.gone.map((g) => (
+                  <li key={g.key} data-testid="managed-project-template-gone" className="py-2 border-t border-surface-0">
+                    <div className="text-[13px] text-ctp-text truncate">{g.templateName}</div>
+                    <div className="text-xs text-ctp-overlay1">
+                      {g.unsure
+                        ? 'Not found in the repository. It may be in a file that can\'t be read. The template stays, and so do agents made from it.'
+                        : 'No longer in the repository. The template stays, and so do agents made from it.'}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {inv.notes.length > 0 && <ul className="text-xs text-ctp-overlay1">{inv.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+            </div>
+          ))}
+        </SettingsSection>
+      )}
       {open && (
         <ProjectTemplateDialog
           projectPath={open.projectPath}
@@ -91,7 +109,7 @@ export function ProjectTemplatesSection({ onNotice }: { onNotice: (text: string)
           onDone={(text) => { setOpen(null); reload(); onNotice(text); }}
         />
       )}
-    </SettingsSection>
+    </>
   );
 }
 
