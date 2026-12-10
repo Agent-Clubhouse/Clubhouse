@@ -74,7 +74,7 @@ function fixture(opts: FixtureOptions): { content: string; queued: string[] } {
     return ++seq;
   };
   const push = (e: ChatEvent) => lines.push(JSON.stringify(e));
-  push(event('session_started', nextSeq(), { driver: 'claude', provider: 'claude-code', cwd: '/w', resumed: false, model: 'm1', level: 'ask', capabilities: MINIMAL_CHAT_CAPABILITIES } as ChatEventDataMap['session_started']));
+  push(event('session_started', nextSeq(), { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/w', resumed: false, model: 'm1', level: 'ask', capabilities: MINIMAL_CHAT_CAPABILITIES } as ChatEventDataMap['session_started']));
   for (let i = 0; i < opts.events; i++) {
     const roll = r();
     const s = nextSeq();
@@ -102,13 +102,13 @@ function fixture(opts: FixtureOptions): { content: string; queued: string[] } {
       push(event('user_message', s, { messageId: id, content: [{ type: 'text', text: text(2) }], source: pick(['user', 'annex', 'mcp'] as const), delivery: asQueued ? 'queued' : 'prompt' }));
     } else if (roll < 0.74) {
       push(event('queue_state', s, { queuedMessageIds: queued.slice(-3), transition: { messageIds: queued.slice(-1), status: pick(['queued', 'delivered', 'delivery_unknown'] as const) } }));
-    } else if (roll < 0.76) push(event('session_info', s, { model: pick(['m1', 'm2', null]), models: [{ id: 'm1', name: 'One' }, { id: 'm2', name: 'Two' }], efforts: ['low', 'high'], ...(r() < 0.5 && { effort: pick(['low', 'high', null]) }), ...(r() < 0.3 && { level: 'auto' as const }), ...(r() < 0.3 && { contextLimits: { effectiveTokens: 1000, compactAtTokens: 800 } }) } as ChatEventDataMap['session_info']));
+    } else if (roll < 0.76) push(event('session_info', s, { model: pick(['m1', 'm2', null]), models: [{ id: 'm1', label: 'One' }, { id: 'm2', label: 'Two' }], efforts: ['low', 'high'], ...(r() < 0.5 && { effort: pick(['low', 'high', null]) }), ...(r() < 0.3 && { level: 'auto' as const }), ...(r() < 0.3 && { contextLimits: { effectiveTokens: 1000, compactAtTokens: 800 } }) } as ChatEventDataMap['session_info']));
     else if (roll < 0.78) push(event('model_changed', s, { modelId: pick(['m1', 'm2']), effort: pick(['low', 'high', undefined]), effortIsDefault: r() < 0.5 } as ChatEventDataMap['model_changed']));
     else if (roll < 0.8) push(event('mode_changed', s, { level: pick(['ask', 'auto', 'plan'] as const) } as ChatEventDataMap['mode_changed']));
     else if (roll < 0.83) push(event('usage', s, { scope: 'turn', ...(r() < 0.7 && { context: { used: i, size: 2000, ...(r() < 0.5 && { window: 'input' as const }) } }) }));
     else if (roll < 0.85) push(event('commands_available', s, { commands: [{ name: `cmd${i}`, description: text(1) }] } as ChatEventDataMap['commands_available']));
     else if (roll < 0.86) {
-      push(event('session_ended', s, { reason: 'exit' } as ChatEventDataMap['session_ended']));
+      push(event('session_ended', s, { reason: 'process_exit' } as ChatEventDataMap['session_ended']));
       openPermissions.length = 0; openQuestions.length = 0;
     } else if (roll < 0.9) push(event('agent_thought_chunk', s, { messageId: `th${i}`, text: text(2) }));
     else if (roll < 0.94) push(event('turn_ended', s, { stopReason: 'end_turn' } as ChatEventDataMap['turn_ended']));
@@ -317,7 +317,7 @@ describe('readChatTranscriptPage matches the whole read (#4449)', () => {
   it('reads one session when another is current, and none for a live session id the file does not hold', async () => {
     const { content, queued } = fixture({ seed: 10, events: 200 });
     await writeFixture(content, 's1');
-    await appendChatEvent(event('session_started', 1, { driver: 'claude', provider: 'claude-code', cwd: '/w', resumed: false, capabilities: MINIMAL_CHAT_CAPABILITIES } as ChatEventDataMap['session_started'], 's2'));
+    await appendChatEvent(event('session_started', 1, { driver: 'claude_stream_json', provider: 'claude-code', cwd: '/w', resumed: false, capabilities: MINIMAL_CHAT_CAPABILITIES } as ChatEventDataMap['session_started'], 's2'));
     await appendChatEvent(event('agent_message', 2, { messageId: 'x', text: 'second session' }, 's2'));
     await expectSamePages(queued, [{ live: false }, { live: false, requested: 's1' }, { live: false, requested: 's1', beforeSeq: 40, limit: 3 }]);
     await expectSamePages(queued, [{ live: true, limit: 4 }, { live: true, limit: 4, queuedIds: queued }], 's1');
