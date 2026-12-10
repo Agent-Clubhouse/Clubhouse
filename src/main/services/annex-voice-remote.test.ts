@@ -478,3 +478,40 @@ describe('the heartbeat', () => {
     expect(host.calls.length).toBe(before);
   });
 });
+
+describe('a group call leg (#5189, voice-group-v1 §4)', () => {
+  it('adds the group field and the provider_reason capability to the start, and nothing else', async () => {
+    const { c, host, log } = caller();
+    const result = await c.start(-1, MACHINE, OFFER, undefined, { version: 1, callId: 'call-1', catchUp: 'Person: hi' });
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(host.calls[0].input.body!)).toEqual({
+      offerSdp: OFFER, clientSessionId: 'client_1', disclosureVersion: VOICE_DISCLOSURE_VERSION,
+      capabilities: ['provider_reason'], group: { version: 1, callId: 'call-1', catchUp: 'Person: hi' },
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('Person: hi');
+    expectCleanLogs(log);
+  });
+
+  it('reads the host\'s group_calls_off refusal as its own code', async () => {
+    const host = fakeHost({ POST: { status: 409, body: { code: 'group_calls_off', message: 'x' } } });
+    const { c } = caller({}, host);
+    expect(await c.start(-1, MACHINE, OFFER, undefined, { version: 1, callId: 'c' })).toEqual({ ok: false, code: 'group_calls_off' });
+  });
+
+  it('asks the catalog for the group block, and reads it; a host without one has no group', async () => {
+    const availability = { dispatcherId: 'd1', voice: { enabled: true, provider: 'GPT-Live', providerAvailable: true, allowPairedCalls: true, disclosureVersion: VOICE_DISCLOSURE_VERSION, reasons: [] } };
+    const groupBlock = {
+      version: 1, enabled: false, reasons: ['group_calls_off', 'made_up'], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live',
+      audioRecipient: 'OpenAI', voice: 'v1', voiceLabel: 'Voice 1', activePerMin: 0.1, requiresDataChannel: false, extra: 'dropped',
+    };
+    const host = fakeHost({ GET: { status: 200, body: { providers: [], availability: { ...availability, group: groupBlock } } } });
+    const { c } = caller({}, host);
+    const read = await c.availability(MACHINE, ['provider_reason', 'group_call']);
+    expect(host.calls[0].input.path).toBe('/api/v1/mobile/voice/catalog?capabilities=provider_reason,group_call');
+    expect(read).toMatchObject({ ok: true, group: { enabled: false, reasons: ['group_calls_off'], label: 'Nova' } });
+    expect((read as { group: Record<string, unknown> }).group.extra).toBeUndefined();
+    const old = fakeHost({ GET: { status: 200, body: { providers: [], availability } } });
+    const plain = await caller({}, old).c.availability(MACHINE, ['group_call']);
+    expect(plain.ok && 'group' in plain).toBe(false);
+  });
+});

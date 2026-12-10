@@ -2,7 +2,7 @@ import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type { VoiceMediaOffer } from '../shared/voice';
 import type {
-  GroupCallCandidate, GroupCallConsentRequest, GroupCallMediaPrep, GroupCallResult, GroupCallSnapshot, GroupCallStartedView,
+  GroupCallCandidate, GroupCallConsentRequest, GroupCallHosts, GroupCallMediaPrep, GroupCallResult, GroupCallSnapshot, GroupCallStartedView,
 } from '../shared/voice-group';
 
 /** Rebuilt from its two fields: nothing else from the page crosses to main. */
@@ -37,6 +37,15 @@ export const voiceGroup = {
     endLeg: (legId: string): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.END_LEG, String(legId)),
     endAll: (): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.END_ALL),
     getSnapshot: (): Promise<GroupCallSnapshot | null> => ipcRenderer.invoke(IPC.VOICE_GROUP.GET_SNAPSHOT),
+    /** Who can be added now (before or during a call), and who can't and why. */
+    hosts: (): Promise<GroupCallHosts> => ipcRenderer.invoke(IPC.VOICE_GROUP.HOSTS),
+    /** Add one Dispatcher to the live 1:1 call with this computer's Dispatcher, or to the group call: what to confirm. */
+    prepareAdd: (hostId: string): Promise<GroupCallResult<GroupCallConsentRequest>> => ipcRenderer.invoke(IPC.VOICE_GROUP.PREPARE_ADD, String(hostId)),
+    /** The person confirmed: the new leg's offer. A 1:1 call is adopted in place (its leg is `adopted`). */
+    add: (consentId: string, media: VoiceMediaOffer): Promise<GroupCallResult<GroupCallStartedView>> =>
+      ipcRenderer.invoke(IPC.VOICE_GROUP.ADD, String(consentId), offerOf(media)),
+    /** That leg's peer connection failed. */
+    legMediaLost: (legId: string): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.LEG_MEDIA_LOST, String(legId)),
     onSnapshot: (callback: (snapshot: GroupCallSnapshot) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, snapshot: GroupCallSnapshot) => callback(snapshot);
       ipcRenderer.on(IPC.VOICE_GROUP.SNAPSHOT, listener);

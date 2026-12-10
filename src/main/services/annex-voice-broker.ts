@@ -66,7 +66,12 @@ import {
   type VoiceBrokerStartAnswer, type VoiceBrokerSummaryAnswer, type VoiceBrokerTranscriptPage, type VoiceBrokerTranscriptTurn,
   VOICE_BROKER_CURSOR_MAX_CHARS, VOICE_BROKER_CURSOR_TTL_MS, VOICE_BROKER_END_REASONS, VOICE_BROKER_PAGE_MAX_BYTES, VOICE_BROKER_PAGE_MAX_TURNS,
   VOICE_BROKER_SILENCE_MS, VOICE_BROKER_SUMMARY_MAX_CHARS, VOICE_BROKER_TURN_MAX_CHARS,
+  VOICE_BROKER_GROUP_CALL_ID, VOICE_BROKER_GROUP_CATCH_UP_MAX_CHARS,
+  type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
 } from '../../shared/voice-broker';
+import { GROUP_CALL_CONTRACT_VERSION } from '../../shared/voice-group';
+import { isVoiceGroupCallsEnabled } from './voice/group/group-call-flag';
+import { groupLegInstructions } from './voice/group/group-instructions';
 import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { VoiceBackend, VoiceBackendSession } from './voice/backend';
@@ -170,6 +175,11 @@ export interface AnnexVoiceBrokerDeps {
   callsAllowed?: () => boolean;
   /** The voice flag alone, for the catalog's reasons. */
   voiceEnabled?: () => boolean;
+  /**
+   * This host's group calls switch (with voice): a start with `group` is
+   * refused as group_calls_off without it, and a group leg ends when it goes off.
+   */
+  groupCallsAllowed?: () => boolean;
   /** This host's Dispatcher's id, for the catalog. Production: getDispatcherAgentId(). */
   dispatcherId?: () => string | null;
   /** Whether a key is set. Only presence: the broker never reads the key. */
@@ -275,6 +285,12 @@ interface Call {
   turn: { at: string; speaker: 'person' | 'voice'; text: string } | null;
   /** Call-log writes for this call, in order. */
   logged: Promise<void>;
+  /**
+   * A leg of a group call another computer hosts. It keeps no call log,
+   * transcript or summary (the hosting computer's is the only one), has no
+   * spoken hang-up and no opening greeting.
+   */
+  group: boolean;
 }
 
 class Refused extends Error {
@@ -329,6 +345,18 @@ interface StartBody {
   resumeOf: string | null;
   /** The caller said it can show the provider reason (the `provider_reason` capability). */
   providerReason: boolean;
+  /** A group leg, with its catch-up. */
+  group: { callId: string; catchUp: string } | null;
+}
+
+/** The start's `group` field, or a refusal. */
+function parseGroup(value: unknown): { callId: string; catchUp: string } | 'bad_request' {
+  const g = plainObject(value);
+  if (!g || !hasKeys(g, ['version', 'callId'], ['catchUp'])) return 'bad_request';
+  if (typeof g.version !== 'number' || !Number.isInteger(g.version) || g.version < 1 || g.version > GROUP_CALL_CONTRACT_VERSION) return 'bad_request';
+  if (typeof g.callId !== 'string' || !VOICE_BROKER_GROUP_CALL_ID.test(g.callId)) return 'bad_request';
+  if (g.catchUp !== undefined && (typeof g.catchUp !== 'string' || g.catchUp.length > VOICE_BROKER_GROUP_CATCH_UP_MAX_CHARS)) return 'bad_request';
+  return { callId: g.callId, catchUp: typeof g.catchUp === 'string' ? g.catchUp : '' };
 }
 
 /** Whether a capability list names `provider_reason`. Unknown tokens are ignored. */
@@ -339,7 +367,7 @@ function namesProviderReason(list: readonly unknown[]): boolean {
 /** The start body, or the refusal for it. */
 function parseStart(body: unknown): StartBody | VoiceBrokerRefusalCode {
   const v = plainObject(body);
-  if (!v || !hasKeys(v, ['offerSdp', 'clientSessionId', 'disclosureVersion'], ['resumeOf', 'capabilities'])) return 'bad_request';
+  if (!v || !hasKeys(v, ['offerSdp', 'clientSessionId', 'disclosureVersion'], ['resumeOf', 'capabilities', 'group'])) return 'bad_request';
   if (!isBrokerOfferSdp(v.offerSdp)) return 'bad_request';
   if (typeof v.clientSessionId !== 'string' || !VOICE_BROKER_CLIENT_SESSION_ID.test(v.clientSessionId)) return 'bad_request';
   const version = v.disclosureVersion;
@@ -355,7 +383,13 @@ function parseStart(body: unknown): StartBody | VoiceBrokerRefusalCode {
     if (!Array.isArray(list) || list.length > 16 || !list.every((c) => typeof c === 'string' && c.length <= 64)) return 'bad_request';
     providerReason = namesProviderReason(list);
   }
-  return { offerSdp: v.offerSdp, clientSessionId: v.clientSessionId, disclosureVersion: version, resumeOf, providerReason };
+  let group: StartBody['group'] = null;
+  if (v.group !== undefined) {
+    const parsed = parseGroup(v.group);
+    if (parsed === 'bad_request') return 'bad_request';
+    group = parsed;
+  }
+  return { offerSdp: v.offerSdp, clientSessionId: v.clientSessionId, disclosureVersion: version, resumeOf, providerReason, group };
 }
 
 /** Start attempts per device, in a sliding hour. */
@@ -470,6 +504,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const callsAllowed = deps.callsAllowed ?? isRemoteVoiceCallsAllowed;
   const dispatcherName = deps.dispatcherName ?? (() => null);
   const voiceEnabled = deps.voiceEnabled ?? isVoiceEnabled;
+  const groupCallsAllowed = deps.groupCallsAllowed ?? isVoiceGroupCallsEnabled;
   const dispatcherId = deps.dispatcherId ?? (() => null);
   const hasKey = deps.hasKey ?? (() => resolveVoiceKey() !== null);
   const portFor = deps.dispatcherPort ?? createDispatcherPort;
@@ -563,8 +598,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     log(NS, 'info', 'Phone voice session ended', { meta: { reason } });
     send(call, { type: 'voice.ended', sessionId: call.id, reason });
     // The one cleanup for every ending: the call log writes the memory page and the summary, then the caller is told.
+    // A group leg has no call log of its own: the hosting computer keeps the call's one record.
     const ending = { endedAt: new Date(call.endedAt).toISOString(), endReason: reason };
-    call.logged = call.logged
+    if (!call.group) call.logged = call.logged
       .then(() => deps.callLog.finish(call.id, ending))
       .then(
         (finished) => {
@@ -649,6 +685,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     for (const call of active()) {
       const auth = deps.authorize(call.caller);
       if (host) await end(call, 'revoked', host);
+      // Group calls turned off here: this computer's group legs end; its own 1:1 calls go on.
+      else if (call.group && !groupCallsAllowed()) await end(call, 'revoked', 'group_calls_off');
       else if (auth !== 'ok') await end(call, 'revoked', auth);
       // The caller went quiet (no ping) and so did the media: it was terminated. A suspended caller with a live call keeps it.
       else if (call.state === 'live' && at - call.lastPing > limits.silenceMs && at - call.lastMedia > limits.silenceMs) await end(call, 'hangup');
@@ -715,6 +753,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
 
   /** Words as they come: a change of speaker starts a new turn, and so does a full one. */
   function hear(call: Call, speaker: 'person' | 'voice', delta: string): void {
+    if (call.group) return;
     if (call.turn && call.turn.speaker !== speaker) flushTurn(call);
     call.turn ??= { at: new Date(now()).toISOString(), speaker, text: '' };
     call.turn.text += delta;
@@ -772,6 +811,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (parsed.disclosureVersion !== VOICE_DISCLOSURE_VERSION) return voiceBrokerRefusal('disclosure_required');
     const host = hostRefusal({ checkProvider: true, explainProvider: parsed.providerReason });
     if (host) return voiceBrokerRefusal(host);
+    // This computer's own switch is the consent to a group leg: off, and nothing is made.
+    if (parsed.group && !groupCallsAllowed()) return voiceBrokerRefusal('group_calls_off');
     if (usedClientIds.get(caller.deviceId)?.has(parsed.clientSessionId)) return voiceBrokerRefusal('replayed');
 
     let old: Call | null = null;
@@ -781,6 +822,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         log(NS, 'info', 'Phone voice resume refused', { meta: { code: found.code, reason: found.reason } });
         return voiceBrokerRefusal(found.code, { reason: found.reason });
       }
+      // A resume keeps what the call was: a group leg resumes only as a group leg, and a 1:1 call only as one.
+      if (found.group !== (parsed.group !== null)) return voiceBrokerRefusal('session_gone');
       old = found;
       const retryAfter = resumes.take(caller.deviceId, now());
       if (retryAfter > 0) return voiceBrokerRefusal('rate_limited', { retryAfter });
@@ -819,6 +862,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       attend: null,
       turn: null,
       logged: Promise.resolve(),
+      group: parsed.group !== null,
     };
     if (!isSessionId(call.id) || calls.has(call.id)) return voiceBrokerRefusal('failed');
     // Nothing was awaited since the busy check, so the reservation is free or already the broker's.
@@ -880,6 +924,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       if (denied) throw new Refused(denied);
       const host = hostRefusal({ checkProvider: true, explainProvider: parsed.providerReason });
       if (host) throw new Refused(host);
+      if (parsed.group && !groupCallsAllowed()) throw new Refused('group_calls_off');
       // The person hung up by voice while this resume was starting: it doesn't bring the call back.
       if (old?.endCall?.isEnding) throw new Refused('session_gone');
     };
@@ -889,7 +934,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       if (!ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) throw new Refused(parsed.providerReason ? 'provider_unsupported_for_paired_calls' : 'failed');
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
-        instructions: brokerInstructions(voiceInstructions(backend.info, '', { greeting: old === null }), dispatcherName()),
+        instructions: parsed.group
+          ? `${brokerInstructions(voiceInstructions(backend.info, ''), dispatcherName())}\n${groupLegInstructions(redact(parsed.group.catchUp))}`
+          : brokerInstructions(voiceInstructions(backend.info, '', { greeting: old === null }), dispatcherName()),
         idleTimeoutS: backend.info.standbyAfterS,
         // The voice chosen in this host's settings, as desktop calls use (voice-session-service.ts).
         voice: selectedVoice(backend.info),
@@ -930,8 +977,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       call.endCall = endCall;
       // Every ending stops it, so a late or stray playbackDrained does nothing.
       call.offs.push(() => endCall.stop());
-      call.bridge = createBridge(live, port, liveBackend, (id, request) => endCall.delegated(id, request));
-      call.logged = deps.callLog.begin(call.id, { owner: call.caller, chainId: call.chainId, startedAt: new Date(now()).toISOString() })
+      // A group leg can't hang the call up by voice: the person ends it on the hosting computer.
+      call.bridge = createBridge(live, port, liveBackend, call.group ? () => false : (id, request) => endCall.delegated(id, request));
+      if (!call.group) call.logged = deps.callLog.begin(call.id, { owner: call.caller, chainId: call.chainId, startedAt: new Date(now()).toISOString() })
         .catch(logFailure('Voice call log not started'));
       call.offs.push(live.onEvent((event) => {
         if (call.state !== 'live') return;
@@ -962,7 +1010,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     }
     call.state = 'live';
     // Fire the one-shot opening greeting on a fresh phone call only (never on resume or standby).
-    triggerCallGreeting(live, liveBackend.info, { resumed: old !== null });
+    if (!call.group) triggerCallGreeting(live, liveBackend.info, { resumed: old !== null });
     call.lifetimeTimer = setTimer(() => { void end(call, 'lifetime_cap'); }, Math.max(0, call.deadline - now()));
     armRecheck();
     log(NS, 'info', 'Phone voice session started', { meta: { resumed: old !== null } });
@@ -1124,9 +1172,13 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (pairedSupported && !keyFound) reasons.push('key_missing');
     if (!portFor().available()) reasons.push('dispatcher_off');
     if (!allowed) reasons.push('not_allowed');
+    const group = (options.capabilities ?? []).includes('group_call' satisfies VoiceBrokerCapability)
+      ? groupAvailability(backend, { voiceOn, pairedCalls, pairedSupported, keyFound, allowed })
+      : undefined;
     return {
       status: 200,
       body: {
+        ...(group && { group }),
         dispatcherId: dispatcherId(),
         voice: {
           enabled: reasons.length === 0,
@@ -1137,6 +1189,36 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
           reasons,
         },
       },
+    };
+  }
+
+  /** The catalog's `group` block: whether a group leg would get past this host now, and what it would be. */
+  function groupAvailability(
+    backend: VoiceBackend,
+    state: { voiceOn: boolean; pairedCalls: boolean; pairedSupported: boolean; keyFound: boolean; allowed: boolean },
+  ): VoiceBrokerGroupAvailability {
+    const reasons: VoiceBrokerGroupReason[] = [];
+    if (!state.voiceOn || !state.pairedCalls) reasons.push('voice_calls_off');
+    else if (!groupCallsAllowed()) reasons.push('group_calls_off');
+    if (!state.pairedSupported) reasons.push('provider_needs_data_channel');
+    else if (!state.keyFound || !portFor().available()) reasons.push('voice_not_configured');
+    if (!state.allowed) reasons.push('not_allowed');
+    if (active().length > 0 || desktopBusy()) reasons.push('busy');
+    const info = backend.info;
+    const voice = selectedVoice(info);
+    const name = (dispatcherName() ?? '').replace(/\s+/g, ' ').trim().slice(0, 64);
+    return {
+      version: GROUP_CALL_CONTRACT_VERSION,
+      enabled: reasons.length === 0,
+      reasons,
+      label: name || 'Dispatcher',
+      providerId: info.id,
+      providerLabel: info.label,
+      audioRecipient: info.audioRecipient,
+      voice,
+      voiceLabel: info.voices.find((v) => v.id === voice)?.label ?? voice,
+      activePerMin: info.activePerMin,
+      requiresDataChannel: info.requiresDataChannel === true,
     };
   }
 

@@ -17,14 +17,26 @@
  *   and its session is gone (no audio, no billing). Rejoining makes a fresh
  *   session, only if the host's destination still matches what was confirmed.
  *   Ending one leg leaves the other; ending all ends every session.
+ * - Add (#5189 v1's entry): during a live 1:1 call with this computer's
+ *   Dispatcher, or a group call with room, the person confirms one more
+ *   destination. The new leg is opened FIRST; only once it has answered is the
+ *   1:1 session adopted in place as the primary leg (same session, same call
+ *   id, its words seeding the transcript). If the new leg is refused or fails,
+ *   nothing else changes: the 1:1 call goes on as it was.
+ * - A leg whose connection drops pauses for GROUP_CALL_LEAVE_GRACE_MS, then
+ *   leaves with a "left" notice; the call goes on. The primary's own leg
+ *   leaving, or being ended, ends the call.
+ * - Every snapshot change bumps `seq`; while active the snapshot is resent
+ *   every GROUP_CALL_SNAPSHOT_KEEPALIVE_MS with the same seq.
  * - A cap ends the whole call.
  * - Nothing here approves anything. A group leg is never given a consent
  *   arbiter: approvals stay taps on the host-backed card, and neither speech,
  *   transcript text nor another participant's reply can answer one.
  */
-import { isVoiceMediaOffer, type VoiceMediaOffer } from '../../../../shared/voice';
+import { isVoiceMediaOffer, type VoiceMediaOffer, type VoiceTranscriptTurn } from '../../../../shared/voice';
 import {
-  GROUP_CALL_DEFAULT_CAP_S, GROUP_CALL_MAX_PARTICIPANTS,
+  GROUP_CALL_CATCH_UP_MAX_CHARS, GROUP_CALL_DEFAULT_CAP_S, GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_MAX_PARTICIPANTS, GROUP_CALL_NOTICES_MAX,
+  GROUP_CALL_SNAPSHOT_KEEPALIVE_MS, GROUP_LOCAL_HOST_ID, type GroupCallNotice,
   type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot,
   type GroupParticipantStatus, type GroupParticipantView,
 } from '../../../../shared/voice-group';
@@ -32,9 +44,13 @@ import { appLog } from '../../log-service';
 import type { VoiceBackendClosed, VoiceBackendSession } from '../backend';
 import { GroupFloor, type FloorEffects } from './group-floor';
 import { FloorGatedSession, type GroupLegEvent, type GroupLegSource } from './group-leg';
+import { GroupLegRefused } from './group-remote-leg';
 import { GroupTranscript } from './group-transcript';
 
 const NS = 'voice:group';
+
+/** What a refused or failed Add says; the code says why. */
+const ADD_REFUSED_TEXT = 'That Dispatcher could not join the call.';
 
 export class GroupCallError extends Error {
   constructor(readonly code: GroupCallErrorCode, message: string) {
@@ -67,8 +83,33 @@ export const GROUP_DRAIN_WATCHDOG_MS = 15_000;
  */
 export const GROUP_TEARDOWN_BOUND_MS = 15_000;
 
+/** A live 1:1 call an Add can upgrade in place. */
+export interface GroupUpgradable {
+  sessionId: string;
+  /** Its words so far, redacted, for the catch-up. */
+  turns: () => VoiceTranscriptTurn[];
+}
+
+/** The 1:1 call's session, taken over by the group call. */
+export interface GroupAdopted {
+  session: VoiceBackendSession;
+  turns: VoiceTranscriptTurn[];
+  /** The voice slot the 1:1 call held; the group call lets it go when it ends. */
+  release: () => void;
+}
+
 export interface GroupCallDeps {
   isEnabled: () => boolean;
+  /** The live 1:1 call with this computer's Dispatcher, if there is one now. */
+  upgradable?: () => GroupUpgradable | null;
+  /** Take that call's session over, without hanging up. Null when it ended or is ending. */
+  adopt?: (sessionId: string) => Promise<GroupAdopted | null>;
+  /** Redact text before it leaves this computer (the catch-up). */
+  redact?: (text: string) => string;
+  /** Override GROUP_CALL_LEAVE_GRACE_MS (tests). */
+  leaveGraceMs?: number;
+  /** Override GROUP_CALL_SNAPSHOT_KEEPALIVE_MS (tests). */
+  keepaliveMs?: number;
   /** The Dispatchers that can join now, one source per host. */
   sources: () => readonly GroupLegSource[];
   /**
@@ -99,11 +140,21 @@ export interface GroupCallDeps {
   log?: typeof appLog;
 }
 
-type Phase = 'connecting' | 'live' | 'paused' | 'ended';
+type Phase = 'connecting' | 'live' | 'paused' | 'left' | 'ended';
+
+const gone = (phase: Phase): boolean => phase === 'ended' || phase === 'left';
 
 interface Leg {
   id: string;
   order: number;
+  /** The primary host's own leg: ending it, or it leaving, ends the call. */
+  primary: boolean;
+  /** It has been live at least once (so its end is a "left" notice). */
+  wasLive: boolean;
+  /** The paused leg's grace timer. */
+  grace?: unknown;
+  /** Why it last failed to connect, when its host said. */
+  failCode?: GroupCallErrorCode;
   candidate: GroupCallCandidate;
   source: GroupLegSource;
   phase: Phase;
@@ -144,6 +195,14 @@ export class GroupCallCoordinator {
   /** This call's opens and drains still in flight. A new set per call: one left past the bound never delays the next. */
   private inflight = new Set<Promise<unknown>>();
   private release: (() => void) | null = null;
+  /** The pending confirmation is for an Add: the host it adds, and the 1:1 call it upgrades. */
+  private pendingAdd: { hostId: string; upgradeOf?: string } | null = null;
+  private seq = 0;
+  private notices: GroupCallNotice[] = [];
+  private noticeCount = 0;
+  private keepaliveTimer: unknown;
+  /** An Add is opening its new leg. */
+  private adding = false;
   private readonly listeners = new Set<(snapshot: GroupCallSnapshot) => void>();
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -181,11 +240,193 @@ export class GroupCallCoordinator {
       return { ...source.candidate };
     });
     this.pending = { id: this.newId(), participants, capS: this.capS };
+    this.pendingAdd = null;
     return { ...this.pending, participants: participants.map((p) => ({ ...p })) };
   }
 
+  /**
+   * Add, step 1: list where audio would go with one more Dispatcher, during a
+   * live 1:1 call with this computer's Dispatcher (upgradeOf names it) or a
+   * group call with room. Nothing is connected.
+   */
+  prepareAdd(hostId: string): GroupCallConsentRequest {
+    this.assertEnabled();
+    if (this.adding) throw new GroupCallError('busy', 'A Dispatcher is already being added.');
+    const sources = this.deps.sources();
+    const source = sources.find((s) => s.candidate.hostId === hostId);
+    if (this.state === 'active') {
+      const staying = this.legs.filter((l) => !gone(l.phase));
+      if (staying.some((l) => l.candidate.hostId === hostId)) throw new GroupCallError('unknown_host', 'That Dispatcher is already on the call.');
+      if (staying.length + 1 > GROUP_CALL_MAX_PARTICIPANTS) {
+        throw new GroupCallError('too_many', `A group call has at most ${GROUP_CALL_MAX_PARTICIPANTS} Dispatchers.`);
+      }
+      if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
+      const remainingS = Math.max(1, Math.ceil(this.capS - (this.now() - this.startedAt) / 1000));
+      this.pending = { id: this.newId(), participants: [...staying.map((l) => ({ ...l.candidate })), { ...source.candidate }], capS: remainingS };
+      this.pendingAdd = { hostId };
+      return { ...this.pending, participants: this.pending.participants.map((p) => ({ ...p })) };
+    }
+    const upgradable = this.deps.upgradable?.() ?? null;
+    if (!upgradable) throw new GroupCallError('not_upgradable', 'Add works during a call with this computer\'s Dispatcher.');
+    if (hostId === GROUP_LOCAL_HOST_ID) throw new GroupCallError('unknown_host', 'That Dispatcher is already on the call.');
+    const local = sources.find((s) => s.candidate.hostId === GROUP_LOCAL_HOST_ID);
+    if (!local) throw new GroupCallError('voice_not_configured', 'This computer\'s Dispatcher can\'t join a group call now.');
+    if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
+    this.pending = {
+      id: this.newId(), participants: [{ ...local.candidate }, { ...source.candidate }], capS: this.deps.capS ?? GROUP_CALL_DEFAULT_CAP_S, upgradeOf: upgradable.sessionId,
+    };
+    this.pendingAdd = { hostId, upgradeOf: upgradable.sessionId };
+    return { ...this.pending, participants: this.pending.participants.map((p) => ({ ...p })) };
+  }
+
+  /**
+   * Add, step 2: the person confirmed. The new leg is opened first. Only once
+   * it answered is a 1:1 call adopted in place. A refusal or failure changes
+   * nothing else, and the confirmation is used up either way.
+   */
+  async add(consentId: string, media: unknown): Promise<GroupCallStarted> {
+    this.assertEnabled();
+    const consent = this.pending;
+    const meta = this.pendingAdd;
+    this.pending = null;
+    this.pendingAdd = null;
+    if (!consent || !meta || consent.id !== consentId) throw new GroupCallError('no_consent', 'Confirm where your audio goes before adding a Dispatcher.');
+    if (this.adding) throw new GroupCallError('busy', 'A Dispatcher is already being added.');
+    const sources = this.deps.sources();
+    const confirmed = consent.participants.find((p) => p.hostId === meta.hostId);
+    const source = sources.find((s) => s.candidate.hostId === meta.hostId);
+    if (!confirmed || !source || !sameCandidate(source.candidate, confirmed)) {
+      throw new GroupCallError('consent_changed', 'A Dispatcher\'s voice settings changed. Confirm again.');
+    }
+    if (!isVoiceMediaOffer(media)) throw new GroupCallError('bad_media', 'The voice connection offer was not valid.');
+    this.adding = true;
+    try {
+      return meta.upgradeOf !== undefined
+        ? await this.upgrade(meta.upgradeOf, consent, source, media)
+        : await this.addToGroup(consent, source, media);
+    } finally {
+      this.adding = false;
+    }
+  }
+
+  /** A live 1:1 call becomes a group call: the new leg first, then the 1:1 session, adopted. */
+  private async upgrade(sessionId: string, consent: GroupCallConsentRequest, source: GroupLegSource, offer: VoiceMediaOffer): Promise<GroupCallStarted> {
+    if (this.state === 'active') throw new GroupCallError('busy', 'A group call is already on.');
+    const upgradable = this.deps.upgradable?.() ?? null;
+    const local = this.deps.sources().find((s) => s.candidate.hostId === GROUP_LOCAL_HOST_ID);
+    const localConfirmed = consent.participants.find((p) => p.hostId === GROUP_LOCAL_HOST_ID);
+    if (!upgradable || upgradable.sessionId !== sessionId || !this.deps.adopt) throw new GroupCallError('not_active', 'That call has ended.');
+    if (!local || !localConfirmed || !sameCandidate(local.candidate, localConfirmed)) {
+      throw new GroupCallError('consent_changed', 'A Dispatcher\'s voice settings changed. Confirm again.');
+    }
+    const catchUp = this.catchUpOf(upgradable.turns().map((t) => ({ speaker: t.speaker === 'voice' ? local.candidate.label : 'Person', text: t.text })));
+    // The new leg, before anything of the 1:1 call is touched.
+    let fresh: VoiceBackendSession;
+    try {
+      fresh = await source.open(offer, { callId: sessionId, ...(catchUp && { catchUp }) });
+      await fresh.attach();
+      if (fresh.isClosed) throw new GroupCallError('failed', 'That Dispatcher could not join.');
+    } catch (err) {
+      // telemetry-exempt: logged by code only; the 1:1 call goes on untouched and the person is told why.
+      const code = err instanceof GroupLegRefused || err instanceof GroupCallError ? err.code : 'failed';
+      this.log(NS, 'info', 'group call add refused', { meta: { code } });
+      throw new GroupCallError(code, ADD_REFUSED_TEXT);
+    }
+    const closeFresh = async (): Promise<void> => { await fresh.close().catch((): undefined => undefined); };
+    if (!this.deps.isEnabled() || this.state === 'active') {
+      await closeFresh();
+      throw new GroupCallError(this.state === 'active' ? 'busy' : 'off', ADD_REFUSED_TEXT);
+    }
+    const adopted = await this.deps.adopt(sessionId);
+    if (!adopted) {
+      await closeFresh();
+      throw new GroupCallError('not_active', 'That call has ended.');
+    }
+
+    this.release = adopted.release;
+    this.callId = sessionId;
+    this.inflight = new Set();
+    this.state = 'active';
+    this.endReason = undefined;
+    this.floor = new GroupFloor();
+    this.transcript = this.newTranscript();
+    this.notices = [];
+    this.startedAt = this.now();
+    this.capS = consent.capS;
+    const primary: Leg = {
+      id: `${sessionId}-1`, order: 0, primary: true, wasLive: false, candidate: { ...local.candidate }, source: local, phase: 'connecting', unsubscribe: [], epoch: 1,
+    };
+    const added: Leg = {
+      id: `${sessionId}-2`, order: 1, primary: false, wasLive: false, candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 1,
+    };
+    this.legs = [primary, added];
+    this.transcript.seed(adopted.turns, primary.id, local.candidate.label);
+    this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+    this.armKeepalive();
+    const callId = sessionId;
+    const wired = await Promise.all([
+      this.wire(primary, adopted.session, 1, callId, false).catch(async (): Promise<false> => { await this.finishLeg(primary, 'ended'); return false; }),
+      this.wire(added, fresh, 1, callId, true).catch(async (): Promise<false> => { await this.finishLeg(added, 'ended'); return false; }),
+    ]);
+    if (!wired[0]) {
+      // The 1:1 session ended as it was handed over: there is no primary, so the call ends.
+      await this.endAll('failed');
+      throw new GroupCallError('not_active', 'That call has ended.');
+    }
+    if (!wired[1] && this.state === 'active') await this.finishLeg(added, 'ended');
+    this.log(NS, 'info', 'group call upgraded from a 1:1 call', { meta: { added: wired[1] } });
+    this.emit();
+    return {
+      callId,
+      legs: [
+        { id: primary.id, hostId: primary.candidate.hostId, adopted: true },
+        wired[1] ? { id: added.id, hostId: added.candidate.hostId, answerSdp: fresh.answerSdp } : { id: added.id, hostId: added.candidate.hostId, failed: true },
+      ],
+    };
+  }
+
+  /** One more leg on a group call with room. A leg that fails leaves no trace in the call. */
+  private async addToGroup(consent: GroupCallConsentRequest, source: GroupLegSource, offer: VoiceMediaOffer): Promise<GroupCallStarted> {
+    if (this.state !== 'active' || this.callId === null) throw new GroupCallError('not_active', 'That call has ended.');
+    const staying = this.legs.filter((l) => !gone(l.phase));
+    const confirmedStaying = consent.participants.filter((p) => p.hostId !== source.candidate.hostId);
+    if (staying.length + 1 > GROUP_CALL_MAX_PARTICIPANTS || staying.length !== confirmedStaying.length
+      || staying.some((l) => !confirmedStaying.some((p) => sameCandidate(p, l.candidate)))) {
+      throw new GroupCallError('consent_changed', 'Who is on the call changed. Confirm again.');
+    }
+    const callId = this.callId;
+    const leg: Leg = {
+      id: `${callId}-${this.legs.length + 1}`, order: this.legs.length, primary: false, wasLive: false,
+      candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 0,
+    };
+    this.legs.push(leg);
+    const catchUp = this.catchUpOf(this.transcript.view().map((e) => ({ speaker: e.speaker, text: e.text })));
+    const answer = await this.track(this.openLeg(leg, offer, catchUp));
+    if (answer === null) {
+      // Never live: it goes from the call without a notice, and the person is told why.
+      if (!leg.wasLive) this.legs = this.legs.filter((l) => l !== leg);
+      this.emit();
+      throw new GroupCallError(leg.failCode ?? 'failed', ADD_REFUSED_TEXT);
+    }
+    return { callId, legs: [{ id: leg.id, hostId: leg.candidate.hostId, answerSdp: answer }] };
+  }
+
+  /** What was said so far, newest kept, redacted: background for a joining leg. */
+  private catchUpOf(lines: Array<{ speaker: string; text: string }>): string {
+    const redact = this.deps.redact ?? ((text: string): string => text);
+    let out = '';
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const text = lines[i].text.replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const line = `${lines[i].speaker}: ${text}`;
+      if (out.length + line.length + 1 > GROUP_CALL_CATCH_UP_MAX_CHARS) break;
+      out = out ? `${line}\n${out}` : line;
+    }
+    return redact(out).slice(-GROUP_CALL_CATCH_UP_MAX_CHARS);
+  }
+
   /** The person backed out of the confirmation. */
-  cancelPrepared(): void { this.pending = null; }
+  cancelPrepared(): void { this.pending = null; this.pendingAdd = null; }
 
   /**
    * Whether the media for this host's leg needs a data channel (and so a data
@@ -194,12 +435,24 @@ export class GroupCallCoordinator {
    */
   dataChannelNeeded(hostId: string): boolean | null {
     if (!this.deps.isEnabled()) return null;
-    const known = this.state === 'active'
+    const adding = this.pendingAdd?.hostId === hostId;
+    const known = adding || (this.state === 'active'
       ? this.legs.some((l) => l.phase === 'paused' && l.candidate.hostId === hostId)
-      : this.pending?.participants.some((p) => p.hostId === hostId) === true;
+      : this.pending?.participants.some((p) => p.hostId === hostId) === true);
     if (!known) return null;
     const source = this.deps.sources().find((s) => s.candidate.hostId === hostId);
     return source ? source.requiresDataChannel : null;
+  }
+
+  /** Hosts on the active call now (connecting, live or paused). */
+  hostsInCall(): Set<string> {
+    if (this.state !== 'active') return new Set();
+    return new Set(this.legs.filter((l) => !gone(l.phase)).map((l) => l.candidate.hostId));
+  }
+
+  /** The host the pending Add confirmation adds, if there is one. */
+  pendingAddHost(): string | null {
+    return this.pendingAdd?.hostId ?? null;
   }
 
   /** The host a leg of the active call belongs to. */
@@ -220,9 +473,11 @@ export class GroupCallCoordinator {
     this.assertEnabled();
     if (this.state === 'active') throw new GroupCallError('busy', 'A group call is already on.');
     const consent = this.pending;
+    const forAdd = this.pendingAdd !== null;
     // One confirmation, used once.
     this.pending = null;
-    if (!consent || consent.id !== consentId) throw new GroupCallError('no_consent', 'Confirm where your audio goes before the call starts.');
+    this.pendingAdd = null;
+    if (!consent || forAdd || consent.id !== consentId) throw new GroupCallError('no_consent', 'Confirm where your audio goes before the call starts.');
     const sources = this.deps.sources();
     const picked = consent.participants.map((c) => {
       const source = sources.find((s) => s.candidate.hostId === c.hostId);
@@ -243,16 +498,19 @@ export class GroupCallCoordinator {
     this.endReason = undefined;
     this.floor = new GroupFloor();
     this.transcript = this.newTranscript();
+    this.notices = [];
     this.startedAt = this.now();
     this.capS = consent.capS;
     const joining = picked.map(({ source, offer }, order) => {
       const leg: Leg = {
-        id: `${this.callId}-${order + 1}`, order, candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 0,
+        id: `${this.callId}-${order + 1}`, order, primary: source.candidate.hostId === GROUP_LOCAL_HOST_ID, wasLive: false,
+        candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 0,
       };
       return { leg, offer };
     });
     this.legs = joining.map(({ leg }) => leg);
     this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+    this.armKeepalive();
     // Admitted: only now may a caller take ownership of this call (and its snapshots).
     // If taking it fails, the just-admitted call ends and frees the slot before the error goes up.
     try {
@@ -277,7 +535,7 @@ export class GroupCallCoordinator {
         ? { id: leg.id, hostId: leg.candidate.hostId, answerSdp }
         : { id: leg.id, hostId: leg.candidate.hostId, failed: true as const };
     }));
-    if (this.callId === callId && this.state === 'active' && this.legs.every((l) => l.phase === 'ended')) await this.endAll('failed');
+    if (this.callId === callId && this.state === 'active' && this.legs.every((l) => gone(l.phase))) await this.endAll('failed');
     return { callId, legs: opened };
   }
 
@@ -294,8 +552,8 @@ export class GroupCallCoordinator {
     leg.source = source;
     const answer = await this.track(this.openLeg(leg, media));
     if (answer === null) {
-      if (this.state === 'active' && this.legs.every((l) => l.phase === 'ended')) await this.endAll('failed');
-      throw new GroupCallError('not_active', 'That Dispatcher could not reconnect.');
+      if (this.state === 'active' && this.legs.every((l) => gone(l.phase))) await this.endAll('failed');
+      throw new GroupCallError(leg.failCode ?? 'not_active', 'That Dispatcher could not reconnect.');
     }
     return answer;
   }
@@ -338,8 +596,10 @@ export class GroupCallCoordinator {
   async endLeg(legId: string): Promise<void> {
     if (this.state !== 'active') return;
     const leg = this.requireLeg(legId);
+    // The primary is the call's control: ending its leg ends the call.
+    if (leg.primary) { await this.endAll('stopped'); return; }
     await this.finishLeg(leg, 'ended');
-    if (this.legs.every((l) => l.phase === 'ended')) await this.endAll('stopped');
+    if (this.legs.every((l) => gone(l.phase))) await this.endAll('stopped');
     else this.emit();
   }
 
@@ -349,6 +609,8 @@ export class GroupCallCoordinator {
     this.state = 'ended';
     this.endReason = reason;
     (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
+    this.clearKeepalive();
+    for (const leg of this.legs) this.clearGrace(leg);
     // Transient by default: the call's words go with the call, at once, not after teardown.
     this.transcript.clear();
     // The slot is held until the legs have stopped and every open still in flight has settled
@@ -391,6 +653,7 @@ export class GroupCallCoordinator {
     const elapsed = Math.max(0, (this.now() - this.startedAt) / 1000);
     return {
       callId: this.callId,
+      seq: this.seq,
       state: this.state === 'active' ? 'active' : 'ended',
       ...(this.endReason && { endReason: this.endReason }),
       participants: this.legs.map((leg): GroupParticipantView => ({
@@ -401,10 +664,12 @@ export class GroupCallCoordinator {
         voiceLabel: leg.candidate.voiceLabel,
         status: this.statusOf(leg),
         queued: leg.gated?.heldCount ?? 0,
+        primary: leg.primary,
       })),
       addressedId: this.state === 'active' ? this.floor.addressed : null,
       audibleId: this.state === 'active' ? this.floor.audible : null,
       transcript: this.transcript.view(),
+      notices: this.notices.map((n) => ({ ...n })),
       remainingS: this.state === 'active' ? Math.max(0, Math.ceil(this.capS - elapsed)) : 0,
     };
   }
@@ -436,10 +701,12 @@ export class GroupCallCoordinator {
   }
 
   /** Make, attach and bridge a leg's session. The media answer, or null when it failed. */
-  private async openLeg(leg: Leg, offer: VoiceMediaOffer): Promise<string | null> {
+  private async openLeg(leg: Leg, offer: VoiceMediaOffer, catchUp?: string): Promise<string | null> {
     const callId = this.callId;
     const epoch = ++leg.epoch;
+    this.clearGrace(leg);
     leg.phase = 'connecting';
+    leg.failCode = undefined;
     this.emit();
     let inner: VoiceBackendSession | undefined;
     // Read through a function: the phase changes across the awaits below (a lost connection pauses it).
@@ -448,45 +715,72 @@ export class GroupCallCoordinator {
     try {
       // A fast rejoin: the replaced session's bridge finishes stopping first.
       if (leg.stopping) await leg.stopping;
-      if (stale()) return null;
-      inner = await leg.source.open(offer);
+      if (stale() || callId === null) return null;
+      inner = await leg.source.open(offer, { callId, ...(catchUp && { catchUp }) });
       if (stale()) {
         await inner.close();
         return null;
       }
-      const gated = new FloorGatedSession(leg.id, inner, {
-        request: (id, wait) => {
-          const answer = this.floor.request(id, wait);
-          // Taking a free floor changes who is heard: the renderer and the watchdog follow.
-          if (answer === 'go') this.emit();
-          return answer;
-        },
-        changed: () => this.emit(),
-      }, leg.source.supportsAnnounce);
-      leg.gated = gated;
-      leg.unsubscribe.push(
-        gated.onEvent((event) => { if (leg.epoch === epoch) this.onLegEvent(leg, event as GroupLegEvent); }),
-        gated.onClosed((closed) => { if (leg.epoch === epoch) void this.onLegClosed(leg, closed); }),
-      );
-      await gated.attach();
-      if (stale()) {
-        // Lost during attach: it stays paused (rejoinable); anything else ends it.
-        if (leg.epoch === epoch && !paused()) await this.finishLeg(leg, 'ended');
-        return null;
-      }
-      leg.bridge = this.deps.bridge({ legId: leg.id, hostId: leg.candidate.hostId, epoch, key: `${leg.id}#${epoch}` }, gated);
-      leg.phase = 'live';
-      this.floor.join(leg.id);
-      this.emit();
-      return gated.answerSdp;
+      return await this.wire(leg, inner, epoch, callId, true) ? inner.answerSdp : null;
     } catch (err) {
       // telemetry-exempt: logged by code only below; the leg shows as ended and the other leg is unaffected.
-      this.log(NS, 'warn', 'group call leg failed to connect', { meta: { code: err instanceof Error ? err.name : 'unknown' } });
+      if (err instanceof GroupLegRefused) leg.failCode = err.code;
+      this.log(NS, 'warn', 'group call leg failed to connect', { meta: { code: err instanceof GroupLegRefused ? err.code : err instanceof Error ? err.name : 'unknown' } });
       // A connection lost during attach already paused the leg: it stays paused, per the pause rule.
       if (leg.epoch === epoch && !paused()) await this.finishLeg(leg, 'ended');
       else if (leg.epoch !== epoch && inner && !inner.isClosed) await inner.close().catch((): undefined => undefined);
       return null;
     }
+  }
+
+  /**
+   * Gate, subscribe, attach (unless the session is already attached: the
+   * adopted 1:1 one) and bridge a leg's session, and put it live. False when
+   * it went stale meanwhile; throws when attaching or bridging fails.
+   */
+  private async wire(leg: Leg, inner: VoiceBackendSession, epoch: number, callId: string, attach: boolean): Promise<boolean> {
+    const paused = (): boolean => leg.phase === 'paused';
+    const stale = (): boolean => this.callId !== callId || this.state !== 'active' || leg.epoch !== epoch || leg.phase !== 'connecting';
+    const gated = new FloorGatedSession(leg.id, inner, {
+      request: (id, wait) => {
+        const answer = this.floor.request(id, wait);
+        // Taking a free floor changes who is heard: the renderer and the watchdog follow.
+        if (answer === 'go') this.emit();
+        return answer;
+      },
+      changed: () => this.emit(),
+    }, leg.source.supportsAnnounce);
+    leg.gated = gated;
+    leg.unsubscribe.push(
+      gated.onEvent((event) => { if (leg.epoch === epoch) this.onLegEvent(leg, event as GroupLegEvent); }),
+      gated.onClosed((closed) => { if (leg.epoch === epoch) void this.onLegClosed(leg, closed); }),
+    );
+    if (attach) await gated.attach();
+    if (stale() || inner.isClosed) {
+      // Lost during attach: it stays paused (rejoinable); anything else ends it.
+      if (leg.epoch === epoch && !paused()) await this.finishLeg(leg, 'ended');
+      else if (!inner.isClosed) await inner.close().catch((): undefined => undefined);
+      return false;
+    }
+    leg.bridge = this.deps.bridge({ legId: leg.id, hostId: leg.candidate.hostId, epoch, key: `${leg.id}#${epoch}` }, gated);
+    leg.phase = 'live';
+    leg.wasLive = true;
+    this.floor.join(leg.id);
+    this.notice('joined', leg);
+    this.emit();
+    return true;
+  }
+
+  /**
+   * The renderer's media for a leg failed (its peer connection dropped). The
+   * leg pauses, as for a lost backend connection, and leaves after the grace.
+   */
+  async legMediaLost(legId: string): Promise<void> {
+    if (this.state !== 'active') return;
+    const leg = this.requireLeg(legId);
+    if (leg.phase !== 'live' && leg.phase !== 'connecting') return;
+    await this.finishLeg(leg, 'paused');
+    this.emit();
   }
 
   private onLegEvent(leg: Leg, event: GroupLegEvent): void {
@@ -516,19 +810,67 @@ export class GroupCallCoordinator {
   }
 
   private async onLegClosed(leg: Leg, closed: VoiceBackendClosed): Promise<void> {
-    if (this.state !== 'active' || leg.phase === 'ended' || leg.phase === 'paused') return;
-    // A dropped connection pauses this leg only; any other end ends it.
+    if (this.state !== 'active' || gone(leg.phase) || leg.phase === 'paused') return;
+    // A dropped connection pauses this leg only (it leaves after the grace); any other end ends it.
     const phase = closed.reason === 'connection_lost' ? 'paused' : 'ended';
     await this.finishLeg(leg, phase);
-    // A pause never ends the call: the person may still rejoin. Only an ended last leg does.
-    if (phase === 'ended' && this.legs.every((l) => l.phase === 'ended')) await this.endAll('backend');
+    // A pause never ends the call by itself. An ended primary, or an ended last leg, does.
+    if (phase === 'ended' && (leg.primary || this.legs.every((l) => gone(l.phase)))) await this.endAll('backend');
     else this.emit();
+  }
+
+  /** The grace after a pause passed: the leg leaves. The call goes on, unless it was the primary or the last. */
+  private async leaveAfterGrace(leg: Leg): Promise<void> {
+    leg.grace = undefined;
+    if (this.state !== 'active' || leg.phase !== 'paused') return;
+    leg.phase = 'left';
+    this.notice('left', leg);
+    if (leg.primary || this.legs.every((l) => gone(l.phase))) await this.endAll('backend');
+    else this.emit();
+  }
+
+  private clearGrace(leg: Leg): void {
+    if (leg.grace === undefined) return;
+    (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(leg.grace);
+    leg.grace = undefined;
+  }
+
+  private notice(kind: GroupCallNotice['kind'], leg: Leg): void {
+    if (this.state !== 'active') return;
+    this.notices.push({ id: `n${++this.noticeCount}`, kind, participantId: leg.id, label: leg.candidate.label, at: this.now() });
+    if (this.notices.length > GROUP_CALL_NOTICES_MAX) this.notices.splice(0, this.notices.length - GROUP_CALL_NOTICES_MAX);
+  }
+
+  /** While the call is active, the snapshot goes out again every keepalive period, with the same seq. */
+  private armKeepalive(): void {
+    this.clearKeepalive();
+    const ms = this.deps.keepaliveMs ?? GROUP_CALL_SNAPSHOT_KEEPALIVE_MS;
+    const tick = (): void => {
+      this.keepaliveTimer = undefined;
+      if (this.state !== 'active') return;
+      this.send();
+      this.keepaliveTimer = (this.deps.setTimer ?? setTimeout)(tick, ms);
+    };
+    this.keepaliveTimer = (this.deps.setTimer ?? setTimeout)(tick, ms);
+  }
+
+  private clearKeepalive(): void {
+    if (this.keepaliveTimer === undefined) return;
+    (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(this.keepaliveTimer);
+    this.keepaliveTimer = undefined;
   }
 
   /** Stop a leg's session and bridge, drop what it held, and give up the floor. */
   private async finishLeg(leg: Leg, phase: 'paused' | 'ended'): Promise<void> {
-    if (leg.phase === 'ended' || (leg.phase === 'paused' && phase === 'paused')) return;
+    if (gone(leg.phase) || (leg.phase === 'paused' && phase === 'paused')) return;
+    const before = leg.phase;
+    this.clearGrace(leg);
+    // A leg that was live (or paused) and is ended now has left the call. One that left already isn't told again.
+    if (phase === 'ended' && leg.wasLive && (before === 'live' || before === 'paused' || before === 'connecting')) this.notice('left', leg);
     leg.phase = phase;
+    if (phase === 'paused' && this.state === 'active') {
+      leg.grace = (this.deps.setTimer ?? setTimeout)(() => { void this.leaveAfterGrace(leg); }, this.deps.leaveGraceMs ?? GROUP_CALL_LEAVE_GRACE_MS);
+    }
     const gated = leg.gated;
     const bridge = leg.bridge;
     leg.gated = undefined;
@@ -604,7 +946,13 @@ export class GroupCallCoordinator {
     return new GroupTranscript({ now: this.now, order: (id) => this.legs.find((l) => l.id === id)?.order ?? 0 });
   }
 
+  /** Something changed: a new seq, then the snapshot goes out. */
   private emit(): void {
+    if (this.state !== 'idle' && this.callId !== null) this.seq++;
+    this.send();
+  }
+
+  private send(): void {
     this.syncWatchdog();
     const snapshot = this.snapshot();
     if (!snapshot) return;

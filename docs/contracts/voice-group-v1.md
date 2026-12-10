@@ -1,6 +1,6 @@
 # Group voice calls, contract v1 (#5189)
 
-Status: DRAFT 1 (2026-12-09). Owner of the shapes: `src/shared/voice-group.ts`.
+Status: AGREED v1 (2026-12-09; draft 1 plus clarifications §9). Owner of the shapes: `src/shared/voice-group.ts`.
 Experimental, behind `voiceGroupCalls` (and `voiceDispatcher`) on every computer
 that takes part.
 
@@ -55,6 +55,7 @@ GroupCallCandidate {
   activePerMin: number | null;
   requiresDataChannel: boolean;   // NEW: the leg needs a renderer data channel (Azure Voice Live)
   phoneJoinable: boolean;         // NEW: a phone can carry this leg today (false when requiresDataChannel)
+  computerLabel?: string;         // NEW: the paired computer's name; absent for the primary's own Dispatcher
 }
 
 // NEW: a host the person can see but can't add now, with a fixed reason.
@@ -233,3 +234,47 @@ the grace ends the call.
 5. **No hello change**: the version is read from the catalog's
    `availability.group.version`, since the hello lives in the reserved
    `annex-server.ts`.
+
+## 9. Clarifications agreed with the phone side (binding)
+
+a. **Keepalive and transcript pushes.** A keepalive resend has the same `seq`,
+   `transcriptDelta: true` and an EMPTY `transcript` array. A push only adds
+   entries or replaces entries with the same id; it never removes one. A pull
+   returns the full transcript. Clients pull on a seq gap, on reconnect, and
+   after `GROUP_CALL_SNAPSHOT_STALE_MS` without a snapshot.
+b. **interrupt / drained.** `interrupt` cancels whoever is speaking; the queue
+   stays and the floor is NOT advanced (as `GroupFloor.interrupt`). The phone
+   sends `drained { legId }` when a leg's playback finishes; the 15 s drain
+   watchdog (`GROUP_DRAIN_WATCHDOG_MS`) is the backstop. `drained` for a leg
+   that isn't audible, and `interrupt` with nobody speaking, are no-ops, not
+   errors.
+c. **No prepareMedia on the phone's add.** The phone's offer is one audio-only
+   Opus m-line; no data channel.
+d. **Add is atomic on failure.** If B refuses, or its leg fails before it
+   answers, the 1:1 session goes on unchanged: same session, same heartbeat,
+   no group events or snapshots, nothing upgraded. The confirmation is used up
+   either way. The same holds on desktop (the primary opens B's leg before it
+   adopts the 1:1 session).
+e. **Snapshots start only after `add` answered ok.** No `voice.group.snapshot`
+   (desktop: no `voice-group:snapshot`) before that.
+f. **Transcript cap.** The primary evicts oldest-first at
+   `GROUP_CALL_TRANSCRIPT_MAX`. An entry replaced by id keeps its position.
+   Pushes carry no eviction signal: clients trim to the newest MAX in
+   first-seen order. A pull is authoritative.
+g. **Notices.** `notices[].at` is the primary's epoch ms, for display only. The
+   array's order (newest last, at most `GROUP_CALL_NOTICES_MAX`) is
+   authoritative. A leg that never went live gets no `left` notice; the
+   person is told it couldn't join from the add's answer (`failed: true` or a
+   refusal code).
+
+## 10. Limits in v1
+
+- Azure Voice Live can only be the PRIMARY: a paired leg to an Azure host is
+  refused (`provider_needs_data_channel`).
+- Add is unavailable from a 1:1 call to ANOTHER computer's Dispatcher
+  (`not_upgradable`).
+- The microphone goes to the addressed leg only (as today). The 2026-12-08
+  decision that the person's voice reaches every agent is a follow-up.
+- A remote leg's replies are held by the floor at playback (only the audible
+  leg is played, and words without the floor are not kept); they are not
+  queued for later, since that leg's Dispatcher bridge runs on its own host.

@@ -17,7 +17,8 @@ import {
   AZURE_VOICE_LIVE_PROVIDER_ID,
   VOICE_STANDBY_END_MINUTES,
   resolveVoicePricingMode,
-  type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceSessionEnding, type VoiceUsageToday,
+  type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceSessionEnding, type VoiceTranscriptTurn,
+  type VoiceUsageToday,
 } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceAzureEnabled, isVoiceEnabled } from './voice-credentials';
@@ -30,7 +31,7 @@ import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usa
 import { isVoiceDisclosureAccepted, sameVoiceDisclosureContext, type VoiceDisclosureContext } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
 import { reserveVoiceCall } from './voice-reservation';
-import { followCall } from './voice-call-log';
+import { followCall, liveTranscriptTurns } from './voice-call-log';
 import { VoiceEndCall } from './voice-end-call';
 import { requestVoiceCallContext } from './voice-call-context';
 import { isOtherVoiceBusy, setDesktopVoiceBusy } from './voice-busy';
@@ -146,7 +147,7 @@ export function getVoiceUsageToday(): VoiceUsageToday {
   return readVoiceUsageToday(usageDeps);
 }
 
-function ended(current: Active, reason: VoiceEndReason): void {
+function ended(current: Active, reason: VoiceEndReason | 'group', options: { silent?: boolean } = {}): void {
   if (current.ended) return;
   current.ended = true;
   current.callLog.setUnspokenUpdates(current.bridge.pendingUpdates);
@@ -157,6 +158,8 @@ function ended(current: Active, reason: VoiceEndReason): void {
   current.callLog.onEnded(reason);
   if (active === current) active = null;
   if (!current.stopping && !starting) current.release();
+  // Handed over to a group call: the session goes on there, so nobody is told it ended.
+  if (options.silent) return;
   for (const listener of endedListeners) {
     try { listener({ sessionId: current.session.id, reason }); } catch (err) {
       // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
@@ -362,6 +365,46 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
   } finally {
     current.release();
   }
+}
+
+/** A live 1:1 call this computer's Dispatcher is on, which an Add can turn into a group call. */
+export interface VoiceSessionHandover {
+  session: VoiceBackendSession;
+  providerId: string;
+  /** The words of the call so far, redacted, oldest first. */
+  turns: VoiceTranscriptTurn[];
+  /** The voice call slot the session held; whoever takes the session lets it go. */
+  release: () => void;
+}
+
+/** The live 1:1 call's session id, when one could be handed over now. */
+export function handoverableVoiceSessionId(): string | null {
+  const current = active;
+  return current && !current.ended && !current.stopping && !current.endCall.isEnding && !current.session.isClosed ? current.session.id : null;
+}
+
+/**
+ * Turn the live 1:1 call over to a group call (#5189), without hanging up: the
+ * backend session, its media and the voice slot stay up and pass to the
+ * caller. Here the call ends quietly: its bridge, spoken approvals, spoken
+ * hang-up and meter stop, its call log closes with what was said so far, and
+ * no ended event goes out (the renderer keeps its peer connection). Null when
+ * there is no such call, or it is ending.
+ */
+export async function handOverVoiceSession(sessionId: string): Promise<VoiceSessionHandover | null> {
+  const current = active;
+  if (!current || current.session.id !== sessionId || handoverableVoiceSessionId() !== sessionId) return null;
+  const turns = liveTranscriptTurns(sessionId);
+  // Held, not released: the slot goes with the session.
+  current.stopping = true;
+  ended(current, 'group', { silent: true });
+  await current.bridge.stop();
+  if (current.session.isClosed) {
+    // It ended while its bridge stopped: nothing is handed over, and the slot is free again.
+    current.release();
+    return null;
+  }
+  return { session: current.session, providerId: current.providerId, turns, release: current.release };
 }
 
 /** After settings are saved: voice ends if its flag, its provider's flag, or the Dispatcher was turned off. */
