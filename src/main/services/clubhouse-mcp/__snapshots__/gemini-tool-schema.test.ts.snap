@@ -307,6 +307,9 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:update_group_project": [
     "$.additionalProperties: unsupported keyword",
   ],
+  "global:update_voice_settings": [
+    "$.additionalProperties: unsupported keyword",
+  ],
   "global:voice_call_context": [
     "$.additionalProperties: unsupported keyword",
   ],
