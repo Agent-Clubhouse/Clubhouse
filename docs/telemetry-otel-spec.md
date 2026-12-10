@@ -236,7 +236,7 @@ Each subsection lists the **spans** (with boundaries in code), **metrics**, **er
 
 **Exception record shape.** This applies to every exception in the spec.
 
-- `exception.type`: the constructor name (`TypeError`, `Error`, `AbortError`, …). For Node system errors, append the code: `Error[EADDRNOTAVAIL]`.
+- `exception.type`: the error's own `name` (`TypeError`, `AbortError`, …), else its class's `telemetryName`, else a subclass's `code` word, else the constructor name, which packaged builds minify. For Node system errors, append the code: `Error[EADDRNOTAVAIL]`.
 - `exception.message`: **omitted.** A synthetic message is built instead as `${type} at ${top_app_frame}`. App Insights requires a message for exception items.
 - `exception.stacktrace`: **sanitized frames only.**
   - Keep the function name.

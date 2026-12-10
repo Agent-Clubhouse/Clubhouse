@@ -104,6 +104,17 @@ describe('renderer telemetry facade', () => {
     expect(items.map((i: { name: string }) => i.name)).toEqual(['clubhouse.renderer.unresponsive_count']);
   });
 
+  it('forwards a stable type for an error class the packaged build renamed (#5413)', () => {
+    _setStateForTests({ enabled: true, level: 'standard' });
+    class PanelLoadError extends Error {
+      constructor() { super('x'); this.name = 'PanelLoadError'; }
+    }
+    Object.defineProperty(PanelLoadError, 'name', { value: 'a' });
+    tel.exception(new PanelLoadError(), { handled: true });
+    flushTelemetry();
+    expect(bridge.emit.mock.calls[0][0].items[0]).toMatchObject({ t: 'exception', errorType: 'PanelLoadError' });
+  });
+
   it('records spans with outcome and rethrows errors unchanged', () => {
     _setStateForTests({ enabled: true, level: 'standard' });
     const boom = new TypeError('secret path /Users/x');

@@ -60,6 +60,7 @@ export class ManagedError extends Error {
    * build renames classes, so a class name can't be relied on.
    */
   readonly isManagedError = true;
+  readonly telemetryName = 'ManagedError';
 
   constructor(readonly code: ManagedErrorCode, message?: string) {
     super(message ?? code);
