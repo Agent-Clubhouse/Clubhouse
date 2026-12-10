@@ -35,7 +35,8 @@ import { stopVoiceSample } from '../voice-preview';
 import { appLog } from '../../log-service';
 import { reserveVoiceCall } from '../voice-reservation';
 import { VoiceUsageMeter } from '../usage';
-import { resolveVoicePricingMode } from '../../../../shared/voice';
+import { AZURE_VOICE_LIVE_PROVIDER_ID, resolveVoicePricingMode } from '../../../../shared/voice';
+import { isVoiceAzureEnabled } from '../voice-credentials';
 import { GroupCallCoordinator, type GroupCallDeps, type GroupLegBridge } from './group-call-coordinator';
 import { isVoiceGroupCallsEnabled } from './group-call-flag';
 import { localLegSource, type GroupLegSource } from './group-leg';
@@ -193,6 +194,8 @@ export function productionGroupCallDeps(): GroupCallDeps {
   return {
     isEnabled: isVoiceGroupCallsEnabled,
     localDispatcherAvailable: () => createDispatcherPort().available(),
+    // Azure Voice Live has its own switch: turning it off ends a call with this computer's Azure leg.
+    localProviderEnabled: (providerId) => providerId !== AZURE_VOICE_LIVE_PROVIDER_ID || isVoiceAzureEnabled(),
     // This computer's own leg is metered as a 1:1 call is, so its minutes count in "Voice used today".
     meter: (leg, onStandbyEnd) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localMeter(onStandbyEnd) : null),
     sources: () => [...localSources(), ...remoteSources],

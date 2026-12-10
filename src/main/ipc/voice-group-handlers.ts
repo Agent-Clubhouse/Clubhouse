@@ -49,7 +49,24 @@ const ID_MAX = 128;
 let owner: { sender: WebContents; left: boolean; off: () => void } | null = null;
 let unsubscribe: (() => void) | null = null;
 /** The confirmation main listed, and the window it was listed for: only that window can start with it. */
-let prepared: { consentId: string; senderId: number } | null = null;
+let prepared: { consentId: string; senderId: number; upgradeOf?: string } | null = null;
+
+/** Which window owns a live 1:1 call (voice-handlers registers it): only that window may turn it into a group call. */
+let oneToOneOwner: (sessionId: string) => number | null = () => null;
+export function setOneToOneOwnerLookup(lookup: (sessionId: string) => number | null): void {
+  oneToOneOwner = lookup;
+}
+
+/**
+ * The previous call's owner and snapshot listener go: its window is told
+ * nothing of a later call. Run when a call ends and before a new one is made.
+ */
+function releaseOwner(): void {
+  unsubscribe?.();
+  unsubscribe = null;
+  owner?.off();
+  owner = null;
+}
 /** Data ports made by prepare-media and not yet claimed, by host. All belong to `portSender`. */
 const preparedPorts = new Map<string, string>();
 let portSender: number | null = null;
@@ -199,12 +216,18 @@ function claim(sender: WebContents, coordinator: Pick<GroupCallCoordinator, 'onS
   });
   owner = claimed;
   unsubscribe?.();
-  unsubscribe = coordinator.onSnapshot((snapshot: GroupCallSnapshot) => {
+  let callId: string | null = null;
+  const off = coordinator.onSnapshot((snapshot: GroupCallSnapshot) => {
     if (owner !== claimed) return;
+    // This window's call only: a later call's snapshots never reach it.
+    callId ??= snapshot.callId;
+    if (snapshot.callId !== callId) return;
     reapPorts(snapshot);
-    if (claimed.left || sender.isDestroyed()) return;
-    sender.send(IPC.VOICE_GROUP.SNAPSHOT, snapshot);
+    if (!claimed.left && !sender.isDestroyed()) sender.send(IPC.VOICE_GROUP.SNAPSHOT, snapshot);
+    // Its last snapshot sent, the ended call lets its window go.
+    if (snapshot.state === 'ended' && unsubscribe === off) releaseOwner();
   });
+  unsubscribe = off;
   return claimed;
 }
 
@@ -273,7 +296,12 @@ export function registerVoiceGroupHandlers(): void {
       if (coordinator.active && !isOwner(event.sender)) return NOT_OWNER;
       try {
         const consent = coordinator.prepareAdd(hostId);
-        prepared = { consentId: consent.id, senderId: event.sender.id };
+        // A 1:1 call becomes a group call only from the window that owns it.
+        if (consent.upgradeOf !== undefined && oneToOneOwner(consent.upgradeOf) !== event.sender.id) {
+          coordinator.cancelPrepared();
+          return NOT_OWNER;
+        }
+        prepared = { consentId: consent.id, senderId: event.sender.id, ...(consent.upgradeOf !== undefined && { upgradeOf: consent.upgradeOf }) };
         return { ok: true, value: consent };
       } catch (err) {
         // telemetry-exempt: answered as a fixed code; unexpected errors are logged in fail().
@@ -291,7 +319,15 @@ export function registerVoiceGroupHandlers(): void {
       if (prepared?.consentId !== consentId || prepared.senderId !== event.sender.id) {
         return { ok: false, code: 'no_consent', message: 'Confirm where your audio goes before adding a Dispatcher.' };
       }
+      const upgradeOf = prepared.upgradeOf;
       prepared = null;
+      if (upgrading && (upgradeOf === undefined || oneToOneOwner(upgradeOf) !== event.sender.id)) {
+        coordinator.cancelPrepared();
+        closePreparedPorts('add_failed', event.sender.id);
+        return NOT_OWNER;
+      }
+      // A new call from a 1:1 one: the previous call's window hears nothing of it.
+      if (upgrading) releaseOwner();
       const hostId = coordinator.pendingAddHost();
       if (hostId === null || !claimOfferPort(event.sender, hostId, offer)) {
         coordinator.cancelPrepared();
@@ -508,6 +544,7 @@ export function registerVoiceGroupHandlers(): void {
 /** Tests only. */
 export function _resetVoiceGroupHandlersForTesting(): void {
   transportGiven = false;
+  oneToOneOwner = () => null;
   owner?.off();
   owner = null;
   prepared = null;

@@ -125,6 +125,12 @@ export interface GroupCallDeps {
    * and its microphone must not stay live). Defaults to true.
    */
   localDispatcherAvailable?: () => boolean;
+  /**
+   * This computer's switch for a provider is on (Azure Voice Live has its
+   * own). When it is off, a call with this computer's leg on that provider
+   * ends. Defaults to true.
+   */
+  localProviderEnabled?: (providerId: string) => boolean;
   /** The live 1:1 call with this computer's Dispatcher, if there is one now. */
   upgradable?: () => GroupUpgradable | null;
   /** Take that call's session over, without hanging up. Null when it ended or is ending. */
@@ -715,10 +721,12 @@ export class GroupCallCoordinator {
    */
   async dispatcherChanged(): Promise<void> {
     if (this.state !== 'active') return;
-    if (this.deps.localDispatcherAvailable?.() ?? true) return;
-    const hasLocal = this.legs.some((l) => l.candidate.hostId === GROUP_LOCAL_HOST_ID && !gone(l.phase));
-    if (!hasLocal) return;
-    this.log(NS, 'info', 'group call ended: this computer\'s Dispatcher is off or stopped');
+    const local = this.legs.filter((l) => l.candidate.hostId === GROUP_LOCAL_HOST_ID && !gone(l.phase));
+    if (local.length === 0) return;
+    const dispatcherOn = this.deps.localDispatcherAvailable?.() ?? true;
+    const providerOn = local.every((l) => this.deps.localProviderEnabled?.(l.candidate.providerId) ?? true);
+    if (dispatcherOn && providerOn) return;
+    this.log(NS, 'info', dispatcherOn ? 'group call ended: this computer\'s voice provider was turned off' : 'group call ended: this computer\'s Dispatcher is off or stopped');
     this.pending = null;
     await this.endAll('turned_off');
   }
