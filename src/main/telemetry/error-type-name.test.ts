@@ -67,7 +67,7 @@ describe('errorTypeName in a renamed class', () => {
 
   it.each([
     ['ManagedError', ManagedError, () => new ManagedError('not_found')],
-    ['AppUpdateError', AppUpdateError, () => new AppUpdateError('unknown')],
+    ['AppUpdateError', AppUpdateError, () => new AppUpdateError('check')],
     ['AntigravityAccessError', AntigravityAccessError, () => new AntigravityAccessError('x')],
     ['OrchestrationPolicyChangedError', OrchestrationPolicyChangedError, () => new OrchestrationPolicyChangedError('x')],
     ['PatchRemovalError', PatchRemovalError, () => new PatchRemovalError({ state: 'unknown' } as never)],
