@@ -73,14 +73,17 @@ function loadAllSettings(): { settingsLoaded: Promise<unknown>; availabilityChec
 const AGENT_LOAD_WAIT_MS = 10_000;
 
 /**
- * Plugin views read the agent list as soon as they start. The CLI checks used
- * to leave time for it to arrive, so wait for it explicitly (#5444).
+ * Plugin views read the agent list as soon as they start, and the CLI checks
+ * used to leave time for it to arrive (#5444). Wait for whichever comes first:
+ * the list, the checks (start-up went on then before, so never later) or the
+ * limit.
  */
-async function waitForProjectAgents(): Promise<void> {
+async function waitForProjectAgents(availabilityChecked: Promise<void>): Promise<void> {
   const { whenDurableAgentsLoaded } = useAgentStore.getState();
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
     Promise.all(useProjectStore.getState().projects.map((p) => whenDurableAgentsLoaded(p.id, p.path))),
+    availabilityChecked,
     new Promise<void>((resolve) => {
       timer = setTimeout(() => {
         rendererLog('core:agents', 'warn', 'Starting plugins before every agent list loaded');
@@ -117,7 +120,7 @@ export async function initApp(): Promise<() => void> {
   //    that reads from them — then every project's agents.
   const { settingsLoaded, availabilityChecked } = loadAllSettings();
   await settingsLoaded;
-  await waitForProjectAgents();
+  await waitForProjectAgents(availabilityChecked);
   const settingsLoadedMs = Date.now();
 
   // 2. Initialize plugin system (must be after settings are loaded)

@@ -606,8 +606,8 @@ describe('initApp – project agents are in before plugins start (#5444)', () =>
     mockProjects.splice(0, mockProjects.length, { id: projectId, path: `/repo/${projectId}` });
     mockInitializePluginSystem.mockClear();
     mockMarkRendererReady.mockClear();
-    // Every CLI check is back at once: nothing else holds start-up back.
-    mockCheckOrchestratorAvailability.mockResolvedValue(undefined);
+    // The CLI checks are still running unless a test finishes them.
+    mockCheckOrchestratorAvailability.mockImplementation(() => new Promise<void>(() => {}));
     mockInitializePluginSystem.mockImplementation(async () => {
       const { agents, agentIcons } = useAgentStore.getState();
       seen = Object.values(agents)
@@ -680,7 +680,30 @@ describe('initApp – project agents are in before plugins start (#5444)', () =>
     expect(done).toHaveBeenCalledTimes(1);
   });
 
-  it('gives up on an agent list that never answers', async () => {
+  it('starts plugins on a hung agent list as soon as the CLI checks are in', async () => {
+    window.clubhouse.agent.listDurable = vi.fn(() => new Promise<never>(() => {}));
+    mockCheckOrchestratorAvailability.mockResolvedValue(undefined);
+    const done = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mockRendererLog).not.toHaveBeenCalledWith('core:agents', 'warn', 'Starting plugins before every agent list loaded');
+  });
+
+  it('releases the wait when slower CLI checks finish before the agent list', async () => {
+    window.clubhouse.agent.listDurable = vi.fn(() => new Promise<never>(() => {}));
+    const checks = deferred<void>();
+    mockCheckOrchestratorAvailability.mockImplementation(() => checks.promise);
+    const done = start();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+    checks.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after 10 s when both the agent list and the CLI checks hang', async () => {
     window.clubhouse.agent.listDurable = vi.fn(() => new Promise<never>(() => {}));
     const done = start();
     await vi.advanceTimersByTimeAsync(9999);
