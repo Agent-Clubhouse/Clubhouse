@@ -106,7 +106,7 @@ function isLiveIn(projectPath: string, agentId: string): boolean {
 }
 
 /** A changed policy refuses before the native acceptance precondition can consume an edit. */
-export class OrchestrationPolicyChangedError extends Error { readonly telemetryName = 'OrchestrationPolicyChangedError'; }
+export class OrchestrationPolicyChangedError extends Error {}
 
 // ── Per-agent lock ───────────────────────────────────────────────────────
 
