@@ -895,6 +895,14 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     }
   }
 
+  /** New instructions for the rest of the call (a 1:1 call that became a group call). Never ends the call. */
+  updateInstructions(instructions: string): boolean {
+    if (this.state !== 'attached') return false;
+    const sent = this.put({ type: 'session.update', session: { instructions } });
+    this.log(sent ? 'info' : 'warn', sent ? 'Azure Voice Live instructions updated' : 'Azure Voice Live instructions update not sent', { chars: instructions.length });
+    return sent;
+  }
+
   close(): Promise<VoiceBackendClosed> {
     if (this.state !== 'closed') this.end('requested');
     return Promise.resolve(this.closedWith ?? { reason: 'requested' });

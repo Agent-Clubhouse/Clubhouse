@@ -92,4 +92,5 @@ export const GROUP_ENDED_WORDS: Record<GroupCallEndReason, string | null> = {
   // Main gives this reason for the Dispatcher stopping too.
   turned_off: 'The call ended because voice, group calls or the Dispatcher was turned off.',
   failed: 'The call lost its connection.',
+  idle: 'The call ended after a quiet spell.',
 };

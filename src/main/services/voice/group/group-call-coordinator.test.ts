@@ -1034,4 +1034,72 @@ describe('ruling 6 on the words each delegation carries (review of #5408, delta 
       expect(sent).toEqual([]);
     });
   });
+
+  describe('#5414 review: the trailing address, names heard while waiting, and those who left', () => {
+    /** Both legs delegate on `text`; who sent and who was declined. */
+    async function both(text: string) {
+      const { t, sent, declinedIds } = screened();
+      const { sa, sb } = await started(t);
+      say([sa, sb], text);
+      sa.emit({ type: 'delegation', id: 'a1' });
+      sb.emit({ type: 'delegation', id: 'n1' });
+      await flush();
+      return { sent: sent.map((x) => x.split(':')[0]), declinedIds };
+    }
+
+    it('a name that starts it wins; else a name at the very end after a comma; else the earliest', async () => {
+      expect(await both('atlas, tell nova')).toEqual({ sent: ['desk'], declinedIds: ['n1'] });
+      expect(await both('atlas, send the notes to nova.')).toEqual({ sent: ['desk'], declinedIds: ['n1'] });
+      expect(await both('nova, delete the branch atlas made')).toEqual({ sent: ['laptop'], declinedIds: ['a1'] });
+      expect(await both('delete the branch atlas made, nova.')).toEqual({ sent: ['laptop'], declinedIds: ['a1'] });
+      // Known limit: without the comma the earliest name stands.
+      expect(await both('delete the branch atlas made nova')).toEqual({ sent: ['desk'], declinedIds: ['n1'] });
+    });
+
+    it('LOW 1: "delete that branch" … ", Nova", Nova muted before the decision: nobody acts', async () => {
+      const { t, sent, declinedIds, fire } = screened();
+      const { b, sa, sb } = await started(t);
+      say([sa, sb], 'delete that branch');
+      sa.emit({ type: 'delegation', id: 'a1' });
+      // The name is transcribed after the delegation arrived.
+      sa.emit({ type: 'transcript', speaker: 'person', delta: ', nova' });
+      t.call.setMuted(b, true);
+      t.tick(1_200);
+      fire(1_200);
+      await flush();
+      expect(declinedIds).toEqual(['a1']);
+      expect(sent).toEqual([]);
+    });
+
+    it('LOW 1: … ", Nova", Nova removed before the decision: nobody acts', async () => {
+      const { t, sent, declinedIds, fire } = screened();
+      const { b, sa, sb } = await started(t);
+      say([sa, sb], 'delete that branch');
+      sa.emit({ type: 'delegation', id: 'a1' });
+      sa.emit({ type: 'transcript', speaker: 'person', delta: ', nova' });
+      await t.call.endLeg(b);
+      t.tick(1_200);
+      fire(1_200);
+      await flush();
+      expect(t.last().state).toBe('active');
+      expect(declinedIds).toEqual(['a1']);
+      expect(sent).toEqual([]);
+    });
+
+    it('NIT 2: words naming a participant who has left are acted on by nobody; nameless ones still go', async () => {
+      const { t, sent, declinedIds, fire } = screened();
+      const { b, sa, sb } = await started(t);
+      await t.call.endLeg(b);
+      say([sa, sb], 'nova, check the build. ');
+      sa.emit({ type: 'delegation', id: 'a1' });
+      await flush();
+      expect(declinedIds).toEqual(['a1']);
+      say([sa, sb], 'what is the status');
+      sa.emit({ type: 'delegation', id: 'a2' });
+      t.tick(1_200);
+      fire(1_200);
+      await flush();
+      expect(sent).toEqual(['desk: what is the status']);
+    });
+  });
 });

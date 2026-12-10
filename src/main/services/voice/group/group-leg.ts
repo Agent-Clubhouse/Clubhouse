@@ -50,6 +50,8 @@ export interface GroupLegSource {
   readonly requiresDataChannel: boolean;
   /** Make a fresh session for this leg. Each (re)join gets its own. */
   open(media: VoiceMediaOffer, options: GroupLegOpenOptions): Promise<VoiceBackendSession>;
+  /** This host's group-leg instructions, for a session adopted from a 1:1 call (no catch-up: it was there). */
+  groupInstructions?(): string;
 }
 
 /** Builds a leg's settings: the host's instructions and its configured voice. */
@@ -85,6 +87,7 @@ export function localLegSource(backend: VoiceBackend, settings: LocalLegSettings
     supportsCancelSpeech: info.supportsCancelSpeech === true,
     supportsAnnounce: info.supportsAnnounce,
     requiresDataChannel: info.requiresDataChannel === true,
+    groupInstructions: () => `${settings.instructions()}\n${groupLegInstructions()}`,
     open: (media, options) => {
       const sessionSettings: VoiceSessionSettings = {
         instructions: `${settings.instructions()}\n${groupLegInstructions(options.catchUp)}`,

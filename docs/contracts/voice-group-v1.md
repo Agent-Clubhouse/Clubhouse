@@ -1,6 +1,6 @@
 # Group voice calls, contract v1 (#5189)
 
-Status: AGREED v1 (2026-12-09; draft 1 plus clarifications §9, plus delta 2 in §11). Owner of the shapes: `src/shared/voice-group.ts`.
+Status: AGREED v1 (2026-12-09; draft 1 plus clarifications §9, plus deltas 2 and 3 in §11 and §12). Owner of the shapes: `src/shared/voice-group.ts`.
 Experimental, behind `voiceGroupCalls` (and `voiceDispatcher`) on every computer
 that takes part.
 
@@ -243,6 +243,10 @@ a. **Keepalive and transcript pushes.** A keepalive resend has the same `seq`,
    entries or replaces entries with the same id; it never removes one. A pull
    returns the full transcript. Clients pull on a seq gap, on reconnect, and
    after `GROUP_CALL_SNAPSHOT_STALE_MS` without a snapshot.
+   SCOPE: this is the PHONE stream (`voice.group.snapshot`, PR 2). The desktop
+   IPC snapshot is always FULL: every push, keepalive included, carries the
+   whole transcript and no `transcriptDelta`. Transcript deltas and empty
+   keepalives arrive with the phone routes in PR 2.
 b. **interrupt / drained.** `interrupt` cancels whoever is speaking; the queue
    stays and the floor is NOT advanced (as `GroupFloor.interrupt`). The phone
    sends `drained { legId }` when a leg's playback finishes; the 15 s drain
@@ -327,8 +331,13 @@ Meaning changes, no shape change:
     - one word of a longer name counts when the other participant's name
       doesn't share it, it has 3+ letters and isn't generic (macbook, pro,
       mac, imac, pc, computer, laptop, desktop, dispatcher, the, and, for).
-    The earliest named wins; at the same place the longest name wins ("Atlas
-    Mini" over "Atlas", "Atlas 2" over "Atlas"). A name STANDS across pauses, new speech starts
+    Who is named, in order: a name that STARTS the words ("Atlas, tell Nova
+    …", "Atlas, send the notes to Nova"); else a name at the very END set
+    off by a comma ("delete the branch Atlas made, Nova"); else the earliest
+    name. Without the comma a trailing name is just a later one ("delete the
+    branch Atlas made Nova" is Atlas's: a known limit). At the same place
+    the longest name wins ("Atlas Mini" over "Atlas", "Atlas 2" over
+    "Atlas"). A name STANDS across pauses, new speech starts
     and later words naming no one, until the named participant answers (takes
     the floor), the person names someone else or picks, or it is muted or
     leaves;
@@ -353,18 +362,29 @@ Floor rules (primary only):
   bridge takes the person's words its delegation carries WHEN THE DELEGATION
   ARRIVES (words said later never replace them) and asks the screen, before
   anything is sent, queued or spoken:
-  - the words name someone: only the participant named FIRST (the rule
-    above: earliest, then longest) may act, at once: "Nova, delete the
+  - the words name someone: only the participant so named (the rule above:
+    the opening name, a comma-set closing name, else the earliest; then the
+    longest) may act, at once: "Nova, delete the
     branch Atlas made" is Nova's alone; "Atlas, tell Nova the build is
     green" is Atlas's alone;
-  - the words name no one: a name standing when the delegation arrived (or
-    while it waits) decides the same way; else only the one chosen to answer
+  - the words name no one: a name standing when the delegation arrived, or
+    one the person says while it waits (a late ", Nova"; muted and gone
+    participants count), decides the same way; else only the one chosen to answer
     (`addressedId`: the topic, the last speaker, then call order) acts,
     decided 1.2 s after the person's last words (so a name the scribe
     transcribes late still counts), and at most 10 s after the delegation
     arrived;
   - if the participant so named is muted or gone, NOBODY acts: every
     participant's delegation is declined; it never falls to the next one.
+  Known limit (fails safe, by decision 2026-12-10): one delegation's words
+  are judged whole. If a participant's words hold two requests to two
+  participants ("Atlas, check the build. And Nova, check the calendar.")
+  because its model didn't delegate on the first, only the one named first
+  acts and the second request is dropped; nothing goes to the wrong
+  Dispatcher. The person's remedy is to ask again.
+  Also accepted (fails safe): a request naming no one, followed within the
+  1.2 s settle by words naming another participant (a new request to
+  them), is declined for the first participant. Remedy: ask again.
   A muted or gone participant never sends. A declined delegation is closed
   out at once with a fixed "not for you" tool result, and nothing is sent.
   Others hear, and may use what they hear as context. Approvals stay
@@ -386,4 +406,25 @@ Floor rules (primary only):
 Also in 1b: the call ends (`endReason: 'turned_off'`) when the primary's own
 Dispatcher is turned off or its chat stops, while the primary's own leg is
 in the call, however the call was started (desktop or phone).
+
+## 12. Delta 3: a quiet call ends, and group time is metered (agreed 2026-12-10)
+
+Shape (additive; `GROUP_CALL_CONTRACT_VERSION` stays 1):
+
+```ts
+GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | 'idle'
+```
+
+- `'idle'`: the call ended after `VOICE_STANDBY_END_MINUTES` (5) with nothing
+  from the person and no request to a Dispatcher, or after the primary's own
+  leg stayed in provider standby that long. Clients show it like the 1:1
+  call's idle end. An older client shows it as a generic end.
+- What keeps the call up (primary only): the person's speech on ANY leg
+  (speech start, or the person's transcribed words) and a delegation to a
+  Dispatcher. Agents' own words do not, so agents talking among themselves
+  can't keep a call alive.
+- Metering: the primary meters its own leg as it meters a 1:1 call (provider,
+  pricing mode, rates). That leg's minutes count in "Voice used today". A
+  paired computer meters the leg it runs, in its broker, as for a paired 1:1
+  call.
 

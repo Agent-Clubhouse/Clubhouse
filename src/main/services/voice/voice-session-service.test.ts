@@ -52,6 +52,7 @@ import { CALL_GREETING_INSTRUCTION, CALL_GREETING_TRIGGER } from './voice-greeti
 import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, isVoiceSessionBusy, notifyVoicePlaybackDrained, onVoiceSessionEnded,
   onVoiceSessionEnding, onVoiceSessionMode, onVoiceSettingsChanged, setOtherVoiceBusy, startVoiceSession, stopVoiceSession,
+  handOverVoiceSession,
 } from './voice-session-service';
 import { voiceInstructions } from './voice-instructions';
 import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
@@ -59,6 +60,7 @@ import { END_CALL_INSTRUCTION, GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE } 
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_OPENING_PROMPT_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 import { VOICE_CONTEXT_WAIT_MS, writeVoiceCallContext, voiceContextBlock } from './voice-call-context';
+import { handoverProviderId } from './voice-handover';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
 const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS, voice: FAKE_VOICE_INFO.defaultVoice };
@@ -729,6 +731,20 @@ describe('desktop call-start background', () => {
     expect(writeVoiceCallContext(id, 'late')).toBe(false);
   });
 
+  it('review of #5414 (a): a handover carries the call background it was started with, and its provider', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    const started = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeVoiceCallContext(sentId(), 'Current topic: release tests.')).toBe(true);
+    await started;
+    expect(handoverProviderId(session.id)).toBe(FAKE_VOICE_INFO.id);
+    expect(handoverProviderId('another')).toBeNull();
+    const handed = await handOverVoiceSession(session.id);
+    expect(handed?.background).toBe(voiceContextBlock('Current topic: release tests.'));
+    handed?.release();
+  });
+
   it('times out at the budget with standard instructions only and refuses the late write', async () => {
     const started = startVoiceSession(OFFER);
     await vi.advanceTimersByTimeAsync(VOICE_CONTEXT_WAIT_MS - 1);
@@ -781,3 +797,49 @@ describe('desktop call-start background', () => {
     await next;
   });
 });
+
+describe('handing a 1:1 call over to a group call (#5189, review of #5405)', () => {
+  it('M10: the voice slot stays held after the handover: no second billed session can start until the group call lets it go', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    const ended: unknown[] = [];
+    const off = onVoiceSessionEnded((e) => ended.push(e));
+    try {
+      await startVoiceSession(OFFER);
+      const handed = await handOverVoiceSession(session.id);
+      expect(handed).not.toBeNull();
+      expect(session.isClosed).toBe(false);
+      // Quiet: nobody is told the call ended.
+      expect(ended).toEqual([]);
+      expect(isVoiceSessionActive()).toBe(false);
+      live.create.mockResolvedValue(fakeSession());
+      const err = await startVoiceSession(OFFER).catch((e) => e);
+      expect((err as VoiceServiceError).code).toBe('busy');
+      expect(live.create).toHaveBeenCalledTimes(1);
+      handed!.release();
+      await startVoiceSession(OFFER);
+      expect(live.create).toHaveBeenCalledTimes(2);
+    } finally {
+      off();
+    }
+  });
+
+  it('nit 6: a session that closes while it is handed over is not handed over, frees the slot, and its window hears a normal end', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    const ended: Array<{ sessionId: string; reason: string }> = [];
+    const off = onVoiceSessionEnded((e) => ended.push(e));
+    try {
+      await startVoiceSession(OFFER);
+      bridges.at(-1)!.stop.mockImplementationOnce(async () => { session.end('connection_lost'); });
+      expect(await handOverVoiceSession(session.id)).toBeNull();
+      expect(ended).toEqual([{ sessionId: session.id, reason: 'connection_lost' }]);
+      live.create.mockResolvedValue(fakeSession());
+      await startVoiceSession(OFFER);
+      expect(live.create).toHaveBeenCalledTimes(2);
+    } finally {
+      off();
+    }
+  });
+});
+

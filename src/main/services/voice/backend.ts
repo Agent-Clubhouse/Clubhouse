@@ -86,6 +86,12 @@ export interface VoiceBackendSession {
    * reads that flag, never this method's presence.
    */
   cancelSpeech?(): void;
+  /**
+   * Replace the session's instructions while it runs, where the provider
+   * allows it (Azure Voice Live's session.update). Absent where it doesn't
+   * (GPT-Live's are fixed at create). False when it couldn't be sent.
+   */
+  updateInstructions?(instructions: string): boolean;
   /** End the session. A second call waits for the same end. */
   close(): Promise<VoiceBackendClosed>;
 }

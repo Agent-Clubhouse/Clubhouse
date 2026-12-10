@@ -15,8 +15,12 @@ const h = vi.hoisted(() => ({
   otherBusy: false,
   reserved: false,
   backend: null as unknown,
+  /** Every backend this computer has; null: only the selected one. */
+  available: null as unknown[] | null,
   bridgeOptions: [] as unknown[],
   stopSample: vi.fn(async () => undefined),
+  instructionOptions: [] as unknown[],
+  meters: [] as Array<{ deps: Record<string, unknown>; started: number; stopped: number; modes: string[]; onIdle: () => void }>,
 }));
 
 vi.mock('./group-call-flag', () => ({ isVoiceGroupCallsEnabled: () => h.enabled }));
@@ -32,11 +36,21 @@ vi.mock('../dispatcher-bridge', () => ({
 vi.mock('../disclosure', () => ({ isVoiceDisclosureAccepted: () => h.disclosure }));
 vi.mock('../voice-backends', () => ({
   selectedVoiceBackend: () => h.backend,
+  availableVoiceBackends: () => h.available ?? [h.backend],
   selectedVoice: () => 'gpt-live-voice-b',
   disclosureContextForBackend: () => ({ intendedHost: h.intendedHost }),
 }));
 vi.mock('../voice-busy', () => ({ isOtherVoiceBusy: () => h.otherBusy }));
 vi.mock('../voice-preview', () => ({ stopVoiceSample: h.stopSample }));
+vi.mock('../usage', () => ({
+  VoiceUsageMeter: class {
+    readonly rec: { deps: Record<string, unknown>; started: number; stopped: number; modes: string[]; onIdle: () => void };
+    constructor(onIdle: () => void, deps: Record<string, unknown>) { this.rec = { deps, started: 0, stopped: 0, modes: [], onIdle }; h.meters.push(this.rec); }
+    start(): void { this.rec.started++; }
+    stop(): void { this.rec.stopped++; }
+    setMode(mode: string): void { this.rec.modes.push(mode); }
+  },
+}));
 vi.mock('../voice-reservation', () => ({
   reserveVoiceCall: () => {
     if (h.reserved) return null;
@@ -44,11 +58,13 @@ vi.mock('../voice-reservation', () => ({
     return () => { h.reserved = false; };
   },
 }));
-vi.mock('../voice-instructions', () => ({ voiceInstructions: (_info: unknown, name: string) => `rules for ${name}` }));
+vi.mock('../voice-instructions', () => ({
+  voiceInstructions: (_info: unknown, name: string, options?: unknown) => { h.instructionOptions.push(options); return `rules for ${name}`; },
+}));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
 import {
-  LOCAL_GROUP_HOST_ID, _setGroupCallDepsForTesting, groupCallCoordinator, onGroupCallSettingsChanged,
+  LOCAL_GROUP_HOST_ID, _setGroupCallDepsForTesting, groupCallCoordinator, localMeter, onGroupCallSettingsChanged,
 } from './group-call-service';
 
 let backend: FakeVoiceBackend;
@@ -107,6 +123,8 @@ describe('group call service', () => {
     // Only the ruling-6 screen besides the backend's abilities.
     expect(Object.keys(options).sort()).toEqual(['screen', 'supportsAnnounce', 'supportsCancelSpeech']);
     expect(typeof options.screen).toBe('function');
+    // Review of #5405 item 2: this computer's leg is told no greeting and no spoken hang-up.
+    expect(h.instructionOptions.at(-1)).toEqual({ greeting: false, hangUp: false });
   });
 
   it('holds the one voice slot, stops a playing sample, and refuses while another voice call is on', async () => {
@@ -161,5 +179,47 @@ describe('review of #5345: admission drains first', () => {
     expect(result.legs.every((l) => l.failed)).toBe(true);
     expect(backend.sessions).toHaveLength(0);
     expect(h.reserved).toBe(false);
+  });
+});
+
+describe('review of #5405, item 1: a group call is metered and ends when quiet', () => {
+  it('meters this computer\'s own leg like a 1:1 call (its provider and rates), and stops the meter when the call ends', async () => {
+    h.meters.length = 0;
+    await start();
+    expect(h.meters).toHaveLength(1);
+    expect(h.meters[0]).toMatchObject({ started: 1, stopped: 0 });
+    expect(h.meters[0].deps).toMatchObject({ providerId: backend.info.id });
+    backend.last.emit({ type: 'mode', mode: 'standby' });
+    expect(h.meters[0].modes).toEqual(['standby']);
+    await groupCallCoordinator().endAll();
+    expect(h.meters[0].stopped).toBe(1);
+  });
+
+  it('review of #5414 (b): this leg\'s own standby never ends the call (the call-wide quiet end does)', async () => {
+    h.meters.length = 0;
+    await start();
+    expect(h.meters[0].deps).toMatchObject({ standbyEndMinutes: Infinity });
+  });
+
+  it('review of #5414 (c): a leg is priced by its own provider, not the one selected now', () => {
+    h.meters.length = 0;
+    const other = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live'));
+    h.available = [backend, other];
+    try {
+      localMeter('azure-voice-live', () => undefined).stop();
+    } finally {
+      h.available = null;
+    }
+    expect(h.meters[0].deps).toMatchObject({
+      providerId: 'azure-voice-live', activePerMin: other.info.activePerMin, standbyPerMin: other.info.standbyPerMin, standbyEndMinutes: Infinity,
+    });
+  });
+
+  it('the meter\'s standby end ends the call as idle', async () => {
+    h.meters.length = 0;
+    await start();
+    h.meters[0].onIdle();
+    await vi.waitFor(() => expect(groupCallCoordinator().snapshot()).toMatchObject({ state: 'ended', endReason: 'idle' }));
+    expect(backend.last.isClosed).toBe(true);
   });
 });

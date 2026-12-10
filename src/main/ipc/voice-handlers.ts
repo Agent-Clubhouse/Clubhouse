@@ -20,7 +20,7 @@
 import { BrowserWindow, ipcMain, systemPreferences, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { onVoiceSessionHandedOver } from '../services/voice/voice-handover';
-import { noteHandedOverDataPort } from './voice-group-handlers';
+import { noteHandedOverDataPort, setOneToOneOwnerLookup } from './voice-group-handlers';
 import {
   AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL,
   VOICE_DATA_PORT_MAX_FRAME_BYTES,
@@ -299,6 +299,8 @@ async function resolveCurrentContext(): Promise<{ context?: VoiceDisclosureConte
 }
 
 export function registerVoiceHandlers(): void {
+  // Only the window that owns a 1:1 call may turn it into a group call.
+  setOneToOneOwnerLookup((sessionId) => (owner !== null && owner.sessionId === sessionId ? owner.senderId : null));
   ipcMain.handle(IPC.VOICE.GET_KEY_STATUS, withHostSender(
     () => getVoiceKeyStatus(),
     IPC.VOICE.GET_KEY_STATUS,

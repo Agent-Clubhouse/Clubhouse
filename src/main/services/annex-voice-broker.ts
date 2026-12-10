@@ -935,7 +935,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: parsed.group
-          ? `${brokerInstructions(voiceInstructions(backend.info, ''), dispatcherName())}\n${groupLegInstructions(redact(parsed.group.catchUp))}`
+          // A group leg: no greeting and no spoken hang-up; the group rules say it names itself once.
+          ? `${brokerInstructions(voiceInstructions(backend.info, '', { greeting: false, hangUp: false }), dispatcherName())}\n${groupLegInstructions(redact(parsed.group.catchUp))}`
           : brokerInstructions(voiceInstructions(backend.info, '', { greeting: old === null }), dispatcherName()),
         idleTimeoutS: backend.info.standbyAfterS,
         // The voice chosen in this host's settings, as desktop calls use (voice-session-service.ts).
@@ -1203,7 +1204,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (!state.pairedSupported) reasons.push('provider_needs_data_channel');
     else if (!state.keyFound || !portFor().available()) reasons.push('voice_not_configured');
     if (!state.allowed) reasons.push('not_allowed');
-    if (active().length > 0 || desktopBusy()) reasons.push('busy');
+    // This computer's own group call (or a sample) holds the shared voice slot: a leg here would be refused as busy.
+    if (active().length > 0 || desktopBusy() || reservation.callReserved() || reservation.sampleReserved()) reasons.push('busy');
     const info = backend.info;
     const voice = selectedVoice(info);
     const name = (dispatcherName() ?? '').replace(/\s+/g, ' ').trim().slice(0, 64);

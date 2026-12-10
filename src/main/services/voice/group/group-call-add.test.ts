@@ -569,6 +569,132 @@ describe('all hear: every live leg gets the microphone, one is heard (1b)', () =
   });
 });
 
+describe('review of #5405, item 1: the call ends after a quiet period (contract delta 3)', () => {
+  const QUIET = 5 * 60_000;
+  async function inCall() {
+    const t = setup();
+    const one = await t.startOneToOne();
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const quiet = () => t.timers.filter((x) => !x.cleared && x.ms === QUIET);
+    return { t, one, quiet };
+  }
+
+  it('ends as idle with nothing from the person for VOICE_STANDBY_END_MINUTES', async () => {
+    const { t, one, quiet } = await inCall();
+    expect(quiet()).toHaveLength(1);
+    t.fire(QUIET);
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'idle' });
+    expect(one.isClosed).toBe(true);
+    expect(t.remote.stops).toEqual(['vb_1']);
+  });
+
+  it('the person speaking (on any leg) or a request resets it; agents talking among themselves do not', async () => {
+    const { t, one, quiet } = await inCall();
+    const first = quiet()[0];
+    // Agent voice words alone, the remote leg's included, keep the same timer running.
+    one.emit({ type: 'transcript', speaker: 'voice', delta: 'agent chatter' });
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'more chatter' });
+    expect(quiet()).toEqual([first]);
+    one.emit({ type: 'speech_started' });
+    expect(first.cleared).toBe(true);
+    const second = quiet()[0];
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: 'hello' });
+    expect(second.cleared).toBe(true);
+    const third = quiet()[0];
+    one.emit({ type: 'delegation', id: 'd1' });
+    // The delegation passes ruling 6's screen once the person's words settle (Atlas is next: call order).
+    t.tick(1_200);
+    t.fire(1_200);
+    expect(third.cleared).toBe(true);
+    expect(quiet()).toHaveLength(1);
+  });
+
+  it('stops with the call', async () => {
+    const { t, quiet } = await inCall();
+    await t.call.endAll();
+    expect(quiet()).toHaveLength(0);
+  });
+
+  it('§9h: a one-leg group (the added leg ended) stays a group: same call, quiet end, and Add again', async () => {
+    const { t, one, quiet } = await inCall();
+    const callId = t.last().callId;
+    const peer = t.last().participants[1].id;
+    await t.call.endLeg(peer);
+    expect(t.last()).toMatchObject({ state: 'active', callId });
+    expect(one.isClosed).toBe(false);
+    // Add again, on the same call.
+    t.remote.answerWith({ ok: true, sessionId: 'vb_2', answerSdp: 'v=0 answer remote 2', expiresAt: '2030-01-01T00:00:00Z' });
+    const again = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer again'));
+    expect(again.callId).toBe(callId);
+    await t.call.endLeg(again.legs.find((l) => l.hostId !== GROUP_LOCAL_HOST_ID)!.id);
+    expect(quiet()).toHaveLength(1);
+    t.fire(QUIET);
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'idle', callId });
+    expect(one.isClosed).toBe(true);
+  });
+});
+
+describe('review of #5405: the handover, re-instruction and mutation-pass pins', () => {
+  it('M5: the new leg is hung up when adopt finds the 1:1 call gone', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    t.adopt.mockResolvedValueOnce(null);
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'not_active' });
+    expect(t.remote.starts).toHaveLength(1);
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(t.call.active).toBe(false);
+    expect(one.isClosed).toBe(false);
+  });
+
+  it('nit 7: the new leg is hung up when adopt throws', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    t.adopt.mockRejectedValueOnce(new Error('handover broke'));
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'not_active' });
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(t.call.active).toBe(false);
+    expect(one.isClosed).toBe(false);
+  });
+
+  it('M6: group calls turned off while the new leg connects: nothing is adopted and the new leg is hung up', async () => {
+    let enabled = true;
+    const t = setup({ isEnabled: () => enabled });
+    const one = await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    const start = t.remote.port.start as unknown as ReturnType<typeof vi.fn>;
+    const real = start.getMockImplementation() as (...args: unknown[]) => Promise<unknown>;
+    start.mockImplementationOnce(async (...args: unknown[]) => { enabled = false; return real(...args); });
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'off' });
+    expect(t.adopt).not.toHaveBeenCalled();
+    expect(t.remote.stops).toEqual(['vb_1']);
+    expect(t.call.active).toBe(false);
+    expect(one.isClosed).toBe(false);
+  });
+
+  it('item 2: the adopted 1:1 session is given the group rules where its provider can change them', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    const update = vi.fn((_text: string) => true);
+    (one as unknown as { updateInstructions: (text: string) => boolean }).updateInstructions = update;
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][0]).toMatch(/^atlas rules\nThis is a group call/);
+    expect(update.mock.calls[0][0]).not.toContain('<catch-up>');
+  });
+
+  it('item 2: a provider that fixes its instructions at start (no updateInstructions) still upgrades', async () => {
+    const t = setup();
+    await t.startOneToOne();
+    const started = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    expect(started.legs[0]).toMatchObject({ adopted: true });
+    expect(t.last().state).toBe('active');
+  });
+});
+
 describe('ruling 6: only the leg chosen to answer hands the request to its Dispatcher (this computer\'s leg)', () => {
   async function inCall() {
     const delegations: string[] = [];
@@ -629,3 +755,119 @@ describe('ruling 6: only the leg chosen to answer hands the request to its Dispa
   });
 });
 
+
+describe('review of #5405: (e) and nit 9', () => {
+  it('(e): turning this computer\'s provider switch off (Azure Voice Live) ends a call with its leg', async () => {
+    let azureOn = true;
+    const t = setup({ localProviderEnabled: (id) => id !== 'azure-voice-live' || azureOn });
+    const one = await t.startOneToOne();
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    await t.call.settingsChanged();
+    expect(t.last().state).toBe('active');
+    azureOn = false;
+    await t.call.settingsChanged();
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
+    expect(one.isClosed).toBe(true);
+    expect(t.remote.stops).toEqual(['vb_1']);
+  });
+
+  it('nit 9: the paired computer is read again at Add; what it says now is what the confirmation is checked against', async () => {
+    const refresh = vi.fn(async (_hostId: string) => undefined);
+    const t = setup({ refresh });
+    await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    // The other computer changed its voice since it was listed: the fresh read says so.
+    refresh.mockImplementationOnce(async () => {
+      const remote = fakePort();
+      t.setSources([
+        localLegSource(t.local, { hostId: GROUP_LOCAL_HOST_ID, label: 'Atlas', instructions: () => 'atlas rules', voice: () => 'azure-voice-live-voice-b' }),
+        remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', groupBlock({ voice: 'gpt-live-voice-b', voiceLabel: 'GPT-Live B' })), remote.port),
+      ]);
+    });
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'consent_changed' });
+    expect(refresh).toHaveBeenCalledWith(PEER);
+    expect(t.remote.starts).toHaveLength(0);
+    expect(t.adopt).not.toHaveBeenCalled();
+  });
+});
+
+describe('review of #5414 at ebd6a9cf0', () => {
+  /** A meter that counts seconds from its start until it is stopped, on the test clock. */
+  function countingMeters(clock: () => number) {
+    const made: Array<{ leg: { legId: string; hostId: string; providerId: string }; seconds: () => number; stopped: boolean }> = [];
+    const meter: NonNullable<GroupCallDeps['meter']> = (leg) => {
+      const startedAt = clock();
+      const rec = { leg, stopped: false, stoppedAt: 0, seconds: () => ((rec.stopped ? rec.stoppedAt : clock()) - startedAt) / 1000 };
+      made.push(rec);
+      return { setMode: () => undefined, stop: () => { if (!rec.stopped) { rec.stopped = true; rec.stoppedAt = clock(); } } };
+    };
+    return { made, meter };
+  }
+
+  it('(a) the adopted session keeps the Dispatcher\'s call background after the group rules', async () => {
+    const t = setup();
+    const one = await t.startOneToOne();
+    t.adopt.mockImplementationOnce(async () => ({ session: one, turns: t.turns, background: '\n<background>the build is red</background>', release: t.released }));
+    const update = vi.fn((_text: string) => true);
+    (one as unknown as { updateInstructions: (text: string) => boolean }).updateInstructions = update;
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0][0]).toMatch(/^atlas rules\nThis is a group call/);
+    expect(update.mock.calls[0][0].endsWith('\n<background>the build is red</background>')).toBe(true);
+  });
+
+  it('(c) each leg is metered as its own provider', async () => {
+    const clock = 0;
+    const m = countingMeters(() => clock);
+    const t = setup({ meter: m.meter, now: () => clock });
+    await t.startOneToOne();
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    expect(m.made.map((r) => r.leg)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ hostId: GROUP_LOCAL_HOST_ID, providerId: 'azure-voice-live' }),
+      expect.objectContaining({ hostId: PEER, providerId: 'gpt-live' }),
+    ]));
+  });
+
+  it('(c) an Add to a 1:1 call on another provider than this computer\'s leg is refused, with fixed text, before anything opens', async () => {
+    let providerId = 'gpt-live';
+    const t = setup({ upgradable: () => (t.oneToOne.session ? { sessionId: t.oneToOne.session.id, providerId, turns: () => t.turns } : null) });
+    await t.startOneToOne();
+    expect(() => t.call.prepareAdd(PEER)).toThrow(expect.objectContaining({ code: 'not_upgradable', message: expect.stringContaining('different voice provider') }));
+    // Same provider at prepare, changed by the add: still refused, and nothing is opened or adopted.
+    providerId = 'azure-voice-live';
+    const consent = t.call.prepareAdd(PEER);
+    providerId = 'gpt-live';
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'not_upgradable' });
+    expect(t.remote.starts).toHaveLength(0);
+    expect(t.adopt).not.toHaveBeenCalled();
+    expect(t.call.active).toBe(false);
+  });
+
+  it('(d) group calls turned off while the host is read again: no leg is opened', async () => {
+    let enabled = true;
+    const t = setup({ isEnabled: () => enabled, refresh: async () => { enabled = false; } });
+    await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'off' });
+    expect(t.remote.starts).toHaveLength(0);
+    expect(t.adopt).not.toHaveBeenCalled();
+  });
+
+  it('(e) a paused local leg stops being metered at once, before its grace runs out', async () => {
+    let clock = 0;
+    const m = countingMeters(() => clock);
+    const t = setup({ meter: m.meter, now: () => clock });
+    await t.startOneToOne();
+    const started = await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const local = m.made.find((r) => r.leg.hostId === GROUP_LOCAL_HOST_ID)!;
+    clock += 5_000;
+    expect(local.seconds()).toBe(5);
+    await t.call.legMediaLost(started.legs[0].id);
+    expect(t.last().participants.find((p) => p.hostId === GROUP_LOCAL_HOST_ID)?.status).toBe('paused');
+    clock += 1_000;
+    // Still paused (the grace hasn't run): its seconds stopped growing when it paused.
+    expect(t.call.active).toBe(true);
+    expect(local.seconds()).toBe(5);
+  });
+});
