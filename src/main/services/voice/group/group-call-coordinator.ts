@@ -117,6 +117,12 @@ export interface GroupCallDeps {
    * when the meter's standby limit passes.
    */
   meter?: (leg: { legId: string; hostId: string }, onStandbyEnd: () => void) => GroupLegMeter | null;
+  /**
+   * Read a host's destination afresh (a paired computer's catalog) just
+   * before an Add, so the confirmation is checked against what that host
+   * says now, not what was listed earlier.
+   */
+  refresh?: (hostId: string) => Promise<void>;
   /** Override the quiet end (VOICE_STANDBY_END_MINUTES) (tests). */
   quietEndMs?: number;
   /**
@@ -358,15 +364,21 @@ export class GroupCallCoordinator {
     this.pendingAdd = null;
     if (!consent || !meta || consent.id !== consentId) throw new GroupCallError('no_consent', 'Confirm where your audio goes before adding a Dispatcher.');
     if (this.adding) throw new GroupCallError('busy', 'A Dispatcher is already being added.');
-    const sources = this.deps.sources();
-    const confirmed = consent.participants.find((p) => p.hostId === meta.hostId);
-    const source = sources.find((s) => s.candidate.hostId === meta.hostId);
-    if (!confirmed || !source || !sameCandidate(source.candidate, confirmed)) {
-      throw new GroupCallError('consent_changed', 'A Dispatcher\'s voice settings changed. Confirm again.');
-    }
     if (!isVoiceMediaOffer(media)) throw new GroupCallError('bad_media', 'The voice connection offer was not valid.');
     this.adding = true;
     try {
+      // What the host says now, not what it said when listed: a changed or refusing host is a changed consent.
+      if (this.deps.refresh) {
+        await this.deps.refresh(meta.hostId).catch((err: unknown) => {
+          this.log(NS, 'warn', 'group call add: the host could not be read again', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+        });
+      }
+      const sources = this.deps.sources();
+      const confirmed = consent.participants.find((p) => p.hostId === meta.hostId);
+      const source = sources.find((s) => s.candidate.hostId === meta.hostId);
+      if (!confirmed || !source || !sameCandidate(source.candidate, confirmed)) {
+        throw new GroupCallError('consent_changed', 'A Dispatcher\'s voice settings changed. Confirm again.');
+      }
       return meta.upgradeOf !== undefined
         ? await this.upgrade(meta.upgradeOf, consent, source, media)
         : await this.addToGroup(consent, source, media);

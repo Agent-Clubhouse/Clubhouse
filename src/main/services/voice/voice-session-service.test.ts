@@ -52,6 +52,7 @@ import { CALL_GREETING_INSTRUCTION, CALL_GREETING_TRIGGER } from './voice-greeti
 import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, isVoiceSessionBusy, notifyVoicePlaybackDrained, onVoiceSessionEnded,
   onVoiceSessionEnding, onVoiceSessionMode, onVoiceSettingsChanged, setOtherVoiceBusy, startVoiceSession, stopVoiceSession,
+  handOverVoiceSession,
 } from './voice-session-service';
 import { voiceInstructions } from './voice-instructions';
 import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
@@ -781,3 +782,49 @@ describe('desktop call-start background', () => {
     await next;
   });
 });
+
+describe('handing a 1:1 call over to a group call (#5189, review of #5405)', () => {
+  it('M10: the voice slot stays held after the handover: no second billed session can start until the group call lets it go', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    const ended: unknown[] = [];
+    const off = onVoiceSessionEnded((e) => ended.push(e));
+    try {
+      await startVoiceSession(OFFER);
+      const handed = await handOverVoiceSession(session.id);
+      expect(handed).not.toBeNull();
+      expect(session.isClosed).toBe(false);
+      // Quiet: nobody is told the call ended.
+      expect(ended).toEqual([]);
+      expect(isVoiceSessionActive()).toBe(false);
+      live.create.mockResolvedValue(fakeSession());
+      const err = await startVoiceSession(OFFER).catch((e) => e);
+      expect((err as VoiceServiceError).code).toBe('busy');
+      expect(live.create).toHaveBeenCalledTimes(1);
+      handed!.release();
+      await startVoiceSession(OFFER);
+      expect(live.create).toHaveBeenCalledTimes(2);
+    } finally {
+      off();
+    }
+  });
+
+  it('nit 6: a session that closes while it is handed over is not handed over, frees the slot, and its window hears a normal end', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    const ended: Array<{ sessionId: string; reason: string }> = [];
+    const off = onVoiceSessionEnded((e) => ended.push(e));
+    try {
+      await startVoiceSession(OFFER);
+      bridges.at(-1)!.stop.mockImplementationOnce(async () => { session.end('connection_lost'); });
+      expect(await handOverVoiceSession(session.id)).toBeNull();
+      expect(ended).toEqual([{ sessionId: session.id, reason: 'connection_lost' }]);
+      live.create.mockResolvedValue(fakeSession());
+      await startVoiceSession(OFFER);
+      expect(live.create).toHaveBeenCalledTimes(2);
+    } finally {
+      off();
+    }
+  });
+});
+

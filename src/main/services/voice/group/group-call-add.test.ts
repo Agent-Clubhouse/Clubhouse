@@ -603,6 +603,9 @@ describe('review of #5405, item 1: the call ends after a quiet period (contract 
     expect(second.cleared).toBe(true);
     const third = quiet()[0];
     one.emit({ type: 'delegation', id: 'd1' });
+    // The delegation passes ruling 6's screen once the person's words settle (Atlas is next: call order).
+    t.tick(1_200);
+    t.fire(1_200);
     expect(third.cleared).toBe(true);
     expect(quiet()).toHaveLength(1);
   });
@@ -727,3 +730,39 @@ describe('ruling 6: only the leg chosen to answer hands the request to its Dispa
   });
 });
 
+
+describe('review of #5405: (e) and nit 9', () => {
+  it('(e): turning this computer\'s provider switch off (Azure Voice Live) ends a call with its leg', async () => {
+    let azureOn = true;
+    const t = setup({ localProviderEnabled: (id) => id !== 'azure-voice-live' || azureOn });
+    const one = await t.startOneToOne();
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    await t.call.settingsChanged();
+    expect(t.last().state).toBe('active');
+    azureOn = false;
+    await t.call.settingsChanged();
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
+    expect(one.isClosed).toBe(true);
+    expect(t.remote.stops).toEqual(['vb_1']);
+  });
+
+  it('nit 9: the paired computer is read again at Add; what it says now is what the confirmation is checked against', async () => {
+    const refresh = vi.fn(async (_hostId: string) => undefined);
+    const t = setup({ refresh });
+    await t.startOneToOne();
+    const consent = t.call.prepareAdd(PEER);
+    // The other computer changed its voice since it was listed: the fresh read says so.
+    refresh.mockImplementationOnce(async () => {
+      const remote = fakePort();
+      t.setSources([
+        localLegSource(t.local, { hostId: GROUP_LOCAL_HOST_ID, label: 'Atlas', instructions: () => 'atlas rules', voice: () => 'azure-voice-live-voice-b' }),
+        remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', groupBlock({ voice: 'gpt-live-voice-b', voiceLabel: 'GPT-Live B' })), remote.port),
+      ]);
+    });
+    await expect(t.call.add(consent.id, fakeOffer('peer'))).rejects.toMatchObject({ code: 'consent_changed' });
+    expect(refresh).toHaveBeenCalledWith(PEER);
+    expect(t.remote.starts).toHaveLength(0);
+    expect(t.adopt).not.toHaveBeenCalled();
+  });
+});

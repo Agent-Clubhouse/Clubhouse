@@ -243,6 +243,10 @@ a. **Keepalive and transcript pushes.** A keepalive resend has the same `seq`,
    entries or replaces entries with the same id; it never removes one. A pull
    returns the full transcript. Clients pull on a seq gap, on reconnect, and
    after `GROUP_CALL_SNAPSHOT_STALE_MS` without a snapshot.
+   SCOPE: this is the PHONE stream (`voice.group.snapshot`, PR 2). The desktop
+   IPC snapshot is always FULL: every push, keepalive included, carries the
+   whole transcript and no `transcriptDelta`. Transcript deltas and empty
+   keepalives arrive with the phone routes in PR 2.
 b. **interrupt / drained.** `interrupt` cancels whoever is speaking; the queue
    stays and the floor is NOT advanced (as `GroupFloor.interrupt`). The phone
    sends `drained { legId }` when a leg's playback finishes; the 15 s drain

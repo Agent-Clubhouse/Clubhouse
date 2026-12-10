@@ -160,8 +160,12 @@ function ended(current: Active, reason: VoiceEndReason | 'group', options: { sil
   if (!current.stopping && !starting) current.release();
   // Handed over to a group call: the session goes on there, so nobody is told it ended.
   if (options.silent || reason === 'group') return;
+  tellEnded(current.session.id, reason);
+}
+
+function tellEnded(sessionId: string, reason: VoiceEndReason): void {
   for (const listener of endedListeners) {
-    try { listener({ sessionId: current.session.id, reason }); } catch (err) {
+    try { listener({ sessionId, reason }); } catch (err) {
       // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
       appLog(NS, 'warn', 'Voice ended listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     }
@@ -390,8 +394,10 @@ export async function handOverVoiceSession(sessionId: string): Promise<VoiceSess
   ended(current, 'group', { silent: true });
   await current.bridge.stop();
   if (current.session.isClosed) {
-    // It ended while its bridge stopped: nothing is handed over, and the slot is free again.
+    // It ended while its bridge stopped: nothing is handed over, the slot is free again, and its
+    // window hears of the end as of any other (the quiet end above told it nothing).
     current.release();
+    tellEnded(sessionId, 'connection_lost');
     return null;
   }
   notifyVoiceSessionHandedOver(sessionId);

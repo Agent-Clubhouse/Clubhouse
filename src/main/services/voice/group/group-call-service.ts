@@ -18,7 +18,7 @@
  *   and paired-device calls). A voice sample still playing is stopped first.
  */
 import {
-  GROUP_LOCAL_HOST_ID, groupPeerHostId, type GroupCallHosts, type GroupCallUnavailable, type GroupCallUnavailableReason,
+  GROUP_LOCAL_HOST_ID, groupPeerHostId, groupPeerMachine, type GroupCallHosts, type GroupCallUnavailable, type GroupCallUnavailableReason,
 } from '../../../../shared/voice-group';
 import type { RemoteVoiceAvailabilityResult, RemoteVoiceErrorCode, RemoteVoiceEvent, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
 import type { VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
@@ -142,6 +142,25 @@ export async function groupCallHosts(): Promise<GroupCallHosts> {
   return { eligible, unavailable };
 }
 
+/**
+ * Read one paired computer's catalog again, just before an Add (review of
+ * #5405, nit 9): its listed destination is replaced by what it says now, or
+ * dropped when it would refuse, so the confirmation is checked against it.
+ */
+async function refreshRemoteSource(hostId: string): Promise<void> {
+  const machine = groupPeerMachine(hostId);
+  if (machine === null || !remoteTransport) return;
+  const transport = await remoteTransport();
+  const computer = transport.computers().find((c) => c.machine === machine);
+  const keep = (source: GroupLegSource | null): void => {
+    remoteSources = [...remoteSources.filter((s) => s.candidate.hostId !== hostId), ...(source ? [source] : [])];
+  };
+  if (!computer || computer.state !== 'connected') { keep(null); return; }
+  const read = await transport.availability(machine, ['provider_reason', 'group_call']);
+  if (read.ok === false || !read.group || unavailableReasonOf(read.group)) { keep(null); return; }
+  keep(remoteLegSource(machine, remoteCandidate(machine, computer.label, read.group), portFor(transport)));
+}
+
 function localLabel(): string {
   try {
     return createDispatcherPort().displayName() || 'This computer';
@@ -199,6 +218,7 @@ export function productionGroupCallDeps(): GroupCallDeps {
     // This computer's own leg is metered as a 1:1 call is, so its minutes count in "Voice used today".
     meter: (leg, onStandbyEnd) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localMeter(onStandbyEnd) : null),
     sources: () => [...localSources(), ...remoteSources],
+    refresh: (hostId) => refreshRemoteSource(hostId),
     // A paired computer's leg runs its own Dispatcher bridge there: nothing runs here for it.
     bridge: (leg, session) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localBridge(session) : { stop: async (): Promise<void> => undefined }),
     upgradable: () => {

@@ -2328,4 +2328,14 @@ describe('a group call leg for another computer (#5189, voice-group-v1 §4)', ()
     noCalls.flags.voice = false;
     expect((noCalls.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: { reasons: string[] } }).group.reasons).toContain('voice_calls_off');
   });
+
+  it('nit 8: the catalog says busy while this computer is in its own group call (it holds the shared voice slot)', () => {
+    const env = setup({ groupCallsAllowed: () => true });
+    const release = env.reservation.reserveCall();
+    expect(release).not.toBeNull();
+    expect((env.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: { enabled: boolean; reasons: string[] } }).group)
+      .toMatchObject({ enabled: false, reasons: ['busy'] });
+    release!();
+    expect((env.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: { enabled: boolean } }).group.enabled).toBe(true);
+  });
 });
