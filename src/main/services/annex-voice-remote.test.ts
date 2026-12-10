@@ -509,7 +509,7 @@ describe('a group call leg (#5189, voice-group-v1 §4)', () => {
     const read = await c.availability(MACHINE, ['provider_reason', 'group_call']);
     expect(host.calls[0].input.path).toBe('/api/v1/mobile/voice/catalog?capabilities=provider_reason,group_call');
     expect(read).toMatchObject({ ok: true, group: { enabled: false, reasons: ['group_calls_off'], label: 'Nova' } });
-    expect((read as { group: Record<string, unknown> }).group.extra).toBeUndefined();
+    expect((read as unknown as { group: Record<string, unknown> }).group.extra).toBeUndefined();
     const old = fakeHost({ GET: { status: 200, body: { providers: [], availability } } });
     const plain = await caller({}, old).c.availability(MACHINE, ['group_call']);
     expect(plain.ok && 'group' in plain).toBe(false);

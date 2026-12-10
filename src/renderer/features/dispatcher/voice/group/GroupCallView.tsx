@@ -19,6 +19,7 @@ const STATUS_TEXT: Record<GroupParticipantStatus, string> = {
   speaking: 'Speaking',
   muted: 'Muted',
   paused: 'Connection lost',
+  left: 'Left the call',
   ended: 'Left the call',
 };
 

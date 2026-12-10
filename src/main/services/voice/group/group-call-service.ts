@@ -24,8 +24,7 @@ import type { RemoteVoiceAvailabilityResult, RemoteVoiceErrorCode, RemoteVoiceEv
 import type { VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
 import type { VoiceBackendSession } from '../backend';
 import { redactLiveText } from '../live-redaction';
-import { handOverVoiceSession, handoverableVoiceSessionId } from '../voice-session-service';
-import { liveTranscriptTurns } from '../voice-call-log';
+import { handOverVoiceSession, handoverTurns, handoverableVoiceSessionId } from '../voice-handover';
 import { createDispatcherPort } from '../dispatcher-port';
 import { VoiceDispatcherBridge } from '../dispatcher-bridge';
 import { isVoiceDisclosureAccepted } from '../disclosure';
@@ -109,7 +108,7 @@ export async function groupCallHosts(): Promise<GroupCallHosts> {
   else if (local) eligible.push({ ...local.candidate });
   else unavailable.push({ hostId: GROUP_LOCAL_HOST_ID, label: localLabel(), reason: inCall.has(GROUP_LOCAL_HOST_ID) ? 'already_in_call' : 'voice_not_configured' });
 
-  const transport = remoteTransport ? await remoteTransport().catch((err: unknown) => {
+  const transport = remoteTransport ? await remoteTransport().catch((err: unknown): null => {
     // telemetry-exempt: logged by kind; with no transport, only this computer's Dispatcher is listed.
     appLog('voice:group', 'warn', 'group call hosts: paired computers unreadable', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     return null;
@@ -127,7 +126,7 @@ export async function groupCallHosts(): Promise<GroupCallHosts> {
         appLog('voice:group', 'warn', 'group call hosts: a catalog read failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
         return { ok: false, code: 'unreachable' };
       });
-      if (!read.ok) return { unavailable: { hostId, label: computer.label, reason: unreadableReason(read.code) } };
+      if (read.ok === false) return { unavailable: { hostId, label: computer.label, reason: unreadableReason(read.code) } };
       const reason = unavailableReasonOf(read.group);
       if (reason || !read.group) return { unavailable: { hostId, label: read.group?.label ?? computer.label, reason: reason ?? 'host_outdated' } };
       return { source: remoteLegSource(computer.machine, remoteCandidate(computer.machine, computer.label, read.group), port) };
@@ -182,7 +181,7 @@ export function productionGroupCallDeps(): GroupCallDeps {
     bridge: (leg, session) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localBridge(session) : { stop: async (): Promise<void> => undefined }),
     upgradable: () => {
       const sessionId = handoverableVoiceSessionId();
-      return sessionId === null ? null : { sessionId, turns: () => liveTranscriptTurns(sessionId) };
+      return sessionId === null ? null : { sessionId, turns: () => handoverTurns(sessionId) };
     },
     adopt: async (sessionId) => {
       const handed = await handOverVoiceSession(sessionId);

@@ -17,8 +17,7 @@ import {
   AZURE_VOICE_LIVE_PROVIDER_ID,
   VOICE_STANDBY_END_MINUTES,
   resolveVoicePricingMode,
-  type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceSessionEnding, type VoiceTranscriptTurn,
-  type VoiceUsageToday,
+  type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceSessionEnding, type VoiceUsageToday,
 } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceAzureEnabled, isVoiceEnabled } from './voice-credentials';
@@ -35,6 +34,7 @@ import { followCall, liveTranscriptTurns } from './voice-call-log';
 import { VoiceEndCall } from './voice-end-call';
 import { requestVoiceCallContext } from './voice-call-context';
 import { isOtherVoiceBusy, setDesktopVoiceBusy } from './voice-busy';
+import { registerVoiceHandover, type VoiceSessionHandover } from './voice-handover';
 export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
 export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
 import { voiceInstructions } from './voice-instructions';
@@ -367,16 +367,6 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
   }
 }
 
-/** A live 1:1 call this computer's Dispatcher is on, which an Add can turn into a group call. */
-export interface VoiceSessionHandover {
-  session: VoiceBackendSession;
-  providerId: string;
-  /** The words of the call so far, redacted, oldest first. */
-  turns: VoiceTranscriptTurn[];
-  /** The voice call slot the session held; whoever takes the session lets it go. */
-  release: () => void;
-}
-
 /** The live 1:1 call's session id, when one could be handed over now. */
 export function handoverableVoiceSessionId(): string | null {
   const current = active;
@@ -406,6 +396,9 @@ export async function handOverVoiceSession(sessionId: string): Promise<VoiceSess
   }
   return { session: current.session, providerId: current.providerId, turns, release: current.release };
 }
+
+// The group call service reaches the handover through voice-handover.ts, so it never imports this module.
+registerVoiceHandover({ handoverableId: handoverableVoiceSessionId, turns: (id) => liveTranscriptTurns(id), handOver: handOverVoiceSession });
 
 /** After settings are saved: voice ends if its flag, its provider's flag, or the Dispatcher was turned off. */
 export async function onVoiceSettingsChanged(): Promise<void> {

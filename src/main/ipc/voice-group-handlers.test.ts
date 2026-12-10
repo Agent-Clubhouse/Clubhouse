@@ -13,7 +13,11 @@ vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/voice/mic-token', () => ({ grantMicToken: vi.fn() }));
 
 const h = vi.hoisted(() => ({ coordinator: null as unknown }));
-vi.mock('../services/voice/group/group-call-service', () => ({ groupCallCoordinator: () => h.coordinator }));
+vi.mock('../services/voice/group/group-call-service', () => ({
+  groupCallCoordinator: () => h.coordinator,
+  groupCallHosts: async () => ({ eligible: [], unavailable: [] }),
+  setGroupRemoteTransport: vi.fn(),
+}));
 
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';

@@ -333,9 +333,11 @@ export class GroupCallCoordinator {
       throw new GroupCallError(code, ADD_REFUSED_TEXT);
     }
     const closeFresh = async (): Promise<void> => { await fresh.close().catch((): undefined => undefined); };
-    if (!this.deps.isEnabled() || this.state === 'active') {
+    // Read again after the await: another call may have started meanwhile.
+    const busy = this.active;
+    if (!this.deps.isEnabled() || busy) {
       await closeFresh();
-      throw new GroupCallError(this.state === 'active' ? 'busy' : 'off', ADD_REFUSED_TEXT);
+      throw new GroupCallError(busy ? 'busy' : 'off', ADD_REFUSED_TEXT);
     }
     const adopted = await this.deps.adopt(sessionId);
     if (!adopted) {

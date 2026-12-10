@@ -104,7 +104,7 @@ export function remoteLegSource(machine: string, candidate: GroupCallCandidate, 
       // Subscribed before the start, so no event between the answer and here is lost.
       const session = new RemoteLegSession(machine, port);
       const result = await port.start(machine, media.offerSdp, group);
-      if (!result.ok) {
+      if (result.ok === false) {
         session.dispose();
         throw new GroupLegRefused(groupCodeForRemote(result.code));
       }
