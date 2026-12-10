@@ -64,7 +64,7 @@ export function agyQuotaToUsageLimits(reading: PlanQuotaReading): UsageLimit[] |
 }
 
 /** A start refused before anything was launched; the message says why. */
-export class AntigravityChatStartError extends Error {}
+export class AntigravityChatStartError extends Error { readonly telemetryName = 'AntigravityChatStartError'; }
 
 export function createAntigravityAcpDriver(deps: AntigravityAcpDriverDeps): ChatDriver {
   // Scripted in-memory transports (`deps.connect`) don't spawn a real host binary unless `readPlanQuota` is injected.

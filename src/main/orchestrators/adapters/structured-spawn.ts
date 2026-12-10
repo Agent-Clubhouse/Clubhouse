@@ -103,6 +103,7 @@ function finiteNonNegativeInt(value: number | undefined): number | undefined {
 
 /** Fixed diagnostics only: never retain execFile's error, command, stdout or stderr. */
 export class WindowsTreeCleanupError extends Error {
+  readonly telemetryName = 'WindowsTreeCleanupError';
   readonly cleanupElapsedMs?: number;
   readonly cleanupAttempt?: number;
   readonly cleanupNodeIndex?: number;

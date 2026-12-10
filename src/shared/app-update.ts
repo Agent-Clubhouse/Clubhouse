@@ -23,6 +23,7 @@ export type AppUpdateFailureCategory = keyof typeof APP_UPDATE_FAILURE_MESSAGES;
 
 /** Only this fixed message crosses devices; the original failure stays in cause for local logs. */
 export class AppUpdateError extends Error {
+  readonly telemetryName = 'AppUpdateError';
   readonly cause?: unknown;
 
   constructor(readonly category: AppUpdateFailureCategory, options?: { cause?: unknown }) {

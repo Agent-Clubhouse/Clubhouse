@@ -981,6 +981,7 @@ async function renameAgentsFile(from: string, to: string, beforeRename: () => vo
 }
 
 class AgentConfigBackupGuardError extends Error {
+  readonly telemetryName = 'AgentConfigBackupGuardError';
   constructor(message = 'Primary agent records were committed, but backup refresh was refused after its authority retired.') { super(message); }
 }
 
@@ -993,6 +994,7 @@ class ImportedBackupGuardError extends AgentConfigBackupGuardError {
 
 /** A durable-config update refused for one field's value (#5335). Keeps the plain Error name, so messages read as before. */
 export class DurableConfigValidationError extends Error {
+  readonly telemetryName = 'DurableConfigValidationError';
   constructor(readonly field: string, message: string) { super(message); }
 }
 

@@ -35,6 +35,7 @@ import {
   type TelemetryState,
 } from '../../shared/telemetry/renderer-protocol';
 import { DIAG_MAX_STRING_CHARS, type DiagLevel } from '../../shared/telemetry/diag';
+import { stableErrorTypeName } from '../../shared/telemetry/error-type-name';
 
 export const FLUSH_INTERVAL_MS = 2000;
 export const FLUSH_AT_ITEMS = 50;
@@ -172,7 +173,7 @@ export function stackFramesOnly(stack: string | undefined): string | undefined {
 }
 
 function errorTypeOf(error: unknown): string {
-  if (error instanceof Error) return error.constructor?.name || error.name || 'Error';
+  if (error instanceof Error) return stableErrorTypeName(error);
   return typeof error === 'object' && error !== null ? 'Object' : typeof error;
 }
 

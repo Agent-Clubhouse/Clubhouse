@@ -273,6 +273,7 @@ export class AcpModelUnavailableError extends Error {
 
 /** Thrown when setup fails for want of a login, in words isLoginRequiredError recognises. */
 export class AcpAuthRequiredError extends Error {
+  readonly telemetryName = 'AcpAuthRequiredError';
   readonly needsLogin = true;
   constructor(readonly loginHint: string, detail: string) {
     super(`Authentication required: ${loginHint} (${detail})`);
