@@ -497,6 +497,18 @@ describe('empty, refused and failed', () => {
     expect(bridge.endLeg).toHaveBeenCalledTimes(3);
   });
 
+  it('N1: a backed-out leg shown again as still on the call is not also announced as joined', async () => {
+    bridge.endLeg.mockImplementationOnce(async () => refused).mockImplementationOnce(async () => refused);
+    bridge.legMediaLost.mockImplementationOnce(async () => refused);
+    const answer = await addInFlight();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await answer();
+    expect(await screen.findByText('Nova is still on the call. Use Remove to end it.')).toBeInTheDocument();
+    push(snapshot(5, 'listening'));
+    push(snapshot(6, 'waiting'));
+    expect(screen.queryByText('Nova joined')).toBeNull();
+  });
+
   /** Holds the step before the add is sent; call the result to let it finish. */
   function holdSetup(step: 'prepareMedia' | 'getUserMedia') {
     let release: () => void = () => undefined;
