@@ -50,7 +50,7 @@ function loadAllSettings(): { settingsLoaded: Promise<unknown>; availabilityChec
   const availabilityChecked = orchestratorsLoaded
     .then(() => useOrchestratorStore.getState().checkAllAvailability())
     .catch((err: unknown) => {
-      rendererLog('core:orchestrators', 'warn', 'CLI availability checks failed', {
+      rendererLog('core:orchestrator', 'warn', 'CLI availability checks failed', {
         meta: { error: err instanceof Error ? err.message : String(err) },
       });
     });

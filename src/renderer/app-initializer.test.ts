@@ -549,7 +549,7 @@ describe('initApp – CLI availability checks (#5444)', () => {
   it('logs a failed check and still resumes sessions', async () => {
     mockCheckOrchestratorAvailability.mockRejectedValue(new Error('no bridge'));
     await start();
-    expect(mockRendererLog).toHaveBeenCalledWith('core:orchestrators', 'warn', 'CLI availability checks failed', { meta: { error: 'no bridge' } });
+    expect(mockRendererLog).toHaveBeenCalledWith('core:orchestrator', 'warn', 'CLI availability checks failed', { meta: { error: 'no bridge' } });
     expect(mockProcessResumeQueue).toHaveBeenCalledTimes(1);
   });
 
