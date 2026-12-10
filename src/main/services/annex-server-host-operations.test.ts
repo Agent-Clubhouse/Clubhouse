@@ -1050,7 +1050,7 @@ describe('annex-server', () => {
       expect((await request(port, 'POST', review, reviewBody)).status).toBe(200); expect(calls()).toEqual([1, 1, 0, 0]);
       expect((await request(port, 'POST', submit, { operation: 'fixture', admission: 'inert' })).status).toBe(202); expect(calls()).toEqual([1, 1, 1, 0]);
       expect((await request(port, 'GET', status)).status).toBe(200); expect(calls()).toEqual([1, 1, 1, 1]);
-    }, 20_000);
+    }, 20_000); // Starts the real loopback TLS listener, then makes four TLS requests.
     it('routes a project or agent named "operations" as a view or review, not as a status lookup or a submit', async () => {
       const { port } = await startAndPair();
       for (const [kind, noun] of [[hostPickFixture.checkpoint, 'checkpoints'], [hostPickFixture.icon, 'icon']] as const) {
@@ -1060,7 +1060,7 @@ describe('annex-server', () => {
         expect(kind.operations.admit).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ target: { projectId: 'operations', agentId: 'operations' } }), expect.any(Function));
         expect(kind.operations.status).not.toHaveBeenCalled(); expect(kind.operations.submit).not.toHaveBeenCalled();
       }
-    }, 20_000);
+    }, 20_000); // Starts the real loopback TLS listener, then makes four TLS requests.
     it('answers an unregistered action or method of a kind with 404, and reaches no host step', async () => {
       const { port } = await startAndPair();
       for (const [method, url] of [['POST', '/api/v1/checkpoint/reviews'], ['GET', '/api/v1/checkpoint/operations'], ['GET', '/api/v1/agent-icon/reviews'],
@@ -1070,6 +1070,6 @@ describe('annex-server', () => {
       for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint]) {
         expect(f.read).not.toHaveBeenCalled(); expect(f.operations.admit).not.toHaveBeenCalled(); expect(f.operations.submit).not.toHaveBeenCalled(); expect(f.operations.status).not.toHaveBeenCalled();
       }
-    }, 20_000);
+    }, 20_000); // Starts the real loopback TLS listener, then makes five TLS requests.
   });
 });
