@@ -24,7 +24,7 @@ function coordinator() {
     cancelPrepared: vi.fn(),
     add: vi.fn(async () => ({ callId: 'vb_1', legs: [] })),
     snapshot: vi.fn(() => null),
-    onSnapshot: vi.fn(() => () => undefined),
+    onSnapshot: vi.fn((): (() => void) => () => undefined),
     pickNext: vi.fn(), setMuted: vi.fn(), interrupt: vi.fn(), playbackDrained: vi.fn(),
     legMediaLost: vi.fn(async () => undefined), endLeg: vi.fn(async () => undefined), endAll: vi.fn(async () => undefined),
   };
