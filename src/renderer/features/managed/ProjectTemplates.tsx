@@ -133,6 +133,10 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
 }) {
   const [approve, setApprove] = useState(false);
   const [review, setReview] = useState<ProjectTemplateReview | null>(null);
+  // Whether `review` answers the tick as it is now (#5406). The last preview
+  // stays on screen while the next is read, but can't be acted on.
+  const [current, setCurrent] = useState(false);
+  const [readError, setReadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState('');
@@ -140,8 +144,8 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
   useEffect(() => {
     let cancelled = false;
     void unwrap(managed().reviewProjectTemplate(projectPath, item.key, approve))
-      .then((r) => { if (!cancelled) { setReview(r); setName((n) => n || r.suggestedName); } })
-      .catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setError(errorText(err)); });
+      .then((r) => { if (!cancelled) { setReview(r); setCurrent(true); setReadError(null); setName((n) => n || r.suggestedName); } })
+      .catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setReadError(errorText(err)); });
     return () => { cancelled = true; };
   }, [projectPath, item.key, approve]);
   const run = async (fn: () => Promise<void>) => {
@@ -193,13 +197,13 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
       footer={(dismiss) => change ? <>
         <Button onClick={dismiss} disabled={busy}>Cancel</Button>
         <Button onClick={() => void keep()} disabled={busy || !review} data-testid="managed-project-template-keep">Keep mine</Button>
-        <Button kind="primary" onClick={() => setPushing(true)} disabled={busy || !review?.push || unresolved.length > 0} data-testid="managed-project-template-continue">Choose agents</Button>
+        <Button kind="primary" onClick={() => setPushing(true)} disabled={busy || !current || !review?.push || unresolved.length > 0} data-testid="managed-project-template-continue">Choose agents</Button>
       </> : <>
         <Button onClick={dismiss} disabled={busy}>Cancel</Button>
-        <Button kind="primary" onClick={() => void add()} disabled={busy || !review || unresolved.length > 0 || !name.trim()} data-testid="managed-project-template-add">Add template</Button>
+        <Button kind="primary" onClick={() => void add()} disabled={busy || !current || !review || unresolved.length > 0 || !name.trim()} data-testid="managed-project-template-add">Add template</Button>
       </>}
     >
-      {!review && !error && <p className="text-[13px] text-ctp-overlay1">Reading the repository.</p>}
+      {!review && !readError && <p className="text-[13px] text-ctp-overlay1">Reading the repository.</p>}
       {review && (
         <div className="flex flex-col gap-3 text-[13px]">
           {review.description && <p className="text-ctp-subtext1">{review.description}</p>}
@@ -228,7 +232,7 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
               <h3 className="text-xs font-medium text-ctp-subtext1 mb-1">Permissions</h3>
               <ul className="flex flex-col gap-0.5 font-mono text-xs text-ctp-text">{review.permissions.map((c, i) => <li key={i}>{changeText(c)}</li>)}</ul>
               <label className="mt-1.5 flex items-center gap-2 text-xs text-ctp-text">
-                <input type="checkbox" checked={approve} onChange={(e) => setApprove(e.target.checked)} disabled={busy} data-testid="managed-project-template-approve" />
+                <input type="checkbox" checked={approve} onChange={(e) => { setApprove(e.target.checked); setCurrent(false); }} disabled={busy} data-testid="managed-project-template-approve" />
                 Include these permissions
               </label>
               <p className="mt-0.5 text-xs text-ctp-overlay1">
@@ -245,7 +249,7 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
           )}
         </div>
       )}
-      {error && <p role="alert" className="mt-2 text-xs text-ctp-error">{error}</p>}
+      {(error ?? readError) && <p role="alert" className="mt-2 text-xs text-ctp-error">{error ?? readError}</p>}
     </Modal>
   );
 }
