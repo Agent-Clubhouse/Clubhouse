@@ -49,7 +49,6 @@
     "src/main/services/goobers-address.test.ts": 2,
     "src/main/services/group-project-delete-stores.test.ts": 1,
     "src/main/services/group-project-network.sim.test.ts": 1,
-    "src/main/services/group-project-notice-ledger/pages.test.ts": 1,
     "src/main/services/group-project-outcomes.sim.test.ts": 1,
     "src/main/services/handoff-apply.git.test.ts": 7,
     "src/main/services/handoff-git-bundle.git.test.ts": 12,
