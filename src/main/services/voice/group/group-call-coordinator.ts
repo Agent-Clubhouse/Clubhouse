@@ -38,7 +38,7 @@
  *   arbiter: approvals stay taps on the host-backed card, and neither speech,
  *   transcript text nor another participant's reply can answer one.
  */
-import { isVoiceMediaOffer, type VoiceMediaOffer, type VoiceTranscriptTurn } from '../../../../shared/voice';
+import { VOICE_STANDBY_END_MINUTES, isVoiceMediaOffer, type VoiceMediaOffer, type VoiceTranscriptTurn } from '../../../../shared/voice';
 import {
   GROUP_CALL_CATCH_UP_MAX_CHARS, GROUP_CALL_DEFAULT_CAP_S, GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_MAX_PARTICIPANTS, GROUP_CALL_NOTICES_MAX,
   GROUP_CALL_SNAPSHOT_KEEPALIVE_MS, GROUP_LOCAL_HOST_ID, type GroupCallNotice,
@@ -103,8 +103,22 @@ export interface GroupAdopted {
   release: () => void;
 }
 
+/** This computer's billing meter for its own leg (the VoiceUsageMeter the 1:1 call uses). */
+export interface GroupLegMeter {
+  setMode(mode: 'active' | 'standby'): void;
+  stop(): void;
+}
+
 export interface GroupCallDeps {
   isEnabled: () => boolean;
+  /**
+   * Meter a leg billed on this computer, started now; null for a leg billed
+   * elsewhere (a paired computer meters its own). `onStandbyEnd` ends the call
+   * when the meter's standby limit passes.
+   */
+  meter?: (leg: { legId: string; hostId: string }, onStandbyEnd: () => void) => GroupLegMeter | null;
+  /** Override the quiet end (VOICE_STANDBY_END_MINUTES) (tests). */
+  quietEndMs?: number;
   /**
    * This computer's Dispatcher is on and running. When it is not, a call
    * with this computer's leg in it ends (the leg has no Dispatcher behind it,
@@ -176,6 +190,8 @@ interface Leg {
   epoch: number;
   /** The last stop of this leg's session and bridge; a rejoin waits for it. */
   stopping?: Promise<void>;
+  /** This computer's meter for it, while live. */
+  meter?: GroupLegMeter;
   /** Its latest reply's words (for choosing by topic), and whether that reply is still going. */
   reply: string;
   replyOpen: boolean;
@@ -212,6 +228,7 @@ export class GroupCallCoordinator {
   private floor = new GroupFloor(() => this.now());
   /** What the person has said in their current utterance, from the scribe leg. */
   private personText = '';
+  private quietTimer: unknown;
   private transcript: GroupTranscript;
   private startedAt = 0;
   private capS: number;
@@ -392,6 +409,7 @@ export class GroupCallCoordinator {
     this.transcript.seed(adopted.turns, primary.id, local.candidate.label);
     this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
     this.armKeepalive();
+    this.armQuiet();
     const callId = sessionId;
     const wired = await Promise.all([
       this.wire(primary, adopted.session, 1, callId, false).catch(async (): Promise<false> => { await this.finishLeg(primary, 'ended'); return false; }),
@@ -541,6 +559,7 @@ export class GroupCallCoordinator {
     this.legs = joining.map(({ leg }) => leg);
     this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
     this.armKeepalive();
+    this.armQuiet();
     // Admitted: only now may a caller take ownership of this call (and its snapshots).
     // If taking it fails, the just-admitted call ends and frees the slot before the error goes up.
     try {
@@ -642,7 +661,8 @@ export class GroupCallCoordinator {
     this.endReason = reason;
     (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
     this.clearKeepalive();
-    for (const leg of this.legs) this.clearGrace(leg);
+    this.clearQuiet();
+    for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
     // Transient by default: the call's words go with the call, at once, not after teardown.
     this.transcript.clear();
     // The slot is held until the legs have stopped and every open still in flight has settled
@@ -854,6 +874,7 @@ export class GroupCallCoordinator {
     leg.bridge = this.deps.bridge({ legId: leg.id, hostId: leg.candidate.hostId, epoch, key: `${leg.id}#${epoch}` }, gated);
     leg.phase = 'live';
     leg.wasLive = true;
+    leg.meter = this.deps.meter?.({ legId: leg.id, hostId: leg.candidate.hostId }, () => { void this.endAll('idle'); }) ?? undefined;
     this.floor.join(leg.id);
     this.notice('joined', leg);
     this.emit();
@@ -874,6 +895,9 @@ export class GroupCallCoordinator {
 
   private onLegEvent(leg: Leg, event: GroupLegEvent): void {
     if (this.state !== 'active' || leg.phase !== 'live') return;
+    // The call stays up while the person speaks or a request goes to a Dispatcher; agents talking among themselves don't keep it up.
+    if (event.type === 'speech_started' || event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person')) this.armQuiet();
+    if (event.type === 'mode') leg.meter?.setMode(event.mode);
     // Every live leg hears the person; their words are kept from one of them only (the scribe).
     const scribe = this.scribe() === leg;
     switch (event.type) {
@@ -956,6 +980,35 @@ export class GroupCallCoordinator {
     this.keepaliveTimer = (this.deps.setTimer ?? setTimeout)(tick, ms);
   }
 
+  /** With nothing from the person (and no request) for VOICE_STANDBY_END_MINUTES, the call ends as 'idle'. */
+  private armQuiet(): void {
+    if (this.state !== 'active') return;
+    this.clearQuiet();
+    this.quietTimer = (this.deps.setTimer ?? setTimeout)(() => {
+      this.quietTimer = undefined;
+      if (this.state !== 'active') return;
+      this.log(NS, 'info', 'group call ended after a quiet period');
+      void this.endAll('idle');
+    }, this.deps.quietEndMs ?? VOICE_STANDBY_END_MINUTES * 60_000);
+  }
+
+  private clearQuiet(): void {
+    if (this.quietTimer === undefined) return;
+    (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(this.quietTimer);
+    this.quietTimer = undefined;
+  }
+
+  private stopMeter(leg: Leg): void {
+    const meter = leg.meter;
+    leg.meter = undefined;
+    if (!meter) return;
+    try {
+      meter.stop();
+    } catch (err) {
+      this.log(NS, 'warn', 'group call leg meter failed to stop', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    }
+  }
+
   private clearKeepalive(): void {
     if (this.keepaliveTimer === undefined) return;
     (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(this.keepaliveTimer);
@@ -973,6 +1026,7 @@ export class GroupCallCoordinator {
     if (phase === 'paused' && this.state === 'active') {
       leg.grace = (this.deps.setTimer ?? setTimeout)(() => { void this.leaveAfterGrace(leg); }, this.deps.leaveGraceMs ?? GROUP_CALL_LEAVE_GRACE_MS);
     }
+    this.stopMeter(leg);
     const gated = leg.gated;
     const bridge = leg.bridge;
     leg.gated = undefined;

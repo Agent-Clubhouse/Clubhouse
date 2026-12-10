@@ -29,6 +29,7 @@ const END_TEXT: Record<NonNullable<GroupCallSnapshot['endReason']>, string> = {
   backend: 'The voice providers ended the call.',
   turned_off: 'Group voice calls were turned off.',
   failed: 'The call could not connect.',
+  idle: 'The call ended after a quiet spell.',
 };
 
 export interface GroupCallViewProps {

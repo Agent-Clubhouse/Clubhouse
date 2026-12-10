@@ -34,6 +34,8 @@ import { voiceInstructions } from '../voice-instructions';
 import { stopVoiceSample } from '../voice-preview';
 import { appLog } from '../../log-service';
 import { reserveVoiceCall } from '../voice-reservation';
+import { VoiceUsageMeter } from '../usage';
+import { resolveVoicePricingMode } from '../../../../shared/voice';
 import { GroupCallCoordinator, type GroupCallDeps, type GroupLegBridge } from './group-call-coordinator';
 import { isVoiceGroupCallsEnabled } from './group-call-flag';
 import { localLegSource, type GroupLegSource } from './group-leg';
@@ -173,10 +175,25 @@ function localBridge(session: VoiceBackendSession): GroupLegBridge {
   return { stop: () => bridge.stop() };
 }
 
+function localMeter(onStandbyEnd: () => void): VoiceUsageMeter {
+  const info = selectedVoiceBackend().info;
+  // Same provider, pricing and rates as a 1:1 call; the group call's quiet end replaces its Clubhouse-side inactivity end.
+  const meter = new VoiceUsageMeter(onStandbyEnd, {
+    providerId: info.id,
+    pricingMode: resolveVoicePricingMode(info),
+    activePerMin: info.activePerMin,
+    standbyPerMin: info.standbyPerMin,
+  });
+  meter.start();
+  return meter;
+}
+
 export function productionGroupCallDeps(): GroupCallDeps {
   return {
     isEnabled: isVoiceGroupCallsEnabled,
     localDispatcherAvailable: () => createDispatcherPort().available(),
+    // This computer's own leg is metered as a 1:1 call is, so its minutes count in "Voice used today".
+    meter: (leg, onStandbyEnd) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localMeter(onStandbyEnd) : null),
     sources: () => [...localSources(), ...remoteSources],
     // A paired computer's leg runs its own Dispatcher bridge there: nothing runs here for it.
     bridge: (leg, session) => (leg.hostId === LOCAL_GROUP_HOST_ID ? localBridge(session) : { stop: async (): Promise<void> => undefined }),

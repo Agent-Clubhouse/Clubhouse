@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   backend: null as unknown,
   bridgeOptions: [] as unknown[],
   stopSample: vi.fn(async () => undefined),
+  meters: [] as Array<{ deps: Record<string, unknown>; started: number; stopped: number; modes: string[]; onIdle: () => void }>,
 }));
 
 vi.mock('./group-call-flag', () => ({ isVoiceGroupCallsEnabled: () => h.enabled }));
@@ -37,6 +38,15 @@ vi.mock('../voice-backends', () => ({
 }));
 vi.mock('../voice-busy', () => ({ isOtherVoiceBusy: () => h.otherBusy }));
 vi.mock('../voice-preview', () => ({ stopVoiceSample: h.stopSample }));
+vi.mock('../usage', () => ({
+  VoiceUsageMeter: class {
+    readonly rec: { deps: Record<string, unknown>; started: number; stopped: number; modes: string[]; onIdle: () => void };
+    constructor(onIdle: () => void, deps: Record<string, unknown>) { this.rec = { deps, started: 0, stopped: 0, modes: [], onIdle }; h.meters.push(this.rec); }
+    start(): void { this.rec.started++; }
+    stop(): void { this.rec.stopped++; }
+    setMode(mode: string): void { this.rec.modes.push(mode); }
+  },
+}));
 vi.mock('../voice-reservation', () => ({
   reserveVoiceCall: () => {
     if (h.reserved) return null;
@@ -159,5 +169,27 @@ describe('review of #5345: admission drains first', () => {
     expect(result.legs.every((l) => l.failed)).toBe(true);
     expect(backend.sessions).toHaveLength(0);
     expect(h.reserved).toBe(false);
+  });
+});
+
+describe('review of #5405, item 1: a group call is metered and ends when quiet', () => {
+  it('meters this computer\'s own leg like a 1:1 call (its provider and rates), and stops the meter when the call ends', async () => {
+    h.meters.length = 0;
+    await start();
+    expect(h.meters).toHaveLength(1);
+    expect(h.meters[0]).toMatchObject({ started: 1, stopped: 0 });
+    expect(h.meters[0].deps).toMatchObject({ providerId: backend.info.id });
+    backend.last.emit({ type: 'mode', mode: 'standby' });
+    expect(h.meters[0].modes).toEqual(['standby']);
+    await groupCallCoordinator().endAll();
+    expect(h.meters[0].stopped).toBe(1);
+  });
+
+  it('the meter\'s standby end ends the call as idle', async () => {
+    h.meters.length = 0;
+    await start();
+    h.meters[0].onIdle();
+    await vi.waitFor(() => expect(groupCallCoordinator().snapshot()).toMatchObject({ state: 'ended', endReason: 'idle' }));
+    expect(backend.last.isClosed).toBe(true);
   });
 });

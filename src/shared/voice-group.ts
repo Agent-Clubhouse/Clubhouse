@@ -76,7 +76,8 @@ export function groupPeerMachine(hostId: string): string | null {
 export type GroupParticipantStatus = 'connecting' | 'listening' | 'waiting' | 'speaking' | 'muted' | 'paused' | 'left' | 'ended';
 
 /** Why a group call, or one of its legs, ended. */
-export type GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed';
+/** 'idle': nothing from the person (and no request) for VOICE_STANDBY_END_MINUTES, or this computer's leg stayed in standby that long. Contract delta 3. */
+export type GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | 'idle';
 
 /** One Dispatcher a person may add to a group call: a host and its own configured voice backend. */
 export interface GroupCallCandidate {

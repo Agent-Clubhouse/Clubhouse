@@ -520,3 +520,48 @@ describe('all hear: every live leg gets the microphone, one is heard (1b)', () =
     expect(heard('fine')).toBe(true);
   });
 });
+
+describe('review of #5405, item 1: the call ends after a quiet period (contract delta 3)', () => {
+  const QUIET = 5 * 60_000;
+  async function inCall() {
+    const t = setup();
+    const one = await t.startOneToOne();
+    await t.call.add(t.call.prepareAdd(PEER).id, fakeOffer('peer'));
+    const quiet = () => t.timers.filter((x) => !x.cleared && x.ms === QUIET);
+    return { t, one, quiet };
+  }
+
+  it('ends as idle with nothing from the person for VOICE_STANDBY_END_MINUTES', async () => {
+    const { t, one, quiet } = await inCall();
+    expect(quiet()).toHaveLength(1);
+    t.fire(QUIET);
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'idle' });
+    expect(one.isClosed).toBe(true);
+    expect(t.remote.stops).toEqual(['vb_1']);
+  });
+
+  it('the person speaking (on any leg) or a request resets it; agents talking among themselves do not', async () => {
+    const { t, one, quiet } = await inCall();
+    const first = quiet()[0];
+    // Agent voice words alone, the remote leg's included, keep the same timer running.
+    one.emit({ type: 'transcript', speaker: 'voice', delta: 'agent chatter' });
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'voice', delta: 'more chatter' });
+    expect(quiet()).toEqual([first]);
+    one.emit({ type: 'speech_started' });
+    expect(first.cleared).toBe(true);
+    const second = quiet()[0];
+    t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: 'hello' });
+    expect(second.cleared).toBe(true);
+    const third = quiet()[0];
+    one.emit({ type: 'delegation', id: 'd1' });
+    expect(third.cleared).toBe(true);
+    expect(quiet()).toHaveLength(1);
+  });
+
+  it('stops with the call', async () => {
+    const { t, quiet } = await inCall();
+    await t.call.endAll();
+    expect(quiet()).toHaveLength(0);
+  });
+});

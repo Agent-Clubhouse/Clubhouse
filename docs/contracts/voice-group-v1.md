@@ -1,6 +1,6 @@
 # Group voice calls, contract v1 (#5189)
 
-Status: AGREED v1 (2026-12-09; draft 1 plus clarifications §9, plus delta 2 in §11). Owner of the shapes: `src/shared/voice-group.ts`.
+Status: AGREED v1 (2026-12-09; draft 1 plus clarifications §9, plus deltas 2 and 3 in §11 and §12). Owner of the shapes: `src/shared/voice-group.ts`.
 Experimental, behind `voiceGroupCalls` (and `voiceDispatcher`) on every computer
 that takes part.
 
@@ -325,4 +325,25 @@ Floor rules (primary only):
 Also in 1b: the call ends (`endReason: 'turned_off'`) when the primary's own
 Dispatcher is turned off or its chat stops, while the primary's own leg is
 in the call, however the call was started (desktop or phone).
+
+## 12. Delta 3: a quiet call ends, and group time is metered (agreed 2026-12-10)
+
+Shape (additive; `GROUP_CALL_CONTRACT_VERSION` stays 1):
+
+```ts
+GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | 'idle'
+```
+
+- `'idle'`: the call ended after `VOICE_STANDBY_END_MINUTES` (5) with nothing
+  from the person and no request to a Dispatcher, or after the primary's own
+  leg stayed in provider standby that long. Clients show it like the 1:1
+  call's idle end. An older client shows it as a generic end.
+- What keeps the call up (primary only): the person's speech on ANY leg
+  (speech start, or the person's transcribed words) and a delegation to a
+  Dispatcher. Agents' own words do not, so agents talking among themselves
+  can't keep a call alive.
+- Metering: the primary meters its own leg as it meters a 1:1 call (provider,
+  pricing mode, rates). That leg's minutes count in "Voice used today". A
+  paired computer meters the leg it runs, in its broker, as for a paired 1:1
+  call.
 
