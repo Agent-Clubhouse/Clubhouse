@@ -5,6 +5,7 @@
  * the phone broker).
  */
 import type { VoiceTranscriptTurn } from '../../../shared/voice';
+import type { GroupCallEndReason } from '../../../shared/voice-group';
 import type { VoiceBackendSession } from './backend';
 
 /** A live 1:1 call handed over: its session, its words so far (redacted), and the voice slot it held. */
@@ -14,7 +15,8 @@ export interface VoiceSessionHandover {
   turns: VoiceTranscriptTurn[];
   /** The Dispatcher's call background the 1:1 call was started with ('' when none): its new instructions keep it. */
   background: string;
-  release: () => void;
+  /** The group call it became ended, and why ('cap': its time limit). */
+  release: (reason?: GroupCallEndReason) => void;
 }
 
 export interface VoiceHandoverSource {

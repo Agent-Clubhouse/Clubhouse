@@ -1249,9 +1249,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       turns,
       // A phone call starts with no Dispatcher call background.
       background: '',
-      // The group call ended: so does the phone's call, after the group's last snapshot has gone out. At the
-      // call's 30 minutes (the group call's cap was shortened to them) that is its lifetime cap.
-      release: () => { queueMicrotask(() => { void end(call, now() >= call.deadline ? 'lifetime_cap' : 'hangup'); }); },
+      // The group call ended: so does the phone's call, after the group's last snapshot has gone out. Its cap
+      // (shortened to the call's 30 minutes) is the call's lifetime cap, as the group call says, to the second.
+      release: (reason) => { queueMicrotask(() => { void end(call, reason === 'cap' ? 'lifetime_cap' : 'hangup'); }); },
     };
   }
 
@@ -1265,10 +1265,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     handOver,
   });
 
-  /** The group call this handed-over call is in, ended. */
+  /** The group call this handed-over call is in, ended: one already ending is waited for, never skipped. */
   async function endGroupOf(call: Call): Promise<void> {
     const group = deps.group?.() ?? null;
-    if (!group || !activeGroupOf(call, group)) return;
+    if (!group || !call.handedOver || group.snapshot()?.callId !== call.id) return;
     await group.endAll().catch((err: unknown) => {
       // telemetry-exempt: logged by kind; the coordinator's own teardown bound still frees voice.
       log(NS, 'warn', 'Group call did not end with the phone call', { meta: { kind: err instanceof Error ? err.name : typeof err } });
