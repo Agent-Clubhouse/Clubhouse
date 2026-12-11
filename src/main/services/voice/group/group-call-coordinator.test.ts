@@ -65,6 +65,25 @@ const status = (t: ReturnType<typeof setup>) => Object.fromEntries(t.last().part
 
 beforeEach(() => { log.mockClear(); });
 
+describe('#5639: each participant names its Dispatcher, for its picture', () => {
+  it('carries the agent id its host gave, and none for a host that gave none', async () => {
+    const azure = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live', { supportsAnnounce: false }));
+    const gpt = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
+    const t = setup({
+      sources: () => [
+        localLegSource(azure, { hostId: 'desk', label: 'Atlas', instructions: () => '', voice: () => 'azure-voice-live-voice-b', agentId: () => 'chat-a' }),
+        localLegSource(gpt, { hostId: 'laptop', label: 'Nova', instructions: () => '', voice: () => 'gpt-live-voice-a' }),
+      ],
+    });
+    const consent = t.call.prepare(['desk', 'laptop']);
+    expect(consent.participants.map((p) => p.agentId)).toEqual(['chat-a', undefined]);
+    await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') });
+    const [atlas, nova] = t.last().participants;
+    expect(atlas.agentId).toBe('chat-a');
+    expect(nova).not.toHaveProperty('agentId');
+  });
+});
+
 describe('the toggle', () => {
   it('off: no candidates, nothing prepares or starts, and no session is made', async () => {
     const t = setup();
