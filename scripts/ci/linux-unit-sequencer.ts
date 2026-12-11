@@ -13,7 +13,11 @@ const destinations: Record<string, number> = {
 export default class LinuxUnitSequencer extends BaseSequencer {
   async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const normal = await super.shard(files);
-    const index = this.ctx.config.shard!.index;
+    const { index, count } = this.ctx.config.shard!;
+    // These measured moves only apply to the four-shard Linux topology.
+    if (count !== 4 || Object.values(destinations).some(target => target > count)) {
+      return normal;
+    }
     const destination = (file: TestSpecification) =>
       destinations[relative(this.ctx.config.root, file.moduleId).replaceAll('\\', '/')];
     return [
