@@ -523,3 +523,26 @@ No shape change; `GROUP_CALL_CONTRACT_VERSION` stays 1.
   the only use of `'cap'` left.
 - The desktop shows no cap: the confirmation no longer says when the call
   ends, and the call screen has only the one call timer, which counts up.
+
+## 15. Delta 6: a pick lets the current turn finish (#5647)
+
+No shape change. This is the primary's floor only, so phones and paired
+computers need nothing new.
+
+- The person picking who answers next (`control: address`, the desktop's
+  Answer next or Let speak) while another participant is speaking no
+  longer stops that participant. `addressedId` moves at once, and
+  `audibleId` stays on the speaker until its turn drains.
+- Then the floor goes to the picked participant: its held replies first,
+  ahead of any new reply from the one that was speaking.
+- A turn still going `GROUP_FLOOR_HANDOFF_GRACE_MS` (8 s) after the pick is
+  cut. The primary arms a timer for this, so an answer that has already
+  been fully generated is cut too.
+  - The grace counts from the first pick; picking again never extends it.
+  - The hand-off ends without a cut when the speaker's turn drains, when
+    the person speaks or uses Interrupt, when the speaker is picked back,
+    when the picked participant is muted or leaves, or when the call ends.
+- Unchanged: the person speaking, Interrupt, muting or removing still stop
+  a voice at once.
+- Design: docs/voice-group-turn-taking.md, D1. The client-side fade on a
+  cut is not part of this delta.
