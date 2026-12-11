@@ -95,15 +95,31 @@ describe('FileViewer', () => {
     await act(async () => release('RETIRED-OLD-HOST-CONTENT'));
     expect(updateSavedContent).not.toHaveBeenCalled();
   });
-  it.each(['dir/hello.ts', 'dir\\hello.ts'])('passes local callback path %s through byte-for-byte without prefix normalization', async file => {
+  it.each([
+    ['a POSIX path', '/project', '/project/dir/hello.ts', 'dir/hello.ts', 'modified'],
+    ['a Windows path', 'C:\\project', 'C:\\project\\dir\\hello.ts', 'dir\\hello.ts', 'modified'],
+    ['a file replaced by rename', '/project', '/project/dir/hello.ts', 'dir/hello.ts', 'created'],
+    ['a relative path', '/project', 'dir/hello.ts', 'dir/hello.ts', 'modified'],
+  ] as const)('reloads an open local file changed on disk: %s', async (_name, projectPath, eventPath, tabPath, type) => {
+    const api = createViewerAPI(); api.context.projectPath = projectPath;
+    let callback!: Parameters<typeof api.files.watch>[1];
+    api.files.watch = vi.fn((_glob, listener) => { callback = listener; return { dispose() {} }; });
+    render(<FileViewer api={api} />); selectFile(tabPath); await waitFor(() => expect(lastOnSave).not.toBeNull());
+    const { updateSavedContent } = await import('./MonacoEditor'); vi.mocked(updateSavedContent).mockClear();
+    vi.mocked(api.files.readFile).mockResolvedValue('CHANGED ON DISK');
+    await act(async () => { callback([{ type, path: eventPath }]); });
+    expect(api.files.stat).toHaveBeenLastCalledWith(tabPath);
+    expect(updateSavedContent).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(tabPath), 'CHANGED ON DISK');
+  });
+  it.each([
+    ['a sibling folder with the same prefix', { type: 'modified', path: '/project-other/dir/hello.ts' }],
+    ['a deletion', { type: 'deleted', path: '/project/dir/hello.ts' }],
+  ] as const)('leaves the open file alone for %s', async (_name, event) => {
     const api = createViewerAPI(); let callback!: Parameters<typeof api.files.watch>[1];
     api.files.watch = vi.fn((_glob, listener) => { callback = listener; return { dispose() {} }; });
-    render(<FileViewer api={api} />); selectFile(file); await waitFor(() => expect(lastOnSave).not.toBeNull());
+    render(<FileViewer api={api} />); selectFile('dir/hello.ts'); await waitFor(() => expect(lastOnSave).not.toBeNull());
     vi.mocked(api.files.stat).mockClear();
-    await act(async () => { callback([{ type: 'modified', path: file }]); });
-    expect(api.files.stat).toHaveBeenCalledExactlyOnceWith(file);
-    vi.mocked(api.files.stat).mockClear();
-    await act(async () => { callback([{ type: 'modified', path: `/project/${file}` }]); });
+    await act(async () => { callback([event]); });
     expect(api.files.stat).not.toHaveBeenCalled();
   });
   it('shows truthful paused/retry feedback for a remote API without an admitted watch factory', async () => {
