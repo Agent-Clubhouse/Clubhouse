@@ -796,3 +796,15 @@ it('review: a cold source manifest request does not recover an unrelated incomin
   expect(recovery).toHaveBeenCalledOnce();
   recovery.mockRestore();
 });
+
+it('admits a new offer when 512 old finished records were never acknowledged (#4430)', async () => {
+  const from = localHandoffAgent('sender'), to = { machine: state.peer, agentId: 'remote-receiver' };
+  const at = Date.now() - 31 * 24 * 60 * 60_000;
+  const records = Array.from({ length: 512 }, () => parseHandoff({ ...offer(), to, schemaVersion: 1, id: randomUUID(), from, createdAt: at, updatedAt: at, version: 2,
+    state: 'declined', history: [{ operationId: randomUUID(), at, by: { kind: 'agent', address: from }, state: 'offered' },
+      { operationId: randomUUID(), at, by: { kind: 'agent', address: to }, state: 'declined' }] }));
+  fs.writeFileSync(path.join(state.dir, 'handoffs.json'), JSON.stringify({ schemaVersion: 1, records }));
+  expect(handoffHost().store.list()).toHaveLength(512);
+  expect((await handoffHost().coordinator.offer(offer(), from)).state).toBe('offered');
+  expect(handoffHost().store.list()).toHaveLength(1);
+});
