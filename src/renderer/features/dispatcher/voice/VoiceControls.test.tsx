@@ -540,7 +540,7 @@ describe('the call pill (#5158)', () => {
     const indicator = within(ring).getByTestId('cosmic-indicator');
     expect(indicator).toHaveAttribute('data-state', 'listen');
     // Hidden from assistive tech: the pill owns the call's announcements.
-    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent(/^Voice call: listening\.$/);
+    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent(/^Voice call: listening$/);
     expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 waiting');
   });
 
