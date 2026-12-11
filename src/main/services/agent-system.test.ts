@@ -2199,6 +2199,28 @@ describe('agent-system', () => {
     });
 
     describe('waitForExit (restart with resume)', () => {
+      it.each([true, false])('waits for a cancelled chat start’s capture only with waitForExit=%s (#5731)', async waitForExit => {
+        const id = 'cancelled-chat-start';
+        let release!: () => void;
+        const write = new Promise<void>(resolve => { release = resolve; });
+        mockCancelChatStart.mockImplementationOnce(async () => {
+          trackSessionCapture(id, write);
+          return true;
+        });
+        let settled = false;
+        const killed = killAgent(id, '/project', undefined, 'user', { waitForExit }).then(() => { settled = true; });
+        try {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(settled).toBe(!waitForExit);
+          expect(mockPtyGracefulKill).not.toHaveBeenCalled();
+        } finally {
+          release();
+          await killed;
+          await sessionCaptureFor(id);
+        }
+        expect(settled).toBe(true);
+      });
+
       async function spawnDurable() {
         await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', resume: true, sessionId: 'sess-1' });
         return mockPtySpawn.mock.calls[0][5] as (id: string, code: number, buffer?: string, killed?: boolean) => void;

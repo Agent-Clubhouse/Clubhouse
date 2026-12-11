@@ -1646,7 +1646,7 @@ describe('overlapping chat starts (#2087)', () => {
     await getAgentRuntime('agent-1')?.stop();
   });
 
-  it('a kill during the driver probe untracks the agent and starts nothing', async () => {
+  it('a kill during the driver probe tracks the sleep write and immediately publishes the same exit (#5731)', async () => {
     const driver = new FakeChatDriver();
     let finishProbe!: () => void;
     vi.spyOn(driver, 'probe').mockImplementation(() => new Promise((resolve) => {
@@ -1657,16 +1657,27 @@ describe('overlapping chat starts (#2087)', () => {
     const started = tryStartChatAgent(params, provider, undefined, null);
     await vi.waitFor(() => expect(finishProbe).toBeDefined());
 
+    await whenSessionCapturesSettled();
+    let finishWrite!: () => void;
+    const write = new Promise<void>(resolve => { finishWrite = resolve; });
+    agentConfig.updateDurableConfig.mockReturnValueOnce(write);
     noteKillRequest('agent-1', { trigger: 'user' });
-    expect(await cancelChatStart('agent-1')).toBe(true);
+    try {
+      expect(await cancelChatStart('agent-1')).toBe(true);
+      expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-1', 0);
+      expect(agentConfig.updateDurableConfig).toHaveBeenCalledWith('/p', 'agent-1', { lastSleep: { reason: 'user', at: expect.any(String) } });
+      expect(sessionCaptureFor('agent-1')).toBeDefined();
+    } finally {
+      finishWrite();
+      finishProbe();
+      await whenSessionCapturesSettled();
+    }
     expect(untrackAgent).toHaveBeenCalledWith('agent-1');
-    expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-1', 0);
     // The reason goes out before the exit, so the renderer shows Sleeping, not "couldn't start" (#2127).
     const reasonAt = vi.mocked(broadcastToAllWindows).mock.invocationCallOrder[
       vi.mocked(broadcastToAllWindows).mock.calls.findIndex((c) => c[0] === IPC.AGENT.AGENT_SLEEP_REASON)];
     expect(vi.mocked(broadcastToAllWindows)).toHaveBeenCalledWith(IPC.AGENT.AGENT_SLEEP_REASON, 'agent-1', expect.objectContaining({ reason: 'user' }));
     expect(reasonAt).toBeLessThan(exitBroadcast.broadcastAgentExit.mock.invocationCallOrder.at(-1)!);
-    finishProbe();
     expect(await started).toBe('cancelled');
     expect(start).not.toHaveBeenCalled();
     expect(fallbackNotices()).toEqual([]);
