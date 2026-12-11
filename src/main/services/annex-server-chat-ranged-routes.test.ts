@@ -15,7 +15,6 @@ import { suiteTls } from './__fixtures__/annex-server-parent-mocks';
 import { app } from 'electron';
 import fs from 'fs';
 import path from 'path';
-import type { Project } from '../../shared/types';
 import { CHAT_CONTRACT_VERSION, MINIMAL_CHAT_CAPABILITIES, type ChatEvent, type ChatEventDataMap, type ChatEventType } from '../../shared/chat';
 import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
@@ -140,7 +139,7 @@ describe('phone chat routes over ranged transcript reads (#4449)', () => {
     expect(saved.find((r) => r.path === '/chat')!.status).toBe(200);
     expect(JSON.parse(saved.at(-2)!.body).sessionId).toBeNull();
     await expect(JSON.stringify(withoutEpoch(saved), null, 1)).toMatchFileSnapshot('./__snapshots__/annex-server-chat-ranged-routes.saved.json');
-  }, 30_000);
+  }, 30_000); // pairs over TLS, then sends about twenty requests in turn
 
   it('answers a live chat\'s pages and full events with the same bytes as its whole read', async () => {
     const { port, token } = await startAndPair();
@@ -165,5 +164,5 @@ describe('phone chat routes over ranged transcript reads (#4449)', () => {
     expect(first.pendingQuestions).toHaveLength(1);
     expect(JSON.stringify(first.pendingQuestions)).toContain('q-open');
     await expect(JSON.stringify(withoutEpoch(whole), null, 1)).toMatchFileSnapshot('./__snapshots__/annex-server-chat-ranged-routes.live.json');
-  }, 30_000);
+  }, 30_000); // pairs over TLS, then sends about twenty requests in turn
 });
