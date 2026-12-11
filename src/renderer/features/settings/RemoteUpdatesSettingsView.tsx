@@ -151,7 +151,7 @@ export function RemoteUpdatesSettingsView({
               setPending(false);
               void remoteCommandOrPending<AppUpdateStatus>(satelliteId, { type: 'app.update.check' })
                 .then((answer) => {
-                  if (answer.pending) { setPending(true); return; } // Still running there: its status events say how it ends.
+                  if (!('value' in answer)) { setPending(true); return; } // Still running there: its status events say how it ends.
                   setUpdate(answer.value);
                   setCheck('done');
                 })
