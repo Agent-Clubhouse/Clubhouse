@@ -350,7 +350,7 @@ export class HandoffCoordinator {
   private async prune(): Promise<void> {
     const now = (this.options.now ?? Date.now)();
     // A peer can deliver a result days late. Older stores have only the history time.
-    const finishedAt = (record: Handoff) => this.options.store.terminalAt?.(record.id) ?? record.updatedAt;
+    const finishedAt = (record: Handoff) => this.options.store.terminalAt?.(record) ?? record.updatedAt;
     const abandoned = new Set(this.options.store.list().filter((record) => {
       if (!isTerminalHandoff(record.state) || record.from.machine === record.to.machine) return false;
       const sending = record.from.machine === this.options.machine;
