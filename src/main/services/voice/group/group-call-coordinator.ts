@@ -124,7 +124,7 @@ function capWithin(capS: number | null, upgradable: GroupUpgradable): number | n
   return Math.min(capS ?? Infinity, Math.floor(left));
 }
 
-/** A limit as the wire carries it: the placeholder when there is none (contract §13). */
+/** A limit as the wire carries it: the placeholder when there is none (contract §14). */
 const wireCap = (capS: number | null): number => capS ?? GROUP_CALL_NO_CAP_S;
 
 /** The 1:1 call's session, taken over by the group call. */
@@ -964,6 +964,7 @@ export class GroupCallCoordinator {
         primary: leg.primary,
         // Every live leg hears the person, a muted one too; only the floor holder is heard.
         hearsMic: this.state === 'active' && leg.phase === 'live',
+        ...(leg.candidate.agentId && { agentId: leg.candidate.agentId }),
       })),
       addressedId: this.state === 'active' ? this.floor.addressed : null,
       audibleId: this.state === 'active' ? this.floor.audible : null,

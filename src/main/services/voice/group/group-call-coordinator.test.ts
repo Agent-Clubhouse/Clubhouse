@@ -66,6 +66,25 @@ const status = (t: ReturnType<typeof setup>) => Object.fromEntries(t.last().part
 
 beforeEach(() => { log.mockClear(); });
 
+describe('#5639: each participant names its Dispatcher, for its picture', () => {
+  it('carries the agent id its host gave, and none for a host that gave none', async () => {
+    const azure = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live', { supportsAnnounce: false }));
+    const gpt = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
+    const t = setup({
+      sources: () => [
+        localLegSource(azure, { hostId: 'desk', label: 'Atlas', instructions: () => '', voice: () => 'azure-voice-live-voice-b', agentId: () => 'chat-a' }),
+        localLegSource(gpt, { hostId: 'laptop', label: 'Nova', instructions: () => '', voice: () => 'gpt-live-voice-a' }),
+      ],
+    });
+    const consent = t.call.prepare(['desk', 'laptop']);
+    expect(consent.participants.map((p) => p.agentId)).toEqual(['chat-a', undefined]);
+    await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') });
+    const [atlas, nova] = t.last().participants;
+    expect(atlas.agentId).toBe('chat-a');
+    expect(nova).not.toHaveProperty('agentId');
+  });
+});
+
 describe('the toggle', () => {
   it('off: no candidates, nothing prepares or starts, and no session is made', async () => {
     const t = setup();
@@ -248,6 +267,24 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
     expect(t.last().audibleId).toBe(b);
     expect(a).not.toBe(b);
+  });
+
+  it('#5647: when the cut speaker no longer has a leg, the grace still passes the floor on to the picked one', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    expect(grace).toHaveLength(1);
+    // The floor still names Atlas as the speaker, but no leg holds it any more.
+    const legs = (t.call as unknown as { legs: Array<{ id: string }> }).legs;
+    legs.splice(legs.findIndex((l) => l.id === a), 1);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last().audibleId).toBe(b);
   });
 
   it('#5647: the grace timer is cleared when the turn ends in time, when the person speaks, and when the call ends', async () => {

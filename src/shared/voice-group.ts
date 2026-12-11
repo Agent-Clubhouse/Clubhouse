@@ -21,7 +21,7 @@ export const GROUP_CALL_MAX_PARTICIPANTS = 2;
  * the usage meter stay. Only a phone call's 1:1 lifetime (voice-broker-v1)
  * still ends one, as 'cap'. With no limit, `capS` and `remainingS` carry this
  * placeholder: a long time, never 0 (which could read as expired), and it
- * never counts down. Clients don't show it. Contract §13.
+ * never counts down. Clients don't show it. Contract §14.
  */
 export const GROUP_CALL_NO_CAP_S = 24 * 60 * 60;
 
@@ -107,6 +107,12 @@ export interface GroupCallCandidate {
   phoneJoinable: boolean;
   /** The computer's name, for a paired computer's Dispatcher. Absent for this computer's own. */
   computerLabel?: string;
+  /**
+   * The Dispatcher's chat agent id on its own host (#5639), for its picture:
+   * that host's snapshot `agentIcons[agentId]` or its
+   * `GET /api/v1/icons/agent/{agentId}`. Optional: absent from older hosts.
+   */
+  agentId?: string;
 }
 
 /** Why a host can't be added now. Fixed codes; the renderer words them. */
@@ -171,6 +177,14 @@ export interface GroupParticipantView {
    * heard). False while connecting, paused, left or ended. Contract delta 2.
    */
   hearsMic: boolean;
+  /**
+   * The Dispatcher's chat agent id on its own host (`hostId`), for its
+   * picture (#5639): this computer's snapshot `dispatcher.agent.id` for
+   * 'this-computer'; for a 'peer:' host, the id in that computer's snapshot and
+   * icon route. Optional and additive: absent when the host didn't say. With
+   * none, or no picture there, the initials show.
+   */
+  agentId?: string;
 }
 
 export interface GroupTranscriptEntryView {

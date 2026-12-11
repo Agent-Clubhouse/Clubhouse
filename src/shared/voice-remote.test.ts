@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   REMOTE_VOICE_END_REASONS, REMOTE_VOICE_LOCAL_CODES, REMOTE_VOICE_REFUSAL_CODES, isRemoteVoiceStartRequest, isRemoteVoiceStartResult,
-  parseRemoteVoiceEvent, remoteVoiceEndedMessage, remoteVoiceErrorMessage, remoteVoiceSessionPath, remoteVoiceWhyNot,
+  groupAvailabilityFromCatalog, parseRemoteVoiceEvent, remoteVoiceEndedMessage, remoteVoiceErrorMessage, remoteVoiceSessionPath, remoteVoiceWhyNot,
 } from './voice-remote';
 
 const PEER = { name: 'Tael', computer: 'Mac Mini' };
@@ -107,5 +107,22 @@ describe('remote voice wire shapes', () => {
     expect(remoteVoiceWhyNot(azureHost, PEER, 2)).toEqual([
       "Mac Mini's voice provider can't take calls from paired devices.",
     ]);
+  });
+});
+
+describe('#5639: the group block\'s Dispatcher agent id', () => {
+  const block = (extra: Record<string, unknown> = {}) => ({ availability: { group: {
+    version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'GPT-Live Inc.',
+    voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false, ...extra,
+  } } });
+
+  it('keeps a plain id', () => {
+    expect(groupAvailabilityFromCatalog(block({ agentId: 'durable_17_abc' }))?.agentId).toBe('durable_17_abc');
+  });
+
+  it.each([['absent (an older host)', undefined], ['not a string', 7], ['not a plain id', '../x'], ['too long', 'a'.repeat(129)]])('drops it when %s, and keeps the block', (_name, agentId) => {
+    const read = groupAvailabilityFromCatalog(block(agentId === undefined ? {} : { agentId }));
+    expect(read).not.toBeNull();
+    expect(read).not.toHaveProperty('agentId');
   });
 });

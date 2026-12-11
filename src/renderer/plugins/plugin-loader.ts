@@ -1044,8 +1044,15 @@ export function getActiveContext(pluginId: string, projectId?: string): PluginCo
  * plugin settings across the reload.
  *
  * Built-in plugins cannot be hot-reloaded.
+ *
+ * With `restoreActiveOnly`, only the contexts running now come back. If one of
+ * them fails, the whole plugin is left stopped and `errored`, without throwing.
  */
-export async function hotReloadPlugin(pluginId: string, fence?: PluginEffectFence): Promise<void> {
+export async function hotReloadPlugin(
+  pluginId: string,
+  fence?: PluginEffectFence,
+  opts?: { restoreActiveOnly?: boolean },
+): Promise<void> {
   await checkPluginEffect(fence);
   const store = usePluginStore.getState();
   const entry = store.plugins[pluginId];
@@ -1079,9 +1086,12 @@ export async function hotReloadPlugin(pluginId: string, fence?: PluginEffectFenc
   const activeKeys = [...activeContexts.keys()].filter(
     (key) => key === pluginId || key.startsWith(`${pluginId}:`)
   );
-  for (const key of activeKeys) {
-    const ctx = activeContexts.get(key);
-    await deactivatePlugin(pluginId, ctx?.projectId, fence);
+  const wasActive = activeKeys.map((key) => {
+    const ctx = activeContexts.get(key)!;
+    return { projectId: ctx.projectId, projectPath: ctx.projectPath };
+  });
+  for (const { projectId } of wasActive) {
+    await deactivatePlugin(pluginId, projectId, fence);
   }
 
   // If the plugin had no active contexts, ensure module cleanup
@@ -1160,6 +1170,22 @@ export async function hotReloadPlugin(pluginId: string, fence?: PluginEffectFenc
     await fence.refreshManifest();
   } else await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
   await checkPluginEffect(fence);
+
+  if (opts?.restoreActiveOnly) {
+    for (const { projectId, projectPath } of wasActive) {
+      // The new manifest may no longer have this scope.
+      if (validation.manifest.scope === (projectId ? 'app' : 'project')) continue;
+      await activatePlugin(pluginId, projectId, projectPath, fence);
+      const after = usePluginStore.getState().plugins[pluginId];
+      if (after?.status !== 'errored') continue;
+      // Also cancels the retry for each context, so none comes back on its own.
+      for (const context of wasActive) await deactivatePlugin(pluginId, context.projectId, fence);
+      store.removePluginModule(pluginId);
+      store.setPluginStatus(pluginId, 'errored', after.error);
+      return;
+    }
+    return;
+  }
 
   // 6. Re-activate in all enabled scopes. We use the snapshotted enabled
   //    state rather than just activeContexts, so project-scoped contexts
@@ -1314,6 +1340,8 @@ export interface RefreshResult {
   activated: string[];
   /** Plugin IDs whose API version is no longer supported. */
   incompatible: string[];
+  /** Plugin IDs that were running and could not be reloaded; they are now stopped. */
+  failed?: string[];
 }
 
 /**
@@ -1331,10 +1359,15 @@ export interface RefreshResult {
  * Plugins whose API version is no longer supported are flagged as
  * incompatible with an explicit error message rather than silently
  * dropped.
+ *
+ * With `reloadActive`, running local (sideloaded) plugins are also restarted so
+ * their code is imported again (#1679). Only the "Reload Local Plugins" button
+ * asks for this; the other callers must not restart anything.
  */
 export async function refreshCommunityPlugins(opts?: {
   activeProjectId?: string;
   activeProjectPath?: string;
+  reloadActive?: boolean;
 }): Promise<RefreshResult> {
   const store = usePluginStore.getState();
   const result: RefreshResult = { discovered: [], refreshed: [], activated: [], incompatible: [] };
@@ -1351,9 +1384,34 @@ export async function refreshCommunityPlugins(opts?: {
     const validation = validateManifest(rawManifest);
     const existing = store.plugins[id];
 
+    // Runs before the manifest is re-registered below: hotReloadPlugin reads the
+    // new one from disk itself and checks it against the one registered now.
+    // Packs have no code to import.
+    if (opts?.reloadActive && source === 'community' && existing?.source === 'community'
+      && existing.manifest.kind !== 'pack' && hasActiveContext(id)) {
+      try {
+        await hotReloadPlugin(id, undefined, { restoreActiveOnly: true });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        rendererLog('core:plugins', 'error', `Failed to reload plugin "${id}"`, {
+          meta: { pluginId: id, error: message },
+        });
+        usePluginStore.getState().setPluginStatus(id, 'errored', `Reload failed: ${message}`);
+      }
+      const status = usePluginStore.getState().plugins[id]?.status;
+      if (status === 'errored') {
+        (result.failed ??= []).push(id);
+        continue;
+      }
+      if (status === 'pending-approval') {
+        result.refreshed.push(id);
+        continue;
+      }
+    }
+
     if (validation.valid && validation.manifest) {
       // Preserve activated status for plugins that are already running
-      const isActive = existing?.status === 'activated';
+      const isActive = usePluginStore.getState().plugins[id]?.status === 'activated';
       store.registerPlugin(validation.manifest, source, pluginPath, isActive ? 'activated' : 'registered');
       window.clubhouse.plugin.refreshManifestFromDisk(validation.manifest.id);
 
@@ -1433,13 +1491,17 @@ export async function refreshCommunityPlugins(opts?: {
     }
   }
 
-  if (result.discovered.length || result.activated.length || result.incompatible.length) {
+  if (result.discovered.length || result.activated.length || result.incompatible.length || result.failed) {
     rendererLog('core:plugins', 'info', 'Community plugins refreshed', {
       meta: { ...result },
     });
   }
 
   return result;
+}
+
+function hasActiveContext(pluginId: string): boolean {
+  return [...activeContexts.keys()].some((key) => key === pluginId || key.startsWith(`${pluginId}:`));
 }
 
 /** @internal — only for tests */

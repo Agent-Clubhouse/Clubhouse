@@ -93,6 +93,7 @@ export function remoteCandidate(machine: string, computerLabel: string, group: V
     requiresDataChannel: group.requiresDataChannel,
     phoneJoinable: !group.requiresDataChannel,
     ...(computerLabel && { computerLabel }),
+    ...(group.agentId && { agentId: group.agentId }),
   };
 }
 
