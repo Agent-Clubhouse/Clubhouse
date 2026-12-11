@@ -7,7 +7,8 @@ import MinimizerPlugin from 'minimizer-webpack-plugin';
 export function createAsciiOptimization(): Configuration['optimization'] {
   return {
     minimizer: [new MinimizerPlugin({
-      terserOptions: { format: { ascii_only: true } },
+      // Preserve webpack’s default compression passes when replacing its minimizer.
+      minimizerOptions: { compress: { passes: 2 }, format: { ascii_only: true } },
     })],
   };
 }
