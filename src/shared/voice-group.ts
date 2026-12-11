@@ -101,6 +101,12 @@ export interface GroupCallCandidate {
   phoneJoinable: boolean;
   /** The computer's name, for a paired computer's Dispatcher. Absent for this computer's own. */
   computerLabel?: string;
+  /**
+   * The Dispatcher's chat agent id on its own host (#5639), for its picture:
+   * that host's snapshot `agentIcons[agentId]` or its
+   * `GET /api/v1/icons/agent/{agentId}`. Optional: absent from older hosts.
+   */
+  agentId?: string;
 }
 
 /** Why a host can't be added now. Fixed codes; the renderer words them. */
@@ -164,6 +170,14 @@ export interface GroupParticipantView {
    * heard). False while connecting, paused, left or ended. Contract delta 2.
    */
   hearsMic: boolean;
+  /**
+   * The Dispatcher's chat agent id on its own host (`hostId`), for its
+   * picture (#5639): this computer's snapshot `dispatcher.agent.id` for
+   * 'this-computer'; for a 'peer:' host, the id in that computer's snapshot and
+   * icon route. Optional and additive: absent when the host didn't say. With
+   * none, or no picture there, the initials show.
+   */
+  agentId?: string;
 }
 
 export interface GroupTranscriptEntryView {

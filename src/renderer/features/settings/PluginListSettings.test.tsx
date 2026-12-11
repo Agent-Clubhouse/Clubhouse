@@ -226,6 +226,22 @@ describe('PluginListSettings', () => {
     await screen.findByText(/1 plugin\(s\) incompatible/);
   });
 
+  it('asks for a reload from the button only, and says how many plugins could not reload (#1679)', async () => {
+    mockRefreshCommunityPlugins.mockClear();
+    mockRefreshCommunityPlugins.mockResolvedValue({
+      discovered: [], refreshed: [], activated: [], incompatible: [], failed: ['a', 'b'],
+    } as never);
+    usePluginStore.setState({ externalPluginsEnabled: true } as any);
+    render(<PluginListSettings />);
+    // The refresh on mount does not restart anything.
+    expect(mockRefreshCommunityPlugins.mock.calls).toEqual([[expect.not.objectContaining({ reloadActive: true })]]);
+
+    fireEvent.click(screen.getByTestId('scan-plugins-button'));
+
+    await screen.findByText('2 plugins couldn’t reload.');
+    expect(mockRefreshCommunityPlugins).toHaveBeenLastCalledWith(expect.objectContaining({ reloadActive: true }));
+  });
+
   it('auto-refreshes community plugins on mount when external plugins are enabled', async () => {
     mockRefreshCommunityPlugins.mockClear();
     mockRefreshCommunityPlugins.mockResolvedValue({ discovered: [], refreshed: [], activated: [], incompatible: [] });

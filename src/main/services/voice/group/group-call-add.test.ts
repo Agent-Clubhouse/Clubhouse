@@ -147,6 +147,11 @@ describe('remote leg: the paired-call transport, refusals and events', () => {
     expect(c).toMatchObject({ hostId: 'peer:laptop-fp', label: 'Nova', computerLabel: 'Laptop', phoneJoinable: false, requiresDataChannel: true });
   });
 
+  it('#5639: a host\'s Dispatcher agent id goes on its candidate, and an older host without one adds none', () => {
+    expect(remoteCandidate('laptop-fp', 'Laptop', groupBlock({ agentId: 'chat-b' })).agentId).toBe('chat-b');
+    expect(remoteCandidate('laptop-fp', 'Laptop', groupBlock())).not.toHaveProperty('agentId');
+  });
+
   it('the start carries the group call id, version and catch-up; a refusal throws its code and stops listening', async () => {
     const remote = fakePort();
     const source = remoteLegSource('laptop-fp', remoteCandidate('laptop-fp', 'Laptop', groupBlock()), remote.port);

@@ -952,6 +952,7 @@ export class GroupCallCoordinator {
         primary: leg.primary,
         // Every live leg hears the person, a muted one too; only the floor holder is heard.
         hearsMic: this.state === 'active' && leg.phase === 'live',
+        ...(leg.candidate.agentId && { agentId: leg.candidate.agentId }),
       })),
       addressedId: this.state === 'active' ? this.floor.addressed : null,
       audibleId: this.state === 'active' ? this.floor.audible : null,

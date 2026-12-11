@@ -59,7 +59,7 @@ import * as notificationService from '../notification-service';
 import * as projectStore from '../project-store';
 import { startActionQuickAgent } from './quick-routing';
 import { createActionsStorage, createRunHistory, purgeStoredGroupProjectActions, storedGroupProjectActions } from './actions-store';
-import { ActionsEngine, type EngineFacts, type EngineObservation } from './engine';
+import { ActionsEngine, type ActionRights, type EngineFacts, type EngineObservation } from './engine';
 import { matchProjectRef } from './project-ref';
 import { createGrantRights } from './rights';
 import { grantsFromFacts } from '../agent-grants-service';
@@ -260,6 +260,8 @@ export function observeActions(fn: (o: EngineObservation) => void): () => void {
 }
 
 let engine: ActionsEngine | null = null;
+/** The rights the running engine checks with, so a reader is judged by the same rule as its history (#3672). */
+let engineRights: ActionRights | null = null;
 let starting: Promise<void> | null = null;
 let pendingPurge: Promise<void> = Promise.resolve();
 
@@ -426,6 +428,7 @@ function createEngine(): ActionsEngine {
       deliver: deliverActionToDispatcher,
     },
   });
+  engineRights = rights;
   return new ActionsEngine({
     clock: { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
     storage: createActionsStorage(),
@@ -498,6 +501,7 @@ export function stopActions(): void {
   unsubs = [];
   engine?.stop();
   engine = null;
+  engineRights = null;
 }
 
 function requireEngine(): ActionsEngine {
@@ -676,6 +680,26 @@ export function canWatchAgentActivity(reader: ActionOwner): boolean {
 
 export function canReadDevices(reader: ActionOwner): boolean {
   return requireEngine().canReadDevices(reader);
+}
+
+/**
+ * May this reader see what a board watcher has done (#3672)? True for an Action that
+ * watches no group board. For one that does, an agent or the Dispatcher needs what the
+ * board read tools need, the same check the engine's history uses: a current member on
+ * the group's host holding group_project.read, Ask first counting as no. People read
+ * everything. `reader` must come from the caller's authenticated binding, never its input.
+ */
+export function readsActionBoard(reader: ActionOwner, action: Pick<Action, 'trigger'>): boolean {
+  const { trigger } = action;
+  if (trigger.kind !== 'event' || trigger.source.kind !== 'group_project') return true;
+  if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
+  requireEngine();
+  const rights = engineRights;
+  if (!rights) throw new ActionError('unavailable', 'Actions are still starting. Try again in a moment.');
+  const { groupProjectId } = trigger.source;
+  return !!groupProjectId && rights.checkSource(reader, {
+    kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId },
+  }) === null;
 }
 
 // ── Lookups for the Clubhouse MCP tools ─────────────────────────────────────
