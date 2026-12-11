@@ -4,7 +4,7 @@
  * network, audio or paid session: every event is scripted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GroupCallSnapshot } from '../../../../shared/voice-group';
+import { GROUP_CALL_NO_CAP_S, type GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
 import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
@@ -427,7 +427,19 @@ describe('disconnects and ending', () => {
     expect(t.timers[0].cleared).toBe(true);
   });
 
-  it('the cap ends the whole call', async () => {
+  it('#5649: a group call has no time limit of its own; the wire carries the placeholder, never counting down', async () => {
+    const t = setup();
+    const consent = t.call.prepare(['desk', 'laptop']);
+    expect(consent.capS).toBe(GROUP_CALL_NO_CAP_S);
+    await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') });
+    // No timer at any whole-call length: only short ones (keepalive, quiet, grace) are armed.
+    expect(t.timers.some((x) => x.ms >= 20 * 60_000)).toBe(false);
+    expect(t.last().remainingS).toBe(GROUP_CALL_NO_CAP_S);
+    t.tick(21 * 60_000);
+    expect(t.last()).toMatchObject({ state: 'active', remainingS: GROUP_CALL_NO_CAP_S });
+  });
+
+  it('a set limit (tests only) still ends the whole call as cap', async () => {
     const t = setup({ capS: 60 });
     const { sa, sb } = await started(t);
     expect(t.timers[0].ms).toBe(60_000);

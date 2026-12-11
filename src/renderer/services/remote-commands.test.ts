@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { remoteCommand, remoteRead } from './remote-commands';
+import { remoteCommand, remoteCommandOrPending, remoteRead } from './remote-commands';
 
 describe('remote command receipts', () => {
   beforeEach(() => { window.clubhouse.annexClient.chatCommand = vi.fn(); });
@@ -11,6 +11,15 @@ describe('remote command receipts', () => {
   it.each(['failed', 'rejected', 'unknown'])('shows the host %s result as a failure', async (status) => {
     vi.mocked(window.clubhouse.annexClient.chatCommand).mockResolvedValue({ status, error: { message: 'Host refused' } });
     await expect(remoteCommand('host', { type: 'agent.update' })).rejects.toThrow('Host refused');
+  });
+  it('#5642: remoteCommandOrPending says pending for a command still running on the host, and is remoteCommand otherwise', async () => {
+    vi.mocked(window.clubhouse.annexClient.chatCommand)
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({ status: 'completed', result: { state: 'none' } })
+      .mockResolvedValueOnce({ status: 'rejected', error: { message: 'An update check is already running.' } });
+    await expect(remoteCommandOrPending('host', { type: 'app.update.check' })).resolves.toEqual({ pending: true });
+    await expect(remoteCommandOrPending('host', { type: 'app.update.check' })).resolves.toEqual({ pending: false, value: { state: 'none' } });
+    await expect(remoteCommandOrPending('host', { type: 'app.update.check' })).rejects.toThrow('already running');
   });
   it('preserves transport errors and never treats a malformed receipt as success', async () => {
     vi.mocked(window.clubhouse.annexClient.chatCommand).mockRejectedValueOnce(new Error('Disconnected')).mockResolvedValueOnce(null);
