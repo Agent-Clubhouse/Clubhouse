@@ -45,7 +45,7 @@ import { getSettings as getExperimentalSettings } from './experimental-settings'
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { VOICE_DISPATCHER_FLAG, VOICE_SPOKEN_APPROVALS_FLAG } from '../../shared/voice';
 import { appLog } from './log-service';
-import { redactSecretValues } from '../telemetry/diag-redaction';
+import { containsSecretToken, isSecretKey, redactSecretValues } from '../telemetry/diag-redaction';
 import { onGrantRequestsChanged } from './grant-requests';
 import { onChange } from './annex-permission-queue';
 import { onDisposeRequestsChanged } from './helper-dispose-requests';
@@ -104,7 +104,11 @@ function inputOf(r: PendingPermissionRequest): Record<string, unknown> {
   return r.rawInput && typeof r.rawInput === 'object' && !Array.isArray(r.rawInput) ? r.rawInput as Record<string, unknown> : {};
 }
 
-/** Text that can be said in full, exactly: one short line, nothing stripped, nothing redacted. Null when it can't. */
+/**
+ * Text that can be said in full, exactly: one short part, nothing stripped,
+ * nothing redacted. Null when it can't. The SPOKEN_DETAIL_MAX cap is per part
+ * (a command, a path, a title, a reason, a tool's whole input), not per line.
+ */
 function speakable(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const text = value.trim();
@@ -181,6 +185,8 @@ function baseReadBack(r: PendingPermissionRequest, roots: readonly string[]): Vo
     const command = speakable(input.command);
     if (!command) return { tapOnly: 'read-back: the command is too long or not speakable' };
     const outside = (input.dangerouslyDisableSandbox !== undefined && input.dangerouslyDisableSandbox !== false) || r.reason?.type === 'sandboxOverride';
+    // A flag that isn't a plain boolean can't be read back as on or off.
+    if (input.run_in_background !== undefined && typeof input.run_in_background !== 'boolean') return { tapOnly: 'read-back: an input it cannot say' };
     const background = input.run_in_background === true;
     return { kind: 'command', spoken: `${command}${outside ? ' outside the sandbox' : ''}${background ? ' in the background' : ''}` };
   }
@@ -225,40 +231,56 @@ function baseReadBack(r: PendingPermissionRequest, roots: readonly string[]): Vo
     spoken = `${name}: ${said}`;
   }
   const args = spokenInput(r.rawInput);
-  if (args === null) return { tapOnly: 'read-back: the input is too long or not speakable' };
-  return { kind: 'tool', spoken: args ? `${spoken}, with ${args}` : spoken };
+  if (args === null) return { tapOnly: 'read-back: the input is too long, secret or not speakable' };
+  if (args) spoken = `${spoken}, with ${args}`;
+  // Codex's permissions prompt: its allow-once option grants for the rest of the turn, and that is said.
+  if (r.provider === 'codex-cli' && allowOnce(r.options)?.optionId === 'grantForTurn') spoken = `${spoken}, for this turn`;
+  return { kind: 'tool', spoken };
 }
 
 /**
  * A tool's input as "key value" pairs ("helper h", "network enabled true,
  * file System write /"), '' when it has none, null when it can't be said in
  * full: the same limits as any spoken text (speakable), so nothing is cut.
+ * Never said, at any depth: a secret-named key (isSecretKey: token, secret,
+ * password, api key, authorization, cookie, credential, private key, auth,
+ * ...), a value the secret patterns would redact as that key's value, a
+ * well-known token format, or a value with a comma (it would blur where one
+ * pair ends). Any of those sends the prompt to tap.
  */
 function spokenInput(raw: unknown): string | null {
   if (raw === undefined || raw === null) return '';
   const parts: string[] = [];
-  const walk = (value: unknown, key: string): boolean => {
+  const leaf = (value: string | number | boolean, rawKey: string): boolean => {
+    const text = String(value);
+    if (text.includes(',') || containsSecretToken(text)) return false;
+    if (rawKey && redactSecretValues(`${rawKey}: ${text}`) !== `${rawKey}: ${text}`) return false;
+    return true;
+  };
+  const walk = (value: unknown, key: string, rawKey: string): boolean => {
     if (value === undefined || value === null) return true;
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      if (!leaf(value, rawKey)) return false;
       parts.push(key ? `${key} ${String(value)}` : String(value));
       return true;
     }
     if (Array.isArray(value)) {
       if (value.length === 0) return true;
-      if (!value.every((v) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) return false;
+      if (!value.every((v) => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') && leaf(v, rawKey))) return false;
       parts.push(`${key ? `${key} ` : ''}${value.map(String).join(' and ')}`);
       return true;
     }
     if (typeof value === 'object') {
       return Object.entries(value as Record<string, unknown>).every(([k, v]) => {
+        if (isSecretKey(k)) return false;
         // Field names are said as words: file_path is "file path", fileSystem is "file System".
         const word = k.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
-        return !!word && walk(v, key ? `${key} ${word}` : word);
+        return !!word && walk(v, key ? `${key} ${word}` : word, k);
       });
     }
     return false;
   };
-  if (!walk(raw, '')) return null;
+  if (!walk(raw, '', '')) return null;
   if (parts.length === 0) return '';
   return speakable(parts.join(', '));
 }

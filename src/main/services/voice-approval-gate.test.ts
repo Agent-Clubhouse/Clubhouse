@@ -106,7 +106,8 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
     ['a plan approval', req('claude-code', 'ExitPlanMode', { plan: 'x' }), 'tool', 'ExitPlanMode, with plan x'],
     ['Codex permissions, with its own allow-once option', req('codex-cli', 'permissions', { network: { enabled: true }, fileSystem: { write: ['/'] }, cwd: '/repo', environmentId: null }, {
       title: 'Allow network access', options: [{ optionId: 'grantForTurn', kind: 'allow_once', label: 'Allow for this turn' }, DENY],
-    }), 'tool', 'permissions: Allow network access, with network enabled true, file System write /, cwd /repo'],
+    }), 'tool', 'permissions: Allow network access, with network enabled true, file System write /, cwd /repo, for this turn'],
+    ['a Codex tool whose allow-once option is not a grant for the turn', req('codex-cli', 'mcpToolCall', { server: 'clubhouse' }, { title: 'clubhouse: list agents' }), 'tool', 'mcpToolCall: clubhouse: list agents, with server clubhouse'],
     ['a Codex MCP tool', req('codex-cli', 'mcpToolCall', { server: 'clubhouse', tool: 'dispose-helper' }, { title: 'clubhouse: dispose helper' }), 'tool', 'mcpToolCall: clubhouse: dispose helper, with server clubhouse, tool dispose-helper'],
     ['a Copilot shell', req('copilot-cli', 'shell', { command: 'npm test' }, { title: 'Run npm test' }), 'tool', 'shell: Run npm test, with command npm test'],
     ['an ACP execute', req('gemini', 'execute', { command: 'npm test' }, { title: 'npm test' }), 'tool', 'execute: npm test, with command npm test'],
@@ -147,6 +148,20 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
     ['a tool input that cannot be said (underscore)', req('claude-code', 'mcp__clubhouse__dispose_helper', { helper: 'durable_123' })],
     ['a tool input too long to say', req('claude-code', 'WebFetch', { url: 'https://example.com', prompt: 'summarise '.repeat(10) })],
     ['a tool input with objects in a list', req('claude-code', 'mcp__x__y', { items: [{ a: 1 }] })],
+    // A secret-named input is never said, at any depth, even where the secret patterns (which need : or =) would miss it.
+    ['a password input', req('claude-code', 'mcp__x__login', { password: 'hunter2' })],
+    ['a token input', req('claude-code', 'mcp__x__login', { token: 'abc' })],
+    ['an api key input', req('claude-code', 'mcp__x__login', { apiKey: 'k1' })],
+    ['an authorization input', req('claude-code', 'mcp__x__login', { Authorization: 'x' })],
+    ['a client secret input', req('claude-code', 'mcp__x__login', { client_secret: 'x' })],
+    ['a token nested under auth', req('claude-code', 'mcp__x__login', { auth: { token: 'x' } })],
+    ['a nested secret under a plain key', req('claude-code', 'mcp__x__login', { options: { cookie: 'x' } })],
+    ['a well-known token format under a plain key', req('claude-code', 'mcp__x__y', { note: `sk-${'a'.repeat(20)}` })],
+    // A comma inside a value would blur where one pair ends.
+    ['a tool input value with a comma', req('claude-code', 'mcp__x__y', { name: 'a, b' })],
+    ['a list item with a comma', req('claude-code', 'mcp__x__y', { names: ['a', 'b, c'] })],
+    // A background flag that isn't a plain boolean can't be said as on or off.
+    ['Bash with a background flag that is a string', req('claude-code', 'Bash', { command: 'npm test', run_in_background: 'true' })],
     // Unsupported contracts: the request doesn't say what is being asked in a form the read-back can carry.
     ['Codex stdin to a terminal', req('codex-cli', 'commandExecution', { command: 'y', kind: 'writeStdin' })],
     ['a Codex command in another environment', req('codex-cli', 'commandExecution', { command: 'npm test', kind: 'command', environmentId: 'remote-1' })],
