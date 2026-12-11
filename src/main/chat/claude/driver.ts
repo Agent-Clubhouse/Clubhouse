@@ -555,6 +555,7 @@ interface ToolInfo { name: string; input: Obj; parentToolCallId?: string }
 export class ClaudeChatDriverSession implements ChatDriverSession {
   readonly capabilities: ChatCapabilities;
   private readonly queue = new AsyncQueue<ChatEventDraft>();
+  /** The tool calls still waiting for their result. */
   private readonly tools = new Map<string, ToolInfo>();
   private readonly pendingPermissions = new Map<string, ClaudePermissionUpdate[]>();
   /** The tool call each pending permission is for: requestId → toolCallId. */
@@ -563,7 +564,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private readonly pendingQuestions = new Map<string, Obj>();
   /** Subagent names from task_started; later task_* messages don't repeat them. */
   private readonly subagentNames = new Map<string, string>();
-  /** Tools already reported running (from tool_progress), and tools that finished, so progress never reopens one. */
+  /** Open tools already reported running (from tool_progress), and tools that finished this turn, so progress never reopens one. */
   private readonly runningTools = new Set<string>();
   private readonly finishedTools = new Set<string>();
   private turn = 0;
@@ -1182,6 +1183,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       case 'tool_call_update': {
         this.finishedTools.add(ev.toolCallId);
         const tool = this.tools.get(ev.toolCallId) ?? { name: ev.name, input: {} };
+        // The result is a call's last update: its input (a whole file, for Write) isn't needed again (#4486).
+        this.tools.delete(ev.toolCallId);
+        this.runningTools.delete(ev.toolCallId);
         this.push({
           type: 'tool_call_update',
           data: {
@@ -1268,6 +1272,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         }
         this.push({ type: 'turn_ended', data: { stopReason, durationMs: ev.durationMs, usage: t, costUsd: turnCost } }, true);
         this.turnRunning = false;
+        // Finished calls are no longer in `tools`, so later progress can't reopen one.
+        this.finishedTools.clear();
         // turn_ended settles a compaction row; a later status frame starts a new one.
         this.compacting = false;
         this.interrupting = false;
