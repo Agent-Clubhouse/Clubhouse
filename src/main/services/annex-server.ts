@@ -2924,8 +2924,6 @@ function sendReattachError(ws: WebSocket, code: string, sessionId: string | unde
   safeSend(ws, JSON.stringify({ type: 'error', payload: { message: code, code, op: 'pty:reattach-shell', ...(sessionId !== undefined && { sessionId }), ...extra } }));
 }
 
-const isTerminalDimension = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 10_000;
-
 /**
  * `pty:reattach-shell` (#3843): the same device takes back its own shell, the
  * same PTY and process, with its screen as `pty:attach` serves one. It never
@@ -2984,7 +2982,9 @@ async function handleReattachShellWs(ws: WebSocket, payload: Record<string, unkn
   shellReservations.set(sessionId, claim);
   // An attached socket of the same device loses it now; one still reattaching hears after its own await.
   if (previousOwner && previousOwner !== ws && !isReattachClaim(previousClaim)) sendReattachError(previousOwner, 'session_in_use', sessionId);
-  if (isTerminalDimension(payload.cols) && isTerminalDimension(payload.rows)) ptyManager.resize(sessionId, payload.cols, payload.rows);
+  // The pty:resize limits (#4409). A size outside them is ignored, as an unusable one always was: the
+  // reattach goes on, the shell keeps its size and the ack reports it.
+  if (isSupportedRemotePtySize({ cols: payload.cols, rows: payload.rows })) ptyManager.resize(sessionId, payload.cols as number, payload.rows as number);
 
   let snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = null;
   let failure = TERMINAL_UNAVAILABLE;
