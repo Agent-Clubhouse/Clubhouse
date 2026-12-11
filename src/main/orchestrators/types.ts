@@ -246,6 +246,15 @@ export interface PasteSubmitTiming {
   quiescenceMs?: number;
   /** Poll interval (ms) for the quiescence wait.  Default 50. */
   quiescencePollMs?: number;
+  /**
+   * For CLIs whose hooks report each submitted prompt (GitHub Copilot CLI's
+   * userPromptSubmitted): once this agent has reported prompts and is not
+   * mid-turn, success needs that report rather than PTY buffer growth, which a
+   * paste-preview repaint also causes. Wait `firstWaitMs` after the first Enter,
+   * press Enter once more, then wait `finalWaitMs` before reporting the input
+   * as unconfirmed.
+   */
+  confirmSubmit?: { firstWaitMs: number; finalWaitMs: number };
 }
 
 // ── Capability Sub-interfaces ───────────────────────────────────────────────

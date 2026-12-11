@@ -376,5 +376,8 @@ export function hookTurnState(agentId: string, now = Date.now()): 'working' | 'i
   return now - turn.lastAt < HOOK_TURN_STALE_MS ? 'working' : 'unknown';
 }
 
+/** Whether this agent's hooks have reported a submitted prompt since its process started. */
+export function reportsPromptHooks(agentId: string): boolean { return promptHookAgents.has(agentId); }
+
 /** Read-only hook liveness for input readiness; inactivity never discards causal ancestry. */
 export function hookTurnActivity(agentId: string): number | undefined { return hookTurns.get(agentId)?.lastAt; }
