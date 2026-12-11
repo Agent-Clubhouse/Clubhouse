@@ -3604,8 +3604,8 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
   if (!pinReusable) {
     const pinDeadline = currentPinIssuedAt + PIN_TTL_MS;
     spentPins.push({ pin: currentPin, expiresAt: pinDeadline, fingerprint, certFingerprint, response });
-    // Only an entry this pairing created is dropped if it never connects; an existing one is never removed this way.
-    if (!previous) awaitingFirstConnection.set(fingerprint, Date.now() + FIRST_CONNECTION_GRACE_MS);
+    // Only a PIN pairing's new entry is dropped if it never connects, never an older one. Pairing again while it waits restarts the wait.
+    if (!previous || awaitingFirstConnection.has(fingerprint)) awaitingFirstConnection.set(fingerprint, Date.now() + FIRST_CONNECTION_GRACE_MS);
     rotatePin('used');
   }
   pairReply(200, response);
