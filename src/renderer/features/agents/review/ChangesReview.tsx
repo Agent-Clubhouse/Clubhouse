@@ -229,20 +229,23 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   });
 
   // Right side: the files in focus and how to load each one's diff.
-  const [commitRead] = useAsync<{ files: ChangedFile[]; unreadable: boolean }>(async () => {
-    if (focus.kind !== 'commit') return { files: [], unreadable: false };
-    const detail = await git.showCommit(focus.hash).catch((): undefined => undefined);
-    if (!detail || detail.unreadable) return { files: [], unreadable: true };
+  const [commitRead] = useAsync<{ hash: string | null; files: ChangedFile[]; unreadable: boolean }>(async () => {
+    if (focus.kind !== 'commit') return { hash: null, files: [], unreadable: false };
+    const hash = focus.hash;
+    const detail = await git.showCommit(hash).catch((): undefined => undefined);
+    if (!detail || detail.unreadable) return { hash, files: [], unreadable: true };
     const files = (detail.files ?? []).map((f: { path: string; status: string; origPath?: string }) => ({
       path: f.path,
       ...(f.origPath ? { oldPath: f.origPath } : {}),
       status: f.status.startsWith('A') ? 'added' : f.status.startsWith('D') ? 'deleted' : f.status.startsWith('R') ? 'renamed' : 'modified',
       additions: 0, deletions: 0, binary: false,
     } as ChangedFile));
-    return { files, unreadable: false };
+    return { hash, files, unreadable: false };
   }, [git, cwd, focus.kind === 'commit' ? focus.hash : null]);
-  const commitFiles = commitRead?.files ?? null;
-  const commitUnreadable = focus.kind === 'commit' && !!commitRead?.unreadable;
+  // useAsync keeps the last value until the next read lands; show only the focused commit's.
+  const commitReadNow = focus.kind === 'commit' && commitRead?.hash === focus.hash ? commitRead : null;
+  const commitFiles = commitReadNow?.files ?? null;
+  const commitUnreadable = !!commitReadNow?.unreadable;
 
   const loadBranchDiff = useCallback(async (p: string): Promise<Diff | null> => {
     const r = await git.branchFilePatch(p, undefined);
