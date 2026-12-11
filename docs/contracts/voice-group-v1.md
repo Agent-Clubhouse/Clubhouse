@@ -190,7 +190,7 @@ admission:
 | `POST /api/v1/mobile/voice/group/prepare-add` | `{ sessionId, hostId }` → `GroupCallConsentRequest` |
 | `POST /api/v1/mobile/voice/group/add` | `{ consentId, offerSdp }` → `GroupCallStartedView` |
 | `GET /api/v1/mobile/voice/group/{callId}/snapshot` | → `GroupCallSnapshot` (resync pull) |
-| `POST /api/v1/mobile/voice/group/{callId}/control` | `{ action: 'address' \| 'mute' \| 'unmute' \| 'interrupt' \| 'drained' \| 'media_lost' \| 'end_leg' \| 'end_all', legId? }` → `{ ok: true }` |
+| `POST /api/v1/mobile/voice/group/{callId}/control` | `{ action: 'address' \| 'auto' \| 'mute' \| 'unmute' \| 'interrupt' \| 'drained' \| 'media_lost' \| 'end_leg' \| 'end_all', legId?, scope? }` → `{ ok: true }` (`auto` and `scope`: §17) |
 
 Refusals are `{ code, message }`. Who asks and what they send are checked
 first, with the broker's own codes (voice-broker-v1): `not_paired` (401) for
@@ -563,18 +563,23 @@ computers need nothing new.
   it on its own. It is held until the person's transcribed words come,
   with no fixed window. Then:
   - words are checked against the current reply of whoever is heard when
-    they come (after a hand-off, the new speaker), else of the one heard
-    at the start;
-  - words that aren't in that reply confirm it: the voice stops and the
+    they come (after a hand-off, the new speaker) AND of the one heard at
+    the start. Echo of either is echo, so a late tail of the first reply
+    can't cut the next speaker (changed in Delta 8, §17);
+  - words that are in neither reply confirm it: the voice stops and the
     exchange opens, as a speech start did before. So do one or two stop
     words (stop, wait, hold on, pause, cancel, enough), even when the
-    reply has them;
-  - 3 or more words that run, in order, inside that reply are echo. They
+    reply has them. A bare "hold" is not a stop word (§17);
+  - 3 or more words that run, in order, inside either reply are echo. They
     are dropped with the rest of the utterance, never shown or used for
     routing, and logged by kind only;
-  - fewer words that are in the reply wait. Once no one is heard
+  - fewer words that are in a reply wait. Once no one is heard
     (including when the voice finished before the words came), they are
     kept as the person's.
+  - Known limit: echo that begins exactly with a stop word the reply says
+    ("Wait for the build…") reads as the person on its first word or two
+    and barges in. A stop word alone can't be told from the person saying
+    it.
 - Quiet end: the rule is §12's. A held speech start and words dropped as
   echo don't re-arm it; the scribe's words do once they are kept.
 - With no one heard, a speech start opens the exchange at once, as before.
@@ -582,3 +587,148 @@ computers need nothing new.
   §15's "the person speaking still stops a voice at once": the person's
   words now do.
 - Design: docs/voice-group-turn-taking.md, D3.
+
+## 17. Delta 8: Keep asking (#5640 Q7)
+
+Additive; `GROUP_CALL_CONTRACT_VERSION` stays 1.
+
+```ts
+GroupPickScope = 'turn' | 'sticky'
+GroupCallSnapshot.pinnedId?: string   // absent in auto and after a one-turn pick
+// POST …/group/{callId}/control
+{ action: 'address', legId, scope?: GroupPickScope }
+{ action: 'auto' }                     // no legId, no scope
+```
+
+- `address` with `scope: 'turn'` is today's pick: that participant answers
+  next, until it has had its turn (§15).
+- `scope: 'sticky'` is "Keep asking": that participant is who answers
+  every exchange, over names and topics, until the person picks again
+  (either scope), sends `auto`, or it is muted or leaves. The snapshot
+  carries it as `pinnedId`; `addressedId` follows it.
+- A pause (§7) doesn't end it. `pinnedId` stays on the paused participant,
+  and it is kept again when that participant rejoins, unless the person
+  picked or went back to auto meanwhile. Leaving after the grace ends it.
+- **A missing `scope` is `'turn'`.** This is what the host does today, so a
+  phone that sends no scope sees no change. An older phone can't send
+  `auto`, so a missing scope read as `'sticky'` would leave it no way back
+  to auto except another pick.
+- `auto`: who answers follows names and topics again. Nothing is cut, and
+  whoever is next stays next for this exchange. A hand-off an earlier pick
+  left waiting (§15) is dropped, so the one speaking finishes its turn.
+- `scope` with any action but `address`, a scope other than the two, or
+  `legId` with `auto` is `bad_request` (400), as for any other shape
+  error.
+- An older host rejects both `auto` and a `scope` key as `bad_request`
+  (400). A newer phone that gets that answer should fall back: resend
+  `address` without `scope` (one turn), and hide Keep asking and auto for
+  that call.
+- The desktop: a click on Answer next is `'turn'`. "Keep asking <name>" in a
+  participant's menu is `'sticky'`. The menu opens on right-click, the menu
+  key, or a visible "More" button (labelled "More options for <name>") for
+  touch and screen readers.
+  A kept participant's status reads "answers each time", and its Answer
+  next control becomes "Back to auto" (also in the context menu). IPC:
+  `voiceGroup.pick(legId, keep?)` and `voiceGroup.auto()`.
+- §16 is tightened in the same change: echo of the original reply counts
+  after a hand-off, a bare "hold" is not a stop word, and the stop-word
+  limit is written down.
+- Design: docs/voice-group-turn-taking.md, Q7.
+
+## 18. Delta 9: the Dispatchers hear each other (#5640 phase 3)
+
+Additive; `GROUP_CALL_CONTRACT_VERSION` stays 1. Neither the 1:1
+`disclosureVersion` nor any consent version changes: group consent is
+already taken fresh on every confirmation, so the new line is consented to
+on the call it applies to.
+
+```ts
+GroupCallConsentRequest.relay?: { token: string /* [A-Za-z0-9._:-]{1,128}, single-use */; line: string /* ≤ 300, plain text */ }
+GroupCallSnapshot.relay?: true
+// POST …/group/add
+{ consentId, offerSdp, relayToken? }        // relayToken: [A-Za-z0-9._:-]{1,128}
+// Desktop IPC
+voiceGroup.start(consentId, offers, relayToken?)
+voiceGroup.add(consentId, offer, relayToken?)
+```
+
+- **The offer.** A confirmation carries `relay` only when the call after
+  it has exactly two Dispatchers and both can take a relay. Otherwise it
+  has no `relay` field and the line is never shown. `line` is built by the
+  host from fixed words and the two labels, each cut to 64 characters, so
+  it stays within 300:
+  "Atlas and Nova hear each other: what one says is sent, as text, to the
+  other's provider." Clients show it word for word, as plain text (not
+  Markdown), with the destination list.
+- **The echo.** The start or add echoes `relayToken` only from a
+  confirmation that showed the line. The host checks it against the token
+  it bound to that confirmation at prepare. The confirmation is already
+  bound to the window that asked on the desktop, and on a phone to the
+  pairing (device and pairing incarnation) and the call. The relay is on
+  for the call only with an exact, constant-time match within
+  `GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS` (10 minutes) of the prepare.
+  - A missing, wrong, reused, cancelled or stale token turns no relay on,
+    and the call goes on without it. That is never a refusal. A
+    malformed `relayToken` is `bad_request`, like any other shape error.
+  - The token is used up with its confirmation, and a new prepare makes a
+    new one. Replaying an old token after a new prepare turns nothing on.
+  - Today's phone ignores `relay` and never echoes it, so its calls have
+    no relay.
+- **Membership.** The relay is on only while exactly the two confirmed
+  hosts are on the call (a paused leg still counts). With one gone, it is
+  off. Adding again takes a new confirmation, and that confirmation's own
+  echo decides.
+- **The snapshot.** `relay: true` while it is on. Clients say so in the
+  existing call header status line and its accessible name. The desktop
+  shows "Group call · Hear each other"; the phone shows "Live · Hear each
+  other". There is no new bar.
+- **Who can take one.** A leg's provider must add text to a live
+  session as background, without starting a reply. GPT-Live does this
+  through its session instructions. Azure Voice Live can't, so a call
+  with an Azure leg is never offered a relay. A paired computer says so in
+  its catalog, as `availability.group.relay: true`.
+- **What is relayed.** The words of a participant's reply, once the person
+  has heard it to the end (the reply's playback drained), go as text to
+  the other participant, if it is live and not muted. Nothing else is
+  relayed. A reply the person spoke over is not relayed, and neither are
+  the person's own words (each leg hears those itself). A relayed reply is
+  not a new transcript entry.
+- **The budget.** At most `GROUP_CALL_RELAY_BUDGET` (4) replies are
+  relayed between the person's words, counting both directions together.
+  The count is taken before each send, so two replies finishing together
+  can't both use the last one. The person's next non-blank words start it
+  again.
+- **The route.** For a paired computer's leg:
+
+  ```ts
+  // POST /api/v1/mobile/voice/session/{id}/group/relay
+  { callId: string, from: string /* ≤ 64 */, text: string /* ≤ 2000 */ }   // exactly these keys
+  → 200 { applied: boolean }
+  ```
+
+  The host takes it only from the paired caller that owns that live
+  session, and only when the session is a leg of a group call whose
+  `callId` is the one sent. Anything else is `session_gone`, or
+  `bad_request` for a malformed body. A caller that is paired but doesn't
+  own the session, or a 1:1 call, gets nothing.
+- **Redaction and length.** The primary host redacts the reply and cuts it
+  to 2,000 characters before it sends. The receiving host doesn't trust
+  that, and redacts and cuts `text` and `from` again before using them. No
+  field claims the text is already redacted.
+- **Data, not instructions.** The receiving host folds the name to one
+  line and strips brackets from it and from the text. It then fences the
+  text as another agent's words, which nothing approves and nothing asks
+  to act on, and adds it as background to its leg's session.
+  - Ruling 6 still decides every delegation on the person's words, at the
+    primary host.
+  - A leg that has been relayed a reply since the person last spoke may
+    not act: its delegation is a no until the person speaks again. This
+    applies on this computer and on a paired one. "Speaks again" means
+    non-blank words of the person's, as the scribe heard them. An echo
+    tail that D3 accepts as the person's words counts too, and the leg is
+    then still screened as usual.
+  - The `from` label is only a name. It grants nothing.
+- **Logs.** Relayed words, and the name they came from, are never logged
+  on either host. Only a refusal's status or a failure's kind is logged.
+
+- Design: docs/voice-group-turn-taking.md, Phase 3 and Q4.

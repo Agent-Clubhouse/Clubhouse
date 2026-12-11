@@ -311,6 +311,12 @@ describe('a direct response cap leaves room for its byte limit on a slow link (#
     expect(annexClient.directResponseCapMs(10_000)).toBe(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
   });
 
+  it('a limit that is not a finite positive number keeps the timeout-based cap', () => {
+    for (const limit of [Number.POSITIVE_INFINITY, Number.NaN, 0, -1]) {
+      expect(annexClient.directResponseCapMs(10_000, limit)).toBe(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    }
+  });
+
   it('a large limit gets the time to arrive at the floor rate', () => {
     const limit = 64 * 1024 * 1024; // a full-size file read, with a 10 s timeout
     const cap = annexClient.directResponseCapMs(10_000, limit);

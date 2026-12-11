@@ -93,6 +93,8 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
       onHangUp={voiceCall.hangUp}
       onHide={voiceCall.hide}
       onTalkTo={(id) => { void groupCall.talkTo(id); }}
+      onKeepAsking={(id) => { void groupCall.keepAsking(id); }}
+      onAuto={() => { void groupCall.auto(); }}
       onMute={(id, next) => { void groupCall.mute(id, next); }}
       onRemove={(id) => { void groupCall.remove(id); }}
       onInterrupt={() => { void groupCall.interrupt(); }}

@@ -147,7 +147,43 @@ export interface GroupCallConsentRequest {
   capS: number;
   /** Adding to a live 1:1 call: that call's id, which the group call keeps. */
   upgradeOf?: string;
+  /**
+   * Phase 3 (#5640): the Dispatchers would hear each
+   * other. Present only when the call after this confirmation has two
+   * Dispatchers and both can take a relay. `line` is what the confirmation
+   * shows; the start or add echoes `token`, and only an exact echo turns the
+   * relay on for that call. No echo, a wrong one or a stale one: no relay.
+   */
+  relay?: GroupCallRelayOffer;
 }
+
+/** Phase 3 (#5640): what a confirmation says about the Dispatchers hearing each other, and the token to echo. */
+export interface GroupCallRelayOffer {
+  /** Opaque and single-use, new for every confirmation: [A-Za-z0-9._:-]{1,128}. */
+  token: string;
+  /** The confirmation's line, word for word. */
+  line: string;
+}
+
+/**
+ * The Add confirmation's line for phase 3 (#5640): host-built from fixed
+ * words and the two labels, each cut to GROUP_CALL_RELAY_FROM_MAX_CHARS, so
+ * the line stays within the contract's 300 characters.
+ */
+export function groupRelayLine(first: string, second: string): string {
+  const name = (label: string): string => label.slice(0, GROUP_CALL_RELAY_FROM_MAX_CHARS);
+  return `${name(first)} and ${name(second)} hear each other: what one says is sent, as text, to the other's provider.`;
+}
+
+/** Phase 3 (#5640): a relayed turn's text, at most, after redaction on both hosts. */
+export const GROUP_CALL_RELAY_MAX_CHARS = 2000;
+/** Phase 3: the sender label on a relayed turn, at most. */
+export const GROUP_CALL_RELAY_FROM_MAX_CHARS = 64;
+/** Phase 3: turns relayed in a row with no word from the person, both directions together. Then it waits for the person. */
+export const GROUP_CALL_RELAY_BUDGET = 4;
+
+/** A relay echo older than this, from its confirmation, turns no relay on (#5640 phase 3). */
+export const GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS = 10 * 60_000;
 
 /** A participant joined or left. The renderer shows "<label> joined" / "<label> left". */
 export interface GroupCallNotice {
@@ -213,8 +249,16 @@ export interface GroupCallSnapshot {
    * participant's `hearsMic`.
    */
   addressedId: string | null;
+  /**
+   * "Keep asking" (#5640 Q7): the participant the person keeps as who
+   * answers, every exchange, until they pick again, return to auto, or it is
+   * muted or leaves. Absent in auto and after a one-turn pick.
+   */
+  pinnedId?: string;
   /** The participant whose voice is heard now, if any. Only one at a time. */
   audibleId: string | null;
+  /** Phase 3 (#5640): the Dispatchers hear each other on this call, as the person confirmed. */
+  relay?: true;
   transcript: GroupTranscriptEntryView[];
   /**
    * Phone pushes only (voice.group.snapshot, contract §9a): `transcript`
@@ -257,3 +301,11 @@ export interface GroupCallMediaPrep {
   /** Open a data channel with this label on the leg's peer connection, and send its portId with the offer. */
   dataChannel?: { portId: string; label: string };
 }
+
+/**
+ * How long a pick lasts (#5640 Q7): `'turn'` until that participant has had
+ * its turn, `'sticky'` ("Keep asking") until the person picks again or
+ * returns to auto.
+ */
+export type GroupPickScope = 'turn' | 'sticky';
+export const GROUP_PICK_SCOPES: readonly GroupPickScope[] = ['turn', 'sticky'];

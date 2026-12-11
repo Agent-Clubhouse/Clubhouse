@@ -692,9 +692,15 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
 }
 
 export async function checkout(dirPath: string, branchName: string): Promise<GitOpResult> {
-  return gitOp('checkout', () => {
+  return gitOp('checkout', async () => {
     validateBranchName(branchName);
-    return runResultDetailed(['checkout', branchName], dirPath, undefined, 'checkout');
+    // The trailing `--` makes the name a branch only: a name that matches a file but
+    // no branch is refused, never taken as a file to restore.
+    const attempt = await runResultDetailed(['checkout', branchName, '--'], dirPath, undefined, 'checkout');
+    if (!attempt.value.ok && /^fatal: invalid reference: /m.test(attempt.value.message)) {
+      return { ...attempt, value: { ok: false, message: `There's no branch named ${branchName}.` } };
+    }
+    return attempt;
   });
 }
 

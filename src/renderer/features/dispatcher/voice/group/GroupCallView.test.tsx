@@ -22,11 +22,15 @@ const SNAP: GroupCallSnapshot = {
   remainingS: 125,
 };
 
-function renderView(over: Partial<GroupCallViewProps> = {}) {
-  const props: GroupCallViewProps = {
+function renderProps(over: Partial<GroupCallViewProps> = {}): GroupCallViewProps {
+  return {
     snapshot: SNAP, muted: false, onToggleMute: vi.fn(), onHangUp: vi.fn(), onHide: vi.fn(), onTalkTo: vi.fn(), onMute: vi.fn(), onRemove: vi.fn(),
     onInterrupt: vi.fn(), reducedMotion: true, levelDeps: { createContext: () => null, requestFrame: () => 0, cancelFrame: () => undefined }, ...over,
   };
+}
+
+function renderView(over: Partial<GroupCallViewProps> = {}) {
+  const props = renderProps(over);
   render(<GroupCallView {...props} />);
   return props;
 }
@@ -84,6 +88,75 @@ describe('GroupCallView', () => {
     expect(within(atlas).queryByRole('button', { name: 'Answer next' })).toBeNull();
     fireEvent.click(within(nova).getByRole('button', { name: 'Answer next' }));
     expect(props.onTalkTo).toHaveBeenCalledWith('b');
+  });
+
+  it('#5640 Q7: Keep asking is in a participant\'s context menu; a kept one says so and offers Back to auto', () => {
+    const idle = SNAP.participants.map((x) => ({ ...x, status: 'waiting' as const, queued: 0 }));
+    const onKeepAsking = vi.fn();
+    const onAuto = vi.fn();
+    const { unmount } = render(<GroupCallView {...renderProps({ snapshot: { ...SNAP, participants: idle, addressedId: 'a', audibleId: null }, onKeepAsking, onAuto })} />);
+    let nova = screen.getAllByTestId('group-call-participant')[1];
+    fireEvent.contextMenu(nova, { clientX: 40, clientY: 40 });
+    const menu = screen.getByTestId('group-call-participant-menu');
+    // Nothing is kept yet: no Back to auto.
+    expect(within(menu).queryByRole('menuitem', { name: 'Back to auto' })).toBeNull();
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Keep asking Nova' }));
+    expect(onKeepAsking).toHaveBeenCalledWith('b');
+    unmount();
+
+    render(<GroupCallView {...renderProps({ snapshot: { ...SNAP, participants: idle, addressedId: 'b', audibleId: null, pinnedId: 'b' }, onKeepAsking, onAuto })} />);
+    nova = screen.getAllByTestId('group-call-participant')[1];
+    expect(nova).toHaveTextContent('Listening, answers each time');
+    fireEvent.click(within(nova).getByRole('button', { name: 'Back to auto' }));
+    expect(onAuto).toHaveBeenCalledTimes(1);
+    fireEvent.contextMenu(screen.getAllByTestId('group-call-participant')[0], { clientX: 40, clientY: 40 });
+    const items = within(screen.getByTestId('group-call-participant-menu')).getAllByRole('menuitem').map((i) => i.textContent);
+    expect(items).toEqual(['Keep asking Atlas', 'Back to auto']);
+  });
+
+  it('#5640 Q7 review: Back to auto removes its button, and focus goes to that participant, not the page', () => {
+    const idle = SNAP.participants.map((x) => ({ ...x, status: 'waiting' as const, queued: 0 }));
+    const kept = { ...SNAP, participants: idle, addressedId: 'b', audibleId: null, pinnedId: 'b' };
+    const props = renderProps({ snapshot: kept, onKeepAsking: vi.fn(), onAuto: vi.fn() });
+    const { rerender } = render(<GroupCallView {...props} />);
+    const nova = screen.getAllByTestId('group-call-participant')[1];
+    const back = within(nova).getByRole('button', { name: 'Back to auto' });
+    back.focus();
+    fireEvent.click(back);
+    expect(props.onAuto).toHaveBeenCalledTimes(1);
+    // Main answers with a snapshot that has no pin: the button goes.
+    rerender(<GroupCallView {...props} snapshot={{ ...kept, pinnedId: undefined }} />);
+    expect(within(nova).queryByRole('button', { name: 'Back to auto' })).toBeNull();
+    expect(document.activeElement).toBe(nova);
+  });
+
+  it('#5640 Q7: no context menu or More options without the Keep asking control', () => {
+    renderView();
+    fireEvent.contextMenu(screen.getAllByTestId('group-call-participant')[1], { clientX: 40, clientY: 40 });
+    expect(screen.queryByTestId('group-call-participant-menu')).toBeNull();
+    expect(screen.queryByRole('button', { name: /More options/ })).toBeNull();
+  });
+
+  it('#5640 Q7 review: a More options button opens the same menu, for touch and screen readers', () => {
+    const idle = SNAP.participants.map((x) => ({ ...x, status: 'waiting' as const, queued: 0 }));
+    const onKeepAsking = vi.fn();
+    renderView({ snapshot: { ...SNAP, participants: idle, addressedId: 'a', audibleId: null }, onKeepAsking, onAuto: vi.fn() });
+    const nova = screen.getAllByTestId('group-call-participant')[1];
+    const more = within(nova).getByRole('button', { name: 'More options for Nova' });
+    expect(more).toHaveAttribute('aria-haspopup', 'menu');
+    fireEvent.click(more);
+    fireEvent.click(within(screen.getByTestId('group-call-participant-menu')).getByRole('menuitem', { name: 'Keep asking Nova' }));
+    expect(onKeepAsking).toHaveBeenCalledWith('b');
+  });
+
+  it('#5640 phase 3: says "Hear each other" in the header and the call\'s label only while the relay is on', () => {
+    const { unmount } = render(<GroupCallView {...renderProps({ snapshot: { ...SNAP, relay: true } })} />);
+    expect(screen.getByTestId('group-call-title')).toHaveTextContent('Group call · Hear each other');
+    expect(screen.getByRole('region', { name: 'Group call, hear each other' })).toBeInTheDocument();
+    unmount();
+    renderView();
+    expect(screen.getByTestId('group-call-title')).toHaveTextContent(/^Group call$/);
+    expect(screen.getByRole('region', { name: 'Group call' })).toBeInTheDocument();
   });
 
   it('hides who left, shows notices and says when the status stops updating', () => {

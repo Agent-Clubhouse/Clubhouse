@@ -1,13 +1,12 @@
-import { RemoteAppSettingsPanel } from './RemoteAppSettingsPanel';
-import { RemoteFolderSettings } from './RemoteFolderSettings';
-import { RemoteHostAvailabilityPanel } from './RemoteHostAvailabilityPanel';
-import { RemoteStartupStatusPanel } from './RemoteStartupStatusPanel';
+import { SelectedAvailability } from './RemoteHostAvailabilityPanel';
 import { RecoveredPatchesSection } from './RecoveredPatchesSection';
 import { useState, useEffect } from 'react';
 import { SUPPORTED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
 import type { CliInstallStatus } from '../../../shared/types';
 import { Button } from '../../components/Button';
-import { SettingsPage, SettingsField } from './SettingsLayout';
+import { SettingsPage, SettingsField, SettingsSection, SettingsBlock } from './SettingsLayout';
+
+const LOCAL_HOST = { kind: 'local' } as const;
 
 interface ArchInfo {
   arch: string;
@@ -94,10 +93,13 @@ export function AboutSettingsView() {
         </SettingsField>
 
         <CliInstallField />
-        <RemoteAppSettingsPanel />
-        <RemoteFolderSettings />
-        <RemoteHostAvailabilityPanel />
-        <RemoteStartupStatusPanel />
+        {/* A paired computer's settings, folders, availability and startup are on its own
+            About page, chosen with the Computer selector at the top of Settings (#5645). */}
+        <SettingsSection title="Host availability">
+          <SettingsBlock>
+            <SelectedAvailability target={LOCAL_HOST} name="This computer" />
+          </SettingsBlock>
+        </SettingsSection>
         <RecoveredPatchesSection platform={archInfo?.platform} />
       </div>
     </SettingsPage>

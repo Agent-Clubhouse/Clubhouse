@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FolderSettingAdmission, FolderSettingChange, FolderSettingReceipt, FolderSettingRow, FolderSettingTarget, FolderSettingsView } from '../../../shared/remote-folder-setting';
-import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { Button } from '../../components/Button';
 import { ReviewedOperationError, describeReceipt, describeRefusal, runReviewedOperation, type ReviewedAdmission } from '../remote/reviewed-operation';
-import { SettingsField, SettingsSection, settingsInput } from './SettingsLayout';
+import { SettingsField, settingsInput } from './SettingsLayout';
 
 /**
  * Folder settings behind a native folder picker on the host, edited by typing a path on that host.
@@ -146,20 +144,4 @@ export function FolderSettingsPanel({ host, label, generation, connected, api = 
     {shown?.truncated && <p>Only the first {shown.settings.length} settings are shown.</p>}
     <Button kind="quiet" disabled={!connected} onClick={() => void read()}>Read folder settings again</Button>
   </div>;
-}
-
-export function RemoteFolderSettings() {
-  const satellites = useAnnexClientStore(s => s.satellites);
-  const [host, setHost] = useState('');
-  const generation = useRemoteHumanLifetime(host);
-  const selected = satellites.find(s => s.fingerprint === host);
-  return <SettingsSection title="Paired computer folders">
-    <SettingsField label="Computer">
-      <select aria-label="Computer for folder settings" className={settingsInput} value={host} onChange={e => setHost(e.target.value)}>
-        <option value="">Choose a paired computer</option>
-        {satellites.map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}</option>)}
-      </select>
-    </SettingsField>
-    {host && <FolderSettingsPanel key={host} host={host} label={selected?.alias || 'the selected computer'} generation={generation} connected={selected?.state === 'connected' && !selected.needsPairing} />}
-  </SettingsSection>;
 }
