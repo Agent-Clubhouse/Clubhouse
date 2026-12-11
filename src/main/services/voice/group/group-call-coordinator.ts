@@ -939,11 +939,18 @@ export class GroupCallCoordinator {
     if (this.state !== 'active') return;
     this.transcript.closeVoice(legId);
     const drainedLeg = this.legs.find((l) => l.id === legId);
+    let relayedTo: string | null = null;
     if (drainedLeg) {
       drainedLeg.replyOpen = false;
-      this.relayTurn(drainedLeg);
+      relayedTo = this.relayTurn(drainedLeg);
     }
     this.apply(this.floor.drained(legId));
+    // Phase 3: the one told that reply may answer it, as a floor turn of its own (the budget bounds these).
+    if (relayedTo !== null) {
+      this.apply(this.floor.relayTo(relayedTo));
+      // If it says nothing, replies waiting in line go after the usual wait.
+      this.armAnswerWait();
+    }
     this.emit();
   }
 
@@ -1235,17 +1242,17 @@ export class GroupCallCoordinator {
    * receiving host redacts and fences it again. At most GROUP_CALL_RELAY_BUDGET replies,
    * both directions together, between the person's words: the count is taken
    * before the send, so concurrent replies can't both get the last one.
-   * Never logged with its words.
+   * Never logged with its words. Returns the leg it was sent to, or null.
    */
-  private relayTurn(leg: Leg): void {
+  private relayTurn(leg: Leg): string | null {
     const raw = leg.relayRaw ?? '';
     const rawCut = leg.relayRawCut === true;
     // Its unredacted words are not held past this point, relayed or not.
     leg.relayRaw = '';
     leg.relayRawCut = false;
-    if (leg.replyRelayed !== false) return;
+    if (leg.replyRelayed !== false) return null;
     leg.replyRelayed = true;
-    if (!this.relayOn() || this.relayed >= GROUP_CALL_RELAY_BUDGET) return;
+    if (!this.relayOn() || this.relayed >= GROUP_CALL_RELAY_BUDGET) return null;
     const callId = this.callId;
     const target = this.legs.find((l) => l !== leg && l.phase === 'live' && !this.floor.isMuted(l.id));
     const gated = target?.gated;
@@ -1256,7 +1263,7 @@ export class GroupCallCoordinator {
     // Starting mid-text, the first (partial) word goes: it reads as noise. Already redacted, so this is for sense, not safety.
     const tail = redacted.slice(start);
     const text = (start > 0 ? tail.replace(/^\S*\s*/, '') : tail).trim();
-    if (!target || !gated || callId === null || text === '') return;
+    if (!target || !gated || callId === null || text === '') return null;
     this.relayed += 1;
     this.relayedAt.set(target.id, this.personSeq);
     const from = leg.candidate.label.slice(0, GROUP_CALL_RELAY_FROM_MAX_CHARS);
@@ -1267,6 +1274,7 @@ export class GroupCallCoordinator {
         this.log(NS, 'warn', 'group call: relaying a reply failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
       },
     );
+    return target.id;
   }
 
   /** Phase 3: a heard reply's words, kept for its relay, bounded to the last RELAY_RAW_MAX. */

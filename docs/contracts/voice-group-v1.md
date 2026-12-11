@@ -698,6 +698,20 @@ voiceGroup.add(consentId, offer, relayToken?)
   The count is taken before each send, so two replies finishing together
   can't both use the last one. The person's next non-blank words start it
   again.
+- **The floor.** Once a reply has been relayed and the floor is free, the
+  participant it was sent to is next (`addressedId`), as a new exchange.
+  What it says in answer is heard like any other turn, and is relayed back
+  in turn while the budget lasts. So the two can go back and forth for at
+  most four relayed turns after the person's last words. After that,
+  neither is handed the floor, and words from one that isn't next are not
+  heard, as before.
+  - The person always comes first. A pick or a name not yet answered, or
+    "Keep asking" for the other participant, keeps the floor where the
+    person put it; the relay is still sent.
+  - Speaking, Interrupt and mute work as for any turn.
+  - If the receiver says nothing, replies waiting in line go after the
+    usual wait.
+  - No wire change: clients see it through `addressedId` and `audibleId`.
 - **The route.** For a paired computer's leg:
 
   ```ts
