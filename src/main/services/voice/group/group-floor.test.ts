@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GROUP_FLOOR_EXCHANGE_MS, GroupFloor } from './group-floor';
+import { GROUP_FLOOR_EXCHANGE_MS, GROUP_FLOOR_HANDOFF_GRACE_MS, GroupFloor } from './group-floor';
 
 function floor(now: () => number = () => 0) {
   const f = new GroupFloor(now);
@@ -58,13 +58,58 @@ describe('GroupFloor', () => {
     expect(f.audible).toBe('b');
   });
 
-  it('pick with nothing waiting frees the floor for the picked leg', () => {
+  it('#5647: a pick while another speaks lets that turn finish, then the floor is free for the picked leg', () => {
     const f = floor();
     f.request('a');
-    expect(f.pick('b')).toEqual({ cancel: 'a' });
+    expect(f.pick('b')).toEqual({});
+    expect(f.audible).toBe('a');
+    expect(f.addressed).toBe('b');
+    expect(f.heard('a')).toBe(true);
+    expect(f.heard('b')).toBe(false);
+    expect(f.drained('a')).toEqual({});
     expect(f.audible).toBeNull();
     expect(f.heard('b')).toBe(true);
     expect(f.heard('a')).toBe(false);
+  });
+
+  it('#5647: the picked leg\'s waiting reply goes when the current turn ends, ahead of the speaker\'s next reply', () => {
+    const f = floor();
+    f.request('a');
+    f.request('b');
+    expect(f.pick('b')).toEqual({});
+    expect(f.audible).toBe('a');
+    // The speaker finishing its turn starts no new reply meanwhile.
+    expect(f.request('a')).toBe('hold');
+    expect(f.drained('a')).toEqual({ grant: 'b' });
+    expect(f.audible).toBe('b');
+  });
+
+  it('#5647: a turn still going GROUP_FLOOR_HANDOFF_GRACE_MS after the pick is cut, and the picked leg goes', () => {
+    let now = 0;
+    const f = floor(() => now);
+    f.request('a');
+    f.request('b');
+    f.pick('b');
+    now = GROUP_FLOOR_HANDOFF_GRACE_MS - 1;
+    expect(f.heard('a')).toBe(true);
+    now = GROUP_FLOOR_HANDOFF_GRACE_MS;
+    expect(f.heard('a')).toBe(false);
+    expect(f.audible).toBeNull();
+    expect(f.passOn()).toEqual({ grant: 'b' });
+  });
+
+  it('#5647: after a pick, the person speaking or Interrupt still cuts the speaker at once', () => {
+    const f = floor();
+    f.request('a');
+    f.pick('b');
+    expect(f.personSpoke()).toEqual({ cancel: 'a' });
+    const g = floor();
+    g.request('a');
+    g.pick('b');
+    expect(g.interrupt()).toEqual({ cancel: 'a' });
+    // Once over, the ceiling is no longer pending for a later turn of the same leg.
+    g.request('a');
+    expect(g.heard('a')).toBe(true);
   });
 
   it('muting takes the floor and the mic away and skips the muted leg in line', () => {

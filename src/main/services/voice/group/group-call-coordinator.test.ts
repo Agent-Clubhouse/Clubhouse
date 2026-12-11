@@ -214,6 +214,21 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(a).not.toBe(b);
   });
 
+  it('#5647: picking the other while one speaks doesn\'t cut it off; the picked one\'s reply goes when that turn ends', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas long answer', 'final');
+    expect(t.last().audibleId).toBe(a);
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    expect(sa.cancels).toBe(0);
+    expect(t.last()).toMatchObject({ addressedId: b, audibleId: a });
+    expect(sb.spoken).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last().audibleId).toBe(b);
+  });
+
   it('the picked one answers first; the other\'s reply waits; the person speaking stops whoever is heard', async () => {
     const t = setup();
     const { a, b, sa, sb } = await started(t);

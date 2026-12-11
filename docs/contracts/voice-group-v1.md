@@ -476,3 +476,21 @@ GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | '
   paired computer meters the leg it runs, in its broker, as for a paired 1:1
   call.
 
+
+## 15. Delta 6: a pick lets the current turn finish (#5647)
+
+No shape change. This is the primary's floor only, so phones and paired
+computers need nothing new.
+
+- The person picking who answers next (`control: address`, the desktop's
+  Answer next or Let speak) while another participant is speaking no
+  longer stops that participant. `addressedId` moves at once, and
+  `audibleId` stays on the speaker until its turn drains.
+- Then the floor goes to the picked participant: its held replies first,
+  ahead of any new reply from the one that was speaking.
+- A turn still going `GROUP_FLOOR_HANDOFF_GRACE_MS` (8 s) after the pick is
+  cut, as the exchange's time cut is.
+- Unchanged: the person speaking, Interrupt, muting or removing still stop
+  a voice at once.
+- Design: docs/voice-group-turn-taking.md, D1. The client-side fade on a
+  cut is not part of this delta.

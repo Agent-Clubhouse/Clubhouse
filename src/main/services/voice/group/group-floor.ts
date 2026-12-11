@@ -29,6 +29,12 @@
 export const GROUP_FLOOR_EXCHANGE_TURNS = 2;
 /** No new participant takes the floor this long after an exchange's first turn. */
 export const GROUP_FLOOR_EXCHANGE_MS = 20_000;
+/**
+ * A pick while another participant speaks lets that turn finish (#5647); one
+ * still going this long after the pick is cut, so a long turn can't hold the
+ * floor (design #5640 D1, Q1: 8 s ceiling).
+ */
+export const GROUP_FLOOR_HANDOFF_GRACE_MS = 8_000;
 
 /** A participant's reply: heard now, held in line, or dropped. */
 export type FloorAnswer = 'go' | 'hold' | 'drop';
@@ -61,6 +67,8 @@ export class GroupFloor {
   private turnOfAudible = 0;
   /** The person spoke and who is next has not answered yet: nobody else is heard meanwhile. */
   private awaiting = false;
+  /** When the person picked someone else while the floor holder was speaking: its turn ends, then the floor passes (#5647). */
+  private handOffAt: number | null = null;
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -88,7 +96,7 @@ export class GroupFloor {
     if (this.lastSpeaker === id) this.lastSpeaker = null;
     if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; this.named = false; }
     if (this.audibleId !== id) return {};
-    this.audibleId = null;
+    this.free();
     return this.next();
   }
 
@@ -99,7 +107,8 @@ export class GroupFloor {
    */
   request(id: string, wait = true): FloorAnswer {
     if (!this.members.includes(id) || this.muted.has(id)) return wait ? 'hold' : 'drop';
-    if (this.audibleId === id) return 'go';
+    // The floor holder finishing its turn after a pick (#5647) starts no new reply: it waits.
+    if (this.audibleId === id && (this.handOffAt === null || id === this.addressedId)) return 'go';
     const blocked = this.awaiting && id !== this.addressedId;
     // While the person waits for who is next, it goes ahead of anyone in line.
     const first = this.waiting.length === 0 || this.waiting[0] === id || (this.awaiting && id === this.addressedId);
@@ -116,7 +125,7 @@ export class GroupFloor {
   /** The participant's voice finished (its playback drained). The next in line gets the floor, if the exchange has room. */
   drained(id: string): FloorEffects {
     if (this.audibleId !== id) return {};
-    this.audibleId = null;
+    this.free();
     return this.next();
   }
 
@@ -126,7 +135,7 @@ export class GroupFloor {
    */
   personSpoke(): FloorEffects {
     const audible = this.audibleId;
-    this.audibleId = null;
+    this.free();
     this.turns = 0;
     this.firstTurnAt = null;
     this.awaiting = true;
@@ -149,7 +158,7 @@ export class GroupFloor {
     // hands the floor over: the one who took it first in this exchange stops.
     const audible = this.audibleId;
     if (!named || target === null || audible === null || audible === target || this.turns !== 1) return {};
-    this.audibleId = null;
+    this.free();
     this.turns = 0;
     this.firstTurnAt = null;
     this.awaiting = true;
@@ -169,14 +178,17 @@ export class GroupFloor {
   /** The person interrupts: whoever speaks stops. Replies already in line stay there. */
   interrupt(): FloorEffects {
     const audible = this.audibleId;
-    this.audibleId = null;
+    this.free();
     return audible === null ? {} : { cancel: audible };
   }
 
   /**
-   * The person picks who speaks next. That participant is next and whoever
-   * else speaks stops. If it has replies in line it gets the floor at once;
-   * otherwise the floor is free for its answer. A pick starts a new exchange.
+   * The person picks who speaks next. That participant is next. Whoever else
+   * is speaking finishes its turn and is not cut (#5647): the floor passes when
+   * it drains, or GROUP_FLOOR_HANDOFF_GRACE_MS after the pick if it is still
+   * going. With the floor free, a picked participant with replies in line gets
+   * it at once. A pick starts a new exchange. Only the person speaking,
+   * Interrupt, mute or leaving cut a voice.
    */
   pick(id: string): FloorEffects {
     if (!this.members.includes(id) || this.muted.has(id)) return {};
@@ -187,14 +199,15 @@ export class GroupFloor {
     this.firstTurnAt = null;
     this.awaiting = true;
     const audible = this.audibleId;
-    const cancel = audible !== null && audible !== id ? audible : undefined;
+    if (audible !== null && audible !== id) {
+      // Its replies stay in line; it goes first when the current turn ends.
+      this.handOffAt = this.now();
+      return {};
+    }
     const waited = this.waiting.includes(id);
     this.dropWaiting(id);
-    if (audible !== id) {
-      this.audibleId = null;
-      if (waited) this.take(id);
-    }
-    return { ...(cancel !== undefined && { cancel }), ...(waited && { grant: id }) };
+    if (audible !== id && waited) this.take(id);
+    return waited ? { grant: id } : {};
   }
 
   setMuted(id: string, muted: boolean): FloorEffects {
@@ -208,7 +221,7 @@ export class GroupFloor {
     this.dropWaiting(id);
     if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; this.named = false; }
     if (this.audibleId !== id) return {};
-    this.audibleId = null;
+    this.free();
     return { cancel: id, ...this.next() };
   }
 
@@ -219,8 +232,13 @@ export class GroupFloor {
    */
   heard(id: string): boolean {
     if (this.audibleId === id) {
+      // Picked over (#5647): the turn finishes, up to the ceiling.
+      if (this.handOffAt !== null && this.now() - this.handOffAt >= GROUP_FLOOR_HANDOFF_GRACE_MS) {
+        this.free();
+        return false;
+      }
       if (this.turnOfAudible >= 2 && this.firstTurnAt !== null && this.now() - this.firstTurnAt >= GROUP_FLOOR_EXCHANGE_MS) {
-        this.audibleId = null;
+        this.free();
         return false;
       }
       return true;
@@ -248,8 +266,15 @@ export class GroupFloor {
     return this.firstTurnAt === null || this.now() - this.firstTurnAt < GROUP_FLOOR_EXCHANGE_MS;
   }
 
+  /** Nobody holds the floor; a pending hand-off is over. */
+  private free(): void {
+    this.audibleId = null;
+    this.handOffAt = null;
+  }
+
   private take(id: string): void {
     this.audibleId = id;
+    this.handOffAt = null;
     if (this.turns === 0 || id !== this.lastSpeaker) {
       this.turns += 1;
       if (this.firstTurnAt === null) this.firstTurnAt = this.now();
