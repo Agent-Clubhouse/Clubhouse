@@ -554,7 +554,7 @@ export class CodexChatEventMapper {
   private mapAgentMessage(item: Item<'agentMessage'>): ChatEventDraft[] {
     this.streamingItems.delete(item.id);
     this.heldAnswers.delete(item.id);
-    this.withheldItems.delete(item.id);
+    const marked = this.withheldItems.delete(item.id);
     const display = item.moderation?.display;
     if (display) {
       const kind = display.mode === 'block' ? display.reason?.kind
@@ -562,7 +562,7 @@ export class CodexChatEventMapper {
           : display.annotation?.kind;
       this.onModerated?.({ mode: display.mode, ...(kind && { kind }), textLength: item.text.length });
     }
-    const message: ChatEventDraft = { type: 'agent_message', data: { messageId: item.id, text: withholds(display?.mode) ? WITHHELD_MESSAGE : item.text } };
+    const message: ChatEventDraft = { type: 'agent_message', data: { messageId: item.id, text: marked || withholds(display?.mode) ? WITHHELD_MESSAGE : item.text } };
     if (display?.mode !== 'show' || display.annotation?.kind !== 'wellbeingHelpline') return [message];
     // Codex sends no wording for the annotation, only what it is about.
     const about = display.annotation.subject === 'prompt' ? 'about your message' : 'to this answer';
