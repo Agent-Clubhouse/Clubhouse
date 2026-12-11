@@ -352,14 +352,15 @@ describe('DispatcherVoiceSection', () => {
     expect(screen.getByRole('button', { name: 'Test this voice' })).not.toBeDisabled();
   });
 
-  it('locks provider radios and voice options when Voice is off and saves nothing', async () => {
+  it('offers no provider or voice choice when Voice is off, only the switch, and saves nothing', async () => {
+    // Since v1.0 the section shows just the intro and the Voice switch while Voice is off,
+    // so there is nothing to choose: provider radios and voice options aren't rendered at all.
     getSettings.mockResolvedValue(ready({ enabled: false }));
     render(<DispatcherVoiceSection name="Navi" />);
-    const group = await screen.findByRole('radiogroup', { name: 'Voice provider' });
-    expect(within(group).getByRole('radio')).toBeDisabled();
-    const pearl = screen.getByRole('option', { name: /^pearl/ });
-    expect(pearl).toHaveAttribute('aria-disabled', 'true');
-    fireEvent.click(pearl);
+    expect(await screen.findByRole('switch', { name: 'Voice' })).not.toBeChecked();
+    expect(screen.queryByRole('radiogroup', { name: 'Voice provider' })).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
     expect(saveChoice).not.toHaveBeenCalled();
   });
 
