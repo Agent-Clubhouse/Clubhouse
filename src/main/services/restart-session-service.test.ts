@@ -63,7 +63,7 @@ vi.mock('./agent-runtime', async () => {
   return { ...actual, getAgentRuntime: vi.fn((id: string) => actual.getAgentRuntime(id)) };
 });
 
-import { captureSessionState, loadPendingResume, clearPendingResume, getLiveAgentsForUpdate, markAgentStoppedForUpdate } from './restart-session-service';
+import { captureAwakeDispatchersForRestart, captureSessionState, loadPendingResume, clearPendingResume, getLiveAgentsForUpdate, markAgentStoppedForUpdate } from './restart-session-service';
 import { agentRegistry } from './agent-registry';
 import * as ptyManager from './pty-manager';
 import { getProvider, isSessionCapable } from '../orchestrators';
@@ -379,6 +379,40 @@ describe('restart-session-service', () => {
 
       expect(state.sessions[0].resumeStrategy).toBe('manual');
       expect(state.sessions[0].sessionId).toBeNull();
+    });
+  });
+
+  describe('captureAwakeDispatchersForRestart (#5641)', () => {
+    const awake = (running: boolean) => ({ kind: 'chat', isRunning: () => running, getNativeSessionId: () => 'chat-session' }) as unknown as AgentRuntime;
+
+    beforeEach(() => {
+      vi.mocked(getProvider).mockReturnValue({ capabilities: { sessionResume: true } } as never);
+    });
+
+    it('records only an awake Dispatcher chat, for the window to wake after the relaunch', async () => {
+      agentRegistry.register('chat', { projectPath: getDispatcherChatPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.register('work', { projectPath: getDispatcherPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.register('project', { projectPath: '/projects/club', orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getDurableConfig).mockResolvedValueOnce({ id: 'chat', name: 'Sage', color: 'blue', createdAt: '2026-12-11' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(true));
+
+      await captureAwakeDispatchersForRestart();
+
+      const sessions = JSON.parse(await fsp.readFile(statePath, 'utf-8')).sessions;
+      expect(sessions).toEqual([expect.objectContaining({
+        agentId: 'chat', agentName: 'Sage', projectPath: getDispatcherChatPath(), sessionId: 'chat-session', kind: 'durable', resumeStrategy: 'auto',
+      })]);
+      expect((await loadPendingResume())?.sessions.map((session) => session.agentId)).toEqual(['chat']);
+    });
+
+    it('records nothing for a Dispatcher chat that is asleep, and clears an earlier record', async () => {
+      await fsp.writeFile(statePath, JSON.stringify({ version: 1, capturedAt: new Date().toISOString(), appVersion: '0.38.0', sessions: [] }));
+      agentRegistry.register('chat', { projectPath: getDispatcherChatPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(false));
+
+      await captureAwakeDispatchersForRestart();
+
+      expect(fs.existsSync(statePath)).toBe(false);
     });
   });
 

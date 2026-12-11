@@ -35,7 +35,7 @@ import * as chatRuntimeSettings from '../services/chat-runtime-settings';
 import * as projectStore from '../services/project-store';
 import * as agentConfig from '../services/agent-config';
 import { stringArg, objectArg, numberArg, booleanArg, arrayArg, withHostSender, withHostValidatedArgs } from './validation';
-import { getLiveAgentsForUpdate, loadPendingResume, clearPendingResume } from '../services/restart-session-service';
+import { captureAwakeDispatchersForRestart, getLiveAgentsForUpdate, loadPendingResume, clearPendingResume } from '../services/restart-session-service';
 import { applyUpdateRestart, captureAndShutDown, resolveAgentForUpdate } from '../services/update-restart-service';
 import { getAppUpdateStatus, onAppUpdateChanged, cancelAppUpdate } from '../services/app-update-request';
 import { cancelAppShutdown, runAppShutdown } from '../services/app-shutdown';
@@ -482,6 +482,10 @@ export function registerAppHandlers(): void {
 
   // --- App Restart ---
   const restartApp = async () => {
+    // Before the shutdown stops them: the Dispatchers awake now wake again after the relaunch (#5641).
+    await captureAwakeDispatchersForRestart().catch((err) => {
+      appLog('core:shutdown', 'error', `Failed to record the awake Dispatchers: ${err instanceof Error ? err.message : String(err)}`);
+    });
     await runAppShutdown('restart');
     await flushBeforeExit();
     app.relaunch();
