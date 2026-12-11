@@ -38,8 +38,8 @@ let linked: LinkedProjectStateStore;
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const pin = (pinned: boolean) => applyProjectStateChange({ type: 'setPinned', projectId: site, pinned });
-/** A merge from another computer that holds the linked queue. */
-const remoteChange = (at: number) => linked.write([{ project: group[0], field: 'activated', value: true, at, by: B }]);
+/** A write that holds the linked queue. Outside the group, so applying it changes nothing here. */
+const remoteChange = (at: number) => linked.write([{ project: { machine: B, projectId: 'unrelated' }, field: 'activated', value: true, at, by: B }]);
 
 function start(): void {
   service = startLinkedProjectState({
