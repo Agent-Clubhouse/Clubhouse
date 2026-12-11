@@ -5,7 +5,7 @@ vi.mock('child_process', () => ({
   execFile: vi.fn(),
 }));
 
-import { isShellEnvironmentCached, getShellEnvironment, readLoginShellEnvironmentUncached, getDefaultShell, invalidateShellEnvironmentCache, preWarmShellEnvironment, cleanSpawnEnv, buildCliSpawnEnv, summarizeSpawnEnv, HOST_SESSION_ENV_VARS, isHostSessionEnvVar, cleanInheritedEnv, INHERITED_AGENT_ENV_VARS } from './shell';
+import { isShellEnvironmentCached, getShellEnvironment, readLoginShellEnvironmentUncached, getDefaultShell, invalidateShellEnvironmentCache, preWarmShellEnvironment, loadShellEnvironment, refreshShellEnvironment, waitForShellEnvironment, cleanSpawnEnv, buildCliSpawnEnv, summarizeSpawnEnv, HOST_SESSION_ENV_VARS, isHostSessionEnvVar, cleanInheritedEnv, INHERITED_AGENT_ENV_VARS } from './shell';
 import { HOST_SESSION_ENV_FIXTURE, USER_CLAUDE_CONFIG_FIXTURE } from './__fixtures__/host-session-env';
 import { execSync, execFile } from 'child_process';
 
@@ -481,5 +481,85 @@ describe('preWarmShellEnvironment', () => {
     // But cache should be populated with process.env
     const env = getShellEnvironment();
     expect(env).toBeDefined();
+  });
+});
+
+describe('reading the login shell without blocking main (#5511)', () => {
+  const originalPlatform = process.platform;
+  type Callback = (err: Error | null, stdout: string) => void;
+  let answers: Callback[];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    invalidateShellEnvironmentCache();
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    answers = [];
+    // Each read answers only when the test says so.
+    vi.mocked(execFile).mockImplementation(((_file: string, _args: string[], _opts: unknown, cb: Callback) => { answers.push(cb); }) as never);
+  });
+
+  afterEach(async () => {
+    // Settle any read left open, so the next test starts with none in flight.
+    for (const answer of answers.splice(0)) answer(new Error('test over'), '');
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+  });
+
+  it('a load joins the pre-warm read and never runs the shell synchronously', async () => {
+    preWarmShellEnvironment();
+    const loading = loadShellEnvironment();
+    expect(execFile).toHaveBeenCalledTimes(1);
+    answers[0](null, 'WARM=1\n');
+    expect((await loading).WARM).toBe('1');
+    expect(execSync).not.toHaveBeenCalled();
+  });
+
+  it('refreshes running together share one read, and the old environment stays until it answers', async () => {
+    vi.mocked(execSync).mockImplementation(() => 'OLD=1\n');
+    const old = getShellEnvironment();
+    vi.mocked(execSync).mockClear();
+
+    const first = refreshShellEnvironment();
+    const second = refreshShellEnvironment();
+    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(getShellEnvironment()).toBe(old);
+
+    answers[0](null, 'NEW=1\n');
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.NEW).toBe('1');
+    expect(b).toBe(a);
+    expect(a.OLD).toBeUndefined();
+    expect(getShellEnvironment()).toBe(a);
+    expect(execSync).not.toHaveBeenCalled();
+  });
+
+  it('a refresh that fails keeps the environment it found', async () => {
+    vi.mocked(execSync).mockImplementation(() => 'OLD=1\n');
+    const old = getShellEnvironment();
+    const refreshing = refreshShellEnvironment();
+    answers[0](new Error('shell failed'), '');
+    expect(await refreshing).toBe(old);
+  });
+
+  it('a start waits for a refresh in flight, but not for a pre-warm a sync read already beat', async () => {
+    preWarmShellEnvironment();
+    vi.mocked(execSync).mockImplementation(() => 'SYNC=1\n');
+    getShellEnvironment();
+    expect(waitForShellEnvironment()).toBeNull();
+    answers.shift()!(null, 'WARM=1\n');
+
+    const refreshing = refreshShellEnvironment();
+    const waiting = waitForShellEnvironment();
+    expect(waiting).not.toBeNull();
+    answers.shift()!(null, 'FRESH=1\n');
+    expect(await waiting).toBeNull();
+    await refreshing;
+    expect(getShellEnvironment().FRESH).toBe('1');
+  });
+
+  it('a shell that cannot be started reads as a failed read instead of hanging', async () => {
+    vi.mocked(execFile).mockImplementation((() => { throw new Error('spawn failed'); }) as never);
+    const env = await loadShellEnvironment();
+    expect(env).toBeDefined();
+    expect(waitForShellEnvironment()).toBeNull();
   });
 });
