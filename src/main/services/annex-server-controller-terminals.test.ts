@@ -1167,6 +1167,37 @@ describe('annex-server', () => {
         expect(annexServer._testing.shellOwners.get('login')).toBe(after);
       });
 
+      async function reattachAtSize(cols: number, rows: number) {
+        fakeShells();
+        await startAndPair();
+        const before = await connectAs(PHONE);
+        await spawn(before, { sessionId: 'sized', projectId: 'p' });
+        drop(before);
+        vi.mocked(ptyManagerModule.resize).mockClear();
+        const after = await connectAs(PHONE);
+        return reattach(after, { sessionId: 'sized', cols, rows });
+      }
+
+      it.each([
+        ['the column limit at the cell limit', 1000, 250],
+        ['the row limit at the cell limit', 500, 500],
+      ])('resizes on reattach to %s (%i × %i)', async (_label, cols, rows) => {
+        expect(await reattachAtSize(cols, rows)).toMatchObject({ type: 'pty:reattach-shell:ack' });
+        expect(vi.mocked(ptyManagerModule.resize).mock.calls).toEqual([['sized', cols, rows]]);
+      });
+
+      it.each([
+        ['one column past the limit', 1001, 1],
+        ['one row past the limit', 1, 501],
+        ['one row past the cell limit', 1000, 251],
+        ['one column past the cell limit', 501, 500],
+        ['the largest size once taken', 10_000, 10_000],
+      ])('reattaches but ignores %s, keeping the shell\'s size (#5601)', async (_label, cols, rows) => {
+        // The ack reports the size the shell has, from its snapshot.
+        expect(await reattachAtSize(cols, rows)).toMatchObject({ type: 'pty:reattach-shell:ack', payload: { sessionId: 'sized', cols: 120, rows: 30 } });
+        expect(ptyManagerModule.resize).not.toHaveBeenCalled();
+      });
+
       it('answers every non-owner with one indistinguishable session_not_found', async () => {
         const shells = fakeShells();
         await startAndPair();

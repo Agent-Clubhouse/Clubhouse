@@ -1696,7 +1696,7 @@ When a phone's connection drops, for example while it is in the background to op
 
 **Reattach:** `pty:reattach-shell {sessionId, cols?, rows?}` → `pty:reattach-shell:ack {sessionId, cwd, buffer, outputSeq, cols?, rows?, scrollbackLines?}`.
 - Only the same paired device can reattach: the same pairing and the same certificate, still allowed, as for every control frame. A session id alone is never enough.
-- `cols`/`rows`, when given as positive integers, resize the PTY before the snapshot is taken.
+- `cols`/`rows` resize the PTY before the snapshot is taken, when both are within the `pty:resize` limits: whole numbers from 1 to 1000 columns and 1 to 500 rows, at most 250,000 cells in all. Otherwise they are ignored, not refused: the reattach goes on, the shell keeps its size, and the ack's `cols`/`rows` report it.
 - `buffer`, `outputSeq`, `cols`, `rows` and `scrollbackLines` mean what they do in `pty:attach:ack`, with the same 8 MiB limit. Live output follows as `pty:data {agentId: sessionId, data, outputSeq}` to this connection only.
 - Output can reach this connection **before** the ack: the shell is its from the moment of the claim, and the snapshot is taken after. Buffer `pty:data` for the session until the ack arrives, then drop every frame with `outputSeq <= ack.outputSeq`; of a frame that straddles it, keep only the last `outputSeq - ack.outputSeq` units. If the reattach is refused instead, discard what you buffered.
 - A reattach never starts a shell. "New shell" after a refusal is a `pty:spawn-shell` with a **new** `sessionId`, sent only when the user asks. Never answer a refusal, including a code you don't know, by spawning.
