@@ -485,4 +485,20 @@ describe('buildStreamJsonArgs', () => {
     expect(args).not.toContain('--fork-session');
     expect(args).toContain('--include-partial-messages');
   });
+
+  it('forgets a tool name once its result is in, and a message id once its message stops (#4486)', () => {
+    const n = new ClaudeNormalizer();
+    const kept = n as unknown as Record<'toolNames' | 'streamMessageIds', Map<string, string>>;
+    for (let i = 0; i < 500; i++) {
+      const parent = `task-${i}`;
+      n.normalize({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'message_start', message: { id: `msg-${i}` } } });
+      const [chunk] = n.normalize({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'a' } } });
+      expect(chunk).toMatchObject({ kind: 'message_chunk', messageId: `msg-${i}` });
+      n.normalize({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'message_stop' } });
+      n.normalize({ type: 'assistant', message: { id: `msg-${i}`, content: [{ type: 'tool_use', id: `t${i}`, name: 'Read', input: {} }] } });
+      const [update] = n.normalize({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${i}`, content: 'ok' }] } });
+      expect(update).toMatchObject({ kind: 'tool_call_update', name: 'Read' });
+    }
+    expect([kept.toolNames.size, kept.streamMessageIds.size]).toEqual([0, 0]);
+  });
 });

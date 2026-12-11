@@ -24,11 +24,15 @@ export function projectActionDetails(engine: Pick<ActionsEngine, 'list' | 'lastR
     const lastRun = lastRuns.get(a.id);
     const before = c.rows.length;
     const description = describeAction(a, names);
+    const plainOutcome = lastRun?.outcome === 'uncertain' ? 'Delivery unknown' : lastRun?.outcome;
     // Keep the original plain row useful to older clients that ignore metadata.
-    row(c, a.name, [a.enabled ? 'On' : 'Off', ...(!dispatcher ? relationships.get(a) ?? [] : []), description, lastRun?.outcome].filter(Boolean).join(' · '));
+    row(c, a.name, [a.enabled ? 'On' : 'Off', ...(!dispatcher ? relationships.get(a) ?? [] : []), description, plainOutcome].filter(Boolean).join(' · '));
     if (c.rows.length === before) continue;
     const fields: RemoteActionRow = { group: group.group, enabled: a.enabled, description: display(description) };
-    if (lastRun && ACTION_OUTCOMES.includes(lastRun.outcome)) {
+    // Follow-up (#5187): Emitting structured lastRun.outcome === 'uncertain' over Annex Details
+    // requires Details-route peer capability negotiation (out of scope here). Omit structured
+    // lastRun so shipped desktop and mobile clients decode the reply while plain row text carries "Delivery unknown".
+    if (lastRun && lastRun.outcome !== 'uncertain' && ACTION_OUTCOMES.includes(lastRun.outcome)) {
       fields.lastRun = { outcome: lastRun.outcome };
       if (isActionRunTime(lastRun.startedAt)) fields.lastRun.startedAt = lastRun.startedAt;
     }

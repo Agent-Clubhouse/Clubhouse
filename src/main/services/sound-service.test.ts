@@ -12,10 +12,6 @@ vi.mock('electron', () => ({
       return '/tmp/test';
     }),
   },
-  dialog: {
-    showOpenDialog: vi.fn(),
-    showMessageBoxSync: vi.fn(),
-  },
 }));
 
 vi.mock('fs');
@@ -26,13 +22,8 @@ import { pathExists } from './fs-utils';
 import {
   getSettings,
   saveSettings,
-  listSoundPacks,
   getAllSoundPacks,
-  registerPluginSounds,
-  unregisterPluginSounds,
   deleteSoundPack,
-  getSoundData,
-  resolveSlotPack,
 } from './sound-service';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
@@ -83,28 +74,31 @@ describe('sound-service', () => {
       );
     });
 
-    it('migrates legacy activePack to slotAssignments', () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({
-          activePack: 'legacy-pack',
-          eventSettings: {
-            'agent-done': { enabled: true, volume: 80 },
-            error: { enabled: true, volume: 80 },
-            permission: { enabled: true, volume: 80 },
-            notification: { enabled: true, volume: 80 },
-          },
-        }),
-      );
+    it('loads saved sound-pack settings cleanly and keeps them on disk when saving', async () => {
+      const saved = {
+        activePack: 'legacy-pack',
+        slotAssignments: { 'agent-done': { packId: 'missing-pack' }, 'agent-wake': { packId: 'plugin:chime' } },
+        eventSettings: { 'agent-done': { enabled: true, volume: 30 } },
+        projectOverrides: {
+          'proj-1': { activePack: 'project-pack' },
+          'proj-2': { slotAssignments: { error: { packId: 'retro' } } },
+        },
+      };
+      vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(saved));
+
       const settings = getSettings();
-      // activePack should be removed, all slots assigned
-      expect(settings.activePack).toBeUndefined();
-      expect(settings.slotAssignments['agent-done']?.packId).toBe('legacy-pack');
-      expect(settings.slotAssignments.error?.packId).toBe('legacy-pack');
-      expect(settings.slotAssignments.permission?.packId).toBe('legacy-pack');
-      expect(settings.slotAssignments.notification?.packId).toBe('legacy-pack');
-      // New events should also be assigned
-      expect(settings.slotAssignments['permission-granted']?.packId).toBe('legacy-pack');
-      expect(settings.slotAssignments['agent-wake']?.packId).toBe('legacy-pack');
+      expect(settings.eventSettings['agent-done']).toEqual({ enabled: true, volume: 30 });
+      await saveSettings({
+        ...settings,
+        eventSettings: { ...settings.eventSettings, error: { enabled: false, volume: 80 } },
+      });
+
+      const written = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+      expect(written.activePack).toBe('legacy-pack');
+      expect(written.slotAssignments).toEqual(saved.slotAssignments);
+      expect(written.projectOverrides).toEqual(saved.projectOverrides);
+      expect(written.eventSettings.error.enabled).toBe(false);
+      expect(fsp.rm).not.toHaveBeenCalled();
     });
 
     it('adds missing eventSettings keys for new events on upgrade', () => {
@@ -130,29 +124,12 @@ describe('sound-service', () => {
       expect(settings.eventSettings['agent-sleep'].enabled).toBe(true);
       expect(settings.eventSettings['agent-focus'].enabled).toBe(true);
     });
-
-    it('migrates legacy project overrides', () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({
-          activePack: null,
-          slotAssignments: {},
-          eventSettings: {},
-          projectOverrides: {
-            'proj-1': { activePack: 'project-pack' },
-          },
-        }),
-      );
-      const settings = getSettings();
-      const projSlots = settings.projectOverrides?.['proj-1']?.slotAssignments;
-      expect(projSlots?.['agent-done']?.packId).toBe('project-pack');
-      expect(settings.projectOverrides?.['proj-1']?.activePack).toBeUndefined();
-    });
   });
 
-  describe('listSoundPacks', () => {
+  describe('getAllSoundPacks', () => {
     it('returns empty array when sounds directory does not exist', async () => {
       vi.mocked(pathExists).mockResolvedValue(false);
-      expect(await listSoundPacks()).toEqual([]);
+      expect(await getAllSoundPacks()).toEqual([]);
     });
 
     it('discovers packs with valid sound files', async () => {
@@ -174,7 +151,7 @@ describe('sound-service', () => {
         return [] as any;
       });
 
-      const packs = await listSoundPacks();
+      const packs = await getAllSoundPacks();
       expect(packs).toHaveLength(1);
       expect(packs[0].id).toBe('my-pack');
       expect(packs[0].name).toBe('my-pack');
@@ -208,7 +185,7 @@ describe('sound-service', () => {
         throw new Error('ENOENT');
       });
 
-      const packs = await listSoundPacks();
+      const packs = await getAllSoundPacks();
       expect(packs[0].name).toBe('Custom Pack');
       expect(packs[0].author).toBe('Test');
     });
@@ -231,40 +208,7 @@ describe('sound-service', () => {
         return [] as any;
       });
 
-      expect(await listSoundPacks()).toEqual([]);
-    });
-  });
-
-  describe('registerPluginSounds / unregisterPluginSounds', () => {
-    it('registers and unregisters plugin sounds', async () => {
-      vi.mocked(pathExists).mockImplementation(async (p) => {
-        return String(p).replace(/\\/g, '/').endsWith('/sounds');
-      });
-      vi.mocked(fsp.readdir).mockImplementation(async () => {
-        return ['agent-done.mp3', 'error.mp3'] as unknown as string[] as any;
-      });
-
-      const pack = await registerPluginSounds('test-plugin', '/plugins/test-plugin', 'Test Plugin Sounds');
-      expect(pack).not.toBeNull();
-      expect(pack!.id).toBe('plugin:test-plugin');
-      expect(pack!.name).toBe('Test Plugin Sounds');
-      expect(pack!.source).toBe('plugin');
-      expect(pack!.pluginId).toBe('test-plugin');
-
-      // Should appear in getAllSoundPacks
-      const allPacks = await getAllSoundPacks();
-      expect(allPacks.some((p) => p.id === 'plugin:test-plugin')).toBe(true);
-
-      // Unregister
-      unregisterPluginSounds('test-plugin');
-      const afterUnregister = await getAllSoundPacks();
-      expect(afterUnregister.some((p) => p.id === 'plugin:test-plugin')).toBe(false);
-    });
-
-    it('returns null when plugin has no sounds directory', async () => {
-      vi.mocked(pathExists).mockResolvedValue(false);
-      const pack = await registerPluginSounds('no-sounds', '/plugins/no-sounds');
-      expect(pack).toBeNull();
+      expect(await getAllSoundPacks()).toEqual([]);
     });
   });
 
@@ -314,104 +258,6 @@ describe('sound-service', () => {
         }),
       ).rejects.toThrow('authorization_revoked');
       expect(fsp.rm).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('getSoundData', () => {
-    it('returns base64 data URL for existing sound file', async () => {
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockResolvedValue(['agent-done.mp3'] as unknown as fs.Dirent[] as any);
-      vi.mocked(fsp.readFile).mockResolvedValue(Buffer.from('fake-audio'));
-
-      const data = await getSoundData('my-pack', 'agent-done');
-      expect(data).toMatch(/^data:audio\/mpeg;base64,/);
-    });
-
-    it('returns null when pack directory does not exist', async () => {
-      vi.mocked(pathExists).mockResolvedValue(false);
-      expect(await getSoundData('missing', 'agent-done')).toBeNull();
-    });
-
-    it('returns null when event sound file does not exist', async () => {
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockResolvedValue(['error.mp3'] as unknown as fs.Dirent[] as any);
-
-      expect(await getSoundData('my-pack', 'agent-done')).toBeNull();
-    });
-
-    it('returns data for new event types', async () => {
-      vi.mocked(pathExists).mockResolvedValue(true);
-      vi.mocked(fsp.readdir).mockResolvedValue(['agent-wake.wav'] as unknown as fs.Dirent[] as any);
-      vi.mocked(fsp.readFile).mockResolvedValue(Buffer.from('wake-audio'));
-
-      const data = await getSoundData('my-pack', 'agent-wake');
-      expect(data).toMatch(/^data:audio\/wav;base64,/);
-    });
-  });
-
-  describe('resolveSlotPack', () => {
-    it('returns null when no slot assignment exists', () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({ slotAssignments: {}, eventSettings: {} }),
-      );
-      expect(resolveSlotPack('agent-done')).toBeNull();
-    });
-
-    it('returns global slot assignment', () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({
-          slotAssignments: { 'agent-done': { packId: 'global-pack' } },
-          eventSettings: {},
-        }),
-      );
-      expect(resolveSlotPack('agent-done')).toBe('global-pack');
-    });
-
-    it('returns project override when set', () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({
-          slotAssignments: { 'agent-done': { packId: 'global-pack' } },
-          eventSettings: {},
-          projectOverrides: {
-            'proj-1': {
-              slotAssignments: { 'agent-done': { packId: 'project-pack' } },
-            },
-          },
-        }),
-      );
-      expect(resolveSlotPack('agent-done', 'proj-1')).toBe('project-pack');
-    });
-
-    it('falls back to global when project has no override for slot', () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({
-          slotAssignments: { 'agent-done': { packId: 'global-pack' } },
-          eventSettings: {},
-          projectOverrides: {
-            'proj-1': {
-              slotAssignments: { error: { packId: 'project-error-pack' } },
-            },
-          },
-        }),
-      );
-      expect(resolveSlotPack('agent-done', 'proj-1')).toBe('global-pack');
-    });
-
-    it('supports per-slot mix-and-match', () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({
-          slotAssignments: {
-            'agent-done': { packId: 'pack-a' },
-            error: { packId: 'pack-b' },
-            'agent-wake': { packId: 'pack-c' },
-          },
-          eventSettings: {},
-        }),
-      );
-      expect(resolveSlotPack('agent-done')).toBe('pack-a');
-      expect(resolveSlotPack('error')).toBe('pack-b');
-      expect(resolveSlotPack('agent-wake')).toBe('pack-c');
-      expect(resolveSlotPack('notification')).toBeNull();
     });
   });
 });

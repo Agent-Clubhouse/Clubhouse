@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { Project } from '../../shared/types';
 import { useBadgeStore } from './badgeStore';
+import { guarded } from './navigationGuard';
 import { useUIStore } from './uiStore';
 
 interface ProjectState {
@@ -11,6 +12,8 @@ interface ProjectState {
   setActiveProject: (id: string | null) => void;
   /** False until the first loadProjects settles, so an empty list can be told from "not loaded yet". */
   projectsLoaded: boolean;
+  /** Why the list could not be read, until a read succeeds. An empty list then says nothing about what's on disk (#4474). */
+  projectsError: string | null;
   loadProjects: () => Promise<void>;
   /** Re-read how the known projects look, leaving the list and its order alone (#2597). */
   syncProjectDisplay: () => Promise<void>;
@@ -30,19 +33,25 @@ interface ProjectState {
 export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
   projectsLoaded: false,
+  projectsError: null,
   activeProjectId: null,
   gitStatus: {},
   projectIcons: {},
 
   setActiveProject: (id) => {
-    set({ activeProjectId: id });
-    // Check git when switching to a project
-    if (id) {
-      const project = get().projects.find((p) => p.id === id);
-      if (project && get().gitStatus[id] === undefined) {
-        get().checkGit(id, project.path);
+    const switchTo = () => {
+      set({ activeProjectId: id });
+      // Check git when switching to a project
+      if (id) {
+        const project = get().projects.find((p) => p.id === id);
+        if (project && get().gitStatus[id] === undefined) {
+          get().checkGit(id, project.path);
+        }
       }
-    }
+    };
+    // Switching away unmounts the agent settings pane, so it asks first when
+    // that holds unsaved edits (#4509). Choosing the current project doesn't.
+    guarded(switchTo, () => get().activeProjectId === id);
   },
 
   loadProjects: async () => {
@@ -50,10 +59,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     try {
       projects = await window.clubhouse.project.list();
     } catch (err) {
-      set({ projectsLoaded: true });
+      set({ projectsLoaded: true, projectsError: err instanceof Error ? err.message : String(err) });
       throw err;
     }
-    set({ projects, projectsLoaded: true });
+    set({ projects, projectsLoaded: true, projectsError: null });
     // Check git status for all projects
     for (const p of projects) {
       get().checkGit(p.id, p.path);
@@ -68,6 +77,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
   syncProjectDisplay: async () => {
     const listed: Project[] = await window.clubhouse.project.list();
+    if (get().projectsError) set({ projectsError: null });
     const latest = new Map<string, Project>(listed.map((p) => [p.id, p]));
     const known = get().projects;
     // Removes belong to whoever made them: their own replies update the list.

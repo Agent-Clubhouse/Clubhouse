@@ -8,9 +8,7 @@ import { webcrypto } from 'node:crypto';
 import { DELETE_PATCH_LIMITS, DeletePatchArtifacts } from '../../../main/services/delete-patch-artifacts';
 import type { RetainedDeletePatchPort } from './RetainedDeletePatches';
 import { AboutSettingsView } from '../settings/AboutSettingsView';
-vi.mock('../settings/RemoteAppSettingsPanel', () => ({ RemoteAppSettingsPanel: () => null }));
-vi.mock('../settings/RemoteHostAvailabilityPanel', () => ({ RemoteHostAvailabilityPanel: () => null }));
-vi.mock('../settings/RemoteStartupStatusPanel', () => ({ RemoteStartupStatusPanel: () => null }));
+vi.mock('../settings/RemoteHostAvailabilityPanel', () => ({ SelectedAvailability: () => null }));
 
 it.each(['cancelled', 'permission', 'expiry'] as const)('recovers an absent agent’s retained file after storage reopen and fences %s during read/Save', async outcome => {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'patch-local-human-'));

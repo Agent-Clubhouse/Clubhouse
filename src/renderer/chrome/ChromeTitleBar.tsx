@@ -162,8 +162,8 @@ function useWindowWidth(): number {
  */
 function useTabOverflow(tabs: TabEntry[], activeId: string, mru: readonly string[]) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const measureRef = useRef<HTMLDivElement>(null);
-  const moreRef = useRef<HTMLButtonElement>(null);
+  const [measureRow, measureRef] = useState<HTMLDivElement | null>(null);
+  const [moreButton, moreRef] = useState<HTMLButtonElement | null>(null);
   const [budget, setBudget] = useState(0);
   const [widths, setWidths] = useState<Record<string, number>>({});
   const [moreWidth, setMoreWidth] = useState(72);
@@ -178,19 +178,33 @@ function useTabOverflow(tabs: TabEntry[], activeId: string, mru: readonly string
     return () => observer.disconnect();
   }, []);
 
-  // Labels and badges change widths, so measure after every render; state only
-  // changes when a width does.
+  // Observe the buttons themselves: badge updates can render inside TitleTab
+  // without rendering this hook. Reconnect when the measuring row is remounted
+  // (for example, when returning from Settings) or the tab list changes.
   useLayoutEffect(() => {
-    const row = measureRef.current;
-    if (!row) return;
-    const next: Record<string, number> = {};
-    row.querySelectorAll<HTMLElement>('[data-tab-id]').forEach((el) => { next[el.dataset.tabId!] = el.offsetWidth; });
-    setWidths((prev) => {
-      const keys = Object.keys(next);
-      return keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === next[k]) ? prev : next;
-    });
-    if (moreRef.current && moreRef.current.offsetWidth !== moreWidth && moreRef.current.offsetWidth > 0) setMoreWidth(moreRef.current.offsetWidth);
-  });
+    if (!measureRow) return;
+    const buttons = Array.from(measureRow.querySelectorAll<HTMLElement>('[data-tab-id]'));
+    const measure = () => {
+      const next: Record<string, number> = {};
+      buttons.forEach((el) => { next[el.dataset.tabId!] = el.offsetWidth; });
+      setWidths((prev) => {
+        const keys = Object.keys(next);
+        return keys.length === Object.keys(prev).length && keys.every((k) => prev[k] === next[k]) ? prev : next;
+      });
+      const nextMoreWidth = moreButton?.offsetWidth;
+      if (nextMoreWidth && nextMoreWidth > 0) setMoreWidth(nextMoreWidth);
+    };
+    measure();
+    // Also covers viewport changes in environments without ResizeObserver.
+    window.addEventListener('resize', measure);
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    buttons.forEach((button) => observer?.observe(button));
+    if (moreButton) observer?.observe(moreButton);
+    return () => {
+      window.removeEventListener('resize', measure);
+      observer?.disconnect();
+    };
+  }, [measureRow, moreButton, tabs]);
 
   const ids = useMemo(() => tabs.map((t) => t.id), [tabs]);
   const { shown, overflow } = useMemo(

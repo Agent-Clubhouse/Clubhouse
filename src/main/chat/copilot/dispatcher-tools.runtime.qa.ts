@@ -35,6 +35,7 @@ import type { ChatEventDraft } from '../../../shared/chat/events';
 import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { COPILOT_OPTION_DENY } from './normalizer';
 import { COPILOT_EAGER_TOOL_CEILING, CopilotSdkChatDriver } from './driver';
+import { DISPATCHER_MENTIONED_TOOLS, isDispatcherCoreTool } from '../../services/dispatcher/dispatcher-internal-tools';
 import { startFakeModel, type FakeModel } from './__fixtures__/fake-model';
 import { runtimeSystemEnv } from './test-env';
 import * as bridge from '../../services/clubhouse-mcp/bridge-server';
@@ -113,6 +114,20 @@ describe('the Dispatcher\'s tools on the real runtime (#3615)', () => {
   };
   const sleep = () => agentRegistry.untrack('worker');
   const bridgeNames = (agentId = 'dispatcher') => getScopedToolList(agentId).map((t) => modelName(t.name)).sort();
+  /**
+   * The bridge tools a start that loads every tool must keep up front (#3641):
+   * all of them when they fit, else at least the core set and every tool the
+   * Dispatcher's text names, with the session at the ceiling exactly.
+   */
+  const expectKept = (offered: string[], agentId = 'dispatcher') => {
+    const clubhouse = offered.filter((n) => n.startsWith('clubhouse-'));
+    expect(offered).not.toContain('tool_search_tool');
+    expect(offered.length).toBeLessThanOrEqual(COPILOT_EAGER_TOOL_CEILING);
+    const must = getScopedToolList(agentId).map((t) => t.name).filter((n) => isDispatcherCoreTool(n) || DISPATCHER_MENTIONED_TOOLS.has(n)).map(modelName);
+    for (const name of must) expect(clubhouse).toContain(name);
+    if (clubhouse.length < bridgeNames(agentId).length) expect(offered).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    else expect(clubhouse).toEqual(bridgeNames(agentId));
+  };
 
   const options = (overrides: Partial<ChatDriverStartOptions> = {}, agentId = 'dispatcher'): ChatDriverStartOptions => ({
     agentId, provider: 'copilot-cli', cwd: PROJECT, binaryPath: runtime, level: 'full_access',
@@ -187,27 +202,26 @@ describe('the Dispatcher\'s tools on the real runtime (#3615)', () => {
     measured.searchOnAfterTwoSearches = { tools: after.offered.length, bytes: bytes(after.defs), clubhouseBytes: bytes(after.defs, true) };
   }, 180_000);
 
-  it('offers the Dispatcher every bridge tool at start, after a wake and a sleep, and calls one of each kind', async () => {
+  it('keeps the Dispatcher\'s core and named tools up front at start, after a wake and a sleep, and calls one of each kind (#3641)', async () => {
     const s = await open(hosted(), { loadAllTools: true });
     const asleep = await s.turn('hi');
-    expect(asleep.offered).not.toContain('tool_search_tool');
-    expect(asleep.offered.filter((n) => n.startsWith('clubhouse-'))).toEqual(bridgeNames());
+    expectKept(asleep.offered);
     expect(asleep.offered).toContain(modelName('create_managed_agent'));
     expect(asleep.offered.some((n) => n.endsWith('__wake_agent'))).toBe(true);
-    expect(asleep.offered.length).toBeLessThanOrEqual(COPILOT_EAGER_TOOL_CEILING);
     measured.allToolsAsleep = { tools: asleep.offered.length, clubhouseTools: bridgeNames().length, bytes: bytes(asleep.defs), clubhouseBytes: bytes(asleep.defs, true) };
 
     const global = modelName('list_settings');
-    await s.turn('call a global tool', { tools: [{ name: global }] }, { text: 'ok' });
-    expect(s.of('tool_call_update').some((u) => u.data.status === 'completed' && JSON.stringify(u.data.content).length > 2)).toBe(true);
+    if (asleep.offered.includes(global)) {
+      await s.turn('call a global tool', { tools: [{ name: global }] }, { text: 'ok' });
+      expect(s.of('tool_call_update').some((u) => u.data.status === 'completed' && JSON.stringify(u.data.content).length > 2)).toBe(true);
+    }
 
     wake();
     await new Promise((r) => setTimeout(r, 1_000));
     const awake = await s.turn('woke');
-    expect(awake.offered.filter((n) => n.startsWith('clubhouse-'))).toEqual(bridgeNames());
+    expectKept(awake.offered);
     expect(awake.offered.some((n) => n.endsWith('__send_message'))).toBe(true);
     expect(awake.offered.some((n) => n.endsWith('__sleep_agent'))).toBe(true);
-    expect(awake.offered.length).toBeLessThanOrEqual(COPILOT_EAGER_TOOL_CEILING);
     measured.allToolsAwake = { tools: awake.offered.length, clubhouseTools: bridgeNames().length, bytes: bytes(awake.defs), clubhouseBytes: bytes(awake.defs, true) };
 
     const status = awake.offered.find((n) => n.endsWith('__get_status'))!;
@@ -218,7 +232,7 @@ describe('the Dispatcher\'s tools on the real runtime (#3615)', () => {
     sleep();
     await new Promise((r) => setTimeout(r, 1_000));
     const slept = await s.turn('slept');
-    expect(slept.offered.filter((n) => n.startsWith('clubhouse-'))).toEqual(bridgeNames());
+    expectKept(slept.offered);
     expect(slept.offered.some((n) => n.endsWith('__send_message'))).toBe(false);
   }, 180_000);
 
@@ -230,12 +244,11 @@ describe('the Dispatcher\'s tools on the real runtime (#3615)', () => {
     await first.close();
     const resumed = await open(driver, { loadAllTools: true, resumeNativeSessionId: id });
     expect(resumed.session.resumeFallback).toBeUndefined();
-    expect((await resumed.turn('resumed')).offered.filter((n) => n.startsWith('clubhouse-'))).toEqual(bridgeNames());
+    expectKept((await resumed.turn('resumed')).offered);
     await resumed.session.compact();
     await resumed.until(() => resumed.of('notice').find((n) => n.data.code === 'compacted'));
     const compacted = await resumed.turn('after compaction');
-    expect(compacted.offered).not.toContain('tool_search_tool');
-    expect(compacted.offered.filter((n) => n.startsWith('clubhouse-'))).toEqual(bridgeNames());
+    expectKept(compacted.offered);
   }, 180_000);
 
   it('offers every tool when a session that searched before the fix resumes on it', async () => {
@@ -247,8 +260,7 @@ describe('the Dispatcher\'s tools on the real runtime (#3615)', () => {
     const after = await open(hosted(), { loadAllTools: true, resumeNativeSessionId: id });
     expect(after.session.resumeFallback).toBeUndefined();
     const offered = (await after.turn('resumed on the fix')).offered;
-    expect(offered).not.toContain('tool_search_tool');
-    expect(offered.filter((n) => n.startsWith('clubhouse-'))).toEqual(bridgeNames());
+    expectKept(offered);
   }, 180_000);
 
   it.each([
@@ -282,8 +294,7 @@ describe('the Dispatcher\'s tools on the real runtime (#3615)', () => {
   it('offers the Dispatcher chat every bridge tool with every tool up front', async () => {
     const s = await open(hosted(), { loadAllTools: true }, 'chat');
     const start = await s.turn('hi');
-    expect(start.offered).not.toContain('tool_search_tool');
-    expect(start.offered.filter((n) => n.startsWith('clubhouse-'))).toEqual(bridgeNames('chat'));
+    expectKept(start.offered, 'chat');
     measured.chatAllTools = { tools: start.offered.length, clubhouseTools: bridgeNames('chat').length, bytes: bytes(start.defs), clubhouseBytes: bytes(start.defs, true) };
   }, 180_000);
 

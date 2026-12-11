@@ -9,7 +9,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
+import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded, type VoiceTranscriptChanged } from '../../../../shared/voice';
 import type { DispatcherState } from '../../../../shared/dispatcher-types';
 import type { Agent } from '../../../../shared/types';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -34,6 +34,7 @@ const startSession = vi.fn(async (_media: VoiceMediaOffer) => ({ ok: true as con
 const stopSession = vi.fn(async () => undefined);
 const ended = new Set<(e: VoiceSessionEnded) => void>();
 const flagListeners = new Set<(enabled: boolean) => void>();
+const wordsListeners = new Set<(changed: VoiceTranscriptChanged) => void>();
 let flag = true;
 let disclosureAccepted = true;
 const isDisclosureAccepted = vi.fn(async () => disclosureAccepted);
@@ -60,6 +61,7 @@ function install() {
       getKeyStatus: vi.fn(), checkKeyAgain: vi.fn(), startSession, stopSession, isDisclosureAccepted, acceptDisclosure, prepare, getUsage,
       onSessionEnded: (l: (e: VoiceSessionEnded) => void) => { ended.add(l); return () => { ended.delete(l); }; },
       onFlagChanged: (l: (enabled: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
+      onTranscriptChanged: (l: (changed: VoiceTranscriptChanged) => void) => { wordsListeners.add(l); return () => { wordsListeners.delete(l); }; },
     },
   };
   useDispatcherStore.setState({
@@ -142,6 +144,7 @@ beforeEach(() => {
   peers.length = 0;
   ended.clear();
   flagListeners.clear();
+  wordsListeners.clear();
   getUserMedia.mockClear();
   startSession.mockClear();
   stopSession.mockClear();
@@ -237,6 +240,33 @@ describe('the window\'s voice call', () => {
     expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
     const shown = groupChatItems(useChatStore.getState().agents[CHAT].items, { ownAgentIds: new Set([CHAT]) });
     expect(shown.filter((i) => i.kind === 'agent_message').map((i) => i.text)).toEqual(['Checking the build.', 'The build passed.']);
+    useChatStore.getState().reset(CHAT);
+  });
+
+  it('keeps showing what is said on the call while none of it reaches the chat', async () => {
+    useChatStore.getState().reset(CHAT);
+    useChatStore.setState((s) => ({ loaded: { ...s.loaded, [CHAT]: true } }));
+    render(<App />);
+    await talk();
+    act(() => {
+      useChatStore.getState().applyEvent({ v: 2, agentId: CHAT, sessionId: 'call-chat', seq: 1, ts: Date.now(), type: 'agent_message', data: { messageId: 'r', text: 'I need an approval.' } } as ChatEvent);
+    });
+    const at = Date.now() + 1;
+    const hear = (...texts: string[]) => act(() => {
+      const turns = texts.map((text, seq) => ({ seq, speaker: seq % 2 ? 'voice' as const : 'person' as const, at: at + seq, text }));
+      for (const l of [...wordsListeners]) l({ sessionId: 'live_1', turns });
+    });
+    const lines = () => [...screen.getByTestId('voice-call-transcript').querySelectorAll(':scope > li')].map((li) => li.textContent?.trim());
+    hear('Can you approve that?', 'It needs you in');
+    // One voice (#5252): once spoken call turns arrive, the chat model's written agent_message stays out of the call transcript.
+    expect(lines()).toEqual(['YouCan you approve that?', 'DispatcherIt needs you in']);
+    hear('Can you approve that?', 'It needs you in Clubhouse.', 'Okay.');
+    expect(lines().slice(1)).toEqual(['DispatcherIt needs you in Clubhouse.', 'YouOkay.']);
+    // Still there once the call ends on its own.
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'provider_ended' }); });
+    expect(overlay()).toHaveAttribute('data-status', 'ended');
+    expect(lines()).toHaveLength(3);
+    expect(wordsListeners.size).toBe(0);
     useChatStore.getState().reset(CHAT);
   });
 
@@ -359,9 +389,9 @@ describe('the window\'s voice call', () => {
     await talk();
     expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder[0]);
     fireEvent.click(screen.getByTestId('voice-call-hang-up'));
-    prepare.mockResolvedValueOnce({ ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' });
+    prepare.mockResolvedValueOnce({ ok: false, code: 'off', message: 'Voice is turned off in Dispatcher settings.' });
     fireEvent.click(screen.getByTestId('voice-call-button'));
-    expect(await screen.findByTestId('voice-call-ended-message')).toHaveTextContent('Voice is turned off in Experimental settings.');
+    expect(await screen.findByTestId('voice-call-ended-message')).toHaveTextContent('Voice is turned off in Dispatcher settings.');
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(startSession).toHaveBeenCalledTimes(1);
   });
@@ -503,14 +533,15 @@ describe('the call pill (#5158)', () => {
     expect(stopSession).not.toHaveBeenCalled();
   });
 
-  it('mounts the compact cosmic indicator (#5173) at 56px, naming the approval waiting', async () => {
+  it('mounts the compact cosmic indicator (#5173) at 56px; the approval waiting is in the pill\'s words, not on the indicator (#5678)', async () => {
     await away();
     const ring = screen.getByTestId('voice-call-pill-ring');
     expect(ring).toHaveClass('w-14', 'h-14');
     const indicator = within(ring).getByTestId('cosmic-indicator');
     expect(indicator).toHaveAttribute('data-state', 'listen');
     // Hidden from assistive tech: the pill owns the call's announcements.
-    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent('Voice call: listening. Something needs you in Clubhouse.');
+    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent(/^Voice call: listening$/);
+    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 waiting');
   });
 
   it('announces through the pill\'s own regions only: the indicator\'s is hidden, a mute or a speak/listen flip changes at most one', async () => {

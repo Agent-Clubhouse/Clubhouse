@@ -1,6 +1,6 @@
 import { LogRedactor } from '../../../shared/log-redaction';
 import { spawn, type ChildProcess } from 'child_process';
-import { killStructuredChild } from './structured-spawn';
+import { stopStructuredChild } from './stop-structured-child';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 
 /** Rejection for requests still pending when the agent process exits. */
@@ -17,6 +17,8 @@ export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export interface RpcRequestOptions {
   /** Main-only scoped wake admission, after logging/preparation and before the native request write. */
   beforeWrite?: () => void;
+  /** Invoked synchronously immediately before the serialized request is written to stdin. */
+  onHandoffEntered?: () => void;
   /**
    * Per-request timeout override in milliseconds.  `null` disables the
    * timeout — for requests whose reply legitimately takes minutes, such as
@@ -65,6 +67,7 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
   >();
   protected opts: TOpts;
   protected killed = false;
+  private stopping: Promise<boolean> = Promise.resolve(true);
   protected stderrBuffer: string[] = [];
   private chunks: string[] = [];
 
@@ -107,8 +110,19 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
     this.flush();
     this.logRedactor.endRun();
     // Ends stdin, then kills the whole process tree (a Windows .cmd shim's
-    // cmd.exe and the CLI under it), not just the direct child.
-    if (this.proc) void killStructuredChild(this.proc);
+    // cmd.exe and the CLI under it), not just the direct child. A process that
+    // ignores that is forced after a wait (#4412).
+    const proc = this.proc;
+    if (!proc) return;
+    this.stopping = stopStructuredChild(proc).then((gone) => {
+      if (!gone) this.log('error', `${this.processLabel} is still running after a forced kill`, { pid: proc.pid });
+      return gone;
+    });
+  }
+
+  /** After kill(): true once the process has exited, false if even a forced kill didn't end it. */
+  stopped(): Promise<boolean> {
+    return this.stopping;
   }
 
   get alive(): boolean {
@@ -155,6 +169,16 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
   protected send(msg: Record<string, unknown>): void {
     if (!this.proc?.stdin?.writable) return;
     this.proc.stdin.write(JSON.stringify(msg) + '\n');
+  }
+
+  /** Write an RPC request line or throw ProcessExitedError before handoff if stdin is gone/unwritable. */
+  protected sendStrict(msg: Record<string, unknown>, onBeforeWrite?: () => void): void {
+    if (!this.proc || !this.alive || !this.proc.stdin?.writable) {
+      throw new ProcessExitedError(this.proc?.exitCode ?? null, this.proc?.signalCode ?? null);
+    }
+    const line = JSON.stringify(msg) + '\n';
+    onBeforeWrite?.();
+    this.proc.stdin.write(line);
   }
 
   private feed(chunk: string): void {

@@ -10,11 +10,15 @@ import * as os from 'os';
 import * as path from 'path';
 
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({ PATH: '' })),
-  invalidateShellEnvironmentCache: vi.fn(),
-  buildCliSpawnEnv: vi.fn((env?: Record<string, string>) => ({ ...env })),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({ PATH: '' })),
+    invalidateShellEnvironmentCache: vi.fn(),
+    buildCliSpawnEnv: vi.fn((env?: Record<string, string>) => ({ ...env })),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 import { ClaudeCodeProvider } from './claude-code-provider';
 import { CodexCliProvider } from './codex-cli-provider';

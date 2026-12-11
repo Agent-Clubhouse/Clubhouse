@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 
 vi.mock('electron', () => ({
@@ -29,6 +29,8 @@ import {
   setHookServerEnabled,
   updateSettingsChecked,
   LastAvailableCliError,
+  setAntigravityPreviewOptOut,
+  isAntigravityHeldOff,
 } from './orchestrator-settings';
 
 describe('orchestrator-settings', () => {
@@ -347,6 +349,44 @@ describe('orchestrator-settings', () => {
       saved({ enabled: ['claude-code'], autoDetected: true });
       await expect(updateSettingsChecked({ enabled: 'claude-code' as unknown as string[] }, installed('claude-code'))).rejects.toThrow('enabled must be a list of CLI ids');
       expect(getSettings().enabled).toEqual(['claude-code']);
+    });
+  });
+
+  describe('Antigravity CLI saved off in preview (v1.0)', () => {
+    const saved = (value: unknown) => vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(value));
+    const installed = vi.fn(async () => true);
+    afterEach(() => setAntigravityPreviewOptOut(false));
+
+    it('counts as off while held, even with its old toggle on, and changes nothing on disk', () => {
+      setAntigravityPreviewOptOut(true);
+      saved({ enabled: ['claude-code', 'antigravity-cli'] });
+      expect(isAntigravityHeldOff()).toBe(true);
+      expect(getSettings().enabled).toEqual(['claude-code']);
+      expect(vi.mocked(fs.promises.writeFile)).not.toHaveBeenCalled();
+    });
+
+    it('turning it on again in Agents & CLIs records the fresh opt-in and lifts the hold', async () => {
+      setAntigravityPreviewOptOut(true);
+      saved({ enabled: ['claude-code', 'antigravity-cli'] });
+      await updateSettingsChecked({ enabled: ['claude-code', 'antigravity-cli'] }, installed);
+      expect(isAntigravityHeldOff()).toBe(false);
+      expect(getSettings()).toMatchObject({ enabled: ['claude-code', 'antigravity-cli'], antigravityTurnedOnAgain: true });
+    });
+
+    it('another save while held does not lift the hold', async () => {
+      setAntigravityPreviewOptOut(true);
+      saved({ enabled: ['claude-code', 'antigravity-cli'] });
+      await updateSettingsChecked({ enabled: ['claude-code', 'codex-cli'] }, installed);
+      expect(isAntigravityHeldOff()).toBe(true);
+      expect(getSettings()).not.toHaveProperty('antigravityTurnedOnAgain');
+    });
+
+    it('without a preview opt-out the toggle works as saved and no marker is written', async () => {
+      saved({ enabled: ['claude-code', 'antigravity-cli'] });
+      expect(isAntigravityHeldOff()).toBe(false);
+      expect(getSettings().enabled).toEqual(['claude-code', 'antigravity-cli']);
+      await updateSettingsChecked({ enabled: ['claude-code', 'antigravity-cli'] }, installed);
+      expect(getSettings()).not.toHaveProperty('antigravityTurnedOnAgain');
     });
   });
 });

@@ -575,6 +575,18 @@ export interface HelperDisposeChecks {
   unmerged: number | null;
   /** Set when a check couldn't run, or the helper is still being created. Blocks disposal. */
   error?: string;
+  /**
+   * Temporary worktrees in the agent's scratch folder that hold work (#5269).
+   * Their counts are included in `dirty` and `unpushed`. Disposing never
+   * removes them, forced or not.
+   */
+  scratch?: ScratchWorktreeAtRisk[];
+}
+
+export interface ScratchWorktreeAtRisk {
+  path: string;
+  dirty: number;
+  unpushed: number;
 }
 
 export interface HelperDisposeBlock {
@@ -1154,14 +1166,15 @@ export const DISPATCHER_DEBUG_FLAG = 'dispatcherDebug';
  * Experimental features that count only in preview-eligible builds, where the
  * Experimental settings page is shown. Elsewhere they read as off and stay saved,
  * so a stable build never runs a feature it offers no way to turn off.
- * Graduated flags (`chat`, `richChatContent`, `themeGradients`) aren't here: every build honours them as saved.
+ * Graduated flags (`chat`, `richChatContent`, `themeGradients`, and for v1.0 voice and calls
+ * from paired devices) aren't here: every build honours them as saved. The old
+ * `voiceAzureLive` and `antigravityProvider` switches aren't either: v1.0 ignores them.
  */
 export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
   'goobers',
   DISPATCHER_DEBUG_FLAG,
   'copilotSdk', // Legacy preference retained for downgrade compatibility only.
-  'antigravityProvider', // ANTIGRAVITY_EXPERIMENTAL_FLAG (#3785).
-  'voiceDispatcher', // VOICE_DISPATCHER_FLAG (shared/voice): GPT-Live voice chat with the Dispatcher.
+  'voiceGroupCalls', // VOICE_GROUP_CALLS_FLAG (shared/voice-group): one call with two Dispatchers (#5189).
 ];
 
 // --- Security settings ---

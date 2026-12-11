@@ -1010,6 +1010,26 @@ describe('templates', () => {
     expect(state.agents.get('a')!.managed!.blocks).toEqual([BUILTIN_BLOCK_IDS.identity]);
   });
 
+  it('push again retries only the agent the first push could not update (#4434)', async () => {
+    const skill = async (name: string) => (await call('create_agent_part', { kind: 'skill', name, content: { kind: 'skill', skillName: 'retry-deploy', files: [{ path: 'SKILL.md', content: `# ${name}` }] } })).json;
+    const one = await skill('Retry one');
+    const two = await skill('Retry two');
+    const t = (await call('save_agent_template', { name: 'Retry push', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID] })).json;
+    managedAgent('a', { mcps: [CLUBHOUSE_MCP_PART_ID], templateId: t.id });
+    managedAgent('b', { skills: [one.id], mcps: [CLUBHOUSE_MCP_PART_ID], templateId: t.id });
+    state.agents.get('a')!.orchestration = { connectToDispatcher: true };
+    state.agents.get('b')!.orchestration = { connectToDispatcher: true };
+    const args = { id: t.id, blocks: [], skills: [two.id], mcps: [CLUBHOUSE_MCP_PART_ID], agents: ['a', 'b'] };
+    const push = async () => {
+      const first = await call('push_agent_template', args);
+      return (await call('push_agent_template', { ...args, confirm: first.json.confirm })).json;
+    };
+    expect(await push()).toMatchObject({ status: 'pushed', applied: 1, failed: [{ agentId: 'b' }], note: expect.stringContaining('call push_agent_template again') });
+    state.agents.get('b')!.managed!.skills = [];
+    expect(await push()).toMatchObject({ status: 'pushed', applied: 1, skipped: ['a'], failed: [] });
+    expect(state.agents.get('b')!.managed!.skills).toEqual([two.id]);
+  }, 15_000); // two preview and confirm rounds; one round took 5,039ms on Windows CI
+
   it('push refuses agents not made from the template', async () => {
     const t = (await call('save_agent_template', { name: 'Wrong agents', blocks: [], mcps: [] })).json;
     managedAgent('a', {});
@@ -1439,6 +1459,42 @@ describe('no agent sets Access above its own (D126)', () => {
     const wide = (await call('save_agent_template', { name: 'Already open', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'full_access' } })).json;
     await runAt('auto');
     expect((await call('push_agent_template', { id: wide.id, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] })).isError).toBeFalsy();
+  });
+
+  it('a retry sets no level above the caller\'s either (#4434)', async () => {
+    const { withDispatcherCatalogWrites } = await import('../../asset-catalog/store');
+    await runAt('full_access');
+    const t = (await call('save_agent_template', { name: 'Retry level', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'ask' } })).json;
+    managedAgent('a', { mcps: [CLUBHOUSE_MCP_PART_ID], templateId: t.id });
+    // The Dispatcher's own earlier push raised the template but did not reach a.
+    await withDispatcherCatalogWrites('dispatcher', () => managedAgents().pushTemplate(t.id,
+      { setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, settings: { access: 'full_access' } }, [], { deferred: [{ projectPath: '/proj', agentId: 'a' }] }));
+    await runAt('auto');
+    const r = await call('push_agent_template', { id: t.id, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], agents: ['a'] });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toMatch(/^You run at Auto, so you can't push a template that sets agents at Full access/);
+  });
+
+  it('the level is checked at each write, not only at the preview (#5618)', async () => {
+    await runAt('auto');
+    const t = (await call('save_agent_template', { name: 'Lowered meanwhile', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'ask' } })).json;
+    managedAgent('a', { mcps: [CLUBHOUSE_MCP_PART_ID], templateId: t.id });
+    state.agents.get('a')!.orchestration = { connectToDispatcher: true };
+    const args = { id: t.id, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'auto' }, agents: ['a'] };
+    const first = await call('push_agent_template', args);
+    const { agentRegistry } = await import('../../agent-registry');
+    // The caller's own level drops after the call's first check, before anything is written.
+    const service = managedAgents();
+    const real = service.pushChangesFor.bind(service);
+    vi.spyOn(service, 'pushChangesFor').mockImplementationOnce(async (...input) => {
+      agentRegistry.reportLaunchAccess('dispatcher', { freeAgentMode: false, access: 'plan' });
+      return real(...input);
+    });
+    const pushed = await call('push_agent_template', { ...args, confirm: first.json.confirm });
+    expect(pushed.isError).toBe(true);
+    expect(pushed.content[0].text).toMatch(/^You run at Plan, so you can't push settings for a at Auto/);
+    expect(state.agents.get('a')!.access).toBeUndefined();
+    expect((await service.getTemplate(t.id)).settings.access).toBe('ask');
   });
 
   it('a push that drops the level sends agents to the Default access, which is checked too', async () => {

@@ -25,11 +25,6 @@
     "src/main/services/managed-agents/index.ts": 1,
     "src/main/services/plugin-isolation-runtime.ts": 1,
     "src/main/services/plugin-storage.ts": 1,
-    "src/main/services/project-links-store.ts": 1,
-    "src/main/services/remote-agent-changes.ts": 1,
-    "src/main/services/remote-agent-details.ts": 1,
-    "src/main/services/remote-agent-settings.ts": 1,
-    "src/main/services/remote-file-watch-client.ts": 1,
     "src/main/services/windows-staged-save-metadata.ts": 1,
     "src/main/telemetry/goobers-telemetry.ts": 1
   }

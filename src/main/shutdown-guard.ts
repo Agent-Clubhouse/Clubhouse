@@ -8,6 +8,7 @@ export const SHUTDOWN_STEPS = [
   'pty_kill_all',
   'chat_stop',
   'headless_stop',
+  'voice_stop',
   'session_capture',
   'transcript_flush',
   'checkpoint_drain',

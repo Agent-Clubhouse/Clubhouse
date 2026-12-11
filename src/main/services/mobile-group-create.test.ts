@@ -14,7 +14,7 @@ vi.mock('./project-store', () => ({
   list: async () => [{ id: 'project', name: 'Project', path: path.join(fx.dir, 'project') }],
   projectRegistryMutationState: () => ({ generation: fx.generation, pending: fx.pending }),
 }));
-vi.mock('./group-project-membership', () => ({ beginAutoJoin: fx.join, releaseMembershipBindings: fx.release, releaseCreationMembershipBindings: fx.release }));
+vi.mock('./group-project-membership', () => ({ beginAutoJoin: fx.join, releaseMembershipBindings: fx.release, releaseCreationMembershipBindings: fx.release, setCopyToolsHold: vi.fn() }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getAllBindings: () => [] } }));
 vi.mock('./annex-event-bus', async original => ({ ...await original<typeof import('./annex-event-bus')>(), emitGroupProjectChanged: vi.fn() }));
 vi.mock('../telemetry/persist', () => ({ persist: { timed: async (_kind: string, run: () => Promise<unknown>) => run() } }));
@@ -119,6 +119,11 @@ describe('human paired-desktop group creation native boundary', () => {
   });
   it('keeps original authority while registry publication waits behind a native commit', async () => {
     const other = await groupProjectHost.create('Keep');
+    // create() leaves the registry dirty behind a 500 ms debounce timer that can write it
+    // before the hold below exists, leaving the held flush with nothing to write. Drain it
+    // first, then dirty the registry and start the held flush in the same turn (the update
+    // only awaits already-loaded state), so no timer can run between them.
+    await groupProjectRegistry.flush();
     const originalRename = fs.promises.rename;
     let release!: () => void, live = true;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -127,6 +132,7 @@ describe('human paired-desktop group creation native boundary', () => {
       return originalRename(...args);
     });
     const publish = vi.spyOn(groupProjectRegistry, 'publishCreation');
+    await groupProjectRegistry.update(other.id, { description: 'held by a native commit' });
     const blocker = groupProjectRegistry.flush();
     let create: Promise<unknown> | undefined;
     try {

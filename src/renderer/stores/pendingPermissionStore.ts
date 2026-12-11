@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { CachedDomain, remoteProjectionMutated } from './snapshot-delta';
 import type { PendingPermissionInfo, PermissionResolveOutcome } from '../../shared/permission-types';
 import { isRemoteAgentId, parseNamespacedId, satellitePrefix } from './remoteProjectStore';
+import { permissionContentVersion, permissionLogicalId } from './permissionIdentity';
 
 /**
  * Pending approve/deny requests for durable (PTY) agents.
@@ -12,9 +13,21 @@ import { isRemoteAgentId, parseNamespacedId, satellitePrefix } from './remotePro
  * back to 'ask', and re-prompted immediately — the agent looked hung. This
  * store is the renderer half of the desktop-local approve/deny path.
  */
+/** Targeted permission selection when navigating from Needs you (#5261). */
+export interface PermissionSelectionTarget {
+  agentId: string;
+  source?: 'queue' | 'chat';
+  requestId?: string;
+  chatRequestId?: string;
+  unlinkedQueueSource?: boolean;
+  nonce: number;
+}
+
 interface PendingPermissionState {
   /** requestId → request. */
   byRequestId: Record<string, PendingPermissionInfo>;
+  /** Last request explicitly targeted from Needs you so views open that exact prompt (#5261). */
+  selectedTarget: PermissionSelectionTarget | null;
 
   /** Seed from the main process (window reload, agent view mount). */
   hydrate: (permissions: PendingPermissionInfo[]) => void;
@@ -25,6 +38,8 @@ interface PendingPermissionState {
   removePending: (requestId: string) => void;
   /** Drop everything for an agent (e.g. the agent stopped). */
   clearForAgent: (agentId: string) => void;
+  /** Record the exact permission request chosen in Needs you. */
+  selectTarget: (target: Omit<PermissionSelectionTarget, 'nonce'> | null) => void;
   /** Send a decision to the main process; removes the request on success. */
   resolve: (
     agentId: string,
@@ -50,8 +65,27 @@ export function selectPendingForAgent(
     .sort((a, b) => a.createdAt - b.createdAt);
 }
 
+/**
+ * Synchronous per-request in-flight set keyed by stable logical-identity +
+ * reviewed-content version (excluding receiver-derived timing) so snapshot
+ * refreshes that replace JS objects or drift createdAt still deduplicate
+ * same-tick / cross-surface taps while genuine content replacements remain distinct (#5261).
+ */
+const inFlightContentVersions = new Set<string>();
+// Clearing the current target must not recycle a nonce still consumed by a view.
+let selectionNonce = 0;
+
 export const usePendingPermissionStore = create<PendingPermissionState>((set, get) => ({
   byRequestId: {},
+  selectedTarget: null,
+
+  selectTarget: (target) => {
+    set((s) => {
+      if (!target) return { selectedTarget: null };
+      selectionNonce = Math.max(selectionNonce, s.selectedTarget?.nonce ?? 0) + 1;
+      return { selectedTarget: { ...target, nonce: selectionNonce } };
+    });
+  },
 
   hydrate: (permissions) => {
     set({
@@ -102,17 +136,39 @@ export const usePendingPermissionStore = create<PendingPermissionState>((set, ge
   resolve: async (agentId, requestId, decision, reviewedDigest) => {
     const remote = parseNamespacedId(agentId);
     const request = parseNamespacedId(requestId);
-    if (remote && request?.satelliteId !== remote.satelliteId) throw new Error('That request belongs to a different computer.');
-    const outcome = remote
-      ? reviewedDigest
-        ? await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision, reviewedDigest)
-        : await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision)
-      : await window.clubhouse.agent.resolvePendingPermission(agentId, requestId, decision);
-    // Clear the prompt whether or not the decision applied: a rejected resolve
-    // means the request is gone (expired/already answered) or was never ours,
-    // and either way leaving a dead prompt on screen helps nobody. The main
-    // process stays the sole authority on what the agent is actually told.
-    get().removePending(requestId);
+    if (remote ? request?.satelliteId !== remote.satelliteId : !!request) throw new Error('That request belongs to a different computer.');
+    // Verify the authoritative pending mapping at answer time so stale clicks after resolve/stop never send a reply (#5261).
+    const pending = get().byRequestId[requestId];
+    if (!pending) return { status: 'rejected', reason: 'not_found' };
+    if (pending.agentId !== agentId) return { status: 'rejected', reason: 'agent_mismatch' };
+    if (remote && decision === 'allow' && pending.toolInputTruncated && (!reviewedDigest || !reviewedDigest.trim())) {
+      throw new Error('This remote request is only a preview. Review the complete request before approving.');
+    }
+    const logicalId = permissionLogicalId(pending);
+    const contentVersion = permissionContentVersion(pending);
+    // Synchronous per-request in-flight guard surviving same-content snapshot refreshes (#5261).
+    if (inFlightContentVersions.has(contentVersion)) {
+      return { status: 'rejected', reason: 'not_found' };
+    }
+    inFlightContentVersions.add(contentVersion);
+    let outcome: PermissionResolveOutcome;
+    try {
+      outcome = remote
+        ? reviewedDigest
+          ? await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision, reviewedDigest)
+          : await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision)
+        : await window.clubhouse.agent.resolvePendingPermission(agentId, requestId, decision);
+    } finally {
+      inFlightContentVersions.delete(contentVersion);
+    }
+    // Clear the prompt when the live entry still represents the same logical
+    // request and reviewed content (even after a snapshot refresh replaced the
+    // JS object or drifted createdAt), while preserving any genuinely changed
+    // replacement that arrived while IPC was pending (#5261).
+    const current = get().byRequestId[requestId];
+    if (current && permissionLogicalId(current) === logicalId && permissionContentVersion(current) === contentVersion) {
+      get().removePending(requestId);
+    }
     return outcome;
   },
 }));

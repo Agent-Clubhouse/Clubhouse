@@ -356,6 +356,24 @@ describe('annex-server group project routes, snapshot richness, and broadcasts',
       expect(annexEventBus.emitGroupProjectChanged).not.toHaveBeenCalled();
     });
 
+    it('answers a save the group project refuses with its reason, as a failure', async () => {
+      const reason = 'This would turn default tools back on that are off on this group project. Change those switches from an up to date Clubhouse.';
+      vi.mocked(groupProjectRegistry.get).mockResolvedValue(makeGroupProject());
+      const { GroupProjectHostError } = await import('./group-project-host');
+      const refused = Object.assign(new (GroupProjectHostError as unknown as new (message: string) => Error)(reason), { code: 'refused' });
+      vi.mocked(groupProjectHost.update).mockRejectedValueOnce(refused);
+
+      const { port } = await startAndPair();
+      const res = await request(port, 'PATCH', '/api/v1/group-projects/gp_1', { name: 'Renamed', metadata: { defaultDisabledTools: [], defaultToolsOn: ['wake_agent'] } });
+
+      expect(res.status).toBe(500);
+      expect(JSON.parse(res.body)).toEqual({ error: reason });
+      // The names a device elsewhere turns on reach the group project with the list.
+      expect(groupProjectHost.update).toHaveBeenCalledWith('gp_1', { name: 'Renamed', metadata: { defaultDisabledTools: [], defaultToolsOn: ['wake_agent'] } }, { author: { label: 'user' } });
+      expect(groupProjectRegistry.update).not.toHaveBeenCalled();
+      expect(annexEventBus.emitGroupProjectChanged).not.toHaveBeenCalled();
+    });
+
     it('returns 404 group_project_not_found when the group project does not exist', async () => {
       vi.mocked(groupProjectRegistry.get).mockResolvedValue(null);
 

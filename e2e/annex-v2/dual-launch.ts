@@ -8,10 +8,11 @@
  * single-instance launches. Each launches on the run's layout (the new one, or
  * classic in the Classic layout E2E job), and checks it got that layout.
  */
-import type { Page } from '@playwright/test';
+import { test, type Page } from '@playwright/test';
 import { launchApp, type ElectronApp } from '../launch';
 import type { DisposableProfile } from '../app-profile';
 import { untrackOpenApp } from '../e2e-cleanup';
+import { attachHandoffRefusalsOnFailure } from '../handoff-stage-diagnostics';
 import { assertRunLayout } from '../smoke-helpers';
 
 export interface InstanceHandle {
@@ -63,13 +64,20 @@ export async function launchDual(): Promise<DualInstanceHandles> {
 /**
  * Clean up an instance: close the app and remove its profile.
  */
-export async function cleanupInstance(handle: InstanceHandle): Promise<void> {
+export async function cleanupInstance(handle: InstanceHandle, label = 'app'): Promise<void> {
   try {
     await handle.electronApp.close();
   } catch {
     // App may have already exited
   }
   untrackOpenApp(handle.electronApp);
+  let info: ReturnType<typeof test.info> | undefined;
+  try {
+    info = test.info();
+  } catch {
+    // Outside an active Playwright test.
+  }
+  await attachHandoffRefusalsOnFailure(info, [{ label, userDataDir: handle.userDataDir }]);
   handle.profile.dispose();
 }
 
@@ -78,7 +86,7 @@ export async function cleanupInstance(handle: InstanceHandle): Promise<void> {
  */
 export async function cleanupDual(handles: DualInstanceHandles): Promise<void> {
   await Promise.all([
-    cleanupInstance(handles.satellite),
-    cleanupInstance(handles.controller),
+    cleanupInstance(handles.satellite, 'satellite'),
+    cleanupInstance(handles.controller, 'controller'),
   ]);
 }

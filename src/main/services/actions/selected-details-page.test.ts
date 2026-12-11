@@ -103,3 +103,22 @@ it('describes the Dispatcher page as its single Dispatcher group, keeping the or
   expect(ordinary.notes[0]).toBe('Relationship rows are grouped by owner, target and trigger, ordered by saved creation time and stable identity. One Action may appear in multiple groups.');
   expect(dispatcherPage.notes[1]).toBe(ordinary.notes[1]);
 });
+
+it('omits structured uncertain lastRun on selected action relationship pages so literal 7-outcome legacy clients accept the page (#5187)', () => {
+  const LEGACY_OUTCOMES: readonly string[] = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired'];
+  const acceptsLegacyPage = (p: ReturnType<typeof readSelectedActionRelationshipPage>): boolean => isRemoteActionRelationshipPage(p)
+    && (p.state !== 'recorded' || p.rows.every((r) => r.lastRun === undefined || LEGACY_OUTCOMES.includes(r.lastRun.outcome)));
+
+  const result = read([action(0)]);
+  result.lastRunForDisplay.mockReturnValue({ outcome: 'uncertain', startedAt: at });
+  const page = readSelectedActionRelationshipPage(result.engine, { agentId: 'selected', projectId: 'p', dispatcher: false }, { offset: 0, authorized: () => true, target: { current: () => true }, sourceCurrent: () => true, names, receipts: [] });
+  if (page.state !== 'recorded') throw new Error('Expected recorded page');
+  expect(page.rows.every((r) => r.lastRun === undefined)).toBe(true);
+  expect(isRemoteActionRelationshipPage(page)).toBe(true);
+  expect(acceptsLegacyPage(page)).toBe(true);
+
+  // Prove the literal 7-outcome validator rejects structured 'uncertain' while the new validator accepts it.
+  const withStructuredUncertain = { ...page, rows: page.rows.map((r, i) => (i === 0 ? { ...r, lastRun: { outcome: 'uncertain' as const, startedAt: at } } : r)) };
+  expect(isRemoteActionRelationshipPage(withStructuredUncertain)).toBe(true);
+  expect(acceptsLegacyPage(withStructuredUncertain)).toBe(false);
+});

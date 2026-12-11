@@ -115,6 +115,125 @@ export function useAudioLevel(stream: MediaStream | null, onLevel: (level: numbe
   return speaking;
 }
 
+/** How long remote output must stay near-silent (after speech started and provider output stopped) to count as drained. */
+export const DRAIN_SILENCE_MS = 400;
+/** Polling cadence for playback drain: uses a timer (not rAF) so it still runs if the window is hidden or minimized. */
+export const DRAIN_POLL_MS = 50;
+/** Consecutive quiet polls (~200 ms) required before a subsequent loud sample arms the drain watcher. */
+export const DRAIN_ARM_QUIET_POLLS = 4;
+
+export interface PlaybackDrainDeps {
+  createContext(): LevelContext | null;
+  setInterval(cb: () => void, ms: number): unknown;
+  clearInterval(id: unknown): void;
+  now(): number;
+}
+
+export function browserPlaybackDrainDeps(): PlaybackDrainDeps {
+  return {
+    createContext: () => {
+      const Ctor = typeof AudioContext === 'function' ? AudioContext : null;
+      return Ctor ? (new Ctor() as unknown as LevelContext) : null;
+    },
+    setInterval: (cb, ms) => setInterval(cb, ms),
+    clearInterval: (id) => clearInterval(id as ReturnType<typeof setInterval>),
+    now: () => Date.now(),
+  };
+}
+
+export interface PlaybackDrainWatch {
+  /** Provider output activity arrived; resets the quiet countdown. */
+  noteOutputActivity(): void;
+  stop(): void;
+}
+
+const NOOP_DRAIN_WATCH: PlaybackDrainWatch = { noteOutputActivity() {}, stop() {} };
+
+/**
+ * Watches a remote WebRTC stream for goodbye playback to finish: arms only on
+ * a loud sample that follows sustained quiet (DRAIN_ARM_QUIET_POLLS consecutive
+ * quiet polls, ~200 ms) after ending began — never on transcript activity alone
+ * and never on a brief intra-phrase dip. Once armed, waits for the output level
+ * to stay at/below SPEAKING_LEVEL for DRAIN_SILENCE_MS without new provider
+ * output activity, then calls onDrained once. If nothing arms, main's safety
+ * cap ends the call.
+ */
+export function watchPlaybackDrain(
+  stream: MediaStream | null,
+  onDrained: () => void,
+  deps: PlaybackDrainDeps = browserPlaybackDrainDeps(),
+): PlaybackDrainWatch {
+  if (!stream) return NOOP_DRAIN_WATCH;
+  let ctx: LevelContext | null = null;
+  let source: ReturnType<LevelContext['createMediaStreamSource']> | null = null;
+  let analyser: ReturnType<LevelContext['createAnalyser']>;
+  try {
+    ctx = deps.createContext();
+    if (!ctx) return NOOP_DRAIN_WATCH;
+    source = ctx.createMediaStreamSource(stream);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+  } catch {
+    // telemetry-exempt: without a meter main's safety cap still ends the call.
+    try { source?.disconnect(); } catch { /* telemetry-exempt: never connected. */ }
+    void Promise.resolve(ctx?.close()).catch((): void => undefined);
+    return NOOP_DRAIN_WATCH;
+  }
+
+  const samples = new Float32Array(analyser.fftSize);
+  /** Consecutive quiet polls since ending began (or since the last loud sample). */
+  let quietPolls = 0;
+  /** Armed once a loud sample follows sustained quiet (>= DRAIN_ARM_QUIET_POLLS). */
+  let armed = false;
+  let silentSince: number | null = null;
+  let stopped = false;
+  let fired = false;
+  const context = ctx;
+  const src = source;
+  let timer: unknown = null;
+
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    if (timer !== null) { deps.clearInterval(timer); timer = null; }
+    try { src.disconnect(); } catch { /* telemetry-exempt: already disconnected. */ }
+    void Promise.resolve(context.close()).catch((): void => undefined);
+  };
+
+  timer = deps.setInterval(() => {
+    if (stopped || fired) return;
+    analyser.getFloatTimeDomainData(samples);
+    const level = levelOf(samples);
+    const now = deps.now();
+    if (level > SPEAKING_LEVEL) {
+      if (!armed && quietPolls >= DRAIN_ARM_QUIET_POLLS) armed = true;
+      quietPolls = 0;
+      silentSince = null;
+      return;
+    }
+    quietPolls++;
+    if (!armed) return;
+    if (silentSince === null) {
+      silentSince = now;
+      return;
+    }
+    if (now - silentSince >= DRAIN_SILENCE_MS) {
+      fired = true;
+      stop();
+      onDrained();
+    }
+  }, DRAIN_POLL_MS);
+
+  return {
+    noteOutputActivity() {
+      if (stopped || fired) return;
+      silentSince = null;
+    },
+    stop,
+  };
+}
+
 const REDUCE_QUERY = '(prefers-reduced-motion: reduce)';
 
 /** The system's Reduce Motion setting, followed as it changes. False where it can't be read. */

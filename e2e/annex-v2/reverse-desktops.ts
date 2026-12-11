@@ -11,6 +11,7 @@ import { chatFixturePath } from '../../src/main/orchestrators/adapters/testing/f
 import { addProject, assertRunLayout, createDurableAgent } from '../smoke-helpers';
 import { isNewLayout } from '../layout';
 import { untrackOpenApp } from '../e2e-cleanup';
+import { attachHandoffRefusalsOnFailure } from '../handoff-stage-diagnostics';
 import type { McpToolResult } from '../../src/main/services/clubhouse-mcp/types';
 import { assertAcceptAudit, assertDialAudit, captureOwnedReverseAudit, installMainGuard, readMainDialAudit, sentinel, transparentForward, type GuardGlobal, type OwnedAuditPeer } from '../../test/annex-v2/reverse-parity-fixture';
 
@@ -108,6 +109,7 @@ export const test = base.extend<{ reverse: ReverseDesktops; reverseScenario: 'qu
           const failures: unknown[] = [];
           try { await app.electronApp.close(); untrackOpenApp(app.electronApp); }
           catch (error) { failures.push(error); }
+          await attachHandoffRefusalsOnFailure(info, [{ label: app === apps[0] ? 'a' : 'b', userDataDir: app.userDataDir }]);
           // The cached launch handles, not Playwright's post-close process(), gate disposal.
           try { app.profile.dispose(); }
           catch (error) { failures.push(error); }

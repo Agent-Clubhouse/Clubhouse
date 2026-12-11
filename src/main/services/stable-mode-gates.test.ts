@@ -51,7 +51,10 @@ import { COPILOT_SDK_FLAG, RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
 import { COPILOT_ACP_REMOVED_NOTICE_KEY, DISPATCHER_DEBUG_FLAG, PREVIEW_ONLY_EXPERIMENTAL_FLAGS, STRUCTURED_MODE_REMOVED_NOTICE_KEY } from '../../shared/types';
-import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../shared/voice';
+import { VOICE_GROUP_CALLS_FLAG } from '../../shared/voice-group';
+import { isRemoteVoiceCallsAllowed, isVoiceAzureEnabled, isVoiceEnabled } from './voice/voice-credentials';
+import { isVoiceGroupCallsEnabled } from './voice/group/group-call-flag';
 
 const ALL_SAVED = {
   newChrome: true,
@@ -152,7 +155,7 @@ describe('chat and rich content, in any build', () => {
 
   it('read the same way in the renderer, and only they are forced off', () => {
     corrupt();
-    expect(getSettingsForRenderer()).toEqual({ chat: false, [RICH_CHAT_CONTENT_FLAG]: false, [NEW_CHROME_FLAG]: false });
+    expect(getSettingsForRenderer()).toEqual({ chat: false, [RICH_CHAT_CONTENT_FLAG]: false, [NEW_CHROME_FLAG]: false, [VOICE_DISPATCHER_FLAG]: false });
     expect(isGraduatedFlagOn(getSettingsForRenderer(), 'themeGradients')).toBe(true);
   });
 
@@ -168,8 +171,94 @@ describe('chat and rich content, in any build', () => {
 describe('the preview-only list', () => {
   it('names each feature by the same key its reader uses', () => {
     expect([...PREVIEW_ONLY_EXPERIMENTAL_FLAGS].sort()).toEqual([
-      'goobers', COPILOT_SDK_FLAG, DISPATCHER_DEBUG_FLAG, ANTIGRAVITY_EXPERIMENTAL_FLAG, VOICE_DISPATCHER_FLAG,
+      'goobers', COPILOT_SDK_FLAG, DISPATCHER_DEBUG_FLAG, VOICE_GROUP_CALLS_FLAG,
     ].sort());
+    // Graduated for v1.0: every build honours them as saved.
+    for (const flag of [ANTIGRAVITY_EXPERIMENTAL_FLAG, VOICE_DISPATCHER_FLAG, VOICE_AZURE_FLAG, VOICE_REMOTE_CALLS_FLAG]) expect(PREVIEW_ONLY_EXPERIMENTAL_FLAGS).not.toContain(flag);
+  });
+});
+
+/**
+ * v1.0 graduation of voice, Azure Voice Live and calls from paired devices: the
+ * same answer in a stable build and with Preview on, from the real store. A saved
+ * voiceAzureLive or antigravityProvider is ignored (Antigravity's listing is
+ * covered in experimental-settings.antigravity.test). Group voice calls stay preview-only.
+ */
+describe.each([
+  ['a packaged stable build with Preview off', false],
+  ['a packaged stable build with Preview on', true],
+])('graduated flags in %s', (_name, previewChannel) => {
+  const launch = (saved: Record<string, boolean> | null) => {
+    write(UPDATE_FILE, { autoUpdate: false, previewChannel, lastCheck: null, dismissedVersion: null, lastSeenVersion: null });
+    if (saved) write(EXPERIMENTAL_FILE, saved);
+    relaunch();
+    expect(isPreviewEligible()).toBe(previewChannel);
+  };
+
+  it('with no file: voice on, Azure offered, paired calls off, and nothing is written', () => {
+    launch(null);
+    expect([isVoiceEnabled(), isVoiceAzureEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([true, true, false]);
+    expect(fs.existsSync(path.join(h.userData, EXPERIMENTAL_FILE))).toBe(false);
+  });
+
+  it('with the keys missing from a saved file: the same', () => {
+    launch({ themeGradients: true });
+    expect([isVoiceEnabled(), isVoiceAzureEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([true, true, false]);
+  });
+
+  it('with each saved false: voice and paired calls off, and every saved false is kept on disk', () => {
+    const saved = { [VOICE_DISPATCHER_FLAG]: false, [VOICE_AZURE_FLAG]: false, [VOICE_REMOTE_CALLS_FLAG]: false, [ANTIGRAVITY_EXPERIMENTAL_FLAG]: false };
+    launch(saved);
+    expect([isVoiceEnabled(), isVoiceAzureEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([false, false, false]);
+    expect(getStoredSettings()).toMatchObject(saved);
+    expect(JSON.parse(bytes(EXPERIMENTAL_FILE))).toEqual(saved);
+  });
+
+  it('with voice saved false only: Azure needs voice, so it is off too', () => {
+    launch({ [VOICE_DISPATCHER_FLAG]: false });
+    expect([isVoiceEnabled(), isVoiceAzureEnabled()]).toEqual([false, false]);
+  });
+
+  it('a leftover voiceAzureLive false is ignored: Azure is still offered while voice is on', () => {
+    launch({ [VOICE_AZURE_FLAG]: false });
+    expect([isVoiceEnabled(), isVoiceAzureEnabled()]).toEqual([true, true]);
+    expect(getStoredSettings()).toEqual({ [VOICE_AZURE_FLAG]: false });
+  });
+
+  it('with each saved true: on, and paired calls only now', () => {
+    launch({ [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true, [VOICE_REMOTE_CALLS_FLAG]: true, [ANTIGRAVITY_EXPERIMENTAL_FLAG]: true });
+    expect([isVoiceEnabled(), isVoiceAzureEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([true, true, true]);
+    expect(getSettings()).toMatchObject({ [VOICE_REMOTE_CALLS_FLAG]: true, [ANTIGRAVITY_EXPERIMENTAL_FLAG]: true });
+  });
+
+  it('paired calls saved true still need voice', () => {
+    launch({ [VOICE_DISPATCHER_FLAG]: false, [VOICE_REMOTE_CALLS_FLAG]: true });
+    expect(isRemoteVoiceCallsAllowed()).toBe(false);
+  });
+
+  it('while the file can\'t be read: voice, Azure and paired calls off; the renderer reads voice off', () => {
+    fs.writeFileSync(path.join(h.userData, EXPERIMENTAL_FILE), '{"voiceRemoteCalls": tr');
+    launch(null);
+    expect([isVoiceEnabled(), isVoiceAzureEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([false, false, false]);
+    expect(getSettingsForRenderer()[VOICE_DISPATCHER_FLAG]).toBe(false);
+  });
+
+  it('a write keeps the graduated flags as given, in this build too', async () => {
+    launch({});
+    await saveSettings({ [VOICE_DISPATCHER_FLAG]: false, [VOICE_REMOTE_CALLS_FLAG]: true });
+    relaunch();
+    expect(getStoredSettings()).toEqual({ [VOICE_DISPATCHER_FLAG]: false, [VOICE_REMOTE_CALLS_FLAG]: true });
+    expect([isVoiceEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([false, false]);
+  });
+
+  it('group voice calls are unchanged: preview-only, off unless saved on, and needing voice', () => {
+    launch({ [VOICE_GROUP_CALLS_FLAG]: true });
+    expect(isVoiceGroupCallsEnabled()).toBe(previewChannel);
+    expect(getSettings()[VOICE_GROUP_CALLS_FLAG] === true).toBe(previewChannel);
+    launch({});
+    expect(isVoiceGroupCallsEnabled()).toBe(false);
+    launch({ [VOICE_DISPATCHER_FLAG]: false, [VOICE_GROUP_CALLS_FLAG]: true });
+    expect(isVoiceGroupCallsEnabled()).toBe(false);
   });
 });
 
@@ -260,7 +349,7 @@ describe('a packaged stable build with Preview off', () => {
   });
 
   it('keeps honouring the saved layout, the graduated flags and the structured-mode notice marker, and reads through the saved telemetry flag', () => {
-    expect(getSettings()).toEqual({ newChrome: true, chat: true, [RICH_CHAT_CONTENT_FLAG]: true, themeGradients: true, telemetry: true, [STRUCTURED_MODE_REMOVED_NOTICE_KEY]: true });
+    expect(getSettings()).toEqual({ newChrome: true, chat: true, [RICH_CHAT_CONTENT_FLAG]: true, themeGradients: true, telemetry: true, [VOICE_DISPATCHER_FLAG]: true, [STRUCTURED_MODE_REMOVED_NOTICE_KEY]: true });
   });
 
   it('still reports what is saved through getStoredSettings', () => {
@@ -388,7 +477,8 @@ describe('a packaged stable build with Preview off', () => {
 
     it('serializes with the store, so two writes in a row both land and keep the flags', async () => {
       await Promise.all([saveSettings({ newChrome: true, themeGradients: false }), saveSettings({ newChrome: true, themeGradients: true })]);
-      const { [STRUCTURED_MODE_REMOVED_NOTICE_KEY]: _shown, chat: _chat, richChatContent: _rich, ...expected } = ALL_SAVED;
+      // Graduated flags are saved as given (voice included); only preview-only ones and telemetry keep their saved value.
+      const { [STRUCTURED_MODE_REMOVED_NOTICE_KEY]: _shown, chat: _chat, richChatContent: _rich, [VOICE_DISPATCHER_FLAG]: _voice, ...expected } = ALL_SAVED;
       expect(JSON.parse(bytes(EXPERIMENTAL_FILE))).toEqual(expected);
     });
   });

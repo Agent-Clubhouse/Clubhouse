@@ -5,12 +5,14 @@ import { useUIStore } from './uiStore';
 import { useProjectStore } from './projectStore';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
+import { useSoundStore } from './soundStore';
 
 // Mock window.clubhouse API
 const mockGetNotificationSettings = vi.fn();
 const mockSaveNotificationSettings = vi.fn();
 const mockSendNotification = vi.fn();
 const mockCloseNotification = vi.fn();
+const mockGetSoundSettings = vi.fn();
 
 Object.defineProperty(globalThis, 'window', {
   value: {
@@ -20,6 +22,7 @@ Object.defineProperty(globalThis, 'window', {
         saveNotificationSettings: mockSaveNotificationSettings,
         sendNotification: mockSendNotification,
         closeNotification: mockCloseNotification,
+        getSoundSettings: mockGetSoundSettings,
       },
     },
   },
@@ -40,6 +43,7 @@ describe('notificationStore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useNotificationStore.setState({ settings: null });
+    useSoundStore.setState({ settings: null });
     // Ensure document.hasFocus returns false by default so suppression doesn't interfere
     vi.spyOn(document, 'hasFocus').mockReturnValue(false);
   });
@@ -47,6 +51,24 @@ describe('notificationStore', () => {
   describe('loadSettings', () => {
     it('loads settings from IPC', async () => {
       mockGetNotificationSettings.mockResolvedValue(ALL_ON_SETTINGS);
+
+      await useNotificationStore.getState().loadSettings();
+
+      expect(useNotificationStore.getState().settings).toEqual(ALL_ON_SETTINGS);
+    });
+
+    it('also loads the per-event sound switches, so they apply from start-up', async () => {
+      const sound = { slotAssignments: {}, eventSettings: { error: { enabled: false, volume: 80 } } };
+      mockGetNotificationSettings.mockResolvedValue(ALL_ON_SETTINGS);
+      mockGetSoundSettings.mockResolvedValue(sound);
+
+      await useNotificationStore.getState().loadSettings();
+      await vi.waitFor(() => expect(useSoundStore.getState().settings).toEqual(sound));
+    });
+
+    it('still loads when the sound settings cannot be read', async () => {
+      mockGetNotificationSettings.mockResolvedValue(ALL_ON_SETTINGS);
+      mockGetSoundSettings.mockRejectedValue(new Error('unreadable'));
 
       await useNotificationStore.getState().loadSettings();
 
@@ -313,6 +335,38 @@ describe('notificationStore', () => {
           undefined,
           undefined,
         );
+      });
+    });
+
+    describe('with sound-pack settings saved by an older version', () => {
+      const SAVED = {
+        activePack: 'legacy-pack',
+        slotAssignments: { permission: { packId: 'missing-pack' }, 'agent-done': { packId: 'retro' } },
+        eventSettings: {
+          'agent-done': { enabled: true, volume: 0 },
+          permission: { enabled: true, volume: 80 },
+          error: { enabled: false, volume: 80 },
+        },
+        projectOverrides: { 'proj-1': { slotAssignments: { permission: { packId: 'plugin:chime' } } } },
+      } as never;
+
+      it('still sounds with the system default, whatever pack or volume was saved', () => {
+        useNotificationStore.setState({ settings: ALL_ON_SETTINGS });
+        useSoundStore.setState({ settings: SAVED });
+
+        useNotificationStore.getState().checkAndNotify('Claude', 'permission_request', 'Bash', 'a1', 'proj-1');
+        useNotificationStore.getState().checkAndNotify('Claude', 'stop', undefined, 'a1', 'proj-1');
+
+        expect(mockSendNotification.mock.calls.map((call) => call[2])).toEqual([false, false]);
+      });
+
+      it('is silent for an event whose sound is switched off', () => {
+        useNotificationStore.setState({ settings: ALL_ON_SETTINGS });
+        useSoundStore.setState({ settings: SAVED });
+
+        useNotificationStore.getState().checkAndNotify('Claude', 'tool_error', 'Bash', 'a1', 'proj-1');
+
+        expect(mockSendNotification.mock.calls[0][2]).toBe(true);
       });
     });
 

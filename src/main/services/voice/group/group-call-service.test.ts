@@ -1,0 +1,368 @@
+/**
+ * The group call service's production wiring (#5189), with every collaborator
+ * faked: no backend is reached and nothing is billed. Pins INFO 1 from #5325:
+ * the real host bridge runs with no consent arbiter, end-call handler or call
+ * log, and a settings change ends a call once its flag is off.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeVoiceBackend, fakeInfo, fakeOffer } from '../../../../../test/fake-voice-backend';
+
+const h = vi.hoisted(() => ({
+  enabled: true,
+  dispatcherOn: true,
+  disclosure: true,
+  intendedHost: 'api.openai.com',
+  otherBusy: false,
+  reserved: false,
+  backend: null as unknown,
+  /** Every backend this computer has; null: only the selected one. */
+  available: null as unknown[] | null,
+  bridgeOptions: [] as unknown[],
+  stopSample: vi.fn(async () => undefined),
+  instructionOptions: [] as unknown[],
+  meters: [] as Array<{ deps: Record<string, unknown>; started: number; stopped: number; modes: string[]; onIdle: () => void }>,
+}));
+
+vi.mock('./group-call-flag', () => ({ isVoiceGroupCallsEnabled: () => h.enabled }));
+vi.mock('../dispatcher-port', () => ({
+  createDispatcherPort: () => ({ available: () => h.dispatcherOn, displayName: () => 'Atlas' }),
+}));
+vi.mock('../dispatcher-bridge', () => ({
+  VoiceDispatcherBridge: class {
+    constructor(_session: unknown, _port: unknown, options: unknown) { h.bridgeOptions.push(options); }
+    stop = vi.fn(async () => undefined);
+  },
+}));
+vi.mock('../disclosure', () => ({ isVoiceDisclosureAccepted: () => h.disclosure }));
+vi.mock('../voice-backends', () => ({
+  selectedVoiceBackend: () => h.backend,
+  availableVoiceBackends: () => h.available ?? [h.backend],
+  selectedVoice: () => 'gpt-live-voice-b',
+  disclosureContextForBackend: () => ({ intendedHost: h.intendedHost }),
+}));
+vi.mock('../voice-busy', () => ({ isOtherVoiceBusy: () => h.otherBusy }));
+vi.mock('../voice-preview', () => ({ stopVoiceSample: h.stopSample }));
+vi.mock('../usage', () => ({
+  VoiceUsageMeter: class {
+    readonly rec: { deps: Record<string, unknown>; started: number; stopped: number; modes: string[]; onIdle: () => void };
+    constructor(onIdle: () => void, deps: Record<string, unknown>) { this.rec = { deps, started: 0, stopped: 0, modes: [], onIdle }; h.meters.push(this.rec); }
+    start(): void { this.rec.started++; }
+    stop(): void { this.rec.stopped++; }
+    setMode(mode: string): void { this.rec.modes.push(mode); }
+  },
+}));
+vi.mock('../voice-reservation', () => ({
+  reserveVoiceCall: () => {
+    if (h.reserved) return null;
+    h.reserved = true;
+    return () => { h.reserved = false; };
+  },
+}));
+vi.mock('../voice-instructions', () => ({
+  voiceInstructions: (_info: unknown, name: string, options?: unknown) => { h.instructionOptions.push(options); return `rules for ${name}`; },
+}));
+vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
+
+import {
+  LOCAL_GROUP_HOST_ID, _setGroupCallDepsForTesting, groupCallCoordinator, groupCallHosts, localMeter, onGroupCallSettingsChanged,
+  setGroupRemoteTransport, type GroupRemoteTransport,
+} from './group-call-service';
+import type { RemoteVoiceEvent } from '../../../../shared/voice-remote';
+import { installGroupRemoteTransport } from './group-remote-transport';
+import { groupPhonePort } from './group-phone';
+
+let backend: FakeVoiceBackend;
+
+beforeEach(() => {
+  Object.assign(h, { enabled: true, dispatcherOn: true, disclosure: true, intendedHost: 'api.openai.com', otherBusy: false, reserved: false, bridgeOptions: [] });
+  h.stopSample.mockClear();
+  backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
+  h.backend = backend;
+  _setGroupCallDepsForTesting();
+});
+
+async function start() {
+  const c = groupCallCoordinator();
+  const consent = c.prepare([LOCAL_GROUP_HOST_ID]);
+  return c.start(consent.id, { [LOCAL_GROUP_HOST_ID]: fakeOffer('x') });
+}
+
+describe('group call service', () => {
+  it('offers this computer\'s Dispatcher on its selected backend and voice', () => {
+    expect(groupCallCoordinator().candidates()).toEqual([expect.objectContaining({
+      hostId: LOCAL_GROUP_HOST_ID, label: 'Atlas', providerId: 'gpt-live', voice: 'gpt-live-voice-b',
+    })]);
+  });
+
+  it('offers nothing while the Dispatcher is off or the provider disclosure is not accepted', () => {
+    h.dispatcherOn = false;
+    expect(groupCallCoordinator().candidates()).toEqual([]);
+    h.dispatcherOn = true;
+    h.disclosure = false;
+    expect(groupCallCoordinator().candidates()).toEqual([]);
+  });
+
+  it('offers nothing when the provider has no endpoint (Azure without its resource set)', () => {
+    h.intendedHost = '';
+    expect(groupCallCoordinator().candidates()).toEqual([]);
+  });
+
+  it('says whether a confirmed host\'s offer needs a data channel, from its backend', () => {
+    const c = groupCallCoordinator();
+    expect(c.dataChannelNeeded(LOCAL_GROUP_HOST_ID)).toBeNull();
+    c.prepare([LOCAL_GROUP_HOST_ID]);
+    expect(c.dataChannelNeeded(LOCAL_GROUP_HOST_ID)).toBe(false);
+    backend = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live', { requiresDataChannel: true }));
+    h.backend = backend;
+    expect(c.dataChannelNeeded(LOCAL_GROUP_HOST_ID)).toBe(true);
+    expect(c.dataChannelNeeded('elsewhere')).toBeNull();
+  });
+
+  it('INFO 1: runs the real bridge with no consent arbiter, end-call handler or call log', async () => {
+    await start();
+    // This host's own instructions, then the group call rules (group-instructions.ts).
+    expect(backend.last.settings).toMatchObject({ voice: 'gpt-live-voice-b', instructions: expect.stringMatching(/^rules for Atlas\nThis is a group call/) });
+    expect(h.bridgeOptions).toHaveLength(1);
+    const options = h.bridgeOptions[0] as Record<string, unknown>;
+    // Only the ruling-6 screen besides the backend's abilities.
+    expect(Object.keys(options).sort()).toEqual(['screen', 'supportsAnnounce', 'supportsCancelSpeech']);
+    expect(typeof options.screen).toBe('function');
+    // Review of #5405 item 2: this computer's leg is told no greeting and no spoken hang-up.
+    expect(h.instructionOptions.at(-1)).toEqual({ greeting: false, hangUp: false });
+  });
+
+  it('holds the one voice slot, stops a playing sample, and refuses while another voice call is on', async () => {
+    await start();
+    expect(h.reserved).toBe(true);
+    expect(h.stopSample).toHaveBeenCalledTimes(1);
+    await groupCallCoordinator().endAll();
+    expect(h.reserved).toBe(false);
+
+    h.otherBusy = true;
+    await expect(start()).rejects.toMatchObject({ code: 'busy' });
+    expect(backend.sessions).toHaveLength(1);
+  });
+
+  it('INFO 1: a settings change ends the call once group calls are off, and is a no-op before any call', async () => {
+    await expect(onGroupCallSettingsChanged()).resolves.toBeUndefined();
+    await start();
+    await onGroupCallSettingsChanged();
+    expect(backend.last.isClosed).toBe(false);
+    h.enabled = false;
+    await onGroupCallSettingsChanged();
+    expect(backend.last.isClosed).toBe(true);
+    expect(groupCallCoordinator().snapshot()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
+  });
+});
+
+describe('review of #5345: admission drains first', () => {
+  it('waits for a playing sample to drain before opening a group backend', async () => {
+    let drained!: () => void;
+    h.stopSample.mockImplementationOnce(() => new Promise<void>((resolve) => { drained = resolve; }));
+    const starting = start();
+    await vi.waitFor(() => expect(h.stopSample).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(backend.sessions).toHaveLength(0);
+    drained();
+    await starting;
+    expect(backend.sessions).toHaveLength(1);
+    await groupCallCoordinator().endAll();
+  });
+
+  it('a call ended while the sample drains opens nothing, and frees the slot only after the drain', async () => {
+    let drained!: () => void;
+    h.stopSample.mockImplementationOnce(() => new Promise<void>((resolve) => { drained = resolve; }));
+    const starting = start();
+    await vi.waitFor(() => expect(h.stopSample).toHaveBeenCalled());
+    const ending = groupCallCoordinator().endAll();
+    await Promise.resolve();
+    expect(h.reserved).toBe(true);
+    drained();
+    const result = await starting;
+    await ending;
+    expect(result.legs.every((l) => l.failed)).toBe(true);
+    expect(backend.sessions).toHaveLength(0);
+    expect(h.reserved).toBe(false);
+  });
+});
+
+describe('review of #5405, item 1: a group call is metered and ends when quiet', () => {
+  it('meters this computer\'s own leg like a 1:1 call (its provider and rates), and stops the meter when the call ends', async () => {
+    h.meters.length = 0;
+    await start();
+    expect(h.meters).toHaveLength(1);
+    expect(h.meters[0]).toMatchObject({ started: 1, stopped: 0 });
+    expect(h.meters[0].deps).toMatchObject({ providerId: backend.info.id });
+    backend.last.emit({ type: 'mode', mode: 'standby' });
+    expect(h.meters[0].modes).toEqual(['standby']);
+    await groupCallCoordinator().endAll();
+    expect(h.meters[0].stopped).toBe(1);
+  });
+
+  it('review of #5414 (b): this leg\'s own standby never ends the call (the call-wide quiet end does)', async () => {
+    h.meters.length = 0;
+    await start();
+    expect(h.meters[0].deps).toMatchObject({ standbyEndMinutes: Infinity });
+  });
+
+  it('review of #5414 (c): a leg is priced by its own provider, not the one selected now', () => {
+    h.meters.length = 0;
+    const other = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live'));
+    h.available = [backend, other];
+    try {
+      localMeter('azure-voice-live', () => undefined).stop();
+    } finally {
+      h.available = null;
+    }
+    expect(h.meters[0].deps).toMatchObject({
+      providerId: 'azure-voice-live', activePerMin: other.info.activePerMin, standbyPerMin: other.info.standbyPerMin, standbyEndMinutes: Infinity,
+    });
+  });
+
+  it('the meter\'s standby end ends the call as idle', async () => {
+    h.meters.length = 0;
+    await start();
+    h.meters[0].onIdle();
+    await vi.waitFor(() => expect(groupCallCoordinator().snapshot()).toMatchObject({ state: 'ended', endReason: 'idle' }));
+    expect(backend.last.isClosed).toBe(true);
+  });
+});
+
+describe('review of #5415: a paired leg\'s verdict reaches the paired-call transport (real wiring, portFor)', () => {
+  it('a delegation naming that leg is answered proceed=true through transport.answerDelegation, once the words settle', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const listeners = new Set<(owner: number, machine: string, event: RemoteVoiceEvent) => void>();
+    const transport: GroupRemoteTransport = {
+      owner: 7,
+      start: vi.fn(async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 b', expiresAt: '2030-01-01T00:00:00Z' })),
+      stop: vi.fn(async () => undefined),
+      availability: vi.fn(async () => ({
+        ok: true as const,
+        availability: {} as never,
+        group: {
+          version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+          voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false,
+        },
+      })),
+      onEvent: (l) => { listeners.add(l); return () => { listeners.delete(l); }; },
+      answerDelegation: vi.fn(async () => undefined),
+      computers: () => [{ machine: 'laptop', label: 'Laptop', state: 'connected' as const }],
+    };
+    try {
+      setGroupRemoteTransport(async () => transport);
+      const hosts = await groupCallHosts();
+      expect(hosts.eligible.map((c) => c.hostId)).toEqual([LOCAL_GROUP_HOST_ID, 'peer:laptop']);
+      const c = groupCallCoordinator();
+      const consent = c.prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']);
+      await c.start(consent.id, { [LOCAL_GROUP_HOST_ID]: fakeOffer('x'), 'peer:laptop': fakeOffer('y') });
+      const words = 'nova, check the calendar';
+      backend.last.emit({ type: 'speech_started' });
+      backend.last.emit({ type: 'transcript', speaker: 'person', delta: words });
+      const send = (event: RemoteVoiceEvent) => { for (const l of [...listeners]) l(7, 'laptop', event); };
+      send({ type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: words });
+      send({ type: 'voice.group.delegation', sessionId: 'vb_1', delegationId: 'd1', heardChars: words.length });
+      await vi.advanceTimersByTimeAsync(1_300);
+      expect(transport.answerDelegation).toHaveBeenCalledWith(7, 'vb_1', 'd1', true);
+      await c.endAll();
+    } finally {
+      setGroupRemoteTransport(null);
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('#5640 phase 3: a reply reaches a paired computer\'s leg through transport.relay (real wiring)', () => {
+  function transportWith(relayOnHost: boolean, relay?: GroupRemoteTransport['relay']): GroupRemoteTransport {
+    return {
+      owner: 7,
+      start: vi.fn(async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 b', expiresAt: '2030-01-01T00:00:00Z' })),
+      stop: vi.fn(async () => undefined),
+      availability: vi.fn(async () => ({
+        ok: true as const,
+        availability: {} as never,
+        group: {
+          version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+          voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false, ...(relayOnHost ? { relay: true } : {}),
+        },
+      })),
+      onEvent: () => () => undefined,
+      answerDelegation: vi.fn(async () => undefined),
+      ...(relay ? { relay } : {}),
+      computers: () => [{ machine: 'laptop', label: 'Laptop', state: 'connected' as const }],
+    };
+  }
+
+  it('offered only when both hosts can take it; then this computer\'s heard reply is sent as { callId, from, text }', async () => {
+    backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live', { supportsRelay: true }));
+    h.backend = backend;
+    _setGroupCallDepsForTesting();
+    const relay = vi.fn(async () => true);
+    try {
+      setGroupRemoteTransport(async () => transportWith(false, relay));
+      await groupCallHosts();
+      expect(groupCallCoordinator().prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']).relay).toBeUndefined();
+      groupCallCoordinator().cancelPrepared();
+
+      setGroupRemoteTransport(async () => transportWith(true, relay));
+      await groupCallHosts();
+      const c = groupCallCoordinator();
+      const consent = c.prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']);
+      expect(consent.relay?.line).toMatch(/hear each other/);
+      const started = await c.start(consent.id, { [LOCAL_GROUP_HOST_ID]: fakeOffer('x'), 'peer:laptop': fakeOffer('y') }, { relayToken: consent.relay!.token });
+      expect(c.snapshot()?.relay).toBe(true);
+      const local = started.legs[0].id;
+      backend.last.emit({ type: 'speech_started' });
+      backend.last.emit({ type: 'transcript', speaker: 'person', delta: 'atlas, how is the build' });
+      backend.last.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green' });
+      c.playbackDrained(local);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(relay).toHaveBeenCalledWith(7, 'vb_1', { callId: started.callId, from: 'Atlas', text: 'the build is green' });
+      await c.endAll();
+    } finally {
+      setGroupRemoteTransport(null);
+    }
+  });
+
+  it('a host that says relay but a transport with no relay: never offered', async () => {
+    backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live', { supportsRelay: true }));
+    h.backend = backend;
+    _setGroupCallDepsForTesting();
+    try {
+      setGroupRemoteTransport(async () => transportWith(true));
+      await groupCallHosts();
+      expect(groupCallCoordinator().prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']).relay).toBeUndefined();
+      groupCallCoordinator().cancelPrepared();
+    } finally {
+      setGroupRemoteTransport(null);
+    }
+  });
+});
+
+describe('review of #5420, B1: the phone\'s way in sees paired computers with no desktop group IPC first', () => {
+  it('a transport installed at startup is what the phone port\'s hosts() reads', async () => {
+    const transport: GroupRemoteTransport = {
+      owner: 7,
+      start: vi.fn(async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 b', expiresAt: '2030-01-01T00:00:00Z' })),
+      stop: vi.fn(async () => undefined),
+      availability: vi.fn(async () => ({
+        ok: true as const,
+        availability: {} as never,
+        group: {
+          version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+          voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false,
+        },
+      })),
+      onEvent: () => () => undefined,
+      answerDelegation: vi.fn(async () => undefined),
+      computers: () => [{ machine: 'laptop', label: 'Laptop', state: 'connected' as const }],
+    };
+    // What registerVoiceGroupHandlers does at startup; no voiceGroup IPC handler has run.
+    installGroupRemoteTransport(async () => transport);
+    try {
+      const phone = groupPhonePort(groupCallCoordinator, groupCallHosts);
+      expect((await phone.hosts()).eligible.map((c) => c.hostId)).toContain('peer:laptop');
+    } finally {
+      installGroupRemoteTransport(null);
+    }
+  });
+});

@@ -30,6 +30,8 @@ export function applyUpdateRestart(data?: RestartData, validate?: () => void, be
       await autoUpdateService.preflightUpdate();
       const shutDown = async () => {
         if (validate) { closeLaunches('restarting'); closeAgentWork(); validate(); }
+        // Closed before the capture, so a Restart that arrives now leaves its record alone (#5641).
+        else closeLaunches('restarting');
         await beforeShutdown?.();
         if (data) await captureAndShutDown(data, validate);
         else await runAppShutdown('update', undefined, validate);

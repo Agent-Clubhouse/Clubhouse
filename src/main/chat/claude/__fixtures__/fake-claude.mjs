@@ -10,6 +10,8 @@
 //   FAKE_CLAUDE_HANG_INIT  never answer initialize and ignore stdin EOF, so only
 //                          a kill ends the process (startup cancellation tests)
 //   FAKE_CLAUDE_OMIT_INIT_VERSION  leave claude_code_version out of the initialize response, as older CLIs do
+//   FAKE_CLAUDE_REFUSE_MODE  keep the current mode when asked for this one, and say so
+//   FAKE_CLAUDE_OMIT_MODE  answer set_permission_mode without naming a mode
 //   FAKE_CLAUDE_VERSION  what `--version` prints (default "2.1.300-fake (Claude Code)")
 //   FAKE_CLAUDE_MCP_FAILED  init also lists `workiq` as failed with no error, and `mcp_status`
 //                          gives its error (a token on the first line, a stack after it)
@@ -289,9 +291,15 @@ function onControlRequest(msg) {
       });
       return;
     case 'set_permission_mode':
+      // `claude -p` names the mode now in effect, which a managed policy can keep.
+      if (process.env.FAKE_CLAUDE_REFUSE_MODE === request.mode) {
+        respond(id, { mode: permissionMode });
+        return;
+      }
       permissionMode = request.mode;
-      respond(id, {});
-      out({ type: 'system', subtype: 'status', status: null, permissionMode, ...base() });
+      respond(id, process.env.FAKE_CLAUDE_OMIT_MODE ? {} : { mode: permissionMode });
+      // A CLI that names no mode reports none here either, so the answer alone decides what chat records.
+      if (!process.env.FAKE_CLAUDE_OMIT_MODE) out({ type: 'system', subtype: 'status', status: null, permissionMode, ...base() });
       return;
     case 'set_model':
       model = request.model === 'haiku' ? 'claude-haiku-fake' : request.model ?? 'claude-fake-1';

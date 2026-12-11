@@ -78,10 +78,26 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
       .sort();
   }
 
-  it.each(['src/main/services/auto-update-service.ts', 'src/main/services/plugin-storage.ts'])(
-    'warns in %s and leaves the telemetry rule as it was', async file => {
-      expect(await lint(probe(''), file)).toEqual([[ruleId, 1], [telemetryRuleId, 1]]);
-      expect(await lint(probe(exempt), file)).toEqual([[ruleId, 1]]);
+  const enforcedFiles = [
+    'src/main/services/auto-update-service.ts',
+    'src/main/services/dispatcher/dispatcher-instruction-cleanup.ts',
+    'src/main/services/dispatcher/dispatcher-memory-migration.ts',
+    'src/main/services/dispatcher/dispatcher-memory.ts',
+    'src/main/services/dispatcher/dispatcher-news.ts',
+    'src/main/services/plugin-storage.ts',
+  ];
+
+  it.each(enforcedFiles)(
+    'enforces at error severity in %s while keeping telemetry warning severity unchanged', async file => {
+      expect(await lint(probe(''), file)).toEqual([[ruleId, 2], [telemetryRuleId, 1]]);
+      expect(await lint(probe(exempt), file)).toEqual([[ruleId, 2]]);
+    });
+
+  it.each(enforcedFiles)(
+    'lints real file %s with zero state-write-catch findings', async file => {
+      const [result] = await eslint.lintFiles([path.join(root, file)]);
+      expect(result.fatalErrorCount).toBe(0);
+      expect(result.messages.filter(message => message.ruleId === ruleId)).toEqual([]);
     });
 
   it.each([
@@ -98,8 +114,20 @@ export function probe(file: string) { try { fs.unlinkSync(file); } catch {} }`],
   it.each([
     ['src/main/services/__state_write_probe.ts', 1],
     ['src/main/services/scribe/__state_write_probe.ts', 2],
+    ['src/main/services/dispatcher/dispatcher-service.ts', 1],
+    ['src/main/services/dispatcher/__state_write_probe.ts', 1],
+    ['src/main/services/dispatcher/nested/__state_write_probe.ts', 1],
+    ['src/main/services/asset-catalog/store.ts', 1],
   ])('is not enabled in %s, where the telemetry severity is unchanged', async (file, severity) => {
     expect(await lint(probe(''), file)).toEqual([[telemetryRuleId, severity]]);
+    expect(await lint(probe(exempt), file)).toEqual([]);
+  });
+
+  it.each([
+    'src/main/services/dispatcher/dispatcher-memory.test.ts',
+    'src/main/services/dispatcher/dispatcher-news.test.ts',
+  ])('is not enabled in test file %s', async file => {
+    expect(await lint(probe(''), file)).toEqual([]);
     expect(await lint(probe(exempt), file)).toEqual([]);
   });
 });

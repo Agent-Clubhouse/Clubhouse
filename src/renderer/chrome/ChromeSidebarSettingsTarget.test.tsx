@@ -126,7 +126,7 @@ describe('sidebar and Settings computer targeting (#4700, #4701)', () => {
     expect(result.current).toBeNull();
     act(() => useRemoteDispatcherSelection.getState().select('LAB'));
     expect(result.current).toBe('lab');
-    act(() => useRemoteDispatcherSelection.getState().select(null, true));
+    act(() => useRemoteDispatcherSelection.getState().select(null));
     expect(result.current).toBeNull();
   });
 

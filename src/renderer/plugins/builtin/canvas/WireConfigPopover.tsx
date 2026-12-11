@@ -99,10 +99,10 @@ export function WireConfigPopover({ binding, x, y, onClose, onAddWireDefinition,
     }
   };
 
-  const handleSavePermissions = async (disabledTools: string[]) => {
+  const handleSavePermissions = async (disabledTools: string[], turnOn: string[]) => {
     // Agent connections use the Connections card. Other targets keep their wire-scoped permissions.
     try {
-      await setDisabledTools(binding.agentId, binding.targetId, disabledTools);
+      await setDisabledTools(binding.agentId, binding.targetId, disabledTools, ...(binding.targetKind === 'group-project' ? [{ turnOn }] : []));
     } catch {
       // telemetry-exempt: not saved (the connection store refused it); the wire keeps its list
       return;

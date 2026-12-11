@@ -25,12 +25,15 @@ import type {
 } from '../../../shared/chat/events';
 import { COMPACTION_STARTED } from '../../../shared/chat/events';
 import { claudeMcpToolPrefix, type ChatProviderInventory } from '../../../shared/chat/provider-inventory';
-import type {
-  ChatDriver,
-  ChatDriverProbe,
-  ChatDriverSession,
-  ChatDriverStartOptions,
-  PermissionResponseExtras,
+import {
+  ChatNonAdmissionError,
+  type ChatDriver,
+  type ChatDriverProbe,
+  type ChatDriverSendOptions,
+  type ChatDriverSession,
+  type ChatDriverStartOptions,
+  type ChatNonAdmissionCode,
+  type PermissionResponseExtras,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
@@ -314,6 +317,20 @@ const TURN_OPENING_KINDS: ReadonlySet<ClaudeChatEvent['kind']> = new Set([
 
 const IMAGE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
+function toClaudePreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
+  if (err instanceof ChatNonAdmissionError) {
+    return attemptId !== undefined && err.attemptId !== attemptId
+      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
+      : err;
+  }
+  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
+    stage: 'before_write',
+    code,
+    attemptId,
+    cause: err,
+  });
+}
+
 /** An image block as Claude input: inline data, or a local file read from `path` or a file: `uri`. */
 export async function claudeImageInput(block: Extract<ContentBlock, { type: 'image' }>): Promise<ClaudeImageInput> {
   if (!IMAGE_TYPES.has(block.mimeType)) throw new Error(`Claude doesn't accept ${block.mimeType} images`);
@@ -538,6 +555,7 @@ interface ToolInfo { name: string; input: Obj; parentToolCallId?: string }
 export class ClaudeChatDriverSession implements ChatDriverSession {
   readonly capabilities: ChatCapabilities;
   private readonly queue = new AsyncQueue<ChatEventDraft>();
+  /** The tool calls still waiting for their result. */
   private readonly tools = new Map<string, ToolInfo>();
   private readonly pendingPermissions = new Map<string, ClaudePermissionUpdate[]>();
   /** The tool call each pending permission is for: requestId → toolCallId. */
@@ -546,7 +564,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private readonly pendingQuestions = new Map<string, Obj>();
   /** Subagent names from task_started; later task_* messages don't repeat them. */
   private readonly subagentNames = new Map<string, string>();
-  /** Tools already reported running (from tool_progress), and tools that finished, so progress never reopens one. */
+  /** Open tools already reported running (from tool_progress), and tools that finished this turn, so progress never reopens one. */
   private readonly runningTools = new Set<string>();
   private readonly finishedTools = new Set<string>();
   private turn = 0;
@@ -556,6 +574,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   /** The transport reported its session ended; set before the driver closes its own turn and requests. */
   private transportEnded = false;
   private level: PermissionLevel;
+  /** Permission mode requests made, and the newest one answered (#3885). */
+  private levelRequests = 0;
+  private levelAnswered = 0;
   private model: string | undefined;
   private effort: string | undefined;
   /**
@@ -636,10 +657,11 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
    * Whether the result's `usage` is documented as the main loop alone (per turn) and `modelUsage` as
    * every query-pipeline call (main loop, Task subagents, sidechains, compaction), cumulative across
    * turns, carried over by a resume and reset by /clear. That is the Agent SDK's declaration of
-   * SDKResultMessage in the version package.json pins (@anthropic-ai/claude-agent-sdk 0.3.332,
-   * sdk.d.ts around line 6584, as inspected by the orchestrator). Inclusive still leaves out calls
-   * outside the query pipeline (the permission classifier, token-count probes), and the totals are
-   * estimates. The stream-json CLI transport has no such statement of its own, so its figures stay unscoped.
+   * SDKResultMessage in the version package.json pins (@anthropic-ai/claude-agent-sdk 0.3.336,
+   * sdk.d.ts around line 6608; unchanged from 0.3.332). Inclusive still leaves out helper calls
+   * outside the query pipeline (token-count probes), counts auto mode's permission classifier only
+   * where it is billed, and the totals are estimates. The stream-json CLI transport has no such
+   * statement of its own, so its figures stay unscoped.
    */
   private get measuredCoverage(): boolean {
     return this.driverId === 'claude_agent_sdk';
@@ -759,31 +781,76 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     }
   }
 
-  async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
+  async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
+    const attemptId = options?.attemptId;
     this.logRedactor.remember(content);
     const text = content
       .map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? b.path : b.type === 'resource' ? b.text ?? b.uri : ''))
       .filter(Boolean)
       .join('\n');
-    const images = await Promise.all(
-      content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(claudeImageInput),
-    );
-    beforeInput?.();
+    let images: ClaudeImageInput[];
+    try {
+      images = await Promise.all(
+        content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(claudeImageInput),
+      );
+    } catch (err) {
+      throw toClaudePreWriteError(err, 'invalid_image', attemptId);
+    }
+    try {
+      beforeInput?.();
+    } catch (err) {
+      throw toClaudePreWriteError(err, 'before_input_refused', attemptId);
+    }
+    if (this.transportEnded) {
+      throw new ChatNonAdmissionError('Claude session is not running', {
+        stage: 'before_write',
+        code: 'session_not_open',
+        attemptId,
+      });
+    }
     // Idle: whatever was asked, the message starts a turn.
     const actual: MessageDelivery = this.turnRunning ? delivery : 'prompt';
+    let handoffEntered = false;
+    const markHandoff = () => {
+      if (handoffEntered) return;
+      handoffEntered = true;
+      options?.onHandoffEntered?.();
+    };
+    try {
+      this.transport.send(
+        {
+          text,
+          images: images.length ? images : undefined,
+          // 'next' folds the message into the running turn at the next tool boundary.
+          // 'now' would make the CLI cut (interrupt) the turn and run the message alone.
+          priority: actual === 'steer' ? 'next' : actual === 'queued' ? 'later' : undefined,
+        },
+        markHandoff,
+      );
+    } catch (err) {
+      if (!handoffEntered) {
+        if (err instanceof ChatNonAdmissionError) {
+          throw attemptId !== undefined && err.attemptId !== attemptId
+            ? new ChatNonAdmissionError(err.message, {
+              stage: err.stage,
+              code: err.code,
+              attemptId,
+              rpcCode: err.rpcCode,
+              cause: err.cause ?? err,
+            })
+            : err;
+        }
+        throw toClaudePreWriteError(err, 'session_not_open', attemptId);
+      }
+      throw err;
+    }
+    markHandoff();
     if (!this.turnRunning) this.beginTurn('prompt');
     if (/(^|\s)\/(model|effort)\b/.test(text)) this.slashThisTurn = true;
     // Built-ins only run at the start of a message (#2135), and only a known argument changes anything.
     const effortArg = /^\s*\/effort\s+(\S+)/.exec(text)?.[1]?.toLowerCase();
     if (effortArg && isClaudeEffort(effortArg)) this.effortCommandThisTurn = 'pin';
     else if (effortArg === 'auto') this.effortCommandThisTurn = 'default';
-    this.transport.send({
-      text,
-      images: images.length ? images : undefined,
-      // 'next' folds the message into the running turn at the next tool boundary.
-      // 'now' would make the CLI cut (interrupt) the turn and run the message alone.
-      priority: actual === 'steer' ? 'next' : actual === 'queued' ? 'later' : undefined,
-    });
     return actual;
   }
 
@@ -804,18 +871,24 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.permissionTools.delete(requestId);
     // e.g. a revised plan for ExitPlanMode
     const updatedInput = isObj(extras?.updatedInput) ? extras.updatedInput : undefined;
-    if (optionId === CLAUDE_OPTION_ALLOW) {
-      this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput });
-    } else if (optionId === CLAUDE_OPTION_ALLOW_ALWAYS) {
-      this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput, updatedPermissions: suggestions });
-    } else if (optionId === CLAUDE_OPTION_DENY) {
-      // A denial message tells Claude what to do instead.
-      this.transport.respondToPermission(requestId, { behavior: 'deny', message: extras?.message || 'The user denied this request.' });
-    } else {
+    // Nothing was answered: hold the request again, so a queued permission_cancelled is still recorded.
+    const reopen = (message: string): never => {
       this.pendingPermissions.set(requestId, suggestions);
       if (toolCallId) this.permissionTools.set(requestId, toolCallId);
-      throw new Error(`Unknown Claude permission option ${optionId}`);
+      throw new Error(message);
+    };
+    let sent: boolean;
+    if (optionId === CLAUDE_OPTION_ALLOW) {
+      sent = this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput });
+    } else if (optionId === CLAUDE_OPTION_ALLOW_ALWAYS) {
+      sent = this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput, updatedPermissions: suggestions });
+    } else if (optionId === CLAUDE_OPTION_DENY) {
+      // A denial message tells Claude what to do instead.
+      sent = this.transport.respondToPermission(requestId, { behavior: 'deny', message: extras?.message || 'The user denied this request.' });
+    } else {
+      return reopen(`Unknown Claude permission option ${optionId}`);
     }
+    if (!sent) reopen(`Claude permission request ${requestId} is no longer open`);
     // An approved, edited plan replaces the one shown for review, so the
     // transcript matches what Claude was told to implement.
     const tool = toolCallId ? this.tools.get(toolCallId) : undefined;
@@ -834,16 +907,36 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     const input = this.pendingQuestions.get(requestId);
     if (!input) throw new Error(`No pending Claude question ${requestId}`);
     this.pendingQuestions.delete(requestId);
-    this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput: claudeQuestionInput(input, answers) });
+    if (!this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput: claudeQuestionInput(input, answers) })) {
+      this.pendingQuestions.set(requestId, input);
+      throw new Error(`Claude question ${requestId} is no longer open`);
+    }
     this.push({ type: 'question_resolved', data: { requestId, answers } }, true);
   }
 
-  async setLevel(level: PermissionLevel): Promise<void> {
+  async setLevel(level: PermissionLevel): Promise<PermissionLevel | void> {
     if (!this.capabilities.liveLevels.includes(level)) {
       throw new Error(`Claude can't switch to ${level} without restarting the session`);
     }
-    await this.transport.setPermissionMode(claudeModeFromLevel(level));
-    this.changeLevel(level, claudeModeFromLevel(level));
+    const request = ++this.levelRequests;
+    const asked = claudeModeFromLevel(level);
+    const reported = await this.transport.setPermissionMode(asked);
+    // An older request answered after a newer one says nothing about now.
+    if (request < this.levelAnswered) return this.level;
+    this.levelAnswered = request;
+    // No mode named: show what was asked for, with no native mode to vouch for it.
+    if (!reported) {
+      this.changeLevel(level);
+      return;
+    }
+    const inEffect = reported === asked ? level : levelFromClaudeMode(reported);
+    this.changeLevel(inEffect, reported);
+    if (inEffect === level) return;
+    this.push({
+      type: 'notice',
+      data: { level: 'info', code: 'level_not_applied', message: `Claude didn't switch to ${PERMISSION_LEVEL_LABELS[level]}. It's in ${PERMISSION_LEVEL_LABELS[inEffect]}.` },
+    });
+    return inEffect;
   }
 
   async setModel(modelId: string, effort?: string | null): Promise<void> {
@@ -988,10 +1081,10 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.push({ type: 'turn_started', data: { trigger } }, true);
   }
 
-  private changeLevel(level: PermissionLevel, nativeMode: string): void {
+  private changeLevel(level: PermissionLevel, nativeMode?: string): void {
     if (level === this.level) return;
     this.level = level;
-    this.push({ type: 'mode_changed', data: { level, nativeMode } });
+    this.push({ type: 'mode_changed', data: { level, ...(nativeMode && { nativeMode }) } });
   }
 
   private async drain(): Promise<void> {
@@ -1110,6 +1203,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       case 'tool_call_update': {
         this.finishedTools.add(ev.toolCallId);
         const tool = this.tools.get(ev.toolCallId) ?? { name: ev.name, input: {} };
+        // The result is a call's last update: its input (a whole file, for Write) isn't needed again (#4486).
+        this.tools.delete(ev.toolCallId);
+        this.runningTools.delete(ev.toolCallId);
         this.push({
           type: 'tool_call_update',
           data: {
@@ -1196,6 +1292,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         }
         this.push({ type: 'turn_ended', data: { stopReason, durationMs: ev.durationMs, usage: t, costUsd: turnCost } }, true);
         this.turnRunning = false;
+        // Finished calls are no longer in `tools`, so later progress can't reopen one.
+        this.finishedTools.clear();
         // turn_ended settles a compaction row; a later status frame starts a new one.
         this.compacting = false;
         this.interrupting = false;

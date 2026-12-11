@@ -162,7 +162,9 @@ export function CopyButton({ text, label }: { text: () => string; label: string 
 
 function metaLabels(item: UserMessageItem): string[] {
   const label = SOURCE_LABELS[item.source];
-  return [label, item.delivery === 'steer' ? 'Steered into the running turn' : null, item.sendState === 'not_delivered' ? 'Not delivered' : null].filter((l): l is string => !!l);
+  const sendLabel = item.sendState === 'not_delivered' ? 'Not delivered'
+    : item.sendState === 'delivery_unknown' ? (item.sendDurable === false ? 'Delivery unknown (record not saved)' : 'Delivery unknown') : null;
+  return [label, item.delivery === 'steer' ? 'Steered into the running turn' : null, sendLabel].filter((l): l is string => !!l);
 }
 
 /**
@@ -224,7 +226,7 @@ export function UserMessage({ item, expansionKey }: { item: UserMessageItem; exp
   const display = messageDisplay(item);
   if (display.from === 'others') {
     return (
-      <div className="mr-auto max-w-[82%] min-w-0 flex flex-col items-start gap-2" data-testid="chat-user-message" data-source={item.source} data-delivery={item.delivery} data-send-state={item.sendState} data-from="others">
+      <div className="mr-auto max-w-[82%] min-w-0 flex flex-col items-start gap-2" data-testid="chat-user-message" data-source={item.source} data-delivery={item.delivery} data-send-state={item.sendState} data-send-durable={item.sendDurable === false ? 'false' : undefined} data-from="others">
         {display.parts.map((part, i) => (
           <SentPart key={i} part={part} item={item} expansionKey={expansionKey && `${expansionKey}:sent:${i}`} />
         ))}
@@ -233,7 +235,7 @@ export function UserMessage({ item, expansionKey }: { item: UserMessageItem; exp
     );
   }
   return (
-    <div className="ml-auto max-w-[82%] min-w-0 flex flex-col items-end gap-1" data-testid="chat-user-message" data-source={item.source} data-delivery={item.delivery} data-send-state={item.sendState} data-from="you">
+    <div className="ml-auto max-w-[82%] min-w-0 flex flex-col items-end gap-1" data-testid="chat-user-message" data-source={item.source} data-delivery={item.delivery} data-send-state={item.sendState} data-send-durable={item.sendDurable === false ? 'false' : undefined} data-from="you">
       <span className="text-[11px] text-ctp-overlay0" data-testid="chat-you-label">{['You', ...metaLabels(item)].join(' · ')}</span>
       <MessageAttachments content={item.content} align="end" />
       {display.text && (

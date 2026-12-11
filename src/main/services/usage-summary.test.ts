@@ -72,6 +72,14 @@ describe('readUsageSummary', () => {
     expect(fresh.providers.find((p) => p.id === 'codex-cli')?.quota?.weekly?.usedPercent).toBe(41);
   });
 
+  it.each(['failed', 'timed_out'] as const)('does not present cached Antigravity limits as a successful refresh after %s', async (outcome) => {
+    vi.mocked(forceProviderQuota).mockResolvedValue({ quota: { ...quota, asOf: new Date(NOW - 60_000).toISOString() }, outcome });
+    const summary = await readUsageSummary(1, { dir, now: NOW, refreshQuota: true });
+    const agy = summary.providers.find((p) => p.id === 'antigravity-cli')!;
+    expect(agy.quota).toEqual({ state: 'unknown', unknownReason: outcome === 'failed' ? 'read_failed' : 'not_read', source: 'cli_query', asOf: new Date(NOW - 60_000).toISOString() });
+    expect(agy.projections).toBeUndefined();
+  });
+
   it('adds where recent readings lead, only for a provider with enough of them', async () => {
     const reset = NOW + 4 * 86_400_000;
     const reading = { ...quota, weekly: { usedPercent: 50, resetsAt: new Date(reset).toISOString() } };

@@ -74,9 +74,19 @@ export function sanitizeActions(raw: unknown): Action[] {
       ...(typeof item.runsUsed === 'number' && Number.isSafeInteger(item.runsUsed) && item.runsUsed >= 0 && { runsUsed: item.runsUsed }),
       ...(typeof item.offReason === 'string' && { offReason: item.offReason }),
       ...(typeof item.problem === 'string' && { problem: item.problem }),
+      ...(item.subscription === true && { subscription: true as const }),
       createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
       updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
     });
+  }
+  return out;
+}
+
+/** Start times per action id. */
+function sanitizeStarts(raw: Record<string, unknown>): Record<string, number[]> {
+  const out: Record<string, number[]> = {};
+  for (const [id, times] of Object.entries(raw)) {
+    if (Array.isArray(times)) out[id] = times.filter((at): at is number => typeof at === 'number' && Number.isFinite(at) && at >= 0);
   }
   return out;
 }
@@ -99,12 +109,8 @@ function sanitizeState(raw: unknown): EngineState {
   if (isObject(raw.nextAt)) {
     for (const [id, at] of Object.entries(raw.nextAt)) if (typeof at === 'number' && Number.isFinite(at)) state.nextAt[id] = at;
   }
-  if (isObject(raw.throttleStarts)) {
-    state.throttleStarts = {};
-    for (const [id, times] of Object.entries(raw.throttleStarts)) {
-      if (Array.isArray(times)) state.throttleStarts[id] = times.filter((at): at is number => typeof at === 'number' && Number.isFinite(at) && at >= 0);
-    }
-  }
+  if (isObject(raw.throttleStarts)) state.throttleStarts = sanitizeStarts(raw.throttleStarts);
+  if (isObject(raw.hourlyStarts)) state.hourlyStarts = sanitizeStarts(raw.hourlyStarts);
   if (Array.isArray(raw.waits)) {
     for (const w of raw.waits) {
       if (!isObject(w) || typeof w.actionId !== 'string' || typeof w.dueAt !== 'number' || typeof w.startedAt !== 'number') continue;
@@ -176,8 +182,8 @@ export async function purgeStoredGroupProjectActions(groupProjectId: string): Pr
   await actionsStore.update((file) => {
     const removed = new Set(file.actions.filter((action) => action.owner.kind === 'group_project' && action.owner.groupProjectId === groupProjectId).map((action) => action.id));
     if (!removed.size) return file;
-    const state = { ...file.state, nextAt: { ...file.state.nextAt }, waits: file.state.waits.filter((wait) => !removed.has(wait.actionId)), lastFiredDate: { ...file.state.lastFiredDate }, throttleStarts: { ...file.state.throttleStarts }, idleFiredAt: { ...file.state.idleFiredAt } };
-    for (const id of removed) { delete state.nextAt[id]; delete state.lastFiredDate[id]; delete state.throttleStarts[id]; delete state.idleFiredAt[id]; }
+    const state = { ...file.state, nextAt: { ...file.state.nextAt }, waits: file.state.waits.filter((wait) => !removed.has(wait.actionId)), lastFiredDate: { ...file.state.lastFiredDate }, throttleStarts: { ...file.state.throttleStarts }, hourlyStarts: { ...file.state.hourlyStarts }, idleFiredAt: { ...file.state.idleFiredAt } };
+    for (const id of removed) { delete state.nextAt[id]; delete state.lastFiredDate[id]; delete state.throttleStarts[id]; delete state.hourlyStarts[id]; delete state.idleFiredAt[id]; }
     return { ...file, actions: file.actions.filter((action) => !removed.has(action.id)), state };
   });
   await historyStore.update((file) => ({ ...file, runs: Object.fromEntries(Object.entries(file.runs).flatMap(([id, runs]) => {
@@ -200,7 +206,7 @@ interface StoredHistory {
 function sanitizeRun(raw: unknown): ActionRun | null {
   if (!isObject(raw) || typeof raw.id !== 'string' || typeof raw.actionId !== 'string' || typeof raw.startedAt !== 'number') return null;
   if (!isObject(raw.trigger) || typeof raw.trigger.kind !== 'string' || typeof raw.trigger.at !== 'number') return null;
-  const outcomes = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired'];
+  const outcomes = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired', 'uncertain'];
   if (typeof raw.outcome !== 'string' || !outcomes.includes(raw.outcome)) return null;
   const steps = Array.isArray(raw.steps)
     ? raw.steps.filter((s): s is ActionRun['steps'][number] => isObject(s) && ACTION_STEP_KINDS.includes(s.kind as never) && (s.outcome === 'done' || s.outcome === 'failed') && typeof s.detail === 'string')
@@ -235,25 +241,52 @@ function sanitizeRun(raw: unknown): ActionRun | null {
   };
 }
 
+/** True when a step recorded a provider handoff/attempt before shutdown, making its outcome unknown. */
+function hasStartedHandoff(step: ActionRun['steps'][number]): boolean {
+  return step.handoffEntered === true || (typeof step.attemptId === 'string' && step.attemptId.trim().length > 0);
+}
+
 /**
  * The client message queue is not restored on relaunch. Settle its orphaned
  * receipts as well as runs interrupted by shutdown.
+ *
+ * A step only queued in memory (no handoff mark or attemptId) was definitely
+ * never sent, so it settles to 'dropped'. Only a step whose provider handoff
+ * or attempt had started settles to 'uncertain'.
  */
 export function settleInterruptedRuns(runs: ActionRun[], now = Date.now()): ActionRun[] {
   return runs.map((run) => {
-    const queued = run.steps.some((step) => step.delivery === 'queued');
+    const hadUncertainQueued = run.steps.some((step) => step.delivery === 'queued' && hasStartedHandoff(step));
+    const hadDroppedQueued = run.steps.some((step) => step.delivery === 'queued' && !hasStartedHandoff(step));
+    const queued = hadUncertainQueued || hadDroppedQueued;
     const interrupted = run.outcome === 'running';
     if (!queued && !interrupted) return run;
-    const reason = 'Clubhouse closed before queued delivery was confirmed';
+    const droppedReason = 'Clubhouse closed before queued delivery was confirmed';
+    const uncertainReason = 'Clubhouse closed after delivery started; outcome is unknown';
+    const hasExistingUncertain = run.steps.some((step) => step.delivery === 'uncertain');
+    const uncertain = hadUncertainQueued || hasExistingUncertain;
     return {
       ...run,
       ...(queued && {
         deliveryUpdatedAt: now,
-        steps: run.steps.map((step) => step.delivery === 'queued' ? { ...step, delivery: 'dropped' as const, detail: reason } : step),
+        steps: run.steps.map((step) => {
+          if (step.delivery !== 'queued') return step;
+          return hasStartedHandoff(step)
+            ? { ...step, delivery: 'uncertain' as const, detail: uncertainReason }
+            : { ...step, delivery: 'dropped' as const, detail: droppedReason };
+        }),
       }),
       ...(interrupted
-        ? { outcome: 'cancelled' as const, endedAt: run.endedAt ?? run.startedAt, reason: 'Clubhouse closed before it finished' }
-        : queued && run.outcome === 'done' ? { outcome: 'cancelled' as const, reason } : {}),
+        ? uncertain
+          ? { outcome: 'uncertain' as const, endedAt: run.endedAt ?? run.startedAt, reason: uncertainReason }
+          : { outcome: 'cancelled' as const, endedAt: run.endedAt ?? run.startedAt, reason: 'Clubhouse closed before it finished' }
+        : run.outcome === 'failed'
+          ? {}
+          : hadUncertainQueued && run.outcome !== 'uncertain'
+            ? { outcome: 'uncertain' as const, reason: uncertainReason }
+            : hadDroppedQueued && run.outcome === 'done'
+              ? { outcome: 'cancelled' as const, reason: droppedReason }
+              : {}),
     };
   });
 }

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { Action } from '../../../shared/actions';
+import type { EngineState } from './engine';
 
 const stores = vi.hoisted(() => new Map<string, { atomic?: boolean; onLoad?: (r: { raw: string } | { error: unknown }) => void }>());
 const backup = vi.hoisted(() => vi.fn());
@@ -39,6 +41,24 @@ describe('actions store', () => {
     await history.purgeGroupProject!('gp1');
     history.put(run);
     expect(history.list()).toEqual([]);
+  });
+  // #4437: both loaders copy a list of known fields, so one left out is lost at
+  // the next launch. Required<> makes a new field a type error here until it's added.
+  it('keeps every saved Action field across a reload', () => {
+    const action: Required<Action> = {
+      id: 'a', name: 'Tell lead', trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' } },
+      steps: [{ kind: 'message', agentId: 'pm', text: 'Check' }], overlap: 'queue', owner: { kind: 'group_project', groupProjectId: 'gp1' },
+      quickAccess: 'none', enabled: false, endsAt: 100, maxRuns: 5, runsUsed: 2, offReason: 'Off', problem: 'Failed', subscription: true,
+      createdAt: 1, updatedAt: 2,
+    };
+    expect(sanitizeActions(JSON.parse(JSON.stringify([action])))).toEqual([action]);
+  });
+  it('keeps every saved engine state field across a reload', () => {
+    const state: Required<EngineState> = {
+      nextAt: { a: 10 }, waits: [{ actionId: 'a', agentId: 'lead', sourceAgentId: 'quick', device: { id: 'd', name: 'Mac', kind: 'computer' }, startedAt: 1, dueAt: 2, chain: ['b'], detail: 'x' }],
+      lastUse: 3, lastFiredDate: { a: '2026-11-09' }, throttleStarts: { a: [4] }, hourlyStarts: { a: [5] }, idleFiredAt: { a: 6 },
+    };
+    expect(migrations.get('actions.json')!(JSON.parse(JSON.stringify({ actions: [], state })))).toEqual({ version: 1, actions: [], state });
   });
   it('retains a group project owner across reload and rejects missing project ids', () => {
     const action = { id: 'a', name: 'Check', trigger: { kind: 'once', at: 100 }, steps: [{ kind: 'notify', text: 'Check' }], owner: { kind: 'group_project', groupProjectId: 'gp1' }, enabled: true, overlap: 'skip', createdAt: 1, updatedAt: 1 };
@@ -242,6 +262,81 @@ describe('actions store', () => {
     } finally {
       loaded.delete('action-history.json');
     }
+  });
+
+  it('settles interrupted queued steps as dropped when memory-only and uncertain only when handoff or attemptId was recorded (#5187)', () => {
+    const migrate = migrations.get('action-history.json')!;
+    const memoryOnly = {
+      id: 'mem-only', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'done',
+      steps: [{ kind: 'message', outcome: 'done', detail: 'Queued for pm', delivery: 'queued', agentId: 'pm' }],
+    };
+    const withHandoffMark = {
+      id: 'handoff-mark', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'done',
+      steps: [{ kind: 'message', outcome: 'done', detail: 'Queued for pm', delivery: 'queued', handoffEntered: true, agentId: 'pm' }],
+    };
+    const withAttemptId = {
+      id: 'attempt-id', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'done',
+      steps: [{ kind: 'message', outcome: 'done', detail: 'Queued for pm', delivery: 'queued', attemptId: 'att-7', agentId: 'pm' }],
+    };
+    const mixedRun = {
+      id: 'mixed', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'done',
+      steps: [
+        { kind: 'message', outcome: 'done', detail: 'Queued only', delivery: 'queued', agentId: 'pm' },
+        { kind: 'message', outcome: 'done', detail: 'Handoff started', delivery: 'queued', attemptId: 'att-8', agentId: 'lead' },
+      ],
+    };
+    const failedWithHandoff = {
+      id: 'failed-handoff', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'failed', reason: 'Later step failed',
+      steps: [
+        { kind: 'message', outcome: 'done', detail: 'Handoff started', delivery: 'queued', handoffEntered: true, agentId: 'pm' },
+        { kind: 'notify', outcome: 'failed', detail: 'Later step failed' },
+      ],
+    };
+    const runningWithHandoff = {
+      id: 'running-handoff', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5,
+      outcome: 'running',
+      steps: [{ kind: 'message', outcome: 'done', detail: 'Handoff started', delivery: 'queued', attemptId: 'att-9', agentId: 'pm' }],
+    };
+    const alreadyUncertain = {
+      id: 'already-uncertain', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'uncertain', reason: 'Delivery could not be confirmed',
+      steps: [{ kind: 'message', outcome: 'done', detail: 'Delivery could not be confirmed', delivery: 'uncertain', attemptId: 'att-10' }],
+    };
+
+    const blankAttemptId = {
+      id: 'blank-attempt', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'done',
+      steps: [{ kind: 'message', outcome: 'done', detail: 'Queued for pm', delivery: 'queued', attemptId: '', agentId: 'pm' }],
+    };
+    const whitespaceAttemptId = {
+      id: 'whitespace-attempt', actionId: 'a', trigger: { kind: 'manual', at: 5 }, chain: [], startedAt: 5, endedAt: 6,
+      outcome: 'done',
+      steps: [{ kind: 'message', outcome: 'done', detail: 'Queued for pm', delivery: 'queued', attemptId: '   \t\n ', agentId: 'pm' }],
+    };
+
+    const migrated = migrate({
+      runs: { a: [memoryOnly, withHandoffMark, withAttemptId, mixedRun, failedWithHandoff, runningWithHandoff, alreadyUncertain, blankAttemptId, whitespaceAttemptId] },
+    });
+    expect(migrated).toMatchObject({
+      runs: {
+        a: [
+          { id: 'mem-only', outcome: 'cancelled', steps: [{ delivery: 'dropped' }] },
+          { id: 'handoff-mark', outcome: 'uncertain', steps: [{ delivery: 'uncertain', handoffEntered: true }] },
+          { id: 'attempt-id', outcome: 'uncertain', steps: [{ delivery: 'uncertain', attemptId: 'att-7' }] },
+          { id: 'mixed', outcome: 'uncertain', steps: [{ delivery: 'dropped' }, { delivery: 'uncertain', attemptId: 'att-8' }] },
+          { id: 'failed-handoff', outcome: 'failed', reason: 'Later step failed', steps: [{ delivery: 'uncertain' }, { outcome: 'failed' }] },
+          { id: 'running-handoff', outcome: 'uncertain', endedAt: 5, steps: [{ delivery: 'uncertain', attemptId: 'att-9' }] },
+          { id: 'already-uncertain', outcome: 'uncertain', reason: 'Delivery could not be confirmed', steps: [{ delivery: 'uncertain', attemptId: 'att-10' }] },
+          { id: 'blank-attempt', outcome: 'cancelled', steps: [{ delivery: 'dropped' }] },
+          { id: 'whitespace-attempt', outcome: 'cancelled', steps: [{ delivery: 'dropped' }] },
+        ],
+      },
+    });
   });
 });
 

@@ -4,7 +4,7 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import type { ChatDriverId } from '../../../shared/chat/capabilities';
 import type { ChatEventDraft } from '../../../shared/chat/events';
-import type { ChatDriverSession, ChatDriverStartOptions } from '../../../shared/chat/runtime';
+import { isChatNonAdmissionError, type ChatDriverSession, type ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { createAcpChatDriver, type AcpLaunchSpec } from './driver';
 import type { InitializeResponse, SessionConfigOption } from './protocol';
 import { ScriptedAcpAgent, type ScriptedAgentOptions } from './testing/scripted-agent';
@@ -633,6 +633,91 @@ describe('ACP driver: config and unknowns', () => {
     expect(drafts.of('error')).toMatchObject([{ data: { code: 'unknown', message: expect.stringContaining(message) } }]);
     await session.close();
   });
+
+  it('stamps in-turn permission, question, cancellation and turn_ended with the same turnId while leaving out-of-turn prompts untagged (#5261)', async () => {
+    const { agent, session, drafts } = await open({}, {}, { ...SPEC, claims: { questions: true } });
+
+    // Out-of-turn prompt before any turn starts: must omit turnId and survive a later turn's interrupt.
+    const outPerm = agent.requestPermission('session-1', { toolCallId: 'out-tc', title: 'Out of turn' });
+    await drafts.untilType('permission_request', 1);
+    const outReq = drafts.of('permission_request')[0];
+    expect(outReq.turnId).toBeUndefined();
+
+    // Start a turn and emit an in-turn permission and question.
+    await session.send([{ type: 'text', text: 'go' }], 'prompt');
+    const prompt = await agent.nextPrompt();
+    const inPerm = agent.requestPermission(prompt.sessionId, { toolCallId: 'in-tc', title: 'In turn' });
+    const inQuestion = agent.elicit({ mode: 'form', sessionId: prompt.sessionId, message: 'Pick?', requestedSchema: { properties: {} } });
+    await drafts.untilType('permission_request', 2);
+    await drafts.untilType('question', 1);
+
+    const started = drafts.of('turn_started')[0];
+    const inReq = drafts.of('permission_request')[1];
+    const inQ = drafts.of('question')[0];
+    expect(started.turnId).toEqual(expect.any(String));
+    expect(inReq.turnId).toBe(started.turnId);
+    expect(inQ.turnId).toBe(started.turnId);
+
+    // Interrupting cancels only this turn's prompts and leaves the out-of-turn prompt open.
+    const cancelled = agent.cancelled();
+    await session.interrupt();
+    await cancelled;
+    expect((await inPerm.response).result).toEqual({ outcome: { outcome: 'cancelled' } });
+    expect((await inQuestion.response).result).toEqual({ action: 'cancel' });
+    expect(drafts.of('permission_resolved')).toHaveLength(1);
+    expect(drafts.of('permission_resolved')[0].turnId).toBe(started.turnId);
+    expect(drafts.of('question_resolved')[0].turnId).toBe(started.turnId);
+
+    prompt.end('cancelled');
+    await drafts.untilType('turn_ended', 1);
+    expect(drafts.of('turn_ended')[0].turnId).toBe(started.turnId);
+
+    // Out-of-turn prompt is still open and answerable after this turn ended.
+    await session.respondPermission(outReq.data.requestId, 'allow');
+    expect((await outPerm.response).result).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    await session.close();
+  });
+});
+
+describe('ACP turn identity across sessions', () => {
+  it('keeps first-turn prompt ownership distinct for two sessions of the same agent with the same native session id', async () => {
+    const first = await open({}, { agentId: 'same-agent' }, { ...SPEC, claims: { questions: true } });
+    const second = await open({}, { agentId: 'same-agent' }, { ...SPEC, claims: { questions: true } });
+    try {
+      // Native session ids can repeat across connections, including provider resumes.
+      expect(first.session.nativeSessionId).toBe(second.session.nativeSessionId);
+      const turnIds: string[] = [];
+      for (const { agent, session, drafts } of [first, second]) {
+        await session.send([{ type: 'text', text: 'go' }], 'prompt');
+        const prompt = await agent.nextPrompt();
+        const permission = agent.requestPermission(prompt.sessionId, { toolCallId: 'tc', title: 'Permission' });
+        const question = agent.elicit({ mode: 'form', sessionId: prompt.sessionId, message: 'Pick?', requestedSchema: { properties: {} } });
+        await drafts.untilType('permission_request');
+        await drafts.untilType('question');
+        const turnId = drafts.of('turn_started')[0].turnId;
+        expect(turnId).toEqual(expect.any(String));
+        turnIds.push(turnId!);
+        expect(drafts.of('permission_request')[0].turnId).toBe(turnId);
+        expect(drafts.of('question')[0].turnId).toBe(turnId);
+
+        const cancelled = agent.cancelled();
+        await session.interrupt();
+        await cancelled;
+        expect((await permission.response).result).toEqual({ outcome: { outcome: 'cancelled' } });
+        expect((await question.response).result).toEqual({ action: 'cancel' });
+        expect(drafts.of('permission_resolved')[0].turnId).toBe(turnId);
+        expect(drafts.of('question_resolved')[0].turnId).toBe(turnId);
+        prompt.end('cancelled');
+        await drafts.untilType('turn_ended');
+        expect(drafts.of('turn_ended')[0].turnId).toBe(turnId);
+      }
+      // Checkpoint lookup is keyed by agent and turnId, without a session id.
+      expect(turnIds[1]).not.toBe(turnIds[0]);
+    } finally {
+      await first.session.close();
+      await second.session.close();
+    }
+  });
 });
 
 describe('ACP replacement creation authority', () => {
@@ -664,6 +749,106 @@ describe('ACP replacement creation authority', () => {
     const session = await driver.start({ ...START, ...(guarded && { assertAuthorized }) });
     expect(assertAuthorized).toHaveBeenCalledTimes(guarded ? 1 : 0);
     expect(agent.sentRequests('session/new')).toHaveLength(1);
+    await session.close();
+  });
+});
+
+describe('ACP pre-write NonAdmission contract (#5187)', () => {
+  it('wraps pre-write checks in attempt-bound ChatNonAdmissionError and skips onHandoffEntered', async () => {
+    let failBeforeWrite = false;
+    const agent = new ScriptedAcpAgent({ initialize: { ...FULL_INIT, agentCapabilities: { ...FULL_INIT.agentCapabilities, promptCapabilities: {} } } });
+    const driver = createAcpChatDriver(SPEC, {
+      connect: () => (handlers) => {
+        const inner = agent.connector(handlers);
+        return {
+          ...inner,
+          send(msg, onBeforeWrite) {
+            if (failBeforeWrite && msg.method === 'session/prompt') {
+              throw new Error('stdin not writable');
+            }
+            onBeforeWrite?.();
+            inner.send(msg);
+          },
+        };
+      },
+    });
+    const session = await driver.start(START);
+    const handoff = vi.fn();
+    const expectNonAdmission = async (p: Promise<unknown>, attemptId: string, code: string) => {
+      const err = await p.catch((e) => e);
+      expect(isChatNonAdmissionError(err, attemptId)).toBe(true);
+      expect(err).toMatchObject({ stage: 'before_write', code, attemptId });
+    };
+
+    // Invalid prompt (unsupported image).
+    await expectNonAdmission(
+      session.send([{ type: 'image', mimeType: 'image/png', data: 'AAAA' }], 'prompt', undefined, { attemptId: 'acp-img', onHandoffEntered: handoff }),
+      'acp-img',
+      'invalid_prompt',
+    );
+    expect(handoff).not.toHaveBeenCalled();
+
+    // beforeInput fence throw.
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'fenced' }], 'prompt', () => { throw new Error('authority retired'); }, { attemptId: 'acp-fence', onHandoffEntered: handoff }),
+      'acp-fence',
+      'before_input_refused',
+    );
+    expect(handoff).not.toHaveBeenCalled();
+
+    // Unwritable transport before write line.
+    failBeforeWrite = true;
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'unwritable' }], 'prompt', undefined, { attemptId: 'acp-write', onHandoffEntered: handoff }),
+      'acp-write',
+      'transport_not_writable',
+    );
+    expect(handoff).not.toHaveBeenCalled();
+
+    // Valid send invokes onHandoffEntered strictly at the write line; non-steerable running turn is pre-write refused.
+    failBeforeWrite = false;
+    await session.send([{ type: 'text', text: 'first' }], 'prompt', undefined, { attemptId: 'acp-ok', onHandoffEntered: handoff });
+    expect(handoff).toHaveBeenCalledTimes(1);
+
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'second' }], 'steer', undefined, { attemptId: 'acp-steer', onHandoffEntered: handoff }),
+      'acp-steer',
+      'turn_not_steerable',
+    );
+    expect(handoff).toHaveBeenCalledTimes(1);
+
+    await session.close();
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'closed' }], 'prompt', undefined, { attemptId: 'acp-closed', onHandoffEntered: handoff }),
+      'acp-closed',
+      'session_not_open',
+    );
+    expect(handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps errors thrown after onHandoffEntered ambiguous (not ChatNonAdmissionError)', async () => {
+    const agent = new ScriptedAcpAgent({ initialize: FULL_INIT });
+    const driver = createAcpChatDriver(SPEC, {
+      connect: () => (handlers) => {
+        const inner = agent.connector(handlers);
+        return {
+          ...inner,
+          send(msg, onBeforeWrite) {
+            if (msg.method === 'session/prompt') {
+              onBeforeWrite?.();
+              throw new Error('EPIPE mid-write');
+            }
+            inner.send(msg);
+          },
+        };
+      },
+    });
+    const session = await driver.start(START);
+    const handoff = vi.fn();
+    const err = await session.send([{ type: 'text', text: 'boom' }], 'prompt', undefined, { attemptId: 'acp-epipe', onHandoffEntered: handoff }).catch((e) => e);
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(err).toBeInstanceOf(Error);
+    expect(isChatNonAdmissionError(err)).toBe(false);
     await session.close();
   });
 });

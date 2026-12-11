@@ -17,22 +17,25 @@
  * listening is a flat line with a slash and a dimmed corona; speaking still
  * animates. A struck-through microphone shows whenever the mic is muted, at
  * every size. A polite status region names the state, mute and attention,
- * and changes only when they do. Reduce Motion: ≤12 fps at 0.22× speed.
- * Hidden: no frames, and the clock pauses.
+ * and changes only when they do; call surfaces hide it and announce for themselves.
+ * Reduce Motion: ≤12 fps at 0.22× speed. Hidden, offscreen or too small to
+ * draw: no frames, and the clock pauses. A DPR change re-sizes the canvas.
  */
 import { useEffect, useMemo, useRef } from 'react';
 import {
-  coronaAlpha, createClock, layoutFor, stepClock, suspendClock, waveAmplitude,
+  coronaAlpha, layoutFor, resolvePicture,
   type IndicatorClock, type IndicatorLayout, type IndicatorProps, type IndicatorState,
 } from './indicator-state';
 import { identitySeed, isLocalPicture, paletteCacheKey, paletteFromColor, paletteFromPixels, pictureCacheKey, rgbCss, SAMPLE_SIZE } from './indicator-palette';
 import {
-  DEFAULT_SEED, RIPPLE_LINE_NDC, RIPPLE_STYLE, barProfile, barTargets, dustFor, emptyBars, moteAt, ripplesAt, stepBars,
-  type Bars, type DustMote,
+  DEFAULT_SEED, RIPPLE_LINE_NDC, RIPPLE_STYLE, barProfile, dustFor, moteAt, ripplesAt,
+  type Bars, type DustMote, type MoteFrame,
 } from './indicator-field';
 import { backingSize, createPaletteStore, makeSprites, type PaletteEntry } from './indicator-resources';
+import { createIndicatorLoop, watchDevicePixelRatio } from './indicator-loop';
 
 const LABELS: Record<IndicatorState, string> = {
+  connecting: 'Voice call: connecting',
   idle: 'Voice call: waiting',
   think: 'Voice call: thinking',
   listen: 'Voice call: listening',
@@ -93,7 +96,13 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
   const entry = useRef<PaletteEntry | null>(null);
   const image = useRef<HTMLImageElement | null>(null);
   const identitySeedValue = useMemo(() => identitySeed(identity ?? fallbackColor), [identity, fallbackColor]);
-  const pictureKey = useMemo(() => (isLocalPicture(picture) ? pictureCacheKey(picture) : null), [picture]);
+  // Only a local picture is ever read; its key is the caller's stable key, else a hash of the URL.
+  const pic = useMemo(() => {
+    const r = resolvePicture(picture, pictureCacheKey);
+    return r && isLocalPicture(r.url) ? r : null;
+  }, [picture]);
+  const pictureUrl = pic?.url ?? null;
+  const pictureKey = pic?.key ?? null;
 
   // Everything cached is released when the indicator goes away.
   useEffect(() => { const s = store.current; return () => { s.clear(); entry.current = null; }; }, []);
@@ -109,7 +118,7 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
     const colorKey = paletteCacheKey(null, fallbackColor, highContrast);
     const colorEntry = s.get(colorKey) ?? remember(colorKey, paletteFromColor(fallbackColor, highContrast));
     image.current = null;
-    if (!pictureKey || !isLocalPicture(picture)) { entry.current = colorEntry; return; }
+    if (!pictureKey || !pictureUrl) { entry.current = colorEntry; return; }
     const key = paletteCacheKey(pictureKey, fallbackColor, highContrast);
     const cached = s.get(key);
     entry.current = cached ?? colorEntry;
@@ -120,58 +129,51 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
       image.current = img;
       if (!cached) entry.current = remember(key, sample(img, fallbackColor, highContrast));
     };
-    img.src = picture;
+    img.src = pictureUrl;
     return () => { live = false; img.onload = null; };
-  }, [picture, pictureKey, fallbackColor, highContrast]);
+  }, [pictureUrl, pictureKey, fallbackColor, highContrast]);
 
   useEffect(() => {
     const el = canvas.current;
     const host = box.current;
     const ctx = el?.getContext('2d') ?? null;
     if (!el || !host || !ctx) return;
-    let scene: Scene | null = null;
-    let clock: IndicatorClock = createClock(latest.current.state, latest.current.reducedMotion);
-    let bars: Bars = emptyBars(9);
-    let frame = 0;
-    let running = false;
+    const loop = createIndicatorLoop<Scene>({
+      requestFrame: (cb) => requestAnimationFrame(cb),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+      measure: () => {
+        const rect = host.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const backing = backingSize(rect.width, rect.height, dpr);
+        // Resizing the backing store also clears it, so a box too small to draw is left blank.
+        el.width = backing.width; el.height = backing.height;
+        return sceneFor(rect.width, rect.height, dpr, seed, identitySeedValue);
+      },
+      draw: (scene, clock, bars, p) => drawFrame(ctx, scene, clock, bars, p, entry.current, image.current),
+      props: () => {
+        const p = latest.current;
+        return p.getLevel ? { ...p, level: p.getLevel() } : p;
+      },
+    });
 
-    const resize = () => {
-      const rect = host.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      const backing = backingSize(rect.width, rect.height, dpr);
-      el.width = backing.width; el.height = backing.height;
-      scene = sceneFor(rect.width, rect.height, dpr, seed, identitySeedValue);
-      if (scene && bars.heights.length !== scene.layout.bars) bars = emptyBars(scene.layout.bars);
-    };
-    const tick = (now: number) => {
-      const p = latest.current.getLevel ? { ...latest.current, level: latest.current.getLevel() } : latest.current;
-      const next = stepClock(clock, now, p);
-      // A frame Reduce Motion skips: nothing moves and nothing is drawn.
-      if (next !== clock) {
-        const realDt = next.realClock - clock.realClock;
-        clock = next;
-        if (scene) {
-          const flat = p.state === 'listen' && p.muted;
-          bars = stepBars(bars, barTargets(p.state, waveAmplitude(clock, p), scene.profile, clock), realDt, flat);
-          drawFrame(ctx, scene, clock, bars, p, entry.current, image.current);
-        } else {
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.clearRect(0, 0, el.width, el.height);
-        }
-      }
-      frame = requestAnimationFrame(tick);
-    };
-    const start = () => { if (!running) { running = true; frame = requestAnimationFrame(tick); } };
-    // Hidden: no frames at all, and the clock re-anchors on return with no catch-up.
-    const stop = () => { if (running) { running = false; cancelAnimationFrame(frame); clock = suspendClock(clock); } };
-    const onVisibility = () => { if (document.hidden) stop(); else start(); };
-
-    resize();
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
-    observer?.observe(host);
+    const onVisibility = () => loop.setHidden(document.hidden);
+    const resizer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => loop.resize()) : null;
+    const seen = typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver((entries) => { const e = entries[entries.length - 1]; if (e) loop.setOnscreen(e.isIntersecting); })
+      : null;
+    loop.setHidden(document.hidden);
+    loop.resize();
+    resizer?.observe(host);
+    seen?.observe(host);
+    const unwatchDpr = watchDevicePixelRatio(window, () => loop.resize());
     document.addEventListener('visibilitychange', onVisibility);
-    if (!document.hidden) start();
-    return () => { stop(); observer?.disconnect(); document.removeEventListener('visibilitychange', onVisibility); };
+    return () => {
+      loop.dispose();
+      resizer?.disconnect();
+      seen?.disconnect();
+      unwatchDpr();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [seed, identitySeedValue]);
 
   const label = indicatorLabel(state, muted, !!approvalPending);
@@ -229,6 +231,9 @@ function sample(img: HTMLImageElement, fallbackColor: string, highContrast: bool
   }
 }
 
+/** One mote's frame, reused for every mote in every frame (review LOW-2). */
+const moteScratch: MoteFrame = { x: 0, y: 0, r: 0, alpha: 0 };
+
 /** Draws one frame. Exported so tests can record what reaches the canvas. */
 export function drawFrame(
   ctx: CanvasRenderingContext2D, scene: Scene, clock: IndicatorClock, bars: Bars, p: IndicatorProps,
@@ -252,8 +257,9 @@ export function drawFrame(
   // Dust, stamped additively from the palette's soft sprites.
   const corona = coronaAlpha(clock);
   ctx.globalCompositeOperation = 'lighter';
+  const at = moteScratch;
   for (const m of scene.dust) {
-    const at = moteAt(m, L, clock, corona);
+    moteAt(m, L, clock, corona, at);
     if (at.alpha <= 0) continue;
     ctx.globalAlpha = Math.min(1, at.alpha);
     const s = sprites?.[m.tint];

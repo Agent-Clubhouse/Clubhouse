@@ -5,6 +5,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./grant-telemetry', () => ({ recordGrantRequest: vi.fn() }));
 vi.mock('./agent-grants-service', () => ({ setAgentGrant: vi.fn() }));
 vi.mock('./clubhouse-mcp/tools/helper-delivery', () => ({ deliverHelperUpdate: vi.fn(async () => 'delivered') }));
+import { createGrantAttentionNotifier } from './grant-attention';
 import { authorizeRemoteGrant, remoteGrantCallerContext, type RemoteGrantInput } from './remote-grant-approval';
 import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest, finishGrantAnswer, peekCallApprovalForRequest, callKey, grantRequestKey } from './grant-requests';
 import { answerGrantRequest } from './grant-request-answers';
@@ -86,6 +87,14 @@ describe('exact multi-action remote Ask', () => {
 });
 
 describe('recipient-side ordinary Ask first', () => {
+  it('marks the card as another computer\'s, so its alert names neither the recipient nor the address', async () => {
+    await authorizeRemoteGrant({ ...input, machine: machine.toUpperCase(), recipient: { agentId: 'recipient', projectPath: '/project' } });
+    const [request] = listGrantRequests();
+    expect(request.remoteCaller).toEqual({ machine });
+    const send = vi.fn();
+    await createGrantAttentionNotifier(send, async () => 'Recipient', () => 'Studio')({ kind: 'added', request });
+    expect(send).toHaveBeenCalledWith('recipient', expect.objectContaining({ title: 'Another computer (Studio) needs you' }));
+  });
   it.each(['address', 'toolName', 'argsDigest'] as const)('refuses mismatched host %s metadata with no queue effect', async (field) => {
     const callerContext = { ...remoteGrantCallerContext(input.callerAddress, input.toolName, input.args), [field]: 'mismatched' };
     for (const outcome of ['ask', 'allow'] as const) {

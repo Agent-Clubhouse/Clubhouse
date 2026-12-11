@@ -8,6 +8,7 @@ vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => dir.value 
 
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { effectiveAppSourceControlProvider } from './source-control-settings';
+import { resolveSourceControlProvider } from './agent-wildcards';
 
 function write(filename: string, value: unknown): void {
   fs.writeFileSync(path.join(dir.value, filename), JSON.stringify(value));
@@ -32,5 +33,11 @@ describe('effectiveAppSourceControlProvider (D61)', () => {
     write('clubhouse-mode-settings.json', { enabled: false, sourceControlProvider: 'azure-devops' });
     write('source-control-settings.json', { provider: 'github' });
     expect(effectiveAppSourceControlProvider()).toBe('github');
+  });
+
+  it('still resolves a saved app-level provider through resolveSourceControlProvider when neither project nor agent sets one (#4747)', async () => {
+    write('source-control-settings.json', { provider: 'azure-devops' });
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scp-project-'));
+    expect(await resolveSourceControlProvider(projectDir)).toBe('azure-devops');
   });
 });

@@ -7,9 +7,11 @@ import { isProviderRecovery } from '../../shared/provider-recovery';
  * to prevent collisions with local agents.
  */
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
+import { isQuestionStatus } from '../../shared/chat-agent-status';
 import { create } from 'zustand';
 import { CachedDomain, reconcileCachedValue, remoteProjectionMutated } from './snapshot-delta';
 import { usePluginStore } from '../plugins/plugin-store';
+import { isDroppedBuiltin } from '../plugins/retired-plugins';
 import type {
   Project,
   Agent,
@@ -138,6 +140,12 @@ interface RemoteProjectStoreState {
   /** Update a remote agent's run state (running/sleeping). */
   updateRemoteAgentRunState: (satelliteId: string, agentId: string, status: AgentStatus) => void;
 
+  /** Drop stale remote CLI permission statuses on disconnect while keeping unrelated attention rows (#5261). */
+  clearRemotePermissionStatuses: (satelliteId: string) => void;
+
+  /** Drop a single remote agent's stale CLI permission status when its last permission settles (#5261). */
+  clearRemotePermissionStatusForAgent: (satelliteId: string, agentId: string) => void;
+
   /** Upsert a remote agent (add if new, update run state if exists). */
   upsertRemoteAgent: (satelliteId: string, agent: Partial<Agent> & { id: string }) => void;
 
@@ -183,7 +191,10 @@ export interface PluginMatchResult {
 function computePluginMatchState(remotePlugins: SnapshotPluginSummary[]): PluginMatchResult[] {
   const localPlugins = usePluginStore.getState().plugins;
 
-  return remotePlugins.map((remote) => {
+  // A computer on an older build still lists plugins Clubhouse has since removed; they aren't "missing" here.
+  const offered = remotePlugins.filter((remote) => !isDroppedBuiltin(remote.id, (id) => id in localPlugins));
+
+  return offered.map((remote) => {
     const annexEnabled = remote.annexEnabled ?? false;
     const local = localPlugins[remote.id];
     if (!local) {
@@ -604,16 +615,47 @@ export const useRemoteProjectStore = create<RemoteProjectStoreState>((set, get) 
 
   updateRemoteAgentRunState: (satelliteId, agentId, status) => {
     remoteProjectionMutated(satelliteId, CachedDomain.Agents);
+    const clearDetailed = status === 'sleeping' || status === 'error';
+    if (clearDetailed) remoteProjectionMutated(satelliteId, CachedDomain.Details);
     const nsId = namespacedAgentId(satelliteId, agentId);
     set((state) => {
       const agent = state.remoteAgents[nsId];
       if (!agent) return state;
-      return {
-        remoteAgents: {
-          ...state.remoteAgents,
-          [nsId]: { ...agent, status },
-        },
+      const nextAgents = {
+        ...state.remoteAgents,
+        [nsId]: { ...agent, status },
       };
+      if (clearDetailed && nsId in state.remoteAgentDetailedStatus) {
+        const { [nsId]: _removed, ...restStatuses } = state.remoteAgentDetailedStatus;
+        return { remoteAgents: nextAgents, remoteAgentDetailedStatus: restStatuses };
+      }
+      return { remoteAgents: nextAgents };
+    });
+  },
+
+  clearRemotePermissionStatuses: (satelliteId) => {
+    const prefix = satellitePrefix(satelliteId);
+    set((state) => {
+      let changed = false;
+      const nextStatuses: Record<string, AgentDetailedStatus> = {};
+      for (const [id, detail] of Object.entries(state.remoteAgentDetailedStatus)) {
+        if (id.startsWith(prefix) && detail.state === 'needs_permission' && !isQuestionStatus(detail)) {
+          changed = true;
+          continue;
+        }
+        nextStatuses[id] = detail;
+      }
+      return changed ? { remoteAgentDetailedStatus: nextStatuses } : state;
+    });
+  },
+
+  clearRemotePermissionStatusForAgent: (satelliteId, agentId) => {
+    const nsId = namespacedAgentId(satelliteId, agentId);
+    set((state) => {
+      const detail = state.remoteAgentDetailedStatus[nsId];
+      if (!detail || detail.state !== 'needs_permission' || isQuestionStatus(detail)) return state;
+      const { [nsId]: _removed, ...rest } = state.remoteAgentDetailedStatus;
+      return { remoteAgentDetailedStatus: rest };
     });
   },
 

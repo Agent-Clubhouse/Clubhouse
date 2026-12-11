@@ -67,6 +67,11 @@ export const ioProjectInclude = ['src/main/**/*.git.test.ts', ...ioSocketFiles];
 const heavyTransferMainFiles = [
   'src/main/services/annex-agent-calls.test.ts',
   'src/main/services/framebriar/feedback-service.sdk.test.ts',
+  'src/main/services/group-project-network-authors.sim.test.ts',
+  'src/main/services/group-project-network-catch-up.sim.test.ts',
+  'src/main/services/group-project-network-copies.sim.test.ts',
+  'src/main/services/group-project-network-outbox.sim.test.ts',
+  'src/main/services/group-project-network-write-authority.sim.test.ts',
   'src/main/services/group-project-network.sim.test.ts',
 ];
 const heavyTransferIoFiles = [

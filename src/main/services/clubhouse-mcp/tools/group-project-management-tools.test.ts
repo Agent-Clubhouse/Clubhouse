@@ -10,8 +10,8 @@ import type { McpToolResult } from '../types';
 const m = vi.hoisted(() => ({
   home: '', project: { id: 'gp_parity', name: 'Team', description: '', instructions: '', scope: { level: 'app', reach: 'local' }, metadata: {}, seq: 3 },
   list: vi.fn(), get: vi.fn(), update: vi.fn(), previewScope: vi.fn(), setScope: vi.fn(), operations: vi.fn(), scopeOptions: vi.fn(), exclusive: vi.fn(), estimateTrim: vi.fn(), setRetention: vi.fn(), clearAll: vi.fn(), setTopicProtected: vi.fn(), dismissRefusals: vi.fn(), isReplica: vi.fn(),
-  previewAutoJoin: vi.fn(), describeMembership: vi.fn(), addMember: vi.fn(), excludeMember: vi.fn(), setAutomaticMembership: vi.fn(), answerAutoJoinOffer: vi.fn(), confirmUnlinkedMembers: vi.fn(), recordMemberDisabledTools: vi.fn(),
-  listHosts: vi.fn(), createOn: vi.fn(), create: vi.fn(), previewDelete: vi.fn(), confirmDelete: vi.fn(),
+  previewAutoJoin: vi.fn(), describeMembership: vi.fn(), addMember: vi.fn(), excludeMember: vi.fn(), setAutomaticMembership: vi.fn(), answerAutoJoinOffer: vi.fn(), confirmUnlinkedMembers: vi.fn(), applyConnectionTools: vi.fn(),
+  waitingDefaults: vi.fn(), listHosts: vi.fn(), createOn: vi.fn(), create: vi.fn(), previewDelete: vi.fn(), confirmDelete: vi.fn(),
   roles: vi.fn(), grantRole: vi.fn(), ownGrant: vi.fn(), roster: vi.fn(), coverage: vi.fn(), guidance: vi.fn(), saveGuidance: vi.fn(), listActions: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => m.home || os.tmpdir() } }));
@@ -22,9 +22,10 @@ vi.mock('../../project-store', () => ({ list: async () => [{ id: 'proj_a', name:
 vi.mock('../../agent-config', () => ({ getDurableConfig: async () => ({ name: 'Controller' }) }));
 vi.mock('../../group-project-registry', () => ({ groupProjectRegistry: { list: () => m.list(), getSync: () => m.project, onChange: () => () => {} } }));
 vi.mock('../../group-project-host', () => ({ groupProjectHost: {
-  selfMachine: () => Array(32).fill('ab').join(':'), list: m.list, get: m.get, update: m.update, previewScope: m.previewScope, setScope: m.setScope, operations: m.operations, scopeOptions: m.scopeOptions, exclusive: m.exclusive, estimateTrim: m.estimateTrim, setRetention: m.setRetention, clearAll: m.clearAll, setTopicProtected: m.setTopicProtected, dismissRefusals: m.dismissRefusals, isReplica: m.isReplica,
+  selfMachine: () => Array(32).fill('ab').join(':'), list: m.list, get: m.get, update: m.update, previewScope: m.previewScope, setScope: m.setScope, operations: m.operations, waitingDefaultToolsOff: m.waitingDefaults, scopeOptions: m.scopeOptions, exclusive: m.exclusive, estimateTrim: m.estimateTrim, setRetention: m.setRetention, clearAll: m.clearAll, setTopicProtected: m.setTopicProtected, dismissRefusals: m.dismissRefusals, isReplica: m.isReplica,
 } }));
-vi.mock('../../group-project-membership', () => ({ previewAutoJoin: m.previewAutoJoin, describeMembership: m.describeMembership, addMember: m.addMember, excludeMember: m.excludeMember, setAutomaticMembership: m.setAutomaticMembership, answerAutoJoinOffer: m.answerAutoJoinOffer, confirmUnlinkedMembers: m.confirmUnlinkedMembers, recordMemberDisabledTools: m.recordMemberDisabledTools }));
+vi.mock('../../group-project-membership', () => ({ previewAutoJoin: m.previewAutoJoin, describeMembership: m.describeMembership, addMember: m.addMember, excludeMember: m.excludeMember, setAutomaticMembership: m.setAutomaticMembership, answerAutoJoinOffer: m.answerAutoJoinOffer, confirmUnlinkedMembers: m.confirmUnlinkedMembers }));
+vi.mock('../../connection-grants', () => ({ applyConnectionTools: m.applyConnectionTools }));
 vi.mock('../../group-project-remote-create', () => ({ groupProjectRemoteCreate: { listHosts: m.listHosts, createOn: m.createOn } }));
 vi.mock('../../group-project-management', () => ({ createManagedGroupProject: m.create, previewGroupProjectDeletion: m.previewDelete, groupProjectDeletion: { confirm: m.confirmDelete } }));
 vi.mock('../../group-project-roles', () => ({ describeGroupProjectRoles: m.roles, grantGroupProjectRole: m.grantRole, setOwnGrant: m.ownGrant }));
@@ -167,9 +168,10 @@ describe('one concrete group target before grant approval', () => {
     const args = { ...await argsFor(name), group_project: 'Team' };
     expect((await call(name, args)).isError).toBeUndefined();
     expect(m.list).toHaveBeenCalledTimes(1);
-    for (const spy of [m.update, m.get, m.previewScope, m.setScope, m.operations, m.addMember, m.excludeMember, m.setAutomaticMembership, m.answerAutoJoinOffer, m.confirmUnlinkedMembers, m.grantRole, m.ownGrant, m.recordMemberDisabledTools, m.setTopicProtected, m.estimateTrim, m.setRetention, m.clearAll, m.dismissRefusals, m.previewDelete, m.confirmDelete]) {
+    for (const spy of [m.update, m.get, m.previewScope, m.setScope, m.operations, m.addMember, m.excludeMember, m.setAutomaticMembership, m.answerAutoJoinOffer, m.confirmUnlinkedMembers, m.grantRole, m.ownGrant, m.setTopicProtected, m.estimateTrim, m.setRetention, m.clearAll, m.dismissRefusals, m.previewDelete, m.confirmDelete]) {
       expect(spy.mock.calls.some((args) => args[0] === 'gp_ungranted')).toBe(false);
     }
+    expect(m.applyConnectionTools.mock.calls.some((args) => args[1] === 'gp_ungranted')).toBe(false);
     if (name === 'update_group_project') expect(m.update).toHaveBeenCalledWith('gp_parity', { name: 'Renamed' }, { author: { agentId: caller, label: caller } });
   });
 
@@ -297,11 +299,41 @@ describe('creation review and destination approval', () => {
 });
 
 describe('shared operation semantics', () => {
+  it('replies to a default switch change with the project, the defaults and each member', async () => {
+    m.update.mockResolvedValue({ ...m.project, writeOutcome: { status: 'applied' } });
+    m.get.mockResolvedValue({ ...m.project, metadata: { defaultDisabledTools: ['post_bulletin'], defaultDisabledToolsVersion: 2 } });
+    const reply = json(await call('set_group_project_default_tools', { group_project: m.project.id, disabled_tools: [], enable_tools: ['post_bulletin'], apply_to_existing: true }));
+    const switches = { requestedDisabledTools: [], disabledTools: ['post_bulletin'], stillOff: ['post_bulletin'] };
+    expect(reply.result).toEqual({
+      project: { ...m.project, writeOutcome: { status: 'applied' } },
+      defaults: switches,
+      members: [{ agentId: 'member', requestedDisabledTools: [], disabledTools: [], stillOff: [] }],
+    });
+    expect(reply.operations).toEqual({ operations: [], omittedQueued: 0 });
+    expect(m.applyConnectionTools).toHaveBeenCalledWith('member', m.project.id, [], { author: { agentId: caller, label: caller }, turnOn: ['post_bulletin'] });
+  });
+
+  it('marks the defaults pending, with what waits, while a copy’s change hasn’t reached its host', async () => {
+    m.update.mockResolvedValue({ ...m.project, writeOutcome: { status: 'queued' } });
+    m.get.mockResolvedValue({ ...m.project, metadata: { defaultDisabledTools: ['post_bulletin'], defaultDisabledToolsVersion: 2 } });
+    m.waitingDefaults.mockResolvedValue(['read_topic']);
+    const reply = json(await call('set_group_project_default_tools', { group_project: m.project.id, disabled_tools: ['read_topic'], apply_to_existing: false }));
+    expect(reply.result.defaults).toEqual({ requestedDisabledTools: ['read_topic'], disabledTools: ['post_bulletin', 'read_topic'], stillOff: [], pending: true });
+    m.waitingDefaults.mockResolvedValue(undefined);
+  });
+
+  it('refuses enable_tools that are also in disabled_tools, writing nothing', async () => {
+    m.update.mockClear();
+    const result = await call('set_group_project_default_tools', { group_project: m.project.id, disabled_tools: ['post_bulletin'], enable_tools: ['post_bulletin'], apply_to_existing: false });
+    expect(refusalReasonOf(result) ?? json(result).error.code).toBe('invalid_args');
+    expect(m.update).not.toHaveBeenCalled();
+  });
+
   it('carries the MCP agent author on every forwardable mutation', async () => {
     for (const name of ['update_group_project', 'add_group_project_member', 'exclude_group_project_member', 'answer_group_project_auto_join_offer', 'set_group_project_own_grant', 'set_group_project_topic_protection', 'set_group_project_default_tools', 'set_group_project_member_settings']) {
       expect((await call(name, await argsFor(name))).isError, name).toBeUndefined();
     }
-    for (const spy of [m.update, m.addMember, m.excludeMember, m.answerAutoJoinOffer, m.ownGrant, m.setTopicProtected, m.recordMemberDisabledTools]) {
+    for (const spy of [m.update, m.addMember, m.excludeMember, m.answerAutoJoinOffer, m.ownGrant, m.setTopicProtected, m.applyConnectionTools]) {
       expect(spy.mock.calls.some((args) => args.some((a: unknown) => a && typeof a === 'object' && 'author' in a && JSON.stringify(a.author) === JSON.stringify({ agentId: caller, label: caller })))).toBe(true);
     }
   });

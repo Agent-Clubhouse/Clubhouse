@@ -76,6 +76,23 @@ describe('readSmartRoutingClis', () => {
     expect(check).not.toHaveBeenCalled();
   });
 
+  it('waits for a check that is still running rather than reading its CLIs as missing (#5444)', async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    const check = vi.fn(async () => { await gate; return { available: true }; });
+    window.clubhouse.agent.checkOrchestrator = check;
+    window.clubhouse.app.getOrchestrationSettings = vi.fn(async () => ({ globalHelperCap: 3 })) as never;
+    // Startup's own check, not yet back.
+    void useOrchestratorStore.getState().checkAllAvailability();
+    const settled = vi.fn();
+    const read = readSmartRoutingClis().then((clis) => { settled(clis); return clis; });
+    // Two CLIs for startup, two more once the gate asks and is left waiting.
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(4));
+    expect(settled).not.toHaveBeenCalled();
+    finish();
+    await expect(read).resolves.toEqual(['claude-code', 'codex-cli']);
+  });
+
   it('is empty when the scene doesn\u2019t show', async () => {
     useOrchestratorStore.setState({ availability: { 'claude-code': { available: true }, 'codex-cli': { available: false } } });
     window.clubhouse.app.getOrchestrationSettings = vi.fn(async () => ({ globalHelperCap: 3 })) as never;

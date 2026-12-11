@@ -11,6 +11,7 @@ import { mkdirSync } from 'fs';
 import { app } from 'electron';
 import type { OrchestratorConventions, SpawnOpts, HeadlessOpts } from '../orchestrators';
 import { antigravityAccessArgs, antigravityStartLevel } from '../orchestrators/antigravity/access';
+import { antigravityAcpArgs } from '../chat/antigravity/launch';
 import { IPC } from '../../shared/ipc-channels';
 import type { FreeAgentPermissionMode } from '../../shared/types';
 import { launchAccessFor, resolveHelperAccess, type AgentLaunchAccess } from '../../shared/orchestration-policy';
@@ -366,6 +367,8 @@ vi.mock('../orchestrators', () => ({
 const mockIsHookServerEnabled = vi.fn((..._args: unknown[]) => true);
 vi.mock('./orchestrator-settings', () => ({
   isHookServerEnabled: (...args: unknown[]) => mockIsHookServerEnabled(...(args as [])),
+  // No preview opt-out here: Antigravity launches proceed.
+  isAntigravityHeldOff: () => false,
 }));
 
 // The project's free-agent permission mode: skip-all, the shipped default.
@@ -477,6 +480,191 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
       await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'durable', orchestrator: 'antigravity-cli', access });
       expect(mockAntigravityProvider.buildSpawnCommand).toHaveBeenCalledWith(expect.objectContaining({ access }));
       expect(mockPtySpawn.mock.calls[0][3]).toEqual(expectedArgs);
+    } finally {
+      mockGetDurableConfig.mockReturnValue(null);
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+      orchestratorLive = undefined;
+    }
+  });
+
+  it('honors canonical saved Full access over stale requestedAccess:auto on Antigravity within parent ceiling (#5260)', async () => {
+    const { agentRegistry } = await import('./agent-registry');
+    orchestratorLive = { ...launchAccessFor('bypass'), access: 'full_access' };
+    // Synthetic restart-equivalent config matching the #5260 state before re-save.
+    mockGetDurableConfig.mockReturnValue({
+      id: 'agent-1',
+      parentAgentId: 'parent',
+      orchestrator: 'antigravity-cli',
+      access: 'full_access',
+      freeAgentMode: true,
+      requestedAccess: 'auto',
+    } as never);
+    mockMcpWaitReady.mockResolvedValue(23456);
+    try {
+      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'durable', orchestrator: 'antigravity-cli' });
+      expect(mockAntigravityProvider.buildSpawnCommand).toHaveBeenCalledWith(expect.objectContaining({
+        access: 'full_access',
+        freeAgentMode: true,
+        permissionMode: 'skip-all',
+      }));
+      expect(mockPtySpawn.mock.calls[0][3]).toEqual(['--settings', '{"agentMode":""}', '--dangerously-skip-permissions']);
+      expect(antigravityAcpArgs({ extraArgs: [], level: agentRegistry.get('agent-1')?.launchAccess?.access })).toContain('--dangerously-skip-permissions');
+      expect(agentRegistry.get('agent-1')?.launchAccess).toMatchObject({
+        access: 'full_access',
+        freeAgentMode: true,
+        permissionMode: 'skip-all',
+      });
+    } finally {
+      mockGetDurableConfig.mockReturnValue(null);
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+      orchestratorLive = undefined;
+    }
+  });
+
+  it.each([
+    ['auto parent', { ...launchAccessFor('auto'), access: 'auto' as const }],
+    ['sleeping parent', undefined],
+  ])('clamps saved Full access to Ask first on Antigravity when limited by %s (#5260)', async (_label, parentLive) => {
+    const { agentRegistry } = await import('./agent-registry');
+    orchestratorLive = parentLive;
+    mockGetDurableConfig.mockReturnValue({
+      id: 'agent-1',
+      parentAgentId: 'parent',
+      orchestrator: 'antigravity-cli',
+      access: 'full_access',
+      freeAgentMode: true,
+      requestedAccess: 'bypass',
+    } as never);
+    mockMcpWaitReady.mockResolvedValue(23456);
+    try {
+      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'durable', orchestrator: 'antigravity-cli' });
+      expect(mockAntigravityProvider.buildSpawnCommand).toHaveBeenCalledWith(expect.objectContaining({
+        access: 'ask',
+        freeAgentMode: false,
+        permissionMode: 'auto',
+      }));
+      expect(mockPtySpawn.mock.calls[0][3]).toEqual(['--settings', '{"agentMode":""}']);
+      expect(antigravityAcpArgs({ extraArgs: [], level: agentRegistry.get('agent-1')?.launchAccess?.access })).not.toContain('--dangerously-skip-permissions');
+      expect(agentRegistry.get('agent-1')?.launchAccess).toMatchObject({
+        access: 'ask',
+        freeAgentMode: false,
+        permissionMode: 'auto',
+      });
+    } finally {
+      mockGetDurableConfig.mockReturnValue(null);
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+      orchestratorLive = undefined;
+    }
+  });
+
+  it('lowers unsupported Auto safely to Ask first and refuses retained explicit Codex execution policy on Antigravity (#5260)', async () => {
+    const { agentRegistry } = await import('./agent-registry');
+    orchestratorLive = { ...launchAccessFor('bypass'), access: 'full_access' };
+    mockMcpWaitReady.mockResolvedValue(23456);
+    try {
+      // Unsupported Auto mapping lowers to Ask first without escalating to --dangerously-skip-permissions.
+      mockGetDurableConfig.mockReturnValue({
+        id: 'agent-1',
+        parentAgentId: 'parent',
+        orchestrator: 'antigravity-cli',
+        access: 'auto',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      } as never);
+      await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'durable', orchestrator: 'antigravity-cli' });
+      expect(mockPtySpawn.mock.calls[0][3]).toEqual(['--settings', '{"agentMode":""}']);
+      expect(agentRegistry.get('agent-1')?.launchAccess).toMatchObject({ access: 'ask', freeAgentMode: false });
+
+      untrackAgent('agent-1');
+      mockPtySpawn.mockClear();
+
+      // Retained explicit Codex sandbox policy refuses rather than dropping permissions on Antigravity.
+      mockGetDurableConfig.mockReturnValue({
+        id: 'agent-1',
+        parentAgentId: 'parent',
+        orchestrator: 'antigravity-cli',
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+        sandbox: 'workspace-write',
+      } as never);
+      await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project/worktree', kind: 'durable', orchestrator: 'antigravity-cli' }))
+        .rejects.toThrow(/No verified mapping/);
+      expect(mockPtySpawn).not.toHaveBeenCalled();
+    } finally {
+      mockGetDurableConfig.mockReturnValue(null);
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+      orchestratorLive = undefined;
+    }
+  });
+
+  it.each([
+    ['pre-fix downgrade / creation clamp (ask + stale bypass)', { access: 'ask', requestedAccess: 'bypass' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['plan distinction (plan + stale bypass)', { access: 'plan', requestedAccess: 'bypass' }, 'plan', ['--mode', 'plan']],
+    ['ask distinction (ask + stale plan)', { access: 'ask', requestedAccess: 'plan' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['disjoint toggle: full_access with freeAgentMode false', { access: 'full_access', freeAgentMode: false, requestedAccess: 'bypass' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['disjoint toggle: plan with freeAgentMode true', { access: 'plan', freeAgentMode: true, requestedAccess: 'bypass' }, 'plan', ['--mode', 'plan']],
+    ['malformed access fails closed', { access: 'superadmin', freeAgentMode: true, requestedAccess: 'bypass' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['malformed requestedAccess fails closed', { access: 'full_access', freeAgentMode: true, requestedAccess: 'root' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['malformed freeAgentMode fails closed', { access: 'full_access', freeAgentMode: 'yes', requestedAccess: 'bypass' }, 'ask', ['--settings', '{"agentMode":""}']],
+  ] as const)('direct Antigravity spawn fails closed and reports exact launchAccess on %s (#5260)', async (_label, fields, expectedAccess, expectedArgs) => {
+    orchestratorLive = { ...launchAccessFor('bypass'), access: 'full_access' };
+    mockGetDurableConfig.mockReturnValue({
+      id: 'agent-1',
+      parentAgentId: 'parent',
+      orchestrator: 'antigravity-cli',
+      ...fields,
+    } as never);
+    mockMcpWaitReady.mockResolvedValue(23456);
+    let outcome: Record<string, unknown> | undefined;
+    let reportedLaunchAccess: { access?: string; freeAgentMode: boolean } | undefined;
+    try {
+      await spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project/worktree',
+        kind: 'durable',
+        orchestrator: 'antigravity-cli',
+        onOutcome: (o) => { outcome = o as unknown as Record<string, unknown>; },
+        onLaunchAccess: (a) => { reportedLaunchAccess = a; },
+      });
+      expect(mockPtySpawn.mock.calls[0][3]).toEqual(expectedArgs);
+      expect(mockPtySpawn.mock.calls[0][3]).not.toContain('--dangerously-skip-permissions');
+      expect(reportedLaunchAccess).toMatchObject({ access: expectedAccess, freeAgentMode: false });
+      expect(outcome).not.toHaveProperty('launchAccess');
+    } finally {
+      mockGetDurableConfig.mockReturnValue(null);
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+      orchestratorLive = undefined;
+    }
+  });
+
+  it('isolates onOutcome and onLaunchAccess exceptions in reportOutcome (#5260)', async () => {
+    orchestratorLive = { ...launchAccessFor('bypass'), access: 'full_access' };
+    mockGetDurableConfig.mockReturnValue({
+      id: 'agent-1',
+      parentAgentId: 'parent',
+      orchestrator: 'antigravity-cli',
+      access: 'full_access',
+      freeAgentMode: true,
+      requestedAccess: 'bypass',
+    } as never);
+    mockMcpWaitReady.mockResolvedValue(23456);
+    let reportedLaunchAccess: { access?: string; freeAgentMode: boolean } | undefined;
+    try {
+      await spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project/worktree',
+        kind: 'durable',
+        orchestrator: 'antigravity-cli',
+        onOutcome: () => { throw new Error('onOutcome exploded'); },
+        onLaunchAccess: (a) => {
+          reportedLaunchAccess = a;
+          throw new Error('onLaunchAccess exploded');
+        },
+      });
+      expect(reportedLaunchAccess).toMatchObject({ access: 'full_access', freeAgentMode: true });
     } finally {
       mockGetDurableConfig.mockReturnValue(null);
       mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));

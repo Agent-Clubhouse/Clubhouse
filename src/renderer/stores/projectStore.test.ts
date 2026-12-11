@@ -128,6 +128,15 @@ describe('projectStore', () => {
       expect(getState().projectsLoaded).toBe(true);
     });
 
+    it('remembers that the list could not be read, until a read succeeds (#4474)', async () => {
+      mockProject.list.mockRejectedValueOnce(new Error('EACCES'));
+      await expect(getState().loadProjects()).rejects.toThrow('EACCES');
+      expect(getState().projectsError).toBe('EACCES');
+      mockProject.list.mockResolvedValueOnce([]);
+      await getState().loadProjects();
+      expect(getState().projectsError).toBeNull();
+    });
+
     it('checks git status for every project', async () => {
       const projects = [makeProject(), makeProject({ id: 'proj_2', name: 'other', path: '/other' })];
       mockProject.list.mockResolvedValueOnce(projects);

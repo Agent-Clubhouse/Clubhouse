@@ -8,6 +8,7 @@ import { retirementFileWitness } from './retirement-witness';
 import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, containsControlCharacters, validateGithubUrl, validateImportBranch, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 
 export const IMPORT_STATE_MAX_BYTES = 128 * 1024;
+/** In-flight imports and unused previews at once. Finished outcomes are history and don't count (#4523). */
 export const IMPORT_HISTORY_MAX = 32;
 const PHASES = new Set([...ACTIVE_PHASES, 'completed', 'partial', 'cancelled', 'interrupted', 'failed']);
 const ID = /^[a-f0-9-]{36}$/;
@@ -107,10 +108,36 @@ function validReceipt(value: unknown): value is ImportReceipt {
     && (value.progress === undefined || (typeof value.progress === 'number' && Number.isInteger(value.progress) && value.progress >= 0 && value.progress <= 100));
 }
 
+/** An import still in flight: its outcome isn't settled yet. */
+export function isLiveReceipt(receipt: ImportReceipt): boolean {
+  return ACTIVE_PHASES.has(receipt.phase) && !receipt.retirement;
+}
+
+function encodedBytes(state: ImportState): number {
+  return Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`, 'utf8');
+}
+
+/**
+ * Makes room near the byte limit by dropping the oldest receipts whose retirement completed and
+ * that name no project, with their plans (#4523). Their provenance stays retired in the project
+ * registry, which no longer reads them. Any other receipt is kept, so the write can still refuse.
+ */
+export function compactRetiredReceipts(state: ImportState): void {
+  if (encodedBytes(state) <= IMPORT_STATE_MAX_BYTES) return;
+  const retired = state.receipts
+    .filter((r) => r.retirement?.phase === 'completed' && !r.retirement.project && !r.projectId)
+    .sort((a, b) => a.updatedAt - b.updatedAt);
+  for (const receipt of retired) {
+    state.receipts = state.receipts.filter((r) => r !== receipt);
+    state.plans = state.plans.filter((p) => p.id !== receipt.plan.id);
+    if (encodedBytes(state) <= IMPORT_STATE_MAX_BYTES) return;
+  }
+}
+
 export function encodeImportState(state: ImportState): string {
   const body = `${JSON.stringify(state, null, 2)}\n`;
   if (Buffer.byteLength(body, 'utf8') > IMPORT_STATE_MAX_BYTES) {
-    throw new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started.');
+    throw new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started. Retiring stopped imports in Repository imports frees room; completed imports are kept.');
   }
   return body;
 }
@@ -127,7 +154,8 @@ export function decodeImportState(raw: string): ImportState {
   }
   if (!object(value) || !keys(value, ['version', 'plans', 'receipts']) || value.version !== 1
     || !Array.isArray(value.plans) || value.plans.length > IMPORT_HISTORY_MAX || !value.plans.every(validPlan)
-    || !Array.isArray(value.receipts) || value.receipts.length > IMPORT_HISTORY_MAX || !value.receipts.every(validReceipt)
+    || !Array.isArray(value.receipts) || !value.receipts.every(validReceipt)
+    || value.receipts.filter(isLiveReceipt).length > IMPORT_HISTORY_MAX
     || new Set(value.plans.map((p) => p.id)).size !== value.plans.length
     || new Set(value.receipts.map((r) => r.id)).size !== value.receipts.length
     || new Set(value.receipts.map((r) => r.plan.id)).size !== value.receipts.length) throw invalid();

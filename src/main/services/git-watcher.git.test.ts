@@ -86,11 +86,24 @@ function addRemote(repo: string): void {
   git(repo, 'remote', 'add', 'origin', remote);
 }
 
-async function waitFor(check: () => boolean, ms = 4_000): Promise<void> {
-  const until = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > until) throw new Error('Timed out waiting');
-    await new Promise((r) => setTimeout(r, 20));
+function completion(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+/** Arm the existing failure deadline only when the operation is awaited. */
+async function awaitCompletion(promise: Promise<void>, ms = 4_000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out waiting')), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -248,19 +261,27 @@ describe('GitWatcher', () => {
 
   it('scans after a watcher event, debounced', async () => {
     const { repo } = makeRepo();
-    await newWatcher().setPaths([repo]);
+    const published = completion();
+    await newWatcher({ publish: (event) => {
+      events.push(event);
+      if (event.type === 'git.commit' && event.repoPath === repo) published.resolve();
+    } }).setPaths([repo]);
     commit(repo, 'b.txt');
     for (const w of watches) w.fire();
-    await waitFor(() => events.length > 0);
+    await awaitCompletion(published.promise);
     await new Promise((r) => setTimeout(r, 60));
     expect(events).toEqual([{ type: 'git.commit', repoPath: repo, branch: 'main' }]);
   });
 
   it('finds a change with no watcher event, on the poll', async () => {
     const { repo } = makeRepo();
-    await newWatcher({ pollMs: 25 }).setPaths([repo]);
+    const published = completion();
+    await newWatcher({ pollMs: 25, publish: (event) => {
+      events.push(event);
+      if (event.type === 'git.commit' && event.repoPath === repo) published.resolve();
+    } }).setPaths([repo]);
     commit(repo, 'b.txt');
-    await waitFor(() => events.length > 0);
+    await awaitCompletion(published.promise);
     expect(events).toEqual([{ type: 'git.commit', repoPath: repo, branch: 'main' }]);
   });
 
@@ -481,7 +502,11 @@ describe('GitWatcher, one recursive watch per repo (macOS, #3230)', () => {
 
   it('scans for a ref change and not for objects or the index', async () => {
     const { repo, wt } = makeRepo();
-    const w = newWatcher({ recursiveWatch: true, debounceMs: 10 });
+    const published = completion();
+    const w = newWatcher({ recursiveWatch: true, debounceMs: 10, publish: (event) => {
+      events.push(event);
+      if (event.type === 'git.commit' && event.repoPath === wt) published.resolve();
+    } });
     await w.setPaths([repo, wt]);
     commit(wt, 'b.txt');
     watches[0].fire('objects/ab/cdef');
@@ -490,17 +515,21 @@ describe('GitWatcher, one recursive watch per repo (macOS, #3230)', () => {
     await new Promise((r) => setTimeout(r, 80));
     expect(events).toEqual([]);
     watches[0].fire(path.join('refs', 'heads', 'agent.lock'));
-    await waitFor(() => events.length > 0);
+    await awaitCompletion(published.promise);
     expect(events).toEqual([{ type: 'git.commit', repoPath: wt, branch: 'agent' }]);
   });
 
   it('sees a branch switch in a linked worktree through its admin dir HEAD', async () => {
     const { repo, wt } = makeRepo();
-    const w = newWatcher({ recursiveWatch: true, debounceMs: 10 });
+    const published = completion();
+    const w = newWatcher({ recursiveWatch: true, debounceMs: 10, publish: (event) => {
+      events.push(event);
+      if (event.type === 'git.branch_switched' && event.repoPath === wt) published.resolve();
+    } });
     await w.setPaths([repo, wt]);
     git(wt, 'checkout', '-q', '-b', 'next');
     watches[0].fire(path.join('worktrees', 'a1', 'HEAD'));
-    await waitFor(() => events.length > 0);
+    await awaitCompletion(published.promise);
     expect(events).toEqual([{ type: 'git.branch_switched', repoPath: wt, branch: 'next', previousBranch: 'agent' }]);
   });
 
@@ -552,33 +581,43 @@ describe('GitWatcher, one recursive watch per repo (macOS, #3230)', () => {
 
   it('serializes a ref event arriving while a new HEAD is being baselined', async () => {
     const { repo, wt } = makeRepo();
-    const w = newWatcher({ recursiveWatch: true, debounceMs: 1 });
+    const published = completion();
+    const w = newWatcher({ recursiveWatch: true, debounceMs: 1, publish: (event) => {
+      events.push(event);
+      if (event.type === 'git.commit' && event.repoPath === wt) published.resolve();
+    } });
     await w.setPaths([repo, wt]);
     const wt2 = path.join(repo, '.clubhouse', 'agents', 'a2');
     git(repo, 'worktree', 'add', '-q', '-b', 'helper/x', wt2);
     const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
+    const read = vi.mocked(fsp.readFile);
+    const originalRead = read.getMockImplementation()!;
     let release!: () => void;
-    let readingHead = false;
+    const readingHead = completion();
     const barrier = new Promise<void>((resolve) => { release = resolve; });
     vi.mocked(fsp.readFile).mockImplementation((async (...args: Parameters<typeof actual.readFile>) => {
       if (String(args[0]).endsWith(`${path.sep}a2${path.sep}HEAD`)) {
-        readingHead = true;
+        readingHead.resolve();
         await barrier;
       }
       return actual.readFile(...args);
     }) as typeof actual.readFile);
     const update = w.setPaths([repo, wt, wt2]);
     try {
-      await waitFor(() => readingHead);
+      await awaitCompletion(readingHead.promise);
       commit(wt, 'during-update.txt');
       watches[0].fire('refs/heads/agent');
       await new Promise((r) => setTimeout(r, 30));
       expect(events).toEqual([]);
     } finally {
       release();
-      await update;
+      try {
+        await update;
+      } finally {
+        read.mockImplementation(originalRead);
+      }
     }
-    await waitFor(() => events.length > 0);
+    await awaitCompletion(published.promise);
     expect(events).toEqual([{ type: 'git.commit', repoPath: wt, branch: 'agent' }]);
   });
 
@@ -618,7 +657,11 @@ describe('startGitWatcher', () => {
     projects = [{ id: 'p1', path: repo }];
     durables = { [repo]: [{ id: 'a1', worktreePath: wt }, { id: 'gone', worktreePath: path.join(repo, 'x'), disposedAt: 'then' }] };
     const published: AppEvent[] = [];
-    onAppEvent((e) => published.push(e));
+    const committed = completion();
+    onAppEvent((e) => {
+      published.push(e);
+      if (e.type === 'git.commit' && e.repoPath === wt) committed.resolve();
+    });
     await startGitWatcher({ watch: fakeWatch, pollMs: 25 });
     expect(chatListeners).toHaveLength(1);
     chatListeners[0]({
@@ -626,7 +669,7 @@ describe('startGitWatcher', () => {
       data: { toolCallId: 't', kind: 'execute', title: 'Bash', status: 'pending', rawInput: { command: 'git commit -am x' } },
     });
     commit(wt, 'b.txt');
-    await waitFor(() => published.some((e) => e.type === 'git.commit'));
+    await awaitCompletion(committed.promise);
     expect(published.filter((e) => e.type.startsWith('git.'))).toMatchObject([
       { type: 'git.commit', repoPath: wt, branch: 'agent', agentId: 'a1' },
     ]);
@@ -639,15 +682,27 @@ describe('startGitWatcher', () => {
     await startGitWatcher({ watch: fakeWatch, pollMs: 0 });
     const rebuilds = () => vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'The git watcher rebuilt its repo list').length;
     const before = rebuilds();
-    // agents.json is written about five times while a helper is created.
-    for (let i = 0; i < 5; i++) {
-      configListeners[0]();
-      await new Promise((r) => setTimeout(r, 100));
+    const rebuilt = completion();
+    const log = vi.mocked(appLog);
+    const originalLog = log.getMockImplementation();
+    log.mockImplementation((...args) => {
+      originalLog?.(...args);
+      if (args[0] === 'core:app-events' && args[1] === 'info' && args[2] === 'The git watcher rebuilt its repo list') rebuilt.resolve();
+    });
+    try {
+      // agents.json is written about five times while a helper is created.
+      for (let i = 0; i < 5; i++) {
+        configListeners[0]();
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(rebuilds()).toBe(before);
+      await awaitCompletion(rebuilt.promise, 5_000);
+      await new Promise((r) => setTimeout(r, 1_200));
+      expect(rebuilds()).toBe(before + 1);
+    } finally {
+      if (originalLog) log.mockImplementation(originalLog);
+      else log.mockReset();
     }
-    expect(rebuilds()).toBe(before);
-    await waitFor(() => rebuilds() > before, 5_000);
-    await new Promise((r) => setTimeout(r, 1_200));
-    expect(rebuilds()).toBe(before + 1);
   });
 
   it('keeps every project root under the repo cap, leaving out agent worktrees instead (#3230)', async () => {
@@ -656,10 +711,14 @@ describe('startGitWatcher', () => {
     projects = [{ id: 'p1', path: one.repo }, { id: 'p2', path: two.repo }];
     durables = { [one.repo]: [{ id: 'a1', worktreePath: one.wt }] };
     const published: AppEvent[] = [];
-    onAppEvent((e) => published.push(e));
+    const committed = completion();
+    onAppEvent((e) => {
+      published.push(e);
+      if (e.type === 'git.commit' && e.repoPath === two.repo) committed.resolve();
+    });
     await startGitWatcher({ watch: fakeWatch, pollMs: 25, maxRepos: 2 });
     commit(two.repo, 'b.txt');
-    await waitFor(() => published.some((e) => e.type === 'git.commit'));
+    await awaitCompletion(committed.promise);
     expect(published.filter((e) => e.type === 'git.commit')).toMatchObject([{ repoPath: two.repo, branch: 'main' }]);
   });
 });

@@ -19,9 +19,13 @@ vi.mock('child_process', () => ({
   execFile: vi.fn((_cmd: string, _args: string[], _opts: unknown, cb: (...args: unknown[]) => void) => cb(new Error('not found'), '', '')),
 }));
 
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({ PATH: `/usr/local/bin${path.delimiter}/usr/bin` })),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({ PATH: `/usr/local/bin${path.delimiter}/usr/bin` })),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';

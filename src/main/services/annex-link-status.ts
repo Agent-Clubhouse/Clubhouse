@@ -114,8 +114,8 @@ export class AnnexLinkHealthHistory {
 
 export const annexLinkHealth = new AnnexLinkHealthHistory();
 
-/** Never add an error listener: an unhandled socket error must retain its
- * existing process-reporting path. Close observation does not consume it. */
+/** Observes the close only. It adds no error listener: the socket's owner
+ * decides how a socket error is handled. */
 export function observeInboundEventSocket(ws: Pick<WebSocket, 'once'>, peerId: string): void {
   annexLinkHealth.accepted(peerId, 'events');
   ws.once('close', (code: number) => {

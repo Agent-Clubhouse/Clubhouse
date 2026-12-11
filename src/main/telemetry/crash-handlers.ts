@@ -78,7 +78,7 @@ export function installCrashTelemetry(): void {
         ATTR.windowKind(windowKindFor(webContents)),
       ]);
     } catch {
-      // Never let telemetry interfere with crash recovery.
+      // Never let telemetry interfere with crash recovery (src/main/renderer-recovery.ts).
     }
   });
 

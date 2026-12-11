@@ -20,7 +20,7 @@ import {
 import { getBridgeScriptPath } from '../../services/clubhouse-mcp/injection';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat/capabilities';
 import type { ChatEventDraft } from '../../../shared/chat/events';
-import type { ChatDriverStartOptions } from '../../../shared/chat/runtime';
+import { isChatNonAdmissionError, type ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import { CODEX_APP_SERVER_SCHEMA_VERSION } from './codex-protocol';
 import * as fx from './codex-protocol/__fixtures__/app-server-session';
 import { CodexAppServerClient } from './codex-app-server-client';
@@ -598,7 +598,11 @@ describe('CodexChatDriver', () => {
 
     const sub = { threadId: 'subagent-thread', turnId: 'sub-turn' };
     server.send({ method: 'turn/started', params: { threadId: sub.threadId, turn: { ...fx.turnStartResult.turn, id: 'sub-turn' } } });
+    // Only commentary streams: an answer is held until it completes (#3905).
+    const commentary = (id: string) => ({ type: 'agentMessage', id, text: '', moderation: null, phase: 'commentary', memoryCitation: null, delivery: null, questions: null }) as const;
+    server.send({ method: 'item/started', params: { ...sub, item: commentary('x'), startedAtMs: 1 } });
     server.send({ method: 'item/agentMessage/delta', params: { ...sub, itemId: 'x', delta: 'from sub' } });
+    server.send({ method: 'item/started', params: { threadId: fx.THREAD_ID, turnId: fx.TURN_ID, item: commentary('item-agent-1'), startedAtMs: 1 } });
     server.send(fx.completedTurnNotifications[6]); // agent delta on our thread
     server.send({ method: 'account/rateLimits/updated', params: { rateLimits: fx.rateLimitsResult.rateLimits } });
 
@@ -1028,6 +1032,24 @@ describe('CodexChatDriver', () => {
     expect(redactActiveRunText(prompt)).toBe(prompt);
   });
 
+  it.skipIf(process.platform === 'win32')('close forces an app-server that ignores SIGTERM (#4412)', async () => {
+    const { session, take, rest } = await startSession();
+    await skipStart(take);
+    server.proc.kill.mockImplementation((signal?: string) => { if (signal === 'SIGKILL') server.exit(137); });
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      void session.close().then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(server.proc.kill).toHaveBeenLastCalledWith('SIGKILL');
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await rest()).toEqual([{ type: 'session_ended', data: { reason: 'stopped', exitCode: 137 } }]);
+  });
+
   it('close stops the process and ends the stream as stopped', async () => {
     const { session, take, rest } = await startSession();
     await skipStart(take);
@@ -1180,6 +1202,45 @@ describe('CodexChatDriver', () => {
     expect(await rest()).toEqual([{ type: 'session_ended', data: { reason: 'error', exitCode: 1 } }]);
   });
 
+  it('stamps provider-correlated turnId on main-thread turn and prompt events while leaving subagent and untagged prompts without parent turnId (#5261)', async () => {
+    const { take } = await startSession();
+    await skipStart(take);
+
+    server.send(fx.completedTurnNotifications[1]); // turn/started with id: fx.TURN_ID
+    server.send(fx.commandApprovalRequest); // main-thread request with turnId: fx.TURN_ID
+    server.send({
+      method: 'item/tool/requestUserInput',
+      id: 41,
+      params: {
+        threadId: fx.THREAD_ID, turnId: fx.TURN_ID, itemId: 'q-main', isBlocking: true, autoResolutionMs: null,
+        questions: [{ id: 'q1', header: '', question: 'Main Q?', isOther: true, isSecret: false, options: null }],
+      },
+    });
+    // Subagent request on another thread must NOT carry parent turnId.
+    server.send({
+      ...fx.commandApprovalRequest,
+      id: 42,
+      params: { ...fx.commandApprovalRequest.params, threadId: 'subagent-thread', turnId: 'sub-turn' },
+    });
+    // Out-of-turn main-thread request without turnId omits turnId.
+    server.send({
+      ...fx.commandApprovalRequest,
+      id: 43,
+      params: { ...fx.commandApprovalRequest.params, turnId: '' },
+    });
+    server.send(fx.interruptedTurnCompleted); // turn/completed with id: fx.TURN_ID
+
+    const events = await take(6);
+    expect(events[0]).toMatchObject({ type: 'turn_started', turnId: fx.TURN_ID });
+    expect(events[1]).toMatchObject({ type: 'permission_request', turnId: fx.TURN_ID, data: { requestId: '0' } });
+    expect(events[2]).toMatchObject({ type: 'question', turnId: fx.TURN_ID, data: { requestId: '41' } });
+    expect(events[3]).toMatchObject({ type: 'permission_request', data: { requestId: '42', subagentId: 'subagent-thread' } });
+    expect(events[3].turnId).toBeUndefined();
+    expect(events[4]).toMatchObject({ type: 'permission_request', data: { requestId: '43' } });
+    expect(events[4].turnId).toBeUndefined();
+    expect(events[5]).toMatchObject({ type: 'turn_ended', turnId: fx.TURN_ID, data: { stopReason: 'cancelled' } });
+  });
+
   // ── Probe ────────────────────────────────────────────────────────────────
 
   it('probe completes the handshake only and reports the CLI version', async () => {
@@ -1256,6 +1317,128 @@ describe('CodexChatDriver', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('Codex pre-write and narrow RPC NonAdmission contract (#5187)', () => {
+    const expectNonAdmission = async (p: Promise<unknown>, attemptId: string, expected: Record<string, unknown>) => {
+      const err = await p.catch((e) => e);
+      expect(isChatNonAdmissionError(err, attemptId)).toBe(true);
+      expect(err).toMatchObject({ attemptId, ...expected });
+    };
+
+    it('classifies Stage 1 pre-write refusals (invalid/busy command, beforeInput after validation, dead/unwritable stdin) as attempt-bound ChatNonAdmissionError without firing onHandoffEntered', async () => {
+      const { session } = await startSession();
+      const handoff = vi.fn();
+      const beforeInput = vi.fn();
+
+      // Invalid slash command fails BEFORE beforeInput and BEFORE handoff.
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: '/compact extra' }], 'prompt', beforeInput, { attemptId: 'cdx-cmd', onHandoffEntered: handoff }),
+        'cdx-cmd',
+        { stage: 'before_write', code: 'invalid_command' },
+      );
+      expect(beforeInput).not.toHaveBeenCalled();
+      expect(handoff).not.toHaveBeenCalled();
+
+      // Busy slash command fails before handoff.
+      server.send(fx.completedTurnNotifications[1]); // turn/started
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: '/compact' }], 'prompt', beforeInput, { attemptId: 'cdx-busy', onHandoffEntered: handoff }),
+        'cdx-busy',
+        { stage: 'before_write', code: 'command_busy' },
+      );
+      expect(beforeInput).not.toHaveBeenCalled();
+      expect(handoff).not.toHaveBeenCalled();
+      server.send(fx.interruptedTurnCompleted);
+
+      // beforeInput throw fails before write.
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: 'fenced' }], 'prompt', () => { throw new Error('authority retired'); }, { attemptId: 'cdx-fence', onHandoffEntered: handoff }),
+        'cdx-fence',
+        { stage: 'before_write', code: 'before_input_refused' },
+      );
+      expect(handoff).not.toHaveBeenCalled();
+
+      // Unwritable stdin fails before write.
+      server.proc.stdin.writable = false;
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: 'closed pipe' }], 'prompt', undefined, { attemptId: 'cdx-stdin', onHandoffEntered: handoff }),
+        'cdx-stdin',
+        { stage: 'before_write', code: 'transport_not_writable' },
+      );
+      expect(handoff).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [-32700, 'rpc_parse_error'],
+      [-32600, 'rpc_invalid_request'],
+      [-32601, 'rpc_method_not_found'],
+      [-32602, 'rpc_invalid_params'],
+    ] as const)('classifies RequestId-matched JSON-RPC %i on turn/start as rpc_pre_admission (%s)', async (rpcCode, expectedCode) => {
+      useServer({ 'turn/start': () => ({ error: { code: rpcCode, message: 'rejected' } }) });
+      const { session } = await startSession();
+      const handoff = vi.fn();
+
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: 'bad' }], 'prompt', undefined, { attemptId: `cdx-${rpcCode}`, onHandoffEntered: handoff }),
+        `cdx-${rpcCode}`,
+        { stage: 'rpc_pre_admission', code: expectedCode, rpcCode },
+      );
+      expect(handoff).toHaveBeenCalledTimes(1);
+    });
+
+    it('classifies stale expectedTurnId on turn/steer as rpc_pre_admission when a turn stays active', async () => {
+      useServer({ 'turn/steer': () => ({ error: { code: -32000, message: 'expectedTurnId mismatch' } }) });
+      const { session } = await startSession();
+      server.send(fx.completedTurnNotifications[1]); // turn/started
+      const handoff = vi.fn();
+
+      await expectNonAdmission(
+        session.sendWithReceipt!([{ type: 'text', text: 'steer' }], 'steer', undefined, { attemptId: 'cdx-stale', onHandoffEntered: handoff }),
+        'cdx-stale',
+        { stage: 'rpc_pre_admission', code: 'stale_expected_turn' },
+      );
+      expect(handoff).toHaveBeenCalledTimes(1);
+      expect(server.requests('turn/start')).toHaveLength(0);
+    });
+
+    it.each([
+      [-32603, 'internal error'],
+      [-32603, 'expectedTurnId mismatch inside internal failure'],
+      [-1, 'custom server error'],
+      [-32000, 'server busy'],
+    ] as const)('keeps RPC %i (%s) ambiguous and never falls through from turn/steer to turn/start', async (rpcCode, message) => {
+      useServer({
+        'turn/start': () => ({ error: { code: rpcCode, message } }),
+        'turn/steer': () => {
+          server.send(fx.interruptedTurnCompleted);
+          return { error: { code: rpcCode, message } };
+        },
+      });
+      const { session } = await startSession();
+      const handoff = vi.fn();
+
+      const startErr = await session.sendWithReceipt!([{ type: 'text', text: 'start' }], 'prompt', undefined, { attemptId: 'cdx-amb-start', onHandoffEntered: handoff }).catch((e) => e);
+      expect(handoff).toHaveBeenCalledTimes(1);
+      expect(isChatNonAdmissionError(startErr)).toBe(false);
+
+      server.send(fx.completedTurnNotifications[1]); // turn/started
+      const steerErr = await session.sendWithReceipt!([{ type: 'text', text: 'steer' }], 'steer', undefined, { attemptId: 'cdx-amb-steer', onHandoffEntered: handoff }).catch((e) => e);
+      expect(isChatNonAdmissionError(steerErr)).toBe(false);
+      // Must NOT replay the ambiguous steer as a second turn/start even though the turn ended.
+      expect(server.requests('turn/start')).toHaveLength(1);
+    });
+
+    it('keeps post-write process exit ambiguous (not ChatNonAdmissionError)', async () => {
+      useServer({ 'turn/start': () => null });
+      const { session } = await startSession();
+      const handoff = vi.fn();
+      const pending = session.sendWithReceipt!([{ type: 'text', text: 'in flight' }], 'prompt', undefined, { attemptId: 'cdx-exit', onHandoffEntered: handoff });
+      expect(handoff).toHaveBeenCalledTimes(1);
+      server.exit(1);
+      const err = await pending.catch((e) => e);
+      expect(isChatNonAdmissionError(err)).toBe(false);
+    });
   });
 });
 

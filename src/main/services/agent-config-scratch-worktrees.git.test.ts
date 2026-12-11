@@ -1,0 +1,208 @@
+import { removeTestTempDirSync } from '../../../test/temp-dir';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+// Real git: disposal and the temporary worktrees in an agent's scratch folder (#5269).
+
+const base = vi.hoisted(() => ({ dir: '' }));
+vi.mock('./base-dir', () => ({ getBaseDirPath: () => base.dir }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./agent-settings-service', () => ({
+  applyAgentDefaults: vi.fn(async () => undefined),
+  readProjectAgentDefaults: vi.fn(async () => ({})),
+}));
+vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn() }));
+vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
+
+import { clearAgentConfigCache, disposeHelper, flushAllAgentConfigs, getDisposeChecks } from './agent-config';
+import { agentScratchDir } from './agent-scratch';
+import { buildWildcardContext } from './agent-wildcards';
+import { replaceManagedWildcards } from '../../shared/wildcard-replacer';
+import { BUILTIN_TEXT } from './managed-agents/builtin-text';
+import type { DurableAgentConfig } from '../../shared/types';
+
+const HELPER = 'durable_2_a';
+let root: string;
+let project: string;
+
+function git(args: string[], cwd = project): string {
+  return execFileSync('git', [
+    '-c', 'user.name=Clubhouse Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+    ...args,
+  ], { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+function commit(cwd: string, file: string): void {
+  fs.writeFileSync(path.join(cwd, file), `${file}\n`);
+  git(['add', file], cwd);
+  git(['commit', '-q', '-m', `add ${file}`], cwd);
+}
+
+function scratch(name: string, agentId = HELPER): string {
+  const dir = path.join(agentScratchDir(agentId)!, name);
+  git(['worktree', 'add', '-q', '--detach', dir, 'main']);
+  return dir;
+}
+
+const real = (dir: string) => fs.realpathSync.native(dir);
+const listed = () => git(['worktree', 'list', '--porcelain']).split(/\r?\n/)
+  .filter((line) => line.startsWith('worktree ')).map((line) => path.basename(line.slice('worktree '.length)));
+
+beforeEach(() => {
+  clearAgentConfigCache();
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-scratch-'));
+  base.dir = path.join(root, 'base');
+  project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  git(['init', '-q']);
+  git(['checkout', '-q', '-b', 'main']);
+  commit(project, 'README.md');
+  const remote = path.join(root, 'remote.git');
+  git(['init', '-q', '--bare', remote]);
+  git(['remote', 'add', 'origin', remote]);
+  git(['push', '-q', 'origin', 'main']);
+
+  const worktreePath = path.join(project, '.clubhouse', 'agents', 'helper-a');
+  git(['worktree', 'add', '-q', '-b', 'helper-a/standby', worktreePath, 'main']);
+  const agents: DurableAgentConfig[] = [{
+    id: HELPER, name: 'helper-a', color: 'blue', createdAt: '2026-12-08T00:00:00.000Z',
+    worktreePath, branch: 'helper-a/standby', parentAgentId: 'durable_1_orch',
+  }];
+  fs.writeFileSync(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify(agents, null, 2));
+});
+
+afterEach(async () => {
+  await flushAllAgentConfigs();
+  clearAgentConfigCache();
+  removeTestTempDirSync(root);
+});
+
+describe('disposing a helper with temporary worktrees', () => {
+  it('removes a clean one whose HEAD is pushed', async () => {
+    const dir = scratch('review');
+    commit(dir, 'x.txt');
+    git(['push', '-q', 'origin', 'HEAD:refs/heads/side'], dir);
+
+    expect(await getDisposeChecks(project, HELPER)).toEqual({ dirty: 0, unpushed: 0, unmerged: 0 });
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(listed()).toEqual(['project']);
+    expect(fs.existsSync(agentScratchDir(HELPER)!)).toBe(false);
+    expect(git(['ls-remote', '--heads', 'origin'])).toContain('refs/heads/side');
+  });
+
+  it('removes one whose HEAD is only merged into local main, keeping its branch', async () => {
+    const dir = scratch('merge');
+    git(['checkout', '-q', '-b', 'side'], dir);
+    commit(dir, 'x.txt');
+    git(['merge', '-q', '--ff-only', 'side']);
+
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(git(['rev-parse', '--verify', 'refs/heads/side'])).toBeTruthy();
+  });
+
+  it('blocks on a dirty one and lists it', async () => {
+    const dir = scratch('dirty');
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'draft\n');
+
+    const result = await disposeHelper(project, HELPER);
+
+    expect(result.ok).toBe(false);
+    expect(result.checks).toMatchObject({ dirty: 1, unpushed: 0, scratch: [{ path: real(dir), dirty: 1, unpushed: 0 }] });
+    expect(result.message).toContain(real(dir));
+    expect(fs.existsSync(path.join(dir, 'notes.txt'))).toBe(true);
+  });
+
+  it('sees untracked files when git is configured to hide them', async () => {
+    git(['config', 'status.showUntrackedFiles', 'no']);
+    const dir = scratch('hidden');
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'draft\n');
+
+    expect((await disposeHelper(project, HELPER)).checks).toMatchObject({ dirty: 1, scratch: [{ path: real(dir), dirty: 1 }] });
+    expect((await disposeHelper(project, HELPER, { force: true })).ok).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'notes.txt'))).toBe(true);
+  });
+
+  it('touches nothing when the scratch folder is a link to somewhere else', async () => {
+    const elsewhere = path.join(root, 'elsewhere');
+    const outside = path.join(elsewhere, 'review');
+    git(['worktree', 'add', '-q', '--detach', outside, 'main']);
+    fs.mkdirSync(path.dirname(agentScratchDir(HELPER)!), { recursive: true });
+    // A junction needs no privileges on Windows; the type is ignored elsewhere.
+    fs.symlinkSync(elsewhere, agentScratchDir(HELPER)!, 'junction');
+
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+
+    expect(fs.existsSync(outside)).toBe(true);
+    expect(fs.lstatSync(agentScratchDir(HELPER)!).isSymbolicLink()).toBe(true);
+  });
+
+  it('blocks on unpushed commits', async () => {
+    const dir = scratch('unpushed');
+    commit(dir, 'x.txt');
+
+    const result = await disposeHelper(project, HELPER);
+
+    expect(result.ok).toBe(false);
+    expect(result.checks).toMatchObject({ dirty: 0, unpushed: 1, scratch: [{ path: real(dir), unpushed: 1 }] });
+    expect(fs.existsSync(dir)).toBe(true);
+  });
+
+  it('blocks on unpushed commits when the folder was deleted by hand', async () => {
+    const dir = scratch('gone');
+    commit(dir, 'x.txt');
+    fs.rmSync(dir, { recursive: true, force: true });
+
+    expect((await getDisposeChecks(project, HELPER)).unpushed).toBe(1);
+  });
+
+  it('leaves worktrees outside the scratch folder alone, whatever they hold', async () => {
+    const outside = path.join(root, 'elsewhere');
+    git(['worktree', 'add', '-q', '--detach', outside, 'main']);
+    fs.writeFileSync(path.join(outside, 'notes.txt'), 'draft\n');
+    const clean = scratch('other-agent', 'durable_9_other');
+    const missing = path.join(root, 'unplugged');
+    git(['worktree', 'add', '-q', '--detach', missing, 'main']);
+    fs.rmSync(missing, { recursive: true, force: true });
+    scratch('mine');
+
+    expect(await getDisposeChecks(project, HELPER)).toEqual({ dirty: 0, unpushed: 0, unmerged: 0 });
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+
+    expect(fs.existsSync(path.join(outside, 'notes.txt'))).toBe(true);
+    expect(fs.existsSync(clean)).toBe(true);
+    expect(listed().sort()).toEqual(['elsewhere', 'other-agent', 'project', 'unplugged']);
+  });
+
+  it('with force, disposes and keeps the ones holding work', async () => {
+    const dirty = scratch('dirty');
+    fs.writeFileSync(path.join(dirty, 'notes.txt'), 'draft\n');
+    const clean = scratch('clean');
+
+    const result = await disposeHelper(project, HELPER, { force: true });
+
+    expect(result.ok).toBe(true);
+    expect(fs.existsSync(path.join(dirty, 'notes.txt'))).toBe(true);
+    expect(fs.existsSync(clean)).toBe(false);
+    expect(fs.existsSync(path.join(project, '.clubhouse', 'agents', 'helper-a'))).toBe(false);
+  });
+});
+
+describe('the scratch folder in built-in instructions', () => {
+  it.each(['helper.md', 'orchestrator.md', 'quality-assurance.md'] as const)('%s names this agent\'s folder', (file) => {
+    const ctx = buildWildcardContext({ id: HELPER, name: 'helper-a', color: 'blue', createdAt: '' }, project);
+    const text = replaceManagedWildcards(BUILTIN_TEXT[file], ctx);
+    expect(text).toContain(`under \`${path.join(base.dir, 'scratch', HELPER).split(path.sep).join('/')}\``);
+    expect(text).not.toContain('@@ScratchPath');
+  });
+
+  it('gives no folder to an id that could escape it', () => {
+    expect(agentScratchDir(path.join('..', 'x'))).toBeNull();
+  });
+});

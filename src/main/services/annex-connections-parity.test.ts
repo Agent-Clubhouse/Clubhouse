@@ -99,6 +99,7 @@ function makeDeps(overrides: Partial<AnnexConnectionsParityDeps> = {}): AnnexCon
     addCardConnection: vi.fn(async () => undefined),
     makeTwoWay: vi.fn(async () => undefined),
     applyConnectionTools: vi.fn(async (_a, _t, tools) => tools),
+    copyMemberToolState: vi.fn(async () => undefined),
     setLocalWake: vi.fn(async () => undefined),
     removeConnectionSource: vi.fn(async () => ({ ok: true as const, remaining: [], stillConnected: false })),
     setToolsAcrossMachines: vi.fn(async () => undefined),
@@ -553,6 +554,12 @@ describe('annex-connections-parity host read handlers (#4664)', () => {
     const failedDeps = makeDeps({ applyConnectionTools: vi.fn(async () => { throw new Error('EACCES'); }) });
     expect((await createAnnexConnectionsParityHost(failedDeps).setDisabledToolsForRemote(body, () => true)).status).toBe(409);
     expect(failedDeps.auditChanged).not.toHaveBeenCalled();
+
+    const namedDeps = makeDeps();
+    const named = createAnnexConnectionsParityHost(namedDeps);
+    expect((await named.setDisabledToolsForRemote({ ...body, options: { turnOn: ['read_topic'] } }, () => true)).status).toBe(200);
+    expect(namedDeps.applyConnectionTools).toHaveBeenLastCalledWith(body.agentId, body.targetId, body.disabledTools, expect.objectContaining({ turnOn: ['read_topic'] }));
+    expect((await named.setDisabledToolsForRemote({ ...body, options: { turnOn: 'read_topic' } }, () => true)).status).toBe(400);
 
     const savedDeps = makeDeps();
     expect((await createAnnexConnectionsParityHost(savedDeps).setDisabledToolsForRemote(body, () => true)).status).toBe(200);

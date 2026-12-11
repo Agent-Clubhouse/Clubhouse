@@ -86,14 +86,6 @@ function createHarness() {
   const satellites = new Map<string, SatelliteConnection>();
   const publishedAlerts: QuotaStallAlert[] = [];
   const delivered: DispatcherDeliveryRequest[] = [];
-  const forwarded: Array<{ localDispatcherId: string; targetAddress: string; targetName: string; message: string; idempotencyKey: string }> = [];
-  let followingLead = false;
-  let leadMachine: string | null = null;
-  let leadReachable = true;
-  let leadEnabled = true;
-  let forwardResult: { isError?: boolean; content: Array<{ type: 'text'; text: string }> } = {
-    content: [{ type: 'text', text: 'sent' }],
-  };
   let dispatcherEnabled = true;
   let dispatcherId: string | null = 'disp-local';
   const noteBg = vi.fn();
@@ -125,14 +117,6 @@ function createHarness() {
     deliverToDispatcher: async (req) => { delivered.push(req); return { delivered: true, woke: false }; },
     noteBackgroundWork: noteBg,
     clearBackgroundWork: clearBg,
-    isFollowingLead: () => followingLead,
-    leadMachine: () => leadMachine,
-    canReachMachine: () => leadReachable,
-    remoteLeadController: () => ({ agentId: 'lead-disp', name: 'Lead Dispatcher', enabled: leadEnabled }),
-    forwardToLead: async (localDispatcherId, targetAddress, targetName, message, idempotencyKey) => {
-      forwarded.push({ localDispatcherId, targetAddress, targetName, message, idempotencyKey });
-      return forwardResult;
-    },
     getAutoBudgetSetting: () => autoBudgetSetting,
     getNotificationSettings: () => notificationSettings,
     sendNotification: (title, body, silent) => { notifications.push({ title, body, silent }); },
@@ -150,15 +134,6 @@ function createHarness() {
       else syntheticResets.set(provider, ms);
     },
     setSatellite(sat: SatelliteConnection) { satellites.set(sat.fingerprint.toLowerCase(), sat); },
-    setLead(opts: { following: boolean; machine?: string | null; reachable?: boolean; enabled?: boolean; forwardError?: boolean }) {
-      followingLead = opts.following;
-      leadMachine = opts.machine ?? null;
-      leadReachable = opts.reachable ?? true;
-      leadEnabled = opts.enabled ?? true;
-      forwardResult = opts.forwardError
-        ? { isError: true, content: [{ type: 'text', text: 'refused' }] }
-        : { content: [{ type: 'text', text: 'sent' }] };
-    },
     setDispatcher(opts: { enabled?: boolean; id?: string | null }) {
       if (opts.enabled !== undefined) dispatcherEnabled = opts.enabled;
       if (opts.id !== undefined) dispatcherId = opts.id;
@@ -180,7 +155,6 @@ function createHarness() {
     },
     publishedAlerts,
     delivered,
-    forwarded,
     notifications,
     telemetrySamples,
     noteBg,
@@ -429,9 +403,8 @@ describe('quota-stall-monitor (local detection, deduplication, coalescing, unkno
 });
 
 describe('quota-stall-monitor (remote Annex forwarding & satellite observation)', () => {
-  it('forwards local durable-agent alerts from a follower computer to the Lead Dispatcher with machine-qualified address', async () => {
+  it('keeps local durable-agent alerts on this computer’s own Dispatcher (#5646)', async () => {
     const h = createHarness();
-    h.setLead({ following: true, machine: 'fp-lead', reachable: true, enabled: true });
     h.setAgents([{ id: 'orch-b', name: 'MBP-Orchestrator', provider: 'codex-cli', projectName: 'Clubhouse', orchestrates: true }]);
     h.setQuota('codex-cli', {
       state: 'exhausted',
@@ -447,57 +420,8 @@ describe('quota-stall-monitor (remote Annex forwarding & satellite observation)'
     await vi.advanceTimersByTimeAsync(200);
     await flushQuotaStallAlerts();
 
-    expect(h.forwarded).toHaveLength(1);
-    expect(h.delivered).toHaveLength(0);
-    expect(h.forwarded[0]).toMatchObject({
-      localDispatcherId: 'disp-local',
-      targetAddress: 'lead-disp@fp-lead',
-      targetName: 'Lead Dispatcher',
-    });
-    expect(h.forwarded[0].idempotencyKey).toMatch(/^quota-alert:[a-f0-9]{32}$/);
-    const batch = parseBatch(h.forwarded[0].message);
-    expect(batch.alerts[0]).toMatchObject({
-      scope: 'remote',
-      machine: { id: 'fp-self', name: 'Studio' },
-      agent: { id: 'orch-b', address: 'orch-b@fp-self', name: 'MBP-Orchestrator', orchestrates: true },
-      provider: 'codex-cli',
-      state: 'exhausted',
-      limitingWindow: 'weekly',
-      resetsAt: IN_7D_ISO,
-    });
-  });
-
-  it('falls back to the local Dispatcher when the Lead Dispatcher is offline or refuses', async () => {
-    const h = createHarness();
-    h.setLead({ following: true, machine: 'fp-lead', reachable: false });
-    h.setAgents([{ id: 'orch-b', name: 'MBP-Orchestrator', provider: 'claude-code' }]);
-    h.setQuota('claude-code', {
-      state: 'near_limit',
-      source: 'cli_query',
-      asOf: new Date(BASE_NOW).toISOString(),
-      limitingWindow: 'fiveHour',
-      resetsAt: IN_2H_ISO,
-      fiveHour: { usedPercent: 95, resetsAt: IN_2H_ISO },
-    });
-
-    startQuotaStallMonitor({ coalesceMs: 100 });
-    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: BASE_NOW });
-    await vi.advanceTimersByTimeAsync(200);
-    await flushQuotaStallAlerts();
-
-    expect(h.forwarded).toHaveLength(0);
     expect(h.delivered).toHaveLength(1);
-    expect(parseBatch(h.delivered[0].text).alerts[0]).toMatchObject({ scope: 'local', agent: { id: 'orch-b' } });
-
-    // Also falls back when lead returns isError.
-    h.setLead({ following: true, machine: 'fp-lead', reachable: true, forwardError: true });
-    h.emitQuotaSignal({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'orch-b', resetsAt: IN_2H_MS, now: BASE_NOW + 500 });
-    await vi.advanceTimersByTimeAsync(200);
-    await flushQuotaStallAlerts();
-
-    expect(h.forwarded).toHaveLength(1);
-    expect(h.delivered).toHaveLength(2);
-    expect(parseBatch(h.delivered[1].text).alerts[0]).toMatchObject({ state: 'exhausted' });
+    expect(parseBatch(h.delivered[0].text).alerts[0]).toMatchObject({ scope: 'local', agent: { id: 'orch-b' }, state: 'exhausted' });
   });
 
   it('detects remote running durable agents from existing helper-routing reads and satellite snapshots', async () => {
@@ -635,7 +559,6 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
       deliverToDispatcher: async (req) => { delivered.push(req); return { delivered: true, woke: false }; },
       noteBackgroundWork: vi.fn(),
       clearBackgroundWork: vi.fn(),
-      isFollowingLead: () => false,
     });
 
     startQuotaStallMonitor({ coalesceMs: 100 });
@@ -693,6 +616,110 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
     } finally {
       stopQuotaWatch();
     }
+  });
+});
+
+describe('quota reset seen first by a session event (#5294)', () => {
+  const OLD_RESET = 1_797_180_003_000;
+  const NEW_RESET = 1_797_390_523_000;
+  const BEFORE = Date.parse('2026-12-09T02:31:38.184Z');
+  const AFTER = Date.parse('2026-12-09T03:14:46.419Z');
+  const usage = (utilization: number, resetsAt: number) => H.chatListener!({
+    v: 2, type: 'usage', agentId: 'a-codex', sessionId: 's1', seq: 1, ts: Date.now(),
+    data: { scope: 'session', limits: [{ window: 'week', utilization, resetsAt }] },
+  });
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(200);
+    await flushQuotaStallAlerts();
+  };
+
+  it('the old window at 100% then a new window at 0% notifies and alerts nothing new, and re-arms', async () => {
+    vi.setSystemTime(BEFORE);
+    H.providers.set('codex-cli', {
+      readPlanQuota: async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 100, resetsAt: OLD_RESET, limitReached: true, asOf: Date.now() }] }),
+    });
+    H.registrations.set('a-codex', { projectPath: '/repo', orchestrator: 'codex-cli', runtime: 'chat' });
+    const h = createHarness();
+    _setQuotaStallMonitorDepsForTesting({
+      now: () => Date.now(),
+      selfMachine: () => ({ id: 'fp-self', name: 'Studio' }),
+      runningLocalDurableAgents: () => [{ id: 'a-codex', name: 'Codex-Agent', provider: 'codex-cli' }],
+      peekProviderQuota,
+      isSyntheticQuotaReset,
+      onProviderQuotaSignal,
+      onAppEvent: () => () => {},
+      publishAppEvent: () => {},
+      onRemoteHelperRoutingRead: () => () => {},
+      dispatcherEnabled: () => true,
+      dispatcherAgentId: () => 'disp-1',
+      dispatcherInboxId: (id) => id,
+      dispatcherDisplayName: () => 'Dispatcher',
+      deliverToDispatcher: async (req) => { h.delivered.push(req); return { delivered: true, woke: false }; },
+      noteBackgroundWork: vi.fn(),
+      clearBackgroundWork: vi.fn(),
+      getAutoBudgetSetting: () => undefined,
+      getNotificationSettings: () => ({ enabled: true, playSound: true }),
+      sendNotification: (title, body, silent) => { h.notifications.push({ title, body, silent }); },
+      recordQuotaAlertTelemetry: () => {},
+    });
+    const stop = watchSessionQuota();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    try {
+      await readProviderQuota('codex-cli');
+      await settle();
+      expect(h.notifications).toHaveLength(1);
+      expect(h.delivered).toHaveLength(1);
+
+      vi.setSystemTime(AFTER);
+      usage(0, NEW_RESET);
+      usage(1, OLD_RESET);
+      await settle();
+      expect(h.notifications).toHaveLength(1);
+      expect(h.delivered).toHaveLength(1);
+      expect(getActiveQuotaStallAlerts(Date.now())).toEqual([]);
+      expect(peekProviderQuota('codex-cli')).toMatchObject({ state: 'known', weekly: { usedPercent: 0 } });
+
+      // The new window filling up is a new alert, to the person and the Dispatcher.
+      usage(0.97, NEW_RESET);
+      await settle();
+      expect(h.notifications).toHaveLength(2);
+      expect(h.delivered).toHaveLength(2);
+      expect(parseBatch(h.delivered[1].text).alerts[0]).toMatchObject({ state: 'near_limit', usedPercent: 97 });
+    } finally {
+      stop();
+    }
+  });
+
+  const view = (usedPercent: number): QuotaView => ({
+    state: usedPercent >= 95 ? 'near_limit' : 'known',
+    source: 'session_event',
+    asOf: new Date(BASE_NOW).toISOString(),
+    limitingWindow: 'weekly',
+    resetsAt: IN_7D_ISO,
+    weekly: { usedPercent, resetsAt: IN_7D_ISO },
+  });
+
+  it('re-arms the desktop notification when usage drops under an unchanged reset time', () => {
+    const h = createHarness();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    for (const percent of [97, 0, 97]) {
+      h.setQuota('codex-cli', view(percent));
+      h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'session_event', now: BASE_NOW });
+    }
+    expect(h.notifications).toHaveLength(2);
+  });
+
+  it('does not deliver a queued alert that a newer reading has overtaken', async () => {
+    const h = createHarness();
+    h.setAgents([{ id: 'codex-1', name: 'Codex-Agent', provider: 'codex-cli' }]);
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    for (const percent of [97, 0]) {
+      h.setQuota('codex-cli', view(percent));
+      h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'session_event', now: BASE_NOW });
+    }
+    await settle();
+    expect(h.delivered).toHaveLength(0);
+    expect(getActiveQuotaStallAlerts(BASE_NOW)).toEqual([]);
   });
 });
 
@@ -848,7 +875,6 @@ describe('regression tests for #4820 review blockers', () => {
       },
       noteBackgroundWork: vi.fn(),
       clearBackgroundWork: vi.fn(),
-      isFollowingLead: () => false,
     });
     startQuotaStallMonitor({ coalesceMs: 500 });
     signalFn!({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: BASE_NOW });

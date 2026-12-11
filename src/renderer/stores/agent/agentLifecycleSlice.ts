@@ -432,6 +432,7 @@ function describeBlock(block: HelperDisposeBlock): string {
   if (block.checks.dirty > 0) parts.push(plural(block.checks.dirty, 'uncommitted file', 'uncommitted files'));
   if (block.checks.unpushed > MAX_LISTED_COMMITS) parts.push(`more than ${MAX_LISTED_COMMITS} unpushed commits`);
   else if (block.checks.unpushed > 0) parts.push(plural(block.checks.unpushed, 'unpushed commit', 'unpushed commits'));
+  if (block.checks.scratch) parts.push(`in ${block.checks.scratch.map((entry) => entry.path).join(', ')}`);
   return `${block.name} (${parts.join(', ')})`;
 }
 

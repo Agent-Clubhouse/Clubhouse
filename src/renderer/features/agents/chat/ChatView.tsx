@@ -11,6 +11,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type Re
 import { isDispatcherAgent } from '../../dispatcher/dispatcherStore';
 import { DispatcherBehaviorChip } from '../../dispatcher/BehaviorChip';
 import { PendingApprovals } from '../../dispatcher/PendingApprovals';
+import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import type { Agent } from '../../../../shared/types';
 import type { PermissionLevel } from '../../../../shared/chat';
 import { createChatViewState, useAnswering, type ChatSessionView, type ChatViewState, type QuestionItem } from '../../../stores/chatStore';
@@ -36,7 +37,9 @@ import { contextSummary, pendingContextChoice } from '../ContextWindowField';
 import { useDurableConfig } from '../details/useDurableConfig';
 import { openAgentSettingsOn } from '../agentSettingsPages';
 import { useProjectStore } from '../../../stores/projectStore';
-import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
+import { usePendingPermissionStore, selectPendingForAgent } from '../../../stores/pendingPermissionStore';
+import { QueuePermissionCard } from '../QueuePermissionCard';
+import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
 import { useNarrow, useShortWindow } from '../pane/useNarrow';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatAttachments, useChatDraft, useChatDraftStore, useChatLoading, useChatSessionView, useChatState, useChatTranscript, useEarlierHistory, useStableCallback, type ChatActions, type PendingChatSend } from './useChatSession';
 import { buildAgentMap, sameAgentMap, commandForRequest, diffsForRequest, implementLevel, isRunningState, isSessionEnded, LEVEL_LABELS, needsManualPlanHandoff, planForRequest, type SendAction } from './view-model';
@@ -46,6 +49,7 @@ import { groupChatDebugMarks, groupChatState, useGroupChatContext, type GroupCha
 import { useDispatcherDebug } from '../../dispatcher/dispatcherDebug';
 import { DispatcherChatIntro } from '../../dispatcher/DispatcherIntro';
 import { VoiceCallButton } from '../../dispatcher/voice/VoiceCallButton';
+import { RemoteVoiceCallButton } from '../../dispatcher/voice-remote/RemoteVoiceCallButton';
 
 /**
  * The pane's parts that read the session but not the transcript. They take the
@@ -211,6 +215,23 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
     return a.request.ts - b.request.ts || order(a.request.requestId) - order(b.request.requestId);
   }), [state.pendingPermissions, state.pendingQuestions, state.items]);
   const [selectedRequest, selectRequest] = useState<string | null>(null);
+  const [selectedQueueRequest, setSelectedQueueRequest] = useState<string | null>(null);
+  const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
+  const appliedTargetNonce = useRef<number | null>(null);
+  const selectionSession = useRef({ agentId: agent.id, sessionId: state.sessionId });
+  const supersedePendingTarget = () => {
+    const target = usePendingPermissionStore.getState().selectedTarget;
+    if (target?.agentId === agent.id) appliedTargetNonce.current = target.nonce;
+  };
+  const selectRequestManually = (requestId: string) => { supersedePendingTarget(); selectRequest(requestId); };
+  const selectQueueManually = (requestId: string) => { supersedePendingTarget(); setSelectedQueueRequest(requestId); };
+  const pendingQueueById = usePendingPermissionStore((s) => s.byRequestId);
+  const unlinkedQueue = useMemo(
+    () => selectPendingForAgent({ byRequestId: pendingQueueById }, agent.id).filter((p) => !p.chatRequestId),
+    [pendingQueueById, agent.id],
+  );
+  const selectedQueueIndex = Math.max(0, unlinkedQueue.findIndex((p) => p.requestId === selectedQueueRequest));
+  const activeQueuePermission = unlinkedQueue[selectedQueueIndex];
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.request.requestId === selectedRequest));
   const selected = pending[selectedIndex];
   const permission = selected?.kind === 'permission' ? selected.request : undefined;
@@ -224,12 +245,36 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const pinnedId = useId();
   const [questionFocus, setQuestionFocus] = useState<{ key: string; nonce: number } | null>(null);
   useEffect(() => {
+    if (selectionSession.current.agentId === agent.id && selectionSession.current.sessionId === state.sessionId) return;
+    const firstHydration = selectionSession.current.agentId === agent.id
+      && selectionSession.current.sessionId === null && state.sessionId !== null;
+    selectionSession.current = { agentId: agent.id, sessionId: state.sessionId };
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
+    if (!firstHydration) setSelectedQueueRequest(null);
     setQuestionDrafts({});
     setQuestionFocus(null);
   }, [agent.id, state.sessionId]);
+  useEffect(() => {
+    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agent.id
+      || appliedTargetNonce.current === selectedPermissionTarget.nonce) return;
+    if (selectedPermissionTarget.chatRequestId) {
+      if (state.pendingPermissions.some((p) => p.requestId === selectedPermissionTarget.chatRequestId)) {
+        appliedTargetNonce.current = selectedPermissionTarget.nonce;
+        setSelectedQueueRequest(null);
+        selectRequest(selectedPermissionTarget.chatRequestId);
+      }
+      return;
+    }
+    if (selectedPermissionTarget.source === 'queue' && selectedPermissionTarget.requestId
+      && unlinkedQueue.some((p) => p.requestId === selectedPermissionTarget.requestId)) {
+      // Queue-only / legacy entry without chatRequestId: route to QueuePermissionCard,
+      // never probe chat pendingPermissions with a queue UUID (#5261).
+      appliedTargetNonce.current = selectedPermissionTarget.nonce;
+      setSelectedQueueRequest(selectedPermissionTarget.requestId);
+    }
+  }, [selectedPermissionTarget, agent.id, state.pendingPermissions, unlinkedQueue]);
   useEffect(() => {
     const ids = new Set(pending.map((p) => p.request.requestId));
     for (const id of answerLocks.current.keys()) if (!ids.has(id)) answerLocks.current.delete(id);
@@ -243,10 +288,11 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   // last render; the live-store check in useChatActions (stillWaiting) is the real guard, and a test covers it.
   const pendingIds = useRef(new Set<string>());
   pendingIds.current = new Set(pending.map((p) => p.request.requestId));
-  const answer = async (id: string, send: () => Promise<boolean>) => {
+  const answer = async (kind: 'permission' | 'question', id: string, send: () => Promise<boolean>) => {
     const current = currentSession.current;
     if (current.agentId !== agent.id || current.sessionId !== state.sessionId
       || actions.isSessionCurrent?.(state.sessionId) === false
+      || actions.isRequestCurrent?.(state.sessionId, id, kind) === false
       || !pendingIds.current.has(id) || answerLocks.current.has(id)) return false;
     const token = Symbol();
     answerLocks.current.set(id, token);
@@ -257,8 +303,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
       if (!ok && answerLocks.current.get(id) === token) { answerLocks.current.delete(id); setAnswered(new Set(answerLocks.current.keys())); }
     }
   };
-  const respondPermission: ChatActions['respondPermission'] = (id, ...response) => answer(id, () => actions.respondPermission(id, ...response));
-  const answerQuestion: ChatActions['answerQuestion'] = (id, answers) => answer(id, () => actions.answerQuestion(id, answers));
+  const respondPermission: ChatActions['respondPermission'] = (id, ...response) => answer('permission', id, () => actions.respondPermission(id, ...response));
+  const answerQuestion: ChatActions['answerQuestion'] = (id, answers) => answer('question', id, () => actions.answerQuestion(id, answers));
   const permissionBusy = useAnswering(agent.id, permission?.requestId ?? '') || answered.has(permission?.requestId ?? '');
   const questionBusy = useAnswering(agent.id, question?.requestId ?? '') || answered.has(question?.requestId ?? '');
   const plan = permission ? planForRequest(state.items, permission) : undefined;
@@ -400,8 +446,15 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const contextControl = useMemo(() => <ChatContextControl agent={agent} state={session} disabled={controlsDisabled} />, [agent, session, controlsDisabled]);
   const accessControl = useMemo(() => <ChatAccessControl agent={agent} state={session} actions={actions} disabled={controlsDisabled} />, [agent, session, actions, controlsDisabled]);
   const behaviorChip = useMemo(() => (dispatcher ? <DispatcherBehaviorChip compact={composerLayout === 'narrow'} /> : undefined), [dispatcher, composerLayout]);
-  // Voice lives in the main window and talks into this computer's own Dispatcher chat; the button hides itself otherwise.
-  const callButton = useMemo(() => (dispatcher && !remote && context === 'main' ? <VoiceCallButton agentId={agent.id} /> : undefined), [dispatcher, remote, context, agent.id]);
+  // Local Dispatcher voice lives in the main window; remote Dispatcher chats (identified by
+  // parsed remote projectId === DISPATCHER_PROJECT_ID without widening isDispatcherAgent)
+  // show the same composer call button wherever opened when a host is mounted and the probe passes (#5255).
+  const remoteDispatcher = !!remote && parseNamespacedId(agent.projectId)?.agentId === DISPATCHER_PROJECT_ID;
+  const callButton = useMemo(() => {
+    if (remoteDispatcher) return <RemoteVoiceCallButton agent={agent} />;
+    if (dispatcher && !remote && context === 'main') return <VoiceCallButton agentId={agent.id} />;
+    return undefined;
+  }, [remoteDispatcher, dispatcher, remote, context, agent]);
   const runningTool = state.state === 'running' ? runningToolTitle(items) : null;
   const detailsToggle = useMemo(() => <>
     {remote && <span className="h-7 px-2 text-xs text-ctp-overlay1 flex items-center" data-testid="chat-remote-machine">On {remote.machineName}</span>}
@@ -435,7 +488,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
         ...previous, [key]: typeof update === 'function' ? update(previous[key] ?? createQuestionDraft()) : update,
       }))} />;
   }
-  const inlineApproval = (requestId: string, busy: boolean) => {
+  const inlineApproval = (requestId: string, busy: boolean, itemSessionId?: string) => {
+    if (itemSessionId && itemSessionId !== state.sessionId) return null;
     const p = state.pendingPermissions.find((r) => r.requestId === requestId);
     if (p) return <PermissionCard autoFocus={false} busy={busy || answered.has(requestId)} key={p.requestId} request={p} agentName={agent.name} queueSize={1}
       extras={state.capabilities?.permissionExtras} plan={planForRequest(state.items, p)}
@@ -445,7 +499,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const inlineQuestion = (item: QuestionItem) => item.sessionId === state.sessionId && state.pendingQuestions.some(request => request.requestId === item.requestId)
     ? <button type="button" aria-controls={pinnedId} className="self-start text-[12px] text-ctp-subtext0 hover:text-ctp-text" onClick={() => {
       if (currentSession.current.agentId !== agent.id || currentSession.current.sessionId !== state.sessionId) return;
-      selectRequest(item.requestId);
+      selectRequestManually(item.requestId);
       setQuestionFocus(previous => ({ key: questionKey(item.requestId), nonce: (previous?.nonce ?? 0) + 1 }));
     }}>Go to question</button> : null;
   useEffect(() => {
@@ -575,6 +629,24 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
               {/* Managed agents (#2896): the setup changed after this session started. Main pane only, like the helper header. */}
               {context === 'main' && <SetupChangedBar agent={agent} variant="dock" />}
               {dispatcher && <PendingApprovals agentId={agent.id} />}
+              {activeQueuePermission && (
+                <div className="flex flex-col gap-1" data-testid="chat-pinned-queue-approval">
+                  {unlinkedQueue.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-2 py-0.5 text-[12px] text-ctp-subtext0">
+                      <span role="status">{unlinkedQueue.length} queue pending; showing {selectedQueueIndex + 1} of {unlinkedQueue.length}</span>
+                      <button type="button" disabled={selectedQueueIndex === 0} onClick={() => selectQueueManually(unlinkedQueue[selectedQueueIndex - 1].requestId)}>Previous queue request</button>
+                      <button type="button" disabled={selectedQueueIndex === unlinkedQueue.length - 1} onClick={() => selectQueueManually(unlinkedQueue[selectedQueueIndex + 1].requestId)}>Next queue request</button>
+                    </div>
+                  )}
+                  <QueuePermissionCard
+                    key={activeQueuePermission.requestId}
+                    agentId={agent.id}
+                    agentName={agent.name}
+                    requestId={activeQueuePermission.requestId}
+                    unlinkedChatContext={state.pendingPermissions.length > 0}
+                  />
+                </div>
+              )}
               {selected && (
                 // A permission card keeps its answers at the bottom and scrolls its request inside itself, which is capped to the same height
                 // as a question, plus the card's footer; the dock may take more of the column then, so the chat shrinks before the request text does (#3606).
@@ -583,8 +655,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
                   <div className="flex-shrink-0 flex flex-wrap items-center gap-2 py-0.5 text-[12px] text-ctp-subtext0">
                     <span role="status">{pending.length} pending{pending.length > 1 ? `; showing ${selectedIndex + 1} of ${pending.length}` : ''}</span>
                     {pending.length > 1 && <>
-                      <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequest(pending[selectedIndex - 1].request.requestId)}>Previous request</button>
-                      <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequest(pending[selectedIndex + 1].request.requestId)}>Next request</button>
+                      <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequestManually(pending[selectedIndex - 1].request.requestId)}>Previous request</button>
+                      <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequestManually(pending[selectedIndex + 1].request.requestId)}>Next request</button>
                     </>}
                     <button type="button" className="ml-auto" onClick={() => {
                       const item = state.items.find((i) => (i.kind === 'permission' ? i.request.requestId : i.kind === 'question' ? i.requestId : null) === selected.request.requestId);

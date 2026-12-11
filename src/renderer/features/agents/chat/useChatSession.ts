@@ -14,6 +14,8 @@ import type { ComposerAttachment } from './attachments';
 export interface ChatActions {
   /** Read the runtime identity synchronously after an asynchronous interruption. */
   isSessionCurrent?: (sessionId: string | null) => boolean;
+  /** Verify synchronously at answer time that this exact request still awaits a reply in this session (#5261). */
+  isRequestCurrent?: (sessionId: string | null, requestId: string, kind: 'permission' | 'question') => boolean;
   /** `attachmentIds` are staged attachment ids. */
   send: (text: string, delivery?: 'auto' | MessageDelivery, attachmentIds?: string[]) => Promise<RuntimeSendResult | null>;
   /** Resolves false when the turn couldn't be stopped (a toast says why). */
@@ -136,12 +138,7 @@ export function useChatDraft(agentId: string): [string, (text: string) => void] 
   return [text, set];
 }
 
-/**
- * Every chat view reads only the end of the transcript, its last this many
- * events; "Show earlier" loads the rest (#4463). A jump to something older
- * (Show in session, a subagent) loads the rest first.
- */
-export const CHAT_TRANSCRIPT_TAIL = 1500;
+export { CHAT_TRANSCRIPT_TAIL } from '../../../stores/chatTranscriptTail';
 
 export function useChatState(agentId: string): ChatViewState | undefined {
   return useChatStore((s) => s.agents[agentId]);
@@ -246,6 +243,16 @@ export function useChatActions(agentId: string): ChatActions {
 
   return useMemo<ChatActions>(() => ({
     isSessionCurrent: (sessionId) => store.getState().agents[agentId]?.sessionId === sessionId,
+    isRequestCurrent: (sessionId, requestId, kind) => {
+      const s = store.getState();
+      if (s.live[agentId] === false) return false;
+      const agentState = s.agents[agentId];
+      if (!agentState || agentState.sessionId !== sessionId) return false;
+      if (agentState.state === 'sleeping' || agentState.state === 'error') return false;
+      return kind === 'permission'
+        ? agentState.pendingPermissions.some((p) => p.requestId === requestId)
+        : agentState.pendingQuestions.some((q) => q.requestId === requestId);
+    },
     send: async (text, delivery, attachments) => {
       const r = attachments?.length
         ? await wrap('Message delivery unconfirmed', store.getState().send)(agentId, text, delivery, attachments)
@@ -262,10 +269,12 @@ export function useChatActions(agentId: string): ChatActions {
     },
     // An answer goes to the request the user acted on, read live: not to one that resolved after the card was drawn.
     respondPermission: async (requestId, optionId, extras) =>
-      stillWaiting(store.getState().agents[agentId], requestId)
+      store.getState().live[agentId] !== false
+      && stillWaiting(store.getState().agents[agentId], requestId)
       && (await wrap("Couldn't answer the request", store.getState().respondPermission)(agentId, requestId, optionId, extras)).ok,
     answerQuestion: async (requestId, answers) =>
-      stillWaiting(store.getState().agents[agentId], requestId)
+      store.getState().live[agentId] !== false
+      && stillWaiting(store.getState().agents[agentId], requestId)
       && (await wrap("Couldn't send the answer", store.getState().answerQuestion)(agentId, requestId, answers)).ok,
     setLevel: async (level, expectedSessionId) => {
       if (expectedSessionId !== undefined && store.getState().agents[agentId]?.sessionId !== expectedSessionId) return false;

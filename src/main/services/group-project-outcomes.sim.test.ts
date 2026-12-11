@@ -96,6 +96,7 @@ function linkFor(self: Machine) {
       const body = await as(other, (h) => h.groupProjectHost.networkSnapshot(readSyncRequest(wire(request))));
       return readSyncResponse(wire(body), other.fp);
     },
+    memberToolsSupport: async (): Promise<boolean | null> => true,
     sendWrites: async (machine: string, writes: unknown[]) => {
       if (!linkFor(self).connected(machine)) throw new Error('Satellite not connected');
       const other = byFp(machine);
@@ -353,6 +354,28 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
     expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).length).toBe(indeterminate ? 0 : 1);
   });
 
+  // The direct route's failures since #4406, as requestSatelliteRaw builds them: a refused connection
+  // keeps the socket's message and is not indeterminate; a reset after the write was sent is.
+  it.each([
+    ['a connection refused before the write was sent', false, 'connect ECONNREFUSED 127.0.0.1:9443'],
+    ['a reset after the write was sent', true, 'aborted'],
+  ])('#4406 direct route: %s', async (_name, indeterminate, message) => {
+    const id = await sharedProject(), { ControlRequestError } = await import('./annex-control');
+    const direct = Object.assign(new ControlRequestError('transport_unavailable', indeterminate, 'direct-request-id'), { message });
+    const sendWrites = vi.fn(linkFor(B).sendWrites).mockRejectedValueOnce(direct);
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    const operation = as(B, h => h.groupProjectHost.post(id, 'user', 'work', `direct ${message}`, { author: { label: 'user' } }));
+    if (indeterminate) await expect(operation).rejects.toMatchObject({ code: 'outcome_unknown' });
+    else expect(await operation).toHaveProperty('pending');
+    const [originalId] = await outboxIds(B);
+    expect((await operations(B, id)).operations[0]).toMatchObject({ id: originalId, outcome: { status: indeterminate ? 'unknown' : 'queued' } });
+    // Queued again: the next flush sends it once. Unknown: it is never sent again on its own.
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledTimes(indeterminate ? 1 : 2);
+    expect((await operations(B, id)).operations[0]).toMatchObject({ id: originalId, outcome: { status: indeterminate ? 'unknown' : 'applied' } });
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).length).toBe(indeterminate ? 0 : 1);
+  });
+
   it('a queued write whose answer was lost settles through an exact host record without another POST', async () => {
     const id = await sharedProject();
     down.add('Desk');
@@ -592,7 +615,9 @@ describe('a member’s tool switches changed on a copy (#5096)', () => {
     // The copy's computer was loaded last, so this shares its modules.
     const grants = await import('./connection-grants');
     const bindings = B.bindings!.bindingManager;
-    const change = (tools: string[], options?: { restore?: boolean }) => as(B, () => grants.applyConnectionTools('agent_b', id, tools, options));
+    // As the tools dialog saves: it names what was off and is on now.
+    const change = (tools: string[], options?: { restore?: boolean }) => as(B, () => grants.applyConnectionTools('agent_b', id, tools,
+      options ?? { turnOn: (bindings.getBindingsForAgent('agent_b')[0].disabledTools ?? []).filter((tool) => !tools.includes(tool)) }));
     bindings.bind('agent_b', { targetId: id, targetKind: 'group-project', label: 'Launch' });
     await change(recorded);
     const live = () => bindings.getBindingsForAgent('agent_b')[0].disabledTools ?? [];

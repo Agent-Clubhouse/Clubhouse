@@ -1,18 +1,21 @@
 /**
- * The only way voice reaches the Dispatcher. It can do four things:
+ * The only way voice reaches the Dispatcher. Its bounded operations are:
  *
+ * - request call-start context as an app-owned system message, without
+ *   consuming pending person context, and remove only that request if queued;
  * - send what the person said to the Dispatcher's chat agent, as an ordinary
  *   chat message with source 'voice' (the same runtime.sendMessage the
  *   composer uses, never 'user');
- * - write what the voice model said, and the person's words that went to
- *   nobody, into that chat as display-only notices, and keep them as context
- *   for the next message a person sends the chat (it sends nothing itself);
+ * - accept live display notes without forwarding them to the chat model;
+ *   the call log supplies a summary and saved transcript pointer at call end;
  * - say whether anything is waiting on a person (a permission or question in
  *   either Dispatcher agent, a grant request, a remote approval), and whether
  *   the Dispatcher asked it, without reading it;
  * - say whether a Dispatcher chat turn carries a given message;
  * - say the Dispatcher's name, so the voice speaks as it;
- * - pass on the Dispatcher agents' chat events.
+ * - pass on the Dispatcher agents' chat events;
+ * - list the requests waiting on the person, with fixed app-written lines and
+ *   which card answers each, and say when that list may have changed.
  *
  * It can't answer anything. Permissions, questions, grants and every other
  * Needs-you item are answered only by a person clicking in Clubhouse; the
@@ -24,8 +27,10 @@ import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
 import { dispatcherDisplayName, getDispatcherPersonality, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
-import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
-import { personWaitingCount } from '../person-waiting';
+import { listPersonAsks, onPersonAsksChanged, type PersonAsk } from '../person-asks';
+import { personWaitingCount, type PersonWaitingItem, type PersonWaitingSnapshot } from '../person-waiting';
+
+export type { PersonAsk, PersonWaitingItem, PersonWaitingSnapshot };
 
 /** A call as its log names it (voice-call-log followCall): its id and the start the log carries. */
 export interface VoiceCallRef {
@@ -51,6 +56,8 @@ export interface VoiceDispatcherPort {
   available(): boolean;
   /** The name the person gave the Dispatcher (cleaned), or its default name. Read-only; the voice speaks as it. */
   displayName(): string;
+  /** The Dispatcher chat agent's id, for its picture (#5639); null before it exists. Optional for test ports. */
+  chatAgentId?(): string | null;
   /**
    * The personality the person set for the Dispatcher: its preset, and the
    * text it is told (the person's own words for Custom). Read-only; Test this
@@ -63,6 +70,9 @@ export interface VoiceDispatcherPort {
    * on a person.
    */
   sendVoiceMessage(text: string): Promise<VoiceSendOutcome>;
+  /** App-generated call setup, never a person's message. Cancellation can
+   * remove only this request from its original runtime's queue. */
+  sendCallContextRequest(text: string): { sent: Promise<VoiceSendOutcome>; cancel: () => void };
   /**
    * Keep voice talk for the Dispatcher's chat agent: 'said' for what the
    * voice model said, 'heard' for words of the person's that went to nobody.
@@ -78,6 +88,18 @@ export interface VoiceDispatcherPort {
    * requested), 'elsewhere' when only other agents did, null when nothing does.
    */
   waitingOnPerson(): PersonWaiting;
+  /**
+   * Read-only live snapshot of identifiable items waiting on the person (#5270).
+   * Returns `{ status: 'unknown' }` if the projection is unavailable or fails.
+   */
+  waitingItems(): PersonWaitingSnapshot;
+  /**
+   * Read-only: every request waiting on the person, from any agent (#5206, #5207).
+   * Null when it can't be read, so nothing is taken as resolved.
+   */
+  listAsks(): readonly PersonAsk[] | null;
+  /** Told when listAsks may answer differently. */
+  onAsksChanged(listener: () => void): () => void;
   /** Whether the Dispatcher chat's turn carries this message (it started the turn, or joined it). */
   turnCarries(turnId: string, messageId: string): boolean;
   /**
@@ -100,7 +122,8 @@ export interface VoiceDispatcherPort {
  * the person's own words back. Shoulder taps are only replayed from saved
  * queues now; new ones arrive as group project messages.
  */
-const PERSON_SOURCES: ReadonlySet<string> = new Set(['user', 'voice', 'annex', 'mission', 'shoulder_tap']);
+// System inputs are app-generated setup/control work, not call news.
+const NON_NEWS_SOURCES: ReadonlySet<string> = new Set(['user', 'voice', 'annex', 'mission', 'shoulder_tap', 'system']);
 /** Spaces and the invisible characters (zero-width and bidi marks) that could hide a leading slash. */
 const LEADING_BLANKS = /^[\s\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/;
 
@@ -128,6 +151,9 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     displayName() {
       return dispatcherDisplayName('chat');
     },
+    chatAgentId() {
+      return getDispatcherChatAgentId();
+    },
     personality() {
       const { preset, text } = getDispatcherPersonality();
       return { preset, text };
@@ -148,14 +174,37 @@ export function createDispatcherPort(): VoiceDispatcherPort {
       const result = await runtime.sendMessage(content, { source: 'voice', delivery: busy ? 'queued' : 'auto' });
       return { kind: 'sent', messageId: result?.messageId, delivery: result?.delivery };
     },
-    async addVoiceNote(kind, text, call) {
-      const runtime = chatRuntime(getDispatcherChatAgentId());
-      const said = kind === 'said';
-      // Kept, whole, for the next message a person sends the chat, as labelled
-      // context. Nothing is posted in the chat: the call screen shows the live
-      // transcript, and the call log's card follows the call. The header names
-      // the memory page the call log keeps it on (calls/…, by its id and start).
-      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text, call ? callLogPage(call) : undefined);
+    sendCallContextRequest(text) {
+      const chatId = getDispatcherChatAgentId();
+      const runtime = isDispatcherEnabled() ? chatRuntime(chatId) : undefined;
+      let cancelled = false;
+      let messageId: string | undefined;
+      const remove = () => {
+        if (runtime && messageId) {
+          // telemetry-exempt: cleanup is bounded to this generated request;
+          // failure cannot authorize anything or reopen the context deadline.
+          void runtime.removeQueued?.([messageId]).catch(() => {});
+        }
+      };
+      const sent = (async (): Promise<VoiceSendOutcome> => {
+        if (!runtime || !chatId || !runtime.removeQueued) return { kind: 'unavailable' };
+        if (await isRevertRunning(chatId)) return { kind: 'reverting' };
+        if (cancelled) return { kind: 'unavailable' };
+        if (port.waitingOnPerson() === 'dispatcher') return { kind: 'unavailable' };
+        // Always request a removable client queue: idle dispatch becomes a
+        // prompt, while a racing turn can never steer or queue at the provider.
+        const result = await runtime.sendMessage([{ type: 'text', text }], { source: 'system', delivery: 'queued', clientQueue: true });
+        messageId = result.messageId;
+        if (cancelled || result.delivery === 'queued') {
+          remove();
+          return { kind: 'unavailable' };
+        }
+        return { kind: 'sent', messageId, delivery: result.delivery };
+      })();
+      return { sent, cancel: () => { cancelled = true; remove(); } };
+    },
+    async addVoiceNote() {
+      // Live call talk stays with voice. The call log supplies call-end context.
     },
     waitingOnPerson() {
       const chatId = getDispatcherChatAgentId();
@@ -164,14 +213,42 @@ export function createDispatcherPort(): VoiceDispatcherPort {
       const count = personWaitingCount([chatId, coordinatorId].filter((id): id is string => !!id));
       return count.mine > 0 ? 'dispatcher' : count.others > 0 ? 'elsewhere' : null;
     },
+    waitingItems() {
+      try {
+        const chatId = getDispatcherChatAgentId();
+        const coordinatorId = getDispatcherAgentId();
+        const count = personWaitingCount([chatId, coordinatorId].filter((id): id is string => !!id));
+        if (!Array.isArray(count.items)) return { status: 'unknown' };
+        return {
+          status: 'fresh',
+          capturedAt: performance.now(),
+          items: count.items,
+        };
+      } catch {
+        // telemetry-exempt: unavailable snapshot must fail closed to 'unknown' without fallback speech.
+        return { status: 'unknown' };
+      }
+    },
+    listAsks() {
+      try {
+        return listPersonAsks();
+      } catch {
+        // telemetry-exempt: an unreadable list is 'unknown' (null), never an empty one that would clear a notice.
+        return null;
+      }
+    },
+    onAsksChanged(listener) {
+      return onPersonAsksChanged(listener);
+    },
     turnCarries(turnId, messageId) {
       const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];
       return inputs.some((input) => input.messageId === messageId);
     },
     turnIsNews(turnId) {
-      const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];
-      // A message that can be the person's own (typed, spoken, from Annex, a mission or a shoulder tap) is never news.
-      return inputs.length > 0 && inputs.every((input) => !PERSON_SOURCES.has(input.source));
+      const runtime = chatRuntime(getDispatcherChatAgentId());
+      const inputs = runtime?.getTurnInputs?.(turnId) ?? [];
+      // The person's messages and app-owned system setup are never call news.
+      return inputs.length > 0 && inputs.every((input) => !NON_NEWS_SOURCES.has(input.source));
     },
     onDispatcherEvent(listener) {
       return onChatEvent((event) => {

@@ -52,6 +52,7 @@ vi.mock('../services/annex-peers', async original => ({
   removePeer: vi.fn(() => true),
   removeAllPeers: vi.fn(),
   resetPeerStore: vi.fn(),
+  keepUnreadablePairingCopies: vi.fn(),
   retryPeerStoreAfterRepair: vi.fn(),
   unlockPairing: vi.fn(),
 }));
@@ -455,6 +456,53 @@ describe('annex-handlers', () => {
     expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX.STATUS_CHANGED, expect.anything());
     expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.ANNEX.PEERS_CHANGED, expect.anything());
     expect(appLog).toHaveBeenCalledWith('core:annex', 'info', expect.stringContaining('purged'));
+    expect(vi.mocked(annexPeers.keepUnreadablePairingCopies).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(annexSettings.saveSettings).mock.invocationCallOrder[0]);
+  });
+
+  describe.each([
+    ['local', () => handlers.get(IPC.ANNEX.PURGE_SERVER_CONFIG)!({}) as Promise<void>],
+    ['remote', () => getRemoteAnnexSettingsHost().reset({ prepare: async () => {}, check: () => {} })],
+  ])('%s reset when a recovery copy cannot be saved', (_route, reset) => {
+    it('fails without stopping Annex, changing settings or removing anything', async () => {
+      vi.mocked(annexPeers.keepUnreadablePairingCopies).mockImplementationOnce(() => { throw new Error('no copy'); });
+      await expect(reset()).rejects.toThrow('no copy');
+      expect(annexSettings.saveSettings).not.toHaveBeenCalled();
+      expect(annexServer.stop).not.toHaveBeenCalled();
+      expect(annexClient.stopClient).not.toHaveBeenCalled();
+      expect(annexPeers.resetPeerStore).not.toHaveBeenCalled();
+      expect(annexIdentity.deleteIdentity).not.toHaveBeenCalled();
+      expect(annexTls.deleteCert).not.toHaveBeenCalled();
+      expect(broadcastToAllWindows).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each([
+    ['local', () => handlers.get(IPC.ANNEX.PURGE_SERVER_CONFIG)!({}) as Promise<void>],
+    ['remote', () => getRemoteAnnexSettingsHost().reset({ prepare: async () => {}, check: () => {} })],
+  ])('%s reset', (_route, reset) => {
+    it('stops the server and the client before the saved pairings are reset', async () => {
+      await reset();
+      const resetAt = vi.mocked(annexPeers.resetPeerStore).mock.invocationCallOrder[0];
+      expect(vi.mocked(annexServer.stop).mock.invocationCallOrder[0]).toBeLessThan(resetAt);
+      expect(vi.mocked(annexClient.stopClient).mock.invocationCallOrder[0]).toBeLessThan(resetAt);
+    });
+
+    it('fails, keeping this computer\'s identity and certificate, when the saved pairings cannot be reset', async () => {
+      vi.mocked(annexPeers.resetPeerStore).mockImplementationOnce(() => { throw new Error('not reset'); });
+      await expect(reset()).rejects.toThrow('not reset');
+      expect(annexIdentity.deleteIdentity).not.toHaveBeenCalled();
+      expect(annexTls.deleteCert).not.toHaveBeenCalled();
+    });
+  });
+
+  it('a remote reset that is no longer allowed copies and changes nothing', async () => {
+    const check = () => { throw new Error('not allowed'); };
+    await expect(getRemoteAnnexSettingsHost().reset({ prepare: async () => {}, check })).rejects.toThrow('not allowed');
+    expect(annexPeers.keepUnreadablePairingCopies).not.toHaveBeenCalled();
+    expect(annexSettings.saveSettings).not.toHaveBeenCalled();
+    expect(annexServer.stop).not.toHaveBeenCalled();
+    expect(annexPeers.resetPeerStore).not.toHaveBeenCalled();
   });
 });
 

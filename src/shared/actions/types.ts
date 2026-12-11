@@ -262,7 +262,7 @@ export interface ActionChatSummary {
 
 // ── Runs and history ────────────────────────────────────────────────────────
 
-export type ActionRunOutcome = 'running' | 'done' | 'failed' | 'cancelled' | 'skipped' | 'throttled' | 'expired';
+export type ActionRunOutcome = 'running' | 'done' | 'failed' | 'cancelled' | 'skipped' | 'throttled' | 'expired' | 'uncertain';
 
 export interface ActionRunTrigger {
   /** schedule, once, event, catch_up (a missed schedule time), or manual (Run now). */
@@ -299,8 +299,12 @@ export interface ActionStepResult {
   refusal?: 'rights_refused';
   /** One line in plain words. */
   detail: string;
-  /** A queued handoff is updated when the runtime delivers, replaces or drops it. */
-  delivery?: 'queued' | 'delivered' | 'expired' | 'replaced' | 'dropped';
+  /** A queued handoff is updated when the runtime delivers, replaces, drops, or marks it uncertain. */
+  delivery?: 'queued' | 'delivered' | 'expired' | 'replaced' | 'dropped' | 'uncertain';
+  /** Attempt id recorded once a provider delivery attempt has started (#5187). */
+  attemptId?: string;
+  /** True once input handoff to the provider started; distinguishes uncertain shutdown from memory-only drops. */
+  handoffEntered?: boolean;
   /** Auto's start receipt, using the same shape as helper starts. */
   routing?: HelperRouting;
   /** The agent it woke, messaged, started or put to sleep, for a link. */

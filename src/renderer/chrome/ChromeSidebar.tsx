@@ -8,6 +8,7 @@ import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
 import { useRemoteProjectStore, satellitePrefix, parseNamespacedId } from '../stores/remoteProjectStore';
+import { usePendingPermissionStore } from '../stores/pendingPermissionStore';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useOrderedShallow } from '../hooks/useOrderedShallow';
@@ -28,8 +29,8 @@ import { HelpNav } from './sidebar/HelpNav';
 import { SidebarBreadcrumb } from './sidebar/SidebarBreadcrumb';
 import { useSidebarMode } from './listTabs';
 import { SCOPE_FOLLOWING_TABS } from './scope';
-import { selectRemoteNeedsAttention, mergeNeedsAttention } from './sidebar/treeModel';
-import { useLocalNeedsAttention } from './sidebar/useNeedsAttention';
+import type { NeedsAttentionItem } from './sidebar/treeModel';
+import { useEveryHostNeedsAttention, useLocalNeedsAttention } from './sidebar/useNeedsAttention';
 import { useHelperDisposeRequestStore } from '../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
 import { grantRequestsByAgent, useGrantRequestStore } from '../stores/grantRequestStore';
@@ -43,7 +44,7 @@ import { PopupMenu, type MenuItem } from '../components/PopupMenu';
 import { useClickOutside } from './sidebar/useClickOutside';
 import { hostOf, returnToThisMachine, switchHost } from './hosts';
 import { openNewAgentOrDialog } from './startPage';
-import { useChromeStore, appRowShowsLabels, APP_ROW_ICON_BUTTON_PX, type AppLaunchParams } from './chromeStore';
+import { useChromeStore, appRowShowsLabels, APP_ROW_ICON_BUTTON_PX } from './chromeStore';
 import { CORE_APP_ITEMS, GROUP_PROJECTS_VIEW_ID } from './coreAppItems';
 import { openGroupProjectsHub } from '../features/group-projects/groupProjectsNav';
 import { openAppView } from './openAppView';
@@ -54,7 +55,6 @@ import { TruncatedLabel } from '../components/TruncatedLabel';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './sidebar/DispatcherRow';
 import { useDispatcherHelpers, useDispatcherHelpersSync, useSelectedDispatcherHelper } from '../features/dispatcher/dispatcherHelpers';
-import { useFollowedLead } from '../features/dispatcher/leadStore';
 import {
   useDispatcherDebug,
   useDispatcherDebugHelpers,
@@ -69,11 +69,11 @@ import { closeProjectFromUi } from '../features/projects/close-project';
 import { useDispatcherPresence } from '../features/dispatcher/useDispatcherPresence';
 import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispatcherSelection';
 import { closeDispatcher, openDispatcher } from '../features/dispatcher/dispatcherNav';
-import { remoteDispatcherChat, resolveRemoteDispatcherTarget } from '../features/dispatcher/remoteDispatcherTarget';
+import { remoteDispatcherChat } from '../features/dispatcher/remoteDispatcherTarget';
 
 /**
  * Sidebar for the new chrome (docs/chrome-redesign-spec.md §2, §4.2): the host
- * switcher, Canvas and Review, search and New, “Needs you” across hosts, the
+ * switcher, Canvas and Group Projects, search and New, “Needs you” across hosts, the
  * active host's project tree (or a tab's list, or Settings), and a footer.
  *
  * Legacy test IDs are kept where the element means the same thing (§9):
@@ -88,7 +88,7 @@ const PLUGIN_FALLBACK_ICON = (
 );
 
 /** App-level items that get the inline buttons; every other top rail item goes in the overflow menu. */
-const INLINE_APP_ITEMS = ['canvas', 'review'];
+const INLINE_APP_ITEMS = ['canvas'];
 
 
 const railIcon = (entry: PluginRegistryEntry) => {
@@ -153,7 +153,7 @@ interface AppRowEntry {
 }
 
 /**
- * The app row: Canvas and Review (plugin rail items), Group Projects (a core
+ * The app row: Canvas (a plugin rail item), Group Projects (a core
  * entry, never in More), then More app views (#3544). Below
  * APP_ROW_LABELS_MIN_SIDEBAR (chromeStore.ts) only the selected entry shows its
  * label and the rest are icons. A button's aria-label is always its label; a
@@ -428,8 +428,6 @@ export function ChromeSidebar() {
   // The Dispatcher's pinned row (#2538), while it's turned on.
   const dispatcherAgentId = useDispatcherAgentId();
   const dispatcherAgent = dispatcherAgentId ? agents[dispatcherAgentId] : undefined;
-  // Following a lead (#3352): the row is the lead's Dispatcher, labelled with its computer.
-  const followedLead = useFollowedLead();
   const dispatcherPath = useDispatcherStore((s) => s.project?.path);
   const dispatcherLoadError = useDispatcherStore((s) => s.loadError);
   // Shown from its state, so a failed agent load still opens the view with its error (#2572).
@@ -440,7 +438,6 @@ export function ChromeSidebar() {
   const selectedRemoteMachine = useRemoteDispatcherSelection((s) => s.machine);
   const remoteControllerSelected = useRemoteDispatcherSelection((s) => s.controller);
   const remoteAgentIcons = useRemoteProjectStore((s) => s.remoteAgentIcons);
-  const localDispatcherSelected = useRemoteDispatcherSelection((s) => s.local);
   const dispatcherWorkOpen = useDispatcherWorkOpen();
   const dispatcherDebugTarget = useDispatcherDebugTarget();
   const dispatcherWorkId = useDispatcherStore((s) => s.state?.agentId ?? null);
@@ -600,13 +597,10 @@ export function ChromeSidebar() {
   const ordered = useSidebarOrder(treeProjects, agentsByProject, network.members);
 
   // This computer's queue: agents' prompts plus dispose (#2229), start (#2234) and Clubhouse
-  // permission (#2970) requests. The voice call screen reads the same hook (useNeedsAttention).
+  // permission (#2970) requests. The voice call screen reads the same hooks (useNeedsAttention).
   const localNeeds = useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId);
   // Needs you covers every host, so a blocked agent anywhere is one click away.
-  const needs = useMemo(() => mergeNeedsAttention(
-    localNeeds,
-    selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed),
-  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed]);
+  const needs = useEveryHostNeedsAttention(localNeeds);
   const needsByHost = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const item of needs) counts[item.hostId ?? LOCAL_HOST] = (counts[item.hostId ?? LOCAL_HOST] ?? 0) + 1;
@@ -618,28 +612,17 @@ export function ChromeSidebar() {
     for (const list of Object.values(satelliteProjects)) for (const p of list) names[p.id] = p.displayName || p.name;
     return names;
   }, [projects, satelliteProjects]);
-  const reviewEnabled = inlineItems.some((e) => e.manifest.id === 'review');
 
-  // Every open goes through launchApp, so a plain open ends a visit that Needs you started.
   // Group Projects opens its hub (all groups); any open group closes. Every other entry is a plain app view.
-  const openAppItem = useCallback((id: string, params?: AppLaunchParams) => {
+  const openAppItem = useCallback((id: string) => {
     if (id === GROUP_PROJECTS_VIEW_ID) openGroupProjectsHub();
-    else openAppView(id, params);
+    else openAppView(id);
   }, []);
-  // Needs you > Review shows only the agents waiting on you, for this visit (#2021).
-  const openNeedsYouReview = useCallback(() => {
-    openAppItem('review', { needsYouOnly: true });
-    reportChromeFeature('needs_you_review');
-  }, [openAppItem]);
 
   const isProjectTab = explorerTab !== 'settings' && explorerTab !== 'help' && !explorerTab.startsWith('plugin:app:');
-  // In an app view that shows one agent at a time (Review), the selection follows that agent.
-  const appViewAgentIdRaw = useChromeStore((s) => s.appViewAgentId);
-  const appViewAgentId = explorerTab.startsWith('plugin:app:') ? appViewAgentIdRaw : null;
-  const appViewProjectId = appViewAgentId ? treeAgents[appViewAgentId]?.projectId ?? null : null;
   // While the Dispatcher's view is open, its row is the selection, not the tree's.
-  const treeActiveAgentId = dispatcherShown ? null : isProjectTab ? activeAgentId : appViewAgentId;
-  const treeActiveProjectId = dispatcherShown ? null : isProjectTab ? activeProjectId : appViewProjectId;
+  const treeActiveAgentId = dispatcherShown || !isProjectTab ? null : activeAgentId;
+  const treeActiveProjectId = dispatcherShown || !isProjectTab ? null : activeProjectId;
 
   // Selecting a project header makes the project root the scope (spec §4.5).
   // The project's remembered agent is cleared too, so the project-switch effect
@@ -727,16 +710,55 @@ export function ChromeSidebar() {
     useUIStore.getState().setExplorerTab('plugin:terminal', agent.projectId);
   }, [openAgent]);
 
-  const selectNeedsYou = useCallback((agent: Agent) => {
-    // An agent asking for a Clubhouse permission opens the review dialog (#2970),
-    // unless a dispose request comes first: Needs you lists that one, and one dialog opens at a time.
-    // The Dispatcher's row stands for the id its requests are under (#3036).
-    const asking = grantRequestsByAgent(
-      useGrantRequestStore.getState().requests,
-      (id) => visibleRequestAgentId(id, useDispatcherStore.getState().state),
-    )[agent.id]?.[0];
-    const disposing = !!useHelperDisposeRequestStore.getState().requests[agent.id];
-    if (asking && !disposing) useGrantRequestStore.getState().review(asking.agentId);
+  const selectNeedsYou = useCallback((item: NeedsAttentionItem) => {
+    const { agent, reason, requestId, chatRequestId, requestSource, unlinkedQueueSource, controllerHelper } = item;
+    // Route only the chosen dialog/card for this specific Needs you item (#5261).
+    if (reason === 'grant_request') {
+      const asking = grantRequestsByAgent(
+        useGrantRequestStore.getState().requests,
+        (id) => visibleRequestAgentId(id, useDispatcherStore.getState().state),
+      )[agent.id]?.[0];
+      if (asking) useGrantRequestStore.getState().review(asking.agentId);
+      if (isDispatcherAgent(agent)) {
+        openDispatcher({ approvalsOnly: true });
+        reportChromeFeature('needs_you_select');
+        return;
+      }
+      const remote = hostOf(agent.projectId) !== null;
+      openAgent(agent, false);
+      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      return;
+    }
+    if (reason === 'dispose_request') {
+      const remote = hostOf(agent.projectId) !== null;
+      useHelperDisposeRequestStore.getState().review(agent.id);
+      openAgent(agent, false);
+      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      return;
+    }
+    if (reason === 'start_request') {
+      const remote = hostOf(agent.projectId) !== null;
+      openAgent(agent, false);
+      if (Object.values(useHelperStartRequestStore.getState().requests).some((r) => r.orchestratorId === agent.id)) {
+        useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'helpers' });
+      }
+      reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
+      return;
+    }
+    if (reason === 'permission' && (requestId || chatRequestId)) {
+      usePendingPermissionStore.getState().selectTarget({
+        agentId: agent.id,
+        source: requestSource ?? (chatRequestId ? 'chat' : 'queue'),
+        requestId,
+        chatRequestId,
+        unlinkedQueueSource,
+      });
+    }
+    if (controllerHelper || (agent.projectId === DISPATCHER_PROJECT_ID && dispatcherHelpers.some((h) => h.agentId === agent.id))) {
+      openDispatcher({ helper: agent.id });
+      reportChromeFeature('needs_you_select');
+      return;
+    }
     if (isDispatcherAgent(agent)) {
       openDispatcher({ approvalsOnly: true });
       reportChromeFeature('needs_you_select');
@@ -748,23 +770,13 @@ export function ChromeSidebar() {
       reportChromeFeature('needs_you_remote_select');
       return;
     }
-    // needs_you_remote_select: the agent runs on a satellite, whichever host is shown.
     const remote = hostOf(agent.projectId) !== null;
-    // Selecting a helper's dispose request shows the helper and opens the
-    // dispose confirmation, where the user disposes or declines (#2232).
-    useHelperDisposeRequestStore.getState().review(agent.id);
     openAgent(agent, false);
-    // An orchestrator waiting to start a helper opens its Helpers card,
-    // where the user approves or declines (#2234).
-    const starts = useHelperStartRequestStore.getState().requests;
-    if (Object.values(starts).some((r) => r.orchestratorId === agent.id)) {
-      useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'helpers' });
-    }
     reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
-  }, [openAgent, satellites]);
+  }, [openAgent, satellites, dispatcherHelpers]);
 
   const openDispatcherRow = useCallback(() => {
-    openDispatcher({ local: true });
+    openDispatcher();
     reportChromeFeature('dispatcher_open');
   }, []);
   const openDispatcherWorkRow = useCallback(() => openDispatcher({ work: true }), []);
@@ -939,7 +951,7 @@ export function ChromeSidebar() {
           agent={dispatcherAgent}
           detailed={detailed[dispatcherAgentId]}
           requestsUnderWay={dispatcherRequestsUnderWay}
-          active={dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !selectedDispatcherHelper && !selectedRemoteMachine && (!followedLead || localDispatcherSelected)}
+          active={dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !selectedDispatcherHelper && !selectedRemoteMachine}
           projectPath={dispatcherPath}
           loadError={dispatcherLoadError}
           onSelect={openDispatcherRow}
@@ -971,11 +983,7 @@ export function ChromeSidebar() {
 
 
       {dispatcherAgentId && dispatcherPresence?.remotes.map((remote) => {
-        const target = resolveRemoteDispatcherTarget(remote.machineId, satellites, followedLead?.state.lead?.machine);
-        const isLead = target.kind === 'lead';
-        const active = dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !remoteControllerSelected && (selectedRemoteMachine === remote.machineId
-          || isLead && !selectedRemoteMachine && !localDispatcherSelected);
-        // Its avatar doesn't depend on where a click goes: the followed lead has one too.
+        const active = dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !remoteControllerSelected && selectedRemoteMachine === remote.machineId;
         const chat = remoteDispatcherChat(remote.machineId, satellites) ?? undefined;
         return <RemoteDispatcherRow
           key={remote.machineId}
@@ -986,8 +994,7 @@ export function ChromeSidebar() {
           showController
           controllerActive={dispatcherShown && remoteControllerSelected && selectedRemoteMachine === remote.machineId}
           onSelectController={() => openDispatcher({ remoteMachine: remote.machineId, remoteController: true })}
-          // The followed lead is the follower view, not an explicit pick: Take back then leaves it for this computer's own.
-          onSelect={() => isLead ? openDispatcher() : openDispatcher({ remoteMachine: remote.machineId })}
+          onSelect={() => openDispatcher({ remoteMachine: remote.machineId })}
         />;
       })}
 
@@ -996,7 +1003,7 @@ export function ChromeSidebar() {
       {mode !== 'tree' && (
         <>
           <SidebarBreadcrumb current={breadcrumbLabel} onBack={backToAgents} />
-          <NeedsYouStrip items={needs} onSelect={selectNeedsYou} onReview={reviewEnabled ? openNeedsYouReview : undefined} />
+          <NeedsYouStrip items={needs} onSelectItem={selectNeedsYou} />
           {mode === 'settings' ? <SettingsNav />
             : mode === 'help' ? <HelpNav />
               : mode === 'agent-settings' ? <AgentSettingsNav />
@@ -1028,9 +1035,8 @@ export function ChromeSidebar() {
         <NeedsYou
           items={needs}
           projectNames={projectNames}
-          activeAgentId={dispatcherShown ? dispatcherAgentId : activeAgentId}
-          onSelect={selectNeedsYou}
-          onReview={reviewEnabled ? openNeedsYouReview : undefined}
+          activeAgentId={dispatcherShown ? (selectedDispatcherHelper ?? dispatcherAgentId) : activeAgentId}
+          onSelectItem={selectNeedsYou}
         />
       )}
 

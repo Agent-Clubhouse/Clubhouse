@@ -21,6 +21,7 @@ vi.mock('./agent-system', () => ({ resolveOrchestrator: async () => ({ id: state
 vi.mock('./managed-agents', () => ({ managedAgents: () => ({ headContent: async (id: string) => state.parts.get(id) ?? null }) }));
 import { getDispatcherState } from './dispatcher/dispatcher-service';
 import { CONFIG_MAX_BYTES, CONFIG_TEXT_BYTES, readAgentConfig, readResolvedAgentConfig, resolveAgentConfigTarget } from './agent-config-reader';
+import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 
 let root: string;
 beforeEach(async () => {
@@ -34,6 +35,37 @@ afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: tru
 const part = (id: string, content: ManagedPartContent, kind = 'user') => state.parts.set(id, { entry: { name: id, source: { kind }, headRevision: 2 }, content, droppedEnvValues: [] });
 
 describe('bounded agent config evidence', () => {
+  it.each(['strict-missing-id', 'legacy-missing-name', 'scoped-role', 'role-without-path', 'role-not-saved', 'role-changed'] as const)('types only the missing-agent outcome while retaining its human text: %s', async (mode) => {
+    let reference = 'missing';
+    let project: string | undefined;
+    let strict = true;
+    if (mode === 'legacy-missing-name') { strict = false; reference = 'Missing name'; }
+    if (['scoped-role', 'role-not-saved', 'role-changed'].includes(mode)) {
+      state.dispatcher = { chatAgentId: 'chat', chatPath: '/chat' };
+      state.roles['/chat'] = [];
+      reference = 'chat';
+    }
+    if (mode === 'scoped-role') project = 'Project';
+    if (mode === 'role-without-path') {
+      state.dispatcher = { config: { ...state.agents[0], id: 'controller' } };
+      reference = 'controller'; strict = false;
+    }
+    if (mode === 'role-changed') {
+      state.roles['/chat'] = [{ ...state.agents[0], id: 'chat' }];
+      state.afterInventory = () => { state.dispatcher.chatAgentId = 'replacement'; };
+    }
+    const error = await resolveAgentConfigTarget(reference, project, { strict }).then(() => undefined, (failure: unknown) => failure);
+    expect(error).toBeInstanceOf(AgentConfigTargetNotFoundError);
+    expect(error).toMatchObject({ name: 'Error', code: 'agent_not_found', message: 'No registered agent matches that reference.' });
+  });
+  it.each(['ambiguous', 'unreadable', 'unknown-project'] as const)('keeps %s lookup failures distinct from a missing agent', async (mode) => {
+    if (mode === 'ambiguous') state.agents = [state.agents[0], { ...state.agents[0], id: 'second' }];
+    if (mode === 'unreadable') state.rolesReadable = false;
+    const error = await resolveAgentConfigTarget(mode === 'ambiguous' ? 'Reader' : 'target', mode === 'unknown-project' ? 'Unknown project' : undefined, { strict: true })
+      .then(() => undefined, (failure: unknown) => failure);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(AgentConfigTargetNotFoundError);
+  });
   it('strict identity resolution avoids full Dispatcher state even when that reader fails', async () => {
     vi.mocked(getDispatcherState).mockImplementationOnce(() => { throw new Error('recovering full state'); });
     expect(await resolveAgentConfigTarget('target', undefined, { strict: true })).toMatchObject({ agent: { id: 'target' } });

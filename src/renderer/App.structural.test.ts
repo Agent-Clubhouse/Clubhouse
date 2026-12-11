@@ -361,6 +361,17 @@ describe('App.tsx – useEffect hook registration', () => {
     expect(count).toBeLessThanOrEqual(6);
   });
 
+  it('handles a rejected initApp (#4464)', () => {
+    let handled = false;
+    const visit = (n: ts.Node) => {
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'catch'
+        && n.expression.expression.getText(appAst).startsWith('initApp()')) handled = true;
+      ts.forEachChild(n, visit);
+    };
+    visit(appAst);
+    expect(handled, 'initApp() should end in .catch').toBe(true);
+  });
+
   it('should initialize via initApp and initAppEventBridge', () => {
     const imports = findImportedNames(appAst);
     expect(imports.has('initApp'), 'initApp should be imported').toBe(true);

@@ -43,9 +43,35 @@ describe('voiceTranscript', () => {
     ]);
   });
 
+  it('does not list the Clubhouse system request for call-start context as the person speaking', () => {
+    const request = { ...typed('context', 20, 'Prepare call background'), source: 'system' } as ChatItem;
+    expect(voiceTranscript([request], 10)).toEqual([]);
+  });
+
   it('keeps only the latest lines', () => {
     const items = Array.from({ length: 5 }, (_, i) => spoken(`m${i}`, i + 1, `line ${i}`));
-    expect(voiceTranscript(items, 0, 2).map((l) => l.id)).toEqual(['m3', 'm4']);
+    expect(voiceTranscript(items, 0, [], 2).map((l) => l.id)).toEqual(['m3', 'm4']);
     expect(voiceTranscript(undefined, 0)).toEqual([]);
+  });
+
+  it('reads as one voice when heard turns are present: chat-model replies never appear as a second transcript line, while the voice reading does (#5252)', () => {
+    const heard = [
+      { seq: 0, speaker: 'person' as const, at: 20, text: ' Check the build ' },
+      { seq: 1, speaker: 'voice' as const, at: 22, text: 'Checking.' },
+      { seq: 2, speaker: 'voice' as const, at: 26, text: 'The build passed.' },
+      { seq: 3, speaker: 'person' as const, at: 30, text: 'And the tests?' },
+    ];
+    const items = [
+      reply('old', 5, 'Earlier reply'),
+      spoken('m1', 21, 'Check the build'),
+      reply('a1', 25, 'The **build** passed in `npm run build`.'),
+    ];
+    expect(voiceTranscript(items, 10, heard)).toEqual([
+      { id: 'heard-0', speaker: 'person', text: 'Check the build' },
+      { id: 'heard-1', speaker: 'voice', text: 'Checking.' },
+      { id: 'heard-2', speaker: 'voice', text: 'The build passed.' },
+      { id: 'heard-3', speaker: 'person', text: 'And the tests?' },
+    ]);
+    expect(voiceTranscript(undefined, 10, heard, 2).map((l) => l.id)).toEqual(['heard-2', 'heard-3']);
   });
 });

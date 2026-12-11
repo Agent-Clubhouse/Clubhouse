@@ -268,7 +268,7 @@ export type ChatStartResult = 'chat' | 'terminal' | 'cancelled' | 'failed';
 
 
 /** A start refused before any driver ran it, with the reason to show. */
-class ChatStartRefusedError extends Error {}
+class ChatStartRefusedError extends Error { readonly telemetryName = 'ChatStartRefusedError'; }
 
 /** Why an explicit-failure start ended in 'failed', for the caller to announce after the agent's exit. */
 function chatStartFailed(facts: ChatStartFacts, providerId: string, reason: string): 'failed' {
@@ -466,6 +466,32 @@ export async function tryStartChatAgent(
   } finally { finishProviderAttempt(params.agentId, recoveryAttempt); }
 }
 
+/**
+ * Wait for `pending` unless `signal` aborts first, which rejects with
+ * ChatStartCancelledError. The abort listener is removed either way. It only
+ * stops waiting: what `pending` waits on carries on, and a late result is
+ * ignored.
+ */
+export function untilCancelled<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort);
+      reject(new ChatStartCancelledError());
+    };
+    if (signal.aborted) {
+      // Its outcome no longer matters, and a rejection of it isn't left unhandled here.
+      pending.catch((): undefined => undefined);
+      reject(new ChatStartCancelledError());
+      return;
+    }
+    signal.addEventListener('abort', onAbort);
+    pending.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      (err: unknown) => { signal.removeEventListener('abort', onAbort); reject(err); },
+    );
+  });
+}
+
 /** Exactly the environment passed to both a launch probe and session start. */
 export function chatLaunchEnvironment(): Record<string, string> {
   return cleanSpawnEnv({ ...getShellEnvironment() });
@@ -646,7 +672,8 @@ async function runChatStart(
     if (injectFile) configPipeline.snapshotFile(params.agentId, mcpJsonPath);
     let mcpPort = 0;
     try {
-      mcpPort = await waitMcpBridgeReady();
+      // A cancel ends the wait at once; the shared bridge keeps starting for everyone else.
+      mcpPort = await untilCancelled(waitMcpBridgeReady(), signal);
       // A newer start has its own nonce: don't overwrite its MCP config with this one.
       checkpoint();
       if (injectFile) await injectClubhouseMcp(params.cwd, params.agentId, mcpPort, provider.conventions);

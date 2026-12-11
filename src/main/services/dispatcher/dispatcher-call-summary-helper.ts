@@ -1,7 +1,7 @@
 /**
  * The voice call summary helper: one short controller helper turn that reads
  * a redacted call transcript (given in its mission) and replies with a few
- * hundred characters of summary (dispatcher-voice-call-log.ts).
+ * bounded characters of rich summary (dispatcher-voice-call-log.ts).
  *
  * It starts the way other controller helpers do (#4749): Smart routing
  * (`cli: "auto"`) at the minimum Auto level, under the controller's own

@@ -322,6 +322,10 @@ export interface MobileGrantRequest {
   deleteReview?: import('./delete-agents').DeleteAgentsReview;
   remoteCreateReview?: import('./grant-requests').RemoteCreateReview;
   browserEvaluateReview?: import('./grant-requests').BrowserEvaluateReview;
+  /** An incoming file offer (#5167). Only for viewers declaring `file-offer-review`; answers are `allow_once` (Accept) and `decline`. */
+  fileOfferReview?: import('./grant-requests').FileOfferReview;
+  /** Not a request: how an answered file offer ended (#5167). `answers` is empty. Kept one hour; `file-offer-review` viewers only. */
+  fileOfferOutcome?: import('./grant-requests').FileOfferOutcome;
   requestId: string;
   /** Present only for app.update. Allow once requires an explicit updateMode. */
   update?: import('./app-update').AppUpdateApproval;

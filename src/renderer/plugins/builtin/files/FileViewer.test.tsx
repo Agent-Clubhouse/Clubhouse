@@ -95,16 +95,103 @@ describe('FileViewer', () => {
     await act(async () => release('RETIRED-OLD-HOST-CONTENT'));
     expect(updateSavedContent).not.toHaveBeenCalled();
   });
-  it.each(['dir/hello.ts', 'dir\\hello.ts'])('passes local callback path %s through byte-for-byte without prefix normalization', async file => {
+  it.each([
+    ['a POSIX path', '/project', '/project/dir/hello.ts', 'dir/hello.ts', 'modified'],
+    ['a Windows path', 'C:\\project', 'C:\\project\\dir\\hello.ts', 'dir\\hello.ts', 'modified'],
+    ['a file replaced by rename', '/project', '/project/dir/hello.ts', 'dir/hello.ts', 'created'],
+    ['a relative path', '/project', 'dir/hello.ts', 'dir/hello.ts', 'modified'],
+  ] as const)('reloads an open local file changed on disk: %s', async (_name, projectPath, eventPath, tabPath, type) => {
+    const api = createViewerAPI(); api.context.projectPath = projectPath;
+    let callback!: Parameters<typeof api.files.watch>[1];
+    api.files.watch = vi.fn((_glob, listener) => { callback = listener; return { dispose() {} }; });
+    render(<FileViewer api={api} />); selectFile(tabPath); await waitFor(() => expect(lastOnSave).not.toBeNull());
+    const { updateSavedContent } = await import('./MonacoEditor'); vi.mocked(updateSavedContent).mockClear();
+    vi.mocked(api.files.readFile).mockResolvedValue('CHANGED ON DISK');
+    await act(async () => { callback([{ type, path: eventPath }]); });
+    expect(api.files.stat).toHaveBeenLastCalledWith(tabPath);
+    expect(updateSavedContent).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(tabPath), 'CHANGED ON DISK');
+  });
+  it.each([
+    ['a sibling folder with the same prefix', { type: 'modified', path: '/project-other/dir/hello.ts' }],
+    ['a deletion', { type: 'deleted', path: '/project/dir/hello.ts' }],
+  ] as const)('leaves the open file alone for %s', async (_name, event) => {
     const api = createViewerAPI(); let callback!: Parameters<typeof api.files.watch>[1];
     api.files.watch = vi.fn((_glob, listener) => { callback = listener; return { dispose() {} }; });
-    render(<FileViewer api={api} />); selectFile(file); await waitFor(() => expect(lastOnSave).not.toBeNull());
+    render(<FileViewer api={api} />); selectFile('dir/hello.ts'); await waitFor(() => expect(lastOnSave).not.toBeNull());
     vi.mocked(api.files.stat).mockClear();
-    await act(async () => { callback([{ type: 'modified', path: file }]); });
-    expect(api.files.stat).toHaveBeenCalledExactlyOnceWith(file);
-    vi.mocked(api.files.stat).mockClear();
-    await act(async () => { callback([{ type: 'modified', path: `/project/${file}` }]); });
+    await act(async () => { callback([event]); });
     expect(api.files.stat).not.toHaveBeenCalled();
+  });
+  /** Open `tabPath` in a local project and return a way to report a change to it on disk. */
+  async function openWatched(tabPath: string, projectPath = '/project') {
+    const api = createViewerAPI(); api.context.projectPath = projectPath;
+    let callback!: Parameters<typeof api.files.watch>[1];
+    api.files.watch = vi.fn((_glob, listener) => { callback = listener; return { dispose() {} }; });
+    vi.mocked(api.files.readFile).mockResolvedValue('AS OPENED');
+    render(<FileViewer api={api} />); selectFile(tabPath);
+    await waitFor(() => expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'AS OPENED'));
+    let modifiedAt = 1;
+    const change = async (content: string, eventPath: string, onRead?: () => void, read?: () => Promise<string>) => {
+      vi.mocked(api.files.stat).mockResolvedValue({ size: 5, isFile: true, isDirectory: false, modifiedAt: ++modifiedAt } as never);
+      vi.mocked(api.files.readFile).mockImplementation(async () => { onRead?.(); return read ? read() : content; });
+      await act(async () => { callback([{ type: 'modified', path: eventPath }]); });
+    };
+    return { api, change };
+  }
+
+  it('hands the editor each new version of a file without unsaved edits', async () => {
+    const { change } = await openWatched('dir/hello.ts');
+    await change('FIRST CHANGE', '/project/dir/hello.ts');
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'FIRST CHANGE');
+    await change('SECOND CHANGE', '/project/dir/hello.ts');
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'SECOND CHANGE');
+  });
+
+  it('leaves the editor alone when there are unsaved edits, including ones typed during the read', async () => {
+    const { api, change } = await openWatched('dir/hello.ts');
+    const { isModelDirty } = await import('./MonacoEditor');
+    vi.mocked(api.files.readFile).mockClear();
+    try {
+      await change('CHANGED ON DISK', '/project/dir/hello.ts', () => { vi.mocked(isModelDirty).mockReturnValue(true); });
+      expect(api.files.readFile).toHaveBeenCalledExactlyOnceWith('dir/hello.ts');
+      // Any later render must still pass the content the edits were made on.
+      act(() => fileState.setTabDirty(fileState.getTabByPath('dir/hello.ts')!.id, true));
+      expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'AS OPENED');
+    } finally {
+      vi.mocked(isModelDirty).mockReturnValue(false);
+    }
+  });
+
+  it('does not restore a file dropped from the cache during the read', async () => {
+    const { change } = await openWatched('dir/hello.ts');
+    const { updateSavedContent } = await import('./MonacoEditor'); vi.mocked(updateSavedContent).mockClear();
+    await change('CHANGED ON DISK', '/project/dir/hello.ts', () => { clearFileCache(); });
+    expect(updateSavedContent).not.toHaveBeenCalled();
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'AS OPENED');
+  });
+
+  it('ends on the later content when two changes are read at once', async () => {
+    const { api, change } = await openWatched('dir/hello.ts');
+    const releases: Array<() => void> = [];
+    const read = (content: string) => new Promise<string>((resolve) => { releases.push(() => resolve(content)); });
+    await change('FIRST', '/project/dir/hello.ts', undefined, () => read('FIRST'));
+    await change('SECOND', '/project/dir/hello.ts', undefined, () => read('SECOND'));
+    expect(releases).toHaveLength(2);
+    await act(async () => { releases[0](); });
+    await act(async () => { releases[1](); });
+    expect(api.files.readFile).toHaveBeenLastCalledWith('dir/hello.ts');
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'SECOND');
+  });
+
+  it.each([
+    ['dir/hello.ts', 'C:\\project\\dir\\hello.ts', 'C:\\project'],
+    ['dir\\hello.ts', '/project/dir/hello.ts', '/project'],
+  ])('matches the tab %s whichever separator the event uses', async (tabPath, eventPath, projectPath) => {
+    const { api, change } = await openWatched(tabPath, projectPath);
+    await change('CHANGED ON DISK', eventPath);
+    expect(api.files.stat).toHaveBeenLastCalledWith(tabPath);
+    expect(api.files.readFile).toHaveBeenLastCalledWith(tabPath);
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'CHANGED ON DISK');
   });
   it('shows truthful paused/retry feedback for a remote API without an admitted watch factory', async () => {
     const api = createViewerAPI(); api.context.projectId = 'remote||satellite||p1'; api.context.projectPath = '__remote__';

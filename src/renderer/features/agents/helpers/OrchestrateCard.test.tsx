@@ -16,6 +16,7 @@ import { OrchestrateCard, orchestrateSummary } from './OrchestrateCard';
 import { SleepingOrchestration } from './OrchestrationCards';
 import { blockedSummary } from './TurnOffOrchestrationDialog';
 import { useOrchestration } from './orchestration-hooks';
+import * as orchestrationHooks from './orchestration-hooks';
 
 /** Whether the Dispatcher is turned on, for the "Connect to Dispatcher" switch (#2534). */
 let dispatcherOn = false;
@@ -385,6 +386,35 @@ describe('Turning orchestration off with helpers (#2232)', () => {
     expect(screen.getByTestId('turn-off-blocked-note')).toHaveTextContent('A helper that couldn’t be checked can’t be deleted');
     // Keep is still there.
     expect(screen.getByTestId('turn-off-keep')).toBeInTheDocument();
+  });
+
+  it('refreshes the rail after a rejected turn-off with a potentially partial outcome', async () => {
+    window.clubhouse.agent.turnOffOrchestration = vi.fn(async () => {
+      dispose('h2');
+      throw new Error('Connection lost');
+    });
+    await openDialog();
+    await act(async () => { fireEvent.click(screen.getByTestId('turn-off-dispose')); });
+    const error = await screen.findByTestId('turn-off-error');
+    expect(useAgentStore.getState().agents.h2).toBeUndefined();
+    expect(useAgentStore.getState().agents.h1).toBeDefined();
+    expect(error).toHaveTextContent('Connection lost. Some helpers may already have been stopped or released.');
+  });
+
+  it('shows the failure even when the refresh also rejects', async () => {
+    window.clubhouse.agent.turnOffOrchestration = vi.fn().mockRejectedValue(new Error('Connection lost.'));
+    const reload = vi.spyOn(orchestrationHooks, 'reloadProjectAgents').mockRejectedValueOnce(new Error('Refresh failed'));
+    try {
+      await openDialog();
+      await act(async () => { fireEvent.click(screen.getByTestId('turn-off-dispose')); });
+      expect(await screen.findByTestId('turn-off-error')).toHaveTextContent(
+        'Connection lost. Some helpers may already have been stopped or released.',
+      );
+      expect(reload).toHaveBeenCalledWith('p1', PROJECT, []);
+      expect(screen.getByTestId('turn-off-dispose')).toBeEnabled();
+    } finally {
+      reload.mockRestore();
+    }
   });
 
   it('reports a failure without closing', async () => {

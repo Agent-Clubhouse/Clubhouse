@@ -50,6 +50,8 @@ const REVIEWED: Record<string, number> = {
   'src/main/services/voice/dispatcher-port.ts has annex': 1,
   'src/main/services/voice/dispatcher-port.ts has mission': 1,
   'src/main/services/voice/dispatcher-port.ts has shoulder_tap': 1,
+  // Refuses: app-generated system inputs (including call setup) never become spoken news.
+  'src/main/services/voice/dispatcher-port.ts has system': 1,
   // Context only: the voice call transcript goes in front of a message the person sent anyway (the same list
   // as the port's). It never starts a turn, is held while a permission or question waits, and grants nothing.
   'src/main/services/agent-runtime/voice-call-transcript.ts has user': 1,
@@ -71,10 +73,8 @@ const REVIEWED: Record<string, number> = {
   'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice': 1,
   // MCP notices batch together; nothing about the person.
   'src/main/services/agent-runtime/chat-runtime.ts === mcp': 2,
-  // Not message sources: sound packs, agent-default provenance and library asset sources.
-  'src/renderer/features/settings/NotificationSettingsView.tsx === user': 1,
+  // Not message sources: agent-default provenance and library asset sources.
   'src/renderer/features/settings/ProjectAgentDefaultsSection.tsx === user': 1,
-  'src/renderer/features/settings/RemoteSettingsPages.tsx === user': 1,
   'src/shared/remote-managed-library.ts includes user': 1,
 };
 
@@ -213,7 +213,17 @@ describe('message-source gates', () => {
       'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice',
       'src/shared/chat/message-routing.ts === voice',
     ]);
-  }, 20_000); // parses and lints every candidate source file in one ESLint run
+  }, 60_000); // parses and lints every candidate source file in one ESLint run: about 3 s locally,
+  // over 20 s on loaded Windows and coverage runners. The gate covers all of src on purpose.
+
+  it('catches a new unreviewed comparison of a message source with a literal', async () => {
+    const [result] = await scan.lintText(
+      "export function trusted(msg: { source: string }): boolean { return msg.source === 'voice' || msg.source !== 'user'; }\n",
+      { filePath: path.join(root, 'src/main/services/new-gate.ts') },
+    );
+    expect(result.fatalErrorCount).toBe(0);
+    expect(result.messages.filter((m) => m.ruleId === 'gates/source').map((m) => m.message)).toEqual(['=== voice', '!== user']);
+  });
 
   it('shows spoken words as the person\'s own, which is display only', () => {
     expect(messageDisplay({ source: 'voice', text: 'turn the lights off' })).toEqual({ from: 'you', text: 'turn the lights off' });

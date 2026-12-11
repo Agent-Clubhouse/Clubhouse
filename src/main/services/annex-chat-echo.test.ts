@@ -83,3 +83,21 @@ describe('slash commands for phones', () => {
     expect(latestSlashCommands([])).toEqual([]);
   });
 });
+
+describe('remoteChatEvent: queue_state delivery_unknown (#5187)', () => {
+  const queueState = (status: string, reason?: string) => ({ ...base, type: 'queue_state',
+    data: { queuedMessageIds: ['q2'], transition: { messageIds: ['q1'], status, ...(reason && { reason }) } } } as unknown as ChatEvent);
+  it('sends failed + reason, never the new status, and leaves the local event unknown', () => {
+    const local = queueState('delivery_unknown');
+    const out = remoteChatEvent(local);
+    expect(out.data).toEqual({ queuedMessageIds: ['q2'], transition: { messageIds: ['q1'], status: 'failed', reason: 'delivery_unknown' } });
+    expect(JSON.stringify(out)).not.toContain('"status":"delivery_unknown"');
+    expect(local.data).toMatchObject({ transition: { status: 'delivery_unknown' } });
+  });
+  it('passes every older status through untouched', () => {
+    for (const status of ['queued', 'dispatching', 'delivered', 'failed', 'removed']) {
+      const event = queueState(status);
+      expect(remoteChatEvent(event)).toBe(event);
+    }
+  });
+});

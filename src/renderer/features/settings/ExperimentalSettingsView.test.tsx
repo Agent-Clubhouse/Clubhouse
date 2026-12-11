@@ -3,6 +3,11 @@ import { EXPERIMENTAL_FEATURES, ExperimentalSettingsView } from './ExperimentalS
 import { PREVIEW_ONLY_EXPERIMENTAL_FLAGS } from '../../../shared/types';
 import { SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 import { useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
+import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
+import { VOICE_GROUP_CALLS_FLAG } from '../../../shared/voice-group';
+
+// The key status section has its own tests; here it only has to be there.
+vi.mock('./VoiceKeySection', () => ({ VoiceKeySection: () => null }));
 
 const mockGetExperimentalSettings = vi.fn();
 const mockSaveExperimentalSettings = vi.fn();
@@ -29,6 +34,30 @@ describe('ExperimentalSettingsView', () => {
   it('lists only preview-only flags, so a new one has to join the gate or say why not', () => {
     const offered = EXPERIMENTAL_FEATURES.map((f) => f.id);
     expect([...offered].sort()).toEqual(PREVIEW_ONLY_EXPERIMENTAL_FLAGS.filter((id) => id !== 'copilotSdk').sort());
+  });
+
+  it('no longer offers voice, Azure Voice Live, paired-device calls or Antigravity: they left Experimental', async () => {
+    mockGetExperimentalSettings.mockResolvedValue({ [VOICE_DISPATCHER_FLAG]: true, voiceAzureLive: true, voiceRemoteCalls: true, antigravityProvider: true });
+    render(<ExperimentalSettingsView />);
+    await screen.findByRole('switch', { name: 'Goobers' });
+    for (const name of ['Voice with the Dispatcher', 'Azure Voice Live', 'Allow calls from paired devices', 'Antigravity CLI']) {
+      expect(screen.queryByRole('switch', { name })).toBeNull();
+    }
+  });
+
+  it.each([
+    ['missing', {}, false],
+    ['saved true', { [VOICE_DISPATCHER_FLAG]: true }, false],
+    ['saved false', { [VOICE_DISPATCHER_FLAG]: false }, true],
+  ])('Group voice calls keeps its switch; with voice %s it says whether voice is off', async (_name, voice, pointer) => {
+    mockGetExperimentalSettings.mockResolvedValue({ ...voice, [VOICE_GROUP_CALLS_FLAG]: true });
+    render(<ExperimentalSettingsView />);
+    const group = await screen.findByRole('switch', { name: 'Group voice calls' });
+    expect(group).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByTestId('voice-settings-pointer') !== null).toBe(pointer);
+    fireEvent.click(group);
+    await waitFor(() => expect(mockSaveExperimentalSettings).toHaveBeenCalledWith({ ...voice, [VOICE_GROUP_CALLS_FLAG]: false }));
+    await waitFor(() => expect(screen.queryByTestId('voice-settings-pointer')).toBeNull());
   });
 
   it('turns the Dispatcher debug view on and off at once, no restart (#3188)', async () => {

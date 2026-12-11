@@ -26,6 +26,7 @@ import { whenSessionCapturesSettled } from './session-capture-barrier';
 import { flushAllAgentConfigs } from './agent-config';
 import { groupProjectHost } from './group-project-host';
 import { restoreAll } from './config-pipeline';
+import { stopAnnexVoice } from './annex-voice-lifecycle';
 import { shutdownCompleted, shutdownStarted, shutdownStep } from '../telemetry/lifecycle';
 
 /** Past each driver's own close grace (Copilot: 5s to detach, then 5s to stop). */
@@ -34,6 +35,8 @@ const CHAT_STOP_TIMEOUT_MS = 10_000;
 const PTY_STOP_TIMEOUT_MS = 5_000;
 /** headlessManager.stopAll is bounded at 7s itself. */
 const HEADLESS_STOP_TIMEOUT_MS = 8_000;
+/** Paired-device voice calls: the broker bounds each cleanup step at 5 s. */
+const VOICE_STOP_TIMEOUT_MS = 8_000;
 const PERSIST_TIMEOUT_MS = 5_000;
 const RESTORE_TIMEOUT_MS = 5_000;
 const SPAWN_DRAIN_TIMEOUT_MS = 3_000;
@@ -78,6 +81,7 @@ const coordinator: ShutdownCoordinator = createShutdownCoordinator({
       task('pty_kill_all', 'kill PTY sessions', () => ptyManager.killAll(), PTY_STOP_TIMEOUT_MS),
       task('chat_stop', 'stop chat sessions', stopAllChatAgents, CHAT_STOP_TIMEOUT_MS),
       task('headless_stop', 'stop headless runs', () => headlessManager.stopAll(), HEADLESS_STOP_TIMEOUT_MS),
+      task('voice_stop', 'end paired-device voice calls', stopAnnexVoice, VOICE_STOP_TIMEOUT_MS),
     ],
     persist: [
       // Session ids first: they are config writes the flush below must include.

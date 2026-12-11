@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
-import { DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './DispatcherRow';
+import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './DispatcherRow';
+import type { InspectorControllerHelper } from '../../../shared/dispatcher-inspector';
+import { useDispatcherDebugStore } from '../../features/dispatcher/dispatcherDebug';
 import type { DispatcherHelperSummary } from '../../../shared/helper-ownership';
 import type { RemoteDispatcherPresence } from '../../../shared/dispatcher-presence';
 import { useAgentStore } from '../../stores/agentStore';
@@ -50,6 +52,19 @@ describe('the Dispatcher\'s row status (#3220)', () => {
 });
 
 describe('the debug controller row (#3220)', () => {
+  it('hides disposed helpers in sidebar and preview snapshots while keeping live helpers', () => {
+    const live: InspectorControllerHelper = { agentId: 'live', name: 'Live helper', status: 'sleeping', provider: 'codex-cli', model: null, effort: null, createdAt: '2026-12-08T00:00:00Z', startedAt: null };
+    const disposed = { ...live, agentId: 'disposed', name: 'Disposed helper', disposedAt: '2026-12-08T01:00:00Z' };
+    const helpers = [live, disposed];
+    render(<DispatcherDebugChildRows helpers={helpers} scribes={[]} activeTarget={null} onSelect={() => {}} />);
+    expect(screen.getByTestId('dispatcher-debug-helper-live')).toBeTruthy();
+    expect(screen.queryByTestId('dispatcher-debug-helper-disposed')).toBeNull();
+    useDispatcherDebugStore.getState().setOn(true);
+    useDispatcherDebugStore.getState().setHelpersAndScribes({ helpers, scribes: [] });
+    expect(useDispatcherDebugStore.getState().helpers).toEqual([live]);
+    expect(helpers).toHaveLength(2);
+    useDispatcherDebugStore.getState().setOn(false);
+  });
   beforeEach(() => useChatStore.setState({ agents: {} } as never));
 
   it('shows Sleeping when the controller is asleep, whatever the chat is doing', () => {
@@ -98,13 +113,7 @@ describe('the controller and remote rows\' avatars', () => {
   });
 });
 
-describe('the Dispatcher row on another computer (#3607)', () => {
-  it('is named with the full alias and offline state, though the label is short', () => {
-    render(<DispatcherRow agent={chat()} detailed={between} active={false} onSelect={() => {}} machine="Studio-Mac-Pr…" machineName="Studio-Mac-Pro-Upstairs-2" offline />);
-    expect(screen.getByRole('treeitem', { name: 'Dispatcher on Studio-Mac-Pro-Upstairs-2, offline' })).toBeTruthy();
-    expect(screen.getByTestId('agent-row-machine').textContent).toBe('Studio-Mac-Pr…');
-  });
-
+describe('the Dispatcher row on this computer', () => {
   it('keeps the plain name on this computer', () => {
     render(<DispatcherRow agent={chat()} detailed={between} active={false} onSelect={() => {}} />);
     expect(screen.getByRole('treeitem', { name: 'Dispatcher' })).toBeTruthy();

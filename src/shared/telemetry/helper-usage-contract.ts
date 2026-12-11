@@ -115,6 +115,8 @@ export interface DecisionScore {
 
 export interface DecisionCandidate {
   provider: string;
+  /** The plan-limit pool inside the provider, when it reports more than one (#5689). Local only: no telemetry attribute carries it. */
+  pool?: string;
   /** Registered and asked about, whether or not it could run this start. */
   eligible: boolean;
   excluded?: HelperRoutingSkip;

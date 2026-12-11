@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { ExplorerTab, SettingsSubPage } from '../../shared/types';
+import { guarded } from './navigationGuard';
 import { rendererLog } from '../plugins/renderer-logger';
 import { usePluginStore } from '../plugins/plugin-store';
 import { migrateRetiredExplorerTab } from '../plugins/retired-plugins';
@@ -81,11 +82,10 @@ export const useUIStore = create<UIState>((set, get) => ({
   activeHostId: loadActiveHost(),
   dispatcherOpen: false,
 
-  setDispatcherOpen: (open) => {
-    if (get().dispatcherOpen !== open) set({ dispatcherOpen: open });
-  },
+  // The Dispatcher's view and a host switch replace the pane, so opening or switching asks first (#4509).
+  setDispatcherOpen: (open) => guarded(() => set({ dispatcherOpen: open }), () => get().dispatcherOpen === open),
 
-  setActiveHost: (id) => {
+  setActiveHost: (id) => guarded(() => {
     set({ activeHostId: id });
     try {
       if (id) {
@@ -98,19 +98,27 @@ export const useUIStore = create<UIState>((set, get) => ({
         meta: { key: ACTIVE_HOST_KEY, error: err instanceof Error ? err.message : String(err) },
       });
     }
-  },
+  }, () => get().activeHostId === id),
 
+  // Leaving the Agents tab unmounts the agent settings pane, so the actions
+  // that change tabs ask first when it holds unsaved edits (#4509). Staying on
+  // the current tab never asks.
   setExplorerTab: (requestedTab, projectId?) => {
     const tab = resolveExplorerTab(requestedTab);
-    set({ explorerTab: tab });
-    if (projectId && tab !== 'settings' && tab !== 'help') {
-      set((s) => ({ projectExplorerTab: { ...s.projectExplorerTab, [projectId]: tab } }));
-    }
+    const change = () => {
+      set({ explorerTab: tab });
+      if (projectId && tab !== 'settings' && tab !== 'help') {
+        set((s) => ({ projectExplorerTab: { ...s.projectExplorerTab, [projectId]: tab } }));
+      }
+    };
+    guarded(change, () => get().explorerTab === tab);
   },
 
   restoreProjectView: (projectId) => {
     const saved = get().projectExplorerTab[projectId];
-    set({ explorerTab: saved ? resolveExplorerTab(saved) : 'agents' });
+    const tab = saved ? resolveExplorerTab(saved) : 'agents';
+    const change = () => set({ explorerTab: tab });
+    guarded(change, () => get().explorerTab === tab);
   },
   // A focus target belongs to the page it was opened for; moving on drops it.
   setSettingsSubPage: (page) => set({ settingsSubPage: page, settingsFocus: null }),
@@ -119,7 +127,7 @@ export const useUIStore = create<UIState>((set, get) => ({
     settingsSubPage: context === 'app' ? 'orchestrators' : 'project',
     settingsFocus: null,
   }),
-  toggleSettings: () => {
+  toggleSettings: () => guarded(() => {
     const { explorerTab, previousExplorerTab } = get();
     if (explorerTab !== 'settings') {
       // Re-enter settings on the last-viewed section/context (kept in store for the session)
@@ -128,8 +136,8 @@ export const useUIStore = create<UIState>((set, get) => ({
     } else {
       set({ explorerTab: previousExplorerTab || 'agents', previousExplorerTab: null });
     }
-  },
-  openProjectSettings: (projectId) => {
+  }),
+  openProjectSettings: (projectId) => guarded(() => {
     const { explorerTab, previousExplorerTab } = get();
     set({
       previousExplorerTab: explorerTab !== 'settings' ? explorerTab : previousExplorerTab,
@@ -137,25 +145,25 @@ export const useUIStore = create<UIState>((set, get) => ({
       settingsContext: projectId,
       settingsSubPage: 'project',
     });
-  },
-  toggleHelp: () => {
+  }),
+  toggleHelp: () => guarded(() => {
     const { explorerTab, previousExplorerTab } = get();
     if (explorerTab !== 'help') {
       set({ previousExplorerTab: explorerTab, explorerTab: 'help', helpSectionId: 'general', helpTopicId: null, helpSearchQuery: '' });
     } else {
       set({ explorerTab: previousExplorerTab || 'agents', previousExplorerTab: null });
     }
-  },
+  }),
   setHelpSection: (id) => set({ helpSectionId: id, helpTopicId: null }),
   setHelpTopic: (id) => set({ helpTopicId: id }),
   setHelpSearchQuery: (query) => set({ helpSearchQuery: query }),
-  openAbout: () => {
+  openAbout: () => guarded(() => {
     const { explorerTab } = get();
     set({ previousExplorerTab: explorerTab, explorerTab: 'settings', settingsSubPage: 'about', settingsContext: 'app' });
-  },
+  }),
   settingsFocus: null,
   setSettingsFocus: (focus) => set({ settingsFocus: focus }),
-  openRuntimeSettings: (providerId) => {
+  openRuntimeSettings: (providerId) => guarded(() => {
     const { explorerTab, previousExplorerTab } = get();
     set({
       previousExplorerTab: explorerTab !== 'settings' ? explorerTab : previousExplorerTab,
@@ -164,7 +172,7 @@ export const useUIStore = create<UIState>((set, get) => ({
       settingsSubPage: 'orchestrators',
       settingsFocus: `runtime:${providerId}`,
     });
-  },
+  }),
   openPluginSettings: (pluginId) => {
     set({ pluginSettingsId: pluginId, settingsSubPage: 'plugin-detail' });
   },

@@ -32,17 +32,37 @@ vi.mock('../../util/shell', () => ({
   getShellEnvironment: vi.fn(() => h.env),
   readLoginShellEnvironmentUncached: vi.fn(async () => h.fresh),
 }));
+vi.mock('./dispatcher-port', () => ({
+  createDispatcherPort: () => ({
+    available: () => true,
+    displayName: () => 'Navi',
+    personality: () => ({ preset: 'friendly', text: '' }),
+    waitingOnPerson: () => null,
+    onDispatcherEvent: () => () => undefined,
+    sendVoiceMessage: vi.fn(async () => ({ kind: 'sent', messageId: 'm1' })),
+    sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
+    addVoiceNote: vi.fn(async () => undefined),
+    turnCarries: () => false,
+    turnIsNews: () => false,
+  }),
+}));
 
 import { ipcMain } from 'electron';
 import { appLog } from '../log-service';
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { IPC } from '../../../shared/ipc-channels';
-import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
 import { registerVoiceHandlers } from '../../ipc/voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from '../../ipc/__test-utils__/mock-host-event';
 import { getSettingsForRenderer, getStoredSettings, saveSettings } from '../experimental-settings';
 import { resetAllSettingsStoresForTests } from '../settings-store';
+import { _setAzureCliEnvForTesting, _setAzureCliExecForTesting, _setAzureCliResolverForTesting } from '../../util/azure-cli-token';
 import { _resetVoiceKeyForTesting, resolveVoiceKey } from './voice-credentials';
+import { _resetAzureSignInStatusForTesting } from './voice-backends';
+import { _resetVoiceSettingsForTesting } from './voice-settings';
+import { _resetVoiceDisclosureForTesting } from './disclosure';
+import { _resetVoiceDataPortsForTesting } from './voice-data-port';
+import { _resetVoiceOwnerForTesting } from '../../ipc/voice-handlers';
 
 const MARK = 'LEAKSENTINEL';
 const ENV_KEY = `sk-test-${MARK}-environment-33333333333`;
@@ -99,6 +119,14 @@ beforeEach(async () => {
   vi.mocked(appLog).mockClear();
   resetAllSettingsStoresForTests();
   _resetVoiceKeyForTesting();
+  _resetVoiceSettingsForTesting();
+  _resetVoiceDisclosureForTesting();
+  _resetAzureSignInStatusForTesting();
+  _resetVoiceDataPortsForTesting();
+  _resetVoiceOwnerForTesting();
+  _setAzureCliExecForTesting(undefined);
+  _setAzureCliResolverForTesting(undefined);
+  _setAzureCliEnvForTesting(undefined);
   installTestHostEntryUrl();
   handlers.clear();
   vi.mocked(ipcMain.handle).mockImplementation(((channel: string, handler: Handler) => { handlers.set(channel, handler); }) as never);
@@ -141,14 +169,68 @@ describe('a key in the environment', () => {
 });
 
 describe('the IPC surface', () => {
-  it('has the two status channels, the session start and stop, the disclosure pair, prepare, usage, microphone status, the settings pair and the sample pair, and no other voice channel', () => {
+  it('has only the reviewed voice channels and no channel taking or returning a key or token', () => {
     expect([...handlers.keys()].filter((c) => c.startsWith('voice:')).sort()).toEqual(
       [
-        IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS, IPC.VOICE.START_SESSION, IPC.VOICE.STOP_SESSION,
-        IPC.VOICE.GET_DISCLOSURE, IPC.VOICE.ACCEPT_DISCLOSURE, IPC.VOICE.PREPARE, IPC.VOICE.GET_USAGE, IPC.VOICE.MIC_STATUS,
-        IPC.VOICE.GET_SETTINGS, IPC.VOICE.SAVE_CHOICE, IPC.VOICE.PLAY_SAMPLE, IPC.VOICE.STOP_SAMPLE,
+        IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS, IPC.VOICE.START_SESSION, IPC.VOICE.STOP_SESSION, IPC.VOICE.PLAYBACK_DRAINED,
+        IPC.VOICE.GET_DISCLOSURE, IPC.VOICE.GET_DISCLOSURE_PROMPT, IPC.VOICE.ACCEPT_DISCLOSURE,
+        IPC.VOICE.PREPARE, IPC.VOICE.GET_USAGE, IPC.VOICE.MIC_STATUS,
+        IPC.VOICE.GET_SETTINGS, IPC.VOICE.SAVE_CHOICE, IPC.VOICE.SAVE_AZURE_CONFIG,
+        IPC.VOICE.DATA_PORT_OPEN, IPC.VOICE.DATA_PORT_FRAME, IPC.VOICE.DATA_PORT_ACK, IPC.VOICE.DATA_PORT_CLOSE,
+        IPC.VOICE.PLAY_SAMPLE, IPC.VOICE.STOP_SAMPLE,
       ].sort(),
     );
+  });
+
+  it('never leaks an Azure Entra token into IPC, files, consent records, settings or logs (including failing az stderr and call start)', async () => {
+    const FAKE_ENTRA_TOKEN = `eyJ0eXAiOiJKV1Qi.${MARK}-entra-bearer-5555555555.c2ln`;
+    const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_ENTRA_TOKEN }));
+    _setAzureCliExecForTesting(execSpy);
+    await saveSettings({ [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true });
+    const configured = await call(IPC.VOICE.SAVE_AZURE_CONFIG, { endpoint: 'https://sample-foundry.services.ai.azure.com' });
+    expectNoKey(configured, 'save azure config IPC answer');
+    const chosen = await call(IPC.VOICE.SAVE_CHOICE, { provider: 'azure-voice-live', voice: 'en-US-Harper:MAI-Voice-2-Flash' });
+    expectNoKey(chosen, 'save choice IPC answer');
+    const checked = await call(IPC.VOICE.CHECK_KEY_AGAIN);
+    expectNoKey(checked, 'check key again IPC answer');
+    // Assert the fake az runner ACTUALLY executed!
+    expect(execSpy).toHaveBeenCalledTimes(1);
+
+    const prompt = await call(IPC.VOICE.GET_DISCLOSURE_PROMPT) as Record<string, unknown>;
+    expectNoKey(prompt, 'disclosure prompt IPC answer');
+    await call(IPC.VOICE.ACCEPT_DISCLOSURE, {
+      provider: prompt.provider,
+      version: prompt.version,
+      noticeHash: prompt.noticeHash,
+      intendedHost: prompt.intendedHost,
+      session: prompt.session,
+    });
+    const settings = await call(IPC.VOICE.GET_SETTINGS);
+    expectNoKey(settings, 'get settings IPC answer');
+
+    // Failing az with stderr carrying the token sentinel must also leak nothing (during check AND during call start).
+    const failingExec = vi.fn(async () => {
+      throw Object.assign(new Error(`az failed: ${FAKE_ENTRA_TOKEN}`), { stderr: `ERROR: bearer ${FAKE_ENTRA_TOKEN}` });
+    });
+    _setAzureCliExecForTesting(failingExec);
+    const failedCheck = await call(IPC.VOICE.CHECK_KEY_AGAIN);
+    expectNoKey(failedCheck, 'failed check key again IPC answer');
+    expect(failingExec).toHaveBeenCalledTimes(1);
+
+    // Call start path with failing az (prepares per-call data port, reaches Azure credential step, runs az once, fails closed without leaking).
+    failingExec.mockClear();
+    const prepared = await call(IPC.VOICE.PREPARE) as { ok: boolean; dataChannel?: { portId: string } };
+    expect(prepared.ok).toBe(true);
+    expect(prepared.dataChannel?.portId).toBeDefined();
+    const startResult = await call(IPC.VOICE.START_SESSION, {
+      transport: 'webrtc',
+      offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n',
+      dataPortId: prepared.dataChannel!.portId,
+    });
+    expect(failingExec).toHaveBeenCalledTimes(1);
+    expectNoKey(startResult, 'start session IPC answer');
+    expect(startResult).toMatchObject({ ok: false, code: 'no_key' });
+    expectNowhere();
   });
 
   it('the settings state carries whether the key was found and the variable name, never the key', async () => {
@@ -171,7 +253,8 @@ describe('with the flag off', () => {
   it('answers missing without reading the environment', async () => {
     h.env = { OPENAI_API_KEY: ENV_KEY };
     h.fresh = { OPENAI_API_KEY: ENV_KEY };
-    await saveSettings({});
+    // Voice is on unless saved off since v1.0, so off means a saved false.
+    await saveSettings({ [VOICE_DISPATCHER_FLAG]: false });
     vi.mocked(getShellEnvironment).mockClear();
     vi.mocked(readLoginShellEnvironmentUncached).mockClear();
     expect(await call(IPC.VOICE.GET_KEY_STATUS)).toEqual({ enabled: false, key: 'missing', keySource: SOURCE });

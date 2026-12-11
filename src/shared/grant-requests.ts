@@ -37,6 +37,8 @@ export interface GrantRequest {
   toolName?: string;
   /** Main-owned metadata, omitted by device/event projections and never accepted from wire claims. */
   readonly callerContext?: RemoteGrantCallerContext;
+  /** Main-owned: the call came from an agent on another computer. `agentId` is then the local recipient, and `agentName` the caller's address. Omitted by device projections. */
+  readonly remoteCaller?: { readonly machine: string };
   /** `call`: the call's arguments, in full: Allow covers exactly these. The plain-words line, then the arguments. */
   details?: string;
   /** `call`: the plain-words line a tool gives for the call (#3068), also at the top of `details`. */
@@ -58,6 +60,8 @@ export interface GrantRequest {
   remoteProjectManagement?: true;
   /** Held Browser call, with its complete expression and exact page context. */
   browserEvaluateReview?: BrowserEvaluateReview;
+  /** Main-owned: another computer offers this computer one file (#5167). Accept saves it; Decline refuses it. */
+  fileOfferReview?: FileOfferReview;
   createdAt: string;
   expiresAt: string;
 }
@@ -81,6 +85,54 @@ export interface BrowserEvaluateReview {
   /** CDP's unique context identity cannot be reused after navigation/process swap. */
   uniqueContextId: string;
   expression: string;
+}
+
+/** The tool name an incoming file offer is recorded under (#5167). Not an MCP tool: no agent can call it. */
+export const FILE_OFFER_TOOL = 'file_offer.receive';
+
+/** An incoming file offer waiting in Needs you (#5167). Built by this computer from its own verified offer record. */
+export interface FileOfferReview {
+  /** The offer's id in File offers. */
+  offerId: string;
+  /** The sending computer's fingerprint and its name here. */
+  machine: string;
+  machineName: string;
+  /** Who sent it on that computer, and what it was. */
+  sender: { actor: 'human' | 'agent' | 'dispatcher'; name: string };
+  /** The sender's metadata; this computer verifies the bytes before saving. */
+  file: { name: string; size: number; reportedType: string };
+  /** When the offer itself expires (ISO), which can be before the request would. */
+  offerExpiresAt: string;
+}
+
+/** How an answered file offer ended (#5167). */
+export interface FileOfferOutcome {
+  offerId: string;
+  /** The Needs you request that was answered; absent when the answer came from File offers. */
+  requestId?: string;
+  state: 'received' | 'declined' | 'failed';
+  /** Where the answer came from: this computer, or a device that controls it. */
+  answeredOn: 'this_computer' | 'device';
+  machine: string;
+  machineName: string;
+  fileName: string;
+  /** `received`: the name it was saved under, which can differ when a file of that name already existed. */
+  savedAs?: string;
+  /** `received` from a device: saved in the receiving computer's Downloads folder. */
+  folder?: 'downloads' | 'chosen';
+  /** `failed`: a bounded reason code, never a path or native error. */
+  reason?: import('./handoff-artifacts').ArtifactFailureCode;
+  /** ISO time it ended. */
+  at: string;
+}
+
+/** Bytes in the words Needs you uses. */
+export function formatFileOfferSize(size: number): string {
+  if (size < 1024) return `${size} ${size === 1 ? 'byte' : 'bytes'}`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = size / 1024, unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} ${units[unit]}`;
 }
 
 export const BROWSER_EVALUATE_APPROVAL_TTL_MS = 60_000;
@@ -120,7 +172,12 @@ export function grantRequestActionLabels(request: Pick<GrantRequest, 'actions'>)
 }
 
 /** The request's line in Needs you, on the desktop and on a phone (#3205). */
-export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actions' | 'toolName' | 'where' | 'update' | 'deleteReview' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview'>): string {
+export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actions' | 'toolName' | 'where' | 'update' | 'deleteReview' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview'> & { fileOfferReview?: FileOfferReview }): string {
+  if (request.fileOfferReview) {
+    const { machineName, sender, file } = request.fileOfferReview;
+    const who = sender.actor === 'human' ? machineName : `${sender.actor === 'dispatcher' ? 'The Dispatcher' : `Agent ${sender.name}`} on ${machineName}`;
+    return `${who} offers the file "${file.name}" (${formatFileOfferSize(file.size)}).`;
+  }
   if (request.browserEvaluateReview) return `Wants to evaluate JavaScript in browser widget "${request.browserEvaluateReview.widgetId}".`;
   if (request.update) return `Update Clubhouse to ${request.update.version}`;
   if (request.remoteCreateReview) return `${request.remoteCreateReview.machineName} asks to create the group project "${request.remoteCreateReview.name}" on this computer.`;
@@ -136,7 +193,8 @@ export function describeGrantRequest(request: Pick<GrantRequest, 'kind' | 'actio
 }
 
 /** What Allow does, shown under the request. */
-export function grantRequestAllowEffect(request: Pick<GrantRequest, 'kind' | 'update' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview'>): string {
+export function grantRequestAllowEffect(request: Pick<GrantRequest, 'kind' | 'update' | 'remoteCreateReview' | 'remoteProjectManagement' | 'browserEvaluateReview'> & { fileOfferReview?: FileOfferReview }): string {
+  if (request.fileOfferReview) return 'Accept receives the file, checks it, and saves it on this computer: in a folder you choose here, or in Downloads when you accept from another device. Decline refuses it.';
   if (request.browserEvaluateReview) return 'Allow runs this waiting expression once on the reviewed page. This request expires after one minute; permissions stay as they are.';
   if (request.remoteCreateReview) return 'Allow creates this group project once, hosted on this computer. Decline creates nothing.';
   if (request.remoteProjectManagement) return 'Allow permits these reviewed project changes once when the requesting device retries. Permissions stay as they are.';

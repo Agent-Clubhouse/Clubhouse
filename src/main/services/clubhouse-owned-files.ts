@@ -340,7 +340,8 @@ function holdsClubhouseFile(line: string): boolean {
  * git fails: callers must not read that as a clean worktree.
  */
 export async function uncommittedPorcelain(cwd: string): Promise<string[]> {
-  const lines = porcelainLines(await git(['status', '--porcelain'], cwd));
+  // Explicit, so a `status.showUntrackedFiles=no` setting can't hide files and read as clean.
+  const lines = porcelainLines(await git(['status', '--porcelain', '--untracked-files=normal'], cwd));
   const expanded: string[] = [];
   for (const line of lines) {
     if (holdsClubhouseFile(line)) {

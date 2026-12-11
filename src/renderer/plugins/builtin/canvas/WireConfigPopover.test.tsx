@@ -206,7 +206,20 @@ describe('WireConfigPopover', () => {
     expect(window.clubhouse.mcpBinding.getConnectionGrants).not.toHaveBeenCalled();
     fireEvent.click(getByRole('switch', { name: 'Post Bulletin' }));
     fireEvent.click(getByTestId('wire-permissions-save'));
-    await waitFor(() => expect(setDisabledTools).toHaveBeenCalledWith('agent-1', 'group', ['broadcast', 'future_tool', 'post_bulletin']));
+    await waitFor(() => expect(setDisabledTools).toHaveBeenCalledWith('agent-1', 'group', ['broadcast', 'future_tool', 'post_bulletin'], { turnOn: [] }));
+  });
+
+  it('names as turned on only what was off when the dialog opened', async () => {
+    const group: McpBindingEntry = { agentId: 'agent-1', targetId: 'group', targetKind: 'group-project', label: 'Group', disabledTools: ['post_bulletin'] };
+    const setDisabledTools = vi.fn(async () => {});
+    useMcpBindingStore.setState({ bindings: [group], setDisabledTools });
+    const { getByTestId, getByRole } = render(<WireConfigPopover binding={group} x={100} y={200} onClose={vi.fn()} />);
+    fireEvent.click(getByTestId('wire-permissions-button'));
+    // Turned off elsewhere while the dialog is open: the dialog never showed it off.
+    act(() => { useMcpBindingStore.setState({ bindings: [{ ...group, disabledTools: ['post_bulletin', 'read_topic'] }] }); });
+    fireEvent.click(getByRole('switch', { name: 'Post Bulletin' }));
+    fireEvent.click(getByTestId('wire-permissions-save'));
+    await waitFor(() => expect(setDisabledTools).toHaveBeenCalledWith('agent-1', 'group', [], { turnOn: ['post_bulletin'] }));
   });
 
   it('turning two-way on gives the new reverse direction the new-connection default (#2969)', async () => {

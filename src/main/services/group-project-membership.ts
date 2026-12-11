@@ -29,7 +29,7 @@ import { knownGroupProjectTools } from '../../shared/group-project-permissions';
 
 import type { WriteAuthor } from '../../shared/group-project-network';
 import type {
-  AutoJoinPreview, GroupProject, GroupProjectMembershipOptions, GroupProjectScope, GroupProjectMemberKind, GroupProjectMembership, GroupProjectMembershipView, GroupProjectMemberView, ResolvedGroupProjectMember,
+  AutoJoinPreview, GroupProject, GroupProjectDeliveryMember, GroupProjectMembershipOptions, GroupProjectScope, GroupProjectMemberKind, GroupProjectMembership, GroupProjectMembershipView, GroupProjectMemberView, ResolvedGroupProjectMember,
 } from '../../shared/group-project-types';
 import { GroupProjectHostError, groupProjectHost, requireExactLeavingReview } from './group-project-host';
 import * as projectStore from './project-store';
@@ -231,7 +231,7 @@ export function resolveMembership(
       const run = quick.get(entry.address);
       if (!run || (entry.runId && entry.runId !== run.runId)) continue;
       members.set(run.id, {
-        agentId: run.id, name: quickMemberName(run.name, run.id), kind: 'quick', via: 'explicit',
+        agentId: run.id, name: quickMemberName(run.name, run.id), kind: 'quick', via: 'explicit', runId: run.runId,
         ...(run.projectId && { projectId: run.projectId, projectName: run.projectName }),
       });
       continue;
@@ -282,12 +282,14 @@ function localMembers(snapshot: Snapshot): ResolvedGroupProjectMember[] {
     || groupProjectHost.localAgentId(snapshot.gp, member.agentId) !== null);
 }
 
-function memberBinding(gp: GroupProject, m: GroupProjectMembership, member: ResolvedGroupProjectMember): PersistedBinding {
+/** `waiting`: on a copy, the tools turned off by changes its record may not show yet. */
+function memberBinding(gp: GroupProject, m: GroupProjectMembership, member: ResolvedGroupProjectMember, waiting: readonly string[]): PersistedBinding {
   const key = memberPolicyKey(gp, member.agentId);
   const own = m.disabledTools?.[key];
   const fallback = gp.metadata?.defaultDisabledTools;
-  const disabledTools = Array.isArray(own) ? own
+  const recorded = Array.isArray(own) ? own
     : Array.isArray(fallback) && fallback.every((t) => typeof t === 'string') ? fallback as string[] : undefined;
+  const disabledTools = waiting.length > 0 ? [...new Set([...(recorded ?? []), ...waiting])] : recorded;
   const instructions = m.instructions?.[key];
   return {
     agentId: member.agentId,
@@ -300,6 +302,107 @@ function memberBinding(gp: GroupProject, m: GroupProjectMembership, member: Reso
     ...(disabledTools && disabledTools.length > 0 && { disabledTools: knownGroupProjectTools(disabledTools) }),
     ...(instructions && Object.keys(instructions).length > 0 && { instructions: { ...instructions } }),
   };
+}
+
+/**
+ * On a copy, what is off for a member beyond the host's record: changes the
+ * record may not show yet, and what is kept off here. Nothing on the host.
+ */
+async function toolsOffHere(gp: GroupProject, agentId: string): Promise<string[]> {
+  return isReplica(gp) ? groupProjectHost.localDisabledTools(gp.id, memberPolicyKey(gp, agentId)) : [];
+}
+
+/** Members whose saved changes couldn't be read when their binding was last built. */
+const unreadMembers = new Set<string>();
+
+async function toolsOffForBinding(gp: GroupProject, agentId: string): Promise<string[]> {
+  const key = `${gp.id}\n${agentId}`;
+  try {
+    const off = await toolsOffHere(gp, agentId);
+    unreadMembers.delete(key);
+    return off;
+  } catch {
+    // telemetry-exempt: the hold on the new binding turns every tool off and logs why
+    unreadMembers.add(key);
+    return [];
+  }
+}
+
+/**
+ * What stays off for a copy's member besides its record's list. Rejects when
+ * the copy's record or saved changes can't be read. Nothing on the host.
+ */
+export async function memberToolsOffHere(groupProjectId: string, agentId: string): Promise<string[]> {
+  const gp = await groupProjectHost.get(groupProjectId);
+  if (!gp || !isReplica(gp)) return [];
+  await groupProjectHost.getMembership(gp.id);
+  return knownGroupProjectTools(await toolsOffHere(gp, agentId));
+}
+
+/** Whether the id names a group project here, held or copied. */
+export async function isGroupProject(id: string): Promise<boolean> {
+  return !!await groupProjectHost.get(id);
+}
+
+/** Whether this computer holds a copy of the group project, not the group project. */
+export async function isGroupProjectCopy(groupProjectId: string): Promise<boolean> {
+  const gp = await groupProjectHost.get(groupProjectId);
+  return !!gp && isReplica(gp);
+}
+
+/** A member's switch changes the host of a copy hasn't confirmed, as saved here. */
+export async function unconfirmedMemberSwitches(groupProjectId: string, agentId: string): Promise<{ waiting: string[]; unconfirmed: string[] }> {
+  const gp = await requireGroupProject(groupProjectId);
+  return groupProjectHost.unansweredSwitchChanges(gp.id, memberPolicyKey(gp, agentId));
+}
+
+/** For a copy: whether its host applies per-member tool changes; null when it can't be asked now. */
+export const copyHostTakesSwitches = (groupProjectId: string): Promise<boolean | null> => groupProjectHost.hostTakesMemberTools(groupProjectId);
+
+/**
+ * What the record turns off for a member, on the host or a copy. Only the
+ * member's own entry, unlike a new binding: the group project's defaults are
+ * what a binding starts with, and a change to them alone leaves existing members
+ * as they are. A copy whose record can't be read rejects; the host keeps its
+ * bindings as they are, as before.
+ */
+export async function recordedMemberToolsOff(groupProjectId: string, agentId: string): Promise<string[]> {
+  const gp = await groupProjectHost.get(groupProjectId);
+  if (!gp) return [];
+  let membership: GroupProjectMembership;
+  try {
+    membership = await groupProjectHost.getMembership(gp.id);
+  } catch (err) {
+    if (isReplica(gp)) throw err;
+    // telemetry-exempt: the host's unreadable record is reported where membership is read
+    return [];
+  }
+  const own = membership.disabledTools?.[memberPolicyKey(gp, agentId)];
+  return Array.isArray(own) ? knownGroupProjectTools(own) : [];
+}
+
+/** How a copy's turned-off tools reach live bindings; registered by connection-grants, which writes the switches. */
+interface CopyToolsHold {
+  /** Turn off what the record and waiting changes say, on every binding or one group project's. */
+  hold(groupProjectId?: string): void;
+  /** Turn every tool off on one binding, at once, until its saved state reads again. */
+  holdAll(agentId: string, groupProjectId: string): void;
+}
+let copyTools: CopyToolsHold = { hold: () => {}, holdAll: () => {} };
+export function setCopyToolsHold(hold: CopyToolsHold): void {
+  copyTools = hold;
+}
+const holdCopyTools = (groupProjectId?: string): void => copyTools.hold(groupProjectId);
+
+const seenBindings = new WeakSet<object>();
+/** A new group project binding, however it was made, gets the copy's turned-off tools. */
+function holdNewBindings(agentId: string): void {
+  for (const binding of bindingManager.getBindingsForAgent(agentId)) {
+    if (binding.targetKind !== 'group-project' || seenBindings.has(binding)) continue;
+    seenBindings.add(binding);
+    if (unreadMembers.has(`${binding.targetId}\n${agentId}`)) copyTools.holdAll(agentId, binding.targetId);
+    holdCopyTools(binding.targetId);
+  }
 }
 
 // ── State ───────────────────────────────────────────────────────────────────
@@ -341,6 +444,7 @@ export function onMembershipChanged(listener: (groupProjectId: string) => void):
 }
 
 function notify(groupProjectId: string): void {
+  groupProjectHost.notifyMembershipInventoryChanged(groupProjectId);
   for (const fn of [...listeners]) {
     try { fn(groupProjectId); } catch (err) {
       // telemetry-exempt: one listener failing must not stop the others; logged
@@ -376,7 +480,7 @@ export const membershipBindingSource: PersistedBindingSource = {
     const bindings: PersistedBinding[] = [];
     const unverified: Array<{ agentId: string; targetId: string }> = [];
     for (const s of snapshots) {
-      bindings.push(...localMembers(s).map((member) => memberBinding(s.gp, s.membership, member)));
+      for (const member of localMembers(s)) bindings.push(memberBinding(s.gp, s.membership, member, await toolsOffForBinding(s.gp, member.agentId)));
       unverified.push(...s.resolution.unverified.map((agentId) => ({ agentId, targetId: s.gp.id })));
     }
     // The first rebuild is the baseline: later changes are announced as joins and leaves.
@@ -384,16 +488,24 @@ export const membershipBindingSource: PersistedBindingSource = {
     return { bindings, unverified };
   },
   afterRebuild(complete) {
+    // A rebuild keeps an existing binding's switches.
+    holdCopyTools();
     if (!complete || migrated) return;
     migrated = true;
-    void migrateLegacyGroupProjects().then(() => { migrationDeferred = null; }, async (err) => {
+    const run = migrateLegacyGroupProjects().then(() => { migrationDeferred = null; }, async (err) => {
       // telemetry-exempt: legacy group projects stay on their wires and the next rebuild retries; logged
       migrated = false;
       migrationDeferred = await canvasProblemSummary();
       appLog('core:group-project', 'warn', 'Group project membership migration deferred: a Canvas store could not be read completely', { meta: { error: err instanceof Error ? err.message : String(err) } });
     });
+    // A failed run allows a retry while its handler is still finishing, so keep both.
+    // This also marks a throw from that handler as handled. Ends in nothing, so no run's result is retained.
+    migrationRuns = Promise.allSettled([migrationRuns, run]).then((): undefined => undefined);
   },
 };
+
+/** Every migration started so far, so a test can wait for their writes. */
+let migrationRuns: Promise<unknown> = Promise.resolve();
 
 /**
  * Give every group project without a record one: a new project group auto-joins; one
@@ -547,8 +659,10 @@ export async function reconcileMembership(onlyId?: string): Promise<void> {
     for (const member of s.resolution.members) {
       if (!isReplica(s.gp) && groupProjectHost.localAgentId(s.gp, member.agentId) === null) continue;
       if (before.has(member.agentId)) continue;
+      // Read before the authority check, which nothing may separate from the claim.
+      const waiting = isReplica(s.gp) ? await toolsOffForBinding(s.gp, member.agentId) : [];
       assertGroupWriteCurrent(s.gp.id);
-      const binding = memberBinding(s.gp, s.membership, member);
+      const binding = memberBinding(s.gp, s.membership, member, waiting);
       beforeGroupWriteEffect(s.gp.id, 'binding');
       const creation = currentGroupWriteScope(s.gp.id)?.creation;
       // A synchronous observer can revoke authority during the claim, before
@@ -586,6 +700,7 @@ export async function reconcileMembership(onlyId?: string): Promise<void> {
     changed.add(gpId);
   }
   listed = next;
+  holdCopyTools(onlyId);
   for (const gpId of changed) if (!deferGroupCreationNotification(gpId, () => notify(gpId))) notify(gpId);
 }
 
@@ -658,12 +773,16 @@ export function watchGroupProjectMembership(): () => void {
       // A deleted group project's members go at once; its record went with it.
       if (change.part === 'deleted') releaseMembershipBindings(change.groupProjectId);
       else {
+        // A copy caught up: what the host turned off goes off now, ahead of the reconcile.
+        holdCopyTools(change.groupProjectId);
         scheduleReconcile();
         // Remote-only changes have no local binding delta to announce. A scope
         // change also commits its membership before the host emits the record event.
         if (change.part === 'membership' || change.part === 'record') notify(change.groupProjectId);
       }
     }),
+    groupProjectHost.onOperationsChanged((groupProjectId) => holdCopyTools(groupProjectId)),
+    bindingManager.onChange(holdNewBindings),
     onAppEvent((event) => {
       if (event.type === 'agent.quick_finished' || event.type === 'agent.created' || event.type === 'agent.deleted') scheduleReconcile();
     }),
@@ -674,8 +793,56 @@ export function watchGroupProjectMembership(): () => void {
     const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
     return resolveMembership(gp, membership, inventory, quick).members.map(m => toMemberView(gp, m));
   });
+  // Internal delivery-side member query carrying durable/helper/quick kind, projectId, runId, and unverified ids.
+  groupProjectHost.setDeliveryMemberResolver(async (gp, membership) => {
+    const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
+    if (!isManagedMembership(membership)) {
+      const members: GroupProjectDeliveryMember[] = [];
+      const unverified: string[] = [];
+      for (const b of bindingManager.getAllBindings()) {
+        if (b.targetKind !== 'group-project' || b.targetId !== gp.id) continue;
+        const quickRun = quick.get(b.agentId);
+        if (quickRun) {
+          members.push({
+            address: groupProjectHost.addressOf(gp, b.agentId),
+            name: b.agentName || quickMemberName(quickRun.name, quickRun.id),
+            kind: 'quick',
+            runId: quickRun.runId,
+            ...(quickRun.projectId && { projectId: quickRun.projectId }),
+          });
+          continue;
+        }
+        const agent = inventory.agents.get(b.agentId);
+        if (!agent) {
+          if (inventory.unreadable.size > 0) unverified.push(b.agentId);
+          continue;
+        }
+        if (agent.disposed) continue;
+        members.push({
+          address: groupProjectHost.addressOf(gp, b.agentId),
+          name: b.agentName || agent.name,
+          kind: agent.helper ? 'helper' : 'durable',
+          projectId: agent.projectId,
+        });
+      }
+      return { members, unverified, verified: true };
+    }
+    const resolution = resolveMembership(gp, membership, inventory, quick);
+    return {
+      members: resolution.members.map((m): GroupProjectDeliveryMember => ({
+        address: groupProjectHost.addressOf(gp, m.agentId),
+        name: m.name,
+        kind: m.kind,
+        ...(m.projectId && { projectId: m.projectId }),
+        ...(m.runId && { runId: m.runId }),
+      })),
+      unverified: resolution.unverified,
+      verified: true,
+    };
+  });
   stopWatching = () => {
     groupProjectHost.setMemberResolver(null);
+    groupProjectHost.setDeliveryMemberResolver(null);
     for (const off of offs) off();
     if (reconcileTimer) clearTimeout(reconcileTimer);
     reconcileTimer = null;
@@ -967,23 +1134,62 @@ export async function answerAutoJoinOffer(
   return describeMembership(groupProjectId);
 }
 
-/** What a copy did with a switch change: nothing here for one saved, or applied by the host, at once. */
-export interface MemberToolsWrite { queuedOperationId?: string; unchanged?: true }
+/**
+ * What was done with a switch change. `turnsOn`: the change can only turn these
+ * on, and everything else off stays off; without it the list is the whole answer.
+ */
+export interface MemberToolsWrite { queuedOperationId?: string; unchanged?: true; turnsOn?: string[] }
 
-/** Keep a member's own tool switches (#2084), so the binding the record makes after a restart has them. */
+const NO_SWITCH_BASE = 'This member has no tool switches of its own on this group project and no connection on this computer, so what is off for it isn’t known here. Nothing was changed.';
+const NO_MEMBER_CONNECTION = 'This member’s connection to the group project is gone, so no tool was turned on. Nothing was changed.';
+
+/**
+ * Keep a member's own tool switches (#2084), so the binding the record makes after
+ * a restart has them. `turnOn`: the tools the person or agent asked to turn on.
+ * With it, or on a copy, the list only turns tools off besides those: it may be
+ * older than the record. On the host a member with no list of its own keeps what
+ * its connection has off, and without one the change is refused. `fill`: a
+ * restored wire, which turns nothing on. `connectionOff`: what the member's
+ * connection here has off; a copy sends it with a switch change when the member
+ * has no list yet, never for a restored wire.
+ */
 export async function recordMemberDisabledTools(
   groupProjectId: string,
   agentId: string,
   disabledTools: string[],
-  options: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition } = {},
+  // `refuseRemoval`: on the host, refuse the whole write rather than keep off what the list left out.
+  change: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition; fill?: boolean; turnOn?: readonly string[]; connectionOff?: readonly string[]; refuseRemoval?: () => Error } = {},
 ): Promise<MemberToolsWrite | undefined> {
-  if (!(await isMembershipManaged(groupProjectId))) return undefined;
-  const key = memberPolicyKey(await requireGroupProject(groupProjectId), agentId);
+  const { fill, turnOn, connectionOff = [], refuseRemoval, ...writeOptions } = change;
+  // With no record to write, a change that names what it turns on still turns on only that.
+  if (!(await isMembershipManaged(groupProjectId))) return turnOn && { turnsOn: turnOn.filter((tool) => !disabledTools.includes(tool)) };
+  const gp = await requireGroupProject(groupProjectId);
+  const key = memberPolicyKey(gp, agentId);
+  const copy = isReplica(gp);
+  const turnsOn = (fill ? [] : turnOn ?? (copy ? [] : undefined))?.filter((tool) => !disabledTools.includes(tool));
+  // The caller's author and precondition go with the write; on a copy, so does whose switches these are.
+  const options = copy ? { ...writeOptions, ...(!fill && { switchesFor: key, turnOn: turnsOn, connectionOff: { address: key, tools: connectionOff } }) } : writeOptions;
   const written = await groupProjectHost.updateMembership(groupProjectId, (draft) => {
-    draft.disabledTools = { ...draft.disabledTools, [key]: [...disabledTools] };
+    let stays: string[] = [];
+    const binding = bindingManager.getBindingsForAgent(agentId).find((b) => b.targetId === groupProjectId && b.targetKind === 'group-project');
+    // Checked in the write itself: nothing is turned on once the member's own connection is gone.
+    if (turnsOn?.length && !binding) throw new GroupProjectHostError('refused', NO_MEMBER_CONNECTION);
+    // The host's record is current here; a copy says what it changes and its host works from its own.
+    if (!copy && turnsOn) {
+      const base = draft.disabledTools?.[key] ?? (binding && (binding.disabledTools ?? []));
+      if (!base) throw new GroupProjectHostError('refused', NO_SWITCH_BASE);
+      stays = base.filter((tool) => !turnsOn.includes(tool));
+      // Checked in the write itself, so a switch turned off meanwhile counts.
+      const off = [...stays, ...(binding?.disabledTools ?? []).filter((tool) => !turnsOn.includes(tool))];
+      if (refuseRemoval && off.some((tool) => !disabledTools.includes(tool))) throw refuseRemoval();
+    }
+    draft.disabledTools = { ...draft.disabledTools, [key]: [...new Set([...disabledTools, ...stays])] };
   }, options);
-  if (written?.queued) return { queuedOperationId: written.operationId };
-  return written?.unchanged ? { unchanged: true } : undefined;
+  const result: MemberToolsWrite = {
+    ...(written?.queued ? { queuedOperationId: written.operationId } : written?.unchanged && { unchanged: true as const }),
+    ...(turnsOn && { turnsOn }),
+  };
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 /**
@@ -1148,7 +1354,22 @@ export function _resetMembershipForTesting(): void {
   listeners.clear();
   stopWatching?.();
   reconcileChain = Promise.resolve();
+  migrationRuns = Promise.resolve();
   hadAgents.clear();
+}
+
+/**
+ * For tests: resolves once no migration or queued reconcile is pending, including
+ * one started while waiting. A watch timer that has not fired is not pending; stop it first.
+ */
+export async function _whenMembershipIdleForTesting(): Promise<void> {
+  let migrations: Promise<unknown>;
+  let reconciles: Promise<unknown>;
+  do {
+    migrations = migrationRuns;
+    reconciles = reconcileChain;
+    await Promise.allSettled([migrations, reconciles]);
+  } while (migrations !== migrationRuns || reconciles !== reconcileChain);
 }
 
 /** For tests: mark the first rebuild done without running one. */

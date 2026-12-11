@@ -51,7 +51,8 @@ const TOOL_HINTS: Record<string, string> = {
 
 interface WireToolPermissionsDialogProps {
   binding: McpBindingEntry;
-  onSave: (disabledTools: string[]) => void;
+  /** `turnedOn`: what was off when the dialog opened and is on now. */
+  onSave: (disabledTools: string[], turnedOn: string[]) => void;
   onClose: () => void;
   onNavigate?: () => void;
 }
@@ -66,9 +67,8 @@ function WireScopedToolPermissionsDialog({ binding, onSave, onClose }: WireToolP
   const suffixes = TOOL_SUFFIXES[binding.targetKind] || [];
 
   // Initialize from existing disabledTools
-  const [disabled, setDisabled] = useState<Set<string>>(() => {
-    return new Set(binding.disabledTools || []);
-  });
+  const [opened] = useState<string[]>(() => binding.disabledTools || []);
+  const [disabled, setDisabled] = useState<Set<string>>(() => new Set(opened));
 
   const handleToggle = (suffix: string, enabled: boolean) => {
     setDisabled((prev) => {
@@ -83,7 +83,7 @@ function WireScopedToolPermissionsDialog({ binding, onSave, onClose }: WireToolP
   };
 
   const handleSave = () => {
-    onSave([...disabled]);
+    onSave([...disabled], opened.filter((tool) => !disabled.has(tool)));
     onClose();
   };
 

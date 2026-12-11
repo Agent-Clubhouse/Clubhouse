@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -109,7 +110,19 @@ vi.mock('../services/scribe/scribe-runtime', async (importOriginal) => {
 import { IPC } from '../../shared/ipc-channels';
 import type { ScribeClearStorageResult, ScribeOverview, ScribeSettingsView } from '../../shared/scribe-ui';
 import { resetAllSettingsStoresForTests } from '../services/settings-store';
+import {
+  getScribeFindingPath,
+  getScribeFindingsDir,
+  getScribeFindingsIndexPath,
+  getScribeRootPath,
+} from '../services/scribe/scribe-paths';
 import { _resetScribeStoreForTesting, getScribeStore } from '../services/scribe/scribe-store';
+import {
+  SCRIBE_FINDING_SCHEMA_VERSION,
+  type ScribeFinding,
+  type ScribeFindingsIndexEntry,
+  type ScribeFindingsIndexFile,
+} from '../services/scribe/scribe-types';
 import { getScribeSettings } from '../services/scribe/scribe-settings';
 import { _resetScribeHandlersForTesting, registerScribeHandlers } from './scribe-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
@@ -118,6 +131,53 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   const fn = handlers.get(channel);
   if (!fn) throw new Error(`Missing handler for ${channel}`);
   return Promise.resolve(fn(createMockHostEvent(), ...args));
+}
+
+async function seedPersistedOpenFindings(scribeId: string, count: number): Promise<void> {
+  const root = getScribeRootPath(baseDir);
+  const findingsDir = getScribeFindingsDir(root);
+  await fsp.mkdir(findingsDir, { recursive: true });
+  const baseTs = 1_765_000_000_000;
+  const indexEntries: Record<string, ScribeFindingsIndexEntry> = {};
+  const writes: Promise<void>[] = [];
+  for (let i = 1; i <= count; i++) {
+    const id = `fnd_many_${String(i).padStart(3, '0')}`;
+    const ts = baseTs + i;
+    const finding: ScribeFinding = {
+      id,
+      schemaVersion: SCRIBE_FINDING_SCHEMA_VERSION,
+      scribeId,
+      status: 'open',
+      severity: 'info',
+      category: 'friction',
+      confidence: 'hypothesis',
+      sampleSize: 1,
+      recurrenceCount: 1,
+      title: `Finding ${i}`,
+      summary: `Summary ${i}`,
+      evidenceRefs: [{ agentId: 'a1', eventSeq: i }],
+      relatedFindingIds: [],
+      corrections: [],
+      suppressedCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    indexEntries[id] = {
+      id: finding.id,
+      scribeId: finding.scribeId,
+      status: finding.status,
+      severity: finding.severity,
+      category: finding.category,
+      confidence: finding.confidence,
+      title: finding.title,
+      createdAt: finding.createdAt,
+      updatedAt: finding.updatedAt,
+    };
+    writes.push(fsp.writeFile(getScribeFindingPath(root, id), JSON.stringify(finding), 'utf8'));
+  }
+  const indexFile: ScribeFindingsIndexFile = { version: 1, findings: indexEntries };
+  writes.push(fsp.writeFile(getScribeFindingsIndexPath(root), JSON.stringify(indexFile), 'utf8'));
+  await Promise.all(writes);
 }
 
 describe('scribe-handlers IPC (#4756)', () => {
@@ -354,24 +414,19 @@ describe('scribe-handlers IPC (#4756)', () => {
   it('reports uncapped per-scribe openFindingsCount from the store when findings exceed MAX_PAGE_LIMIT', async () => {
     const store = getScribeStore();
     await store.registerScribe({ id: 'scribe-many', title: 'Many findings', status: 'active' });
-    for (let i = 1; i <= 105; i++) {
-      await store.emitFinding({
-        scribeId: 'scribe-many',
-        severity: 'info',
-        category: 'friction',
-        confidence: 'hypothesis',
-        sampleSize: 1,
-        title: `Finding ${i}`,
-        summary: `Summary ${i}`,
-        evidenceRefs: [{ agentId: 'a1', eventSeq: i }],
-      });
-    }
+    // Seed 105 schema-faithful finding files + index.json directly on disk, then reset the
+    // store cache so GET_OVERVIEW exercises the real cold load, capped listFindings, and
+    // uncapped openFindingsCount without 105 sequential atomic replaceFile + index rewrites (#4529).
+    await seedPersistedOpenFindings('scribe-many', 105);
+    _resetScribeStoreForTesting();
 
     const overview = await invoke(IPC.SCRIBE.GET_OVERVIEW) as ScribeOverview;
     const card = overview.scribes.find((s) => s.id === 'scribe-many');
     expect(card).toBeDefined();
+    expect(card!.findings.length).toBeGreaterThan(0);
     expect(card!.findings.length).toBeLessThanOrEqual(100);
     expect(card!.openFindingsCount).toBe(105);
+    expect(overview.openFindingsCount).toBe(105);
   });
 
   it('closes and dismisses findings and enforces enabled check on start', async () => {

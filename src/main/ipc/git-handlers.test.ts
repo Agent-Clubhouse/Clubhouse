@@ -6,6 +6,8 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../services/git-service', () => ({
+  getBranchChanges: vi.fn(async () => ({ available: true, files: [] })),
+  getGithubRepo: vi.fn(async () => 'o/r'),
   getGitInfo: vi.fn(() => ({ branch: 'main' })),
   checkout: vi.fn(),
   stage: vi.fn(),
@@ -58,8 +60,15 @@ describe('git-handlers', () => {
   it('INFO delegates to gitService.getGitInfo', async () => {
     const handler = handlers.get(IPC.GIT.INFO)!;
     const result = await handler({}, '/project');
-    expect(gitService.getGitInfo).toHaveBeenCalledWith('/project');
+    expect(gitService.getGitInfo).toHaveBeenCalledWith('/project', undefined, true);
     expect(result).toEqual({ branch: 'main' });
+  });
+
+  it('opts branch changes and GitHub repo reads into the local cache', async () => {
+    await handlers.get(IPC.GIT.BRANCH_CHANGES)!({}, '/project', 'main', true);
+    expect(gitService.getBranchChanges).toHaveBeenCalledWith('/project', 'main', true, undefined, true);
+    await handlers.get(IPC.GIT.GITHUB_REPO)!({}, '/project');
+    expect(gitService.getGithubRepo).toHaveBeenCalledWith('/project', true);
   });
 
   it('INFO defers gitService.getGitInfo to an async boundary', async () => {
@@ -72,7 +81,7 @@ describe('git-handlers', () => {
 
       await vi.runAllTimersAsync();
 
-      expect(gitService.getGitInfo).toHaveBeenCalledWith('/project');
+      expect(gitService.getGitInfo).toHaveBeenCalledWith('/project', undefined, true);
       await expect(resultPromise).resolves.toEqual({ branch: 'main' });
     } finally {
       vi.useRealTimers();
@@ -173,9 +182,9 @@ describe('git-handlers', () => {
   it('DIFF_NUMSTAT delegates to gitService.getDiffNumstat with an optional base', async () => {
     const handler = handlers.get(IPC.GIT.DIFF_NUMSTAT)!;
     await expect(handler({}, '/project', 'abc1234')).resolves.toEqual([{ path: 'a.ts', added: 1, removed: 0, binary: false }]);
-    expect(gitService.getDiffNumstat).toHaveBeenCalledWith('/project', 'abc1234');
+    expect(gitService.getDiffNumstat).toHaveBeenCalledWith('/project', 'abc1234', undefined, true);
     await handler({}, '/project');
-    expect(gitService.getDiffNumstat).toHaveBeenLastCalledWith('/project', undefined);
+    expect(gitService.getDiffNumstat).toHaveBeenLastCalledWith('/project', undefined, undefined, true);
   });
 
   it('DIFF_NUMSTAT rejects a non-string base', () => {

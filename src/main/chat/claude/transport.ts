@@ -88,11 +88,15 @@ export interface ClaudeTransport {
   readonly sessionId: string;
   /** Spawn the CLI and complete the `initialize` handshake. Sends no prompt. */
   start(): Promise<void>;
-  send(input: ClaudeUserInput): void;
-  /** Answer a `permission_request`. Permissions are never answered without this call. */
-  respondToPermission(requestId: string, decision: ClaudePermissionDecision): void;
+  send(input: ClaudeUserInput, onBeforeWrite?: () => void): void;
+  /**
+   * Answer a `permission_request`. Permissions are never answered without this call.
+   * False, with nothing sent, when the request is no longer open.
+   */
+  respondToPermission(requestId: string, decision: ClaudePermissionDecision): boolean;
   interrupt(): Promise<void>;
-  setPermissionMode(mode: ClaudePermissionMode): Promise<void>;
+  /** Resolves with the mode the CLI says is now in effect, which can differ; nothing when it names none. */
+  setPermissionMode(mode: ClaudePermissionMode): Promise<string | void>;
   /** Omit to restore the default model. */
   setModel(model?: string): Promise<void>;
   /** Change reasoning effort live (the flag-settings layer, as `--effort` sets it); null returns to the model's default. */
@@ -198,21 +202,22 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
   abstract start(): Promise<void>;
   abstract send(input: ClaudeUserInput): void;
   abstract interrupt(): Promise<void>;
-  abstract setPermissionMode(mode: ClaudePermissionMode): Promise<void>;
+  abstract setPermissionMode(mode: ClaudePermissionMode): Promise<string | void>;
   abstract setModel(model?: string): Promise<void>;
   abstract setEffort(effort: ClaudeEffort | null): Promise<void>;
   abstract appliedSettings(): Promise<ClaudeAppliedSettings>;
   abstract close(): Promise<void>;
 
-  respondToPermission(requestId: string, decision: ClaudePermissionDecision): void {
+  respondToPermission(requestId: string, decision: ClaudePermissionDecision): boolean {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) {
       this.log('warn', 'Permission response for unknown or settled request', { requestId });
-      return;
+      return false;
     }
     this.pendingPermissions.delete(requestId);
     this.log('info', 'Permission decision', { requestId, behavior: decision.behavior });
     pending.resolve(toWirePermissionResult(decision, pending.input, pending.toolUseId));
+    return true;
   }
 
   protected log(level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>): void {

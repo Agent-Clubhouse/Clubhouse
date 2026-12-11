@@ -23,7 +23,7 @@ export function agentActionGroups<T extends Action>(list: T[], agentId: string, 
 }
 
 export const ACTION_RELATIONSHIPS = ['owned', 'targeting', 'triggered-by', 'dispatcher'] as const;
-export const ACTION_OUTCOMES = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired'] as const;
+export const ACTION_OUTCOMES = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired', 'uncertain'] as const;
 export interface RemoteActionRow {
   group: typeof ACTION_RELATIONSHIPS[number];
   enabled: boolean;

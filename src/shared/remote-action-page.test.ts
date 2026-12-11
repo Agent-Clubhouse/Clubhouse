@@ -10,6 +10,7 @@ it.each([{ offset: 1 }, { offset: 4100 }, { selection: 'raw-action-id' }, { next
 it('accepts existing short descriptions/outcome/time and rejects underlying definition or private row fields', () => {
   const row = { key: 'b'.repeat(64), name: 'Action', group: 'owned', enabled: true, description: 'When Selected sleeps → Notify you', lastRun: { outcome: 'done', startedAt: 0 } };
   const selected = { ...page(), rows: [row], totalRelationships: 1, uniqueActions: 1 }; expect(isRemoteActionRelationshipPage(selected)).toBe(true);
+  expect(isRemoteActionRelationshipPage({ ...selected, rows: [{ ...row, lastRun: { outcome: 'uncertain', startedAt: 1000 } }] })).toBe(true);
   for (const patch of [{ actionId: 'PRIVATE' }, { steps: [] }, { args: {} }, { lastRun: { outcome: 'done', startedAt: Number.MAX_SAFE_INTEGER } }, { lastRun: { outcome: 'done', history: [] } }, { enabled: null }]) expect(isRemoteActionRelationshipPage({ ...selected, rows: [{ ...row, ...patch }] })).toBe(false);
   expect(isRemoteActionRelationshipPage({ ...selected, totalRelationships: 2, rows: [row, row] })).toBe(false);
 });

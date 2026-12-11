@@ -2,10 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./voice-backends', () => ({ selectedVoice: () => 'bright', selectedVoiceBackend: () => { throw new Error('test backend required'); } }));
-vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => true }));
-vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => true }));
-vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => ({ available: () => true, displayName: () => 'Test' }) }));
+vi.mock('./voice-backends', () => ({ selectedVoice: () => 'bright', selectedVoiceBackend: () => { throw new Error('test backend required'); }, disclosureContextForBackend: undefined }));
+vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => true, isVoiceAzureEnabled: () => false }));
+vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => true, sameVoiceDisclosureContext: () => true }));
+vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => ({ available: () => true, displayName: () => 'Test', sendCallContextRequest: () => ({ sent: Promise.resolve({ kind: 'unavailable' }), cancel() {} }) }) }));
 vi.mock('./dispatcher-bridge', () => ({ VoiceDispatcherBridge: class { async stop() {} } }));
 
 import { _setVoiceSampleDepsForTesting, playVoiceSample, stopVoiceSample } from './voice-preview';
@@ -39,7 +39,7 @@ beforeEach(() => {
     store: { get: () => saved, save: (value) => { saved = { ...value }; } },
   };
   _setVoiceSampleDepsForTesting({
-    backend: () => fakeVoiceBackend(sampleCreate),
+    backend: () => ({ ...fakeVoiceBackend(sampleCreate), info: { ...fakeVoiceBackend(sampleCreate).info, supportsAnnounce: true } }),
     speaker: () => ({ name: 'Test', personality: { preset: 'friendly', text: '' } }),
     now: () => at, usage, setTimer: () => null, clearTimer() {},
   });

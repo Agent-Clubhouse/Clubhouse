@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   ALIVE_FLOOR, CONTAINMENT_NDC, INDICATOR_STATES, MAX_CLOUD_SCALE, MIN_INDICATOR_SIZE, REAL_DT_MAX_S, REDUCED_MOTION_AMP, SILENCE_HOLD_S,
-  cloudScale, coronaAlpha, createClock, isIndicatorState, layoutFor, phaseRates, rawLevel, stepClock, suspendClock, waveAmplitude,
+  cloudScale, coronaAlpha, createClock, isIndicatorState, layoutFor, phaseRates, rawLevel, resolvePicture, stepClock, suspendClock, waveAmplitude,
   type IndicatorClock, type IndicatorProps,
 } from './indicator-state';
 
@@ -18,7 +18,7 @@ function run(clock: IndicatorClock, fromMs: number, frames: number, fps: number,
 
 describe('§1 state mapping and §2.1 raw level', () => {
   it('has the contract states', () => {
-    expect(INDICATOR_STATES).toEqual(['idle', 'think', 'listen', 'speak']);
+    expect(INDICATOR_STATES).toEqual(['idle', 'think', 'listen', 'speak', 'connecting']);
     expect(isIndicatorState('think')).toBe(true);
     expect(isIndicatorState('talking')).toBe(false);
   });
@@ -32,6 +32,25 @@ describe('§1 state mapping and §2.1 raw level', () => {
     expect(rawLevel({ state: 'speak', muted: false, level: Number.NaN })).toBe(0);
     expect(rawLevel({ state: 'idle', muted: false, level: 1 })).toBe(0);
     expect(rawLevel({ state: 'think', muted: false, level: 1 })).toBe(0);
+  });
+});
+
+describe('§1 picture forms (review LOW-5)', () => {
+  const hash = (url: string) => `h:${url.length}`;
+  it('keys a bare URL by its hash, and the contract form by the caller\'s stable key', () => {
+    expect(resolvePicture(null, hash)).toBeNull();
+    expect(resolvePicture('data:image/png;base64,AA', hash)).toEqual({ url: 'data:image/png;base64,AA', key: 'h:24' });
+    expect(resolvePicture({ cacheKey: 'mtime:1:size:2', source: 'blob:file:///x' }, hash)).toEqual({ url: 'blob:file:///x', key: 'k:mtime:1:size:2' });
+  });
+
+  it('keeps caller keys apart from hashes, and the same key for a new URL of the same picture', () => {
+    expect(resolvePicture({ cacheKey: 'h:24', source: 'blob:a' }, hash)!.key).not.toBe(resolvePicture('data:image/png;base64,AA', hash)!.key);
+    expect(resolvePicture({ cacheKey: 'sha:9', source: 'blob:a' }, hash)!.key).toBe(resolvePicture({ cacheKey: 'sha:9', source: 'blob:b' }, hash)!.key);
+  });
+
+  it('ignores an incomplete picture', () => {
+    expect(resolvePicture({ cacheKey: '', source: 'blob:a' }, hash)).toBeNull();
+    expect(resolvePicture({ cacheKey: 'k', source: '' }, hash)).toBeNull();
   });
 });
 

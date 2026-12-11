@@ -38,7 +38,7 @@ async function expectCode(p: Promise<unknown>, code: string) {
   await p.catch((err) => expect((err as ManagedError).code).toBe(code));
 }
 
-function serviceAt(dir: string): ManagedAgentsService {
+function serviceAt(dir: string, reads: Partial<Pick<import('./service').ManagedAgentsDeps, 'listProjectsChecked' | 'listAgentsChecked'>> = {}): ManagedAgentsService {
   return createManagedAgentsService({
     catalog: createAssetCatalogStore({ dir: path.join(dir, 'catalog') }),
     state: createManagedStateStore(path.join(dir, 'managed')),
@@ -53,6 +53,7 @@ function serviceAt(dir: string): ManagedAgentsService {
       if (setup) a.managed = setup; else delete a.managed;
     },
     isRunning: (id) => running.has(id),
+    ...reads,
   });
 }
 
@@ -78,6 +79,107 @@ beforeEach(async () => {
   for (const name of fs.readdirSync(seed)) fs.cpSync(path.join(seed, name), path.join(root, name), { recursive: true });
   service = serviceAt(root);
   await service.ensureBuiltins();
+});
+
+describe('failed fork reconciliation (#5233)', () => {
+  it.each(['metadata', 'setup'] as const)('refreshes the library after %s fails without retrying the fork', async (failure) => {
+    const catalog = createAssetCatalogStore({ dir: path.join(root, 'catalog') });
+    const state = createManagedStateStore(path.join(root, 'managed'));
+    const original = agent('a', { blocks: [BUILTIN_BLOCK_IDS.identity] });
+    const create = vi.spyOn(catalog, 'createAsset');
+    const error = new Error(`${failure} failed`);
+    const refreshed: Array<ReturnType<ManagedAgentsService['listParts']>> = [];
+    const setSetup = vi.fn(async () => { throw error; });
+    service = createManagedAgentsService({
+      catalog, state,
+      listProjects: async () => [{ path: '/p', name: 'Project' }],
+      listAgents: async () => [...agents.values()],
+      getAgent: async (_p, id) => agents.get(id) ?? null,
+      setManagedSetup: setSetup,
+      isRunning: () => false,
+      // This is the notification that makes both renderer libraries reload.
+      onChanged: () => { refreshed.push(service.listParts('block')); },
+    });
+    if (failure === 'metadata') vi.spyOn(state, 'update').mockRejectedValueOnce(error);
+    await expect(user(() => service.forkPart({
+      id: BUILTIN_BLOCK_IDS.identity,
+      ...(failure === 'setup' && { agent: { projectPath: '/p', agentId: 'a' } }),
+    }))).rejects.toBe(error);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(refreshed).toHaveLength(1);
+    const library = await refreshed[0];
+    const copies = library.filter((p) => !p.builtin);
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatchObject({ usedBy: [], builtin: false });
+    expect((await service.getPart(copies[0].id)).content.kind).toBe('block');
+    expect(original.managed!.blocks).toEqual([BUILTIN_BLOCK_IDS.identity]);
+    expect(setSetup).toHaveBeenCalledTimes(failure === 'setup' ? 1 : 0);
+  });
+});
+
+describe('a delete that fails part way (#5393)', () => {
+  /** A service whose setup writes fail for `broken`, with the state store to spy on. */
+  function failingFor(broken: string | null, onChanged = vi.fn()) {
+    const state = createManagedStateStore(path.join(root, 'managed'));
+    service = createManagedAgentsService({
+      catalog: createAssetCatalogStore({ dir: path.join(root, 'catalog') }), state,
+      listProjects: async () => [{ path: '/p', name: 'Project' }],
+      listAgents: async () => [...agents.values()],
+      getAgent: async (_p, id) => agents.get(id) ?? null,
+      setManagedSetup: async (_p, id, setup) => {
+        if (id === broken) throw new Error('disk full');
+        agents.get(id)!.managed = setup!;
+      },
+      isRunning: () => false,
+      onChanged,
+    });
+    return { state, onChanged };
+  }
+
+  async function sharedPart() {
+    const part = await user(() => service.createPart({ name: 'Rules', content: { kind: 'block', content: 'text' } }));
+    for (const id of ['a', 'b', 'c']) agent(id, { blocks: [part.id] });
+    await user(() => service.templateFromAgent('/p', 'a', 'Reviewer'));
+    return part;
+  }
+
+  it('says which agents got a copy, which didn\'t, and which templates still list it', async () => {
+    const { onChanged } = failingFor('b');
+    const part = await sharedPart();
+    onChanged.mockClear();
+    await expect(user(() => service.deletePart({ id: part.id, expectedRevision: part.revision, mode: 'copy' }))).rejects.toMatchObject({
+      code: 'failed',
+      message: 'Rules was deleted from the library, but the cleanup didn\'t finish. Agents updated: a. Not updated: b, c. It\'s skipped when they start. Copies made but not given to an agent: Rules, b. Templates that still list it: Reviewer.',
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    await expectCode(user(() => service.getPart(part.id)), 'not_found');
+    expect(agents.get('a')!.managed!.blocks).not.toContain(part.id);
+    expect(agents.get('b')!.managed!.blocks).toEqual([part.id]);
+  });
+
+  it('doesn\'t call a copy unused once its agent has it', async () => {
+    const { state } = failingFor(null);
+    const part = await sharedPart();
+    // One metadata write for each of the three copies, then the cleanup, which fails.
+    const update = state.update.bind(state);
+    let writes = 0;
+    vi.spyOn(state, 'update').mockImplementation((...args) => (++writes === 4 ? Promise.reject(new Error('disk full')) : update(...args)));
+    await expect(user(() => service.deletePart({ id: part.id, expectedRevision: part.revision, mode: 'copy' }))).rejects.toMatchObject({
+      message: 'Rules was deleted from the library, but the cleanup didn\'t finish. Agents updated: a, b, c. Templates that still list it: Reviewer.',
+    });
+    expect(writes).toBe(4);
+  });
+
+  it('says the templates are left when only their cleanup fails', async () => {
+    const { state, onChanged } = failingFor(null);
+    const part = await sharedPart();
+    onChanged.mockClear();
+    vi.spyOn(state, 'update').mockRejectedValueOnce(new Error('disk full'));
+    await expect(user(() => service.deletePart({ id: part.id, expectedRevision: part.revision, mode: 'remove' }))).rejects.toMatchObject({
+      message: 'Rules was deleted from the library, but the cleanup didn\'t finish. Agents updated: a, b, c. Templates that still list it: Reviewer.',
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('built-ins', () => {
@@ -586,6 +688,131 @@ describe('templates', () => {
     expect(await service.defaultHelperTemplateId()).toBe(t.id);
     await user(() => service.deleteTemplate(t.id));
     expect(await service.defaultHelperTemplateId()).toBe('builtin-template-helper');
+  });
+});
+
+describe('what a push did not leave on an agent can be pushed again (#4434)', () => {
+  const at = (agentId: string) => ({ projectPath: '/p', agentId });
+  const empty = { blocks: [], skills: [], mcps: [] };
+  const asDispatcher = <T>(fn: () => T) => withSettingsSurface('dispatcher', 'dispatcher-1', fn);
+  const modelTemplate = (...ids: string[]) => user(() => service.saveTemplate({ name: 'Models', description: '', setup: empty, settings: { model: 'opus' } })).then((t) => {
+    for (const id of ids) Object.assign(agent(id, { templateId: t.id }), { model: 'opus' });
+    return t;
+  });
+
+  it('applies it to the agent that failed, and rewrites no other', async () => {
+    const skill = (name: string) => user(() => service.createPart({ name, content: { kind: 'skill', skillName: 'deploy', files: [{ path: 'SKILL.md', content: `# ${name}` }] } }));
+    const one = await skill('One');
+    const two = await skill('Two');
+    const t = await user(() => service.saveTemplate({ name: 'Team', description: '', setup: empty, settings: {} }));
+    agent('a', { templateId: t.id });
+    agent('b', { skills: [one.id], templateId: t.id });
+    agent('c', { templateId: t.id });
+    const next = { setup: { blocks: [], skills: [two.id], mcps: [] }, settings: {} };
+    const all = [at('a'), at('b'), at('c')];
+    const first = await user(() => service.pushTemplate(t.id, next, all));
+    expect(first.map((r) => [r.agentId, !!r.failed])).toEqual([['a', false], ['b', true], ['c', false]]);
+    // The template is saved all the same (D28).
+    expect((await user(() => service.getTemplate(t.id))).setup.skills).toEqual([two.id]);
+    // The person clears b's clash, and turns the new skill off on a.
+    agents.get('b')!.managed!.skills = [];
+    agents.get('a')!.managed!.skills = [];
+
+    const preview = await user(() => service.previewTemplatePush(t.id, next));
+    expect(preview.changes).toEqual([{ kind: 'add', part: 'skill', id: two.id, name: 'Two' }]);
+    expect(preview.targets.map((x) => [x.agentId, x.applicable])).toEqual([['a', 0], ['b', 1], ['c', 0]]);
+    const again = await user(() => service.pushTemplate(t.id, next, all));
+    expect(again.map((r) => [r.agentId, r.changed])).toEqual([['a', false], ['b', true], ['c', false]]);
+    expect(agents.get('b')!.managed!.skills).toEqual([two.id]);
+    expect(agents.get('a')!.managed!.skills).toEqual([]);
+    expect((await user(() => service.previewTemplatePush(t.id, next))).changes).toEqual([]);
+  });
+
+  it('offers only the settings when the setup was saved and they were not, also after a restart', async () => {
+    const t = await modelTemplate('a', 'b');
+    const next = { setup: { blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] }, settings: { model: 'sonnet' } };
+    await user(() => service.pushTemplate(t.id, next, [at('a'), at('b')]));
+    // a's settings were applied and reported; b's never were.
+    agents.get('a')!.model = 'sonnet';
+    await user(() => service.settleTemplatePush(t.id, [at('a')]));
+    // The person later puts a back on the old model: that is a's own choice.
+    agents.get('a')!.model = 'opus';
+
+    const restarted = serviceAt(root);
+    await restarted.ensureBuiltins();
+    const preview = await user(() => restarted.previewTemplatePush(t.id, next));
+    expect(preview.changes).toEqual([{ kind: 'setting', key: 'model', from: 'opus', to: 'sonnet' }]);
+    expect(preview.targets.map((x) => [x.agentId, x.applicable])).toEqual([['a', 0], ['b', 1]]);
+    const again = await user(() => restarted.pushTemplate(t.id, next, [at('a'), at('b')]));
+    expect(again.map((r) => [r.agentId, r.changed, r.settings])).toEqual([['a', false, {}], ['b', true, { model: 'sonnet' }]]);
+    await user(() => restarted.settleTemplatePush(t.id, [at('b')]));
+    expect((await user(() => restarted.previewTemplatePush(t.id, next))).changes).toEqual([]);
+  });
+
+  it('keeps it for an agent the caller held back, until the template says something else', async () => {
+    const t = await modelTemplate('b');
+    const next = { setup: empty, settings: { model: 'sonnet' } };
+    await user(() => service.pushTemplate(t.id, next, [], { deferred: [at('b')] }));
+    expect((await user(() => service.previewTemplatePush(t.id, next))).targets).toMatchObject([{ agentId: 'b', applicable: 1 }]);
+    // Saved without applying: the newer model replaces the one b missed.
+    const later = { setup: empty, settings: { model: 'haiku' } };
+    await user(() => service.saveTemplate({ id: t.id, name: 'Models', description: '', ...later }));
+    expect((await user(() => service.previewTemplatePush(t.id, later))).changes).toEqual([]);
+  });
+
+  it('never gives an agent\'s push what a person\'s push chose', async () => {
+    const t = await modelTemplate('b');
+    const next = { setup: empty, settings: { model: 'sonnet' } };
+    await user(() => service.pushTemplate(t.id, next, [], { deferred: [at('b')] }));
+    expect((await asDispatcher(() => service.previewTemplatePush(t.id, next))).changes).toEqual([]);
+    const [result] = await asDispatcher(() => service.pushTemplate(t.id, next, [at('b')]));
+    expect(result).toMatchObject({ changed: false, settings: {} });
+    // The Dispatcher's push left the person's retry in place.
+    expect((await user(() => service.previewTemplatePush(t.id, next))).targets).toMatchObject([{ agentId: 'b', applicable: 1 }]);
+  });
+
+  it('takes a permission away again when it was not taken away the first time', async () => {
+    const msg = { action: 'agent.message' as const, target: { kind: 'connected' as const } };
+    const t = await user(() => service.saveTemplate({ name: 'Perms', description: '', setup: empty, settings: { grants: [{ ...msg, mode: 'off' }] } }));
+    agent('a', { templateId: t.id });
+    await updateAgentGrantChanges('a', () => ({ changes: [], template: [{ ...msg, mode: 'off' }] }));
+    try {
+      const next = { setup: empty, settings: {} };
+      await user(() => service.pushTemplate(t.id, next, [at('a')]));
+      const [again] = await user(() => service.pushTemplate(t.id, next, [at('a')]));
+      expect(again.settings.grants).toEqual([{ ...msg, mode: null }]);
+    } finally {
+      await updateAgentGrantChanges('a', () => undefined);
+    }
+  });
+
+  it('forgets agents that are gone at the next push, and only on a list it could read (#5618)', async () => {
+    const t = await modelTemplate('stays', 'deleted', 'disposed', 'moved', 'plain');
+    const next = { setup: empty, settings: { model: 'sonnet' } };
+    await user(() => service.pushTemplate(t.id, next, [], { deferred: [...['stays', 'deleted', 'disposed', 'moved', 'plain'].map(at), { projectPath: '/removed', agentId: 'stays' }] }));
+    const kept = async () => ((await createManagedStateStore(path.join(root, 'managed')).read()).unapplied?.[t.id] ?? []).map((m) => `${m.projectPath} ${m.agentId}`);
+    const everyone = await kept();
+    expect(everyone).toHaveLength(6);
+    agents.delete('deleted');
+    agents.get('disposed')!.disposedAt = '2026-01-01T00:00:00.000Z';
+    agents.get('moved')!.managed!.templateId = 'template-other';
+    delete agents.get('plain')!.managed;
+
+    // The project list can't be read: nothing is known to be gone.
+    const noRegistry = serviceAt(root, { listProjectsChecked: async () => ({ projects: [], readable: false }) });
+    await noRegistry.ensureBuiltins();
+    await user(() => noRegistry.pushTemplate(t.id, next, []));
+    expect(await kept()).toEqual(everyone);
+    // Nor can the project's agents: only the removed project's entry goes.
+    const listAgentsChecked = vi.fn(async (_projectPath: string, _options?: { strict?: boolean }) => ({ agents: [], readable: false }));
+    const noAgents = serviceAt(root, { listAgentsChecked });
+    await noAgents.ensureBuiltins();
+    await user(() => noAgents.pushTemplate(t.id, next, []));
+    expect(await kept()).toEqual(everyone.filter((x) => x !== '/removed stays'));
+    expect(listAgentsChecked).toHaveBeenCalledWith('/p', { strict: true });
+    // An agent's push drops what no one can be given, whoever recorded it.
+    await asDispatcher(() => service.pushTemplate(t.id, next, []));
+    expect(await kept()).toEqual(['/p stays']);
   });
 });
 

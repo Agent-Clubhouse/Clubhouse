@@ -1,13 +1,12 @@
-import { spawnSync } from 'node:child_process';
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ESLint, Linter } from 'eslint';
 import { describe, expect, it } from 'vitest';
 import { requireDisableDescription } from '../../eslint-rules/require-disable-description.mjs';
+import { assertCompletedDisableAudit, createAuditReport, listAuditFiles, verifyDisableDescriptions } from './audit-disable-descriptions.mjs';
+import { startDisableAudit } from './run-disable-audit';
 
 const root = path.resolve(__dirname, '../..');
 const ruleId = 'clubhouse-comments/require-disable-description';
-const extensions = '**/*.{js,cjs,mjs,jsx,ts,tsx,cts,mts}';
 
 function check(code: string, noInlineConfig: boolean) {
   const linter = new Linter();
@@ -97,57 +96,48 @@ describe('ESLint disable descriptions', () => {
     expect(result.suppressedMessages).toContainEqual(expect.objectContaining({ ruleId: '@typescript-eslint/no-unused-vars' }));
   });
 
-  it('audits tracked linted source even when a directive would disable the guard itself', async ({ onTestFinished }) => {
-    // Diagnostic: where this audit's time goes. Printed after a pass, a failure
-    // or a timeout; complete=0 means the loop hadn't finished by then.
-    const spent = { configCalls: 0, configMs: 0, verifyCalls: 0, verifyMs: 0, complete: 0 };
-    onTestFinished(() => {
-      console.log(`disable-audit config_calls=${spent.configCalls} config_ms=${Math.round(spent.configMs)} verify_calls=${spent.verifyCalls} verify_ms=${Math.round(spent.verifyMs)} complete=${spent.complete}`);
-    });
+  it('uses the configured parser and cannot suppress missing descriptions in the audit', async () => {
     const eslint = new ESLint({ cwd: root });
+    const filename = path.join(root, 'src/shared/disable-description-probe.ts');
+    const config = await eslint.calculateConfigForFile(filename);
     const linter = new Linter({ cwd: root });
-    // Git limits scope to tracked candidate files; matching text is only a cheap
-    // prefilter. The actual parser and ESLint's directive semantics decide below.
-    const listed = spawnSync('git', ['grep', '-l', '-z', '--fixed-strings', 'eslint-disable', '--', '*.js', '*.cjs', '*.mjs', '*.jsx', '*.ts', '*.tsx', '*.cts', '*.mts'], {
-      cwd: root, encoding: 'utf8', maxBuffer: 1024 * 1024,
-    });
-    if (listed.error) throw listed.error;
-    expect([0, 1]).toContain(listed.status);
-    const files = listed.stdout.split('\0').filter(Boolean);
-    expect(files.length).toBeLessThanOrEqual(10_000);
-    let totalBytes = 0;
-    const missing = [];
-    for (const file of files) {
-      const absolute = path.join(root, file);
-      if (await eslint.isPathIgnored(absolute)) continue;
-      const bytes = fs.statSync(absolute).size;
-      expect(bytes, file).toBeLessThanOrEqual(16 * 1024 * 1024);
-      totalBytes += bytes;
-      expect(totalBytes).toBeLessThanOrEqual(128 * 1024 * 1024);
-      const code = fs.readFileSync(absolute, 'utf8');
-      if (!code.includes('eslint-disable')) continue;
-      const configStart = performance.now();
-      const config = await eslint.calculateConfigForFile(absolute);
-      spent.configMs += performance.now() - configStart;
-      spent.configCalls += 1;
-      const verifyStart = performance.now();
-      const messages = linter.verify(code, [{
-        files: [extensions],
-        languageOptions: config.languageOptions,
-        // Only this test instance ignores inline disabling. Ordinary lint still
-        // honors every existing suppression and all the production rules.
-        linterOptions: { noInlineConfig: true },
-        plugins: { 'clubhouse-comments': { rules: { 'require-disable-description': requireDisableDescription } } },
-        rules: { [ruleId]: 'error' },
-      }], { filename: absolute });
-      spent.verifyMs += performance.now() - verifyStart;
-      spent.verifyCalls += 1;
-      expect(messages.filter(message => message.fatal), file).toEqual([]);
-      for (const message of messages.filter(message => message.ruleId === ruleId)) {
-        missing.push({ file, line: message.line, message: message.message });
-      }
+    const audit = (code: string) => verifyDisableDescriptions(linter, config.languageOptions, filename, code);
+    expect(audit('/* eslint-disable */\nconst value: number = 1;')).toContainEqual(
+      expect.objectContaining({ ruleId, messageId: 'missing' }),
+    );
+    expect(audit('/* eslint-disable clubhouse-comments/require-disable-description */\nconst value: number = 1;')).toContainEqual(
+      expect.objectContaining({ ruleId, messageId: 'missing' }),
+    );
+    const justified = audit('/* eslint-disable -- intentionally unused fixture */\nconst value: number = 1;');
+    expect(justified.filter(message => message.ruleId === ruleId || message.fatal)).toEqual([]);
+    expect(audit('const broken: = ;')).toContainEqual(expect.objectContaining({ fatal: true }));
+  });
+
+  it('rejects incomplete reports and reports containing actionable failures', () => {
+    expect(() => assertCompletedDisableAudit({})).toThrow();
+    expect(() => assertCompletedDisableAudit(createAuditReport())).toThrow(/did not complete/);
+    const clean = { ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1 } };
+    expect(() => assertCompletedDisableAudit(clean)).not.toThrow();
+    for (const key of ['missing', 'fatal', 'errors'] as const) {
+      expect(() => assertCompletedDisableAudit({ ...clean, [key]: [{ file: 'probe.ts', line: 1, message: 'planted failure' }] }))
+        .toThrow(/planted failure/);
     }
-    spent.complete = 1;
-    expect(missing).toEqual([]);
+    expect(() => assertCompletedDisableAudit({ ...clean, candidateCount: 10_001 })).toThrow(/file counts/);
+    expect(() => assertCompletedDisableAudit({ ...clean, totalBytes: 128 * 1024 * 1024 + 1 })).toThrow(/total bytes/);
+    expect(() => assertCompletedDisableAudit({ ...clean, auditedCount: 1, candidateCount: 1 })).toThrow(/configCalls/);
+  });
+
+  it('audits tracked linted source even when a directive would disable the guard itself', async ({ signal, onTestFinished }) => {
+    let run: ReturnType<typeof startDisableAudit> | undefined;
+    onTestFinished(async () => {
+      // Reap even after timeout; the parent retains progress from completed files
+      // and prints complete=0 without relying on a killed child's finally.
+      try { await run?.stop(); } finally {
+        console.log(run?.diagnostic() ?? 'disable-audit config_calls=0 config_ms=0 verify_calls=0 verify_ms=0 complete=0');
+      }
+    });
+    // Discovery, startup and verification all use the existing 15 s case budget.
+    run = startDisableAudit(listAuditFiles(root), { cwd: root, signal });
+    await run.result;
   });
 });

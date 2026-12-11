@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '../../components/Button';
 import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../../shared/group-project-permissions';
-import { GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE } from '../../../shared/group-project-types';
+import { GROUP_KEPT_OFF_HERE_MESSAGE, GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE } from '../../../shared/group-project-types';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useMcpBindingStore, type McpBindingEntry } from '../../stores/mcpBindingStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -24,22 +24,28 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
   const loadOperations = useGroupProjectStore((s) => s.loadOperations);
   const loadBindings = useMcpBindingStore((s) => s.loadBindings);
   const members = bindings.filter((b) => b.targetKind === 'group-project' && b.targetId === groupProjectId);
+  const isCopy = useGroupProjectStore((s) => s.projects.find((p) => p.id === groupProjectId)?.network?.role === 'replica');
+  const keptOff = useGroupProjectStore((s) => s.operations[groupProjectId]?.keptOff);
+  useEffect(() => { if (isCopy) void loadOperations(groupProjectId); }, [isCopy, groupProjectId, loadOperations]);
 
-  const saveTools = (binding: McpBindingEntry, disabledTools: string[]) => {
+  const saveTools = (binding: McpBindingEntry, disabledTools: string[], turnOn: string[]) => {
     setError(null);
     const turnedOff = disabledTools.some((tool) => !binding.disabledTools?.includes(tool));
     const stillOff = turnedOff ? ' Tools you turned off stay off for now.' : '';
-    setDisabledTools(binding.agentId, binding.targetId, disabledTools).catch((err: unknown) => {
+    setDisabledTools(binding.agentId, binding.targetId, disabledTools, { turnOn }).catch((err: unknown) => {
       // telemetry-exempt: shown inline. Main turns tools off before the save and on only after it, so a failure
       // can leave turned-off tools off though not saved; the bindings are read again to show what is live. On a
       // copy with no answer, the host's own record is unknown and shown as that.
       const message = ipcErrorMessage(err);
       if (message.includes(GROUP_SAVED_ON_HOST_MESSAGE)) {
-        const turnedOn = binding.disabledTools?.some((tool) => !disabledTools.includes(tool));
-        setError(`${GROUP_SAVED_ON_HOST_MESSAGE}${turnedOn ? ' Tools you turned on stay off here for now.' : ''}`);
+        setError(`${GROUP_SAVED_ON_HOST_MESSAGE}${turnOn.length > 0 ? ' Tools you turned on stay off here for now.' : ''}`);
         void loadOperations(binding.targetId);
       } else if (message.includes(GROUP_WRITE_UNKNOWN_MESSAGE)) {
         setError(`Outcome unknown. ${GROUP_WRITE_UNKNOWN_MESSAGE}${stillOff}`);
+        void loadOperations(binding.targetId);
+      } else if (message.includes(GROUP_KEPT_OFF_HERE_MESSAGE)) {
+        // The host didn't take it, and main's message already says what stays off and where.
+        setError(message.replace(/^GroupProjectHostError: /, ''));
         void loadOperations(binding.targetId);
       } else {
         setError(`Not saved.${stillOff} ${message}`);
@@ -61,6 +67,7 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
               const name = binding.agentName || binding.agentId;
               const off = binding.disabledTools?.length ?? 0;
               const hasInstructions = !!binding.instructions && Object.keys(binding.instructions).length > 0;
+              const here = keptOff?.find((entry) => entry.agentId === binding.agentId);
               return (
                 <li key={binding.agentId} className="flex items-center justify-between gap-2">
                   <span className="min-w-0 truncate text-sm text-ctp-text">
@@ -68,6 +75,11 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
                     <span className={`${settingsHelp} ml-2`}>
                       {GROUP_PROJECT_TOOL_SUFFIXES.length - off} of {GROUP_PROJECT_TOOL_SUFFIXES.length} tools on{hasInstructions ? ', has instructions' : ''}
                     </span>
+                    {here && (
+                      <span className={`${settingsHelp} block whitespace-normal`}>
+                        Off on this computer only: {here.tools.map((tool) => tool.replace(/_/g, ' ')).join(', ')}. {here.host} didn’t take the change.
+                      </span>
+                    )}
                   </span>
                   <span className="flex flex-shrink-0 items-center gap-1">
                     <Button onClick={() => setEditing({ binding, kind: 'tools' })} aria-label={`Tools for ${name}`}>Tools</Button>
@@ -82,7 +94,7 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
         {editing?.kind === 'tools' && (
           <WireToolPermissionsDialog
             binding={editing.binding}
-            onSave={(tools) => saveTools(editing.binding, tools)}
+            onSave={(tools, turnOn) => saveTools(editing.binding, tools, turnOn)}
             onClose={() => setEditing(null)}
           />
         )}

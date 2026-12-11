@@ -1,5 +1,6 @@
 // Validate runs the Claude SDK and telemetry chunk guards in one Linux job per
-// run: the unit shards, or the Copilot SDK chunk leg (#4725).
+// run: the unit shards, or the Copilot SDK chunk leg (#4725), which checks the
+// main bundle Build app made (#5453).
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
@@ -14,6 +15,7 @@ const ROOT = path.resolve(__dirname, '../..');
 const read = (file: string) => readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
 const WORKFLOW = read('.github/workflows/validate.yml');
 const OVERRIDE = 'CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK';
+const FACTS_FROM_BUILD = "CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ steps.facts.outcome == 'success' && format('{0}/main-bundle-facts/main-bundle-facts.json', runner.temp) || '' }}";
 
 describe('chunkGuardEnabled', () => {
   it.each(['linux', 'win32', 'darwin'])('on %s keeps the default and override unless delegated', platform => {
@@ -46,7 +48,7 @@ describe('chunk guard delegation in the Plan step', () => {
     ['pull_request', source, 'true'],
     ['push', source, 'true'],
     ['workflow_dispatch', 'e2e=true', 'true'],
-    ['schedule', 'e2e=true', 'false'],
+    ['schedule', 'e2e=true', 'true'],
     ['pull_request', unitOnly, 'false'],
     ['push', unitOnly, 'false'],
     ['push', '', 'false'],
@@ -91,10 +93,33 @@ describe('chunk guard wiring in Validate', () => {
     expect(job).toContain("needs.changes.outputs.e2e == 'true' }}");
     expect(job).toContain('os: ${{ fromJSON(needs.changes.outputs.os_build) }}');
     expect(job).toContain('- id: install\n        run: npm ci --foreground-scripts\n');
-    expect(job).toContain("if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}\n        run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml\n");
+    expect(job).toContain(`if: \${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}\n        env:\n          ${FACTS_FROM_BUILD}\n        run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml\n`);
     expect(job.indexOf('- id: chunk-guards')).toBeGreaterThan(job.indexOf('check-copilot-sdk-chunk.mjs --static-only'));
     expect(job).toContain("if: ${{ (success() || failure()) && steps.chunk-guards.outcome != 'skipped' }}");
     expect(job).toContain('name: test-results-${{ matrix.os }}-chunk-guards\n          path: test-results.xml');
     expect(job).not.toContain('continue-on-error');
+  });
+
+  it('checks the bundle Build app made, and still runs when a build leg failed', () => {
+    const job = workflowJob('copilot-sdk-chunk');
+    expect(job).toContain('needs: [changes, build]\n    if: ${{ !cancelled() && ');
+    expect(job).not.toContain("needs.build.result == 'success' && needs.changes");
+    // The download runs wherever the Claude and telemetry step does, a failed
+    // koffi check included, and only a successful one sets the variable.
+    expect(job).toContain("id: facts\n        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.build.result == 'success' }}\n        uses: actions/download-artifact@v8\n        with:\n          name: main-bundle-facts-${{ matrix.os }}\n          path: ${{ runner.temp }}/main-bundle-facts\n");
+    expect(job).toContain(`- run: node scripts/check-copilot-sdk-chunk.mjs --static-only\n        env:\n`);
+    expect(job.split(FACTS_FROM_BUILD)).toHaveLength(3);
+  });
+
+  it('has Build app write the facts outside .webpack and upload them', () => {
+    const job = workflowJob('build');
+    const emit = 'CLUBHOUSE_EMIT_MAIN_BUNDLE_FACTS: ${{ runner.temp }}/main-bundle-facts.json\n';
+    // One for the Linux/Windows package step, one for the macOS one.
+    expect(job.split(emit)).toHaveLength(3);
+    expect(job).toContain('name: main-bundle-facts-${{ matrix.os }}\n          path: ${{ runner.temp }}/main-bundle-facts.json\n');
+  });
+
+  it.each(['release.yml', 'stable-candidate.yml'])('never asks %s for the facts', file => {
+    expect(read(`.github/workflows/${file}`)).not.toContain('MAIN_BUNDLE_FACTS');
   });
 });

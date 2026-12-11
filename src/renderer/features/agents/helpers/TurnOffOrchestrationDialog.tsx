@@ -162,8 +162,13 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
         ? await window.clubhouse.annexClient.agentTurnOffOrchestration(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, choice, force || undefined)
         : await window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, choice, force || undefined);
     } catch (err) {
-      // telemetry-exempt: shown in the dialog; nothing changed.
-      setPhase({ kind: 'failed', message: err instanceof Error ? err.message : String(err) });
+      // telemetry-exempt: the thrown message is shown in the dialog. The outcome may be partial: helper stops or releases can precede the rejection, and a remote request may have applied.
+      setPhase({ kind: 'failed', message: `${(err instanceof Error ? err.message : String(err)).replace(/\.$/, '')}. Some helpers may already have been stopped or released.` });
+      try {
+        await reloadAll();
+      } catch {
+        // telemetry-exempt: best-effort refresh after a failed turn-off; the failure is already shown.
+      }
       return;
     }
     if (result.ok) {

@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { McpToolHandler } from '../types';
+import { HANDOFF_OFFER_STAGES, type HandoffOfferStage } from '../../../../shared/handoff-stage-diagnostics';
 const state = vi.hoisted(() => ({
   handlers: new Map<string, McpToolHandler>(), options: new Map<string, unknown>(),
   defaultTarget: vi.fn(), snapshot: vi.fn(), ensure: vi.fn(), check: vi.fn(), offer: vi.fn(), respond: vi.fn(), get: vi.fn(), list: vi.fn(), cancel: vi.fn(), prepare: vi.fn(),
+  beforeOffer: (_onStage?: (s: HandoffOfferStage) => void) => {},
   target: { agentId: 'receiver', machine: Array(16).fill('ab').join(':') } as { agentId: string; machine: string },
 }));
+vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../handoff-preparations', () => ({ prepareCallerHandoff: (...args: unknown[]) => state.snapshot(...args), ensurePreparedHandoff: (...args: unknown[]) => state.ensure(...args) }));
 vi.mock('../../handoff-preflight-host', () => ({ checkCallerHandoff: (...args: unknown[]) => state.check(...args) }));
 vi.mock('../tool-registry', () => ({ registerGlobalTool: (name: string, _definition: unknown, handler: McpToolHandler, options: unknown) => { state.handlers.set(name, handler); state.options.set(name, options); } }));
@@ -19,16 +22,25 @@ vi.mock('../../handoff-host', () => ({
   prepareNewHandoffHelper: (...args: unknown[]) => state.prepare(...args),
   defaultHandoffReceivingAgent: (...args: unknown[]) => state.defaultTarget(...args),
   handoffHost: () => ({ coordinator: { offer: state.offer, respond: state.respond, cancel: state.cancel, service: { get: state.get, list: state.list } }, commands: { list: (): [] => [] } }),
-  offerCallerHandoff: async (agentId: string, input: Parameters<typeof import('../../handoff-host')['offerCallerHandoff']>[1]) => state.offer({
-    to: state.target, senderName: 'Caller name', task: input.task, mode: input.mode,
-    manifest: await state.ensure(agentId, input.mode, input.manifest),
-  }, { agentId, machine: state.target.machine }),
+  offerCallerHandoff: async (
+    agentId: string,
+    input: Parameters<typeof import('../../handoff-host')['offerCallerHandoff']>[1],
+    onStage?: (s: HandoffOfferStage) => void,
+  ) => {
+    state.beforeOffer(onStage);
+    return state.offer({
+      to: state.target, senderName: 'Caller name', task: input.task, mode: input.mode,
+      manifest: await state.ensure(agentId, input.mode, input.manifest),
+    }, { agentId, machine: state.target.machine });
+  },
 }));
+import { appLog } from '../../log-service';
 import { registerHandoffTools } from './handoff-tools';
 const id = '17551191-93a4-4c8b-82d2-22629701d891';
 const call = (name: string, args: Record<string, unknown>) => state.handlers.get(name)!('caller', args);
 beforeEach(() => {
   vi.clearAllMocks();
+  state.beforeOffer = () => {};
   state.target = { agentId: 'receiver', machine: Array(16).fill('ab').join(':') };
   state.ensure.mockResolvedValue({ fileCount: 1, totalBytes: 5, sha256: 'a'.repeat(64) });
   state.snapshot.mockResolvedValue({ ready: true }); state.defaultTarget.mockResolvedValue(undefined);
@@ -106,6 +118,78 @@ describe('global handoff tools', () => {
       const result = await call(name, args);
       expect(result.isError).toBe(true); expect(JSON.stringify(result)).not.toContain('private-'); expect(JSON.stringify(result)).not.toContain('ghp_');
     }
+  });
+
+  describe('offer_handoff bounded refusal stage diagnostics', () => {
+    const expectedRefusalText = 'Handoff offer was refused or could not be persisted. Check the target, connection, permissions and secret-free metadata.';
+
+    it.each(HANDOFF_OFFER_STAGES)('logs offerStage %s and returns unchanged refusal when that step throws', async (failingStage) => {
+      state.beforeOffer = (onStage) => {
+        for (const stage of HANDOFF_OFFER_STAGES) {
+          onStage?.(stage);
+          if (stage === failingStage) throw new Error(`failed at ${stage}`);
+        }
+      };
+      const result = await call('offer_handoff', { to: 'Receiver', task: 'Task', brief: 'Work', mode: 'worktree' });
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([{ type: 'text', text: expectedRefusalText }]);
+      expect(appLog).toHaveBeenCalledTimes(1);
+      expect(appLog).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff offer refused', {
+        meta: { offerStage: failingStage },
+      });
+    });
+
+    it('never logs error messages, paths, secret tokens, classes, ids, or task text on offer_handoff failure', async () => {
+      class SensitiveOfferError extends Error {
+        constructor(message: string) {
+          super(message);
+          this.name = 'SensitiveOfferError';
+        }
+      }
+      const secretPath = '/Users/alice/private-repo/.env.local';
+      const secretToken = 'sk-live-secret9876543210fedcba';
+      const ghToken = 'ghp_zyxwvutsrqponmlkjihgfedcba9876543210';
+      state.beforeOffer = (onStage) => {
+        onStage?.('start');
+        onStage?.('verify');
+        throw new SensitiveOfferError(`Blocked reading ${secretPath} with ${secretToken} and ${ghToken}`);
+      };
+      const result = await call('offer_handoff', {
+        to: 'SecretReceiver',
+        task: 'SECRET_MCP_TASK',
+        brief: 'SECRET_MCP_BRIEF',
+        mode: 'worktree',
+      });
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([{ type: 'text', text: expectedRefusalText }]);
+      expect(appLog).toHaveBeenCalledTimes(1);
+      expect(appLog).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff offer refused', {
+        meta: { offerStage: 'verify' },
+      });
+      const serialized = JSON.stringify(vi.mocked(appLog).mock.calls);
+      for (const forbidden of [
+        secretPath,
+        secretToken,
+        ghToken,
+        'SensitiveOfferError',
+        'Blocked reading',
+        'SecretReceiver',
+        'SECRET_MCP_TASK',
+        'SECRET_MCP_BRIEF',
+        'caller',
+      ]) {
+        expect(serialized).not.toContain(forbidden);
+      }
+    });
+
+    it('does not log Handoff offer refused when HandoffSnapshotError returns structured preparation findings', async () => {
+      const { HandoffSnapshotError } = await import('../../handoff-snapshot');
+      state.ensure.mockRejectedValueOnce(new HandoffSnapshotError('no_commits'));
+      const result = await call('offer_handoff', { to: 'Receiver', task: 'Task', brief: 'Work', mode: 'worktree' });
+      expect(result.isError).not.toBe(true);
+      expect(JSON.parse(result.content[0].text as string)).toMatchObject({ ready: false, reason: 'no_commits' });
+      expect(appLog).not.toHaveBeenCalled();
+    });
   });
 });
 

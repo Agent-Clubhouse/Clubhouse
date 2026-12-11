@@ -12,13 +12,16 @@
  * Nothing in this file answers anything: the approvals slot is rendered as
  * given, and the voice session has no way into it.
  */
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { getAgentColorHex } from '../../../../shared/name-generator';
 import { Button } from '../../../components/Button';
-import { MicIcon, MicOffIcon, PhoneHangUpIcon } from '../../agents/chat/icons';
+import { CallControlButton } from './CallControlButton';
+import { useCallScreenFocus } from './useCallScreenFocus';
+import { MicIcon, MicOffIcon, PhoneHangUpIcon, PlusIcon } from '../../agents/chat/icons';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from './useAudioLevel';
 import type { TranscriptLine } from './voice-transcript';
+import { TranscriptText } from './TranscriptText';
 import { VoiceCallTimer } from './VoiceCallTimer';
 import { CallIndicator } from './indicator/CallIndicator';
 
@@ -43,12 +46,23 @@ export interface VoiceCallOverlayProps {
   approvals?: ReactNode;
   /** A microphone track is live. */
   micLive?: boolean;
+  /** Connected, but the voice has not spoken yet: the screen says "Getting ready". */
+  gettingReady?: boolean;
+  /** The ready chime is on, and a way to turn it on or off. */
+  chime?: boolean;
+  onToggleChime?: () => void;
   /** The person muted the call (the track stays live, disabled). */
   muted?: boolean;
   /** Mute or unmute. Never touches anything but the microphone track. */
   onToggleMute?: () => void;
   /** Why the call ended, when it didn't end by the person's own hang-up. */
   endedMessage?: string | null;
+  /** A live call's problem to say under the picture (a group call whose status stopped updating). */
+  liveAlert?: string | null;
+  /** Add another agent to this call (experimental group calls). No button without it. */
+  onAdd?: () => void;
+  /** The list and confirmation for adding one, shown in place of the picture and transcript. */
+  addPanel?: ReactNode;
   onHangUp: () => void;
   /** Back to the chat; the call goes on. */
   onHide: () => void;
@@ -59,15 +73,8 @@ export interface VoiceCallOverlayProps {
   reducedMotion?: boolean;
 }
 
-/** What Tab can reach, as the app's Modal counts it: enabled controls and tab stops, outside anything inert. */
-const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
-
-function tabbables(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(TABBABLE)].filter((el) => !el.closest('[inert]'));
-}
-
 export function VoiceCallOverlay({
-  status, agent, name, remote, transcript, approvals, micLive = false, muted = false, onToggleMute, endedMessage, onHangUp, onHide, onClose, levelDeps, reducedMotion,
+  status, agent, name, remote, transcript, approvals, gettingReady = false, chime = true, onToggleChime, micLive = false, muted = false, onToggleMute, endedMessage, liveAlert, onAdd, addPanel, onHangUp, onHide, onClose, levelDeps, reducedMotion,
 }: VoiceCallOverlayProps) {
   const systemReduce = usePrefersReducedMotion();
   const reduce = reducedMotion ?? systemReduce;
@@ -78,61 +85,19 @@ export function VoiceCallOverlay({
   const level = useRef(0);
   const speaking = useAudioLevel(live ? remote : null, (l) => { level.current = l; }, levelDeps) && live;
 
-  const region = useRef<HTMLDivElement>(null);
-  useEffect(() => { region.current?.focus({ preventScroll: true }); }, []);
+  const { region, onKeyDown } = useCallScreenFocus();
 
-  // When the focused control goes away under the person (an approval answered by
-  // its click, so its card unmounts), focus comes back to the screen instead of
-  // dropping to the page behind it, so Tab still starts on the screen. Focus
-  // that moved somewhere else on purpose (a dialog over the screen) is left alone.
-  useEffect(() => {
-    const root = region.current;
-    if (!root || typeof MutationObserver !== 'function') return undefined;
-    let inside = root.contains(document.activeElement);
-    const onIn = () => { inside = true; };
-    const onOut = (e: FocusEvent) => {
-      const to = e.relatedTarget as Node | null;
-      if (to) { if (!root.contains(to)) inside = false; return; }
-      // Focus went nowhere: a click outside leaves it there, but a control removed from the screen doesn't.
-      const from = e.target as Node;
-      queueMicrotask(() => { if (from.isConnected) inside = false; });
-    };
-    root.addEventListener('focusin', onIn);
-    root.addEventListener('focusout', onOut);
-    const observer = new MutationObserver(() => {
-      const active = document.activeElement;
-      if (inside && (!active || active === document.body || !active.isConnected)) root.focus({ preventScroll: true });
-    });
-    observer.observe(root, { childList: true, subtree: true });
-    return () => {
-      observer.disconnect();
-      root.removeEventListener('focusin', onIn);
-      root.removeEventListener('focusout', onOut);
-    };
-  }, []);
-
-  // Tab and Shift-Tab stay on the call screen while it is up: past the last control
-  // back to the first, and before the first round to the last. A dialog over it
-  // (portaled outside, such as an approval's review) keeps its own focus.
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const root = region.current;
-    if (e.key !== 'Tab' || e.defaultPrevented || !root) return;
-    const all = tabbables(root);
-    if (all.length === 0) { e.preventDefault(); root.focus(); return; }
-    const first = all[0];
-    const last = all[all.length - 1];
-    const active = document.activeElement;
-    // The screen itself (focused when it opens) counts as before the first control.
-    if (e.shiftKey && (active === first || active === root)) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && (active === last || active === root)) { e.preventDefault(); first.focus(); }
-  };
-
+  // The transcript follows its end, as lines arrive and as the last one grows, until the person scrolls up.
   const log = useRef<HTMLOListElement>(null);
-  const lastLine = transcript[transcript.length - 1]?.id;
-  useEffect(() => {
+  const following = useRef(true);
+  useLayoutEffect(() => {
     const el = log.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lastLine]);
+    if (el && following.current) el.scrollTop = el.scrollHeight;
+  }, [transcript, addPanel]);
+  const onLogScroll = () => {
+    const el = log.current;
+    if (el) following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_SLACK_PX;
+  };
 
   return (
     <div
@@ -147,7 +112,16 @@ export function VoiceCallOverlay({
     >
       <div className="flex flex-shrink-0 items-center gap-2 px-7 py-2 border-b border-surface-0">
         <span className="text-sm text-ctp-text font-medium truncate">{name}</span>
-        <span className="text-xs text-ctp-subtext0" role="status" data-testid="voice-call-status">{STATUS_TEXT[status]}</span>
+        <span className="text-xs text-ctp-subtext0 flex items-center gap-1.5" role="status" aria-busy={gettingReady} data-testid="voice-call-status">
+          {gettingReady && live && (
+            <span
+              className={`w-1.5 h-1.5 rounded-full bg-ctp-subtext0 ${reduce ? '' : 'animate-pulse'}`}
+              aria-hidden="true"
+              data-testid="voice-call-getting-ready-dot"
+            />
+          )}
+          {gettingReady && live ? 'Getting ready' : STATUS_TEXT[status]}
+        </span>
         <VoiceCallTimer />
         {/* The bar's indicator is under this screen, so the screen shows its own while a microphone track is live. */}
         {micLive && (
@@ -157,14 +131,21 @@ export function VoiceCallOverlay({
           </span>
         )}
         {status !== 'ended' && (
-          <Button kind="quiet" className="ml-auto" onClick={onHide} data-testid="voice-call-hide">Show chat</Button>
+          <div className="ml-auto flex items-center gap-1">
+            {onToggleChime && (
+              <Button kind="quiet" onClick={onToggleChime} aria-pressed={chime} data-testid="voice-call-chime">
+                {chime ? 'Ready sound on' : 'Ready sound off'}
+              </Button>
+            )}
+            <Button kind="quiet" onClick={onHide} data-testid="voice-call-hide">Show chat</Button>
+          </div>
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center gap-5 px-7 pt-10 pb-4">
-        {/* The cosmic indicator (#5173), desktop size: up to 22rem, shrinking with the window. */}
-        <div
-          className="w-full max-w-[22rem] flex-shrink-0"
+      <div className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto flex flex-col items-center gap-4 pt-2 pb-4">
+        {/* The cosmic v2 indicator stage: full pane width, transparent over the call pane, scaling cleanly with window height. */}
+        {!addPanel && <div
+          className="w-full h-[clamp(13rem,42vh,25rem)] flex-shrink-0 pointer-events-none select-none"
           data-testid="voice-call-ring"
           data-motion={reduce ? 'reduced' : 'full'}
           data-speaking={speaking ? 'true' : 'false'}
@@ -173,34 +154,41 @@ export function VoiceCallOverlay({
           aria-hidden="true"
         >
           <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && status !== 'ended'} reducedMotion={reduce} getLevel={() => level.current} />
-        </div>
+        </div>}
 
-        {approvals && <div className="w-full max-w-md" data-testid="voice-call-approvals">{approvals}</div>}
+        {status !== 'ended' && liveAlert && <p className="text-xs text-ctp-error text-center max-w-md px-7" role="alert" data-testid="voice-call-live-alert">{liveAlert}</p>}
+
+        {approvals && <div className="w-full max-w-md px-7" data-testid="voice-call-approvals">{approvals}</div>}
 
         {status === 'ended' && endedMessage && (
-          <p className="text-xs text-ctp-error text-center max-w-md" role="alert" data-testid="voice-call-ended-message">{endedMessage}</p>
+          <p className="text-xs text-ctp-error text-center max-w-md px-7" role="alert" data-testid="voice-call-ended-message">{endedMessage}</p>
         )}
 
-        <section className="w-full max-w-xl flex-1 min-h-[6rem] flex flex-col" aria-label="Call transcript">
+        {addPanel}
+
+        {!addPanel && <section className="w-full max-w-xl px-7 flex-1 min-h-[6rem] overflow-hidden flex flex-col" aria-label="Call transcript">
           {transcript.length === 0 && live && (
             <p className="text-xs text-ctp-overlay1 text-center">What you and {name} say shows here.</p>
           )}
           <ol
             ref={log}
+            onScroll={onLogScroll}
             role="log"
             aria-live="polite"
             aria-relevant="additions"
-            className="flex flex-col gap-2 overflow-y-auto text-sm"
+            className="flex-1 min-h-0 flex flex-col gap-2 overflow-y-auto text-sm"
             data-testid="voice-call-transcript"
           >
             {transcript.map((line) => (
               <li key={line.id} className="flex flex-col gap-0.5" data-speaker={line.speaker}>
                 <span className="text-xs text-ctp-subtext0">{line.speaker === 'person' ? 'You' : name}</span>
-                <span className="text-ctp-text whitespace-pre-wrap break-words">{line.text}</span>
+                {line.speaker === 'person'
+                  ? <span className="text-ctp-text whitespace-pre-wrap break-words">{line.text}</span>
+                  : <TranscriptText text={line.text} />}
               </li>
             ))}
           </ol>
-        </section>
+        </section>}
       </div>
 
       {/* Phone-style controls at the bottom, after everything above them in Tab order (the approval card comes first). */}
@@ -210,33 +198,25 @@ export function VoiceCallOverlay({
         ) : (
           <>
             {live && (
-              <button
-                type="button"
+              <CallControlButton
                 onClick={onToggleMute}
                 aria-pressed={muted}
-                className="group flex flex-col items-center gap-2 focus:outline-none"
+                tone={muted ? 'pressed' : 'plain'}
+                icon={muted ? <MicOffIcon size={28} /> : <MicIcon size={28} />}
+                label={muted ? 'Unmute' : 'Mute'}
                 data-testid="voice-call-mute"
-              >
-                <span
-                  className={`${CALL_BUTTON} ${muted ? 'bg-ctp-text text-ctp-base border-ctp-text' : 'bg-surface-0 text-ctp-text border-surface-1 group-hover:bg-surface-1'}`}
-                  aria-hidden="true"
-                >
-                  {muted ? <MicOffIcon size={28} /> : <MicIcon size={28} />}
-                </span>
-                <span className="text-xs text-ctp-subtext1">{muted ? 'Unmute' : 'Mute'}</span>
-              </button>
+              />
             )}
-            <button
-              type="button"
+            {live && onAdd && (
+              <CallControlButton onClick={onAdd} aria-expanded={!!addPanel} icon={<PlusIcon size={28} />} label="Add" data-testid="voice-call-add" />
+            )}
+            <CallControlButton
               onClick={onHangUp}
-              className="group flex flex-col items-center gap-2 focus:outline-none"
+              tone="end"
+              icon={<PhoneHangUpIcon size={30} />}
+              label={status === 'connecting' ? 'Cancel' : 'Hang up'}
               data-testid="voice-call-hang-up"
-            >
-              <span className={`${CALL_BUTTON} bg-ctp-red text-white border-ctp-red group-hover:bg-ctp-red/90`} aria-hidden="true">
-                <PhoneHangUpIcon size={30} />
-              </span>
-              <span className="text-xs text-ctp-subtext1">{status === 'connecting' ? 'Cancel' : 'Hang up'}</span>
-            </button>
+            />
           </>
         )}
       </div>
@@ -244,8 +224,5 @@ export function VoiceCallOverlay({
   );
 }
 
-/**
- * A round call button: 64px, a 1px border, no shadow. Keyboard focus draws a
- * 2px accent outline 3px outside the circle.
- */
-const CALL_BUTTON = 'w-16 h-16 rounded-full border flex items-center justify-center transition-colors group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-[3px] group-focus-visible:outline-ctp-accent';
+/** Within this of the end counts as at the end. */
+const FOLLOW_SLACK_PX = 24;

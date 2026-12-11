@@ -25,6 +25,8 @@ import {
 
 const root = path.resolve(__dirname, '..');
 const VOICE_DIR = 'src/main/services/voice';
+/** The phone voice broker drives voice from Annex; it is held to every rule the voice folder is. */
+const BROKER = 'src/main/services/annex-voice-broker.ts';
 const forbiddenImport = new RegExp(VOICE_FORBIDDEN_IMPORT_REGEX);
 const forbiddenName = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$`);
 
@@ -32,9 +34,20 @@ const forbiddenName = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_P
 const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/chat',
   'src/shared/voice',
+  // Group calls (#5189): the flag name, limits and the renderer's snapshot shapes. Constants and types only.
+  'src/shared/voice-group',
+  // The phone broker's wire contract (types, limits and fixed refusals).
+  'src/shared/voice-broker',
+  // Group calls' remote legs (#5189): the paired-call caller's result and event types. Types only.
+  'src/shared/voice-remote',
+  // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.
+  'src/shared/voice-call-log',
+  // Voice left Experimental for v1.0 (on unless saved false): one pure function over the saved flags.
+  'src/shared/graduated-flags',
   'src/main/services/log-service',
   'src/main/services/experimental-settings',
   'src/main/util/shell',
+  'src/main/util/azure-cli-token',
   'src/main/telemetry/diag-redaction',
   // The JSON file store under userData, for the day's voice usage counts and the disclosure answer (caps.ts, disclosure.ts).
   'src/main/services/settings-store',
@@ -44,6 +57,8 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/main/services/dispatcher/dispatcher-service',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
+  // Read-only lines and card ids for what waits on the person (#5206, #5207).
+  'src/main/services/person-asks',
   // callLogPage only: the memory page a call's log is kept on, named in the transcript header.
   'src/main/services/dispatcher/dispatcher-memory-calls',
 ]);
@@ -51,6 +66,7 @@ const PORT_ONLY = new Set([
   'src/main/services/dispatcher/dispatcher-memory-calls',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
+  'src/main/services/person-asks',
   'src/main/services/agent-runtime',
   'src/main/services/agent-runtime/chat-event-bus',
   'src/main/services/dispatcher/dispatcher-service',
@@ -63,8 +79,26 @@ const ALLOWED_PACKAGES = new Set(['fs', 'os', 'path', 'util', 'crypto', 'ws']);
 
 /** Modules with a narrower boundary than voice as a whole. */
 const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: string[] }> = {
+  // Starting background has no session/events/consent access, and the arbiter
+  // cannot import the block: it continues to read microphone events alone.
+  [`${VOICE_DIR}/voice-call-context.ts`]: {
+    imports: ['crypto', './dispatcher-port', './voice-call-log'],
+    forbiddenNames: ['ConsentArbiter', 'onEvent', 'addVoiceNote'],
+  },
+  // A paired call's spoken notices: words from the port, and no ears or answers.
+  [`${VOICE_DIR}/tap-notices.ts`]: {
+    imports: ['./backend', './dispatcher-port'],
+    forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'onEvent', 'classifyConsent'],
+  },
+  [VOICE_CONSENT_ARBITER]: {
+    imports: ['../log-service', './backend', '../voice-approval-gate'],
+    forbiddenNames: ['writeVoiceCallContext', 'requestVoiceCallContext', 'voiceContextBlock'],
+  },
   [`${VOICE_DIR}/voice-end-call.ts`]: {
-    imports: ['./backend'],
+    // '../log-service': constant outcome/reason metadata only, never transcript words.
+    // './voice-delegation': re-exports END_CALL_INSTRUCTION, text only (#5375); it imports nothing
+    // (scanned in azure-voice-backend-boundary.test.ts).
+    imports: ['../log-service', './backend', './voice-delegation'],
     forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'getAgentRuntime'],
   },
 };
@@ -80,6 +114,31 @@ const importsRule: Rule.RuleModule = {
       ImportDeclaration: (node) => report(node, node.source.value),
       ExportNamedDeclaration: (node) => { if (node.source) report(node, node.source.value); },
       ExportAllDeclaration: (node) => report(node, node.source.value),
+      ImportExpression: (node) => report(node, node.source.type === 'Literal' ? node.source.value : undefined),
+      CallExpression: (node) => {
+        if (node.callee.type === 'Identifier' && node.callee.name === 'require') {
+          const arg = node.arguments[0];
+          report(node, arg?.type === 'Literal' ? arg.value : undefined);
+        }
+      },
+    };
+  },
+};
+
+/** Reports only the imports that load a module at run time: `import type` and type-only specifiers are left out. */
+const runtimeImportsRule: Rule.RuleModule = {
+  meta: { type: 'problem', schema: [] },
+  create(context) {
+    const report = (node: Rule.Node, source: unknown) => {
+      context.report({ node, message: typeof source === 'string' ? `runtime:${source}` : 'runtime:<dynamic>' });
+    };
+    const typeOnly = (node: { importKind?: string; exportKind?: string; specifiers?: Array<{ importKind?: string; exportKind?: string }> }) =>
+      node.importKind === 'type' || node.exportKind === 'type'
+      || (!!node.specifiers && node.specifiers.length > 0 && node.specifiers.every((sp) => sp.importKind === 'type' || sp.exportKind === 'type'));
+    return {
+      ImportDeclaration: (node) => { if (!typeOnly(node as never)) report(node, node.source.value); },
+      ExportNamedDeclaration: (node) => { if (node.source && !typeOnly(node as never)) report(node, node.source.value); },
+      ExportAllDeclaration: (node) => { if (!typeOnly(node as never)) report(node, node.source.value); },
       ImportExpression: (node) => report(node, node.source.type === 'Literal' ? node.source.value : undefined),
       CallExpression: (node) => {
         if (node.callee.type === 'Identifier' && node.callee.name === 'require') {
@@ -134,7 +193,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
   'src/main/services/voice-approval-gate.ts': [
     'VOICE_APPROVAL_UTTERANCE_MAX', 'VoiceApprovalItem', 'VoiceApprovalBinding', 'VoiceApprovalEvidence', 'VoiceApprovalOutcome',
     'VoiceApprovalKind', 'VoiceApprovalShape', 'voiceApprovalKind', 'voiceIneligibility', 'voiceApprovalFingerprint', 'voiceApprovalQuestion', 'VoiceApprovalCall', 'openVoiceApprovalCall',
-    'listVoiceApprovals', 'voiceCanApprove', 'onVoiceApprovalsChanged', 'voiceUtteranceForLog', 'approveByVoice',
+    'listVoiceApprovals', 'voiceCanApprove', 'onVoiceApprovalsChanged', 'voiceUtteranceForLog', 'approveByVoice', 'VoiceTapNotice', 'listVoiceTapNotices',
     '_resetVoiceApprovalCallsForTesting',
   ],
   // The arbiter: no export answers anything; its class has no public approve.
@@ -143,18 +202,37 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
     'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'COMPANION_PHRASES', 'PURE_NO_MAX_WORDS', 'isPureNo',
     'AFFIRMATIVE_PHRASES', 'FILLER_WORDS', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
-  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
-  'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'personWaitingCount'],
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
+  'src/main/services/person-asks.ts': ['CLAUDE_EDIT_TOOLS', 'PersonAsk', 'SPOKEN_DETAIL_MAX', 'agentLabel', 'agentRoots', 'listPersonAsks', 'onPersonAsksChanged', 'spokenDetail'],
+  'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'PersonWaitingItem', 'PersonWaitingOptions', 'PersonWaitingSnapshot', 'personWaitingCount'],
+  // Start, renegotiate, hang up and the ends: no export answers anything.
+  [BROKER]: [
+    'AnnexVoiceBroker', 'AnnexVoiceBrokerDeps', 'VOICE_BROKER_LIMITS', 'VoiceBrokerLimits',
+    'brokerBridgeOptions', 'brokerInstructions', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
+  ],
 };
 
+/** Every member of the broker's API, the whole surface the Annex server wires. */
+const BROKER_MEMBERS = [
+  // groupDelegation (#5189 ruling 6): the hosting computer's yes/no on one of this group leg's own delegations.
+  // It only gates whether that delegation goes on to this computer's Dispatcher; it answers no approval and no
+  // Needs-you item.
+  // groupRelay (#5640 phase 3): the hosting computer hands this group leg the other Dispatcher's finished words as
+  // fenced background. It answers nothing and can't approve anything.
+  // groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl (voice-group-v1 §6): the owner phone's own
+  // group call (list hosts, ask to add one, add it, read it, and mute/address/end its legs). None answers an
+  // approval, a permission or a Needs-you item.
+  'availability', 'dispose', 'groupAdd', 'groupControl', 'groupDelegation', 'groupHosts', 'groupPrepareAdd', 'groupRelay', 'groupSnapshot', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+];
+
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson'];
+const PORT_MEMBERS = ['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
   create(context) {
     return {
-      'TSInterfaceDeclaration[id.name="VoiceDispatcherPort"] > TSInterfaceBody > *': (node: Rule.Node) => {
+      'TSInterfaceDeclaration[id.name=/^(VoiceDispatcherPort|AnnexVoiceBroker)$/] > TSInterfaceBody > *': (node: Rule.Node) => {
         const member = node as unknown as { type: string; key?: { type: string; name?: string }; computed?: boolean };
         const name = member.key?.type === 'Identifier' && !member.computed ? member.key.name : `<${member.type}>`;
         context.report({ node, message: `member:${name}` });
@@ -177,15 +255,15 @@ const graph = new ESLint({
   cwd: root,
   overrideConfigFile: path.join(root, 'eslint.config.mjs'),
   overrideConfig: [{
-    files: [`${VOICE_DIR}/**/*.ts`],
-    plugins: { 'voice-graph': { rules: { imports: importsRule, names: namesRule } } },
-    rules: { 'voice-graph/imports': 'warn', 'voice-graph/names': 'warn' },
+    files: [`${VOICE_DIR}/**/*.ts`, BROKER],
+    plugins: { 'voice-graph': { rules: { imports: importsRule, names: namesRule, runtime: runtimeImportsRule } } },
+    rules: { 'voice-graph/imports': 'warn', 'voice-graph/names': 'warn', 'voice-graph/runtime': 'warn' },
   }],
 });
 const real = new ESLint({ cwd: root, overrideConfigFile: path.join(root, 'eslint.config.mjs') });
 
 async function voiceSources() {
-  const results = await graph.lintFiles([path.join(root, VOICE_DIR)]);
+  const results = await graph.lintFiles([path.join(root, VOICE_DIR), path.join(root, BROKER)]);
   return results
     .map((r) => ({ ...r, file: path.relative(root, r.filePath).split(path.sep).join('/') }))
     .filter((r) => !/\.test\.ts$/.test(r.file));
@@ -200,7 +278,7 @@ describe('voice import graph', () => {
   it('finds the voice sources', async () => {
     const files = (await voiceSources()).map((r) => r.file);
     expect(files).toEqual(expect.arrayContaining([
-      `${VOICE_DIR}/dispatcher-bridge.ts`, `${VOICE_DIR}/dispatcher-port.ts`, `${VOICE_DIR}/live-session.ts`, `${VOICE_DIR}/voice-credentials.ts`,
+      `${VOICE_DIR}/dispatcher-bridge.ts`, `${VOICE_DIR}/dispatcher-port.ts`, `${VOICE_DIR}/live-session.ts`, `${VOICE_DIR}/voice-credentials.ts`, BROKER,
       ...Object.keys(MODULE_BOUNDARIES),
     ]));
   });
@@ -211,7 +289,8 @@ describe('voice import graph', () => {
     expect(result!.fatalErrorCount, file).toBe(0);
     const imports = result!.messages.filter((m) => m.ruleId === 'voice-graph/imports').map((m) => m.message.slice('import:'.length));
     expect(imports.sort(), file).toEqual([...boundary.imports].sort());
-    expect(result!.messages.filter((m) => m.ruleId === 'voice-graph/names'), file).toEqual([]);
+    expect(result!.messages.filter((m) => m.ruleId === 'voice-graph/names'
+      && !(file === VOICE_CONSENT_ARBITER && m.message.startsWith('gate:'))), file).toEqual([]);
   });
 
   it.each(
@@ -265,6 +344,7 @@ describe('voice import graph', () => {
     const seam = new Map<string, string[]>([
       [`${VOICE_DIR}/dispatcher-bridge.ts`, []],
       [`${VOICE_DIR}/voice-session-service.ts`, []],
+      [BROKER, []],
     ]);
     for (const result of await voiceSources()) {
       const imports = seam.get(result.file);
@@ -281,6 +361,31 @@ describe('voice import graph', () => {
     }
     expect(seam.get(`${VOICE_DIR}/dispatcher-bridge.ts`)).toContain(`${VOICE_DIR}/backend`);
     expect(seam.get(`${VOICE_DIR}/voice-session-service.ts`)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`]));
+    expect(seam.get(BROKER)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`, `${VOICE_DIR}/dispatcher-port`]));
+  });
+
+  it('the phone broker never loads the consent arbiter or the approval gate, directly or through any voice module', async () => {
+    const edges = new Map<string, string[]>();
+    for (const result of await voiceSources()) {
+      edges.set(result.file.replace(/\.ts$/, ''), result.messages
+        .filter((m) => m.ruleId === 'voice-graph/runtime')
+        .map((m) => resolveImport(result.file, m.message.slice('runtime:'.length)).replace(/\.ts$/, '')));
+    }
+    const start = BROKER.replace(/\.ts$/, '');
+    const seen = new Set<string>([start]);
+    const queue = [start];
+    while (queue.length) {
+      for (const next of edges.get(queue.shift()!) ?? []) {
+        if (!seen.has(next)) { seen.add(next); queue.push(next); }
+      }
+    }
+    expect(seen.has(`${VOICE_DIR}/voice-busy`)).toBe(true);
+    expect(seen.has(`${VOICE_DIR}/voice-instructions`)).toBe(true);
+    expect([...seen].filter((m) => /consent-arbiter|voice-approval-gate|voice-session-service/.test(m))).toEqual([]);
+    expect([...seen].filter((m) => m.endsWith('<dynamic>'))).toEqual([]);
+    // The desktop call does load the arbiter, so the walk would see it there.
+    const desktop = edges.get(`${VOICE_DIR}/voice-session-service`) ?? [];
+    expect(desktop).toContain(`${VOICE_DIR}/consent-arbiter`);
   });
 
   it.each(['dispatcher-bridge.ts', 'voice-session-service.ts'])('sees a non-literal dynamic import in %s, so the seam check would fail on one', async (file) => {
@@ -307,7 +412,7 @@ describe('voice import graph', () => {
   });
 
   it('passes the real lint config with no boundary error', async () => {
-    const results = await real.lintFiles([path.join(root, VOICE_DIR)]);
+    const results = await real.lintFiles([path.join(root, VOICE_DIR), path.join(root, BROKER)]);
     const errors = results.flatMap((r) => r.messages.filter((m) => m.severity === 2).map((m) => `${path.relative(root, r.filePath)}:${m.line} ${m.ruleId} ${m.message}`));
     expect(errors).toEqual([]);
   });
@@ -350,6 +455,14 @@ describe('the port and the waiting count export only what voice needs', () => {
     const [result] = await exportsScan.lintFiles([path.join(root, `${VOICE_DIR}/dispatcher-port.ts`)]);
     const members = result.messages.filter((m) => m.ruleId === 'voice-exports/members').map((m) => m.message.slice('member:'.length)).sort();
     expect(members).toEqual(PORT_MEMBERS);
+  });
+
+  it('the phone broker exposes only start, renegotiate, hang-up, after-call reads, a heartbeat and ending calls: none answers anything', async () => {
+    const [result] = await exportsScan.lintFiles([path.join(root, BROKER)]);
+    expect(result.fatalErrorCount).toBe(0);
+    const members = result.messages.filter((m) => m.ruleId === 'voice-exports/members').map((m) => m.message.slice('member:'.length)).sort();
+    expect(members).toEqual(BROKER_MEMBERS);
+    expect(members.filter((m) => forbiddenName.test(m) || /answer|approv|grant|permission|respond|resolve/i.test(m))).toEqual([]);
   });
 });
 
@@ -397,6 +510,31 @@ describe('the voice ESLint block, through the real flat config', () => {
   ])('rejects %s', async (code) => {
     const messages = await lint(code);
     expect(messages.some((m) => m.ruleId === 'no-restricted-syntax')).toBe(true);
+  });
+
+  it.each([
+    "import { answerGrantRequest } from './grant-request-answers';\nexport const f = () => answerGrantRequest;",
+    "import { x } from './annex-server';\nexport const y = x;",
+    "import { x } from './clubhouse-mcp/ask-first';\nexport const y = x;",
+    'export function f(rt: { respondPermission(a: string): void }) { rt.respondPermission("a"); }',
+    'export function f(rt: Record<string, () => void>, name: string) { rt[name](); }',
+    "import { ConsentArbiter } from './voice/consent-arbiter';\nexport const c = ConsentArbiter;",
+    "import type { ConsentArbiter } from './voice/consent-arbiter';\nexport type C = ConsentArbiter;",
+  ])('holds the phone broker to the same block: rejects %s', async (code) => {
+    const messages = await lint(code, BROKER);
+    expect(messages.length).toBeGreaterThan(0);
+  });
+
+  it('gives a paired device\'s call bridge no consent arbiter', async () => {
+    const { brokerBridgeOptions } = await import('../src/main/services/annex-voice-broker');
+    const options = brokerBridgeOptions({ info: { supportsAnnounce: true, supportsCancelSpeech: true } } as never);
+    expect(Object.keys(options).sort()).toEqual(['neutralHostLabel', 'supportsAnnounce', 'supportsCancelSpeech']);
+    expect(options).not.toHaveProperty('consent');
+  });
+
+  it('rejects the gate from the phone broker', async () => {
+    const messages = await lint("import { approveByVoice } from './voice-approval-gate';\nexport const a = approveByVoice;", BROKER);
+    expect(messages.some((m) => m.ruleId === 'no-restricted-imports')).toBe(true);
   });
 
   it('lets the consent arbiter import the gate, and nothing else on the list', async () => {

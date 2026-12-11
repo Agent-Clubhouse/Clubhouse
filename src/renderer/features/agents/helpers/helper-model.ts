@@ -191,6 +191,9 @@ export function checkLines(checks: HelperDisposeChecks): CheckLine[] {
       ? { kind: 'info', text: commits(checks.unmerged, 'not merged into the base branch') }
       : { kind: 'ok', text: 'Merged into the base branch' });
   }
+  for (const entry of checks.scratch ?? []) {
+    lines.push({ kind: 'risk', text: `Temporary worktree ${entry.path} has work and stays on disk` });
+  }
   return lines.sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
 }
 

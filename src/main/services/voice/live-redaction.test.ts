@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('../experimental-settings', () => ({ getSettings: () => ({}) }));
+vi.mock('../experimental-settings', () => ({ getSettings: () => ({}), isGraduatedFeatureOn: () => false }));
 vi.mock('../../util/shell', () => ({ getShellEnvironment: () => ({}), readLoginShellEnvironmentUncached: async () => null }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 

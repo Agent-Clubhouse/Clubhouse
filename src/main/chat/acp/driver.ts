@@ -7,7 +7,8 @@
  * Lifecycle semantics, all from the ACP v1 prompt-turn docs
  * (https://agentclientprotocol.com/protocol/v1/prompt-turn):
  * - A turn is one `session/prompt` request. It ends when the agent answers it
- *   with a stop reason (or an error). ACP has no turn id, so none is reported.
+ *   with a stop reason (or an error). ACP has no turn id; the driver assigns
+ *   a globally unique local id for prompt ownership and checkpoint lookup.
  * - `session/cancel` asks the agent to stop. The turn still ends only when the
  *   agent answers the prompt (with `cancelled`, which it MUST send).
  * - When the transport ends with a prompt unanswered, the outcome is unknown:
@@ -17,14 +18,18 @@
  *   `$/cancel_request`; that is reported as cancelled by the agent.
  */
 
+import { randomUUID } from 'node:crypto';
 import { PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
 import type { ChatErrorCode, ChatEventDraft, ChatQuestionAnswers, ContentBlock as ChatContentBlock, MessageDelivery, UsageLimit } from '../../../shared/chat/events';
-import type {
-  ChatDriver,
-  ChatDriverProbe,
-  ChatDriverSession,
-  ChatDriverStartOptions,
-  ChatResumeTiming,
+import {
+  ChatNonAdmissionError,
+  type ChatDriver,
+  type ChatDriverProbe,
+  type ChatDriverSendOptions,
+  type ChatDriverSession,
+  type ChatDriverStartOptions,
+  type ChatNonAdmissionCode,
+  type ChatResumeTiming,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import { RpcError } from '../../orchestrators/adapters/rpc-error';
@@ -236,11 +241,13 @@ function probeErrorCode(err: unknown): ChatDriverProbe['errorCode'] {
 interface PendingPermission {
   options: PermissionOption[];
   resolve(response: RequestPermissionResponse): void;
+  turnId?: string;
 }
 
 interface PendingQuestion {
   request: CreateElicitationRequest;
   resolve(response: CreateElicitationResponse): void;
+  turnId?: string;
 }
 
 /**
@@ -248,6 +255,7 @@ interface PendingQuestion {
  * has been answered. Without the steer claim it only ever holds one prompt.
  */
 interface OpenTurn {
+  id: string;
   startedAt: number;
   /** Prompts written into this turn and not answered yet. */
   outstanding: number;
@@ -265,6 +273,7 @@ export class AcpModelUnavailableError extends Error {
 
 /** Thrown when setup fails for want of a login, in words isLoginRequiredError recognises. */
 export class AcpAuthRequiredError extends Error {
+  readonly telemetryName = 'AcpAuthRequiredError';
   readonly needsLogin = true;
   constructor(readonly loginHint: string, detail: string) {
     super(`Authentication required: ${loginHint} (${detail})`);
@@ -560,19 +569,68 @@ class AcpDriverSession implements ChatDriverSession {
 
   // ── Sending ──────────────────────────────────────────────────────────────
 
-  async send(content: ChatContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
-    if (this.conn.ended || this.closing || !this.sessionId || !this.negotiated) throw new Error('The ACP session is not open');
-    this.assertModelReady();
-    if (this.legacyModelUnconfirmed) throw new Error('The current model is unconfirmed. Select an advertised model before sending.');
+  async send(content: ChatContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
+    const attemptId = options?.attemptId;
+    if (this.conn.ended || this.closing || !this.sessionId || !this.negotiated) {
+      throw new ChatNonAdmissionError('The ACP session is not open', { stage: 'before_write', code: 'session_not_open', attemptId });
+    }
+    this.assertModelReady(attemptId);
+    if (this.legacyModelUnconfirmed) {
+      throw new ChatNonAdmissionError('The current model is unconfirmed. Select an advertised model before sending.', {
+        stage: 'before_write',
+        code: 'model_not_ready',
+        attemptId,
+      });
+    }
     const running = this.turn;
     if (running && !(this.claims.steer && delivery === 'steer')) {
       // Without the steer claim the stable schema has no way in; queue: 'client' means the runtime holds it.
-      throw new Error(`Cannot ${delivery} into a running ACP turn; queue it until the turn ends`);
+      throw new ChatNonAdmissionError(`Cannot ${delivery} into a running ACP turn; queue it until the turn ends`, {
+        stage: 'before_write',
+        code: 'turn_not_steerable',
+        attemptId,
+      });
     }
     // A steer that finds the turn already over starts a new one, and says so.
     // Anything that can fail before the prompt is written fails the send itself.
-    const prompt = toAcpPrompt(content, this.negotiated.prompt);
-    const answer = this.conn.request<PromptResponse>(ACP_AGENT_METHODS.sessionPrompt, { sessionId: this.sessionId, prompt }, { timeoutMs: null, ...(beforeInput && { beforeWrite: beforeInput }) });
+    let prompt: ReturnType<typeof toAcpPrompt>;
+    try {
+      prompt = toAcpPrompt(content, this.negotiated.prompt);
+    } catch (err) {
+      throw toAcpPreWriteError(err, 'invalid_prompt', attemptId);
+    }
+    let beforeWriteThrew = false;
+    let handoffEntered = false;
+    const markHandoff = () => {
+      if (handoffEntered) return;
+      handoffEntered = true;
+      options?.onHandoffEntered?.();
+    };
+    const beforeWrite = () => {
+      try {
+        beforeInput?.();
+      } catch (err) {
+        beforeWriteThrew = true;
+        throw err;
+      }
+      if (this.conn.ended || this.closing) {
+        throw new ChatNonAdmissionError('The ACP session is not open', { stage: 'before_write', code: 'session_not_open', attemptId });
+      }
+    };
+    let answer: Promise<PromptResponse>;
+    try {
+      answer = this.conn.request<PromptResponse>(
+        ACP_AGENT_METHODS.sessionPrompt,
+        { sessionId: this.sessionId, prompt },
+        { timeoutMs: null, beforeWrite, onHandoffEntered: markHandoff },
+      );
+    } catch (err) {
+      if (!handoffEntered) {
+        throw toAcpPreWriteError(err, beforeWriteThrew ? 'before_input_refused' : 'transport_not_writable', attemptId);
+      }
+      throw err;
+    }
+    markHandoff();
     if (running) {
       // Documented to join the running turn: no new turn starts, and the turn
       // ends only once this prompt has been answered too.
@@ -584,10 +642,10 @@ class AcpDriverSession implements ChatDriverSession {
       );
       return 'steer';
     }
-    const turn: OpenTurn = { startedAt: Date.now(), outstanding: 1 };
+    const turn: OpenTurn = { id: `acp-turn-${randomUUID()}`, startedAt: Date.now(), outstanding: 1 };
     this.turn = turn;
     this.mapper.breakRun();
-    this.push({ type: 'turn_started', data: { trigger: 'prompt' } });
+    this.push({ type: 'turn_started', turnId: turn.id, data: { trigger: 'prompt' } });
     answer.then(
       (response) => this.endTurn(turn, response),
       (err: unknown) => this.failTurn(turn, err),
@@ -605,7 +663,7 @@ class AcpDriverSession implements ChatDriverSession {
     if (!stopReason) {
       this.push({ type: 'protocol_unknown', data: { driver: this.driverId, kind: 'field', name: `stopReason:${String(response?.stopReason)}` } });
     }
-    this.push({ type: 'turn_ended', data: { stopReason: stopReason ?? 'error', durationMs: Date.now() - turn.startedAt } });
+    this.push({ type: 'turn_ended', turnId: turn.id, data: { stopReason: stopReason ?? 'error', durationMs: Date.now() - turn.startedAt } });
     void this.refreshPlanLimits();
   }
 
@@ -633,7 +691,7 @@ class AcpDriverSession implements ChatDriverSession {
     this.turn = undefined;
     this.mapper.breakRun();
     this.push({ type: 'error', data: { code: rpcErrorCode(err), message: err.message, fatal: false } });
-    this.push({ type: 'turn_ended', data: { stopReason: 'error', durationMs: Date.now() - turn.startedAt } });
+    this.push({ type: 'turn_ended', turnId: turn.id, data: { stopReason: 'error', durationMs: Date.now() - turn.startedAt } });
   }
 
   /**
@@ -643,16 +701,19 @@ class AcpDriverSession implements ChatDriverSession {
    */
   async interrupt(): Promise<void> {
     if (!this.turn || !this.sessionId || this.conn.ended) return;
+    const turnId = this.turn.id;
     for (const [requestId, pending] of this.permissions) {
+      if (pending.turnId !== turnId) continue;
       this.permissions.delete(requestId);
       pending.resolve({ outcome: { outcome: 'cancelled' } });
       // The driver's own cancellation, not an answer the user gave (the runtime writes those).
-      this.push({ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } });
+      this.push({ type: 'permission_resolved', turnId, data: { requestId, decision: 'cancelled', by: 'agent' } });
     }
     for (const [requestId, pending] of this.questions) {
+      if (pending.turnId !== turnId) continue;
       this.questions.delete(requestId);
       pending.resolve({ action: 'cancel' });
-      this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } });
+      this.push({ type: 'question_resolved', turnId, data: { requestId, answers: {}, cancelled: true } });
     }
     this.conn.notify(ACP_AGENT_METHODS.sessionCancel, { sessionId: this.sessionId });
   }
@@ -729,9 +790,21 @@ class AcpDriverSession implements ChatDriverSession {
     return { ...state, modelId: this.facts.legacyModels.currentModelId ?? undefined };
   }
 
-  private assertModelReady(): void {
-    if (this.legacyReadbackAbandoned) throw new Error('Model confirmation did not finish. Stop and reopen the chat before continuing.');
-    if (this.legacyModelChanging) throw new Error('Wait for legacy model confirmation before continuing.');
+  private assertModelReady(attemptId?: string): void {
+    if (this.legacyReadbackAbandoned) {
+      throw new ChatNonAdmissionError('Model confirmation did not finish. Stop and reopen the chat before continuing.', {
+        stage: 'before_write',
+        code: 'model_not_ready',
+        attemptId,
+      });
+    }
+    if (this.legacyModelChanging) {
+      throw new ChatNonAdmissionError('Wait for legacy model confirmation before continuing.', {
+        stage: 'before_write',
+        code: 'model_not_ready',
+        attemptId,
+      });
+    }
   }
 
   private publishModelState(): void {
@@ -892,15 +965,17 @@ class AcpDriverSession implements ChatDriverSession {
       return Promise.resolve({ outcome: { outcome: 'cancelled' } });
     }
     const requestId = `acp-permission-${++this.requestCounter}`;
+    const turnId = this.turn?.id;
     const toolCall = req.toolCall ?? { toolCallId: '' };
     return new Promise((resolve) => {
-      this.permissions.set(requestId, { options: req.options, resolve });
+      this.permissions.set(requestId, { options: req.options, resolve, ...(turnId && { turnId }) });
       this.onWithdrawn(signal, () => {
         if (!this.permissions.delete(requestId)) return;
-        this.push({ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } });
+        this.push({ type: 'permission_resolved', ...(turnId && { turnId }), data: { requestId, decision: 'cancelled', by: 'agent' } });
       });
       this.push({
         type: 'permission_request',
+        ...(turnId && { turnId }),
         data: {
           requestId,
           title: typeof toolCall.title === 'string' && toolCall.title ? toolCall.title : 'Permission requested',
@@ -921,14 +996,16 @@ class AcpDriverSession implements ChatDriverSession {
       return Promise.resolve({ action: 'decline' });
     }
     const requestId = `acp-question-${++this.requestCounter}`;
+    const turnId = this.turn?.id;
     return new Promise((resolve) => {
-      this.questions.set(requestId, { request: req, resolve });
+      this.questions.set(requestId, { request: req, resolve, ...(turnId && { turnId }) });
       this.onWithdrawn(signal, () => {
         if (!this.questions.delete(requestId)) return;
-        this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } });
+        this.push({ type: 'question_resolved', ...(turnId && { turnId }), data: { requestId, answers: {}, cancelled: true } });
       });
       this.push({
         type: 'question',
+        ...(turnId && { turnId }),
         data: { requestId, questions, ...(typeof req.toolCallId === 'string' && { toolCallId: req.toolCallId }) },
       });
     });
@@ -1099,6 +1176,20 @@ function isAcpRateLimitData(data: unknown): boolean {
   const obj = data as { code?: unknown; status?: unknown; statusCode?: unknown; reason?: unknown };
   return ACP_RATE_LIMIT_CODES.has(obj.code) || ACP_RATE_LIMIT_CODES.has(obj.status)
     || ACP_RATE_LIMIT_CODES.has(obj.statusCode) || ACP_RATE_LIMIT_CODES.has(obj.reason);
+}
+
+function toAcpPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
+  if (err instanceof ChatNonAdmissionError) {
+    return attemptId !== undefined && err.attemptId !== attemptId
+      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
+      : err;
+  }
+  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
+    stage: 'before_write',
+    code,
+    attemptId,
+    cause: err,
+  });
 }
 
 function rpcErrorCode(err: RpcError): ChatErrorCode {

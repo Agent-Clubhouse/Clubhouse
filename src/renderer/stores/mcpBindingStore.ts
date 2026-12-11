@@ -40,8 +40,11 @@ interface McpBindingStoreState {
    */
   unbind: (agentId: string, targetId: string, cause?: McpUnbindCause) => Promise<void>;
   setInstructions: (agentId: string, targetId: string, instructions: Record<string, string>) => Promise<void>;
-  /** `start`: a wire just drawn, which starts with wake on too (the connection store decides). */
-  setDisabledTools: (agentId: string, targetId: string, disabledTools: string[], options?: { start?: boolean }) => Promise<void>;
+  /**
+   * `start`: a wire just drawn, which starts with wake on too (the connection store decides).
+   * `turnOn`: the group project tools the person turned on.
+   */
+  setDisabledTools: (agentId: string, targetId: string, disabledTools: string[], options?: { start?: boolean; turnOn?: string[] }) => Promise<void>;
   registerWebview: (widgetId: string, webContentsId: number) => Promise<void>;
   unregisterWebview: (widgetId: string) => Promise<void>;
 }
@@ -103,7 +106,7 @@ export const useMcpBindingStore = create<McpBindingStoreState>((set, get) => ({
   },
 
   setDisabledTools: async (agentId, targetId, disabledTools, options) => {
-    await window.clubhouse.mcpBinding.setDisabledTools(agentId, targetId, disabledTools, ...(options?.start ? [{ start: true }] : []));
+    await window.clubhouse.mcpBinding.setDisabledTools(agentId, targetId, disabledTools, ...(options?.start || options?.turnOn ? [options] : []));
     // A group project member may not have every turn-on yet (a change waiting for its host, #5096): show what is live.
     if (get().bindings.some((b) => b.agentId === agentId && b.targetId === targetId && b.targetKind === 'group-project')) {
       await get().loadBindings();

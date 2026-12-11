@@ -45,7 +45,7 @@ class ScriptedClaudeTransport implements ClaudeTransport {
     if (this.ended) throw new Error('Claude SDK session is not running');
     this.sent.push(input);
   }
-  respondToPermission(requestId: string, decision: ClaudePermissionDecision): void { this.answers.push([requestId, decision]); }
+  respondToPermission(requestId: string, decision: ClaudePermissionDecision): boolean { this.answers.push([requestId, decision]); return true; }
   /** The CLI ends an interrupted turn with an error_during_execution result. */
   async interrupt(): Promise<void> { this.result('error_during_execution', true); }
   async setPermissionMode(): Promise<void> {}

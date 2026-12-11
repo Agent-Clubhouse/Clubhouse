@@ -251,12 +251,15 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
   const agentId = useFileChips();
   const [mode, setMode] = useState<'preview' | 'source'>(target.line !== undefined ? 'source' : 'preview');
   const [src, setSrc] = useState<string | null>(null);
+  /** The preview whose bytes wouldn't encode: that one shows a fixed message, not Loading. */
+  const [encodeFailedFor, setEncodeFailedFor] = useState<typeof preview | null>(null);
   useEffect(() => {
     // A PDF's bytes go to pdf.js, not a data: URL.
     if (!preview.data || !preview.mimeType || preview.kind === 'pdf') return;
     let cancelled = false;
-    // telemetry-exempt: a preview that won't encode shows the fallback text.
-    void dataUrlOf({ mimeType: preview.mimeType, data: preview.data }).then((v) => { if (!cancelled) setSrc(v); }, (): undefined => undefined);
+    // A failure also drops what an earlier load drew, so it isn't left up as if it were current.
+    // telemetry-exempt: a preview that won't encode shows a fixed message; the error and the bytes go nowhere.
+    void dataUrlOf({ mimeType: preview.mimeType, data: preview.data }).then((v) => { if (!cancelled) setSrc(v); }, () => { if (!cancelled) { setSrc(null); setEncodeFailedFor(preview); } });
     return () => { cancelled = true; };
   }, [preview]);
   if (preview.kind === 'zip') return <ZipListingPreview preview={preview} />;
@@ -302,6 +305,9 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
   if (preview.kind === 'pdf' && preview.data) return <PdfPreview data={preview.data} />;
   if (src && preview.kind === 'audio') {
     return <div className="p-4"><audio src={src} controls className="w-full" data-testid="chat-file-preview-audio" /></div>;
+  }
+  if (preview.data && encodeFailedFor === preview) {
+    return <div className="p-4 text-[12.5px] text-ctp-subtext0" data-testid="chat-file-preview-unavailable">This file can&apos;t be previewed here.</div>;
   }
   if (preview.data) return <div className="p-4 text-[12.5px] text-ctp-overlay1">Loading…</div>;
   return (

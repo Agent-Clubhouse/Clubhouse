@@ -13,8 +13,12 @@ vi.mock('fs/promises', () => ({
   rename: vi.fn(),
   realpath: vi.fn(),
 }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: async (_store: string, work: () => Promise<void>) => work() } }));
 
 import * as fsp from 'fs/promises';
+import { appLog } from './log-service';
+import { persist } from '../telemetry/persist';
 import {
   readKey,
   writeKey,
@@ -29,10 +33,17 @@ function fsError(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(code), { code });
 }
 const enoent = () => fsError('ENOENT');
+/** A real Error whose code is not a filesystem code; neither it nor the message may reach a log. */
+function oddError(code: unknown): NodeJS.ErrnoException {
+  return Object.assign(new Error(`failed at ${path.join(path.sep, 'home', 'someone', 'secret.json')}`), { code: code as string | undefined });
+}
 
 describe('plugin-storage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Failure fakes for these two must not leak into the next case.
+    vi.mocked(fsp.rename).mockReset();
+    vi.mocked(fsp.unlink).mockReset();
     // Default: realpath returns identity (no symlinks). Tests override for symlink scenarios.
     vi.mocked(fsp.realpath).mockImplementation(async (p: any) => String(p));
   });
@@ -145,6 +156,63 @@ describe('plugin-storage', () => {
       ).resolves.toBeUndefined();
     });
 
+    describe('quarantine of a corrupt file', () => {
+      const file = path.join(GLOBAL_BASE, 'my-plugin', 'kv', 'corrupt-primary.json');
+      const corruptPrimaryOnly = () => vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
+        if (String(p) === file) return '{not valid json';
+        throw enoent();
+      });
+      const quarantineWarning = (code: string) => [
+        'core:plugin-storage', 'warn', 'Could not quarantine a corrupt plugin storage file',
+        { meta: { op: 'quarantine_rename', code } },
+      ];
+
+      it('reports quarantined once, after the rename succeeds', async () => {
+        const backed = path.join(GLOBAL_BASE, 'my-plugin', 'kv', 'quarantine-once.json');
+        vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
+          if (String(p) === backed) return '{not valid json';
+          if (String(p) === `${backed}.bak`) return JSON.stringify({ kept: true });
+          throw enoent();
+        });
+        await expect(readKey({ pluginId: 'my-plugin', scope: 'global', key: 'quarantine-once' })).resolves.toEqual({ kept: true });
+        expect(fsp.rename).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(persist.recovery).mock.calls).toEqual([
+          ['plugin_kv', 'quarantined'],
+          ['plugin_kv', 'restored_from_backup'],
+        ]);
+        expect(appLog).not.toHaveBeenCalled();
+      });
+
+      it.each(['ENOENT', 'ENOTDIR'])('stays silent and reads absent when the rename finds no file (%s)', async (code) => {
+        corruptPrimaryOnly();
+        vi.mocked(fsp.rename).mockRejectedValue(fsError(code));
+        await expect(readKey({ pluginId: 'my-plugin', scope: 'global', key: 'corrupt-primary' })).resolves.toBeUndefined();
+        expect(persist.recovery).not.toHaveBeenCalled();
+        expect(appLog).not.toHaveBeenCalled();
+      });
+
+      it('warns once and reports no recovery when the rename fails otherwise; the read is still absent', async () => {
+        corruptPrimaryOnly();
+        vi.mocked(fsp.rename).mockRejectedValue(fsError('EACCES'));
+        await expect(readKey({ pluginId: 'my-plugin', scope: 'global', key: 'corrupt-primary' })).resolves.toBeUndefined();
+        expect(fsp.rename).toHaveBeenCalledTimes(1);
+        expect(persist.recovery).not.toHaveBeenCalled();
+        expect(vi.mocked(appLog).mock.calls).toEqual([quarantineWarning('EACCES')]);
+      });
+
+      it.each([
+        ['a code that is not a filesystem code', 'EVIL /home/someone'],
+        ['a numeric code', 13],
+        ['no code', undefined],
+      ])('logs %s as unknown, without the message', async (_label, code) => {
+        corruptPrimaryOnly();
+        vi.mocked(fsp.rename).mockRejectedValue(oddError(code));
+        await expect(readKey({ pluginId: 'my-plugin', scope: 'global', key: 'corrupt-primary' })).resolves.toBeUndefined();
+        expect(persist.recovery).not.toHaveBeenCalled();
+        expect(vi.mocked(appLog).mock.calls).toEqual([quarantineWarning('unknown')]);
+      });
+    });
+
     it('uses project-scoped path when scope is project', async () => {
       vi.mocked(fsp.readFile).mockResolvedValue('"value"');
       const projectPath = path.join(path.sep, 'projects', 'foo');
@@ -238,9 +306,55 @@ describe('plugin-storage', () => {
       expect(fsp.unlink).toHaveBeenCalledWith(`${file}.bak`);
     });
 
-    it('does not throw when file does not exist', async () => {
-      vi.mocked(fsp.unlink).mockRejectedValue(new Error('ENOENT'));
-      await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'missing' })).resolves.not.toThrow();
+    it.each(['ENOENT', 'ENOTDIR'])('does not throw or log when the files do not exist (%s)', async (code) => {
+      vi.mocked(fsp.unlink).mockRejectedValue(fsError(code));
+      await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'missing' })).resolves.toBeUndefined();
+      expect(fsp.unlink).toHaveBeenCalledTimes(2);
+      expect(appLog).not.toHaveBeenCalled();
+    });
+
+    describe('when an unlink fails for another reason', () => {
+      const file = path.join(GLOBAL_BASE, 'p', 'kv', 'stuck.json');
+      const deleteWarning = (op: string, code: string) => [
+        'core:plugin-storage', 'warn', 'Could not delete a plugin storage file', { meta: { op, code } },
+      ];
+
+      it('rejects with the primary error after warning once, and still removes the backup', async () => {
+        const error = fsError('EACCES');
+        vi.mocked(fsp.unlink).mockImplementation(async (p) => { if (String(p) === file) throw error; });
+        await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toBe(error);
+        expect(vi.mocked(fsp.unlink).mock.calls.map(([p]) => String(p))).toEqual([file, `${file}.bak`]);
+        expect(vi.mocked(appLog).mock.calls).toEqual([deleteWarning('delete_primary', 'EACCES')]);
+      });
+
+      it('rejects when only the backup cannot be removed', async () => {
+        const error = fsError('EBUSY');
+        vi.mocked(fsp.unlink).mockImplementation(async (p) => { if (String(p) === `${file}.bak`) throw error; });
+        await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toBe(error);
+        expect(vi.mocked(appLog).mock.calls).toEqual([deleteWarning('delete_backup', 'EBUSY')]);
+      });
+
+      it('warns once per failed unlink when both fail', async () => {
+        vi.mocked(fsp.unlink).mockImplementation(async (p) => {
+          throw String(p) === file ? fsError('EPERM') : fsError('EIO');
+        });
+        await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toMatchObject({ code: 'EPERM' });
+        expect(vi.mocked(appLog).mock.calls).toEqual([
+          deleteWarning('delete_primary', 'EPERM'),
+          deleteWarning('delete_backup', 'EIO'),
+        ]);
+      });
+
+      it.each([
+        ['a code that is not a filesystem code', 'EVIL /home/someone'],
+        ['a numeric code', 13],
+        ['no code', undefined],
+      ])('logs %s as unknown, without the message', async (_label, code) => {
+        const error = oddError(code);
+        vi.mocked(fsp.unlink).mockImplementation(async (p) => { if (String(p) === file) throw error; });
+        await expect(deleteKey({ pluginId: 'p', scope: 'global', key: 'stuck' })).rejects.toBe(error);
+        expect(vi.mocked(appLog).mock.calls).toEqual([deleteWarning('delete_primary', 'unknown')]);
+      });
     });
 
     it('rejects path traversal in key', async () => {
@@ -409,7 +523,7 @@ describe('plugin-storage', () => {
       const freshFsp = await import('fs/promises');
       const freshStorage = await import('./plugin-storage');
 
-      vi.mocked(freshFsp.readFile).mockRejectedValue(new Error('ENOENT'));
+      vi.mocked(freshFsp.readFile).mockRejectedValue(fsError('ENOENT'));
 
       await freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 'v', projectPath: path.join(path.sep, 'projects', 'baz') });
 
@@ -418,6 +532,25 @@ describe('plugin-storage', () => {
       );
       expect(gitignoreWrites).toHaveLength(1);
       expect(gitignoreWrites[0][1]).toBe('.clubhouse/plugin-data-local/\n');
+    });
+
+    it.each(['EACCES', 'EIO', 'EISDIR', 'EBUSY'])('never replaces an existing .gitignore it could not read (%s), and still saves the key (#5239)', async (code) => {
+      vi.resetModules();
+      const freshFsp = await import('fs/promises');
+      const freshStorage = await import('./plugin-storage');
+
+      vi.mocked(freshFsp.readFile).mockImplementation((async (p: string) => {
+        if (typeof p === 'string' && p.endsWith('.gitignore')) throw fsError(code);
+        throw fsError('ENOENT');
+      }) as any);
+
+      await expect(
+        freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 'v', projectPath: path.join(path.sep, 'projects', `unreadable-${code}`) }),
+      ).resolves.not.toThrow();
+
+      const writes = vi.mocked(freshFsp.writeFile).mock.calls;
+      expect(writes.filter((c) => typeof c[0] === 'string' && c[0].endsWith('.gitignore'))).toHaveLength(0);
+      expect(writes.some((c) => typeof c[0] === 'string' && !c[0].endsWith('.gitignore'))).toBe(true);
     });
 
     it('adds newline separator when existing content lacks trailing newline', async () => {
@@ -458,6 +591,127 @@ describe('plugin-storage', () => {
       await expect(
         freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 'v', projectPath: path.join(path.sep, 'projects', 'y') }),
       ).resolves.not.toThrow();
+    });
+
+    const gitignoreWarning = (code: string) => [
+      'core:plugin-storage', 'warn', 'Could not add local plugin data to .gitignore',
+      { meta: { op: 'gitignore_write', code } },
+    ];
+
+    it('warns once when the .gitignore write fails, still saves the key, and tries again on the next write', async () => {
+      vi.resetModules();
+      const freshFsp = await import('fs/promises');
+      const freshLog = await import('./log-service');
+      const freshStorage = await import('./plugin-storage');
+      const projectPath = path.join(path.sep, 'projects', 'retry');
+      const gitignore = path.join(projectPath, '.gitignore');
+      const kvFile = path.join(projectPath, '.clubhouse', 'plugin-data-local', 'p', 'kv', 'k.json');
+
+      vi.mocked(freshFsp.readFile).mockRejectedValue(fsError('ENOENT'));
+      let gitignoreAttempts = 0;
+      vi.mocked(freshFsp.writeFile).mockImplementation(async (p) => {
+        if (String(p) === gitignore && ++gitignoreAttempts === 1) throw fsError('EROFS');
+      });
+      const writes = () => vi.mocked(freshFsp.writeFile).mock.calls.map(([p]) => String(p));
+
+      await expect(freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 1, projectPath })).resolves.toBeUndefined();
+      expect(writes()).toEqual([gitignore, `${kvFile}.bak`, kvFile]);
+      expect(vi.mocked(freshLog.appLog).mock.calls).toEqual([gitignoreWarning('EROFS')]);
+
+      // Not remembered as done: the second write tries .gitignore again, and succeeds.
+      await expect(freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 2, projectPath })).resolves.toBeUndefined();
+      expect(writes()).toEqual([gitignore, `${kvFile}.bak`, kvFile, gitignore, `${kvFile}.bak`, kvFile]);
+      expect(vi.mocked(freshLog.appLog).mock.calls).toEqual([gitignoreWarning('EROFS')]);
+
+      // Now remembered: a third write leaves .gitignore alone.
+      await freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 3, projectPath });
+      expect(writes().filter((p) => p === gitignore)).toHaveLength(2);
+      expect(vi.mocked(freshLog.appLog).mock.calls).toHaveLength(1);
+    });
+
+    it.each([
+      ['a code that is not a filesystem code', 'EVIL /home/someone', 'unknown'],
+      ['a numeric code', 13, 'unknown'],
+      ['no code', undefined, 'unknown'],
+      ['a missing folder', 'ENOENT', 'ENOENT'],
+    ])('logs a .gitignore failure with %s by its code only', async (_label, code, logged) => {
+      vi.resetModules();
+      const freshFsp = await import('fs/promises');
+      const freshLog = await import('./log-service');
+      const freshStorage = await import('./plugin-storage');
+      const projectPath = path.join(path.sep, 'projects', 'odd');
+
+      vi.mocked(freshFsp.readFile).mockRejectedValue(fsError('ENOENT'));
+      vi.mocked(freshFsp.writeFile).mockImplementation(async (p) => {
+        if (String(p).endsWith('.gitignore')) throw oddError(code);
+      });
+
+      await expect(freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 1, projectPath })).resolves.toBeUndefined();
+      expect(vi.mocked(freshLog.appLog).mock.calls).toEqual([gitignoreWarning(logged as string)]);
+    });
+
+    it.each(['EACCES', 'EIO', 'EISDIR', 'EBUSY'])('warns once on an unreadable .gitignore (%s), skips writing it, saves the key, and retries on the next write', async (code) => {
+      vi.resetModules();
+      const freshFsp = await import('fs/promises');
+      const freshLog = await import('./log-service');
+      const freshStorage = await import('./plugin-storage');
+      const projectPath = path.join(path.sep, 'projects', `read-retry-${code}`);
+      const gitignore = path.join(projectPath, '.gitignore');
+      const kvFile = path.join(projectPath, '.clubhouse', 'plugin-data-local', 'p', 'kv', 'k.json');
+
+      let gitignoreReads = 0;
+      vi.mocked(freshFsp.readFile).mockImplementation(async (p, options) => {
+        if (String(p) === gitignore) {
+          if (++gitignoreReads === 1) throw fsError(code);
+          const content = 'node_modules/\n';
+          const encoding = typeof options === 'string'
+            ? options
+            : options && typeof options === 'object' && 'encoding' in options
+              ? options.encoding
+              : null;
+          return encoding ? content : Buffer.from(content);
+        }
+        throw fsError('ENOENT');
+      });
+      const writes = () => vi.mocked(freshFsp.writeFile).mock.calls.map(([p, content]) => [String(p), String(content)]);
+
+      // First write: read fails -> .gitignore is not overwritten, key still saves, bounded P1 warning logged.
+      await expect(freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 1, projectPath })).resolves.toBeUndefined();
+      expect(writes().map(([p]) => p)).toEqual([`${kvFile}.bak`, kvFile]);
+      expect(vi.mocked(freshLog.appLog).mock.calls).toEqual([gitignoreWarning(code)]);
+
+      // Second write: forgotten on failure -> retries read, preserves existing .gitignore content, appends pattern.
+      await expect(freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 2, projectPath })).resolves.toBeUndefined();
+      const gitignoreWrites = writes().filter(([p]) => p === gitignore);
+      expect(gitignoreWrites).toEqual([[gitignore, 'node_modules/\n.clubhouse/plugin-data-local/\n']]);
+      expect(vi.mocked(freshLog.appLog).mock.calls).toEqual([gitignoreWarning(code)]);
+
+      // Third write: now remembered -> .gitignore is neither read nor written again.
+      await freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 3, projectPath });
+      expect(gitignoreReads).toBe(2);
+      expect(writes().filter(([p]) => p === gitignore)).toHaveLength(1);
+    });
+
+    it('logs an unreadable .gitignore with a non-filesystem error code as unknown without writing .gitignore', async () => {
+      vi.resetModules();
+      const freshFsp = await import('fs/promises');
+      const freshLog = await import('./log-service');
+      const freshStorage = await import('./plugin-storage');
+      const projectPath = path.join(path.sep, 'projects', 'read-odd');
+      const gitignore = path.join(projectPath, '.gitignore');
+      const kvFile = path.join(projectPath, '.clubhouse', 'plugin-data-local', 'p', 'kv', 'k.json');
+
+      vi.mocked(freshFsp.readFile).mockImplementation(async (p) => {
+        if (String(p) === gitignore) throw oddError('EVIL /home/someone');
+        throw fsError('ENOENT');
+      });
+
+      await expect(freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 1, projectPath })).resolves.toBeUndefined();
+      expect(vi.mocked(freshFsp.writeFile).mock.calls.filter(([p]) => String(p) === gitignore)).toHaveLength(0);
+      expect(vi.mocked(freshFsp.writeFile).mock.calls.some(([p]) => String(p) === kvFile)).toBe(true);
+      expect(vi.mocked(freshLog.appLog).mock.calls).toEqual([gitignoreWarning('unknown')]);
+      expect(JSON.stringify(vi.mocked(freshLog.appLog).mock.calls)).not.toContain('EVIL');
+      expect(JSON.stringify(vi.mocked(freshLog.appLog).mock.calls)).not.toContain('secret');
     });
   });
 });

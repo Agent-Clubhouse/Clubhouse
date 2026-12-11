@@ -12,7 +12,7 @@ These are display labels, not saved identities. Existing agent IDs, connections,
 
 ## Approvals across computers (#3696)
 
-Every paired desktop shows the approval rows offered by each connected host, including one-to-one pairings, regardless of lead selection or its local Dispatcher. Only human UI clicks answer; host grants and current-request checks still decide. Updates offer the same restart choices as local approvals.
+Every paired desktop shows the approval rows offered by each connected host, including one-to-one pairings, regardless of its local Dispatcher. Only human UI clicks answer; host grants and current-request checks still decide. Updates offer the same restart choices as local approvals.
 
 The host remains authoritative: it checks the authenticated machine, current pairing, request visibility, expiry and offered answer again before consuming a request. The stored request binds the answer to its requesting agent and exact call; the answer cannot supply a different requester. The first answer wins. An exact transport retry returns its cached receipt without applying anything again; a new command answering a consumed request is rejected.
 
@@ -224,13 +224,9 @@ Each Annex Network computer retains its own Dispatcher controller, grants, memor
 | A rate or queue resource bound is reached | The excess call is refused with a code and retry-after hint. The link stays active; fresh calls flow when the window or queue permits. Offline links are marked paused. Removal invalidates queued work and replies. |
 | An authorized project agent sends news or a file | The sender checks `agent.message` on `remote_dispatcher`; the receiver validates membership, hidden-controller target, readiness and bounds. No local Dispatcher work turn is required. |
 | An agent offers a Handoff to a remote Dispatcher | The normal `callTool('offer_handoff')` approval and agreement lifecycle apply, with no automatic acceptance. Its sending agent remains the origin. A source-Dispatcher memory copy grants no participant rights. |
-| A person chooses Lead | A versioned network-wide record converges, including after reconnect. No agent tool or grant changes it. None preserves peer behavior. |
-| A computer follows | Its pane and phone show the lead's live chat, and typed messages go to that conversation. Its earlier local chat remains read-only and separate. Its controller still works locally. |
-| The lead is offline | Followers retain history and bounded waiting messages. There is no automatic election or takeback. Take back changes only this computer; Settings can follow again. |
-| The lead is removed | Members clear the lead and return to peer chats. |
-| A follower raises an approval | The lead and origin show the machine-labelled item. Only a human UI answer can settle it, from any desktop or phone UI authorized to answer ordinary grants on the origin while still valid; first answer wins. |
+| Another computer raises an approval | Every paired desktop and the origin show the machine-labelled item. Only a human UI answer can settle it, from any desktop or phone UI authorized to answer ordinary grants on the origin while still valid; first answer wins. |
 
-`dispatcher-federation.ts` derives links and binds publications to pairing epochs. `annex-agent-calls.ts` carries durable admission, receipts and retry. `dispatcher-federation-requests.ts` retains triage, reports, causal tracing, resource admission and controller prompts. `dispatcher-presence.ts` exposes one read-only snapshot for desktop, phone and tools. The lead/follower modules keep shared selection separate from each computer's local following choice; memory is never shared.
+`dispatcher-federation.ts` derives links and binds publications to pairing epochs. `annex-agent-calls.ts` carries durable admission, receipts and retry. `dispatcher-federation-requests.ts` retains triage, reports, causal tracing, resource admission and controller prompts. `dispatcher-presence.ts` exposes one read-only snapshot for desktop, phone and tools. Each computer keeps its own Dispatcher chat; memory is never shared. Lead is retired (#5646); see dispatcher-orchestrator-controls.md.
 
 Causal depth follows runtime-delivered input (#3553). A remote hop adds one to the deepest cause delivered into the caller's turn; selecting a parent labels that ancestry and cannot lower its depth. A linked local request can recover its authenticated remote parent even after its outcome is terminal, until its pairing authorization or seven-day expiry ends. Independent human and idle turns begin at depth zero. Replies retain the original request's depth plus one, and retries/replays reuse their first cause.
 
@@ -249,3 +245,24 @@ The explicit Annex CI shard list includes `e2e/annex-v2/dispatcher-federation.sp
 Paired phones also receive one-hop, machine-labelled approval rows from the connected desktop's other hosts. Relay ids are opaque and stable per host/request. The relay validates the exact displayed digest, translates only its transport request id, and forwards through the existing authenticated desktop answer path. The origin rechecks its current request, digest, expiry and first answer. Disconnects remove the relayed rows; received relays are never relayed again. Managing a paired device itself is reviewable, including rename, reconnect and remove.
 
 App-owned requests use agentId and projectPath `__app__`. `places.app` places them on an empty host without a registered project or visible Dispatcher; Needs you shows the same local review controls.
+
+
+**Desktop voice call-start background (#5202, part A).** While the existing renderer `starting`
+phase displays Connecting (with Cancel), main sends one ordinary `source: system` message to the
+chat Dispatcher with a fresh call id. No provider session is created until the chat writes
+`voice_call_context({callId, text})`, or 20 seconds elapse. The chat alone has this tool
+(`dispatcherChat`, `agent.message` on self); the controller and ordinary agents cannot call it,
+including from stale tool lists. It accepts only the matching pending call, once. Queued delivery is
+removed immediately and falls back without waiting. Send failure or the deadline falls back to the
+standard instructions; hanging up cancels the wait and creates no session. Timeout and cancellation
+also remove this request if it is queued. Late answers are refused, never appended.
+
+The chat chooses active topics, memory topic notes and relevant recent conversation from timestamps,
+with identity and hand-down context. Main applies the existing live redaction before an 8,000 UTF-8
+byte cap on the quoted JSON string (including escaped controls, without splitting a character), then
+quotes the result as labelled untrusted background after the standard instructions. This leaves room
+inside the 16k-token provider limit even for worst-case tokenization. The block goes only to
+provider creation: no transcript or consent/approval API receives it. The internal writer is
+concealed in chat history and preapproved only for the Dispatcher chat; its normal runtime tool
+records retain their existing storage rules. The handoff itself writes no context log or file.
+Paired-device broker calls and voice samples retain their standard instructions and timing.

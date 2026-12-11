@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { browserVoiceDeps, useVoiceFlag } from './useVoiceCall';
 import type { VoiceCallDeps } from './voice-call';
 import { VoiceDisclosure, browserVoiceDisclosure, type VoiceDisclosureStore } from './VoiceDisclosure';
-import { attachVoiceCall, useVoiceCallStore, voiceCall } from './voiceCallStore';
+import { attachVoiceCall, localCallOn, useVoiceCallStore, voiceCall } from './voiceCallStore';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useDispatcherAgentId } from '../dispatcherStore';
 
@@ -27,7 +27,8 @@ export function VoiceCallHost({ deps, disclosure, children }: Props) {
   const on = useVoiceFlag();
   const chatId = useDispatcherAgentId();
   const dispatcherRunning = useAgentStore((s) => !!chatId && s.agents[chatId]?.status === 'running');
-  const phase = useVoiceCallStore((s) => s.call.phase);
+  // A group call is on even when this computer's own leg has no media.
+  const callOn = useVoiceCallStore(localCallOn);
   const audio = useRef<HTMLAudioElement | null>(null);
   const depsRef = useRef(deps);
   const disclosureRef = useRef(disclosure);
@@ -56,14 +57,15 @@ export function VoiceCallHost({ deps, disclosure, children }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!dispatcherRunning && phase !== 'idle') voiceCall.dispatcherStopped();
-  }, [dispatcherRunning, phase]);
+    if (!dispatcherRunning && callOn) voiceCall.dispatcherStopped();
+  }, [dispatcherRunning, callOn]);
 
   const asking = useVoiceCallStore((s) => s.asking);
+  const disclosurePrompt = useVoiceCallStore((s) => s.disclosurePrompt);
   return (
     <>
       <audio ref={audio} autoPlay hidden data-testid="voice-audio" />
-      <VoiceDisclosure open={asking} onAccept={voiceCall.accept} onCancel={voiceCall.cancelDisclosure} />
+      <VoiceDisclosure open={asking} prompt={disclosurePrompt} onAccept={voiceCall.accept} onCancel={voiceCall.cancelDisclosure} />
       {on && children}
     </>
   );

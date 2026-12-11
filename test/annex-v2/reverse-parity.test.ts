@@ -1018,9 +1018,8 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect((await status('A')).connected).toBe(true);
       expect((await status('B')).connected).toBe(true);
     }, { timeout: 15_000 });
-    expect(outcome).toEqual(who === 'A'
-      ? { code: 'ECONNRESET', indeterminate: undefined }
-      : { code: 'transport_unavailable', indeterminate: true });
+    // Both routes report the same typed failure (#4406): sent, so it may have run.
+    expect(outcome).toEqual({ code: 'transport_unavailable', indeterminate: true });
     const shell = who === 'A' ? await b.call('ptyState', sessionId) : a.ptyState(sessionId);
     // A dropped controller's shell detaches for its reattach grace, over its own /ws (#3856) or a reverse subscription.
     expect(shell).toMatchObject({ running: true, closed: false });
@@ -1044,10 +1043,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     } finally {
       if (who === 'A') await b.call('releaseProviderSend'); else await a.releaseProviderSend();
     }
-    // The direct adapter rejects with its own abort error (no code); the reverse one keeps the uncertainty explicit.
-    expect(outcome).toEqual(who === 'A'
-      ? { code: undefined, indeterminate: undefined }
-      : { code: 'cancelled', indeterminate: true });
+    // Both routes keep the uncertainty explicit (#4406): cancelled after it was sent, so it may have run.
+    expect(outcome).toEqual({ code: 'cancelled', indeterminate: true });
     expect(await chat(who, { type: 'chat.send', text: input.text, delivery: 'prompt' }, input.commandId)).toMatchObject({ status: 'completed' });
     expect((await driverOnTarget(who)).sent).toHaveLength(before + 1);
     expect(await page(who)).toMatchObject({ agentId: target(who).agentId });

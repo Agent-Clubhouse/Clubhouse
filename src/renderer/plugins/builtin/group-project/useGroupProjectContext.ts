@@ -47,8 +47,8 @@ export interface GroupProjectContextValue {
   /** Trigger initial load (local only — remote data comes from snapshot). */
   loadProjects: () => Promise<void>;
 
-  /** Update project fields. */
-  update: (groupProjectId: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> }) => Promise<void>;
+  /** Update project fields. `defaultToolsOn` (local only): the default tools switched on. */
+  update: (groupProjectId: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown>; defaultToolsOn?: string[] }) => Promise<void>;
 
   /** Lead and admin holders and the group project's own grants (#3360): local IPC, or the satellite that hosts it. */
   getRoles: (groupProjectId: string) => Promise<HumanGroupRolesView>;
@@ -184,10 +184,10 @@ export function useGroupProjectContext(
   ), [isRemote, satelliteId]);
 
   // --- Mutations ---
-  const update = useCallback(async (gpId: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> }) => {
+  const update = useCallback(async (gpId: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown>; defaultToolsOn?: string[] }) => {
     if (isRemote && satelliteId && annex) {
       const bareId = stripRemotePrefix(gpId);
-      await annex.gpUpdate(satelliteId, bareId, fields);
+      const saved = await annex.gpUpdate(satelliteId, bareId, fields) as { metadata?: Record<string, unknown> } | undefined;
       // Optimistically update local remote GP state so the UI reflects the change
       // immediately rather than waiting for the next snapshot sync.
       const satProjects = useRemoteProjectStore.getState().remoteGroupProjects[satelliteId] as GroupProject[] | undefined;
@@ -198,7 +198,8 @@ export function useGroupProjectContext(
           ...(fields.name !== undefined ? { name: fields.name } : {}),
           ...(fields.description !== undefined ? { description: fields.description } : {}),
           ...(fields.instructions !== undefined ? { instructions: fields.instructions } : {}),
-          ...(fields.metadata ? { metadata: { ...((existing as any).metadata || {}), ...fields.metadata } } : {}),
+          // What the other computer saved, when it says: it may keep off more than was sent.
+          ...(fields.metadata ? { metadata: saved?.metadata ?? { ...((existing as any).metadata || {}), ...fields.metadata } } : {}),
         };
         useRemoteProjectStore.getState().updateRemoteGroupProject(satelliteId, 'updated', merged);
       }

@@ -6,7 +6,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as pty from 'node-pty';
 import { IPC } from '../../shared/ipc-channels';
-import { getShellEnvironment, getDefaultShell, cleanSpawnEnv } from '../util/shell';
+import { getShellEnvironment, getDefaultShell, cleanSpawnEnv, waitForShellEnvironment } from '../util/shell';
 import { buildWindowsCmdLine } from '../util/windows-launcher';
 import { broadcastToAllWindows, flushPendingFor } from '../util/ipc-broadcast';
 import * as annexEventBus from './annex-event-bus';
@@ -558,6 +558,8 @@ function plainExitTail(buffer: string): string {
 
 export async function spawn(agentId: string, cwd: string, binary: string, args: string[] = [], extraEnv?: Record<string, string>, onExit?: AgentExitCallback, commandPrefix?: string, managed?: { beforeCreate(): void; onCreated(identity: string): void }, observeCreated?: (identity: string) => void): Promise<void> {
   const logRedactor = new LogRedactor(args);
+  const envLoading = waitForShellEnvironment();
+  const unresolvedEnv = envLoading ? await envLoading : null;
   await validateSpawnCwd(cwd);
 
   if (sessions.has(agentId)) {
@@ -570,10 +572,11 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
 
   const isWin = process.platform === 'win32';
 
+  const baseEnv = unresolvedEnv ?? getShellEnvironment();
   const spawnEnv = cleanSpawnEnv(
     extraEnv
-      ? { ...getShellEnvironment(), ...extraEnv }
-      : { ...getShellEnvironment() },
+      ? { ...baseEnv, ...extraEnv }
+      : { ...baseEnv },
   );
 
   let proc: pty.IPty;
@@ -679,6 +682,8 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
  * anything is replaced or spawned; throwing stops it there (#3613).
  */
 export async function spawnShell(id: string, projectPath: string, opts: { beforeSpawn?: () => void } = {}): Promise<void> {
+  const envLoading = waitForShellEnvironment();
+  const unresolvedEnv = envLoading ? await envLoading : null;
   await validateSpawnCwd(projectPath);
   opts.beforeSpawn?.();
 
@@ -697,7 +702,7 @@ export async function spawnShell(id: string, projectPath: string, opts: { before
     proc = pty.spawn(shellPath, shellArgs, {
       name: 'xterm-256color',
       cwd: projectPath,
-      env: stripApiKeyEnvVars(getShellEnvironment()),
+      env: stripApiKeyEnvVars(unresolvedEnv ?? getShellEnvironment()),
       cols: SPAWN_COLS,
       rows: SPAWN_ROWS,
     });

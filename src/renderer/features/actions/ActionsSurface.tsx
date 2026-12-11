@@ -102,7 +102,10 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
       uncertain.delete(host); pendingRef.current = undefined; setPending(undefined);
       setNotice(receipt.state === 'completed' ? 'The host completed the original change.' : `The host refused the change: ${receipt.error}`);
       for (const listener of listeners.current) listener();
-    } catch { if (live.current && pendingRef.current?.operation === pending.operation && uncertain.get(host)?.operation === pending.operation) setNotice('The original outcome is still unknown. Refresh and inspect this host before starting a new change.'); }
+    } catch {
+      // telemetry-exempt: checking the original operation failed; its outcome stays unknown and the pending operation is retained.
+      if (live.current && pendingRef.current?.operation === pending.operation && uncertain.get(host)?.operation === pending.operation) setNotice('The original outcome is still unknown. Refresh and inspect this host before starting a new change.');
+    }
   };
   const newIntent = async () => {
     const original = pendingRef.current;
@@ -112,7 +115,10 @@ export function RemoteActionsSurface({ host, label, children }: { host: string; 
       const next = await window.clubhouse.annexClient.actionsCatalog(host);
       if (!live.current || admitted !== remoteHumanLifetime(host) || pendingRef.current?.operation !== original.operation || uncertain.get(host)?.operation !== original.operation) return;
       setReview({ intent: original, catalog: next, lifetime: admitted });
-    } catch { if (live.current && pendingRef.current?.operation === original.operation && uncertain.get(host)?.operation === original.operation) setNotice('This host is unavailable. The previous outcome remains unknown.'); }
+    } catch {
+      // telemetry-exempt: the host state could not be refreshed; the previous outcome remains unknown.
+      if (live.current && pendingRef.current?.operation === original.operation && uncertain.get(host)?.operation === original.operation) setNotice('This host is unavailable. The previous outcome remains unknown.');
+    }
   };
   return <context.Provider value={{ api, host, lifetime, currentLifetime: () => remoteHumanLifetime(host), options: catalog?.lifetime === lifetime ? catalog.value.context : undefined }}>
     <p className="text-xs text-ctp-subtext0">Managing Actions on {label}. Targets are resolved by that computer.</p>

@@ -1712,7 +1712,7 @@ export class ScribeInactivityEngine {
     }
 
     void this.deps.deliverToDispatcherController({ alert, text: alert.summary }).catch((err) => {
-      // telemetry-exempt: logged; delivery failures must never crash the main-process engine
+      // Logged; delivery failures must never crash the main-process engine
       appLog(NS, 'warn', 'Failed to deliver Scribe inactivity alert to Dispatcher', {
         meta: {
           alertKind: alert.alertKind,
@@ -1774,7 +1774,7 @@ export function createInactivityWaitStorage(): InactivityWaitStorage {
     save: (state) => {
       current = state;
       inactivityWaitStore.save(current).catch((err) => {
-        // telemetry-exempt: logged; next state change retries save
+        // Logged; next state change retries save
         appLog(NS, 'warn', 'Failed to save Scribe inactivity waits to disk', {
           meta: { error: err instanceof Error ? err.message : String(err) },
         });
@@ -1822,7 +1822,7 @@ function refreshProjectIdCache(): void {
         projectIdByPathCache.set(key, project.id);
       }
     }).catch(() => {
-      // telemetry-exempt: optional project lookup cache refresh
+      // Optional project lookup cache refresh
     });
   } catch {
     // telemetry-exempt: optional project lookup fallback

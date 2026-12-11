@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   env: {} as Record<string, string>,
   fresh: null as Record<string, string> | null,
   flags: {} as Record<string, boolean>,
+  unreadable: false,
 }));
 
 vi.mock('../../util/shell', () => ({
@@ -12,12 +13,18 @@ vi.mock('../../util/shell', () => ({
   readLoginShellEnvironmentUncached: vi.fn(async () => h.fresh),
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../experimental-settings', () => ({ getSettings: vi.fn(() => h.flags) }));
+// As the real module: a graduated flag is on unless saved false, and off while the file can't be read.
+vi.mock('../experimental-settings', () => ({
+  getSettings: vi.fn(() => (h.unreadable ? {} : h.flags)),
+  isGraduatedFeatureOn: vi.fn((key: string) => !h.unreadable && h.flags[key] !== false),
+}));
 
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { appLog } from '../log-service';
-import { VOICE_DISPATCHER_FLAG, isVoiceKeyStatus } from '../../../shared/voice';
-import { VoiceApiKey, _resetVoiceKeyForTesting, checkVoiceKeyAgain, getVoiceKeyStatus, resolveVoiceKey } from './voice-credentials';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, isVoiceKeyStatus } from '../../../shared/voice';
+import {
+  VoiceApiKey, _resetVoiceKeyForTesting, checkVoiceKeyAgain, getVoiceKeyStatus, isRemoteVoiceCallsAllowed, isVoiceAzureEnabled, isVoiceEnabled, resolveVoiceKey,
+} from './voice-credentials';
 
 // Fake values only. Nothing here is, or looks up, a real key.
 const ENV_KEY = 'sk-test-ENVSENTINEL-000000000000000000';
@@ -30,11 +37,53 @@ beforeEach(() => {
   h.env = {};
   h.fresh = null;
   h.flags = { [VOICE_DISPATCHER_FLAG]: true };
+  h.unreadable = false;
   _resetVoiceKeyForTesting();
 });
 
+/** v1.0 graduation: what each saved value means, in every build (stable-mode-gates covers the real store). */
+describe('graduated flags', () => {
+  it.each([
+    ['missing', {}, true],
+    ['saved false', { [VOICE_DISPATCHER_FLAG]: false }, false],
+    ['saved true', { [VOICE_DISPATCHER_FLAG]: true }, true],
+  ])('voice with its flag %s', (_name, saved, on) => {
+    h.flags = saved;
+    expect(isVoiceEnabled()).toBe(on);
+  });
+
+  it.each([
+    ['missing', {}, true],
+    ['saved false (ignored)', { [VOICE_AZURE_FLAG]: false }, true],
+    ['saved true', { [VOICE_AZURE_FLAG]: true }, true],
+  ])('Azure Voice Live with its old flag %s, and never without voice', (_name, saved, on) => {
+    h.flags = saved;
+    expect(isVoiceAzureEnabled()).toBe(on);
+    h.flags = { ...saved, [VOICE_DISPATCHER_FLAG]: false };
+    expect(isVoiceAzureEnabled()).toBe(false);
+  });
+
+  it.each([
+    ['missing', {}, false],
+    ['saved false', { [VOICE_REMOTE_CALLS_FLAG]: false }, false],
+    ['saved true', { [VOICE_REMOTE_CALLS_FLAG]: true }, true],
+  ])('"Allow calls from paired devices" with its flag %s: a permission stays off unless saved on', (_name, saved, on) => {
+    h.flags = saved;
+    expect(isRemoteVoiceCallsAllowed()).toBe(on);
+  });
+
+  it('reads voice, Azure and paired calls as off while the saved flags can\'t be read', () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true, [VOICE_REMOTE_CALLS_FLAG]: true };
+    h.unreadable = true;
+    expect(isVoiceEnabled()).toBe(false);
+    expect(isVoiceAzureEnabled()).toBe(false);
+    expect(isRemoteVoiceCallsAllowed()).toBe(false);
+    expect(resolveVoiceKey()).toBeNull();
+  });
+});
+
 describe('with the flag off', () => {
-  beforeEach(() => { h.flags = {}; h.env = { OPENAI_API_KEY: ENV_KEY }; h.fresh = { OPENAI_API_KEY: ENV_KEY }; });
+  beforeEach(() => { h.flags = { [VOICE_DISPATCHER_FLAG]: false }; h.env = { OPENAI_API_KEY: ENV_KEY }; h.fresh = { OPENAI_API_KEY: ENV_KEY }; });
 
   it('reads nothing and reports missing', async () => {
     expect(getVoiceKeyStatus()).toEqual({ enabled: false, key: 'missing', keySource: SOURCE });
@@ -42,6 +91,16 @@ describe('with the flag off', () => {
     expect(resolveVoiceKey()).toBeNull();
     expect(getShellEnvironment).not.toHaveBeenCalled();
     expect(readLoginShellEnvironmentUncached).not.toHaveBeenCalled();
+  });
+});
+
+describe('"Allow calls from paired devices"', () => {
+  it('is off unless turned on, and counts only with voice on', () => {
+    expect(isRemoteVoiceCallsAllowed()).toBe(false);
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_REMOTE_CALLS_FLAG]: true };
+    expect(isRemoteVoiceCallsAllowed()).toBe(true);
+    h.flags = { [VOICE_DISPATCHER_FLAG]: false, [VOICE_REMOTE_CALLS_FLAG]: true };
+    expect(isRemoteVoiceCallsAllowed()).toBe(false);
   });
 });
 

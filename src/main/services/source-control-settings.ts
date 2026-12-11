@@ -2,9 +2,10 @@
  * The app-level source control provider (D61): what @@SourceControlProvider
  * becomes for an agent whose project and own settings don't set one. It used
  * to live in the Clubhouse Mode settings, which go away with Clubhouse Mode
- * (#2901). The startup pass copies the value there once; after that only
- * Agents & providers sets it. Until then the old value is read from
- * clubhouse-mode-settings.json (managed-agents/legacy-migration).
+ * (#2901). The startup pass copies the value there once; until then the old
+ * value is read from clubhouse-mode-settings.json
+ * (managed-agents/legacy-migration). The app-wide Settings row was removed
+ * in #4747, while the store, read path, and resolution order remain.
  */
 import { createSettingsStore } from './settings-store';
 import { readLegacyClubhouseModeSettings } from './managed-agents/legacy-migration';
@@ -15,7 +16,7 @@ export type { SourceControlSettings };
 
 const PROVIDERS: readonly SourceControlProvider[] = ['github', 'azure-devops'];
 
-/** Also behind the generic settings bridge (settings-handlers.ts), for its row in Agents & providers. */
+/** Also behind the generic settings bridge (settings-handlers.ts). */
 export const sourceControlSettingsStore = createSettingsStore<SourceControlSettings>(
   SOURCE_CONTROL_SETTINGS.filename,
   {},

@@ -1,27 +1,27 @@
 import { useUIStore } from '../../stores/uiStore';
 import { GrantRequestList } from '../../features/agents/GrantRequestList';
-import { useGrantRequestStore } from '../../stores/grantRequestStore';
+import { useAppGrantRequests } from './useNeedsAttention';
 import { isDispatcherAgent } from '../../features/dispatcher/dispatcherStore';
 import { RemoteApprovals } from '../../features/dispatcher/RemoteApprovals';
-import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/leadStore';
+import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/remoteApprovalRows';
 import type { Agent } from '../../../shared/types';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
-import { isWaitingReason, type NeedsAttentionItem } from './treeModel';
+import { isWaitingReason, needsAttentionKey, type NeedsAttentionItem } from './treeModel';
 import { StatusDot } from '../../features/agents/agent-status';
 
 /**
  * Pinned list of agents waiting on the user (docs/chrome-redesign-spec.md §2).
  * Hidden when empty. Each row gets a second line saying what is being asked.
  */
-export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onReview }: {
+export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelectItem }: {
   items: NeedsAttentionItem[];
   projectNames: Record<string, string>;
   activeAgentId: string | null;
-  onSelect: (agent: Agent) => void;
-  onReview?: () => void;
+  onSelect?: (agent: Agent) => void;
+  onSelectItem?: (item: NeedsAttentionItem) => void;
 }) {
   const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);
-  const appRequests = Object.values(useGrantRequestStore((s) => s.requests)).filter((request) => request.agentId === '__app__' && request.projectPath === '__app__');
+  const appRequests = useAppGrantRequests();
   const approvals = useFollowerApprovals();
   const hostOnly = approvals.filter((item) => !item.request);
   const reviews = approvals.filter((item) => item.request);
@@ -31,26 +31,28 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
       <div className="flex items-center px-3 pt-2 pb-1 text-xs font-semibold text-ctp-warning">
         <span>Needs you</span>
         <span className="ml-auto font-normal text-ctp-subtext0">{Math.max(items.length, approvals.length) + appRequests.length}</span>
-        {onReview && (
-          <button type="button" onClick={onReview} className="ml-2 font-normal text-ctp-accent hover:underline cursor-pointer">
-            Review
-          </button>
-        )}
       </div>
       <div className="flex flex-col gap-px px-1.5">
-        {items.map(({ agent, reason, message, hostLabel }) => {
+        {items.map((item) => {
+          const { agent, reason, message, hostLabel, requestId, chatRequestId, requestSource, unlinkedQueueSource } = item;
           const active = agent.id === activeAgentId;
           const waiting = isWaitingReason(reason);
           return (
             <button
-              key={agent.id}
+              key={needsAttentionKey(item)}
               type="button"
               data-testid={`needs-you-row-${agent.id}`}
               data-agent-id={agent.id}
+              data-reason={reason}
+              data-request-id={requestId}
+              data-chat-request-id={chatRequestId}
+              data-request-source={requestSource}
+              data-unlinked-queue={unlinkedQueueSource ? 'true' : undefined}
               onClick={() => {
                 const card = isDispatcherAgent(agent) && reason === 'grant_request' && message.startsWith('Waiting on ') ? document.querySelector<HTMLElement>('[data-testid="needs-you"] [data-testid="dispatcher-remote-approval"], [data-testid="needs-you"] [data-testid="host-only-approval"]') : null;
                 if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus(); }
-                else onSelect(agent);
+                else if (onSelectItem) onSelectItem(item);
+                else onSelect?.(agent);
               }}
               className={`w-full flex items-start gap-2 px-2 py-1.5 rounded-md text-left cursor-pointer ${active ? 'bg-surface-0' : 'hover:bg-surface-0/60'}`}
             >
@@ -88,32 +90,29 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
  * sidebar, so blocked agents stay visible (spec §2). Clicking it opens the
  * first waiting agent.
  */
-export function NeedsYouStrip({ items, onSelect, onReview }: {
+export function NeedsYouStrip({ items, onSelect, onSelectItem }: {
   items: NeedsAttentionItem[];
-  onSelect: (agent: Agent) => void;
-  onReview?: () => void;
+  onSelect?: (agent: Agent) => void;
+  onSelectItem?: (item: NeedsAttentionItem) => void;
 }) {
   if (items.length === 0) return null;
   return (
     <div data-testid="needs-you-strip" className="flex-shrink-0 mx-2 mb-2 h-[30px] flex items-center gap-2 px-2 rounded-md border border-surface-0">
       <button
         type="button"
-        onClick={() => onSelect(items[0].agent)}
+        onClick={() => (onSelectItem ? onSelectItem(items[0]) : onSelect?.(items[0].agent))}
         className="min-w-0 flex-1 h-full flex items-center gap-2 text-left cursor-pointer"
       >
         <StatusDot dot="needs" />
         <span className="flex items-center">
-          {items.slice(0, 4).map(({ agent }, i) => (
-            <span key={agent.id} className={`rounded-full ring-1 ring-ctp-mantle ${i ? '-ml-1' : ''}`}>
-              <AgentAvatar agent={agent} size="2xs" />
+          {items.slice(0, 4).map((item, i) => (
+            <span key={needsAttentionKey(item)} className={`rounded-full ring-1 ring-ctp-mantle ${i ? '-ml-1' : ''}`}>
+              <AgentAvatar agent={item.agent} size="2xs" />
             </span>
           ))}
         </span>
         <span className="text-xs font-semibold text-ctp-warning truncate">{items.length} need{items.length === 1 ? 's' : ''} you</span>
       </button>
-      {onReview && (
-        <button type="button" onClick={onReview} className="flex-shrink-0 text-xs text-ctp-accent hover:underline cursor-pointer">Review</button>
-      )}
     </div>
   );
 }

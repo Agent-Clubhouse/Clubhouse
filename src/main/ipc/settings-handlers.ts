@@ -45,8 +45,9 @@ export const editorSettings = createManagedSettings(EDITOR_SETTINGS);
 export const securitySettings = createManagedSettings(SECURITY_SETTINGS);
 
 /**
- * The app-level source control provider (D61): the store resolveSourceControlProvider reads. Its row
- * shows what the app level resolves to, so the old Clubhouse Mode value shows until the startup pass copies it.
+ * The app-level source control provider (D61): the store resolveSourceControlProvider reads.
+ * Its app-wide Settings row was removed in #4747, but the read path still returns what the
+ * app level resolves to (including the old Clubhouse Mode value until the startup pass copies it).
  */
 export const sourceControlSettings = createManagedSettings(SOURCE_CONTROL_SETTINGS, {
   store: sourceControlSettingsStore,

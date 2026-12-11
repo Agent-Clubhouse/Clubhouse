@@ -29,6 +29,8 @@ const fx = vi.hoisted(() => ({
   satellites: [] as Array<{ fingerprint: string; alias: string; state: string; snapshot: unknown; snapshotUnavailable?: boolean }>,
   linkChanged: null as null | (() => void),
   snapshotChanged: null as null | (() => void),
+  /** Holds the next read of the Canvas stores, once. */
+  canvasRead: null as null | Promise<void>,
 }));
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => fx.home } }));
@@ -54,9 +56,14 @@ vi.mock('./annex-client', () => ({
 vi.mock('./quick-agent-events', () => ({ knownQuickAgents: () => fx.quick }));
 // Every Canvas store, read strictly for migration.
 vi.mock('./canvas-store-reader', () => ({
-  readAllCanvasStores: async () => fx.canvasUnreadable
-    ? [{ location: { scope: 'project', projectId: 'proj_b', projectName: 'Beta', projectPath: 'x', kvDir: 'x' }, canvases: null, wires: null, problems: ['Project folder is unavailable: ENOENT'] }]
-    : [],
+  readAllCanvasStores: async () => {
+    const held = fx.canvasRead;
+    fx.canvasRead = null;
+    await held;
+    return fx.canvasUnreadable
+      ? [{ location: { scope: 'project', projectId: 'proj_b', projectName: 'Beta', projectPath: 'x', kvDir: 'x' }, canvases: null, wires: null, problems: ['Project folder is unavailable: ENOENT'] }]
+      : [];
+  },
 }));
 vi.mock('./canvas-wire-source', () => ({
   canvasWireBindingSource: {
@@ -79,13 +86,14 @@ import {
 } from './persisted-bindings';
 import { groupProjectRegistry } from './group-project-registry';
 import { groupProjectHost } from './group-project-host';
+import { hostStatePath } from './group-project-paths';
 import * as coverageService from './group-project-coverage';
 import { listCoverage } from './group-project-coverage';
 import { initGroupProjectLifecycle, _resetLifecycleForTesting } from './group-project-lifecycle';
 import { roleModeOf, setGroupProjectRole } from './group-project-roles';
 import { clearPairedPeers, seedPairedPeers } from '../../../test/paired-peers-fixture';
 import {
-  _resetMembershipForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
+  _resetMembershipForTesting, _setMembershipBaselineForTesting, _whenMembershipIdleForTesting, addMember, answerAutoJoinOffer, beginAutoJoin, previewAutoJoin, describeMembership, excludeMember, membershipBindingSource,
   GROUP_PROJECT_MEMBERSHIP_SOURCE_ID, releaseCreationMembershipBindings, releaseMembershipBindings, onMembershipChanged, setAutomaticMembership, confirmUnlinkedMembers, quickMemberName, memberPolicyKey, reconcileMembership, recordMemberDisabledTools, savedMemberDisabledTools, watchGroupProjectMembership,
 } from './group-project-membership';
 
@@ -156,6 +164,7 @@ beforeEach(async () => {
   fx.quick = new Map();
   fx.canvasWires = [];
   fx.canvasUnreadable = false;
+  fx.canvasRead = null;
   fx.linkGroups = []; fx.satellites = []; fx.linkChanged = null; fx.snapshotChanged = null;
   groupProjectRegistry._resetForTesting();
   restart();
@@ -591,6 +600,135 @@ describe('migration', () => {
   });
 });
 
+describe('waiting for pending membership writes (#5398)', () => {
+  const held = () => {
+    let release!: () => void;
+    let fail!: (error: Error) => void;
+    const promise = new Promise<void>((resolve, reject) => { release = resolve; fail = reject; });
+    return { promise, release, fail };
+  };
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  /** Watch membership; `change` is a project change, which only arms the 250 ms reconcile timer. */
+  const watching = () => {
+    let change!: () => void;
+    vi.mocked(projectStore.onProjectsChanged).mockImplementationOnce((listener) => { change = listener as () => void; return () => undefined; });
+    const stop = watchGroupProjectMembership();
+    return { change, stop };
+  };
+
+  beforeEach(async () => {
+    groupProjectRegistry._setForTesting(gp('gp_idle'));
+    await updateMembership('gp_idle', (d) => { d.membershipPolicy = 'project-3546'; d.autoJoin = true; });
+    await membershipBindingSource.collect();
+  });
+
+  it('resolves only after the migration\'s host state write settles', async () => {
+    const internals = groupProjectHost as unknown as { reserveSeq: (...args: unknown[]) => Promise<number> };
+    const original = internals.reserveSeq.bind(internals);
+    const gate = held();
+    const seq = async (): Promise<number> => JSON.parse(await fsp.readFile(hostStatePath('gp_idle'), 'utf-8')).seq;
+    const before = await seq();
+    const reserve = vi.spyOn(internals, 'reserveSeq').mockImplementation(async (...args) => { await gate.promise; return original(...args); });
+    membershipBindingSource.afterRebuild!(true);
+    await vi.waitFor(() => expect(reserve).toHaveBeenCalled());
+    let idle = false;
+    const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
+    await turn();
+    expect(idle).toBe(false);
+    expect(await seq()).toBe(before);
+    gate.release();
+    await waiting;
+    expect(await seq()).toBeGreaterThan(before);
+  });
+
+  it('also waits for a retry started while it was waiting', async () => {
+    const list = groupProjectHost.list.bind(groupProjectHost);
+    const gates = [held(), held()];
+    let calls = 0;
+    vi.spyOn(groupProjectHost, 'list').mockImplementation(async () => { await gates[calls++]?.promise; return list(); });
+    vi.mocked(appLog).mockClear();
+    membershipBindingSource.afterRebuild!(true);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    let idle = false;
+    const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
+    _setMembershipBaselineForTesting(new Map(), false);
+    membershipBindingSource.afterRebuild!(true);
+    await vi.waitFor(() => expect(calls).toBe(2));
+    gates[0].fail(new Error('first run fails'));
+    await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith('core:group-project', 'warn', expect.stringContaining('migration deferred'), expect.anything()));
+    await turn();
+    expect(idle).toBe(false);
+    gates[1].release();
+    await waiting;
+    expect(idle).toBe(true);
+  });
+
+  it('waits for a failed run that is still reporting, not only for its retry', async () => {
+    const reporting = held();
+    fx.canvasRead = reporting.promise;
+    vi.spyOn(groupProjectHost, 'list').mockRejectedValueOnce(new Error('first run')).mockRejectedValueOnce(new Error('retry'));
+    vi.mocked(appLog).mockClear();
+    const reported = () => vi.mocked(appLog).mock.calls.filter(([, , message]) => message.includes('migration deferred')).length;
+    membershipBindingSource.afterRebuild!(true);
+    // The first run has failed and its handler is reading the Canvas stores.
+    await vi.waitFor(() => expect(fx.canvasRead).toBeNull());
+    membershipBindingSource.afterRebuild!(true);
+    let idle = false;
+    const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
+    await vi.waitFor(() => expect(reported()).toBe(1));
+    await turn();
+    expect(idle).toBe(false);
+    reporting.release();
+    await waiting;
+    expect(reported()).toBe(2);
+  });
+
+  it('waits for the write of a reconcile the watch timer started', async () => {
+    const internals = groupProjectHost as unknown as { reserveSeq: (...args: unknown[]) => Promise<number> };
+    const original = internals.reserveSeq.bind(internals);
+    const gate = held();
+    const seq = async (): Promise<number> => JSON.parse(await fsp.readFile(hostStatePath('gp_idle'), 'utf-8')).seq;
+    const before = await seq();
+    const reserve = vi.spyOn(internals, 'reserveSeq').mockImplementation(async (...args) => { await gate.promise; return original(...args); });
+    const watch = watching();
+    try {
+      watch.change();
+      await vi.waitFor(() => expect(reserve).toHaveBeenCalled(), { timeout: 2000 });
+      let idle = false;
+      const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
+      await turn();
+      expect(idle).toBe(false);
+      expect(await seq()).toBe(before);
+      gate.release();
+      await waiting;
+      expect(await seq()).toBeGreaterThan(before);
+    } finally { watch.stop(); }
+  });
+
+  it('also waits for a watch reconcile started while it was waiting', async () => {
+    const list = groupProjectHost.list.bind(groupProjectHost);
+    const gates = [held(), held()];
+    let calls = 0;
+    vi.spyOn(groupProjectHost, 'list').mockImplementation(async () => { await gates[calls++]?.promise; return list(); });
+    vi.mocked(appLog).mockClear();
+    membershipBindingSource.afterRebuild!(true);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    let idle = false;
+    const waiting = _whenMembershipIdleForTesting().then(() => { idle = true; });
+    const watch = watching();
+    try {
+      watch.change();
+      await vi.waitFor(() => expect(calls).toBe(2), { timeout: 2000 });
+      gates[0].fail(new Error('migration ends first'));
+      await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith('core:group-project', 'warn', expect.stringContaining('migration deferred'), expect.anything()));
+      await turn();
+      expect(idle).toBe(false);
+      gates[1].release();
+      await waiting;
+    } finally { watch.stop(); }
+  });
+});
+
 describe('exclusions and preview', () => {
   it('records an exclusion even when the agent\'s project cannot be read', async () => {
     groupProjectRegistry._setForTesting(gp('gp1'));
@@ -707,6 +845,7 @@ describe('a copy of a group project hosted on another machine (#3363)', () => {
     groupProjectHost.setNetworkLink({
       connected: () => true, isMember: () => true, machineName: () => 'Desk',
       sync: async () => ({ v: 1, projects: [], unchanged: ['gp_remote'], tombstones: [] }),
+      memberToolsSupport: async () => true,
       sendWrites: async (_machine, writes) => {
         sent.push(...writes);
         return { v: 1, results: writes.map((w) => ({ id: w.id, status: 'applied' as const, seq: 2 })) };
@@ -1417,6 +1556,7 @@ describe('members on another computer added under a pairing that has since ended
       addCardConnection: async () => undefined,
       makeTwoWay: async () => undefined,
       applyConnectionTools: async (_a, _t, tools) => tools,
+      copyMemberToolState: async () => undefined,
       setLocalWake: async () => undefined,
       removeConnectionSource: async () => ({ ok: false, error: 'unused' }),
       setToolsAcrossMachines: async () => undefined,

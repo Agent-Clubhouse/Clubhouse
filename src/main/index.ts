@@ -39,6 +39,7 @@ import { installClientCertificatePolicy } from './client-certificate-policy';
 import { generateCspNonce, getCspNonce, buildProductionCsp } from './csp-nonce';
 import { createBeforeQuitHandler } from './shutdown-guard';
 import { runAppShutdown, setShutdownBegin } from './services/app-shutdown';
+import { suspendAnnexVoice } from './services/annex-voice-lifecycle';
 import { initProtocolHandler } from './services/protocol-service';
 import { resolvePluginModulePath, pluginModuleResponseHeaders } from './plugin-protocol';
 import {
@@ -63,9 +64,11 @@ import { getGlobalPluginDataDir } from './services/plugin-storage';
 import { cleanupRetiredPluginData } from './services/retired-plugin-cleanup';
 import { cleanupRemovedBlueprintData } from './services/removed-blueprints-cleanup';
 import { removeSavedChatCliDenylist } from './services/retired-chat-cli-denylist';
+import { archiveSavedDispatcherLead } from './services/retired-dispatcher-lead';
 import * as projectStore from './services/project-store';
 import { initTelemetry, recordAppSession, flushBeforeExit, tel, ATTR } from './telemetry';
 import { installCrashTelemetry } from './telemetry/crash-handlers';
+import { installRendererRecovery } from './renderer-recovery';
 import { installHealthTelemetry } from './telemetry/health';
 import { installWorkspaceTelemetry } from './telemetry/workspace-gauges';
 import {
@@ -136,6 +139,8 @@ registerTelemetryRendererHandlers({
   getConfiguredLevel: () => configuredRecordingLevel(),
 });
 installCrashTelemetry();
+// A renderer that dies is logged and the window reloaded (#4507).
+installRendererRecovery();
 installLifecycleTelemetry();
 // OS shutdown, restart and logoff skip before-quit on Windows: flush synchronously then.
 installOsSessionEndFlush();
@@ -293,7 +298,6 @@ const createWindow = (): void => {
 
 installClientCertificatePolicy(app);
 
-let durableInitialization = Promise.resolve();
 const startupLifetime = new AbortController();
 
 app.on('ready', async () => {
@@ -440,6 +444,13 @@ app.on('ready', async () => {
   });
   buildMenu();
 
+  // A paired device's voice call can't outlive this host going to sleep (voice broker contract).
+  powerMonitor.on('suspend', () => {
+    void suspendAnnexVoice().catch((err) => {
+      appLog('core:annex', 'warn', 'Could not end paired-device voice calls on sleep', { meta: { code: codeOf(err) } });
+    });
+  });
+
   // Resume satellite connections when the machine wakes from sleep
   // and notify clipboard guard to defer reads during pasteboard warmup.
   powerMonitor.on('resume', () => {
@@ -563,10 +574,15 @@ app.on('ready', async () => {
     }
   });
 
-  durableInitialization = projectStore.list().then(initializeDurableProjects).catch((err) => {
+  // Each project's agent records are checked behind the window (#4460). The
+  // pass starts before the window exists, so the renderer's first read of a
+  // project waits for that project.
+  try {
+    const projects = await projectStore.list();
+    void initializeDurableProjects(projects);
+  } catch (err) {
     appLog('core:agent-config', 'warn', 'Could not initialize project agent settings', { meta: { error: err instanceof Error ? err.message : String(err) } });
-  });
-  await durableInitialization;
+  }
   if (startupLifetime.signal.aborted) return;
   startupCanCreateWindow = true;
   createWindow();
@@ -613,6 +629,8 @@ app.on('ready', async () => {
 
   // The remote chat CLI kill switch is gone (#3515): drop the list older builds saved.
   void removeSavedChatCliDenylist(app.getPath('userData'));
+  // Lead is retired (#5646): move the Lead record and outbox older builds saved into retired-recovery/.
+  void archiveSavedDispatcherLead(app.getPath('userData'));
 
   // Start stale session sweeps (safety net for leaked sessions)
   // Logs main-process stalls of a second or more with what was running (#3230).
@@ -643,9 +661,8 @@ app.on('window-all-closed', () => {
   }
 });
 
-app.on('activate', async () => {
+app.on('activate', () => {
   if (!startupCanCreateWindow) return;
-  await durableInitialization;
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow();
   }

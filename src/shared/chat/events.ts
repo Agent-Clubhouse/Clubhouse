@@ -112,6 +112,14 @@ export type MessageDelivery =
   | 'steer'   // joined the running turn
   | 'queued'; // held until the running turn ends
 
+/** A runtime queue transition's status. `delivery_unknown` is terminal: nothing later moves the message back. */
+export const QUEUE_TRANSITION_STATUSES = ['queued', 'dispatching', 'delivered', 'failed', 'removed', 'delivery_unknown'] as const;
+export type QueueTransitionStatus = (typeof QUEUE_TRANSITION_STATUSES)[number];
+/** The statuses peers before #5187 accept. Anything sent over Annex is one of these. */
+export const LEGACY_QUEUE_TRANSITION_STATUSES = ['queued', 'dispatching', 'delivered', 'failed', 'removed'] as const;
+/** Why a transition has its status. Additive; `delivery_unknown` marks a `failed` that is really a terminal unknown. */
+export type QueueTransitionReason = 'delivery_unknown';
+
 export type ContentBlock =
   | {
       type: 'text';
@@ -495,10 +503,24 @@ export interface ChatEventDataMap {
   };
   /** Queued user messages taken out of the queue before delivery (removed or cleared). */
   queue_removed: { messageIds: string[] };
-  /** Authoritative runtime-owned queue; native provider queues are not represented. */
+  /**
+   * Authoritative runtime-owned queue; native provider queues are not represented.
+   * `delivery_unknown` is terminal (#5187): see queue-state.ts. Over Annex it travels
+   * as `failed` with `reason: 'delivery_unknown'` so older peers never see the new status.
+   */
   queue_state: {
     queuedMessageIds: string[];
-    transition: { messageIds: string[]; status: 'queued' | 'dispatching' | 'delivered' | 'failed' | 'removed' };
+    transition: {
+      messageIds: string[];
+      status: QueueTransitionStatus;
+      reason?: QueueTransitionReason;
+      /**
+       * `false` on a `delivery_unknown` (or its wire form) no durable store holds:
+       * published before the record's commit, or after it failed or timed out.
+       * Absent means durable. A durable unknown may replace a non-durable one, never the reverse.
+       */
+      durable?: false;
+    };
   };
   /** `subagentId` is set when the text comes from a subagent (Claude parent_tool_use_id, Codex child thread). */
   agent_message_chunk: { messageId: string; text: string; subagentId?: string };

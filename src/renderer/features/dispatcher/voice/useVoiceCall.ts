@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { VOICE_DISPATCHER_FLAG } from '../../../../shared/voice';
+import { isGraduatedFlagOn } from '../../../../shared/graduated-flags';
 import type { VoiceCallDeps } from './voice-call';
 
 /** The browser and preload pieces a call uses. */
@@ -18,11 +19,31 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
       // telemetry-exempt: autoplay is allowed in the app; a refused play leaves the call silent, which the person hears.
       if (stream) void Promise.resolve(el.play()).catch((): void => undefined);
     },
+    setRemoteMuted: (muted) => {
+      const el = audio();
+      if (el) el.muted = muted;
+    },
     startSession: (media) => window.clubhouse.voice.startSession(media),
     stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
+    playbackDrained: (sessionId) => window.clubhouse.voice.playbackDrained?.(sessionId) ?? Promise.resolve(),
     onSessionEnded: (listener) => window.clubhouse.voice.onSessionEnded(listener),
+    onSessionEnding: (listener) => window.clubhouse.voice.onSessionEnding?.(listener) ?? (() => undefined),
     // An older preload without the notice: the call shows as active throughout.
     onModeChanged: (listener) => window.clubhouse.voice.onModeChanged?.(listener) ?? (() => undefined),
+    // Without it the call screen shows only what reaches the Dispatcher chat.
+    onTranscriptChanged: (listener) => window.clubhouse.voice.onTranscriptChanged?.(listener) ?? (() => undefined),
+    ...(typeof window.clubhouse.voice.dataPortOpen === 'function'
+      ? {
+        dataPort: {
+          open: (portId) => window.clubhouse.voice.dataPortOpen(portId),
+          sendFrame: (portId, seq, frame) => window.clubhouse.voice.dataPortFrame(portId, seq, frame),
+          ack: (portId, seq) => window.clubhouse.voice.dataPortAck(portId, seq),
+          close: (portId) => window.clubhouse.voice.dataPortClose(portId),
+          onSend: (listener) => window.clubhouse.voice.onDataPortSend(listener),
+          onClose: (listener) => window.clubhouse.voice.onDataPortClose(listener),
+        },
+      }
+      : {}),
   };
 }
 
@@ -44,7 +65,7 @@ export function useVoiceFlag(): boolean | null {
     }
     Promise.resolve()
       .then(() => window.clubhouse.app.getExperimentalSettings())
-      .then((s) => { if (live && !heard) setOn(s?.[VOICE_DISPATCHER_FLAG] === true); })
+      .then((s) => { if (live && !heard) setOn(isGraduatedFlagOn(s, VOICE_DISPATCHER_FLAG)); })
       .catch(() => { if (live && !heard) setOn(false); });
     return () => { live = false; off?.(); };
   }, []);

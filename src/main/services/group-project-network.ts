@@ -5,12 +5,13 @@ import { listGrantRequests, onGrantRequestsChanged } from './grant-requests';
  * The host service (group-project-host.ts) keeps every store; this module only
  * carries requests. A copy catches up from its host when they connect and when
  * the host says something changed; writes made while the host was away go to
- * it, in order, on the next connect. Only computers in the Annex Network take
- * part (members, never phones), over the pinned mTLS connection.
+ * it, in order, on the next connect. A pass every minute backs both up (#4435).
+ * Only computers in the Annex Network take part (members, never phones), over
+ * the pinned mTLS connection.
  */
 import {
-  GROUP_PROJECT_CHANGED_PATH, GROUP_PROJECT_SYNC_PATH, GROUP_PROJECT_WRITE_PATH,
-  readChangedNotice, readSyncRequest, readSyncResponse, readWriteRequest, readWriteResponse,
+  GROUP_PROJECT_CHANGED_PATH, GROUP_PROJECT_CREATE_CAPABILITIES_PATH, GROUP_PROJECT_SYNC_PATH, GROUP_PROJECT_WRITE_PATH,
+  readChangedNotice, readSyncRequest, readSyncResponse, readWriteRequest, readWriteResponse, supportsDefaultTools, supportsMemberTools,
   type ChangedNotice, type QueuedWrite, type RemoteCreateAnswer, type RemoteCreateCapabilities, type SyncRequest, type SyncResponse, type WriteResponse,
 } from '../../shared/group-project-network';
 import type { GroupProjectNetworkRefusal } from '../../shared/group-project-types';
@@ -43,10 +44,16 @@ export interface StartGroupProjectNetworkOptions {
 
 /** Changes are told in one notice per burst. */
 const NOTICE_DELAY_MS = 250;
+/** A notice that fails is sent once more, this much later. */
+const NOTICE_RETRY_MS = 2_000;
+/** The backstop for a queued write, or a change, that no connect or notice brings. */
+const PERIODIC_PASS_MS = 60_000;
 
 let options: StartGroupProjectNetworkOptions | null = null;
 let lifecycle = 0;
 const pullChains = new Map<string, Promise<void>>();
+/** Hosts whose last catch-up failed, so the periodic pass doesn't log the same failure every minute. */
+const failing = new Set<string>();
 
 async function postJson(machine: string, path: string, body: Record<string, unknown>): Promise<unknown> {
   const response = await options!.transport.post(machine, path, body);
@@ -55,21 +62,24 @@ async function postJson(machine: string, path: string, body: Record<string, unkn
 }
 
 function logFailure(what: string, machine: string, err: unknown): void {
-  // telemetry-exempt: network failures are retried at the next connect or notice; logged
+  // telemetry-exempt: network failures are retried at the next connect, notice or periodic pass; logged
   appLog('core:group-project', 'warn', `Network group projects: ${what} failed`, {
     meta: { machine, error: err instanceof Error ? err.message : String(err) },
   });
 }
 
 /** Catch up from a host, one request at a time per host. */
-function pullFrom(machine: string, flush: boolean): Promise<void> {
+function pullFrom(machine: string, { periodic = false } = {}): Promise<void> {
   const previous = pullChains.get(machine) ?? Promise.resolve();
   const next = previous.then(async () => {
     if (!options?.transport.connected(machine) || !options.isMember(machine)) return;
     // Waiting writes first, so the copy then shows what the host made of them.
-    if (flush) await groupProjectHost.flushOutbox(machine);
-    else await groupProjectHost.syncFrom(machine);
-  }).catch((err) => logFailure('catching up', machine, err));
+    await groupProjectHost.flushOutbox(machine, { onlyIfChanged: periodic });
+    failing.delete(machine);
+  }).catch((err) => {
+    if (!periodic || !failing.has(machine)) logFailure('catching up', machine, err);
+    failing.add(machine);
+  });
   pullChains.set(machine, next);
   void next.finally(() => { if (pullChains.get(machine) === next) pullChains.delete(machine); });
   return next;
@@ -95,6 +105,18 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       }
     }
   };
+  // Asked of the host being written to. An older one answers 404, or leaves the field out.
+  const askHost = async (machine: string, takes: (body: unknown) => boolean): Promise<boolean | null> => {
+    try {
+      const response = await start.transport.post(machine, GROUP_PROJECT_CREATE_CAPABILITIES_PATH, {});
+      if (response.status === 404) return false;
+      return response.status === 200 ? takes(response.body) : null;
+    } catch (err) {
+      // telemetry-exempt: logged; not known yet, so the change waits and is asked about again
+      logFailure('asking a host what it takes', machine, err);
+      return null;
+    }
+  };
   groupProjectHost.setNetworkLink({
     connected: (machine) => start.transport.connected(machine),
     isMember: (machine) => start.isMember(machine),
@@ -103,6 +125,8 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       readSyncResponse(await postJson(machine, GROUP_PROJECT_SYNC_PATH, request as unknown as Record<string, unknown>), machine),
     sendWrites: async (machine, writes: QueuedWrite[]): Promise<WriteResponse> =>
       readWriteResponse(await postJson(machine, GROUP_PROJECT_WRITE_PATH, { v: 1, writes } as unknown as Record<string, unknown>)),
+    memberToolsSupport: (machine) => askHost(machine, supportsMemberTools),
+    defaultToolsSupport: (machine) => askHost(machine, supportsDefaultTools),
     notifyRefusal: (refusal: GroupProjectNetworkRefusal) => {
       if (!refusal.author.agentId || !start.notifyAgent) return;
       start.notifyAgent(refusal.author.agentId, `[Group project] Your ${refusal.op === 'post' ? 'post' : 'change'} waited for its host and was refused: ${refusal.reason}`);
@@ -128,7 +152,10 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
 
   // On connect: send what waited, then catch up.
   const offConnected = start.transport.onConnected((machine) => {
-    if (start.isMember(machine)) void pullFrom(machine.toLowerCase(), true);
+    if (!start.isMember(machine)) return;
+    // It may have been updated, or rolled back, while away.
+    groupProjectHost.forgetHostSupport(machine);
+    void pullFrom(machine.toLowerCase());
   });
 
   // As host: tell connected computers when a network group project here changes, once per burst.
@@ -139,9 +166,20 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
     const ids = [...pending];
     pending.clear();
     const notice: ChangedNotice = { v: 1, ids };
-    for (const machine of start.members()) {
-      if (!start.transport.connected(machine)) continue;
-      await postJson(machine, GROUP_PROJECT_CHANGED_PATH, notice as unknown as Record<string, unknown>).catch((err) => logFailure('telling of a change', machine, err));
+    // All at once, so a slow computer doesn't hold up the ones after it.
+    await Promise.allSettled(start.members().map((machine) => tell(machine, notice)));
+  };
+  const retries = new Set<ReturnType<typeof setTimeout>>();
+  const tell = async (machine: string, notice: ChangedNotice, retry = true): Promise<void> => {
+    if (generation !== lifecycle || !start.transport.connected(machine)) return;
+    try {
+      await postJson(machine, GROUP_PROJECT_CHANGED_PATH, notice as unknown as Record<string, unknown>);
+    } catch (err) {
+      // telemetry-exempt: sent once more, then logged; the other computer's periodic pass catches up
+      if (!retry || generation !== lifecycle) { logFailure('telling of a change', machine, err); return; }
+      const again = setTimeout(() => { retries.delete(again); void tell(machine, notice, false); }, NOTICE_RETRY_MS);
+      again.unref?.();
+      retries.add(again);
     }
   };
   const approvalIds = new Set(listGrantRequests().filter(request => request.toolName?.startsWith('group_project.')).map(request => request.requestId));
@@ -189,8 +227,21 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
 
   // Catch up with every computer already connected.
   for (const machine of start.members()) {
-    if (start.transport.connected(machine)) void pullFrom(machine.toLowerCase(), true);
+    if (start.transport.connected(machine)) void pullFrom(machine.toLowerCase());
   }
+
+  // Events can be missed: send and catch up where connected, and give up on day-old writes where not.
+  const periodic = setInterval(() => {
+    for (const member of start.members()) {
+      const machine = member.toLowerCase();
+      if (!start.transport.connected(machine)) {
+        void groupProjectHost.expireOutbox(machine).catch((err) => logFailure('expiring waiting changes', machine, err));
+      } else if (!pullChains.has(machine)) {
+        void pullFrom(machine, { periodic: true });
+      }
+    }
+  }, PERIODIC_PASS_MS);
+  periodic.unref?.();
 
   return () => {
     if (generation !== lifecycle) return;
@@ -200,6 +251,10 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
     offApprovals();
     offMembers();
     if (timer) clearTimeout(timer);
+    clearInterval(periodic);
+    for (const retry of retries) clearTimeout(retry);
+    retries.clear();
+    failing.clear();
     groupProjectHost.setNetworkLink(null);
     groupProjectRemoteCreate.setLink(null);
     groupProjectRoster.setLink(null);
@@ -225,7 +280,7 @@ export function groupWriteIncarnation(): string { return `${lifecycle}:${groupPr
 
 export function receiveGroupProjectChanged(machine: string, raw: unknown): void {
   readChangedNotice(raw);
-  void pullFrom(machine.toLowerCase(), true);
+  void pullFrom(machine.toLowerCase());
 }
 
 /** A person on another computer asks to create a group project here (#3547). */

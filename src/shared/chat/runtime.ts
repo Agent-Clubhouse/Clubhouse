@@ -21,6 +21,7 @@ import type { ExecutionPolicy } from '../execution-policy';
 
 import type { ChatCapabilities, ChatDriverId, PermissionLevel } from './capabilities';
 import type { ProviderSessionReport } from './provider-inventory';
+import type { ChatSessionFold } from './session-folds';
 import type {
   AvailableCommand,
   ChatModelOption,
@@ -120,13 +121,32 @@ export interface RuntimeDriverSendResult {
   pendingReceipt?: Promise<RuntimeHandoffReceipt>;
 }
 
-export type ActionQueueSettlement = 'delivered' | 'expired' | 'replaced' | 'dropped';
+export type ActionQueueSettlement = 'delivered' | 'expired' | 'replaced' | 'dropped' | 'uncertain';
+
+/**
+ * Attempt-bound correlation metadata passed to `RuntimeActionQueue.onSettled`.
+ * `runtimeGeneration` is strictly for rejecting stale callbacks from prior
+ * sessions and MUST NOT be part of logical automatic deduplication keys.
+ */
+export interface ActionQueueSettlementMeta {
+  /** Caller-supplied or runtime-assigned attempt identifier bound to this settlement. */
+  attemptId?: string;
+  /** Session generation at settlement time. */
+  runtimeGeneration: number;
+}
 
 export interface RuntimeActionQueue {
   actionId: string;
   latestOnly?: boolean;
   maxWaitMs?: number;
-  onSettled?: (delivery: ActionQueueSettlement) => void;
+  /** Optional attempt identifier bound to this queued dispatch and echoed on settlement. */
+  attemptId?: string;
+  /**
+   * Called once when the queued item reaches a terminal settlement.
+   * May return a Promise: for terminal `'uncertain'` settlement, the runtime
+   * awaits persistence before resolving waiters.
+   */
+  onSettled?: (delivery: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => void | Promise<void>;
 }
 
 export interface RuntimeSendOptions {
@@ -135,11 +155,16 @@ export interface RuntimeSendOptions {
   beforeInput?: () => void;
   /** Optional remote command correlation, echoed in the authoritative user_message event. */
   clientCommandId?: string;
+  /** Optional attempt identifier bound to this send for pre-write refusal and settlement correlation. */
+  attemptId?: string;
   /**
    * 'auto' steers when a turn is running and the runtime can steer, queues
    * when it can't, and prompts when idle. Default 'auto'.
    */
   delivery?: 'auto' | MessageDelivery;
+  /** Keep queued input in the runtime so removeQueued can retract it, even
+   * when the driver supports a native queue. Main-owned setup requests only. */
+  clientQueue?: true;
   /** For agent-to-agent messages; PTY runtimes ignore it. */
   taskId?: string;
   /** Who sent the message and its text without routing, for chat to show. Never reaches the agent. */
@@ -190,6 +215,34 @@ export interface RuntimeTranscriptSlice {
   lastSeq?: number;
 }
 
+/** A ranged read for a chat page (#4449); see `readChatTranscriptPage`. */
+export interface RuntimeTranscriptPageOptions {
+  /** Omitted means the most recently started or resumed session. */
+  sessionId?: string;
+  /** Only events with a smaller seq (after `shown`). Omitted means the newest. */
+  beforeSeq?: number;
+  /** The newest `limit + 1` eligible events are returned, so a caller can tell there are more. */
+  limit: number;
+  /** An event as the page shows it, or null when it isn't shown. Must depend on that event alone. */
+  shown?: (event: ChatEvent) => ChatEvent | null;
+  /** A live session's page: also fold the whole session, and return every older row sent as queued. */
+  whole?: boolean;
+}
+
+export interface RuntimeTranscriptPage {
+  /** The session read, or null when there is none. */
+  sessionId: string | null;
+  /** The seq of the session's last event, before `shown`; undefined when it has none. */
+  lastSeq: number | undefined;
+  /**
+   * In file order. With `whole`, every eligible row sent as queued that is
+   * older than the rest comes first; then the newest `limit + 1` eligible events.
+   */
+  events: ChatEvent[];
+  /** With `whole`: the whole session's pending requests, controls and slash commands. */
+  fold?: ChatSessionFold;
+}
+
 /** Bounded snapshot explaining why a chat runtime counts as having pending work (#4727). */
 export interface ChatPendingWorkDiagnostic {
   state: ChatSessionState;
@@ -197,6 +250,12 @@ export interface ChatPendingWorkDiagnostic {
   draining: boolean;
   queuedCount: number;
   pendingTurnsCount: number;
+  /** Unresolved/uncertain dispatches keeping the session non-idle (#5187). */
+  uncertainCount?: number;
+  /** True when a queued item is currently being dispatched (#5187). */
+  pendingDispatch?: boolean;
+  /** True when authority-dependent causal work is held after an ambiguous send (#5187). */
+  authorityHeld?: boolean;
   driverId: string;
 }
 
@@ -287,13 +346,10 @@ export interface AgentRuntime {
   /** Write a Clubhouse notice into the conversation (#3240). Chat runtimes only. */
   addNotice?(notice: ChatEventDataMap['notice']): Promise<void>;
   /**
-   * Keep voice call talk the agent never received as a message ('person' for
-   * the person's words, 'voice' for the voice model's), whole and in memory,
-   * as labelled context for the next message from a person. `callPage` is the
-   * memory page the call's log is kept on (calls/…). Sends nothing. Chat
-   * runtimes only.
+   * Queue or update a bounded call-end summary and saved transcript pointer.
+   * Sends nothing; context accompanies the next eligible person's message.
    */
-  addVoiceTranscript?(speaker: 'person' | 'voice', text: string, callPage?: string): void;
+  addVoiceCallContext?(call: { callId: string; summary?: string; page?: string }, updateOnly?: boolean): void;
   /** Submit compaction; optional main-process authority check is never supplied by wire input. ACP chat remains unsupported. */
   compact(assertAuthorized?: () => void): Promise<void>;
 
@@ -327,6 +383,10 @@ export interface AgentRuntime {
 
   /** Read the transcript; `afterSeq` returns only newer chat events of the current session. */
   readTranscript(opts?: { tail?: number; afterSeq?: number; passive?: boolean }): Promise<RuntimeTranscriptSlice>;
+  /** Part of the current session for a chat page, without reading all of it (#4449). Chat runtimes only. */
+  readTranscriptPage?(opts: Omit<RuntimeTranscriptPageOptions, 'sessionId'>): Promise<RuntimeTranscriptPage>;
+  /** The first event with this seq, when `sessionId` is the current session's (#4449). Chat runtimes only. */
+  readTranscriptEvent?(sessionId: string, seq: number): Promise<ChatEvent | undefined>;
 
   /** The CLI's own session id, for resume (PTY runtimes read it from the terminal when the provider prints one). */
   getNativeSessionId(): string | undefined;
@@ -413,8 +473,9 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
   /**
    * Offer the model every tool on every request instead of behind the CLI's
    * tool search, up to the driver's ceiling (Copilot: 120 tools in all; above
-   * it the CLI's search comes back). Only the Dispatcher's two agents get it
-   * (#3615). Drivers whose CLI has no tool search ignore it.
+   * it the driver hides Clubhouse tools outside the Dispatcher's core set until
+   * the session fits, #3641). Only the Dispatcher's two agents get it (#3615).
+   * Drivers whose CLI has no tool search ignore it.
    */
   loadAllTools?: boolean;
   /**
@@ -441,6 +502,98 @@ export interface ChatResumeTiming {
 
 /** Bytes for an image asset a driver referenced, or why there are none. */
 export type ChatMediaAssetResult = { ok: true; bytes: Uint8Array; reason?: undefined } | { ok: false; bytes?: undefined; reason: string };
+
+/**
+ * Stage at which a provider or driver proved a send attempt was NOT admitted:
+ * - `'before_write'`: adapter-local validation, media prep, closed/unwritable
+ *   transport, or fence failure before any bytes left the process.
+ * - `'rpc_pre_admission'`: a request-ID-correlated protocol error with a
+ *   guaranteed pre-admission contract (Codex JSON-RPC -32700..-32602 and
+ *   stale `expectedTurnId` steer rejections).
+ */
+export type ChatNonAdmissionStage = 'before_write' | 'rpc_pre_admission';
+
+export type ChatNonAdmissionCode =
+  | 'before_input_refused'
+  | 'session_not_open'
+  | 'transport_not_writable'
+  | 'invalid_image'
+  | 'invalid_prompt'
+  | 'invalid_command'
+  | 'command_busy'
+  | 'command_hidden'
+  | 'model_not_ready'
+  | 'turn_not_steerable'
+  | 'no_active_turn'
+  | 'request_aborted'
+  | 'rpc_parse_error'
+  | 'rpc_invalid_request'
+  | 'rpc_method_not_found'
+  | 'rpc_invalid_params'
+  | 'stale_expected_turn';
+
+export interface ChatNonAdmissionOptions {
+  stage: ChatNonAdmissionStage;
+  code: ChatNonAdmissionCode;
+  attemptId?: string;
+  rpcCode?: number;
+  cause?: unknown;
+}
+
+/**
+ * Attempt-scoped controls passed by the chat runtime to a driver send call.
+ * `onHandoffEntered` MUST be invoked synchronously immediately before the native
+ * write/push line — never before adapter-local validation, media prep, or
+ * closed-transport checks.
+ */
+export interface ChatDriverSendOptions {
+  /** Attempt identifier bound onto any typed ChatNonAdmissionError. */
+  attemptId?: string;
+  /**
+   * Invoked synchronously immediately before bytes leave the process (native
+   * stdin write, SDK queue push, or RPC send). Never called on pre-write refusal.
+   */
+  onHandoffEntered?: () => void;
+  /**
+   * Invoked when the driver handled the input purely locally without writing
+   * anything to the provider (e.g. Copilot hidden/busy slash commands).
+   */
+  onLocalOnly?: (code: 'command_hidden' | 'command_busy') => void;
+}
+
+/**
+ * Typed, attempt-bound proof that a send attempt was definitely NOT admitted
+ * by the provider (safe to report as "not sent" and continue the session).
+ * Unclassified errors, timeouts, disconnects, and post-write failures MUST NOT
+ * use this error and remain ambiguous ("Delivery unknown").
+ */
+export class ChatNonAdmissionError extends Error {
+  readonly stage: ChatNonAdmissionStage;
+  readonly code: ChatNonAdmissionCode;
+  readonly attemptId?: string;
+  readonly rpcCode?: number;
+  readonly cause?: unknown;
+
+  constructor(message: string, opts: ChatNonAdmissionOptions) {
+    super(message);
+    this.name = 'ChatNonAdmissionError';
+    this.stage = opts.stage;
+    this.code = opts.code;
+    if (opts.attemptId !== undefined) this.attemptId = opts.attemptId;
+    if (opts.rpcCode !== undefined) this.rpcCode = opts.rpcCode;
+    if (opts.cause !== undefined) this.cause = opts.cause;
+  }
+}
+
+/**
+ * True when `err` is a typed ChatNonAdmissionError. When `attemptId` is given,
+ * requires an exact attemptId match so foreign or untagged errors never satisfy
+ * an attempt-bound refusal check.
+ */
+export function isChatNonAdmissionError(err: unknown, attemptId?: string): err is ChatNonAdmissionError {
+  if (!(err instanceof ChatNonAdmissionError)) return false;
+  return attemptId === undefined ? true : err.attemptId === attemptId;
+}
 
 /** Main-process submission ownership; never serialized as a delivery result. */
 export interface ChatSendReceipt {
@@ -478,14 +631,14 @@ export interface ChatDriverSession {
    * The optional main-owned fence runs after preparation awaits, immediately before native input acceptance.
    * It is scoped to this submission and is never retained after acceptance.
    */
-  send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery>;
+  send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery>;
   /**
    * When available, identifies the native operation instead of assuming one
    * new turn per prompt. Notifications may precede this receipt, and multiple
    * submissions may share a turn. A resolved receipt still reports delivery
    * even if this session was replaced while the provider was answering.
    */
-  sendWithReceipt?(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<ChatSendReceipt>;
+  sendWithReceipt?(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<ChatSendReceipt>;
   /**
    * True once the transport has ended or is ending (the process exited, the
    * stream closed), so nothing more can reach the provider. In-process only,
@@ -496,7 +649,8 @@ export interface ChatDriverSession {
   interrupt(): Promise<void>;
   respondPermission(requestId: string, optionId: string, extras?: PermissionResponseExtras): Promise<void>;
   answerQuestion(requestId: string, answers: ChatQuestionAnswers): Promise<void>;
-  setLevel(level: PermissionLevel): Promise<void>;
+  /** A driver resolves with a level when its provider reports another one is in effect than was asked for. */
+  setLevel(level: PermissionLevel): Promise<PermissionLevel | void>;
   /**
    * Effort is applied according to `capabilities.effortSwitch`; with 'restart' it takes effect on the next start.
    * Omitted keeps the current effort; null returns it to the provider's default (`capabilities.effortDefault`).

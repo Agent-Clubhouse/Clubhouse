@@ -9,6 +9,7 @@ const OUTCOME_WORDS: Record<ActionRun['outcome'], string> = {
   skipped: 'Skipped',
   throttled: 'Throttled',
   expired: 'Expired',
+  uncertain: 'Delivery unknown',
 };
 
 const OUTCOME_DOT: Record<ActionRun['outcome'], string> = {
@@ -19,6 +20,7 @@ const OUTCOME_DOT: Record<ActionRun['outcome'], string> = {
   skipped: 'bg-surface-2',
   throttled: 'bg-surface-2',
   expired: 'bg-surface-2',
+  uncertain: 'bg-ctp-peach',
 };
 
 export function OutcomeDot({ outcome }: { outcome: ActionRun['outcome'] }) {

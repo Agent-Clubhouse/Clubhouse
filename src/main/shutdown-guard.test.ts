@@ -50,32 +50,47 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 const task = (step: ShutdownTask['step'], run: () => Promise<void>, timeoutMs = 1_000): ShutdownTask => ({ step, label: step, run, timeoutMs });
 
+interface FakeAppOptions {
+  chatStopGate?: Promise<void>;
+  chatWriteGate?: Promise<void>;
+  onChatStopStart?: () => void;
+  onSessionCaptureStart?: () => void;
+}
+
 /**
  * Fake runtimes: a terminal, a chat session and a headless run. Stopping one
  * ends its run, which starts that run's session-id write (as the real exit
  * handlers do); the persist phase has to see every write.
  */
-function fakeApp() {
+function fakeApp(options: FakeAppOptions = {}) {
   const events: string[] = [];
   const pendingWrites = new Set<Promise<void>>();
   const disk: string[] = [];
   const memory: string[] = [];
-  const endRun = (name: string, delayMs = 0) => {
+  const endRun = (name: string, writeGate?: Promise<void>) => {
     events.push(`${name}:stopped`);
-    const write = new Promise<void>((r) => setTimeout(r, delayMs)).then(() => { memory.push(`${name}-session`); });
+    const write = (writeGate ?? Promise.resolve()).then(() => { memory.push(`${name}-session`); });
     pendingWrites.add(write);
     void write.finally(() => pendingWrites.delete(write));
   };
   const stops = {
     pty: task('pty_kill_all', async () => endRun('pty')),
-    chat: task('chat_stop', async () => { await new Promise((r) => setTimeout(r, 5)); endRun('chat', 5); }),
+    chat: task('chat_stop', async () => {
+      options.onChatStopStart?.();
+      await (options.chatStopGate ?? Promise.resolve());
+      endRun('chat', options.chatWriteGate);
+    }),
     headless: task('headless_stop', async () => endRun('headless')),
   };
   const plan = (over: Partial<ShutdownPlan> = {}): ShutdownPlan => ({
     begin: () => events.push('launches-closed'),
     stop: [stops.pty, stops.chat, stops.headless],
     persist: [
-      task('session_capture', async () => { while (pendingWrites.size) await Promise.all([...pendingWrites]); events.push('sessions-saved'); }),
+      task('session_capture', async () => {
+        options.onSessionCaptureStart?.();
+        while (pendingWrites.size) await Promise.all([...pendingWrites]);
+        events.push('sessions-saved');
+      }),
       task('agent_config_flush', async () => { disk.push(...memory.splice(0)); events.push('configs-flushed'); }),
     ],
     restore: [task('config_restore', async () => { events.push('config-restored'); })],
@@ -86,9 +101,28 @@ function fakeApp() {
 
 describe('shutdown coordinator (#2053)', () => {
   it('stops every runtime, saves their session ids, flushes, then restores config', async () => {
-    const app = fakeApp();
+    const chatStopStarted = deferred();
+    const chatStop = deferred();
+    const chatWrite = deferred();
+    const captureStarted = deferred();
+    const app = fakeApp({
+      onChatStopStart: chatStopStarted.resolve,
+      chatStopGate: chatStop.promise,
+      chatWriteGate: chatWrite.promise,
+      onSessionCaptureStart: captureStarted.resolve,
+    });
     const onError = vi.fn();
-    await createShutdownCoordinator({ plan: () => app.plan(), onCleanupError: onError }).run();
+    const run = createShutdownCoordinator({ plan: () => app.plan(), onCleanupError: onError }).run();
+
+    await chatStopStarted.promise;
+    chatStop.resolve();
+    await captureStarted.promise;
+    await Promise.resolve();
+    // The chat session's write has not landed yet, so session capture holds the flush back.
+    expect(app.events).not.toContain('sessions-saved');
+    expect(app.events).not.toContain('configs-flushed');
+    chatWrite.resolve();
+    await run;
 
     expect(app.events[0]).toBe('launches-closed');
     expect(app.events.slice(1, 4).sort()).toEqual(['chat:stopped', 'headless:stopped', 'pty:stopped']);
@@ -111,13 +145,16 @@ describe('shutdown coordinator (#2053)', () => {
   });
 
   it('holds persistence back until a delayed stop settles', async () => {
+    vi.useFakeTimers();
     const app = fakeApp();
+    const chatStarted = deferred();
     const chat = deferred();
     const run = createShutdownCoordinator({
-      plan: () => app.plan({ stop: [task('chat_stop', () => chat.promise, 10_000)] }),
+      plan: () => app.plan({ stop: [task('chat_stop', () => { chatStarted.resolve(); return chat.promise; }, 10_000)] }),
       onCleanupError: vi.fn(),
     }).run();
-    await new Promise((r) => setTimeout(r, 20));
+    await chatStarted.promise;
+    await vi.advanceTimersByTimeAsync(20);
     expect(app.events).toEqual(['launches-closed']);
     chat.resolve();
     await run;
@@ -151,7 +188,7 @@ describe('shutdown coordinator (#2053)', () => {
       plan: () => app.plan({ persist: [task('checkpoint_drain', () => new Promise<void>(() => undefined), 5_000)] }),
       onCleanupError: onError,
     }).run();
-    // The step's timeout starts once the stop phase (a 5ms fake chat stop) is done.
+    // The step's timeout starts once the stop phase is done.
     await vi.advanceTimersByTimeAsync(5_100);
     await run;
     expect(onError).toHaveBeenCalledWith('checkpoint_drain', expect.objectContaining({ name: 'ShutdownTimeoutError' }));
@@ -244,10 +281,13 @@ describe('before-quit handler', () => {
   });
 
   it('a quit during an update restart waits for the same shutdown', async () => {
+    vi.useFakeTimers();
     const app = fakeApp();
+    const restoreStarted = deferred();
     const restore = deferred();
+    const quitted = deferred();
     const coordinator = createShutdownCoordinator({
-      plan: () => app.plan({ restore: [task('config_restore', () => restore.promise, 10_000)] }),
+      plan: () => app.plan({ restore: [task('config_restore', () => { restoreStarted.resolve(); return restore.promise; }, 10_000)] }),
       onCleanupError: vi.fn(),
     });
     const update = coordinator.run();
@@ -255,14 +295,15 @@ describe('before-quit handler', () => {
     createBeforeQuitHandler({
       shutdown: (after) => coordinator.run(after),
       applyUpdateOnQuit: async () => {},
-      appQuit: () => { quit = true; },
+      appQuit: () => { quit = true; quitted.resolve(); },
       onCleanupError: vi.fn(),
     })({ preventDefault: vi.fn() });
-    await new Promise((r) => setTimeout(r, 30));
+    await restoreStarted.promise;
+    await vi.advanceTimersByTimeAsync(30);
     expect(quit).toBe(false);
     restore.resolve();
     await update;
-    await new Promise((r) => setTimeout(r, 0));
+    await quitted.promise;
     expect(quit).toBe(true);
     expect(app.events.filter((e) => e === 'pty:stopped')).toHaveLength(1);
   });
@@ -319,19 +360,26 @@ describe('before-quit handler', () => {
   it('quits after reporting a failed telemetry flush', async () => {
     const onError = vi.fn();
     const events: string[] = [];
-    await new Promise<void>((resolve) => {
-      createBeforeQuitHandler({
-        shutdown: async () => {},
-        applyUpdateOnQuit: async () => {},
-        flushTelemetry: async () => {
-          await new Promise((r) => setTimeout(r, 5));
-          events.push('telemetry');
-          throw new Error('exporter down');
-        },
-        appQuit: () => { events.push('quit'); resolve(); },
-        onCleanupError: onError,
-      })({ preventDefault: vi.fn() });
-    });
+    const flushStarted = deferred();
+    const flushGate = deferred();
+    const quitted = deferred();
+    createBeforeQuitHandler({
+      shutdown: async () => {},
+      applyUpdateOnQuit: async () => {},
+      flushTelemetry: async () => {
+        flushStarted.resolve();
+        await flushGate.promise;
+        events.push('telemetry');
+        throw new Error('exporter down');
+      },
+      appQuit: () => { events.push('quit'); quitted.resolve(); },
+      onCleanupError: onError,
+    })({ preventDefault: vi.fn() });
+    await flushStarted.promise;
+    await Promise.resolve();
+    expect(events).toEqual([]);
+    flushGate.resolve();
+    await quitted.promise;
     expect(events).toEqual(['telemetry', 'quit']);
     expect(onError).toHaveBeenCalledWith('flush telemetry', expect.any(Error));
   });
@@ -384,26 +432,42 @@ describe('shutdown deadline and reset (#2053 review)', () => {
 
   it('drains in-flight spawns before stopping runtimes', async () => {
     const events: string[] = [];
-    await createShutdownCoordinator({
+    const drainStarted = deferred();
+    const drainGate = deferred();
+    const run = createShutdownCoordinator({
       plan: () => ({
-        drain: [task('spawn_drain', async () => { await new Promise((r) => setTimeout(r, 10)); events.push('spawns-settled'); })],
+        drain: [task('spawn_drain', async () => {
+          drainStarted.resolve();
+          await drainGate.promise;
+          events.push('spawns-settled');
+        })],
         stop: [task('pty_kill_all', async () => { events.push('stopped'); })],
         persist: [],
         restore: [],
       }),
       onCleanupError: vi.fn(),
     }).run();
+    await drainStarted.promise;
+    await Promise.resolve();
+    expect(events).toEqual([]);
+    drainGate.resolve();
+    await run;
     expect(events).toEqual(['spawns-settled', 'stopped']);
   });
 
   it('ignores reset while a run is in progress', async () => {
+    const restoreStarted = deferred();
     const restore = deferred();
     const coordinator = createShutdownCoordinator({
-      plan: () => ({ stop: [], persist: [], restore: [task('config_restore', () => restore.promise, 10_000)] }),
+      plan: () => ({
+        stop: [],
+        persist: [],
+        restore: [task('config_restore', () => { restoreStarted.resolve(); return restore.promise; }, 10_000)],
+      }),
       onCleanupError: vi.fn(),
     });
     const first = coordinator.run();
-    await new Promise((r) => setTimeout(r, 0));
+    await restoreStarted.promise;
     expect(coordinator.reset()).toBe(false);
     expect(coordinator.run()).toBe(first);
     restore.resolve();

@@ -424,7 +424,7 @@ export const ATTR = {
   shutdownStep: enumAttr('clubhouse.shutdown.step', [
     'pty_kill_all', 'agent_config_flush', 'group_project_flush', 'bulletin_flush', 'update_apply_on_quit',
     // The lifecycle coordinator's runtime stops and drains (#2053).
-    'spawn_drain', 'chat_stop', 'headless_stop', 'session_capture', 'transcript_flush', 'checkpoint_drain', 'config_restore',
+    'spawn_drain', 'chat_stop', 'headless_stop', 'voice_stop', 'session_capture', 'transcript_flush', 'checkpoint_drain', 'config_restore',
   ]),
   previousExit: enumAttr('clubhouse.shutdown.previous', ['unknown_exit', 'crash_loop']),
   safeModeTrigger: enumAttr('clubhouse.safe_mode.trigger', ['cli_flag', 'user_chosen', 'user_declined']),
@@ -571,7 +571,7 @@ export const ATTR = {
     // the Dispatcher (#2536)
     'list_agents', 'inspect_helper',
     // the Dispatcher's two agents (#3036)
-    'start_work', 'read_memory', 'write_memory', 'tell_user',
+    'start_work', 'read_memory', 'write_memory', 'tell_user', 'voice_call_context',
     // what the Dispatcher can do, from its grants (#3048)
     'list_abilities',
     // search over the Dispatcher's memory and transcripts (#3039)
@@ -594,7 +594,7 @@ export const ATTR = {
     'message_remote_dispatcher', 'send_file_to_remote_dispatcher', 'sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider', 'offer_handoff_to_remote_dispatcher',
     'fetch_annex_peer_report', 'get_annex_peer_report_cached',
     'get_annex_status', 'list_annex_peers', 'get_annex_peer', 'list_annex_links', 'get_annex_link_health', 'get_annex_versions', 'list_annex_discovered',
-    'cancel_delivery', 'get_delivery', 'get_annex_network_settings', 'update_annex_network_settings', 'set_theme',
+    'cancel_delivery', 'get_delivery', 'get_annex_network_settings', 'update_annex_network_settings', 'set_theme', 'get_voice_settings', 'update_voice_settings',
     // Dispatcher controls: helper settings and links between agents (#2661, #3248)
     'set_orchestrator_helpers', 'connect_orchestrators', 'disconnect_orchestrators', 'list_orchestrator_controls', 'list_other_dispatchers', 'set_connection_tools',
     // orchestration: connection tools (#2230)
@@ -1083,6 +1083,19 @@ export const ATTR = {
     'GET /api/v1/mobile/capabilities',
     'GET /api/v1/mobile/network',
     'POST /api/v1/mobile/network/members',
+    'POST /api/v1/mobile/voice/session',
+    'DELETE /api/v1/mobile/voice/session/:id',
+    'PUT /api/v1/mobile/voice/session/:id/offer',
+    'GET /api/v1/mobile/voice/session/:id/summary',
+    'GET /api/v1/mobile/voice/session/:id/transcript',
+    'POST /api/v1/mobile/voice/session/:id/group/delegation',
+    'POST /api/v1/mobile/voice/session/:id/group/relay',
+    'GET /api/v1/mobile/voice/group/hosts',
+    'POST /api/v1/mobile/voice/group/prepare-add',
+    'POST /api/v1/mobile/voice/group/add',
+    'GET /api/v1/mobile/voice/group/:id/snapshot',
+    'POST /api/v1/mobile/voice/group/:id/control',
+    'GET /api/v1/mobile/voice/catalog',
     'POST /api/v1/network/agent-call',
     'GET /api/v1/network/agent-call-receipt',
     'GET /api/v1/network/held-message-check',
@@ -1486,9 +1499,9 @@ export const ATTR = {
   actionChainDepth: enumAttr('clubhouse.action.chain_depth', ['0', '1', '2', '3+']),
   actionMissedRule: enumAttr('clubhouse.action.missed_rule', MISSED_RUN_RULES),
   actionMissedBucket: enumAttr('clubhouse.action.missed_bucket', ['0', '1', '2-4', '5-9', '10+']),
-  actionRunOutcome: enumAttr('clubhouse.action.run.outcome', ['done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired']),
+  actionRunOutcome: enumAttr('clubhouse.action.run.outcome', ['done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired', 'uncertain']),
   actionRunReason: enumAttr('clubhouse.action.run.reason', [
-    'none', 'self_trigger', 'chain_limit', 'overlap', 'hourly_limit', 'throttled', 'delivery_expired', 'delivery_replaced', 'delivery_dropped', 'lifetime_limit', 'event_filter', 'missed', 'condition_changed', 'turned_off', 'edited',
+    'none', 'self_trigger', 'chain_limit', 'overlap', 'hourly_limit', 'throttled', 'delivery_expired', 'delivery_replaced', 'delivery_dropped', 'delivery_uncertain', 'lifetime_limit', 'event_filter', 'missed', 'condition_changed', 'turned_off', 'edited',
     'deleted', 'rights_refused', 'step_failed', 'step_threw',
   ]),
   actionRunSteps: intAttr('clubhouse.action.run.steps'),

@@ -1,6 +1,6 @@
 import type { FreeAgentPermissionMode, HelperCascadeResult } from './types';
 import type { PermissionLevel } from './chat/capabilities';
-import { ACCESS_LEVELS as FIVE_LEVELS, accessFromLegacy, isAccessLevel as isFiveLevel, type AccessLevel } from './agent-access';
+import { ACCESS_LEVELS as FIVE_LEVELS, accessFromLegacy, isAccessLevel as isFiveLevel, isLegacyFreeAgent, type AccessLevel } from './agent-access';
 
 /**
  * Orchestration policy (#2228): whether an agent may start and manage helper
@@ -324,6 +324,66 @@ export function helperAccessRequest(value: unknown): { legacy: AgentAccessLevel;
 }
 
 /**
+ * Encode a five-level Access level for `requestedAccess` (#3000): uses the
+ * legacy policy value when there is one (`standard`, `auto`, `bypass`), so an
+ * older Clubhouse after a rollback still reads it.
+ */
+export function helperRequestedAccessFor(level: AccessLevel): HelperRequestedAccess {
+  if (level === 'plan' || level === 'auto_edit') return level;
+  return level === 'full_access' ? 'bypass' : level === 'auto' ? 'auto' : 'standard';
+}
+
+/**
+ * The effective requested access ceiling for a helper record (#5260).
+ *
+ * Rules (fail-closed on any ambiguity, disagreement, or malformed field):
+ * - Malformed `access`, `requestedAccess`, or `freeAgentMode` fails closed to at
+ *   most Ask first (`standard`), never raising a lower valid `plan` ceiling.
+ * - Explicit canonical `access` with matching `freeAgentMode` is unconditionally
+ *   authoritative over `requestedAccess` — preserving pre-fix human upgrades
+ *   (still bounded by the orchestrator's live ceiling and policy in
+ *   `rankHelperLaunch`), pre-fix human downgrades, and indistinguishable
+ *   creation-time clamps without silently restoring higher access on later wakes.
+ * - Disagreement between `access` and `freeAgentMode` (an older client toggled
+ *   only the legacy flag) honors the lowest of `access`, the legacy flag, and
+ *   `requestedAccess` so disagreement never escalates.
+ * - Legacy pre-#2761 helpers without `access` preserve `requestedAccess` (#2256),
+ *   except an explicit `freeAgentMode: false` caps it to at most Ask first.
+ */
+export function effectiveHelperRequestedAccess(
+  helper: { access?: unknown; freeAgentMode?: unknown; requestedAccess?: unknown } | null | undefined,
+): HelperRequestedAccess | undefined {
+  if (!helper) return undefined;
+  const hasAccess = helper.access !== undefined;
+  const hasReq = helper.requestedAccess !== undefined;
+  const hasFam = helper.freeAgentMode !== undefined;
+  const validAccess = hasAccess && isFiveLevel(helper.access) ? helper.access : undefined;
+  const validReq = hasReq ? helperAccessRequest(helper.requestedAccess)?.access : undefined;
+  if ((hasAccess && !validAccess) || (hasReq && !validReq) || (hasFam && typeof helper.freeAgentMode !== 'boolean')) {
+    let safe: AccessLevel = 'ask';
+    if (validAccess) safe = lowerFiveLevel(safe, validAccess);
+    if (validReq) safe = lowerFiveLevel(safe, validReq);
+    return helperRequestedAccessFor(safe);
+  }
+
+  if (validAccess) {
+    const famOn = helper.freeAgentMode === true;
+    if (isLegacyFreeAgent(validAccess) === famOn) {
+      return helperRequestedAccessFor(validAccess);
+    }
+    const legacyLevel: AccessLevel = famOn ? 'auto' : 'ask';
+    let lowest = lowerFiveLevel(validAccess, legacyLevel);
+    if (validReq) lowest = lowerFiveLevel(lowest, validReq);
+    return helperRequestedAccessFor(lowest);
+  }
+
+  if (helper.freeAgentMode === false) {
+    return helperRequestedAccessFor(validReq ? lowerFiveLevel('ask', validReq) : 'ask');
+  }
+  return hasReq ? (helper.requestedAccess as HelperRequestedAccess) : undefined;
+}
+
+/**
  * The access level of a running agent's launch settings. Anything not known
  * to be higher reads as standard: Free Agent Mode with no recorded mode is
  * standard, never bypass.
@@ -356,6 +416,11 @@ export function launchAccessFor(level: AgentAccessLevel): AgentLaunchAccess {
  *   skip-all adds --allow-all-tools even with FAM off. Copilot chat has no
  *   `auto` level, only ask and allow-all. So FAM ranks as bypass, and
  *   skip-all without FAM as auto.
+ * - antigravity-cli: no `auto` level (#3791). FAM off always starts in default
+ *   (Ask first) regardless of legacy permissionMode; FAM on maps skip-all to
+ *   Full access (--dangerously-skip-permissions) and refuses Auto, so any FAM
+ *   ranks as bypass and an Auto ceiling lowers to standard rather than failing
+ *   or escalating.
  * An unknown provider is ranked like Copilot, the most permissive mapping.
  */
 export function providerAccessLevel(
@@ -366,6 +431,9 @@ export function providerAccessLevel(
     // Both read an unset mode with FAM as auto.
     if (!launch.freeAgentMode) return 'standard';
     return launch.permissionMode === 'skip-all' ? 'bypass' : 'auto';
+  }
+  if (providerId === 'antigravity-cli') {
+    return launch.freeAgentMode ? 'bypass' : 'standard';
   }
   if (launch.freeAgentMode) return 'bypass';
   return launch.permissionMode === 'skip-all' ? 'auto' : 'standard';

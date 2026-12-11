@@ -99,6 +99,8 @@ interface DisposeFacts {
   unpushedCommits: number;
   unmergedCommits: number | null;
   errors: string[];
+  /** Temporary worktrees with work. Disposing never removes them. */
+  scratchWorktrees?: HelperDisposeChecks['scratch'];
 }
 
 /** The facts from `checks`, plus the uncommitted paths while the worktree is still there. */
@@ -108,6 +110,7 @@ async function factsFor(projectPath: string, helperId: string, checks: HelperDis
     unpushedCommits: checks.unpushed,
     unmergedCommits: checks.unmerged,
     errors: checks.error ? [checks.error] : [],
+    ...(checks.scratch && { scratchWorktrees: checks.scratch }),
   };
   if (listPaths && checks.dirty > 0) {
     try {
@@ -171,7 +174,7 @@ async function handOffLocked(homePath: string, callerId: string, ref: string, ho
     const found = await findOwnHelper(homePath, callerId, ref);
     if ('error' in found) return textResult(found.error, true);
     const { helper, helperPath } = found;
-    if (isDisposedAgent(helper)) return textResult(`${helper.name} was already disposed.`, true);
+    if (isDisposedAgent(helper)) return textResult(`${helper.name} was already disposed. Its inactive record is retained for helper history; it is excluded from the live helper list.`, true);
     if (how === 'merged' && !(await agentConfig.isSameProject(helperPath, homePath))) {
       return textResult(
         `${helper.name} is in another project and repository, so its branch can't be merged into yours. `
@@ -217,7 +220,7 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
     const elsewhere = !(await agentConfig.isSameProject(helperPath, homePath));
     const who = { id: helper.id, name: helper.name };
     if (isDisposedAgent(helper)) {
-      return jsonResult({ status: 'disposed', helper: who, message: `${helper.name} was already disposed.` });
+      return jsonResult({ status: 'disposed', helper: who, message: `${helper.name} was already disposed. Its inactive record is retained for helper history; it is excluded from the live helper list.` });
     }
 
     const policy = await getOrchestrationPolicy(homePath, callerId);
@@ -334,7 +337,8 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
       helper: who,
       forced,
       ...(await factsFor(helperPath, helper.id, final, false)),
-      message: `${helper.name} was ${wasRunning ? 'stopped and ' : ''}disposed. Its worktree folder and local branch are gone; any pushed remote branch was kept.`,
+      message: `${helper.name} was ${wasRunning ? 'stopped and ' : ''}disposed. Its worktree folder and local branch are gone; any pushed remote branch was kept.`
+        + (final.scratch ? ` Temporary worktrees with work were kept: ${final.scratch.map((entry) => entry.path).join(', ')}.` : ''),
     });
   } catch (err) {
     // telemetry-exempt: returned to the calling agent

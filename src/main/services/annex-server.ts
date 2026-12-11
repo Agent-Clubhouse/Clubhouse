@@ -99,6 +99,9 @@ import { HumanPairingLifetimes } from './annex-human-pairing';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { annexLinkId, annexTransport, observeInboundEventSocket, type AnnexLiveLink } from './annex-link-status';
+import { AgentWorkClosedError } from './launch-gate';
+import { classifyConnectionError } from '../../shared/annex-problems';
+import { isSupportedRemotePtySize } from '../../shared/terminal-geometry';
 import { readSelectedDispatcherDetails } from './selected-dispatcher-details';
 import { isSelectedDispatcherActionsQuery, isSelectedDispatcherConnectionsQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteDetailsQuery } from '../../shared/remote-details-query';
@@ -144,10 +147,11 @@ import type { CompletedQuickAgent, HelperDeleteChoice, Project } from '../../sha
 import { HelperSettingsError } from './annex-helper-settings';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
-import { MobileCommandService, MobileControlError, chatControls, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
+import { MobileCommandService, MobileControlError, chatControls, chatControlsOf, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
 import { FULL_EVENT_MAX_BYTES, findFullEvent, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 import { isRevertRunning } from './agent-runtime/checkpoint-tracker';
-import { readChatTranscript, listChatSessions } from './agent-runtime/chat-transcript';
+import { readChatTranscriptPage, readChatTranscriptEvent, listChatSessions } from './agent-runtime/chat-transcript';
+import { chatSessionFold, pendingOf } from '../../shared/chat/session-folds';
 import { isGraduatedFeatureOn } from './experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { readMobileChatContent } from './annex-chat-content';
@@ -194,6 +198,7 @@ import { createBonjour, markMdnsStopped, markMdnsUp } from './annex-mdns';
 import { withReachableAs } from './annex-reach';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
+import { createPtyInputPacer, type PtyInputFrame, type PtyInputPacer } from './annex-pty-input-pacer';
 import { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { CONTROL_FRAME_MAX_BYTES, CONTROL_REQUEST_HEADERS, decodeControlBody, type ControlHttpRequest } from '../../shared/annex-control-protocol';
 import * as membership from './annex-network-membership';
@@ -277,7 +282,7 @@ import { generateQuickName } from '../../shared/name-generator';
 import { generateQuickAgentId } from '../../shared/agent-id';
 import { HostAvailabilityError } from './host-availability';
 import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
-import { knownQuickAgents, observeQuickAgentRuntimes, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
+import { knownQuickAgents, observeQuickAgentRuntimes, quickAgentExitOutcome, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 import { captureReadOnlyProjectWitness, captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
 import { resolveAgentConfigTarget } from './agent-config-reader';
 import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
@@ -339,7 +344,10 @@ import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-t
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
-import { onPairingRetired } from './pairing-bindings';
+import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, publishVoiceAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
+import { isVoiceBrokerHeartbeat, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
+import { VoiceAdmissions, type VoiceBinding } from './annex-voice-admission';
+import { EVERY_PAIRING, onPairingRetired } from './pairing-bindings';
 import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
 import { createAnnexAgentInstructions } from './annex-agent-instructions-host';
@@ -481,6 +489,8 @@ let currentPinIssuedAt = 0;
 let pinRotationTimer: ReturnType<typeof setTimeout> | null = null;
 /** How long a PIN can be used, and how long after it was used or replaced it is still recognised. */
 const PIN_TTL_MS = 10 * 60 * 1000;
+/** How long a peer paired by PIN has to connect for the first time, counted from when it paired (#4410). */
+const FIRST_CONNECTION_GRACE_MS = 10 * 60 * 1000;
 /**
  * Wrong PINs from any address, across PINs, before pairing is paused for the whole
  * install, on top of the per-address limit. Only a successful pairing or the person
@@ -537,6 +547,142 @@ function admittedPairingCurrent(ws: WebSocket): boolean {
   const admittedUnder = wsPeerIncarnations.get(ws);
   return !fingerprint || !admittedUnder || admittedUnder === pairingIncarnationNow(fingerprint);
 }
+
+// --- Voice broker (docs/contracts/voice-broker-v1.md) ---------------------------------------------
+// Callers and their admission are VoiceAdmissions' (annex-voice-admission): this server supplies the
+// facts it alone knows, and delivers events and heartbeats only for a socket admitted as that binding.
+
+/** The host's voice module, once a caller has used a voice route (nothing of voice loads before). */
+let voiceHost: typeof import('./annex-voice-host') | null = null;
+const voiceAdmissions = new VoiceAdmissions({
+  pairingIncarnationNow,
+  stillAllowed: (principal) => !isRefusal(reauthorize(principal, authorizerDeps)),
+  // Annex off (or not yet on): no paired device is authorized, as no request would be (directCaller).
+  serverOn: () => !!tlsServer,
+  serverGeneration: () => serverGeneration,
+});
+
+/** Whether an event socket was admitted as exactly this binding: device, pairing, direction and certificate. */
+function socketIsVoiceBinding(ws: WebSocket, caller: VoiceBrokerCaller, bound: VoiceBinding): boolean {
+  return wsAuthTypes.get(ws) === 'mtls'
+    && wsPeerFingerprints.get(ws) === caller.deviceId
+    && wsPeerIncarnations.get(ws) === bound.incarnation
+    && wsPeerPins.get(ws) === bound.principal.pin
+    && (reverseSockets.has(ws) ? 'reverse' : 'direct') === bound.principal.via;
+}
+
+/**
+ * The broker's emit: only to the event sockets admitted as that caller's binding, while it is still
+ * authorized, in the stream's {type, payload} envelope. A pairing that ended (an unpair, then a late
+ * summary_ready) or Annex turned off reaches no one.
+ */
+function emitVoiceEvent(caller: VoiceBrokerCaller, event: VoiceBrokerEvent): void {
+  const bound = voiceAdmissions.bindingOf(caller);
+  if (!wss || !bound || voiceAdmissions.authorize(caller) !== 'ok') return;
+  const frame = JSON.stringify({ type: event.type, payload: event });
+  for (const client of wss.clients) {
+    if (!socketIsVoiceBinding(client, caller, bound) || !socketStillPaired(client)) continue;
+    safeSend(client, frame);
+  }
+}
+
+async function loadVoiceBroker() {
+  voiceHost ??= await import('./annex-voice-host');
+  return voiceHost.annexVoiceBroker({ authorize: (caller) => voiceAdmissions.authorize(caller), emit: emitVoiceEvent });
+}
+
+/** A voice.heartbeat frame on an event socket: the caller is the socket's own binding. Never answered. */
+function voiceHeartbeat(ws: WebSocket, frame: unknown): void {
+  const broker = voiceHost?.existingAnnexVoiceBroker();
+  if (!broker || wsAuthTypes.get(ws) !== 'mtls' || !isVoiceBrokerHeartbeat(frame)) return;
+  const fingerprint = wsPeerFingerprints.get(ws);
+  const admittedUnder = wsPeerIncarnations.get(ws);
+  if (!fingerprint || !admittedUnder) return;
+  const auth = authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps);
+  if (!auth.ok) return;
+  const caller = voiceAdmissions.callerFor(auth.principal, admittedUnder);
+  if (caller) broker.heartbeat(caller, frame);
+}
+
+/** Tests only: told each time a device's voice calls are ended. */
+let voiceDeviceEndedProbe: ((fingerprint: string) => void) | undefined;
+
+/** A device's pairing ended: its voice calls end and can't be resumed, and its bindings are dropped. */
+function voiceDeviceEnded(fingerprint: string): void {
+  voiceDeviceEndedProbe?.(fingerprint);
+  voiceAdmissions.endDevice(fingerprint);
+  if (voiceHost) void voiceHost.voiceDeviceRevoked(fingerprint);
+}
+
+/** Annex is going off: every device with a voice binding has its calls ended now, and every binding goes. */
+function endAllVoiceCalls(): void {
+  const devices = voiceAdmissions.endAll();
+  if (voiceHost) for (const device of devices) void voiceHost.voiceDeviceRevoked(device);
+}
+
+function sendVoiceAnswer(res: http.ServerResponse, answer: VoiceHttpAnswer): void {
+  if (res.writableEnded || res.destroyed) return;
+  if (answer.retryAfter !== undefined && !res.headersSent) res.setHeader('Retry-After', String(answer.retryAfter));
+  sendJson(res, answer.status, answer.body);
+}
+
+/**
+ * Every /api/v1/mobile/voice route. A device with no pairing in effect is refused before its body is
+ * read or the broker (or its provider list) is asked anything; a body is capped before it is parsed,
+ * and the caller is checked again once it has arrived.
+ */
+function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
+  const handler = async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    // A refused start is logged by its code and status only: no device, body or session.
+    const startRefused = (status: number, code: unknown): void => {
+      if (kind === 'start') appLog('core:annex', 'info', 'Voice start refused', { meta: { status, code: typeof code === 'string' ? code : 'unknown' } });
+    };
+    const refusedWith = (answer: VoiceHttpAnswer): VoiceHttpAnswer => {
+      startRefused(answer.status, (answer.body as { code?: unknown } | null)?.code);
+      return answer;
+    };
+    const caller = voiceAdmissions.callerFor(ctx.principal, pairingIncarnationNow(ctx.principal.fingerprint));
+    if (!caller) { ctx.req.resume(); sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
+    const admitted = voiceAdmissions.fence(caller, () => !isRefusal(ctx.reauthorize()));
+    // The answer is published only while this admission holds, and over a reverse connection only while
+    // its publication witness does too: both are checked in the writer, with nothing awaited before the write.
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, voiceAdmissionAssertion(admitted));
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    if (voiceRouteTakesBody(kind)) {
+      let raw: string;
+      try { raw = (await readCappedBody(ctx.req, VOICE_BODY_MAX_BYTES)).toString(); } catch (err) {
+        if (isBodyTooLarge(err)) {
+          startRefused(413, 'too_large');
+          if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'too_large', maxBytes: VOICE_BODY_MAX_BYTES });
+          return;
+        }
+        sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return;
+      }
+      const recheck = ctx.reauthorize();
+      if (isRefusal(recheck)) { startRefused(recheck.status, recheck.error); sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message }); return; }
+      try { body = JSON.parse(raw); } catch { sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return; }
+    } else {
+      ctx.req.resume();
+    }
+    const broker = await loadVoiceBroker();
+    // The body and the first load can take a while: the admission is checked again before the broker is asked,
+    // and once more before its answer goes out.
+    if (!admitted()) { sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
+    const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted);
+    if (answer.status !== 200) refusedWith(answer);
+    // A started call whose answer didn't go out (the link dropped, the request timed out, the admission
+    // ended) is hung up here: the caller never got its id. A 200 answer replaced by a refusal at the
+    // write (the admission or publication witness ended) is logged as that refusal, once.
+    const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind,
+      answer.status === 200 ? startRefused : undefined);
+    if (published.abandoned) appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } });
+  };
+  // Every voice answer (a call's words, an SDP answer) is a private read: over a reverse connection it takes the
+  // publication witness, is checked again at the control send, and is never kept for a replay.
+  return Object.assign(handler, { privateRead: true as const });
+}
+
 /**
  * Virtual /ws clients serving a reverse subscription (#3613 P4): a member this
  * machine opened a control connection to, receiving this machine's stream over
@@ -825,10 +971,9 @@ const CLIPBOARD_IMAGE_CLEANUP_MS = 30 * 60 * 1000; // 30 minutes
 
 /**
  * Save a pasted image and paste its path into the agent's terminal. Returns
- * the error to send back when the terminal is shutting down (nothing is
- * written then), else undefined.
+ * the error to send back when the paste is refused or fails, else undefined.
  */
-export function handleClipboardImage(agentId: string, base64: string, _mimeType: string): { code: string; message: string } | undefined {
+export function handleClipboardImage(agentId: string, base64: string, _mimeType: string): { code: string; message: string; op?: string; agentId?: string } | undefined {
   if (typeof base64 !== 'string' || base64.length > CLIPBOARD_IMAGE_MAX_BASE64) {
     return { code: 'too_large', message: 'clipboard:image data exceeds 10MB limit' };
   }
@@ -856,15 +1001,8 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
   try {
     fs.writeFileSync(filePath, buffer);
 
-    appLog('core:annex-server', 'info', 'clipboard:image — wrote temp file', {
-      meta: { agentId, filePath, size: buffer.length },
-    });
-
-    // Inject the file path into the agent's PTY input using bracketed paste
-    // so the terminal treats it as pasted content (same as Cmd+V text paste).
-    ptyManager.write(agentId, `\x1b[200~${filePath}\x1b[201~`);
-
-    // Schedule cleanup (30 minutes — long enough for the agent to read the file)
+    // Schedule cleanup (30 minutes — long enough for the agent to read the file). Scheduled as soon
+    // as the file exists, so a paste that fails after this doesn't leave it behind.
     setTimeout(() => {
       try { fs.unlinkSync(filePath); } catch (err) {
         appLog('core:annex', 'debug', 'Clipboard image cleanup failed (file may already be removed)', {
@@ -872,10 +1010,21 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
         });
       }
     }, CLIPBOARD_IMAGE_CLEANUP_MS);
+
+    appLog('core:annex-server', 'info', 'clipboard:image — wrote temp file', {
+      meta: { agentId, filePath, size: buffer.length },
+    });
+
+    // Inject the file path into the agent's PTY input using bracketed paste
+    // so the terminal treats it as pasted content (same as Cmd+V text paste).
+    ptyManager.write(agentId, `\x1b[200~${filePath}\x1b[201~`);
   } catch (err) {
     appLog('core:annex-server', 'error', 'clipboard:image — failed to write temp file', {
       meta: { agentId, error: err instanceof Error ? err.message : String(err) },
     });
+    // The sender gets a fixed code (#5602), never the error text or anything of the image.
+    const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
+    return { code, message: code, op: 'clipboard:image', agentId };
   }
 }
 
@@ -1188,7 +1337,7 @@ function checkPin(pin: string, now = Date.now()): PinCheck {
   return { kind: 'wrong' };
 }
 
-/** Drop peers paired by PIN that never connected while their PIN was live: the answer to their pairing was lost. */
+/** Drop peers paired by PIN that never connected within FIRST_CONNECTION_GRACE_MS of pairing: the answer to their pairing was lost. */
 function dropUnconnectedPeers(now = Date.now()): void {
   for (const [fingerprint, deadline] of awaitingFirstConnection) {
     if (deadline > now) continue;
@@ -2551,8 +2700,8 @@ async function resolveShellCwd(project: { path: string }, agentId?: string): Pro
   return null;
 }
 
-function sendPtyError(ws: WebSocket, op: string, message: string, target: { sessionId?: string; agentId?: string }): void {
-  safeSend(ws, JSON.stringify({ type: 'error', payload: { message, op, ...target } }));
+function sendPtyError(ws: WebSocket, op: string, message: string, target: { sessionId?: string; agentId?: string }, code?: string): void {
+  safeSend(ws, JSON.stringify({ type: 'error', payload: { message, op, ...(code !== undefined && { code }), ...target } }));
 }
 
 /**
@@ -2779,8 +2928,6 @@ function sendReattachError(ws: WebSocket, code: string, sessionId: string | unde
   safeSend(ws, JSON.stringify({ type: 'error', payload: { message: code, code, op: 'pty:reattach-shell', ...(sessionId !== undefined && { sessionId }), ...extra } }));
 }
 
-const isTerminalDimension = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 10_000;
-
 /**
  * `pty:reattach-shell` (#3843): the same device takes back its own shell, the
  * same PTY and process, with its screen as `pty:attach` serves one. It never
@@ -2839,7 +2986,9 @@ async function handleReattachShellWs(ws: WebSocket, payload: Record<string, unkn
   shellReservations.set(sessionId, claim);
   // An attached socket of the same device loses it now; one still reattaching hears after its own await.
   if (previousOwner && previousOwner !== ws && !isReattachClaim(previousClaim)) sendReattachError(previousOwner, 'session_in_use', sessionId);
-  if (isTerminalDimension(payload.cols) && isTerminalDimension(payload.rows)) ptyManager.resize(sessionId, payload.cols, payload.rows);
+  // The pty:resize limits (#4409). A size outside them is ignored, as an unusable one always was: the
+  // reattach goes on, the shell keeps its size and the ack reports it.
+  if (isSupportedRemotePtySize({ cols: payload.cols, rows: payload.rows })) ptyManager.resize(sessionId, payload.cols as number, payload.rows as number);
 
   let snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = null;
   let failure = TERMINAL_UNAVAILABLE;
@@ -3419,6 +3568,9 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
     closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
     networkChannel.closeFor(fingerprint);
   }
+  // Pairing again ends the device's voice calls now (voice broker contract §11): a new pin, a session-only
+  // re-pair and a saved one alike, not only at the next admission recheck.
+  if (previous) voiceDeviceEnded(fingerprint);
   humanPairings.renew(fingerprint);
   notePairingRenewed(fingerprint);
   if (sessionOnly) { mobileSessionPeers.set(fingerprint, pairedPeer); devicesChanged(); }
@@ -3456,8 +3608,8 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
   if (!pinReusable) {
     const pinDeadline = currentPinIssuedAt + PIN_TTL_MS;
     spentPins.push({ pin: currentPin, expiresAt: pinDeadline, fingerprint, certFingerprint, response });
-    // Only an entry this pairing created is dropped if it never connects; an existing one is never removed this way.
-    if (!previous) awaitingFirstConnection.set(fingerprint, pinDeadline);
+    // Only a PIN pairing's new entry is dropped if it never connects, never an older one. Pairing again while it waits restarts the wait.
+    if (!previous || awaitingFirstConnection.has(fingerprint)) awaitingFirstConnection.set(fingerprint, Date.now() + FIRST_CONNECTION_GRACE_MS);
     rotatePin('used');
   }
   pairReply(200, response);
@@ -8689,9 +8841,12 @@ async function handleNetworkConnectionsRoute(ctx: AnnexRouteContext): Promise<vo
     agentCalls.receiveDirections(machine, body, Date.now(), publication));
   // Answered with this machine's own share, so the sender has it even if this one can't reach it.
   if ('applied' in outcome) {
-    const directions = await agentCalls.shareForAnswer(machine);
+    const shared = await agentCalls.shareForAnswer(machine);
     if (!publication.current()) { sendJson(ctx.res, 403, { error: 'pairing_changed' }); return; }
-    sendJson(ctx.res, 200, { ...outcome, directions, controller: agentCalls.federationControllerForShare(), extra: agentCalls.federationExtraForShare(), epoch: publication.epoch });
+    // Annex Network membership turned off meanwhile: the answer carries none either.
+    const paused = agentCalls.directionSyncPaused();
+    const directions = paused ? [] : shared;
+    sendJson(ctx.res, 200, { ...outcome, ...(paused && { directionsPaused: true }), directions, controller: agentCalls.federationControllerForShare(), epoch: publication.epoch });
   }
   else sendJson(ctx.res, outcome.status, { error: outcome.error, message: outcome.message });
 }
@@ -8887,6 +9042,8 @@ async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<v
       awaitingFirstConnection.delete(fingerprint); loggedRefusals.delete(fingerprint);
       forgetReviewedBy(fingerprint); endShellsOfPeer(fingerprint);
       if (findPairedPeer(fingerprint)) throw new Error('pairing_changed');
+      // Its voice calls end now, with the pairing, not at the next admission recheck.
+      voiceDeviceEnded(fingerprint);
       closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
       networkChannel.closeFor(fingerprint);
     },
@@ -9128,17 +9285,23 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
       && (!(quickRead || admittedDesktopRead) || desktopDetailsAuthorized(ctx));
     const historyBinding = !quickRead && !trackedQuickAgents.has(agentId) && durable && admittedDesktopRead && admittedLive
       ? captureRemoteSessionHistoryBinding({ agent: durable.config, project: durable.project }, runtime!, readAuthorized) : undefined;
+    // A ranged read (#4449): the newest page (or the page before beforeSeq), and for a live session its folds.
+    const shownOne = (e: ChatEvent) => phoneChatEvents(agentId, [e])[0] ?? null;
+    const ranged = quickRead ? undefined : live && runtime.readTranscriptPage ? await runtime.readTranscriptPage({ beforeSeq, limit, shown: shownOne, whole: true })
+      : live ? undefined : await readChatTranscriptPage(agentId, { sessionId: requestedSession, beforeSeq, limit, shown: shownOne });
     const events = quickRead ? (await runtime!.readTranscript({ passive: true, tail: 2001 })).events ?? []
-      : live ? (await runtime.readTranscript()).events ?? [] : await readChatTranscript(agentId, { sessionId: requestedSession });
+      : ranged ? [] : (await runtime!.readTranscript()).events ?? [];
     if (!readAuthorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     // Refuse before any downstream reader can fall back to global discovery.
     if (admittedLive && !sameLiveRead() || quickRead && !quickRead.current()) { sendJson(ctx.res, 409, { error: 'chat_read_changed' }); return; }
-    const sessionId = requestedSession ?? (live ? liveSessionId : events[events.length - 1]?.sessionId);
+    const sessionId = requestedSession ?? (live ? liveSessionId : ranged ? (ranged.lastSeq !== undefined ? ranged.sessionId ?? undefined : undefined) : events[events.length - 1]?.sessionId);
     live = live && getAgentRuntime(agentId) === runtime && runtime.isRunning() && runtime.getSessionId?.() === sessionId;
     const current = events.filter((e) => e.sessionId === sessionId);
+    const rangedHere = ranged?.sessionId === sessionId ? ranged : undefined;
+    const fold = rangedHere?.fold ?? chatSessionFold();
     // The Dispatcher's chat comes as its group chat shows it (#3043); the cursor and what's pending still read it all.
-    const shown = phoneChatEvents(agentId, current);
-    const eligible = beforeSeq === undefined ? shown : shown.filter((e) => e.seq < beforeSeq);
+    const shown = ranged ? rangedHere?.events ?? [] : phoneChatEvents(agentId, current);
+    const eligible = beforeSeq === undefined || ranged ? shown : shown.filter((e) => e.seq < beforeSeq);
     // The agent's folders (#2457): relative paths resolve against the first. Older phones
     // link only absolute paths under them; `contentAnyPath` says any readable path is served (#2478).
     const richContent = isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG);
@@ -9149,7 +9312,7 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
       sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return;
     }
     if (admittedLive && !sameLiveRead() || quickRead && !quickRead.current()) { sendJson(ctx.res, 409, { error: 'chat_read_changed' }); return; }
-    const pending = live ? pendingInteractions(current) : { pendingPermissions: [], pendingQuestions: [] };
+    const pending = live ? (ranged ? pendingOf(fold.pending) : pendingInteractions(current)) : { pendingPermissions: [], pendingQuestions: [] };
     const page = buildChatPage({
       eligible,
       limit,
@@ -9164,15 +9327,15 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
         displayRunId: live && admittedDesktopRead ? admittedDisplayId ?? null : null,
         ...(historyBinding && { historyBinding: historyBinding.value }),
         state: live ? runtime.getState() : 'sleeping', capabilities: live ? runtime.getCapabilities?.() ?? null : null,
-        lastSeq: current[current.length - 1]?.seq ?? 0,
+        lastSeq: ranged ? rangedHere?.lastSeq ?? 0 : current[current.length - 1]?.seq ?? 0,
         contentRoots,
         contentAnyPath: richContent && !quickRead,
         ...(live ? runtime.getQueueState?.() ?? { queuedMessageIds: [], queueStateSeq: 0, queueRemovalSupported: false }
           : { queuedMessageIds: [], queueStateSeq: 0, queueRemovalSupported: false }),
         // The composer's level, model and effort pills, for chat.setLevel / chat.setModel (#2462).
-        chatControls: live ? chatControls(current, runtime.getCapabilities?.()) : null,
+        chatControls: live ? (ranged ? chatControlsOf(fold.controls, runtime.getCapabilities?.()) : chatControls(current, runtime.getCapabilities?.())) : null,
         // The composer's / menu; a page may not reach back to the session's commands_available.
-        slashCommands: live ? latestSlashCommands(current) : null,
+        slashCommands: live ? latestSlashCommands(ranged ? (fold.commands ? [fold.commands] : []) : current) : null,
       },
     });
     if (page.stage !== 'whole') recordChatPageOverflow(page.stage);
@@ -9495,8 +9658,9 @@ async function handleMobileFullEventRoute(ctx: AnnexRouteContext, match: RegExpM
     }
     const runtime = getAgentRuntime(agentId);
     const live = runtime?.kind === 'chat' && runtime.isRunning() && runtime.getSessionId?.() === sessionId;
-    const events = live ? (await runtime.readTranscript()).events ?? [] : await readChatTranscript(agentId, { sessionId });
-    const found = findFullEvent(events, sessionId, seq);
+    // Only the blocks that can hold this seq (#4449), the same first match findFullEvent takes.
+    const found = live && runtime.readTranscriptEvent ? await runtime.readTranscriptEvent(sessionId, seq)
+      : live ? findFullEvent((await runtime.readTranscript()).events ?? [], sessionId, seq) : await readChatTranscriptEvent(agentId, { sessionId, eventSessionId: sessionId, seq });
     // An event the Dispatcher's group chat doesn't show isn't there for a phone either (#3043).
     const event = found ? phoneChatEvent(found) : undefined;
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
@@ -11079,6 +11243,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/files\/watches$/, handler: handleFileWatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/file-watches\/([^/?]+)\/events(?:\?.*)?$/, handler: handleFileWatchRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/file-watches\/([^/?]+)$/, handler: handleFileWatchRoute },
+  ...(Object.keys(VOICE_ROUTES) as VoiceRouteKind[]).map((kind) => ({ ...VOICE_ROUTES[kind], handler: voiceRouteHandler(kind) })),
 ];
 
 /** The REST route table's methods and patterns (telemetry route templates are checked against it). */
@@ -11373,6 +11538,8 @@ const controlInboundAuthority: annexControl.InboundAuthority = {
     const caller = directCaller(socket);
     const result = caller ? authorizeControlLink(caller, authorizerDeps) : refuse(401, 'unauthorized');
     if (isRefusal(result)) return { ok: false, status: result.status, error: result.error, message: result.message };
+    // An accepted control link is a first connection too: a member may connect only this way (#4410).
+    awaitingFirstConnection.delete(result.fingerprint);
     return { ok: true, fingerprint: result.fingerprint, pin: result.principal.pin };
   },
   stillAllowed: (fingerprint, pin) => !!tlsServer && authorizeControlLink({ fingerprint, pin, via: 'direct' }, authorizerDeps).ok,
@@ -11398,6 +11565,15 @@ class ReverseSubscriber extends EventEmitter {
     if (this.readyState !== WebSocket.OPEN) return;
     // Refused (the subscriber lost access, the frame can't fit, or the connection went): it's over.
     if (!this.sink.send(typeof data === 'string' ? data : data.toString())) this.finish(1000, 'subscription_ended', false);
+  }
+
+  /** Stop and resume reading this subscription's connection while its terminal input is paced (#3681). */
+  pause(): void {
+    if (this.readyState === WebSocket.OPEN) this.sink.pauseReading?.();
+  }
+
+  resume(): void {
+    this.sink.resumeReading?.();
   }
 
   /** The heartbeat's ping: the control connection has its own, so this one answers for it. */
@@ -11452,7 +11628,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
     close: () => subscriber.finish(1000, 'unsubscribed', false),
     // The same /ws handler a direct socket's frames go to, for this virtual client (P5). It checks the
     // subscriber again (socketStillPaired, as reverse), the mTLS control gate, sizes and shell ownership.
-    receive: (frame) => { if (subscriber.readyState === WebSocket.OPEN) handleWsMessage(ws, frame); },
+    receive: (frame) => { if (subscriber.readyState === WebSocket.OPEN) runWsFrame(ws, frame); },
   };
 }
 
@@ -11535,7 +11711,89 @@ function socketStillPaired(ws: WebSocket): boolean {
   return !!fingerprint && authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps).ok;
 }
 
-function handleWsMessage(ws: WebSocket, data: string): void {
+/** What a frame named, for the reply and log when its handler throws. */
+interface WsFrameContext { type?: string; agentId?: string; sessionId?: string }
+
+/**
+ * Runs one frame from a paired peer (#4409), for a direct /ws socket and a reverse
+ * subscription alike. If its handler throws, the frame is logged by type and a fixed
+ * code (never its payload or the error text) and answered with an `error` frame:
+ * `host_restarting` while a restart is preparing, `internal_error` otherwise.
+ */
+/** One input pacer per socket (#3681), made on its first pty:input and closed with the socket. */
+const ptyInputPacers = new WeakMap<WebSocket, PtyInputPacer>();
+
+/**
+ * Writes one paced pty:input frame at its turn, making every check again
+ * immediately before the write with no await in between (#4669, #3681): a frame
+ * whose socket lost its pairing or control, whose shell became another
+ * controller's, or whose terminal is now a different process, while it waited
+ * is not written, and is never written later.
+ */
+function writePacedPtyInput(ws: WebSocket, frame: PtyInputFrame): void {
+  try {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
+      // Nothing else it queued is written either, even before its close arrives.
+      closePtyInputPacer(ws);
+      ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+      return;
+    }
+    if (isOtherControllersShell(ws, frame.agentId)) {
+      sendPtyError(ws, 'pty:input', 'session_not_found', { agentId: frame.agentId });
+      return;
+    }
+    // Pinned to the process it was typed for, as terminal drop pins its reads: input queued
+    // before the terminal restarted never reaches the new session. It is dropped quietly,
+    // as input to a terminal that has ended always was.
+    if (ptyManager.processIdentity(frame.agentId) !== frame.identity) return;
+    if (frame.binary) ptyManager.writeBinary(frame.agentId, frame.data);
+    else ptyManager.write(frame.agentId, frame.data);
+  } catch (err) { // telemetry-exempt: logged by type and code, and answered to the peer, as runWsFrame does
+    const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
+    appLog('core:annex', 'warn', 'WebSocket frame failed', { meta: { type: 'pty:input', code } });
+    sendPtyError(ws, 'pty:input', code, { agentId: frame.agentId }, 'pty:input_refused');
+  }
+}
+
+function ptyInputPacerFor(ws: WebSocket): PtyInputPacer {
+  let pacer = ptyInputPacers.get(ws);
+  if (pacer && !pacer.closed) return pacer;
+  pacer = createPtyInputPacer({
+    write: (frame) => writePacedPtyInput(ws, frame),
+    refuse: (frame) => sendPtyError(ws, 'pty:input', 'pty:input paced queue is full', { agentId: frame.agentId }, 'pty:input_refused'),
+    pause: () => { (ws as { pause?: () => void }).pause?.(); },
+    resume: () => { (ws as { resume?: () => void }).resume?.(); },
+    paced: (summary) => appLog('core:annex', summary.paused || summary.refused > 0 ? 'info' : 'debug', 'Paced remote terminal input', { meta: summary }),
+  });
+  ptyInputPacers.set(ws, pacer);
+  return pacer;
+}
+
+/** The socket closed: drop its waiting input and timer so nothing is written after. */
+function closePtyInputPacer(ws: WebSocket): void {
+  ptyInputPacers.get(ws)?.close();
+  ptyInputPacers.delete(ws);
+}
+
+function runWsFrame(ws: WebSocket, data: string): void {
+  const frame: WsFrameContext = {};
+  try {
+    handleWsMessage(ws, data, frame);
+  } catch (err) { // telemetry-exempt: logged by type and code, and answered to the peer
+    const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
+    appLog('core:annex', 'warn', 'WebSocket frame failed', { meta: { type: frame.type, code } });
+    if (frame.type === undefined) return;
+    // A failed pty:input carries `code: 'pty:input_refused'`, so a client that keeps its
+    // terminal on a refused input (as for the size limit) keeps it here too.
+    sendPtyError(ws, frame.type, code, {
+      ...(frame.sessionId !== undefined && { sessionId: frame.sessionId }),
+      ...(frame.agentId !== undefined && { agentId: frame.agentId }),
+    }, frame.type === 'pty:input' ? 'pty:input_refused' : undefined);
+  }
+}
+
+function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}): void {
   if (!socketStillPaired(ws)) {
     if (wsAuthTypes.get(ws) === 'mtls' && ws.readyState === WebSocket.OPEN) {
       ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
@@ -11556,6 +11814,7 @@ function handleWsMessage(ws: WebSocket, data: string): void {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
   const type = msg.type;
+  if (typeof type === 'string') frame.type = type.slice(0, 64);
   // Optional, authenticated capability handshake. One identity per socket; no resource mutation.
   if (type === 'telemetry:hello') {
     if (wsAuthTypes.get(ws) !== 'mtls') return;
@@ -11575,6 +11834,12 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       rememberAnnexIncidentTrace();
       return safeSend(ws, JSON.stringify({ type: 'telemetry:hello:ack', payload: ack }));
     }), true);
+    return;
+  }
+
+  // The voice broker's heartbeat: the frame is the envelope's payload, the caller this socket's pairing.
+  if (type === 'voice.heartbeat') {
+    voiceHeartbeat(ws, msg.payload);
     return;
   }
 
@@ -11646,6 +11911,10 @@ function handleWsMessage(ws: WebSocket, data: string): void {
   }
 
   const payload = msg.payload || {};
+  if (typeof type === 'string' && type.startsWith('pty:') && typeof payload === 'object') {
+    if (typeof payload.agentId === 'string') frame.agentId = payload.agentId;
+    if (typeof payload.sessionId === 'string') frame.sessionId = payload.sessionId;
+  }
   const traceparent = wsTraceparent(type, msg.tc);
   const handshake = isMtls ? wsTelemetryHandshakes.get(ws) : undefined;
   if (handshake && traceparent) rememberAnnexIncidentPhone(wsTelemetryPeerServices.get(ws) ?? '', handshake.peerServiceInstanceId, handshake.connectionId);
@@ -11668,14 +11937,8 @@ function handleWsMessage(ws: WebSocket, data: string): void {
         sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
         break;
       }
-      // Defense-in-depth recheck (handleWsMessage is synchronous after its entry socketStillPaired check):
-      // confirm live mTLS + controlsThisMachine authorization immediately before each write, with no await in between (#4669).
-      if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
-        if (ws.readyState === WebSocket.OPEN) ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
-        break;
-      }
-      if (binary) ptyManager.writeBinary(agentId, inputData);
-      else ptyManager.write(agentId, inputData);
+      // Paced per socket (#3681): written now if within budget, else in order as it refills.
+      ptyInputPacerFor(ws).submit({ agentId, data: inputData, binary, identity: ptyManager.processIdentity(agentId) });
       break;
     }
 
@@ -11686,6 +11949,11 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       if (!agentId || typeof cols !== 'number' || typeof rows !== 'number') break;
       if (isOtherControllersShell(ws, agentId)) {
         sendPtyError(ws, 'pty:resize', 'session_not_found', { agentId });
+        break;
+      }
+      // Whole cells within the remote limits; otherwise the terminal keeps its size.
+      if (!isSupportedRemotePtySize({ cols, rows })) {
+        sendPtyError(ws, 'pty:resize', 'invalid_size', { agentId });
         break;
       }
       ptyManager.resize(agentId, cols, rows);
@@ -12233,6 +12501,11 @@ function startServer(strict = false): Promise<void> {
     const snapshotOffer = snapshotVersionsFromQuery(urlObj.searchParams);
     const selected = negotiateSnapshotVersion(snapshotOffer);
     websocketServer.handleUpgrade(req, socket, head, (ws) => {
+      // The owner's one error listener, before any early close: a receive or close fault is
+      // logged here by class, and the 'close' handlers do the cleanup.
+      ws.on('error', (err) => {
+        appLog('core:annex', 'debug', 'Annex WebSocket error', { meta: { code: classifyConnectionError(err) } });
+      });
       if (selected === null) {
         ws.send(JSON.stringify({ type: 'snapshot:incompatible', payload: SNAPSHOT_VERSIONS }));
         ws.close(1002, 'incompatible_snapshot_version');
@@ -12301,6 +12574,7 @@ function startServer(strict = false): Promise<void> {
     // Register close handler before any await so a disconnect during buildSnapshot
     // is handled correctly and never leaves the satellite stuck in locked state.
     ws.on('close', (code) => {
+      closePtyInputPacer(ws);
       heldFrames.delete(ws);
       firstSnapshotWaiters.delete(ws);
       appLog('core:annex', 'info', 'WebSocket client disconnected', {
@@ -12329,7 +12603,7 @@ function startServer(strict = false): Promise<void> {
     // its virtual client gets no path into the /ws handlers at all.
     if (!reverseSockets.has(ws)) {
       ws.on('message', (data) => {
-        handleWsMessage(ws, data.toString());
+        runWsFrame(ws, data.toString());
       });
     }
 
@@ -12406,7 +12680,7 @@ function startServer(strict = false): Promise<void> {
 
     const tracked = trackedQuickAgents.get(agentId);
     if (tracked) {
-      tracked.status = exitCode === 0 ? 'completed' : 'failed';
+      tracked.status = quickAgentExitOutcome(agentId, exitCode);
       broadcastAndBuffer('agent:completed', {
         id: agentId,
         kind: 'quick',
@@ -12444,6 +12718,7 @@ function startServer(strict = false): Promise<void> {
   const offPermissionRequest = permissionQueue.onPermissionRequest((permission) => {
     broadcastAndBuffer('permission:request', {
       requestId: permission.requestId,
+      ...(permission.chatRequestId && { chatRequestId: permission.chatRequestId }),
       agentId: permission.agentId,
       toolName: permission.toolName,
       toolInput: permission.toolInput,
@@ -12813,6 +13088,8 @@ export function stop(): void {
   resetControllerChatReads();
   clearAgentLookupCache();
   serverGeneration++;
+  // Annex off: no paired device keeps a call here, starting or live, and none is authorized until it is on again.
+  endAllVoiceCalls();
   fileWatchHost?.dispose(); fileWatchHost = undefined;
   privateStreamScopes.clear();
   for (const cancel of pendingListens) cancel();
@@ -13524,6 +13801,7 @@ export function revokePeer(fingerprint: string): boolean {
   loggedRefusals.delete(fingerprint);
   // What it fetched whole was for this pairing: pairing again starts over (#2731).
   forgetReviewedBy(fingerprint);
+  voiceDeviceEnded(fingerprint);
   endShellsOfPeer(fingerprint);
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
   networkChannel.closeFor(fingerprint);
@@ -13546,17 +13824,23 @@ export function endConnectionsOfEndedPairing(fingerprint: string, incarnation: s
     // A row that had no saved pairing gaining one ends nothing that was admitted.
     if (!incarnation) return;
     annexControl.closeFor(fingerprint, 'in', true);
+    voiceDeviceEnded(fingerprint);
     endShellsOfPeer(fingerprint, incarnation);
     closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true, incarnation);
     return;
   }
   if (mobileSessionPeers.has(fingerprint)) return;
   awaitingFirstConnection.delete(fingerprint);
+  voiceDeviceEnded(fingerprint);
   endShellsOfPeer(fingerprint);
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
   networkChannel.closeFor(fingerprint);
 }
-onPairingRetired(({ fingerprint, incarnation }) => endConnectionsOfEndedPairing(fingerprint, incarnation));
+onPairingRetired((ended) => {
+  // Only Reset Annex says every pairing ended, and it stops this server first: no connection is left to end.
+  if (ended === EVERY_PAIRING) return;
+  endConnectionsOfEndedPairing(ended.fingerprint, ended.incarnation);
+});
 
 /**
  * Cuts a peer's open sockets if it is no longer a paired controller here, for
@@ -13566,6 +13850,7 @@ export function closeSocketsUnlessController(fingerprint: string): void {
   const peer = findPairedPeer(fingerprint);
   if (annexPeers.controlsThisMachine(peer) && peer!.tlsCertificateFingerprint) return;
   awaitingFirstConnection.delete(fingerprint);
+  voiceDeviceEnded(fingerprint);
   endShellsOfPeer(fingerprint);
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
 }
@@ -13580,6 +13865,7 @@ export function revokeAllPeers(): void {
     awaitingFirstConnection.clear();
     loggedRefusals.clear();
     for (const fingerprint of fingerprints) {
+      voiceDeviceEnded(fingerprint);
       endShellsOfPeer(fingerprint);
       closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
       networkChannel.closeFor(fingerprint);
@@ -13621,6 +13907,7 @@ export function getWsAuthType(ws: WebSocket): WsAuthType {
 
 /** @internal Exposed for testing only. */
 export const _testing = {
+  setVoiceDeviceEndedProbe: (probe?: (fingerprint: string) => void) => { voiceDeviceEndedProbe = probe; },
   handleAgentRuntimeRoute,
   handleSessionResumeRoute,
   handleManagedRemoteRoute,

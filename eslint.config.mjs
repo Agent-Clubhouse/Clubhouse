@@ -67,7 +67,6 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/hub/CrossProjectAgentPicker.tsx',
   'src/renderer/plugins/builtin/hub/HubPane.tsx',
   'src/renderer/plugins/builtin/hub/main.ts',
-  'src/renderer/plugins/builtin/review/host.ts',
   'src/renderer/plugins/builtin/sessions/main.ts',
   'src/renderer/plugins/builtin/terminal/TerminalCanvasWidget.tsx',
 ]);
@@ -98,6 +97,7 @@ const builtinImportBoundary = {
 };
 
 const clubhouseTelemetryPlugin = { rules: { 'catch-must-report': catchMustReport } };
+const clubhouseStatePlugin = { rules: { 'state-write-catch': stateWriteCatch } };
 
 export default tseslint.config(
   {
@@ -213,6 +213,20 @@ export default tseslint.config(
     rules: { 'clubhouse-annex/ws-handler-safe-send': 'error' },
   },
   {
+    // The Annex client's requests go through its transport module, annex-request.ts (#4406).
+    // A named import of request/get from http(s) is caught by the client's TLS source check.
+    files: ['src/main/services/annex-client*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-properties': ['error',
+        { object: 'https', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'https', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'http', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'http', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+      ],
+    },
+  },
+  {
     files: [
       '**/*.test.ts',
       '**/*.test.tsx',
@@ -293,7 +307,7 @@ export default tseslint.config(
       'src/renderer/features/plugins/**/*.{ts,tsx}',
       'src/renderer/features/popout/**/*.{ts,tsx}',
       'src/renderer/features/projects/**/*.{ts,tsx}',
-      'src/renderer/features/agents/chat/rich/**/*.{ts,tsx}',
+      'src/renderer/features/agents/chat/**/*.{ts,tsx}',
       'src/renderer/features/agents/helpers/**/*.{ts,tsx}',
       'src/renderer/features/agents/pane/**/*.{ts,tsx}',
       'src/renderer/features/agents/review/**/*.{ts,tsx}',
@@ -302,6 +316,7 @@ export default tseslint.config(
       'src/main/services/canvas-layout/**/*.ts',
       'src/main/services/framebriar/**/*.ts',
       'src/main/services/group-project-notice-ledger/**/*.ts',
+      'src/main/services/helper-ownership/**/*.ts',
       'src/main/services/scribe/**/*.ts',
     ],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
@@ -309,12 +324,19 @@ export default tseslint.config(
     rules: { 'clubhouse-telemetry/catch-must-report': 'error' },
   },
   {
-    // A failed persistent write must be logged, reported or rethrown (#4524
-    // Part A step 5), separately from the telemetry rule above. Staged: warn,
-    // and only on the two files with the first known cases.
-    files: ['src/main/services/auto-update-service.ts', 'src/main/services/plugin-storage.ts'],
-    plugins: { 'clubhouse-state': { rules: { 'state-write-catch': stateWriteCatch } } },
-    rules: { 'clubhouse-state/state-write-catch': 'warn' },
+    // Clean files with verified direct filesystem-write catches (#4524 Part A
+    // step 5): a failed persistent write must be logged, reported or
+    // rethrown, enforced separately from catch-must-report.
+    files: [
+      'src/main/services/auto-update-service.ts',
+      'src/main/services/dispatcher/dispatcher-instruction-cleanup.ts',
+      'src/main/services/dispatcher/dispatcher-memory-migration.ts',
+      'src/main/services/dispatcher/dispatcher-memory.ts',
+      'src/main/services/dispatcher/dispatcher-news.ts',
+      'src/main/services/plugin-storage.ts',
+    ],
+    plugins: { 'clubhouse-state': clubhouseStatePlugin },
+    rules: { 'clubhouse-state/state-write-catch': 'error' },
   },
   {
     // Outcomes are not decided by matching error text (#4524 Part B step 3).
@@ -355,7 +377,8 @@ export default tseslint.config(
     // It comes after the OpenTelemetry block and repeats its restriction: a
     // later no-restricted-imports entry replaces an earlier one for the same
     // files, so this block must be last to apply at all.
-    files: ['src/main/services/voice/**/*.ts'],
+    // The phone voice broker drives the same voice code from Annex, so the same block holds it.
+    files: ['src/main/services/voice/**/*.ts', 'src/main/services/annex-voice-broker.ts'],
     ignores: ['**/*.test.ts', VOICE_CONSENT_ARBITER],
     rules: {
       'no-restricted-imports': [
@@ -480,6 +503,38 @@ export default tseslint.config(
     },
   },
   {
+    // The phone voice broker keeps the voice block's import rules and, unlike the
+    // desktop call, may not import the consent arbiter either: a paired device's
+    // call never takes voice approvals. This entry replaces the voice block's
+    // no-restricted-imports for the broker, so it repeats it in full; the voice
+    // block's no-restricted-syntax rules still apply to the broker.
+    files: ['src/main/services/annex-voice-broker.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'electron', importNames: ['ipcMain', 'ipcRenderer'], message: 'Voice has no IPC of its own; it cannot reach permission or question answers.' },
+          ],
+          patterns: [
+            {
+              regex: VOICE_FORBIDDEN_IMPORT_REGEX,
+              message: 'Voice must not reach an approval, grant, permission or question-answer path: only a person answers those.',
+            },
+            {
+              regex: 'consent-arbiter',
+              message: 'A paired device\'s voice call never takes voice approvals: the broker does not use the consent arbiter.',
+            },
+            {
+              group: ['@opentelemetry/*', '@azure/monitor-opentelemetry-exporter'],
+              message: 'Use tel/ATTR from src/main/telemetry instead of the OpenTelemetry API directly.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // The same boundary for the renderer's voice call (the controls, the call
     // screen and its meter): nothing there imports an answer path or names an
     // answer method. Approval cards on the call screen come from the
@@ -533,5 +588,11 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  {
+    files: ['src/renderer/features/actions/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.ts', '**/*.test.tsx'],
+    plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
+    rules: { 'clubhouse-telemetry/catch-must-report': 'error' },
   },
 );

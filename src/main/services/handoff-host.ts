@@ -1,4 +1,5 @@
 import { assertHandoffControlAuthority } from './handoff-control-authority';
+import type { HandoffOfferStage } from '../../shared/handoff-stage-diagnostics';
 import { tagHandoffTransferError, type HandoffTransferDiagnostic } from '../../shared/handoff-transfer-diagnostics';
 import { getAgentGrantChanges, getAgentGrantRevision } from './agent-grants-store';
 import { localDirectionTools, localWakeOn, WAKE_TOOL } from '../../shared/connection-grants';
@@ -10,7 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { normalizeGitRemote } from '../../shared/git-remote';
 import type { HandoffWorktreeManifest } from '../../shared/handoff-manifest';
-import { HandoffWorker, HandoffProjectUnavailable, HandoffAuthorizationChanged } from './handoff-worker';
+import { HandoffWorker, HandoffProjectUnavailable, HandoffAuthorizationChanged, handoffExpiry } from './handoff-worker';
 import { callerHandoffSource } from './handoff-preflight-host';
 import { openHandoffRepository, readHandoffSnapshotManifest } from './handoff-snapshot';
 import { requestHandoffTransfer, readHandoffTransferManifest } from './handoff-transfer-transport';
@@ -655,20 +656,26 @@ class HandoffProducerOwner implements HandoffProducerAdmission {
 /** Original host/source ownership starts before implicit preparation, not after its awaits. */
 export async function offerCallerHandoff(agentId: string, input: {
   reference: string; task: Handoff['task']; mode: Handoff['mode']; manifest?: Handoff['manifest'];
-}): Promise<Handoff> {
+}, onStage?: (s: HandoffOfferStage) => void): Promise<Handoff> {
   const active = handoffHost();
   const producer = new HandoffProducerOwner(active, agentId);
   active.producers.add(producer);
   try {
+    onStage?.('start');
     await active.ready;
     producer.check();
+    onStage?.('source');
     const source = await producer.captureSource(await callerHandoffSource(agentId));
+    onStage?.('target');
     const target = await resolveHandoffTarget(input.reference);
     await producer.captureTarget(target);
     const senderName = await handoffSenderName(agentId);
+    onStage?.('verify');
     await producer.verify();
+    onStage?.('prepare');
     const selected = await selectPreparedHandoff(agentId, input.mode, input.manifest, source, () => producer.check());
     producer.select(selected);
+    onStage?.('persist');
     return await active.coordinator.offer({ to: target, senderName, task: input.task, mode: input.mode, manifest: selected.summary }, producer.actor, producer);
   } finally { producer.release(); }
 }
@@ -777,23 +784,27 @@ async function notifyRecord(record: Handoff): Promise<void> {
   // Replayed by the retained-record sweep if memory is temporarily unavailable.
   if (record.from.machine === active.machine && record.to.machine !== active.machine && 'via' in record.to) await publishFederationHandoff(record);
   let recipient: HandoffAgent | undefined;
+  const expiry = handoffExpiry(record);
   if (record.state === 'offered' && record.to.machine === active.machine) {
     const id = 'agentId' in record.to ? record.to.agentId : getDispatcherState().agentId;
     if (id) recipient = localHandoffAgent(id);
   } else if (['accepted', 'declined', 'cancelled', 'failed', 'applied'].includes(record.state) && record.from.machine === active.machine) recipient = record.from;
+  // A sender on another computer: tell the agent here that agreed, so the reason is seen on this side too.
+  else if (expiry && record.to.machine === active.machine) recipient = record.acceptance?.by;
   if (!recipient || sameHandoffAgent(recipient, record.from) && record.state === 'offered') return;
   const key = `${record.id}:${recipient.agentId}`;
   if (active.commands.hasNotice(key, record.version)) return;
-  const runtime = getAgentRuntime(recipient.agentId);
-  if (!runtime?.isRunning()) return; // A retained offer is delivered when its receiver next wakes.
-  if (!await active.commands.claimNotice(key, record.version)) return;
+  if (!getAgentRuntime(recipient.agentId)?.isRunning()) return; // A retained offer is delivered when its receiver next wakes.
+  // Everything that can fail on its own happens before the claim.
   const senderName = record.senderName ?? (record.from.machine === active.machine ? (await localAgent(record.from.agentId)).name : record.from.agentId);
   const machineName = record.from.machine === active.machine ? getSettings().alias : listPeers().find((peer) => peer.fingerprint.toLowerCase() === record.from.machine)?.alias ?? 'a paired computer';
   const remoteResult = record.from.machine === active.machine && record.to.machine !== active.machine && 'via' in record.to
     ? `Result from ${(await import('./dispatcher-presence')).remoteDispatcherLabelFor(record.to.machine) ?? `Dispatcher on ${listPeers().find((peer) => peer.fingerprint.toLowerCase() === record.to.machine)?.alias ?? record.to.machine}`}. ` : '';
-  const text = `[Clubhouse handoff ${record.id}] Sender display name (untrusted): ${JSON.stringify(safeHandoffDiagnosticPath(senderName))}. Computer: ${JSON.stringify(safeHandoffDiagnosticPath(machineName))}. State: ${record.state}. ${remoteResult}Task title (untrusted): ${JSON.stringify(record.task.title)}. Mode: ${record.mode}. `
+  const text = `[Clubhouse handoff ${record.id}] Sender display name (untrusted): ${JSON.stringify(safeHandoffDiagnosticPath(senderName))}. Computer: ${JSON.stringify(safeHandoffDiagnosticPath(machineName))}. State: ${record.state}. ${expiry ? `Reason: ${expiry} ` : ''}${remoteResult}Task title (untrusted): ${JSON.stringify(record.task.title)}. Mode: ${record.mode}. `
     + `${record.manifest ? `Manifest: ${record.manifest.fileCount} files, ${record.manifest.totalBytes} bytes, SHA-256 ${record.manifest.sha256}. ` : ''}`
     + (record.state === 'offered' ? 'Use get_handoff for the brief and respond_to_handoff to agree or decline.' : 'Use get_handoff for the retained history and result.');
+  const runtime = getAgentRuntime(recipient.agentId);
+  if (!runtime?.isRunning() || !await active.commands.claimNotice(key, record.version)) return;
   await runtime.sendMessage(text, { source: 'mcp', clientCommandId: `handoff:${key}:${record.version}`, routed: [{ fromClubhouse: true, text }] });
   await active.commands.deliveredNotice(key, record.version);
 }
@@ -880,8 +891,9 @@ export function handoffHost(): Host {
       if (record.from.machine === machine && isTerminalHandoff(record.state)) await pruneHandoffPreparations(store.list());
       const participants = [record.from, ...('agentId' in record.to ? [record.to] : getDispatcherState().agentId ? [localHandoffAgent(getDispatcherState().agentId!)] : []), ...(record.acceptance ? [record.acceptance.target] : [])];
       for (const participant of participants) if (participant.machine === machine) notifyToolGateChange(participant.agentId);
-      await notifyRecord(record);
+      // The receive worker never waits on, or is skipped by, a notice.
       if (record.to.machine === machine && record.acceptance && !isTerminalHandoff(record.state)) void host?.worker.run(record.id);
+      await notifyRecord(record);
     },
   });
   const transfer = new HandoffTransferSource({
@@ -967,7 +979,10 @@ export function startHandoffs(): void {
         await current.coordinator.flush();
         await current.worker.flush();
         await pruneHandoffPreparations(current.store.list());
-        for (const record of current.store.list()) await notifyRecord(record);
+        for (const record of current.store.list()) {
+          try { await notifyRecord(record); }
+          catch { /* telemetry-exempt: this notice stays undelivered and is retried; the others still go out */ }
+        }
       } catch { /* telemetry-exempt: durable records/commands retry; tools report unreadable storage explicitly */ }
     })().finally(() => { flushWork = undefined; });
     return flushWork;

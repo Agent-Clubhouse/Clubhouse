@@ -152,8 +152,8 @@ describe('VoiceUsageMeter', () => {
     meter.start();
     advance(60_000);
     meter.stop();
-    expect(t.log).toContainEqual({ day: localDay(lateNight), activeSeconds: 30, standbySeconds: 0 });
-    expect(t.saved).toEqual({ day: localDay(lateNight + 60_000), activeSeconds: 30, standbySeconds: 0 });
+    expect(t.log).toContainEqual(expect.objectContaining({ day: localDay(lateNight), activeSeconds: 30, standbySeconds: 0 }));
+    expect(t.saved).toEqual(expect.objectContaining({ day: localDay(lateNight + 60_000), activeSeconds: 30, standbySeconds: 0 }));
     expect(meter.usage.sessionActive).toBe(60);
   });
 
@@ -187,6 +187,81 @@ describe('the stored usage', () => {
     expect(Object.keys(disk.saves[0].value as object).sort()).toEqual(['activeSeconds', 'day', 'standbySeconds']);
   });
 
+  it('tracks usage separately per provider, reads legacy entries as gpt-live, and keeps Azure price unknown', () => {
+    const store: { data: VoiceDayUsage; get(): VoiceDayUsage; save(next: VoiceDayUsage): void } = {
+      data: { day: localDay(NOON), activeSeconds: 600, standbySeconds: 0 },
+      get() { return this.data; },
+      save(next) { this.data = next; },
+    };
+    // Legacy file without byProvider is read as gpt-live.
+    expect(readVoiceUsageToday({ store, now: () => NOON, providerId: 'gpt-live' })).toEqual({ minutes: 10, dollars: expect.closeTo(0.5, 6) });
+    // Azure has 0 minutes, never inherits GPT-Live's 10 minutes, and stays price unknown (never $0).
+    expect(readVoiceUsageToday({ store, now: () => NOON, providerId: 'azure-voice-live', pricingMode: 'token', activePerMin: null, standbyPerMin: null })).toEqual({
+      minutes: 0,
+      dollars: null,
+      pricingMode: 'token',
+    });
+
+    // Meter 3 minutes on Azure on the same day.
+    let mono = 0;
+    const azMeter = new VoiceUsageMeter(() => undefined, {
+      store,
+      now: () => NOON,
+      elapsed: () => mono,
+      setTimer: () => null,
+      clearTimer: () => undefined,
+      providerId: 'azure-voice-live',
+      pricingMode: 'token',
+      activePerMin: null,
+      standbyPerMin: null,
+    });
+    azMeter.start();
+    mono = 180_000;
+    expect(azMeter.today()).toEqual({ minutes: 3, dollars: null, pricingMode: 'token' });
+    azMeter.stop();
+
+    // GPT-Live stays at 10 min ($0.50); Azure stays at 3 min (price unknown, never $0).
+    expect(readVoiceUsageToday({ store, now: () => NOON, providerId: 'gpt-live' })).toEqual({ minutes: 10, dollars: expect.closeTo(0.5, 6) });
+    expect(readVoiceUsageToday({ store, now: () => NOON, providerId: 'azure-voice-live', pricingMode: 'token', activePerMin: null, standbyPerMin: null })).toEqual({
+      minutes: 3,
+      dollars: null,
+      pricingMode: 'token',
+    });
+  });
+
+  it('keeps periodic 30 s usage saves firing during continuous Azure activity (separate idle timer)', () => {
+    const { t, deps, advance, idleCount } = harness();
+    let idleFired = 0;
+    const realMeter = new VoiceUsageMeter(() => { idleFired++; }, {
+      ...deps,
+      providerId: 'azure-voice-live',
+      pricingMode: 'token',
+      activePerMin: null,
+      standbyPerMin: null,
+      inactivityEndMinutes: 5,
+    });
+    realMeter.start();
+
+    // Continuous activity every 5 s for 65 s: periodic 30 s saves MUST still fire!
+    for (let i = 0; i < 13; i++) {
+      advance(5_000);
+      realMeter.noteActivity();
+    }
+    expect(idleFired).toBe(0);
+    expect(idleCount()).toBe(0);
+    expect(t.log.length).toBeGreaterThanOrEqual(2);
+    expect(t.saved?.byProvider?.['azure-voice-live']?.activeSeconds).toBeGreaterThanOrEqual(60);
+
+    // 4 min 59 s of silence: still alive.
+    advance(4 * 60_000 + 59_000);
+    expect(idleFired).toBe(0);
+
+    // 1 more second (5 min quiet): inactivity guard fires once.
+    advance(1_000);
+    expect(idleFired).toBe(1);
+    realMeter.stop();
+  });
+
   it('logs a failed save by kind only, and the call goes on', async () => {
     disk.failSave = true;
     const real = new VoiceUsageMeter(() => undefined, { now: () => NOON, elapsed: () => 0, setTimer: () => null, clearTimer: () => undefined });
@@ -198,20 +273,39 @@ describe('the stored usage', () => {
 });
 
 describe('voice disclosure', () => {
-  it('is not accepted until accepted, and stores one boolean with its version', async () => {
+  it('keeps VOICE_DISCLOSURE_VERSION at 2 and preserves legacy v2 GPT-Live acceptances', async () => {
+    expect(VOICE_DISCLOSURE_VERSION).toBe(2);
     expect(isVoiceDisclosureAccepted()).toBe(false);
+    // Existing saved v2 GPT-Live acceptance remains valid without re-accepting.
+    disk.files.set('voice-disclosure.json', { version: 2, accepted: true });
+    expect(isVoiceDisclosureAccepted()).toBe(true);
+
+    // Accepting writes v2 compatibility fields plus provider-bound acceptance (no secrets).
+    disk.files.clear();
     await acceptVoiceDisclosure();
     expect(isVoiceDisclosureAccepted()).toBe(true);
-    expect(disk.files.get('voice-disclosure.json')).toEqual({ version: VOICE_DISCLOSURE_VERSION, accepted: true });
+    const saved = disk.files.get('voice-disclosure.json') as {
+      version: number;
+      accepted: boolean;
+      acceptances: Record<string, { provider: string; version: number; noticeHash: string; intendedHost: string }>;
+    };
+    expect(saved.version).toBe(VOICE_DISCLOSURE_VERSION);
+    expect(saved.accepted).toBe(true);
+    expect(saved.acceptances['gpt-live']).toMatchObject({
+      provider: 'gpt-live',
+      version: VOICE_DISCLOSURE_VERSION,
+      intendedHost: 'api.openai.com',
+    });
+    expect(saved.acceptances['gpt-live'].noticeHash).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('asks again when the disclosure text version changes, as it did for the copy without limits', () => {
+  it('asks again when the saved disclosure version is older than v2', () => {
     expect(VOICE_DISCLOSURE_VERSION).toBe(2);
     disk.files.set('voice-disclosure.json', { version: 1, accepted: true });
     expect(isVoiceDisclosureAccepted()).toBe(false);
   });
 
-  it('reads anything but a true accepted as not accepted', () => {
+  it('reads malformed or non-matching acceptances as not accepted', () => {
     disk.files.set('voice-disclosure.json', { version: VOICE_DISCLOSURE_VERSION, accepted: 'yes' });
     expect(isVoiceDisclosureAccepted()).toBe(false);
   });

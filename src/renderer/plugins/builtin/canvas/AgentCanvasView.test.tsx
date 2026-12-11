@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 
 // Mock AddAgentDialog with a minimal stub that auto-submits via a button so
 // we can drive handleCreateDurable without rendering the full form (which has
@@ -61,6 +61,7 @@ import type { AgentCanvasView as AgentCanvasViewType } from './canvas-types';
 import type { PluginAPI, AgentInfo } from '../../../../shared/plugin-types';
 import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import { useDispatcherStore } from '../../../features/dispatcher/dispatcherStore';
+import { useAgentStore } from '../../../stores/agentStore';
 
 const noop = () => {};
 
@@ -130,6 +131,15 @@ describe('AgentCanvasView', () => {
     render(<AgentCanvasView view={view} api={stubApi()} onUpdate={noop} />);
 
     expect(screen.getByTestId('canvas-widget-picker')).toBeTruthy();
+  });
+
+  it('says the agents are loading, not that there are none, until they arrive (#4460)', () => {
+    useAgentStore.setState({ loadingAgentLists: { 'proj-1': true } });
+    render(<AgentCanvasView view={makeView()} api={stubApi()} onUpdate={noop} />);
+    expect(screen.getByText('Loading agents…')).toBeTruthy();
+    expect(screen.queryByText('No agents available')).toBeNull();
+    act(() => { useAgentStore.setState({ loadingAgentLists: {} }); });
+    expect(screen.getByText('No agents available')).toBeTruthy();
   });
 
   it('shows connecting state when agentId is set but agent not in store', () => {

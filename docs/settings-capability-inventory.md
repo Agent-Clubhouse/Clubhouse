@@ -88,12 +88,13 @@ The review covers the controls in `AppAgentSettings`:
 - Default access
 - Default quick agent mode
 - Prompt for session name
-- Source control provider
 - Sleep idle chat agents after
 - Chat view
 - Rich chat content
 - The per-CLI enable toggle, View and Hook server rows
 - CLI availability, which is a non-persisted status
+
+`app.orchestrators.source-control-provider` (the app-wide Source control provider row) was retired in #4747: the UI row was removed, while the store, the read and the resolution order are unchanged.
 
 Each row names its persisted file and field, default, inheritance, lifecycle,
 local write channel, audit key and revision behavior. Its remote reads are the
@@ -308,8 +309,8 @@ editor it renders (`HelperAutoRules`) keeps its existing specialized row.
 
 ### Dispatcher (`app.dispatcher`)
 
-This review lists every component in `DispatcherSettingsView.tsx`,
-`DispatcherConnectedAgents.tsx` and `DispatcherLeadSection.tsx`. A review can
+This review lists every component in `DispatcherSettingsView.tsx` and
+`DispatcherConnectedAgents.tsx`. A review can
 now name such sections in `renders`, and the ratchet checks their components
 and labels as it does the page's own. `OtherMachinesList`, a read-only
 presence list, is not part of it.
@@ -325,6 +326,37 @@ presence list, is not part of it.
   the `dispatcher.setEnabled`, `dispatcher.update` (name, color, emoji,
   Behavior, personality), `dispatcher.setModels` and
   `dispatcher.forgetEverything` commands.
+- Voice (`DispatcherVoiceSection.tsx`, out of Experimental since v1.0) saves its on/off and
+  paired-call switches as the `voiceDispatcher` and `voiceRemoteCalls` flags in
+  `experimental-settings.json`, and its provider and voice in
+  `voice-settings.json`. The Dispatcher can read them with
+  `get_voice_settings` (`settings.app.read`) and change them with
+  `update_voice_settings` (`settings.app.write`, Ask first by default, #5312).
+  Both are this computer only. They return provider and voice ids and the
+  paired-call support, never a key, token, endpoint or tenant value. Azure
+  providers expose only `azure_config.configured`, `tenant_configured` and
+  `needs_config` when the endpoint is missing, not authentication or service
+  availability. `update_voice_settings` also accepts nonsecret `azure_endpoint`
+  (validated https custom-subdomain Foundry resource endpoint, no project path)
+  and `azure_tenant_id` (GUID). Omitted fields preserve saved values; `""` clears
+  only that field. Endpoint, tenant, provider and voice save together in one
+  audited store write; endpoint/tenant audit values are omitted. Azure config
+  requires Voice on. Ask first retains the exact
+  nonsecret arguments and authorization is rechecked in the write queue.
+  A change never authenticates, manages Azure resources, tests or starts
+  a call, opens the microphone or answers an approval. Provider, voice and
+  paired calls need Voice on; paired calls need a provider that can take them.
+  Every build honours them: Voice is on unless saved false, Azure Voice Live
+  is offered whenever Voice is on (a saved `voiceAzureLive` is ignored since
+  v1.0; it is never selected for you), and paired calls are off unless saved
+  true. Spoken approvals (`voiceSpokenApprovals`, Settings > Dispatcher > Voice)
+  is its own opt-in, off unless saved true: while off, a call gets no consent
+  arbiter, the approval gate refuses, and the disclosure keeps "Voice never
+  answers approvals". It is host-only and has no paired-computer row. A paired computer sees
+  Voice (writable), Allow calls from paired devices (read-only, a permission
+  changed only on the host) and Group voice calls (preview-only) through
+  `/api/v1/app/settings` (#5643). `voice-control-settings.ts`
+  and `voice-settings-tools.ts` are pinned.
 - MCP can read `dispatcher_enabled` through `read_settings`. The Dispatcher
   can change its own color, emoji or image with `update_agent`, but can't
   rename itself. No MCP tool writes the other fields.
@@ -337,10 +369,6 @@ presence list, is not part of it.
 - Connected agents is each agent's `connectToDispatcher`, the same switch as
   its Dispatcher card. MCP and the Dispatcher can't change an existing
   connection.
-- Lead is saved in `dispatcher-lead.json` and shared with the other computers
-  in the Annex Network over the existing connection exchange. Only Settings
-  sets it; no tool or grant reaches it. Follow again and Dismiss act on the
-  took-back state and its notice.
 - New CLI offers the existing restart confirm. The usage rows are read-only.
   Forget everything asks first and keeps agents, connections, Actions and the
   chat. As in Settings, a phone can also use it while the Dispatcher is off,
@@ -348,7 +376,7 @@ presence list, is not part of it.
 
 `dispatcher-settings.ts`, `mobile-dispatcher-settings.ts`,
 `dispatcher-forget.ts`, `dispatcher-handlers.ts`,
-`dispatcher-federation-lead.ts`, `agent-provider-control.ts` and
+`agent-provider-control.ts` and
 `orchestration-policy.ts` are pinned. This review
 adds no new capability.
 

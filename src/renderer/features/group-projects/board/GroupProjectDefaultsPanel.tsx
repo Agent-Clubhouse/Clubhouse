@@ -80,9 +80,16 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
     setSaveError(null);
     try {
       const defaultDisabledTools = computeDefaultDisabledTools();
+      // Only what was switched on here: the list may be older than what is off now.
+      const turnOn = getDefaultDisabledTools().filter((tool) => !defaultDisabledTools.includes(tool));
       await update(groupProjectId, {
         ...(includeText && { description: editDesc, instructions: editInstr }),
-        metadata: { defaultDisabledTools, defaultDisabledToolsVersion: GROUP_PROJECT_DEFAULT_DISABLED_TOOLS_VERSION },
+        metadata: {
+          defaultDisabledTools, defaultDisabledToolsVersion: GROUP_PROJECT_DEFAULT_DISABLED_TOOLS_VERSION,
+          // Another computer's route passes only the record's fields, so the names go in metadata.
+          ...(ctx.isRemote && turnOn.length > 0 && { defaultToolsOn: turnOn }),
+        },
+        ...(!ctx.isRemote && { defaultToolsOn: turnOn }),
       });
 
       if (applyToAll) {
@@ -91,7 +98,7 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
           b => b.targetId === groupProjectId && b.targetKind === 'group-project',
         );
         for (const binding of projectBindings) {
-          await setDisabledTools(binding.agentId, binding.targetId, defaultDisabledTools);
+          await setDisabledTools(binding.agentId, binding.targetId, defaultDisabledTools, { turnOn });
         }
       }
     } catch (err) {
@@ -101,7 +108,7 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
     } finally {
       setSaving(false);
     }
-  }, [hasUnsavedChanges, saving, update, groupProjectId, includeText, editDesc, editInstr, computeDefaultDisabledTools, setDisabledTools]);
+  }, [hasUnsavedChanges, saving, update, groupProjectId, includeText, editDesc, editInstr, computeDefaultDisabledTools, setDisabledTools, ctx.isRemote, project?.metadata]);
 
   const displayName = project?.name || 'Group Project';
   const enabledPrivilegedDefaults = GROUP_PROJECT_PRIVILEGED_TOOL_SUFFIXES.filter(

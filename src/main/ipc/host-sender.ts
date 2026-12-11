@@ -18,12 +18,14 @@
 import { BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { isAllowedNavigation } from '../navigation-guard';
 import { appLog } from '../services/log-service';
+import { HOST_SENDER_REFUSED_ERROR } from '../../shared/durable-config-result';
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string | undefined;
 
 type IpcEvent = IpcMainEvent | IpcMainInvokeEvent;
 
-export const HOST_SENDER_REFUSED_ERROR = 'IPC request refused: local Clubhouse host window required';
+// Shared so the preload can recognise a refusal (#5335).
+export { HOST_SENDER_REFUSED_ERROR };
 
 /** Symbol stamped on structurally guarded IPC handler wrappers for enumeration tests. */
 export const HOST_SENDER_GUARDED = Symbol.for('clubhouse.ipc.hostSenderGuarded');

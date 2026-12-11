@@ -33,7 +33,7 @@ export interface AcpTransportEnd {
 
 export interface AcpTransport {
   /** Throws when the message can't be written; it then never reaches the agent. */
-  send(message: JsonRpcMessage): void;
+  send(message: JsonRpcMessage, onBeforeWrite?: () => void): void;
   /** Ends the transport; resolves once it has closed. */
   close(): Promise<void>;
 }
@@ -118,7 +118,7 @@ export class AcpConnection {
    * still have acted on it. Throws synchronously when the transport can't
    * take the message, so the request was never sent.
    */
-  request<T = unknown>(method: string, params: unknown, opts: { timeoutMs?: number | null; signal?: AbortSignal; beforeWrite?: () => void } = {}): Promise<T> {
+  request<T = unknown>(method: string, params: unknown, opts: { timeoutMs?: number | null; signal?: AbortSignal; beforeWrite?: () => void; onHandoffEntered?: () => void } = {}): Promise<T> {
     if (this.endInfo) return Promise.reject(new AcpDisconnectedError(this.endInfo));
     const id = this.nextId++;
     const timeoutMs = opts.timeoutMs === undefined ? this.opts.requestTimeoutMs ?? DEFAULT_ACP_REQUEST_TIMEOUT_MS : opts.timeoutMs;
@@ -149,7 +149,7 @@ export class AcpConnection {
     });
     try {
       opts.beforeWrite?.();
-      this.transport.send({ jsonrpc: '2.0', id, method, params });
+      this.transport.send({ jsonrpc: '2.0', id, method, params }, opts.onHandoffEntered);
     } catch (err) {
       // Never written: the caller's call fails, and nothing waits for an answer.
       this.pending.delete(id);

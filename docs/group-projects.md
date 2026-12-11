@@ -382,6 +382,59 @@ from it by a pruning persisted-binding source, `group-project-membership`.
   in the record (`disabledTools`, by address), so "Apply to all" and the wire
   popover survive restarts. A member without its own list starts from the
   group project's `defaultDisabledTools`.
+- **Turning a tool on** takes naming it. The app's switches and the
+  management tools (`enable_tools`) send what was switched on, and the rest of
+  a list only turns tools off. A copy sends default changes per tool, and only
+  to a host that says it takes them. On the host, a switch change for a member
+  with no list of its own starts from what its connection has off, and is
+  refused when it has no connection there.
+- **A list that names nothing** is one rule everywhere another computer can
+  send it: a member's switches (`POST /api/v1/connections/disabled-tools`,
+  or an older copy's write) and the default switches
+  (`PATCH /api/v1/group-projects/:id`, or an older copy's write). If it only
+  turns tools off it is applied. If it would turn any on, the whole request is
+  refused before anything is saved, its other fields included, with a message
+  asking to update Clubhouse. A device that names its default turn-ons sends
+  them as `metadata.defaultToolsOn`, which is not saved.
+- **What this costs older computers.** Tools an older computer turns off in the
+  same request as a turn-on don't reach the group project's computer until it
+  catches up or updates. A refusal there doesn't undo what the older computer
+  already did to itself: it may keep showing the tool as on, and still let its
+  own agent read, until its connection is made again. The group project's
+  computer goes on refusing that member's writes.
+- **A copy's first change for a member** with no list of its own also sends
+  everything the member's connection has off there, including tools off only
+  because of defaults the group project had when it was connected. The host
+  adds them to the member's new list, so they stay off until named to turn on.
+  A tool whose turn-on is still waiting is still off, so it is sent too; once
+  the host applies that turn-on, changes waiting behind it stop sending it.
+  Having a list of its own, the member no longer follows later default changes.
+  The host only ever adds from this, and takes it only from the member's own
+  computer. A host from before this is treated as an older one. A stored
+  canvas wire bound again is not such a change and sends none of this.
+- **`POST /api/v1/connections/disabled-tools` for a group project member.** A
+  list that would turn on a tool it doesn't name in `turnOn`, or on a copy one
+  the host can't take, is refused whole with 409
+  `set_disabled_tools_enable_unavailable`, and nothing changes. A change the group project's computer doesn't take is 409
+  `set_disabled_tools_refused`, and one with no answer to go by is 409
+  `set_disabled_tools_unconfirmed`; both give `disabledTools`, `keptOff` and
+  the change's `operationId`, because tools it turned off may stay off. These
+  409s are about the change, not the caller's authorization (401/403). A
+  change still waiting for that computer is 200 with `waitingForHost` and its
+  `operationId`: it is pending, and `disabledTools` is what is off until the
+  answer. A 200 also carries `unconfirmed` while a change to that member was
+  sent and has no answer, with that change's `operationId` unless this request
+  has its own. Both marks come from the saved queue, so a restart keeps them.
+  The change's id is in a reply whenever the change was saved to send, even if
+  the member's connection is gone by then; a request refused before that has
+  none. Read the answer by its code and body, never by the status alone. A
+  lost or unreadable answer, or a code a client doesn't know, is unknown: don't
+  send the change again for it. A refusal's text from the other computer is
+  tidied for display and shown on one bounded line.
+- **`set_group_project_default_tools`** answers `{project, defaults, members?}`:
+  the change's outcome is `project.writeOutcome`. On a copy with a default
+  change still waiting, `defaults.pending` is set and `defaults.disabledTools`
+  includes what that change turns off; neither is final.
 
 Restores are silent, as for every binding source. Changes after startup bind
 and unbind through `claimSourceBinding`/`releaseSourceBinding`, so a new
@@ -648,7 +701,7 @@ outcomes.
 
 ## Local directory
 
-The **Group Projects** entry in the sidebar's app row (beside Canvas and Review),
+The **Group Projects** entry in the sidebar's app row (beside Canvas),
 the command palette, a project's start page and Settings > Group Projects all
 open the same hub (#3544). The hub is a searchable list sectioned by project and
 app-wide, each row giving scope, reach and host in plain text. The start page's

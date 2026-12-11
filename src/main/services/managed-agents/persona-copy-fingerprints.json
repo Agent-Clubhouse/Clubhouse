@@ -126,6 +126,16 @@
         },
         {
           "first": "# Orchestrator",
+          "length": 6342,
+          "sha256": "f3c3d441b5f95dcd1617d990e96d4899deb865ad44866e3ca58fc1fc19b39cd5"
+        },
+        {
+          "first": "# Orchestrator",
+          "length": 6394,
+          "sha256": "2425cefc967be9d988d9f99a0983e16316e511b8f03ddffdc78202f7af04e426"
+        },
+        {
+          "first": "# Orchestrator",
           "length": 6438,
           "sha256": "fe633237c265b43818d642ceee323070197473e877f98f70b8584df00b7605c3"
         },
@@ -350,6 +360,16 @@
           "sha256": "03552a4652dd0bb44a959e0d38944cd18c203656138d746cf1e8a4a129f7f4fc"
         },
         {
+          "first": "# Role: Quality Assurance",
+          "length": 1950,
+          "sha256": "5a632f726c716a41ed993e2b19d00f6040b2b6ec2943f25a9c24411f5d259f27"
+        },
+        {
+          "first": "# Role: Quality Assurance",
+          "length": 1983,
+          "sha256": "ad5d18e9394e9ef7cda1a9a7cf23ce3002ca215c40ed1db793fa8638ff05491e"
+        },
+        {
           "first": "# PR Reviewer",
           "length": 3006,
           "sha256": "b03a32b1edc89312fddfcdacd2d32d68f0d8a903c9b4bc7e978a8098f71e5cdf"
@@ -543,6 +563,16 @@
           "first": "# Helper",
           "length": 2118,
           "sha256": "e18b5c3c00495c6a5acfc5404bd103e29ee3e4a3b9ecaf18e2d6e476ee975702"
+        },
+        {
+          "first": "# Helper",
+          "length": 2359,
+          "sha256": "eede54d775fe69073a0014fab32e5f38d56e7243fdc2dbb72faad7c173d64525"
+        },
+        {
+          "first": "# Helper",
+          "length": 2371,
+          "sha256": "78834951b06371254717c7ee7e30f79fe3c1ffb79cc809c651712f11ff323245"
         }
       ]
     },

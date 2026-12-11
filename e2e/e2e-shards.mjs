@@ -41,7 +41,6 @@ export const E2E_SHARDS = {
     'group-project-scopes.spec.ts',
     'mermaid-preview.spec.ts',
     'navigation.spec.ts',
-    'plugin-isolation-probe.spec.ts',
     'smoke-agent-lifecycle.spec.ts',
     'start-agent.spec.ts',
     'telemetry-export.spec.ts',
@@ -59,6 +58,7 @@ export const E2E_SHARDS = {
     'plugin-multifile.spec.ts',
     'popout-window.spec.ts',
     'smoke-settings-persistence.spec.ts',
+    'plugin-isolation-probe.spec.ts',
   ],
 };
 
@@ -98,8 +98,7 @@ export const ANNEX_SHARDS = {
   ],
   6: [
     'annex-v2/device-list.spec.ts',
-    'annex-v2/dispatcher-lead-approvals.spec.ts',
-    'annex-v2/dispatcher-lead.spec.ts',
+    'annex-v2/dispatcher-remote-approvals.spec.ts',
     'annex-v2/error-handling.spec.ts',
     'annex-v2/network-channel.spec.ts',
     'annex-v2/reverse-chat.spec.ts',

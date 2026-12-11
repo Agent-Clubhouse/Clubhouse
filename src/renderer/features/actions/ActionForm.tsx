@@ -369,7 +369,10 @@ export function ActionForm({ open, action, initial, initialGroupProjectId, onClo
             const fresh = await api.review!();
             if (fresh.lifetime !== latestHost.current?.currentLifetime()) { setError('The host connection changed during review. Read its current state again.'); return; }
             setHostReview({ lifetime: fresh.lifetime, action: action ? fresh.actions.find(a => a.id === action.id) : undefined });
-          } catch (err) { setError(ipcErrorMessage(err)); }
+          } catch (err) {
+            // telemetry-exempt: the host-state review error is shown inline; this step does not apply or run the draft.
+            setError(ipcErrorMessage(err));
+          }
         }}>Review current host state</Button>}
         {hostReview && <div role="dialog" aria-label="Review current host for saved draft">
           <p>Your draft text has been kept. This fresh host read has not changed or run an Action.</p>

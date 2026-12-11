@@ -129,7 +129,7 @@ export function createPluginAPI(ctx: PluginContext, mode?: PluginRenderMode, man
     ),
     sounds: gated(
       true, scopeLabel, 'sounds', 'sounds',
-      ctx.pluginId, manifest, () => createSoundsAPI(ctx),
+      ctx.pluginId, manifest, () => createSoundsAPI(),
     ),
     theme: gated(
       true, scopeLabel, 'theme', 'theme',

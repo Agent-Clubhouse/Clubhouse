@@ -817,7 +817,6 @@ describe('annex-client', () => {
       let releaseReply: unknown = { released: 1, remaining: 0, failed: 0, status: sampleStatus };
       let clearReply: unknown = { cleared: 1, remaining: 0, failed: 0, status: sampleStatus };
       let namespacesReply: unknown = { namespaces: ['core:ipc'], truncated: true };
-      let soundPacksReply: unknown = { packs: [], truncated: true };
       let themeReply: unknown = { settings: { themeId: 'catppuccin-mocha' }, availableThemes: [], revision: 'a'.repeat(64), truncated: true };
 
       await host((route) => {
@@ -827,7 +826,6 @@ describe('annex-client', () => {
         if (route === '/api/v1/app/feedback/held/release') return releaseReply;
         if (route === '/api/v1/app/feedback/held/clear') return clearReply;
         if (route === '/api/v1/app/logging/namespaces') return namespacesReply;
-        if (route === '/api/v1/app/sound-packs') return soundPacksReply;
         if (route === '/api/v1/app/theme') return themeReply;
         return {};
       }, async (asked) => {
@@ -837,7 +835,6 @@ describe('annex-client', () => {
         await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, 'r'.repeat(64))).resolves.toEqual({ released: 1, remaining: 0, failed: 0, status: sampleStatus });
         await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'c'.repeat(64))).resolves.toEqual({ cleared: 1, remaining: 0, failed: 0, status: sampleStatus });
         await expect(annexClient.requestAppLoggingNamespaces(fingerprint)).resolves.toEqual({ namespaces: ['core:ipc'], truncated: true });
-        await expect(annexClient.requestAppSoundPacks(fingerprint)).resolves.toEqual({ packs: [], truncated: true });
         await expect(annexClient.requestAppTheme(fingerprint)).resolves.toEqual({
           settings: { themeId: 'catppuccin-mocha' },
           availableThemes: [],
@@ -851,7 +848,6 @@ describe('annex-client', () => {
           '/api/v1/app/feedback/held/release',
           '/api/v1/app/feedback/held/clear',
           '/api/v1/app/logging/namespaces',
-          '/api/v1/app/sound-packs',
           '/api/v1/app/theme',
         ]);
 
@@ -862,7 +858,7 @@ describe('annex-client', () => {
         await expect(annexClient.requestConnectAppFeedback(fingerprint, 'x'.repeat(257))).rejects.toThrow('Invalid invitation');
         await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, '')).rejects.toThrow('Invalid releaseToken');
         await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'tok\n')).rejects.toThrow('Invalid clearToken');
-        expect(asked).toHaveLength(8);
+        expect(asked).toHaveLength(7);
 
         // Reject malformed host replies
         statusReply = { started: 'yes' };
@@ -877,8 +873,6 @@ describe('annex-client', () => {
         await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'c'.repeat(64))).rejects.toThrow('Invalid feedback clear-held response');
         namespacesReply = { namespaces: ['ok'], truncated: 'yes' };
         await expect(annexClient.requestAppLoggingNamespaces(fingerprint)).rejects.toThrow('Invalid logging namespaces response');
-        soundPacksReply = { packs: 'not-array' };
-        await expect(annexClient.requestAppSoundPacks(fingerprint)).rejects.toThrow('Invalid sound packs response');
         themeReply = { settings: { themeId: 123 }, availableThemes: [], revision: 'a'.repeat(64) };
         await expect(annexClient.requestAppTheme(fingerprint)).rejects.toThrow('Invalid theme response');
       });
@@ -1135,42 +1129,6 @@ describe('annex-client', () => {
       expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader', sender: 'source', receiver: 'recipient', operationId: 'original-operation', requestId: 'original-request' });
       expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
     });
-    it.each(['chat.send', 'agent.start'])('lead outbox posts %s once to its saved epoch without refreshing on refusal', async type => {
-      const refusal = { version: 1, epoch: 'new-epoch', commandId: 'waiting-id', status: 'rejected', error: { code: 'epoch_mismatch' } };
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify(refusal)) });
-      expect(await annexClient.sendLeadOutboxCommand(fingerprint, { type, agentId: 'lead' }, 'waiting-id', 'original-epoch')).toEqual(refusal);
-      expect(annexControl.request).toHaveBeenCalledOnce();
-      const [host, request] = vi.mocked(annexControl.request).mock.calls[0];
-      expect(host).toBe(fingerprint);
-      expect(request).toMatchObject({ method: 'POST', path: '/api/v1/mobile/commands?receiptVersion=1' });
-      expect(JSON.parse(String(request.body))).toEqual({ type, agentId: 'lead', version: 1, epoch: 'original-epoch', commandId: 'waiting-id' });
-    });
-
-    it('lead outbox never replays a POST when its reply is lost', async () => {
-      vi.mocked(annexControl.request).mockRejectedValueOnce(new Error('lost reply'));
-      await expect(annexClient.sendLeadOutboxCommand(fingerprint, { type: 'chat.send', agentId: 'lead' }, 'waiting-id', 'original-epoch')).rejects.toThrow('lost reply');
-      expect(annexControl.request).toHaveBeenCalledOnce();
-    });
-
-    it.each([
-      [200, { version: 1, epoch: 'original-epoch', commandId: 'waiting-id', status: 'completed' }, 'completed'],
-      [202, { version: 1, epoch: 'original-epoch', commandId: 'waiting-id', status: 'pending' }, 'pending'],
-      [200, { version: 1, epoch: 'original-epoch', commandId: 'waiting-id', status: 'failed' }, 'failed'],
-      [409, { version: 1, epoch: 'new-epoch', commandId: 'waiting-id', status: 'rejected', error: { code: 'epoch_mismatch' } }, null],
-      [404, { error: 'receipt_unknown' }, null],
-      [200, { version: 1, epoch: 'original-epoch', commandId: 'different-id', status: 'completed' }, null],
-      [200, { version: 1, epoch: 'new-epoch', commandId: 'waiting-id', status: 'completed' }, null],
-      [200, { version: 2, epoch: 'original-epoch', commandId: 'waiting-id', status: 'completed' }, null],
-    ])('lead receipt lookup stays GET-only for HTTP %s and %j', async (status, receipt, expected) => {
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: status as number, headers: {}, body: Buffer.from(JSON.stringify(receipt)) });
-      const result = await annexClient.readLeadOutboxReceipt(fingerprint, 'original-epoch', 'waiting-id');
-      if (expected === null) expect(result).toBeNull();
-      else expect(result?.status).toBe(expected);
-      expect(annexControl.request).toHaveBeenCalledOnce();
-      expect(vi.mocked(annexControl.request).mock.calls[0][1]).toMatchObject({ method: 'GET', path: '/api/v1/mobile/command-receipt?epoch=original-epoch&commandId=waiting-id' });
-      expect(vi.mocked(annexControl.request).mock.calls[0][1].body).toBeUndefined();
-    });
-
     it('PHONE11 v2 uses the reviewed epoch and original id for exactly one POST even on epoch mismatch', async () => {
       const refusal = { version: 1, epoch: 'replacement', commandId: 'original-id', status: 'rejected', error: { code: 'epoch_mismatch' } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify(refusal)) });
@@ -2816,6 +2774,14 @@ describe('annex-client', () => {
       expect(annexClient.getSatellites()).toHaveLength(0);
     });
 
+    it.each(['99999', '-1', 'none'])('ignores a service whose pairing port %s is outside 1-65535, without dialing it (#4406)', async (pairingPort) => {
+      mockHttpGetIdentity({ fingerprint: 'XX:YY:ZZ:11', alias: 'Remote Mac', icon: 'laptop', color: 'blue', publicKey: 'remote-pub-key' });
+      annexClient.startClient();
+      await bonjourFindCallback!(makeService({ txt: { pairingPort } }));
+      expect(http.get).not.toHaveBeenCalled();
+      expect(annexClient.getDiscoveredServices()).toHaveLength(0);
+    });
+
     it('updates host/port for already-discovered services', async () => {
       mockHttpGetIdentity({
         fingerprint: 'XX:YY:ZZ:11',
@@ -3545,14 +3511,21 @@ describe('annex-client', () => {
     it('stays connected if a satellite can not serve them, and tries on the next snapshot', async () => {
       routes = {};
       await connectedSatellite();
+      const { appLog } = await import('./log-service');
+      vi.mocked(appLog).mockClear();
       send(truncated(5));
       await vi.waitFor(() => expect(requested().length).toBeGreaterThan(0));
-      await new Promise((r) => setTimeout(r, 10));
+      // This warning follows clearing the failed fetch's in-flight state, before it returns.
+      await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith(
+        'core:annex', 'warn', 'Could not fetch canvases a satellite left out of its snapshot', expect.any(Object),
+      ));
+      expect(requested()).toEqual(['/api/v1/mobile/canvas/proj_1']);
       expect(annexClient.getSatellites().find((s) => s.fingerprint === FINGERPRINT)?.state).toBe('connected');
 
       routes = { '/api/v1/mobile/canvas/proj_1': { status: 200, body: { state: STATE } }, '/api/v1/mobile/canvas': { status: 200, body: { state: null } } };
       send(truncated(6));
       await vi.waitFor(() => expect(snapshotEvents().at(-1)?.canvasState).toEqual({ proj_1: STATE }));
+      expect(requested()).toEqual(['/api/v1/mobile/canvas/proj_1', '/api/v1/mobile/canvas/proj_1', '/api/v1/mobile/canvas']);
     });
 
     describe('with a canvas changed after it was known', () => {
@@ -3680,9 +3653,14 @@ describe('annex-client', () => {
       it('tries again on the next snapshot if the fetch fails, one request each time', async () => {
         routes[NEW_ROUTE] = { status: 500, body: {} };
         await fetched();
+        const { appLog } = await import('./log-service');
+        vi.mocked(appLog).mockClear();
         send(withNew(6));
         await vi.waitFor(() => expect(requested()).toEqual([NEW_ROUTE]));
-        await new Promise((r) => setTimeout(r, 10));
+        // The failure warning and finally cleanup finish in the same turn, before a retry can start.
+        await vi.waitFor(() => expect(appLog).toHaveBeenCalledWith(
+          'core:annex', 'warn', 'Could not fetch canvases for a new project on a satellite', expect.any(Object),
+        ));
         expect(requested()).toEqual([NEW_ROUTE]);
 
         routes[NEW_ROUTE] = { status: 200, body: { state: NEW_STATE } };
@@ -4203,6 +4181,60 @@ describe('annex-client', () => {
       expect(!!result).toBe(true);
     });
 
+    it('sendRemoteVoiceFrame preserves playbackDrained: true in the wire envelope only when set (#5281)', async () => {
+      const { WebSocket: WsMock } = await import('ws');
+      const sent: string[] = [];
+
+      mockHttpGetIdentity({
+        fingerprint: 'PP:QQ:RR:SS',
+        alias: 'Paired Mac',
+        icon: 'server',
+        color: 'green',
+        publicKey: 'paired-pub-key',
+      });
+      vi.mocked(annexPeers.getPeer).mockReturnValue({
+        fingerprint: 'PP:QQ:RR:SS',
+        alias: 'Paired Mac',
+        icon: 'server',
+        color: 'green',
+        publicKey: 'paired-pub-key',
+        pairedAt: '2024-01-01',
+        lastSeen: '2024-01-01',
+      });
+      vi.mocked(WsMock).mockImplementation(function (this: Record<string, unknown>) {
+        this.readyState = 1;
+        this.socket = makeMockSocket('PP:QQ:RR:SS');
+        this.on = vi.fn().mockImplementation((event: string, cb: () => void) => {
+          if (event === 'open') setTimeout(cb, 0);
+          return this;
+        });
+        this.send = vi.fn((raw: string) => { sent.push(raw); });
+        this.ping = vi.fn();
+        this.close = vi.fn();
+        this.terminate = vi.fn();
+        this.removeListener = vi.fn();
+        return this;
+      } as never);
+
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
+      annexClient.startClient();
+      await bonjourFindCallback!(makeService());
+      await connected;
+      sent.length = 0;
+
+      const sid = `vb_${'a'.repeat(32)}`;
+      annexClient.sendRemoteVoiceFrame('PP:QQ:RR:SS', { type: 'voice.heartbeat', sessionId: sid, seq: 1 });
+      annexClient.sendRemoteVoiceFrame('PP:QQ:RR:SS', { type: 'voice.heartbeat', sessionId: sid, seq: 2, playbackDrained: true });
+
+      const frames = sent.map((raw) => JSON.parse(raw));
+      expect(frames).toEqual([
+        { type: 'voice.heartbeat', payload: { type: 'voice.heartbeat', sessionId: sid, seq: 1 } },
+        { type: 'voice.heartbeat', payload: { type: 'voice.heartbeat', sessionId: sid, seq: 2, playbackDrained: true } },
+      ]);
+      expect(Object.keys(frames[0].payload).sort()).toEqual(['seq', 'sessionId', 'type']);
+      expect(Object.keys(frames[1].payload).sort()).toEqual(['playbackDrained', 'seq', 'sessionId', 'type']);
+    });
+
     it('adds a traceparent (tc) to agent:spawn and agent:wake only while telemetry is on', async () => {
       const { WebSocket: WsMock } = await import('ws');
       mockHttpGetIdentity({ fingerprint: 'PP:QQ:RR:SS', alias: 'Paired Mac', icon: 'server', color: 'green', publicKey: 'paired-pub-key' });
@@ -4555,18 +4587,15 @@ describe('annex-client', () => {
       vi.useRealTimers();
     }
 
+    /** The bulletin reads use the shared pinned request (#4406): its connection is refused. */
     function mockHttpsGetNetworkError() {
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, _cb: any) => {
-        const req = {
-          on: vi.fn().mockImplementation((event: string, cb: any) => {
-            if (event === 'error') cb(new Error('ECONNREFUSED'));
-            return req;
-          }),
-          setTimeout: vi.fn(),
-          destroy: vi.fn(),
-        };
-        return req as any;
-      });
+      vi.mocked(https.request).mockImplementation(((_url: any, _opts: any, _cb: any) => {
+        const req = Object.assign(new EventEmitter(), {
+          setTimeout: vi.fn(), destroy: vi.fn(), write: vi.fn(),
+          end: () => { queueMicrotask(() => req.emit('error', new Error('ECONNREFUSED'))); },
+        });
+        return req;
+      }) as any);
     }
 
     it('requestFileTree exposes failures instead of empty success', async () => {
@@ -4660,20 +4689,20 @@ describe('annex-client', () => {
     /** Capture the URL the client builds and answer with an empty digest. */
     function captureUrl(): { get: () => string } {
       let captured = '';
-      vi.mocked(https.get).mockImplementation((url: any, _opts: any, cb: any) => {
+      // The digest read uses the shared pinned request (#4406).
+      vi.mocked(https.request).mockImplementation(((url: any, _opts: any, cb: any) => {
         captured = String(url);
-        const res = {
-          statusCode: 200,
-          resume: vi.fn(),
-          on: vi.fn().mockImplementation((event: string, handler: any) => {
-            if (event === 'data') handler(Buffer.from('[]'));
-            if (event === 'end') handler();
-            return res;
-          }),
-        };
-        cb(res);
-        return { on: vi.fn().mockReturnThis(), setTimeout: vi.fn(), destroy: vi.fn() } as any;
-      });
+        const req = Object.assign(new EventEmitter(), {
+          setTimeout: vi.fn(), destroy: vi.fn(), write: vi.fn(),
+          end: () => {
+            const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, resume: vi.fn() });
+            cb(res);
+            res.emit('data', Buffer.from('[]'));
+            res.emit('end');
+          },
+        });
+        return req;
+      }) as any);
       return { get: () => captured };
     }
 
@@ -4876,7 +4905,7 @@ describe('annex-client', () => {
       let timeoutCb: (() => void) | null = null;
       let errorCb: ((err: Error) => void) | null = null;
 
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, _cb: any) => {
+      vi.mocked(https.request).mockImplementation((_url: any, _opts: any, _cb: any) => {
         const req = {
           on: vi.fn().mockImplementation((event: string, cb: any) => {
             if (event === 'timeout') timeoutCb = cb;
@@ -4884,6 +4913,8 @@ describe('annex-client', () => {
             return req;
           }),
           destroy: vi.fn(),
+          write: vi.fn(),
+          end: vi.fn(),
         };
         return req as any;
       });
@@ -4907,7 +4938,7 @@ describe('annex-client', () => {
       let errorCb: ((err: Error) => void) | null = null;
       let timeoutCb: (() => void) | null = null;
 
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, _cb: any) => {
+      vi.mocked(https.request).mockImplementation((_url: any, _opts: any, _cb: any) => {
         const req = {
           on: vi.fn().mockImplementation((event: string, cb: any) => {
             if (event === 'error') errorCb = cb;
@@ -4915,6 +4946,8 @@ describe('annex-client', () => {
             return req;
           }),
           destroy: vi.fn(),
+          write: vi.fn(),
+          end: vi.fn(),
         };
         return req as any;
       });
@@ -5760,6 +5793,23 @@ describe('annex-client', () => {
       expect(annexClient.getSatellite(FP)).toMatchObject({ needsPairing: true, lastError: expect.stringMatching(/no longer paired/) });
     });
 
+    it('notes a 401 refusal on a direct buffer read through the shared request (#4406)', async () => {
+      await discover();
+      sockets[0].handlers.open();
+      vi.mocked(https.request).mockImplementationOnce(((_url: string, _options: unknown, cb: any) => {
+        const req = Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(), write: vi.fn(), end: () => {
+          const res = Object.assign(new EventEmitter(), { statusCode: 401, headers: {} });
+          cb(res);
+          res.emit('data', Buffer.from(JSON.stringify({ error: 'needs_pairing', message: 'x' })));
+          res.emit('end');
+        } });
+        return req;
+      }) as any);
+      await annexClient.requestPtyBufferSnapshot(FP, 'agent-401');
+      expect(https.get).not.toHaveBeenCalled();
+      expect(annexClient.getSatellite(FP)).toMatchObject({ needsPairing: true });
+    });
+
     it('never moves a connected satellite to an address discovery announces', async () => {
       await discover('192.168.1.50');
       sockets[0].handlers.open();
@@ -5781,14 +5831,46 @@ describe('annex-client', () => {
       const fs = await import('fs');
       const path = await import('path');
       const source = fs.readFileSync(path.join(__dirname, 'annex-client.ts'), 'utf8');
-      expect(source).not.toMatch(/rejectUnauthorized:\s*false/);
-      expect(source).not.toMatch(/createTlsClientOptions/);
-      const isComment = (index: number) => /^\s*(\*|\/\/)/.test(source.slice(source.lastIndexOf('\n', index) + 1, index));
-      const calls = [...source.matchAll(/(https\.(get|request)|new WebSocket)\(/g)].filter((m) => !isComment(m.index!));
-      expect(calls.length).toBeGreaterThanOrEqual(8);
+      // The client's transport (#4406): its direct request spreads the route's options, which the client pins.
+      const transport = fs.readFileSync(path.join(__dirname, 'annex-request.ts'), 'utf8');
+      const outboundCalls = (text: string) => {
+        const isComment = (index: number) => /^\s*(\*|\/\/)/.test(text.slice(text.lastIndexOf('\n', index) + 1, index));
+        return [...text.matchAll(/(https\.(get|request)|new WebSocket)\(/g)].filter((m) => !isComment(m.index!));
+      };
+      for (const text of [source, transport]) {
+        expect(text).not.toMatch(/rejectUnauthorized:\s*false/);
+        expect(text).not.toMatch(/createTlsClientOptions/);
+      }
+      // Requests start only in the transport module (#4406; the lint rule bans http(s).get/request here):
+      // no annex-client*.ts file imports http or https except for types.
+      for (const name of fs.readdirSync(__dirname).filter((f) => /^annex-client.*\.ts$/.test(f) && !/\.test\.ts$/.test(f))) {
+        expect(fs.readFileSync(path.join(__dirname, name), 'utf8'), name).not.toMatch(/^import (?!type )[^;]*from ['"](node:)?https?['"]/m);
+      }
+      const calls = outboundCalls(source);
+      // Only the socket is left (#4406): every request is made in annex-request.ts. It is checked below.
+      expect(calls.length).toBeGreaterThanOrEqual(1);
       for (const call of calls) {
         expect(source.slice(Math.max(0, call.index! - 700), call.index! + 200)).toContain('...tlsOptions');
       }
+      const transportCalls = outboundCalls(transport);
+      expect(transportCalls.length).toBeGreaterThanOrEqual(2); // the routed request and the pairing post
+      for (const call of transportCalls) {
+        expect(transport.slice(call.index!, call.index! + 200)).toMatch(/\.\.\.(route\.)?tlsOptions,/);
+      }
+      // The pins handed to requestOverRoute and pinnedPost are checked in annex-client.ts only. A new caller elsewhere needs this check extended to its file.
+      const callers: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const file = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(file);
+          else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && /\b(requestOverRoute|pinnedPost)\(/.test(fs.readFileSync(file, 'utf8'))) callers.push(path.relative(__dirname, file));
+        }
+      };
+      walk(path.join(__dirname, '..'));
+      expect(callers.sort()).toEqual(['annex-client.ts', 'annex-request.ts']);
+      const directRoutes = [...source.matchAll(/via: 'direct', host: [^}]*tlsOptions: ([^,}]+)/g)].map((m) => m[1].trim());
+      expect(directRoutes.length).toBeGreaterThan(0);
+      for (const value of directRoutes) expect(value).toMatch(/^(tlsOptions|pinnedTlsOptionsFor\()/);
       const assignments = [...source.matchAll(/const tlsOptions = ([^;]+);/g)].map((m) => m[1]);
       expect(assignments.length).toBeGreaterThan(0);
       for (const value of assignments) expect(value).toMatch(/^(pinnedTlsOptionsFor|annexTls\.createPinnedTlsClientOptions)\(/);
@@ -6343,7 +6425,7 @@ describe('annex-client', () => {
       const channelMod = await import('./annex-network-channel');
       annexClient.startClient();
       sockets[0].handlers.open();
-      expect(channelMod.connectTo).toHaveBeenCalledWith(FP, '10.0.0.4', 9443, expect.objectContaining({ pinned: true }));
+      expect(channelMod.connectTo).toHaveBeenCalledWith(FP, '10.0.0.4', 9443, expect.objectContaining({ pinned: true }), { keep: true });
       annexClient.disconnect(FP);
       expect(channelMod.closeFor).toHaveBeenCalledWith(FP, 'out');
       annexClient.stopClient();
@@ -6473,54 +6555,6 @@ describe('annex-client', () => {
         return req;
       }) as any);
       annexClient._addConnectedSatelliteForTesting(FP);
-    });
-
-    describe('HOST15 selected-host sound import transport', () => {
-      const input = { packId: 'Human pack', metadata: { name: 'Human pack' }, mode: 'create' as const, expectedRevision: null,
-        files: [{ event: 'notification' as const, extension: '.wav' as const, data: 'aQ==' }] };
-      const admission = () => ({ operation: crypto.randomUUID(), admission: 'a'.repeat(64), expiresAt: Date.now() + 300_000,
-        summary: { ...input, files: [{ event: 'notification', extension: '.wav', bytes: 1 }], bytes: 1, digest: 'b'.repeat(64) } });
-      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
-      it('uses fixed pinned routes and only GET recovery after one admitted submission', async () => {
-        const ticket = admission(), receipt = { operation: ticket.operation, packId: input.packId, state: 'pending' };
-        answers.push({ status: 200, body: { packs: [] } }, { status: 200, body: ticket }, { status: 202, body: receipt }, { status: 200, body: { ...receipt, state: 'completed' } });
-        expect(await annexClient.requestSoundPackImportCatalog(FP)).toEqual({ packs: [] });
-        expect(await annexClient.reviewSoundPackImport(FP, input)).toEqual(ticket);
-        expect(await annexClient.submitSoundPackImport(FP, ticket)).toEqual(receipt);
-        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
-        expect(await annexClient.requestSoundPackImportOutcome(FP, ticket.operation)).toMatchObject({ state: 'completed' });
-        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
-          ['GET', '/api/v1/sound-pack-imports'], ['POST', '/api/v1/sound-pack-imports/reviews'],
-          ['POST', '/api/v1/sound-pack-imports/operations'], ['GET', `/api/v1/sound-pack-imports/operations/${ticket.operation}`],
-        ]);
-      });
-      it('refuses an old-host route without a fallback or admission', async () => {
-        answers.push({ status: 404, body: { private: '/host/private/body' } });
-        await expect(annexClient.reviewSoundPackImport(FP, input)).rejects.toThrow('sound_pack_not_supported_or_outcome_unknown');
-        expect(requests).toHaveLength(1);
-      });
-      it('rejects an invalid status body instead of reporting success or posting again', async () => {
-        const ticket = admission(); answers.push({ status: 200, body: { operation: 'other', packId: input.packId, state: 'completed' } });
-        await expect(annexClient.requestSoundPackImportOutcome(FP, ticket.operation)).rejects.toThrow('sound_pack_invalid_response');
-        expect(requests).toHaveLength(1); expect(requests[0].method).toBe('GET');
-      });
-      it('a replacement connection retires an admitted review before any POST without a renderer refresh', async () => {
-        const ticket = admission(); answers.push({ status: 200, body: ticket });
-        await annexClient.reviewSoundPackImport(FP, input);
-        annexClient._addConnectedSatelliteForTesting(FP);
-        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
-        expect(requests).toHaveLength(1);
-      });
-      it('does not retain a deferred admission after the original pin changes', async () => {
-        let release!: () => void; const ticket = admission();
-        answers.push({ status: 200, body: ticket, hold: done => { release = done; } });
-        const response = annexClient.reviewSoundPackImport(FP, input);
-        const assertion = expect(response).rejects.toThrow();
-        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'replacement' } as never);
-        release(); await assertion;
-        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
-        expect(requests).toHaveLength(1);
-      });
     });
 
     describe('DESK16 selected remote session transport', () => {
@@ -9230,6 +9264,45 @@ describe('annex-client', () => {
       answers.push({ status: 409, body: { error: 'connection_guidance_save_refused', message: 'Invalid JSON in guidance store.' } });
       await expect(annexClient.remoteConnections.saveConnectionGuidance(FP, 'a1', 'a2', { instructions: {}, revision: 'rev-1' }))
         .rejects.toThrow('Invalid JSON in guidance store.');
+    });
+
+    it('passes on a pending switch change as pending, and a refusal’s own words', async () => {
+      const pending = { ok: true, disabledTools: ['post_bulletin'], waitingForHost: true };
+      answers.push({ status: 200, body: pending });
+      expect(await annexClient.remoteConnections.setDisabledTools(FP, 'a1', 'gp-1', [], { turnOn: ['post_bulletin'] })).toEqual(pending);
+      answers.push({ status: 409, body: { error: 'set_disabled_tools_unconfirmed', message: 'The host may have applied this change.', disabledTools: ['post_bulletin'] } });
+      await expect(annexClient.remoteConnections.setDisabledTools(FP, 'a1', 'gp-1', [])).rejects.toThrow('The host may have applied this change.');
+    });
+
+    it('doesn’t read a code it doesn’t know as a refusal, or pass on its words', async () => {
+      answers.push({ status: 409, body: { error: 'something_newer', message: 'Refused by /Users/someone', operationId: 'op-2', disabledTools: ['clear_topic'], keptOff: [] } });
+      await expect(annexClient.remoteConnections.setDisabledTools(FP, 'a1', 'gp-1', [])).rejects.toMatchObject({
+        outcome: 'unknown', message: 'It isn’t known whether the switches changed. Check them on the other computer before making a new change.',
+        details: { code: 'something_newer', operationId: 'op-2', disabledTools: ['clear_topic'], keptOff: [] },
+      });
+    });
+
+    // The same 409 means three different things; a status alone says none of them.
+    it.each([
+      ['unknown', 409, { error: 'set_disabled_tools_unconfirmed', operationId: 'op-1' }, 'set_disabled_tools_unconfirmed'],
+      ['refused', 409, { error: 'set_disabled_tools_refused', keptOff: ['clear_topic'] }, 'set_disabled_tools_refused'],
+      ['unchanged', 409, { error: 'set_disabled_tools_enable_unavailable' }, 'set_disabled_tools_enable_unavailable'],
+      ['unchanged', 403, { error: 'authorization_revoked' }, 'authorization_revoked'],
+      ['unchanged', 401, { error: 'unauthorized' }, 'unauthorized'],
+      ['unchanged', 403, {}, undefined],
+      ['unknown', 409, { error: 'connections_committed_connection_changed', committed: true }, 'connections_committed_connection_changed'],
+      ['unknown', 500, { error: 'internal' }, 'internal'],
+      ['unknown', 409, {}, undefined],
+      ['unknown', 200, { ok: false }, undefined],
+      ['unknown', 200, { ok: true, disabledTools: 'all' }, undefined],
+    ])('reads a switch change as %s from a %i answering %o', async (outcome, status, body, code) => {
+      answers.push({ status, body });
+      const sent = requests.length;
+      await expect(annexClient.remoteConnections.setDisabledTools(FP, 'a1', 'gp-1', [])).rejects.toMatchObject({
+        name: 'SetDisabledToolsError', outcome, details: code ? { code } : {},
+      });
+      // Never sent again.
+      expect(requests.length).toBe(sent + 1);
     });
 
     it('adds card connections, makes two-way, sets disabled tools/wake and removes connection sources over Annex (#4664)', async () => {

@@ -77,8 +77,8 @@ describe('the ring (the cosmic indicator, #5173)', () => {
     // Hidden from assistive tech: the screen owns the call's announcements.
     expect(ring()).toHaveAttribute('aria-hidden', 'true');
     expect(within(ring()).getByRole('status', { hidden: true })).toHaveTextContent('Voice call: listening');
-    // Desktop size: it may grow to 22rem and shrinks with the window.
-    expect(ring()).toHaveClass('w-full', 'max-w-[22rem]');
+    // Desktop stage: full call-pane width, transparent, height clamped to the viewport.
+    expect(ring()).toHaveClass('w-full', 'h-[clamp(13rem,42vh,25rem)]');
   });
 
   it('follows the remote voice, read only through an analyser connected to nothing else', () => {
@@ -115,9 +115,9 @@ describe('the ring (the cosmic indicator, #5173)', () => {
     expect(indicator()).toHaveAttribute('data-muted', 'true');
   });
 
-  it('is idle while connecting', () => {
+  it('gathers dust while connecting', () => {
     show({ status: 'connecting' });
-    expect(indicator()).toHaveAttribute('data-state', 'idle');
+    expect(indicator()).toHaveAttribute('data-state', 'connecting');
   });
 
   it('shows no mute after the call ended', () => {
@@ -290,5 +290,111 @@ describe('the call state and controls', () => {
     const lines = log.querySelectorAll('li');
     expect(lines[0]).toHaveTextContent('YouWhat is running?');
     expect(lines[1]).toHaveTextContent('DispatcherTwo helpers.');
+  });
+
+  const MARKED = 'The **bold** and *soft* part:\n\n- first `one`\n- second\n\n```\nnpm test\n```';
+
+  it.each(['voice', 'dispatcher'] as const)('shows a %s line with its markdown formatted, not as asterisks', (speaker) => {
+    show({ transcript: [{ id: 'a', speaker, text: MARKED }] }, fakeMeter().deps);
+    const line = screen.getByRole('log').querySelector(':scope > li')!;
+    expect(line.querySelector('strong')).toHaveTextContent('bold');
+    expect(line.querySelector('em')).toHaveTextContent('soft');
+    expect([...line.querySelectorAll('ul li')].map((li) => li.textContent?.trim())).toEqual(['first one', 'second']);
+    expect(line.querySelector('li code')).toHaveTextContent('one');
+    expect(line.querySelector('pre code')).toHaveTextContent('npm test');
+    expect(line.textContent).not.toContain('*');
+    expect(line.textContent).not.toContain('`');
+  });
+
+  it('never makes a link, an image or HTML out of a line: only words', () => {
+    show({
+      transcript: [{
+        id: 'a', speaker: 'dispatcher',
+        text: 'See [the run](https://example.com/run), <https://example.com/auto> and www.example.com.\n\n![a chart](https://example.com/c.png)\n\n'
+          + '<img src="https://example.com/x.png" onerror="window.pwned=1"> <a href="file:///etc/hosts">open</a>\n\n<div class="fixed inset-0">cover</div>',
+      }],
+    }, fakeMeter().deps);
+    const log = screen.getByRole('log');
+    expect(log.querySelectorAll('a, img, svg, input, button, iframe, [href], [src], .fixed, [class*="inset"]')).toHaveLength(0);
+    expect(log).toHaveTextContent('See the run, https://example.com/auto and www.example.com.');
+    expect(log).toHaveTextContent('a chart');
+    // Written HTML shows as the characters it is.
+    expect(log).toHaveTextContent('<div class="fixed inset-0">cover</div>');
+  });
+
+  it("leaves the person's own words as said", () => {
+    show({ transcript: [{ id: 'a', speaker: 'person', text: 'two ** three' }] }, fakeMeter().deps);
+    expect(screen.getByRole('log')).toHaveTextContent('two ** three');
+  });
+
+  it('bounds the transcript scroller and follows new text until the person scrolls up, resuming at the bottom', () => {
+    const base = {
+      status: 'active' as const, agent: AGENT, name: 'Dispatcher', remote: REMOTE, reducedMotion: false,
+      levelDeps: fakeMeter().deps, onHangUp: vi.fn(), onHide: vi.fn(), onClose: vi.fn(),
+    };
+    const renderLines = (lines: Array<{ id: string; speaker: 'person' | 'dispatcher'; text: string }>) => (
+      <VoiceCallOverlay {...base} transcript={lines} />
+    );
+    const { rerender } = render(renderLines([{ id: 'a', speaker: 'person', text: 'one' }]));
+    const log = screen.getByRole('log');
+    // Tie the follow ref to the actual bounded scroller so the outer body doesn't steal scroll.
+    expect(log).toHaveClass('flex-1', 'min-h-0', 'overflow-y-auto');
+    expect(log.parentElement).toHaveClass('flex-1', 'overflow-hidden', 'flex', 'flex-col');
+
+    let height = 400;
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => height });
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 100 });
+    // Follows as the last line grows and as new lines arrive.
+    rerender(renderLines([{ id: 'a', speaker: 'person', text: 'one two' }]));
+    expect(log.scrollTop).toBe(400);
+    height = 500;
+    rerender(renderLines([
+      { id: 'a', speaker: 'person', text: 'one two' },
+      { id: 'b', speaker: 'dispatcher', text: 'three' },
+    ]));
+    expect(log.scrollTop).toBe(500);
+    // Stops following when the person scrolls up.
+    log.scrollTop = 50;
+    fireEvent.scroll(log);
+    height = 600;
+    rerender(renderLines([
+      { id: 'a', speaker: 'person', text: 'one two' },
+      { id: 'b', speaker: 'dispatcher', text: 'three four' },
+    ]));
+    expect(log.scrollTop).toBe(50);
+    // Resumes following once scrolled back to the bottom (within slack).
+    log.scrollTop = 485;
+    fireEvent.scroll(log);
+    height = 700;
+    rerender(renderLines([
+      { id: 'a', speaker: 'person', text: 'one two' },
+      { id: 'b', speaker: 'dispatcher', text: 'three four' },
+      { id: 'c', speaker: 'person', text: 'five' },
+    ]));
+    expect(log.scrollTop).toBe(700);
+  });
+});
+
+describe('getting ready (#5302)', () => {
+  it('says so while the voice has not spoken, calmly under Reduce Motion, and then says On call', () => {
+    const view = show({ gettingReady: true });
+    expect(screen.getByTestId('voice-call-status')).toHaveTextContent('Getting ready');
+    expect(screen.getByTestId('voice-call-status')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('voice-call-getting-ready-dot').className).toContain('animate-pulse');
+    view.rerender(<VoiceCallOverlay status="active" agent={AGENT} name="Dispatcher" remote={REMOTE} transcript={[]} reducedMotion gettingReady onHangUp={vi.fn()} onHide={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId('voice-call-getting-ready-dot').className).not.toContain('animate-pulse');
+    view.rerender(<VoiceCallOverlay status="active" agent={AGENT} name="Dispatcher" remote={REMOTE} transcript={[]} reducedMotion={false} onHangUp={vi.fn()} onHide={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId('voice-call-status')).toHaveTextContent('On call');
+    expect(screen.queryByTestId('voice-call-getting-ready-dot')).toBeNull();
+  });
+
+  it('offers the ready sound as a switch', () => {
+    const onToggleChime = vi.fn();
+    show({ chime: true, onToggleChime });
+    const toggle = screen.getByTestId('voice-call-chime');
+    expect(toggle).toHaveTextContent('Ready sound on');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(toggle);
+    expect(onToggleChime).toHaveBeenCalledTimes(1);
   });
 });

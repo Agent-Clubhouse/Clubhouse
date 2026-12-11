@@ -53,8 +53,6 @@ const NOT_SETTINGS = new Set([
   'helper-model-catalogs.json',
   // Import previews and per-operation progress/recovery receipts are lifecycle history, not user settings.
   'project-imports.json',
-  // Messages waiting for an offline lead Dispatcher (#3353): chat content in transit, not settings.
-  'dispatcher-lead-outbox.json',
   // How far the welcome tour got (#2814): the tour's own place, never a setting.
   'welcome-tour.json',
   // Recent plan-limit readings for the Usage page's projection (#4788): measurements, not choices.

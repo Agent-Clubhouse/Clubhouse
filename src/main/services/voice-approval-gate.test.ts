@@ -7,7 +7,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { unsafeNames, safeNames, dispatcher } = vi.hoisted(() => ({
+const { unsafeNames, safeNames, dispatcher, savedFlags } = vi.hoisted(() => ({
+  savedFlags: { voiceDispatcher: true, voiceSpokenApprovals: true } as Record<string, boolean>,
   dispatcher: { name: 'Navi' },
   safeNames: ['Pip2', 'I2', 'my2', '123', "O'Brien", 'Piper', 'Myra', 'Usher', 'PipPrimeX', 'Robot', 'Vincent'],
   unsafeNames: [
@@ -50,12 +51,13 @@ vi.mock('./app-event-sources', () => ({
 vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => 'chat', getDispatcherAgentId: () => 'controller', dispatcherDisplayName: () => dispatcher.name,
 }));
-vi.mock('./experimental-settings', () => ({ getSettings: () => ({ voiceDispatcher: true }) }));
+vi.mock('./experimental-settings', () => ({ getSettings: () => ({ ...savedFlags }), isGraduatedFeatureOn: (key: string) => key === 'voiceDispatcher' }));
 
 import type { PermissionOption } from '../../shared/chat';
 import type { PendingPermissionRequest } from './agent-runtime/chat-runtime';
 import {
-  listVoiceApprovals, voiceApprovalKind, voiceApprovalQuestion, voiceCanApprove, voiceIneligibility, voiceUtteranceForLog,
+  _resetVoiceApprovalCallsForTesting, approveByVoice, listVoiceApprovals, listVoiceTapNotices, openVoiceApprovalCall,
+  voiceApprovalKind, voiceApprovalQuestion, voiceCanApprove, voiceIneligibility, voiceUtteranceForLog,
 } from './voice-approval-gate';
 
 const ALLOW_ONCE: PermissionOption = { optionId: 'allow', kind: 'allow_once', label: 'Allow' };
@@ -265,6 +267,50 @@ describe('with no live call', () => {
   it('lists nothing and can approve nothing', () => {
     expect(listVoiceApprovals()).toEqual([]);
     expect(voiceCanApprove('chat', 'r1')).toBe(false);
+  });
+});
+
+describe('Spoken approvals is its own opt-in, checked at the gate itself', () => {
+  afterEach(() => {
+    savedFlags.voiceSpokenApprovals = true;
+    savedFlags.voiceDispatcher = true;
+    _resetVoiceApprovalCallsForTesting();
+  });
+  const binding = { agentId: 'chat', requestId: 'r1', fingerprint: 'f'.repeat(64) };
+  const evidence = { utterance: 'yes', askedAt: 1, questionSpokenEndAt: 2 };
+
+  it.each([
+    ['missing (the default)', undefined],
+    ['saved false', false],
+  ])('with it %s, an open call lists nothing and approveByVoice refuses when called directly', async (_name, value) => {
+    if (value === undefined) delete savedFlags.voiceSpokenApprovals; else savedFlags.voiceSpokenApprovals = value;
+    const call = openVoiceApprovalCall('session-1');
+    expect(listVoiceApprovals()).toEqual([]);
+    expect(listVoiceTapNotices()).toEqual([]);
+    expect(voiceCanApprove('chat', 'r1')).toBe(false);
+    await expect(approveByVoice(call, binding, evidence)).resolves.toBe('off');
+    call.close();
+  });
+
+  it('Voice on is not enough: only a saved true turns it on', async () => {
+    savedFlags.voiceDispatcher = true;
+    savedFlags.voiceSpokenApprovals = false;
+    const call = openVoiceApprovalCall('session-2');
+    await expect(approveByVoice(call, binding, evidence)).resolves.toBe('off');
+    call.close();
+  });
+
+  it('with it on but Voice off, it still refuses', async () => {
+    savedFlags.voiceDispatcher = false;
+    const call = openVoiceApprovalCall('session-3');
+    await expect(approveByVoice(call, binding, evidence)).resolves.toBe('off');
+    call.close();
+  });
+
+  it('with it on and Voice on, an open call gets past the opt-in (nothing pending here, so stale)', async () => {
+    const call = openVoiceApprovalCall('session-4');
+    await expect(approveByVoice(call, binding, evidence)).resolves.toBe('stale');
+    call.close();
   });
 });
 

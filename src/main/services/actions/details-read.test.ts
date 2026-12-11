@@ -7,6 +7,7 @@ import type { Action, ActionRun } from '../../../shared/actions';
 import { ActionsEngine } from './engine';
 import { createRunHistory } from './actions-store';
 import { resetAllSettingsStoresForTests } from '../settings-store';
+import { isRemoteAgentDetails, REMOTE_DETAILS_CARD_IDS, type RemoteAgentDetails } from '../../../shared/remote-agent-details';
 import { projectActionDetails } from './details-read';
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: async (_kind: string, work: () => Promise<void>) => work() } }));
@@ -56,4 +57,52 @@ it('withholds invalid Date-domain run times while retaining the recorded outcome
   const engine = { list: () => [action('mine', 'selected')], lastRunForDisplay: () => ({ outcome: 'done' as const, startedAt: Number.MAX_SAFE_INTEGER }) };
   const result = projectActionDetails(engine, 'selected', 'p', false, names);
   expect(result.rows[0].action?.lastRun).toEqual({ outcome: 'done' });
+});
+
+it('omits structured uncertain lastRun on Details wire (desktop & phone) while putting Delivery unknown in plain row text (#5187)', () => {
+  // Literal 7-outcome list shipped in older desktop & mobile clients (never imports live ACTION_OUTCOMES).
+  const LEGACY_OUTCOMES: readonly string[] = ['running', 'done', 'failed', 'cancelled', 'skipped', 'throttled', 'expired'];
+  const acceptsLegacyDetails = (payload: RemoteAgentDetails): boolean => isRemoteAgentDetails(payload, 'selected')
+    && payload.cards.every((c) => c.rows.every((r) => r.action?.lastRun === undefined || LEGACY_OUTCOMES.includes(r.action.lastRun.outcome)));
+
+  const wrapDetails = (projected: ReturnType<typeof projectActionDetails>): RemoteAgentDetails => ({
+    version: 1,
+    agentId: 'selected',
+    readOnly: true,
+    readAt: at,
+    providerId: 'claude-code',
+    running: false,
+    status: 'sleeping',
+    spawnedAt: null,
+    sessionId: null,
+    nativeSessionId: null,
+    settings: null,
+    cards: REMOTE_DETAILS_CARD_IDS.map((id) => (id === 'actions'
+      ? { id, title: 'Actions', state: 'ok' as const, observedAt: at, ...projected }
+      : { id, title: id, state: 'ok' as const, summary: '', rows: [], notes: [], omitted: 0, observedAt: at })),
+  });
+
+  const engine = {
+    list: () => [action('mine', 'selected'), action('disp-mine', 'selected', { kind: 'dispatcher' })],
+    lastRunForDisplay: () => ({ outcome: 'uncertain' as const, startedAt: at }),
+  };
+  // Desktop, phone (shares GET /api/v1/agents/:id/details), and Dispatcher Details all read through projectActionDetails.
+  for (const dispatcher of [false, true]) {
+    const result = projectActionDetails(engine, 'selected', 'p', dispatcher, names);
+    expect(result.rows.length).toBeGreaterThan(0);
+    for (const r of result.rows) {
+      expect(r.value).toContain('Delivery unknown');
+      expect(r.value).not.toContain('uncertain');
+      expect(r.action?.lastRun).toBeUndefined();
+    }
+    const payload = wrapDetails(result);
+    expect(isRemoteAgentDetails(payload, 'selected')).toBe(true);
+    expect(acceptsLegacyDetails(payload)).toBe(true);
+  }
+
+  // Prove the literal legacy validator would reject structured 'uncertain' if it were emitted.
+  const injected = wrapDetails(projectActionDetails(engine, 'selected', 'p', false, names));
+  injected.cards.find((c) => c.id === 'actions')!.rows[0].action!.lastRun = { outcome: 'uncertain', startedAt: at };
+  expect(isRemoteAgentDetails(injected, 'selected')).toBe(true);
+  expect(acceptsLegacyDetails(injected)).toBe(false);
 });

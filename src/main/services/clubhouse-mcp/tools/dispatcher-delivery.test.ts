@@ -268,6 +268,19 @@ describe('messages to the Dispatcher (#3037)', () => {
     expect(system.spawnAgent).toHaveBeenCalledTimes(2);
   });
 
+  it('a settings change never starts an asleep controller (#5660)', async () => {
+    const req = { callerId: 'disp', targetId: 'disp', targetName: 'Dispatcher' };
+    for (const chat of [false, true]) {
+      mocks.chatMode = chat;
+      expect((await wakeDispatcher(req, { refreshRuntime: true })).isError).toBeFalsy();
+    }
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+    expect(system.killAgent).not.toHaveBeenCalled();
+    // Real demand still wakes it.
+    await wakeDispatcher(req);
+    expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+  });
+
   it('does not restart a controller that has accepted work when Chat changes', async () => {
     const registration = { projectPath: DISPATCHER_PATH, orchestrator: 'claude-code', runtime: 'pty' };
     mocks.registryGet.mockImplementation(() => running ? registration : undefined);

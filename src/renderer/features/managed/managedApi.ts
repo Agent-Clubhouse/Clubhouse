@@ -15,6 +15,7 @@ import type {
   ManagedTemplate,
   ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
+import { onManagedStatusChanged, readManagedStatus } from './managedStatusBatch';
 
 const MESSAGES: Record<ManagedErrorCode, string> = {
   not_found: 'It no longer exists. Reload and try again.',
@@ -29,6 +30,7 @@ const MESSAGES: Record<ManagedErrorCode, string> = {
 };
 
 export class ManagedUiError extends Error {
+  readonly telemetryName = 'ManagedUiError';
   constructor(readonly code: ManagedErrorCode, message: string) {
     super(message);
   }
@@ -51,13 +53,14 @@ export function errorText(err: unknown): string {
 }
 
 export const managed = () => window.clubhouse.managed;
+const onManagedChanged = (reload: () => void) => managed().onChanged(reload);
 
 /**
  * Refetch on mount and whenever main broadcasts a managed change. Disabled
  * (an unmanaged row, ids not known yet), it loads nothing and
  * doesn't listen, so a list of agent rows adds no listeners.
  */
-function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true): { value: T | null; error: string | null; reload: () => void } {
+function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true, subscribe = onManagedChanged): { value: T | null; error: string | null; reload: () => void } {
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
@@ -73,7 +76,7 @@ function useLive<T>(load: () => Promise<T>, deps: unknown[], enabled = true): { 
     setError(null);
     if (!enabled) return;
     run();
-    const off = managed().onChanged(run);
+    const off = subscribe(run);
     return () => { seq.current++; off(); };
   }, [run, enabled]);
   return { value, error, reload: run };
@@ -108,9 +111,10 @@ export function useManagedPersonaCopies(projectPath: string | undefined, agentId
 /** A mounted card can refetch after startup, whose delivery event precedes the running runtime. */
 export function useManagedStatus(projectPath: string | undefined, agentId: string | undefined, running?: boolean) {
   return useLive<ManagedAgentStatus | null>(
-    () => (projectPath && agentId ? unwrap(managed().status(projectPath, agentId)) : Promise.resolve(null)),
+    () => (projectPath && agentId ? unwrap(readManagedStatus(projectPath, agentId)) : Promise.resolve(null)),
     [projectPath, agentId, running],
     !!projectPath && !!agentId,
+    onManagedStatusChanged,
   );
 }
 
@@ -132,6 +136,7 @@ export const WILDCARDS: Array<{ token: string; describe: string }> = [
   { token: '@@AgentName', describe: 'agent name' },
   { token: '@@Path', describe: 'its folder' },
   { token: '@@StandbyBranch', describe: 'its branch' },
+  { token: '@@ScratchPath', describe: 'its temporary worktree folder' },
 ];
 
 export function partKindLabel(kind: ManagedPartKind, plural = false): string {

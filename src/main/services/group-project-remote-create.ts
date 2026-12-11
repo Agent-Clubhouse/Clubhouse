@@ -20,7 +20,7 @@ import { authorizeRemoteGrant } from './remote-grant-approval';
 import { REMOTE_CREATE_TOOL, type RemoteCreateReview } from '../../shared/grant-requests';
 import { createHash, randomUUID } from 'crypto';
 import {
-  GROUP_PROJECT_CREATE_CAPABILITIES_PATH, GROUP_PROJECT_CREATE_PATH, GROUP_PROJECT_REMOTE_CREATE_VERSION,
+  GROUP_PROJECT_CREATE_CAPABILITIES_PATH, GROUP_PROJECT_CREATE_PATH, GROUP_PROJECT_MEMBER_TOOLS_VERSION, GROUP_PROJECT_REMOTE_CREATE_VERSION, GROUP_PROJECT_DEFAULT_TOOLS_VERSION,
   readRemoteCreateAnswer, readRemoteCreateRequest, supportsRemoteCreate,
   type RemoteCreateAnswer, type RemoteCreateCapabilities, type RemoteCreateRequest, type RemoteCreateAuthor,
 } from '../../shared/group-project-network';
@@ -270,7 +270,8 @@ class GroupProjectRemoteCreate {
   }
 
   capabilities(): RemoteCreateCapabilities {
-    return { v: 1, remoteCreate: GROUP_PROJECT_REMOTE_CREATE_VERSION };
+    // Also how a copy learns this computer takes per-tool changes, for members and for defaults.
+    return { v: 1, remoteCreate: GROUP_PROJECT_REMOTE_CREATE_VERSION, memberTools: GROUP_PROJECT_MEMBER_TOOLS_VERSION, defaultTools: GROUP_PROJECT_DEFAULT_TOOLS_VERSION };
   }
 
   private async answer(machine: string, request: RemoteCreateRequest): Promise<RemoteCreateAnswer> {

@@ -17,8 +17,7 @@ export function readWatchResponse(method: 'GET' | 'POST' | 'DELETE', status: num
   }
   throw new RemoteWatchClientError('watch_unavailable');
 }
-const watchFailure = (error: unknown): WatchFailure => error instanceof RemoteWatchClientError ? error.code
-  : error instanceof Error && error.message === 'watch_not_supported' ? 'watch_not_supported' : 'watch_unavailable';
+const watchFailure = (error: unknown): WatchFailure => error instanceof RemoteWatchClientError ? error.code : 'watch_unavailable';
 export interface WatchClientPort {
   capture(host: string): { token: string; via: 'direct' | 'reverse'; current(): boolean; onRetired(listener: () => void): () => void };
   request(host: string, method: 'GET' | 'POST' | 'DELETE', path: string, body: unknown, headers: Record<string, string>, signal: AbortSignal, via: 'direct' | 'reverse'): Promise<unknown>;

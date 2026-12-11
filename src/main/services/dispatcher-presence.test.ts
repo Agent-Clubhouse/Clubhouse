@@ -173,5 +173,5 @@ describe('remote Dispatcher presence (#3349)', () => {
       });
       off();
     } finally { stopRouter(); }
-  }, 15_000);
+  });
 });

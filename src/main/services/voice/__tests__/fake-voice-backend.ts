@@ -24,10 +24,14 @@ export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
   delegationInstruction: 'When they ask about their work, hand the request to Clubhouse and read back what it answers.',
   supportsAnnounce: false,
   supportsCancelSpeech: false,
+  supportsVoiceApprovals: true,
 });
 
 /** The same test backend, able to speak with no delegation open. */
 export const FAKE_ANNOUNCING_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsAnnounce: true });
+
+/** The same test backend, able to trigger a one-shot opening prompt after attach. */
+export const FAKE_OPENING_PROMPT_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsOpeningPrompt: true });
 
 /** The same test backend, able to stop mid-sentence. */
 export const FAKE_CANCELLING_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsCancelSpeech: true });
@@ -36,6 +40,9 @@ export class FakeVoiceSession implements VoiceBackendSession {
   readonly answers: Array<{ delegationId: string; text: string; kind: VoiceAnswerKind }> = [];
   /** What was said with no delegation open (announce), in order. */
   readonly announced: string[] = [];
+  /** One-shot opening prompts sent right after attach (promptStart), in order. */
+  readonly startPrompts: string[] = [];
+  private startPrompted = false;
   isClosed = false;
   closeCalls = 0;
   /** Times cancelSpeech was called. */
@@ -72,10 +79,27 @@ export class FakeVoiceSession implements VoiceBackendSession {
     this.announced.push(text);
   }
 
+  /** Present on every test session; used only when the backend info enables supportsOpeningPrompt. */
+  promptStart(instruction: string): void {
+    if (this.startPrompted || this.isClosed) return;
+    this.startPrompted = true;
+    this.startPrompts.push(instruction);
+  }
+
   /** Present on every test session; the bridge uses it only when told the backend supports it. */
   cancelSpeech(): void {
     if (this.isClosed) throw new Error('This test voice session has ended.');
     this.cancelled++;
+  }
+
+  /** Phase 3 (#5640): what was relayed to this session as background, as sent. */
+  readonly relayed: string[] = [];
+
+  /** Present on every test session: the other Dispatcher's fenced words (group relay). */
+  relayContext(text: string): boolean {
+    if (this.isClosed) return false;
+    this.relayed.push(text);
+    return true;
   }
 
   async close(): Promise<VoiceBackendClosed> {
@@ -109,6 +133,7 @@ export class FakeVoiceSession implements VoiceBackendSession {
 /** A backend whose create() is `create`, by default a new FakeVoiceSession each time. */
 export function fakeVoiceBackend(
   create: (media: VoiceMediaOffer, settings: VoiceSessionSettings) => Promise<VoiceBackendSession> = async () => new FakeVoiceSession(),
+  info: VoiceBackendInfo = FAKE_VOICE_INFO,
 ): VoiceBackend {
-  return { info: FAKE_VOICE_INFO, create };
+  return { info, create };
 }

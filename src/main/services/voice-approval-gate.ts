@@ -1,5 +1,6 @@
 /**
- * Voice approvals on a live call (experimental, behind voiceDispatcher).
+ * Voice approvals on a live call, behind voiceDispatcher and its own opt-in,
+ * Spoken approvals (voiceSpokenApprovals, off unless saved true).
  *
  * The one place a voice call can allow anything. Only the voice consent
  * arbiter (voice/consent-arbiter.ts) imports this module, and it calls
@@ -31,17 +32,21 @@ import type { PermissionOption } from '../../shared/chat';
 import { getAgentRuntime, listChatRuntimes } from './agent-runtime';
 import { ChatAgentRuntime, type PendingPermissionRequest } from './agent-runtime/chat-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
-import { knownAgent } from './app-event-sources';
-import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherChatAgentId } from './dispatcher/dispatcher-service';
 import { getSettings as getExperimentalSettings } from './experimental-settings';
+import { isGraduatedFlagOn } from '../../shared/graduated-flags';
+import { VOICE_DISPATCHER_FLAG, VOICE_SPOKEN_APPROVALS_FLAG } from '../../shared/voice';
 import { appLog } from './log-service';
 import { redactLiveText } from './voice/live-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { onGrantRequestsChanged } from './grant-requests';
+import { onChange } from './annex-permission-queue';
+import { onDisposeRequestsChanged } from './helper-dispose-requests';
+import { onStartRequestsChanged } from './helper-start-requests';
+import { CLAUDE_EDIT_TOOLS, SPOKEN_DETAIL_MAX, agentLabel, agentRoots, listPersonAsks } from './person-asks';
 
 const NS = 'voice:approve';
 /** The logged utterance is cut to this many characters. */
 export const VOICE_APPROVAL_UTTERANCE_MAX = 120;
-const SPOKEN_DETAIL_MAX = 80;
 
 /** One request voice may ask about. */
 export interface VoiceApprovalItem {
@@ -76,7 +81,6 @@ export type VoiceApprovalOutcome = 'approved' | 'stale' | 'off';
  * is tap-only.
  */
 export type VoiceApprovalKind = 'command' | 'edit';
-const CLAUDE_EDIT_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 /** Characters a spoken line can't carry faithfully (or that widen what a command reaches). A command with any of them is tap-only. */
 const UNSPEAKABLE = /[`*_|<>{}[\]\r\n\\$;&~]/;
 /** Printable ASCII only: a homoglyph, zero-width, bidi or Unicode space makes a command tap-only. */
@@ -240,13 +244,6 @@ export function voiceApprovalFingerprint(agentId: string, r: PendingPermissionRe
   })).digest('hex');
 }
 
-/** Short, speakable, scrubbed. */
-function spokenDetail(text: string): string | null {
-  const plain = redactSecretValues(text).replace(/[`*_|<>{}[\]]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!plain || plain.length > SPOKEN_DETAIL_MAX) return null;
-  return plain;
-}
-
 function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
@@ -259,73 +256,32 @@ function actionOf(r: PendingPermissionRequest, roots: readonly string[]): string
   return `${r.toolName === 'Write' ? 'write' : 'edit'} ${shape.spoken ?? 'a file'}`;
 }
 
-/** The asking agent's own directories: its worktree and its project. */
-function agentRoots(agentId: string): string[] {
-  const known = knownAgent(agentId);
-  return [known?.worktreePath, known?.targetProjectPath, known?.projectPath].filter((p): p is string => typeof p === 'string' && p.length > 0);
-}
-
-/** Letters, digits, spaces and apostrophes only: anything else in a name is not said. */
-const SPOKEN_NAME = /^[A-Za-z0-9 ']+$/;
-const SPOKEN_NAME_MAX = 32;
-/** Words that would confuse an agent's name with the speaker or an agent role. */
-const SELF_LIKE_WORDS: ReadonlySet<string> = new Set(['i', 'me', 'my', 'mine', 'myself', 'we', 'us', 'our', 'helper', 'dispatcher']);
-
-/** An agent's name as it can be said; null when it can't be said as it is or reads like the voice itself. */
-function spokenName(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const name = raw.replace(/\s+/g, ' ').trim();
-  if (!name || name.length > SPOKEN_NAME_MAX || !SPOKEN_NAME.test(name)) return null;
-  const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  if (words.length === 0) return null;
-  const normalizedWords = name.toLowerCase().split(/\s+/).map((word) => word.replace(/[^a-z0-9]/g, ''));
-  if ([...words, ...normalizedWords].some((word) => SELF_LIKE_WORDS.has(word))) return null;
-  const dispatcherWords = dispatcherDisplayName().toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  const nameKey = words.join('');
-  const dispatcherKey = dispatcherWords.join('');
-  // Conservatively omit any name containing the voice's identity, even with punctuation or added words.
-  if ((dispatcherKey && nameKey.includes(dispatcherKey)) || dispatcherWords.some((word) => word.length >= 3 && nameKey.includes(word))) return null;
-  if (redactSecretValues(name) !== name) return null;
-  return name;
-}
-
-interface AgentLabel {
-  /** Set only when the asking id is the Dispatcher itself. */
-  self: boolean;
-  who: string;
-  project?: string;
-}
-
-function agentLabel(agentId: string): AgentLabel {
-  const chatId = getDispatcherChatAgentId();
-  const controllerId = getDispatcherAgentId();
-  const isDispatcher = (id: string | undefined): boolean => !!id && (id === chatId || id === controllerId);
-  // The voice is the Dispatcher: its own requests, and its helpers', are said in the first person.
-  // That wording comes only from these id checks, never from a name.
-  if (isDispatcher(agentId)) return { self: true, who: 'I' };
-  const known = knownAgent(agentId);
-  const name = spokenName(known?.name);
-  const parentId = known?.parentAgentId;
-  let who = name ?? 'An agent';
-  if (parentId && isDispatcher(parentId)) {
-    who = name ? `My helper ${name}` : 'One of my helpers';
-  } else if (parentId) {
-    const parent = spokenName(knownAgent(parentId)?.name);
-    if (parent) who = name ? `${parent}'s helper ${name}` : `A helper of ${parent}`;
-  }
-  const projectPath = known?.targetProjectPath ?? (known?.controllerHelper ? undefined : known?.projectPath);
-  const project = projectPath ? spokenDetail(path.basename(projectPath)) ?? undefined : undefined;
-  return { self: false, who, ...(project && { project }) };
-}
-
 /** The one explicit question, built by the app from the request. */
 export function voiceApprovalQuestion(agentId: string, r: PendingPermissionRequest): string {
   const { self, who, project } = agentLabel(agentId);
   return `${self ? 'I want' : `${who} wants`} to ${actionOf(r, agentRoots(agentId))}${project ? ` in ${project}` : ''}. Should I allow it?`;
 }
 
-function voiceFlagOn(): boolean {
-  return getExperimentalSettings().voiceDispatcher === true;
+/** Read-only speech for requests that can only be answered on screen. No binding or answer capability. */
+export interface VoiceTapNotice { key: string; line: string }
+
+/** Every local tap-only request, described without tool names, arguments, ids or grant slugs (person-asks.ts). */
+export function listVoiceTapNotices(): VoiceTapNotice[] {
+  if (!spokenApprovalsAllowed() || openCalls.size === 0) return [];
+  // A chat request the voice may ask about gets its question instead of a tap notice.
+  return listPersonAsks((agentId, request) => voiceIneligibility(true, request, agentRoots(agentId)) === null)
+    .map(({ key, line }) => ({ key, line }));
+}
+
+const _SPOKEN_APPROVALS_READ = 'voiceSpokenApprovals' satisfies typeof VOICE_SPOKEN_APPROVALS_FLAG;
+
+/**
+ * Voice on (graduated: on unless saved off) AND Spoken approvals on (only a saved true).
+ * Checked here as well as where a call is wired, so nothing answers by voice while it is off.
+ */
+function spokenApprovalsAllowed(): boolean {
+  const flags = getExperimentalSettings();
+  return isGraduatedFlagOn(flags, VOICE_DISPATCHER_FLAG) && flags.voiceSpokenApprovals === true;
 }
 
 /** Calls that may approve by voice, by voice session id. Opened and closed only by the arbiter. */
@@ -356,7 +312,7 @@ function chatRuntimes(): ChatAgentRuntime[] {
 
 /** Every voice-approvable request on this computer, oldest first. Empty when voice approvals are off. */
 export function listVoiceApprovals(): VoiceApprovalItem[] {
-  if (!voiceFlagOn() || openCalls.size === 0) return [];
+  if (!spokenApprovalsAllowed() || openCalls.size === 0) return [];
   const items: VoiceApprovalItem[] = [];
   for (const runtime of chatRuntimes()) {
     const roots = agentRoots(runtime.agentId);
@@ -382,9 +338,14 @@ export function voiceCanApprove(agentId: string, requestId: string): boolean {
 
 /** Told when a permission is asked, answered or closed anywhere: the arbiter reads the list again. */
 export function onVoiceApprovalsChanged(listener: () => void): () => void {
-  return onChatEvent((event) => {
-    if (event.type === 'permission_request' || event.type === 'permission_resolved' || event.type === 'session_ended') listener();
+  const offChat = onChatEvent((event) => {
+    if (event.type === 'permission_request' || event.type === 'permission_resolved' || event.type === 'question' || event.type === 'question_resolved' || event.type === 'session_ended') listener();
   });
+  const offGrants = onGrantRequestsChanged(() => listener());
+  const offTerminal = onChange(listener);
+  const offDispose = onDisposeRequestsChanged(() => listener());
+  const offStart = onStartRequestsChanged(() => listener());
+  return () => { offChat(); offGrants(); offTerminal(); offDispose(); offStart(); };
 }
 
 /** The person's words, bounded and scrubbed, for the log. */
@@ -398,14 +359,15 @@ export function voiceUtteranceForLog(utterance: string): string {
  * any difference nothing is answered and 'stale' comes back.
  */
 export async function approveByVoice(call: VoiceApprovalCall, binding: VoiceApprovalBinding, evidence: VoiceApprovalEvidence): Promise<VoiceApprovalOutcome> {
-  if (!voiceFlagOn() || !openCalls.has(call.sessionId)) return 'off';
+  if (!spokenApprovalsAllowed() || !openCalls.has(call.sessionId)) return 'off';
   const current = listVoiceApprovals()[0];
   if (!current || current.agentId !== binding.agentId || current.requestId !== binding.requestId || current.fingerprint !== binding.fingerprint) return 'stale';
   const runtime = getAgentRuntime(binding.agentId);
   if (!(runtime instanceof ChatAgentRuntime)) return 'stale';
   const request = runtime.listPendingPermissions().find((r) => r.requestId === binding.requestId);
   const option = request ? allowOnce(request.options) : undefined;
-  if (!request || !option || voiceApprovalFingerprint(binding.agentId, request) !== binding.fingerprint) return 'stale';
+  if (!request || !option || voiceIneligibility(true, request, agentRoots(binding.agentId)) !== null
+    || voiceApprovalFingerprint(binding.agentId, request) !== binding.fingerprint) return 'stale';
   try {
     // The runtime's answer-once guard: a tap that already answered makes this throw, and nothing is allowed twice.
     await runtime.respondPermission(binding.requestId, option.optionId, undefined, 'voice');

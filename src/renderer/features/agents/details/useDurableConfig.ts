@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DurableAgentConfig, DurableConfigUpdates } from '../../../../shared/types';
+import type { DurableConfigUpdateResult } from '../../../../shared/durable-config-result';
 
 export interface DurableConfigState {
   /** The saved config; null until loaded, or when the agent has none. */
@@ -11,6 +12,13 @@ export interface DurableConfigState {
    * the row can say it couldn't save.
    */
   update: (updates: DurableConfigUpdates) => Promise<void>;
+  /**
+   * The same save, resolving with a typed result for every outcome instead of
+   * throwing (#5335): a validation error with its field, a sender refusal, an
+   * operational failure, or how far a success got. A failure still puts the
+   * config back.
+   */
+  updateResult: (updates: DurableConfigUpdates) => Promise<DurableConfigUpdateResult>;
 }
 
 /**
@@ -62,7 +70,8 @@ export function useDurableConfig(projectPath: string | undefined, agentId: strin
   const configRef = useRef<DurableAgentConfig | null>(null);
   configRef.current = current?.config ?? null;
 
-  const update = useCallback(async (updates: DurableConfigUpdates) => {
+  // Shows `updates` at once and puts the touched fields back if `save` fails.
+  const optimistic = useCallback(async (updates: DurableConfigUpdates, save: () => Promise<DurableConfigUpdateResult | void>) => {
     if (!projectPath || !key) throw new Error('No project folder for this agent');
     // Only the fields this write touches roll back, so a failure doesn't undo another row's save.
     const saved = (configRef.current ?? {}) as unknown as Record<string, unknown>;
@@ -73,13 +82,26 @@ export function useDurableConfig(projectPath: string | undefined, agentId: strin
       return { ...s, config: applyUpdates(s.config, u) };
     });
     apply(updates);
+    let result: DurableConfigUpdateResult | void;
     try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agentId, updates);
+      result = await save();
     } catch (err) {
       apply(before);
       throw err;
     }
-  }, [projectPath, agentId, key]);
+    // The plain save resolves with nothing; only a typed failure is a result.
+    if (result && !result.ok) apply(before);
+    return result;
+  }, [projectPath, key]);
 
-  return { config: current?.config ?? null, loaded: current?.loaded ?? false, update };
+  const update = useCallback(async (updates: DurableConfigUpdates): Promise<void> => {
+    await optimistic(updates, () => window.clubhouse.agent.updateDurableConfig(projectPath as string, agentId, updates));
+  }, [optimistic, projectPath, agentId]);
+  const updateResult = useCallback(async (updates: DurableConfigUpdates): Promise<DurableConfigUpdateResult> => {
+    if (!projectPath || !key) return { ok: false, kind: 'unclassified', message: 'No project folder for this agent' };
+    // The typed save always resolves with a result.
+    return await optimistic(updates, () => window.clubhouse.agent.updateDurableConfigResult(projectPath, agentId, updates)) as DurableConfigUpdateResult;
+  }, [optimistic, projectPath, agentId, key]);
+
+  return { config: current?.config ?? null, loaded: current?.loaded ?? false, update, updateResult };
 }

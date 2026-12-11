@@ -13,14 +13,14 @@
  *   only plays in the renderer.
  * - The name and personality are read, never written.
  *
- * The session is told only to say the intro. Whether a backend speaks with no
- * one talking first depends on the backend; one that waits stays silent
- * until the session ends.
+ * The session is told to say the intro, then asked to with the same trigger the
+ * call greeting uses (announce() where a backend has it). Neither guarantees
+ * speech; a model that waits stays silent until the session ends.
  */
 import { VOICE_SAMPLE_MAX_MS, type VoiceMediaOffer } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
-import { selectedVoice, selectedVoiceBackend } from './voice-backends';
+import { selectedVoice, selectedVoiceBackend, disclosureContextForBackend } from './voice-backends';
 import { isVoiceEnabled } from './voice-credentials';
 import { isVoiceDisclosureAccepted } from './disclosure';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './usage';
@@ -70,13 +70,18 @@ export function sampleInstructions(speaker: VoiceSampleSpeaker): string {
   ].join(' ');
 }
 
+/** One-shot startup trigger sent after attach when the backend uses promptStart for voice previews. */
+export function sampleStartPrompt(speaker: VoiceSampleSpeaker): string {
+  return `Speak right now and say exactly this once, then stop: "${sampleIntro(speaker)}" Say nothing else and do not answer anything.`;
+}
+
 /** The Dispatcher's name and personality, read only through the port. Loaded on first use (it pulls in the agent system). */
 async function readSpeaker(): Promise<VoiceSampleSpeaker> {
   const port = (await import('./dispatcher-port')).createDispatcherPort();
   return { name: port.displayName(), personality: port.personality() };
 }
 
-export type VoiceSampleRefusal = 'off' | 'disclosure' | 'busy' | 'call_active';
+export type VoiceSampleRefusal = 'off' | 'disclosure' | 'busy' | 'call_active' | 'failed';
 
 export class VoiceSampleError extends Error {
   constructor(readonly code: VoiceSampleRefusal, message: string) {
@@ -140,9 +145,16 @@ async function callIsActive(): Promise<boolean> {
  * answer; main ends it within VOICE_SAMPLE_MAX_MS.
  */
 export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => void): Promise<{ sampleId: string; answerSdp: string; maxMs: number }> {
-  if (!(deps.enabled ?? isVoiceEnabled)()) throw new VoiceSampleError('off', 'Voice is turned off in Experimental settings.');
-  if (!(deps.disclosureAccepted ?? isVoiceDisclosureAccepted)()) {
+  if (!(deps.enabled ?? isVoiceEnabled)()) throw new VoiceSampleError('off', 'Voice is turned off in Dispatcher settings.');
+  const chosenBackend = (deps.backend ?? selectedVoiceBackend)();
+  const disclosureOk = deps.disclosureAccepted
+    ? deps.disclosureAccepted()
+    : isVoiceDisclosureAccepted(typeof disclosureContextForBackend === 'function' ? disclosureContextForBackend(chosenBackend.info) : undefined);
+  if (!disclosureOk) {
     throw new VoiceSampleError('disclosure', 'Read and accept how voice works before testing a voice.');
+  }
+  if (chosenBackend.info.requiresDataChannel) {
+    throw new VoiceSampleError('failed', `${chosenBackend.info.label} does not support voice samples yet.`);
   }
   if (isVoiceCallReserved()) throw new VoiceSampleError('call_active', 'Voice is in a call. Test a voice after it ends.');
   if (playing) throw new VoiceSampleError('busy', 'A voice test is already playing.');
@@ -164,7 +176,10 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
   try {
     try {
       await refuseDuringCall();
-      const backend = (deps.backend ?? selectedVoiceBackend)();
+      const backend = chosenBackend;
+      if (!backend.info.supportsAnnounce && backend.info.supportsOpeningPrompt !== true) {
+        throw new VoiceSampleError('failed', `${backend.info.label} can't play a sample yet. You'll hear this voice when you start a call.`);
+      }
       const speaker = await (deps.speaker ?? readSpeaker)();
       // A call may have reserved voice while the speaker was being read.
       await refuseDuringCall();
@@ -172,9 +187,14 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
       const voice = selectedVoice(backend.info);
       const session = await backend.create(media, { instructions: sampleInstructions(speaker), idleTimeoutS: 5, voice });
       mine.session = session;
+      const useAnnounce = backend.info.supportsAnnounce && typeof session.announce === 'function';
+      const useOpeningPrompt = !useAnnounce && backend.info.supportsOpeningPrompt === true && typeof session.promptStart === 'function';
+      if (!useAnnounce && !useOpeningPrompt) {
+        throw new VoiceSampleError('failed', "This provider can't play a voice sample yet.");
+      }
       mine.startedAt = now();
       // Billed, so it counts in today's voice usage like a call (at the active rate), and is in the log.
-      mine.meter = new VoiceUsageMeter(() => { void stopVoiceSample(mine.id); }, deps.usage);
+      mine.meter = new VoiceUsageMeter(() => { void stopVoiceSample(mine.id); }, deps.backend ? deps.usage : { ...deps.usage, providerId: backend.info.id });
       mine.meter.start();
       appLog(NS, 'info', 'Voice test started', { meta: { provider: backend.info.id, voice } });
       if (mine.ended) {
@@ -187,6 +207,8 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
       // Attached only so main can end it at the provider; its events are never read.
       await session.attach();
       if (mine.ended) throw new VoiceSampleError('busy', 'The voice test was stopped.');
+      if (useAnnounce) session.announce!(sampleIntro(speaker));
+      else session.promptStart!(sampleStartPrompt(speaker));
       return { sampleId: mine.id, answerSdp: session.answerSdp, maxMs: VOICE_SAMPLE_MAX_MS };
     } finally {
       // A stopper may now close the session, including one returned by a cancelled create.

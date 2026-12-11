@@ -7,8 +7,10 @@ import { buildStreamJsonArgs } from './stream-transport';
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import type { ChildProcess } from 'child_process';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isChatNonAdmissionError } from '../../../shared/chat/runtime';
 import type { ClaudeChatEvent } from './events';
+import { ClaudeSdkTransport } from './sdk-transport';
 import { ClaudeStreamTransport } from './stream-transport';
 import { appliedSettingsFromWire, ClaudeTransportBase } from './transport';
 
@@ -66,6 +68,65 @@ async function startWith(child: ScriptedChild): Promise<{ transport: ClaudeStrea
 }
 
 const tick = () => new Promise((r) => setImmediate(r));
+
+describe.skipIf(process.platform === 'win32')('ClaudeStreamTransport.close with a CLI that ignores SIGTERM (#4412)', () => {
+  /** Close a child that ignores everything but what `onKill` answers. */
+  async function closing(onKill: (child: ScriptedChild, signal: string) => void) {
+    const child = new ScriptedChild();
+    const kill = vi.fn((signal: string) => { onKill(child, signal); return true; });
+    Object.assign(child, { kill });
+    const { transport, events, done } = await startWith(child);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const state = { closed: false };
+    void transport.close().then(() => { state.closed = true; });
+    return { child, kill, events, done, state };
+  }
+  const die = (child: ScriptedChild) => {
+    child.signalCode = 'SIGKILL';
+    child.emit('exit', null, 'SIGKILL');
+  };
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('forces it, resolves, ends the session once and leaves no listener', async () => {
+    const run = await closing((child, signal) => {
+      if (signal !== 'SIGKILL') return;
+      die(child);
+      child.emit('close', null, 'SIGKILL');
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(run.kill.mock.calls).toEqual([['SIGTERM']]);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(run.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+    expect(run.state.closed).toBe(true);
+    await run.done;
+    expect(run.events.filter((e) => e.kind === 'session_ended')).toHaveLength(1);
+    // Only the transport's own listeners from start() remain.
+    expect(run.child.listenerCount('close')).toBe(1);
+    expect(run.child.listenerCount('exit')).toBe(1);
+  });
+
+  it('resolves and lets go of the pipes when something else still holds them', async () => {
+    const run = await closing((child, signal) => { if (signal === 'SIGKILL') die(child); });
+
+    await vi.advanceTimersByTimeAsync(5_000 + 3_000 + 1_000);
+
+    expect(run.state.closed).toBe(true);
+    expect(run.child.stdout.destroyed).toBe(true);
+    await run.done;
+    expect(run.events.filter((e) => e.kind === 'session_ended')).toHaveLength(1);
+  });
+
+  it('resolves even when the forced kill does not end it', async () => {
+    const run = await closing(() => {});
+
+    await vi.advanceTimersByTimeAsync(5_000 + 3_000 + 3_000 + 1_000);
+
+    expect(run.state.closed).toBe(true);
+    await run.done;
+  });
+});
 
 describe('ClaudeStreamTransport process lifecycle', () => {
   it.each(['CLAUDE-SPLIT-PRIVATE-TURN-1919', 'CLAUDE-SPLIT-🌟-PRIVATE-TURN-1919'])('does not log split stderr prompt fragments including split UTF-8 (%s)', async (prompt) => {
@@ -143,8 +204,8 @@ describe('ClaudeStreamTransport process lifecycle', () => {
     child.line({ type: 'control_cancel_request', request_id: 'perm-1' });
     await tick();
     expect(events.map((e) => e.kind)).toEqual(['initialized', 'permission_request', 'permission_cancelled']);
-    // A late answer from the user is ignored too.
-    transport.respondToPermission('perm-1', { behavior: 'allow' });
+    // A late answer from the user is ignored too, and reported as not delivered (#4413).
+    expect(transport.respondToPermission('perm-1', { behavior: 'allow' })).toBe(false);
     await tick();
     expect(child.written.filter((m) => m.type === 'control_response')).toEqual([]);
   });
@@ -206,5 +267,35 @@ describe('buildStreamJsonArgs: --autocompact (#2660)', () => {
     expect(buildStreamJsonArgs(base)).not.toContain('--autocompact');
     const args = buildStreamJsonArgs({ ...base, autocompact: '300000' });
     expect(args.slice(args.indexOf('--autocompact'), args.indexOf('--autocompact') + 2)).toEqual(['--autocompact', '300000']);
+  });
+});
+
+describe('Claude transport pre-write NonAdmission (#5187)', () => {
+  it('refuses unstarted SDK and stream-json transports and unwritable stream-json stdin before onBeforeWrite', async () => {
+    const onBeforeWrite = vi.fn();
+    const sdk = new ClaudeSdkTransport({ binary: 'claude', cwd: '.', permissionMode: 'default' });
+    let sdkErr: unknown;
+    try { sdk.send({ text: 'hi' }, onBeforeWrite); } catch (err) { sdkErr = err; }
+    expect(isChatNonAdmissionError(sdkErr)).toBe(true);
+    expect(isChatNonAdmissionError(sdkErr) && sdkErr.code).toBe('session_not_open');
+    expect(onBeforeWrite).not.toHaveBeenCalled();
+
+    const child = new ScriptedChild();
+    const { transport: stream, done } = await startWith(child);
+
+    // Writable stdin calls onBeforeWrite once.
+    stream.send({ text: 'ok' }, onBeforeWrite);
+    expect(onBeforeWrite).toHaveBeenCalledTimes(1);
+
+    // Ended/unwritable stdin throws ChatNonAdmissionError('transport_not_writable') before onBeforeWrite.
+    child.stdin.end();
+    let caught: unknown;
+    try { stream.send({ text: 'closed' }, onBeforeWrite); } catch (err) { caught = err; }
+    expect(isChatNonAdmissionError(caught)).toBe(true);
+    expect(isChatNonAdmissionError(caught) && caught.stage).toBe('before_write');
+    expect(isChatNonAdmissionError(caught) && caught.code).toBe('transport_not_writable');
+    expect(onBeforeWrite).toHaveBeenCalledTimes(1);
+    child.emit('close', 0, null);
+    await done;
   });
 });

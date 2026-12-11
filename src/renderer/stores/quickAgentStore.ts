@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { guarded } from './navigationGuard';
 import { CompletedQuickAgent } from '../../shared/types';
 import {
   applyFinishedQuickAgentOp,
@@ -94,7 +95,8 @@ export const useQuickAgentStore = create<QuickAgentState>((set, get) => {
 
     clearCompleted: (projectId) => finishedOp({ type: 'clear', projectId }),
 
-    selectCompleted: (id) => set({ selectedCompletedId: id }),
+    // A finished quick agent replaces the agent pane, so opening one asks first (#4509).
+    selectCompleted: (id) => guarded(() => set({ selectedCompletedId: id }), () => get().selectedCompletedId === id),
 
     replaceCompleted: (state) => {
       const current = get().completedAgents;

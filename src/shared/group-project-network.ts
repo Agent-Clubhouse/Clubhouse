@@ -15,8 +15,33 @@
 import type {
   BulletinMessage, GroupProject, GroupProjectMembership, GroupProjectTombstone,
 } from './group-project-types';
+import { isValidBoardIncarnation, isValidPostId } from './group-project-identity';
+import { getDefaultGroupProjectDisabledToolsFromMetadata, knownGroupProjectTools } from './group-project-permissions';
 
 export const GROUP_PROJECT_NETWORK_VERSION = 1;
+
+const SHOWN_REASON_MAX = 300;
+
+/**
+ * A refusal's text, which another computer may have written, tidied for display:
+ * one bounded line of whole characters, without controls that reorder text or
+ * take no width. Display hardening only; it doesn't judge what the text says.
+ */
+export function shownReason(reason: string): string {
+  const line = reason.slice(0, 4000)
+    // Half of a surrogate pair, from malformed text or the cut above.
+    .replace(/\p{Cs}/gu, '�')
+    // Control characters and line or paragraph separators.
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+    // Direction controls and characters with no width.
+    .replace(/\p{Bidi_Control}|\u{180E}|[\u{200B}-\u{200D}]|[\u{2060}-\u{2064}]|[\u{206A}-\u{206F}]|\u{FEFF}/gu, '')
+    .replace(/(^|[\s('"=:])(?:~?\/|[A-Za-z]:\\|\\\\)[^\s)'"]+/g, '$1(a file)')
+    .trim();
+  if (line.length <= SHOWN_REASON_MAX) return line;
+  // The cut falls between code points, never through one.
+  return `${line.slice(0, SHOWN_REASON_MAX - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
+}
+
 export const GROUP_PROJECT_SYNC_PATH = '/api/v1/network/group-projects/sync';
 export const GROUP_PROJECT_WRITE_PATH = '/api/v1/network/group-projects/write';
 export const GROUP_PROJECT_CHANGED_PATH = '/api/v1/network/group-projects/changed';
@@ -40,6 +65,8 @@ export interface ReplicaBoard {
 export interface ReplicaSnapshot {
   record: GroupProject;
   seq: number;
+  /** Immutable 128-bit hex identifying this hosted board instance. Absent only from older hosts. */
+  boardIncarnation?: string;
   membership: GroupProjectMembership;
   board: ReplicaBoard;
 }
@@ -67,6 +94,83 @@ export interface MembershipPatch {
   removeExcluded: string[];
   /** Other fields set to these values (`autoJoin`, policy fields). */
   set: Record<string, unknown>;
+  /**
+   * Members' tool switches as changes, by address, which the host applies to
+   * its current lists. Sent only to a host that says it takes them: an older
+   * one would drop the field.
+   */
+  memberTools?: Record<string, MemberSwitchChange>;
+}
+
+/** The tools one change turns off and on for a member. */
+export interface MemberToolChange { off: string[]; on: string[] }
+
+/**
+ * A member's change as a copy sends it. `held`: what the member's connection on
+ * that computer has off, sent when the copy sees no list of its own for it. It
+ * is only ever added, so the member's list at the host starts no looser.
+ */
+export interface MemberSwitchChange extends MemberToolChange { held?: string[] }
+
+/** What is off for a member with no list of its own: the group project's default tools. */
+export function defaultMemberToolsOff(metadata: Record<string, unknown> | undefined): string[] {
+  const tools = metadata?.defaultDisabledTools;
+  return Array.isArray(tools) && tools.every((tool) => typeof tool === 'string') ? [...tools as string[]] : [];
+}
+
+/** Whether going from `from` to `to` turns a tool back on for any member. */
+export function removesMemberTools(from: GroupProjectMembership, to: GroupProjectMembership, defaultTools: readonly string[]): boolean {
+  const addresses = new Set([...Object.keys(from.disabledTools ?? {}), ...Object.keys(to.disabledTools ?? {})]);
+  return [...addresses].some((address) => {
+    const after = new Set(to.disabledTools?.[address] ?? defaultTools);
+    return (from.disabledTools?.[address] ?? defaultTools).some((tool) => !after.has(tool));
+  });
+}
+
+/** A host's list for a member after a change: what it had, plus `held` and `off`, less `on`. */
+export function applyMemberToolChange(current: readonly string[], change: MemberSwitchChange): string[] {
+  const on = new Set(change.on);
+  return [...new Set([...current, ...change.held ?? [], ...change.off])].filter((tool) => !on.has(tool));
+}
+
+const DEFAULT_TOOL_KEYS = ['defaultDisabledTools', 'defaultDisabledToolsVersion'] as const;
+
+/** The default tools a group project's saved record turns off; none when it has no list. */
+export function savedDefaultToolsOff(metadata: Record<string, unknown> | undefined): string[] {
+  return Array.isArray(metadata?.defaultDisabledTools) ? getDefaultGroupProjectDisabledToolsFromMetadata(metadata) : [];
+}
+
+/** Whether an update touches the default tools, per tool or as a whole list. */
+export function changesDefaultTools(fields: GroupProjectUpdateFields): boolean {
+  return fields.defaultTools !== undefined || DEFAULT_TOOL_KEYS.some((key) => fields.metadata !== undefined && key in fields.metadata);
+}
+
+/** Whether saving `fields` over `metadata` would turn a default tool back on. */
+export function removesDefaultTools(metadata: Record<string, unknown> | undefined, fields: GroupProjectUpdateFields): boolean {
+  const after = new Set(savedDefaultToolsOff({ ...metadata, ...fields.metadata }));
+  return savedDefaultToolsOff(metadata).some((tool) => !after.has(tool));
+}
+
+/**
+ * A whole default list as a per-tool change: it turns off what it names, and on
+ * only what `turnOn` names. Without a default list, `fields` is as it was.
+ */
+export function perToolDefaults(metadata: Record<string, unknown> | undefined, fields: GroupProjectUpdateFields, turnOn: readonly string[]): GroupProjectUpdateFields {
+  if (fields.defaultTools !== undefined || !changesDefaultTools(fields)) return fields;
+  const off = savedDefaultToolsOff({ ...metadata, ...fields.metadata });
+  const { metadata: given, ...rest } = fields;
+  const kept = Object.entries(given ?? {}).filter(([key]) => !(DEFAULT_TOOL_KEYS as readonly string[]).includes(key));
+  return {
+    ...rest,
+    ...(kept.length > 0 && { metadata: Object.fromEntries(kept) }),
+    defaultTools: { off, on: [...new Set(turnOn)].filter((tool) => !off.includes(tool)) },
+  };
+}
+
+/** `defaultTools`: per-tool default switch changes, merged into the host's current defaults. */
+export interface GroupProjectUpdateFields {
+  name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown>;
+  defaultTools?: MemberToolChange;
 }
 
 export type WriteOp =
@@ -74,7 +178,7 @@ export type WriteOp =
   | { op: 'deleteMessage'; topic: string; messageId: string }
   | { op: 'deleteTopic'; topic: string }
   | { op: 'setTopicProtected'; topic: string; isProtected: boolean }
-  | { op: 'update'; fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> } }
+  | { op: 'update'; fields: GroupProjectUpdateFields }
   | { op: 'membership'; patch: MembershipPatch }
   | { op: 'ensureChannels' }
   | { op: 'ensureInbox'; agentName: string; address: string };
@@ -142,7 +246,11 @@ export type RemoteCreateAnswer =
   /** `maybeCreated`: the host may have made it and can't confirm yet (#5094). Older readers drop it. */
   | { v: 1; requestId: string; status: RemoteCreateRefusal; reason: string; maybeCreated?: true };
 
-export interface RemoteCreateCapabilities { v: 1; remoteCreate: number }
+/** `memberTools`, `defaultTools`: the versions of per-tool changes this host takes; absent on an older one. */
+export interface RemoteCreateCapabilities { v: 1; remoteCreate: number; memberTools?: number; defaultTools?: number }
+/** 2: also takes `held`. A host that would drop it is treated as older. */
+export const GROUP_PROJECT_MEMBER_TOOLS_VERSION = 2;
+export const GROUP_PROJECT_DEFAULT_TOOLS_VERSION = 1;
 
 // ── Validation (everything here crossed a machine boundary) ────────────────
 
@@ -173,13 +281,18 @@ export function readSyncRequest(raw: unknown): SyncRequest {
 }
 
 function readMessage(m: unknown): BulletinMessage {
-  if (!isRecord(m) || !isString(m.id) || !isString(m.sender) || !isString(m.topic) || !isString(m.body) || !isString(m.timestamp)
+  if (!isRecord(m) || !isValidPostId(m.id) || !isString(m.sender) || !isString(m.topic) || !isString(m.body) || !isString(m.timestamp)
     || (m.seq !== undefined && !Number.isSafeInteger(m.seq))) fail('message');
   return { id: m.id, ...(m.urgent === true && { urgent: true }), ...(typeof m.senderAddress === 'string' && { senderAddress: m.senderAddress }), sender: m.sender, topic: m.topic, body: m.body, timestamp: m.timestamp, ...(m.seq !== undefined && { seq: m.seq as number }) };
 }
 
 function readSnapshot(raw: unknown, host: string): ReplicaSnapshot {
   if (!isRecord(raw) || !Number.isSafeInteger(raw.seq) || !isRecord(raw.record) || !isRecord(raw.membership) || !isRecord(raw.board)) fail('snapshot');
+  let boardIncarnation: string | undefined;
+  if (raw.boardIncarnation !== undefined) {
+    if (!isValidBoardIncarnation(raw.boardIncarnation)) fail('snapshot boardIncarnation');
+    boardIncarnation = raw.boardIncarnation;
+  }
   const record = raw.record as unknown as GroupProject;
   if (!isString(record.id) || !SAFE_ID.test(record.id) || !isString(record.name) || !isRecord(record.metadata)
     || !isRecord(record.scope) || record.scope.reach !== 'network') fail('snapshot record');
@@ -200,6 +313,7 @@ function readSnapshot(raw: unknown, host: string): ReplicaSnapshot {
   return {
     record: { ...record, host: { machine: host } },
     seq: raw.seq as number,
+    ...(boardIncarnation !== undefined && { boardIncarnation }),
     membership: raw.membership as unknown as GroupProjectMembership,
     board: {
       messages: board.messages.map(readMessage),
@@ -250,7 +364,30 @@ function readPatch(raw: unknown): MembershipPatch {
     addExcluded: raw.addExcluded.map((e) => readEntry(e, 'excludedAt')) as MembershipPatch['addExcluded'],
     removeExcluded: raw.removeExcluded as string[],
     set: raw.set,
+    ...(raw.memberTools !== undefined && { memberTools: readMemberTools(raw.memberTools) }),
   };
+}
+
+const MAX_HELD_TOOLS = 100;
+
+function readMemberTools(raw: unknown): Record<string, MemberSwitchChange> {
+  if (!isRecord(raw)) fail('membership patch');
+  return Object.fromEntries(Object.entries(raw).map(([address, change]) => {
+    if (!address) fail('membership patch');
+    const read: MemberSwitchChange = readToolChange(change, 'membership patch');
+    const held = (change as Record<string, unknown>).held;
+    if (held !== undefined) {
+      if (!Array.isArray(held) || held.length > MAX_HELD_TOOLS || !held.every(isString)) fail('membership patch');
+      read.held = [...new Set(knownGroupProjectTools(held as string[]))];
+    }
+    return [address, read];
+  }));
+}
+
+function readToolChange(change: unknown, what: string): MemberToolChange {
+  if (!isRecord(change) || !Array.isArray(change.off) || !Array.isArray(change.on)
+    || !change.off.every(isString) || !change.on.every(isString)) fail(what);
+  return { off: change.off as string[], on: change.on as string[] };
 }
 
 function readOp(raw: unknown): WriteOp {
@@ -273,7 +410,9 @@ function readOp(raw: unknown): WriteOp {
       const f = raw.fields;
       if (!isRecord(f) || (f.name !== undefined && !isString(f.name)) || (f.description !== undefined && !isString(f.description))
         || (f.instructions !== undefined && !isString(f.instructions)) || (f.metadata !== undefined && !isRecord(f.metadata))) fail('write');
-      return { op: 'update', fields: f as Extract<WriteOp, { op: 'update' }>['fields'] };
+      // `defaultToolsOn` is for callers on the host's own computer; a copy sends `defaultTools`.
+      const { defaultToolsOn: _local, ...sent } = f;
+      return { op: 'update', fields: { ...sent, ...(f.defaultTools !== undefined && { defaultTools: readToolChange(f.defaultTools, 'write') }) } as GroupProjectUpdateFields };
     }
     case 'membership':
       return { op: 'membership', patch: readPatch(raw.patch) };
@@ -311,7 +450,7 @@ export function readWriteResponse(raw: unknown): WriteResponse {
       if (!isRecord(r) || !isString(r.id)) fail('write response');
       if (r.status === 'applied' && Number.isSafeInteger(r.seq)) return { id: r.id, status: 'applied', seq: r.seq as number, ...(r.result !== undefined && { result: r.result }) };
       if (r.status === 'needs_approval' && isString(r.requestId) && isString(r.expiresAt)) return { id: r.id, status: 'needs_approval', requestId: r.requestId, expiresAt: r.expiresAt };
-      if (r.status === 'refused' && isString(r.reason)) return { id: r.id, status: 'refused', reason: r.reason };
+      if (r.status === 'refused' && isString(r.reason)) return { id: r.id, status: 'refused', reason: shownReason(r.reason) };
       fail('write response');
     }),
   };
@@ -345,11 +484,14 @@ export function membershipPatch(from: GroupProjectMembership, to: GroupProjectMe
 
 export function isEmptyPatch(patch: MembershipPatch): boolean {
   return patch.addExplicit.length === 0 && patch.removeExplicit.length === 0 && patch.addExcluded.length === 0
-    && patch.removeExcluded.length === 0 && Object.keys(patch.set).length === 0;
+    && patch.removeExcluded.length === 0 && Object.keys(patch.set).length === 0 && Object.keys(patch.memberTools ?? {}).length === 0;
 }
 
-/** Apply a patch onto the host's current membership. Removals first, so a changed entry is replaced. */
-export function applyMembershipPatch(current: GroupProjectMembership, patch: MembershipPatch): GroupProjectMembership {
+/**
+ * Apply a patch onto the host's current membership. Removals first, so a changed
+ * entry is replaced. `defaultTools`: what is off for a member with no list.
+ */
+export function applyMembershipPatch(current: GroupProjectMembership, patch: MembershipPatch, defaultTools: readonly string[] = []): GroupProjectMembership {
   const removeExplicit = new Set(patch.removeExplicit);
   const removeExcluded = new Set(patch.removeExcluded);
   const explicit = current.explicit.filter((e) => !removeExplicit.has(e.address));
@@ -360,6 +502,9 @@ export function applyMembershipPatch(current: GroupProjectMembership, patch: Mem
   for (const [k, v] of Object.entries(patch.set)) {
     if (v === null) delete next[k];
     else next[k] = v;
+  }
+  for (const [address, change] of Object.entries(patch.memberTools ?? {})) {
+    next.disabledTools = { ...next.disabledTools, [address]: applyMemberToolChange(next.disabledTools?.[address] ?? defaultTools, change) };
   }
   return next;
 }
@@ -378,20 +523,22 @@ export function qualifyQueuedPatch(
 ): { patch: MembershipPatch; unattributed: string[] } {
   const set: Record<string, unknown> = { ...patch.set };
   const unattributed: string[] = [];
-  for (const field of ['subscriptions', 'disabledTools'] as const) {
-    const value = patch.set[field];
-    if (!isRecord(value)) continue;
-    const held = current[field] ?? {};
-    const next: Record<string, unknown> = {};
+  const rekey = <T>(value: Record<string, T>, held: object): Record<string, T> => {
+    const next: Record<string, T> = {};
     for (const [key, entry] of Object.entries(value)) {
       if (key.includes('@')) next[key] = entry;
       else if (isOwn(key)) next[`${key}@${self}`] = entry;
       else if (key in held) next[key] = entry;
       else unattributed.push(key);
     }
-    set[field] = next;
+    return next;
+  };
+  for (const field of ['subscriptions', 'disabledTools'] as const) {
+    const value = patch.set[field];
+    if (isRecord(value)) set[field] = rekey(value, current[field] ?? {});
   }
-  return { patch: { ...patch, set }, unattributed: [...new Set(unattributed)] };
+  const memberTools = patch.memberTools && rekey(patch.memberTools, current.disabledTools ?? {});
+  return { patch: { ...patch, set, ...(memberTools && { memberTools }) }, unattributed: [...new Set(unattributed)] };
 }
 
 const MAX_EXCLUDED = 500;
@@ -433,6 +580,14 @@ export function readRemoteCreateAnswer(raw: unknown, requestId: string): RemoteC
 }
 
 /** Whether a host's capability answer says it takes remote create. */
+export function supportsMemberTools(raw: unknown): boolean {
+  return isRecord(raw) && raw.v === 1 && Number.isSafeInteger(raw.memberTools) && (raw.memberTools as number) >= GROUP_PROJECT_MEMBER_TOOLS_VERSION;
+}
+
+export function supportsDefaultTools(raw: unknown): boolean {
+  return isRecord(raw) && raw.v === 1 && Number.isSafeInteger(raw.defaultTools) && (raw.defaultTools as number) >= GROUP_PROJECT_DEFAULT_TOOLS_VERSION;
+}
+
 export function supportsRemoteCreate(raw: unknown): boolean {
   return isRecord(raw) && raw.v === 1 && Number.isSafeInteger(raw.remoteCreate) && (raw.remoteCreate as number) >= GROUP_PROJECT_REMOTE_CREATE_VERSION;
 }

@@ -54,7 +54,10 @@ function ContextControl({ agent, state, disabled, path }: Props & { path?: strin
       if (pending.current) return;
       const seq = ++generation.current;
       try { const result = await read(); if (alive.current && seq === generation.current && !pending.current) setSaved(result); }
-      catch { if (alive.current && seq === generation.current && !pending.current) setSaved(null); } // telemetry-exempt: unknown is shown explicitly.
+      catch {
+        // telemetry-exempt: read only; a failed read shows the saved choice as unknown.
+        if (alive.current && seq === generation.current && !pending.current) setSaved(null);
+      }
     };
     void refresh();
     const off = window.clubhouse.managed?.onChanged?.(() => { void refresh(); });
@@ -72,7 +75,10 @@ function ContextControl({ agent, state, disabled, path }: Props & { path?: strin
       const result = await read();
       if (result.choice !== choice || saved.config && result.config?.createdAt !== saved.config.createdAt) throw new Error('Readback differs');
       if (alive.current) { setSaved(result); setNote('Saved for the next start or restart. The current session is unchanged.'); }
-    } catch { if (alive.current) setNote('Save failed or was not confirmed. Read the saved choice again before retrying.'); } // telemetry-exempt: fixed failure copy.
+    } catch {
+      // telemetry-exempt: fixed copy; a readback failure can follow a committed save, so it says not confirmed, never not saved, and asks for a re-read before retrying.
+      if (alive.current) setNote('Save failed or was not confirmed. Read the saved choice again before retrying.');
+    }
     finally { pending.current = false; if (alive.current) setBusy(false); }
   };
   if (agent.kind !== 'durable') return null;

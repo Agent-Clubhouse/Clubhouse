@@ -17,8 +17,6 @@ import { DispatcherInspector } from './inspector/DispatcherInspector';
 import { DispatcherHelperDebugView, DispatcherHelperView, DispatcherScribeDebugView, DispatcherWorkView } from './DispatcherWorkView';
 import { usePopouts } from '../../hooks/usePopouts';
 import { PoppedOutPlaceholder } from '../popout/PoppedOutPlaceholder';
-import { useFollowedLead, useLeadStore } from './leadStore';
-import { FollowerDispatcherView } from './FollowerDispatcherView';
 import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -27,6 +25,7 @@ import { RemoteDispatcherDetails } from './RemoteDispatcherDetails';
 import { RemoteControllerChatView } from './RemoteControllerChatView';
 import { RemoteApprovals } from './RemoteApprovals';
 import { VoiceControls } from './voice/VoiceControls';
+import { RemoteDispatcherCall } from './RemoteDispatcherCall';
 import { VoiceCallApprovals } from './VoiceCallApprovals';
 
 /**
@@ -44,9 +43,6 @@ import { VoiceCallApprovals } from './VoiceCallApprovals';
  *
  * While its chat is popped out (#3235) the view shows where it went, as a
  * project agent's pane does; setup still shows here.
- *
- * On a computer following another's lead (#3352), the view is the lead's chat
- * (FollowerDispatcherView) until a person takes back.
  *
  * With the debug view on, an Inspect tab beside its chat (#3912) shows what it
  * works from: instructions, skills and memory (DispatcherInspector). The chat
@@ -72,23 +68,15 @@ export function DispatcherView() {
   const debugTarget = useDispatcherDebugTarget();
   const selectedHelper = useSelectedDispatcherHelper();
   const { findAgentPopout } = usePopouts();
-  const followed = useFollowedLead();
   const remoteMachine = useRemoteDispatcherSelection((s) => s.machine);
   const remoteController = useRemoteDispatcherSelection((s) => s.controller);
-  const localSelected = useRemoteDispatcherSelection((s) => s.local);
   const approvalsOnly = useRemoteDispatcherSelection((s) => s.approvalsOnly);
   const satellites = useAnnexClientStore((s) => s.satellites);
   // Another computer's Dispatcher picked in the sidebar: looked up by its machine, the same from either side.
-  const remoteTarget = remoteMachine ? resolveRemoteDispatcherTarget(remoteMachine, satellites, followed?.state.lead?.machine) : null;
+  const remoteTarget = remoteMachine ? resolveRemoteDispatcherTarget(remoteMachine, satellites) : null;
   const remoteChat = remoteTarget?.kind === 'chat' ? remoteTarget.chat : null;
   const remoteId = remoteChat?.id ?? null;
   const remoteAgent = useRemoteProjectStore((s) => remoteId ? s.remoteAgents[remoteId] : undefined);
-
-  // A pick that has become the followed lead is the follower view now, not a pick: otherwise Take back would keep it.
-  const pickIsLead = remoteTarget?.kind === 'lead';
-  useEffect(() => {
-    if (pickIsLead && !remoteController) useRemoteDispatcherSelection.getState().select(null, false);
-  }, [pickIsLead, remoteController]);
 
 
   const debug = useDispatcherDebug();
@@ -114,24 +102,25 @@ export function DispatcherView() {
   // The live copy follows run state; the snapshot's copy shows it until that arrives.
   if (remoteChat) {
     const shown = remoteAgent ?? remoteChat;
-    if (isRecoveryTerminal(shown) && !localSelected && !approvalsOnly && satellites.some((sat) => sat.fingerprint.toLowerCase() === remoteMachine?.toLowerCase() && sat.state === 'connected')) return <DispatcherRecoveryTerminal key={`${shown.id}:${shown.providerRecovery!.attemptId}`} agent={shown} isSelectionCurrent={() => {
+    if (isRecoveryTerminal(shown) && !approvalsOnly && satellites.some((sat) => sat.fingerprint.toLowerCase() === remoteMachine?.toLowerCase() && sat.state === 'connected')) return <DispatcherRecoveryTerminal key={`${shown.id}:${shown.providerRecovery!.attemptId}`} agent={shown} isSelectionCurrent={() => {
       const pick = useRemoteDispatcherSelection.getState();
-      if (pick.machine !== remoteMachine || pick.controller || pick.local || pick.approvalsOnly) return false;
-      const target = resolveRemoteDispatcherTarget(pick.machine!, useAnnexClientStore.getState().satellites, useLeadStore.getState().state?.lead?.machine);
+      if (pick.machine !== remoteMachine || pick.controller || pick.approvalsOnly) return false;
+      const target = resolveRemoteDispatcherTarget(pick.machine!, useAnnexClientStore.getState().satellites);
       return target.kind === 'chat' && target.chat.id === shown.id;
     }} />;
-    return <AgentRuntimePane key={remoteChat.id} agent={{ ...shown, executionMode: 'chat' }} terminal={null} canSwitch={false} />;
+    // Experimental voice: Call sits above the other computer's chat; its call screen covers the view.
+    return (
+      <div className="relative h-full flex flex-col bg-ctp-base" data-testid="remote-dispatcher-view">
+        <RemoteDispatcherCall machine={remoteMachine} agent={shown} />
+        <div className="flex-1 min-h-0"><AgentRuntimePane key={remoteChat.id} agent={{ ...shown, executionMode: 'chat' }} terminal={null} canSwitch={false} /></div>
+      </div>
+    );
   }
 
   if (selectedHelper) return <DispatcherHelperView key={selectedHelper} agentId={selectedHelper} />;
   if (debugTarget?.kind === 'helper') return <DispatcherHelperDebugView key={debugTarget.agentId} agentId={debugTarget.agentId} />;
   if (debugTarget?.kind === 'scribe') return <DispatcherScribeDebugView key={debugTarget.scribeId} scribeId={debugTarget.scribeId} fallbackAgentId={debugTarget.agentId} />;
   if (workOpen && state?.agentId) return <DispatcherWorkView agentId={state.agentId} />;
-
-  // Following another computer's lead (#3352): its chat, with this computer's kept one click away.
-  if (followed && state?.chatAgentId) {
-    return <FollowerDispatcherView earlier={localSelected} onEarlierChange={(earlier) => useRemoteDispatcherSelection.getState().select(null, earlier)} lead={followed} localChatId={state.chatAgentId} localName={agent?.name ?? state.config?.name ?? 'Dispatcher'} />;
-  }
 
   const setupStatus = state?.setup?.status;
   if (state?.config && (setupStatus === 'pending' || setupOpen)) {

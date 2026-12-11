@@ -1,8 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '../../components/Button';
 import { SettingsField, SettingsSection, settingsInput, settingsLabel } from './SettingsLayout';
-import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { remoteHumanLifetime, useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { describeReceipt, refusalCode, ReviewedOperationError, runReviewedOperation } from '../remote/reviewed-operation';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import { ACCESS_LEVELS } from '../../../shared/agent-access';
@@ -159,8 +157,4 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
     {!!original?.receipt?.result?.consumers.length && <ul aria-label="Recorded template consumer outcomes">{original.receipt.result.consumers.map(c => <li key={consumerKey(c)}>{source?.consumers?.find(v => consumerKey(v) === consumerKey(c))?.name ?? c.agentId} · {source?.consumers?.find(v => consumerKey(v) === consumerKey(c))?.project ?? c.projectId}: setup {c.setup}, settings {c.settings}, persistence {c.persistence}</li>)}</ul>}
     {error && <p role={source ? 'alert' : 'status'}>{error}</p>}{notice && <p role="status">{notice}</p>}
   </SettingsSection>;
-}
-export function RemoteManagedTemplates({ host, name, onBusy = ignore }: { host: string; name: string; onBusy?(value: boolean): void }) {
-  const lifetime = useRemoteHumanLifetime(host), connected = useAnnexClientStore(s => s.satellites.some(p => p.fingerprint === host && p.state === 'connected' && !p.needsPairing));
-  return connected ? <ManagedTemplatesField key={JSON.stringify([host, lifetime])} host={host} name={name} onBusy={onBusy} current={() => remoteHumanLifetime(host) === lifetime} /> : <p>Reconnect to {name} to manage its templates.</p>;
 }

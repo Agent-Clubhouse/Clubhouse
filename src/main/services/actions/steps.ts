@@ -61,6 +61,8 @@ export interface StepDeps {
   groupTap?(groupProjectId: string, agentId: string, text: string): Promise<boolean>;
   /** For tests: how long sleep waits for a busy turn. */
   sleepWaitMs?: number;
+  /** Wait for an in-flight wake to accept input; false means the bounded wait expired. */
+  waitForRunning?(agentId: string, ms: number): Promise<boolean>;
 }
 
 export interface DispatcherStepDelivery {
@@ -78,6 +80,8 @@ export interface DispatcherStepDelivery {
 }
 
 const BUSY: ReadonlySet<ChatSessionState> = new Set(['starting', 'running', 'waiting_permission', 'waiting_input']);
+const START_WAIT_MS = 2 * 60 * 1000;
+const STOP_RETRY_MS = 250;
 const SLEEP_WAIT_MS = 10 * 60 * 1000;
 
 type Delivered = 'delivered' | 'queued' | 'not_running' | 'stopping';
@@ -109,6 +113,18 @@ function waitForIdle(targetId: string, ms: number): Promise<void> {
       resolve();
     }
   });
+}
+
+/** Poll because a wake may not have registered its runtime yet. Always bounded. */
+async function waitForRunning(targetId: string, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const runtime = getAgentRuntime(targetId);
+    if (runtime?.isRunning() && runtime.getState() !== 'starting') return true;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(100, remaining)));
+  }
 }
 
 /**
@@ -175,10 +191,23 @@ export function createStepRunner(deps: StepDeps): StepRunner {
     }
     const refused = step.kind === 'message' ? deps.wakeRefusal?.(ctx.action.owner, id) : null;
     if (refused) return { ...fail(step, `${name} is asleep, so the message wasn\u2019t sent. ${refused}`, id), refusal: 'rights_refused' };
-    const result = await deps.wake({ callerId, targetId: id, targetName: name, ...(msg && { mission: msg.text, missionRouted: msg.routed }) });
+    const wake = () => deps.wake({ callerId, targetId: id, targetName: name, ...(msg && { mission: msg.text, missionRouted: msg.routed }) });
+    let result = await wake();
+    if (result.ok && result.status === 'stopping') {
+      await new Promise<void>((resolve) => setTimeout(resolve, STOP_RETRY_MS));
+      result = await wake();
+    }
     if (!result.ok) return fail(step, `Couldn’t wake ${name}: ${result.text}`, id);
     if (result.status === 'stopping') return fail(step, `Couldn’t wake ${name}: it was still going to sleep.`, id);
-    if (result.status === 'starting' && msg) return fail(step, `Couldn’t deliver the message: ${name} was already starting.`, id);
+    if (result.status === 'starting' && msg) {
+      if (!await (deps.waitForRunning ?? waitForRunning)(id, START_WAIT_MS)) {
+        return fail(step, `Couldn’t deliver the message: ${name} was already starting. Timed out after 2 minutes waiting for it to run.`, id);
+      }
+      const delivery = await deliver(id, msg.text, msg.routed, messageOptions(step, ctx));
+      if (delivery === 'queued') return done(step, `Queued for ${name}'s next turn`, { agentId: id, delivery });
+      if (delivery === 'delivered') return done(step, `Sent the message to ${name}`, { agentId: id, delivery });
+      return fail(step, `Couldn’t deliver the message to ${name}: it stopped before delivery.`, id);
+    }
     if (msg && result.messageDelivered === false) return fail(step, `Couldn’t deliver the message to ${name}.`, id);
     return done(step, msg ? `Woke ${name} with the message` : `Woke ${name}`, { agentId: id });
   }

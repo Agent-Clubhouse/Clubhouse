@@ -31,3 +31,38 @@ describe('voice.onModeChanged', () => {
     expect(listeners.has(IPC.VOICE.MODE_CHANGED)).toBe(false);
   });
 });
+
+describe('voice.onTranscriptChanged', () => {
+  it("passes on a call's words, drops anything malformed, and stops on off()", () => {
+    const heard = vi.fn();
+    const off = voice.voice.onTranscriptChanged(heard);
+    const emit = (payload: unknown) => listeners.get(IPC.VOICE.TRANSCRIPT_CHANGED)?.({}, payload);
+    const turn = { seq: 0, speaker: 'person', at: 1, text: 'hi' };
+    emit({ sessionId: 'live_1', turns: [turn] });
+    emit({ sessionId: 'live_1', turns: [{ ...turn, speaker: 'dispatcher' }] });
+    emit({ sessionId: 'live_1', turns: [{ ...turn, text: 1 }] });
+    emit({ sessionId: 'live_1', turns: turn });
+    emit({ sessionId: 'live_1', turns: [turn], answer: 'allow' });
+    emit({ turns: [turn] });
+    emit(null);
+    expect(heard.mock.calls).toEqual([[{ sessionId: 'live_1', turns: [turn] }]]);
+    off();
+    expect(listeners.has(IPC.VOICE.TRANSCRIPT_CHANGED)).toBe(false);
+  });
+});
+
+describe('voice.onSessionEnding', () => {
+  it('passes on a sessionId, drops anything malformed, and stops on off()', () => {
+    const heard = vi.fn();
+    const off = voice.voice.onSessionEnding(heard);
+    const emit = (payload: unknown) => listeners.get(IPC.VOICE.SESSION_ENDING)?.({}, payload);
+    emit({ sessionId: 'live_1' });
+    emit({ sessionId: '' });
+    emit({ sessionId: 'live_1', extra: true });
+    emit('live_1');
+    emit(null);
+    expect(heard.mock.calls).toEqual([[{ sessionId: 'live_1' }]]);
+    off();
+    expect(listeners.has(IPC.VOICE.SESSION_ENDING)).toBe(false);
+  });
+});

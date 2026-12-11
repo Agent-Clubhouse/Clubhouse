@@ -24,6 +24,7 @@ import {
   type RemoteCreateOutcome,
 } from '../../shared/group-project-types';
 import type { PasteSubmitTiming } from '../orchestrators';
+import { ChatNonAdmissionError } from '../../shared/chat/runtime';
 import type { WriteAuthor } from '../../shared/group-project-network';
 import type { GroupWriteScope } from './group-project-write-authority';
 import type { RemoteCreateCommitGuard } from './group-project-remote-create';
@@ -625,7 +626,10 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
       }
     } catch (err) {
       // telemetry-exempt: revoked authorization maps to 403; unexpected errors rethrow to annex-server.
-      if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
+      if (err instanceof GroupParityAuthorizationRevokedError
+        || (err instanceof ChatNonAdmissionError && err.cause instanceof GroupParityAuthorizationRevokedError)) {
+        return revoked();
+      }
       throw err;
     }
     if (!authorized()) return outcomeUnknown();

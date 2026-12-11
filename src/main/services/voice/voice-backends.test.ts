@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const disk = vi.hoisted(() => new Map<string, unknown>());
-const flags = vi.hoisted(() => ({ voice: true, key: 'found' as 'found' | 'missing', disclosure: true }));
+const flags = vi.hoisted(() => ({ voice: true, azure: false, key: 'found' as 'found' | 'missing', disclosure: true, spokenApprovals: false }));
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../settings-store', () => ({
@@ -14,18 +14,29 @@ vi.mock('../settings-store', () => ({
     save: async (value: T) => { disk.set(file, value); },
   }),
 }));
+// The saved flags, for Spoken approvals in the disclosure: nothing saved, so off.
+// The saved flags, read for Spoken approvals in the disclosure: off unless a test turns it on.
+vi.mock('../experimental-settings', () => ({ getSettings: () => ({ voiceSpokenApprovals: flags.spokenApprovals }) }));
 vi.mock('./voice-credentials', () => ({
   isVoiceEnabled: () => flags.voice,
+  isVoiceAzureEnabled: () => flags.voice && flags.azure,
   getVoiceKeyStatus: () => ({ enabled: flags.voice, key: flags.key, keySource: { source: 'env', name: 'OPENAI_API_KEY' } }),
+  wasAzureTurnedOffInPreview: () => false,
 }));
-vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
+vi.mock('./disclosure', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./disclosure')>();
+  return {
+    ...actual,
+    isVoiceDisclosureAccepted: () => flags.disclosure,
+  };
+});
 vi.mock('./gpt-live-backend', async () => {
   const { GPT_LIVE_DESCRIPTOR } = await import('../../../shared/voice');
   return { gptLiveBackend: { info: GPT_LIVE_DESCRIPTOR, create: vi.fn() } };
 });
 
-import { GPT_LIVE_DESCRIPTOR, GPT_LIVE_VOICES, VOICE_BACKEND, resolveVoice } from '../../../shared/voice';
-import { availableVoiceBackends, saveVoiceSettingsChoice, selectedVoice, selectedVoiceBackend, voiceSettingsState } from './voice-backends';
+import { GPT_LIVE_DESCRIPTOR, GPT_LIVE_VOICES, SPOKEN_APPROVALS_ON_DISCLOSURE, VOICE_BACKEND, resolveVoice } from '../../../shared/voice';
+import { availableVoiceBackends, disclosureContextForBackend, saveVoiceSettingsChoice, selectedVoice, selectedVoiceBackend, voiceSettingsState } from './voice-backends';
 import { _resetVoiceSettingsForTesting, readVoiceChoices } from './voice-settings';
 
 /** GPT-Live 1.1's voices, from https://developers.openai.com/api/reference/resources/live/methods/create/ (read 2026-12-07). */
@@ -41,8 +52,10 @@ beforeEach(() => {
   disk.clear();
   _resetVoiceSettingsForTesting();
   flags.voice = true;
+  flags.azure = false;
   flags.key = 'found';
   flags.disclosure = true;
+  flags.spokenApprovals = false;
 });
 
 describe('GPT-Live voices', () => {
@@ -75,7 +88,7 @@ describe('choosing a provider and a voice', () => {
 
   it('saves a voice per provider, used by the next session', async () => {
     await saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'cedar' });
-    expect(readVoiceChoices()).toEqual({ provider: 'gpt-live', voices: { 'gpt-live': 'cedar' } });
+    expect(readVoiceChoices()).toEqual({ provider: 'gpt-live', voices: { 'gpt-live': 'cedar' }, providerChoiceVersion: 1 });
     expect(selectedVoice(GPT_LIVE_DESCRIPTOR)).toBe('cedar');
     // Choosing the provider again keeps its voice.
     await saveVoiceSettingsChoice({ provider: 'gpt-live' });
@@ -101,6 +114,12 @@ describe('choosing a provider and a voice', () => {
     await expect(saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'nova' })).rejects.toThrow('no voice with that name');
     expect(disk.has('voice-settings.json')).toBe(false);
   });
+
+  it('refuses any choice with Voice off, and saves nothing', async () => {
+    flags.voice = false;
+    await expect(saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'willow' })).rejects.toThrow('turned off');
+    expect(disk.has('voice-settings.json')).toBe(false);
+  });
 });
 
 describe('the settings state', () => {
@@ -111,11 +130,18 @@ describe('the settings state', () => {
       disclosureAccepted: true,
       provider: 'gpt-live',
       providers: [{
-        id: 'gpt-live', label: 'GPT-Live', provider: 'OpenAI', activePerMin: GPT_LIVE_DESCRIPTOR.activePerMin,
+        id: 'gpt-live', label: 'GPT-Live', provider: 'OpenAI', pricingMode: 'per-minute', activePerMin: GPT_LIVE_DESCRIPTOR.activePerMin,
         keySource: { source: 'env', name: 'OPENAI_API_KEY' }, key: 'found',
-        voices: GPT_LIVE_VOICES, defaultVoice: 'marin', voice: 'willow',
+        voices: GPT_LIVE_VOICES, defaultVoice: 'marin', voice: 'willow', supportsPreview: true,
+        supportsSample: true, pairedDevicesUnavailable: false,
       }],
     });
+  });
+
+  it('refuses saving any choice when voice is turned off and writes nothing', async () => {
+    flags.voice = false;
+    await expect(saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'cedar' })).rejects.toThrow('turned off');
+    expect(disk.has('voice-settings.json')).toBe(false);
   });
 
   it('says the key is missing, the flag off and the disclosure not accepted, as main reads them', () => {
@@ -125,5 +151,21 @@ describe('the settings state', () => {
     const state = voiceSettingsState();
     expect([state.enabled, state.disclosureAccepted, state.providers[0].key]).toEqual([false, false, 'missing']);
     expect(JSON.stringify(state)).not.toMatch(/copilot/i);
+  });
+});
+
+describe('the disclosure a group call checks (group-call-service uses disclosureContextForBackend)', () => {
+  it('with Spoken approvals off: the pre-change "never answers" sentence', () => {
+    const bullets = disclosureContextForBackend(GPT_LIVE_DESCRIPTOR).bullets;
+    expect(bullets).toContain('Voice never answers approvals or permission requests. Those wait for you in Clubhouse.');
+    expect(bullets).not.toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
+  });
+
+  it('with Spoken approvals on: says group calls and calls from paired devices never answer approvals', () => {
+    flags.spokenApprovals = true;
+    const bullets = disclosureContextForBackend(GPT_LIVE_DESCRIPTOR).bullets;
+    expect(bullets).toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
+    expect(bullets.join(' ')).toContain('Group calls and calls from paired devices never answer approvals.');
+    expect(bullets.join(' ')).toContain('for calls with your Dispatcher from this computer');
   });
 });

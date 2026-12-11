@@ -221,7 +221,7 @@ export class ScribeExampleBriefStore {
     try {
       await fsp.copyFile(filePath, backupPath);
       await fsp.chmod(backupPath, 0o600).catch(() => {
-        // telemetry-exempt: best-effort permission tightening on backup file
+        // Best-effort permission tightening on backup file
       });
       return backupPath;
     } catch {

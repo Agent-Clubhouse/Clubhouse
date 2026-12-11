@@ -116,6 +116,7 @@ function linkFor(self: Machine) {
       const body = await as(other, () => other.host!.groupProjectHost.networkSnapshot(readSyncRequest(wire(request))));
       return readSyncResponse(wire(body), other.fp);
     },
+    memberToolsSupport: async (): Promise<boolean | null> => true,
     sendWrites: async (machine: string, writes: unknown[]) => {
       if (!connected(self, machine)) throw new Error('Satellite not connected');
       const other = byFp(machine);

@@ -9,11 +9,11 @@ runtime: `../protocol.ts` hand-writes the subset Clubhouse speaks, and
 | Field | Value |
 |---|---|
 | Package | `@agentclientprotocol/sdk` |
-| Version | `2.12.0` |
-| Source repository | https://github.com/agentclientprotocol/typescript-sdk, tag `v2.12.0` (`6b84c6da9430a1e4aba9c87c0b45f8b43a6aea9a`, the package's `gitHead`) |
-| Tarball | `https://registry.npmjs.org/@agentclientprotocol/sdk/-/sdk-2.12.0.tgz` |
-| Tarball sha1 (registry `dist.shasum`) | `6df251c1884006efd1da35c7a807df84151e513a` |
-| Tarball integrity (registry `dist.integrity`) | `sha512-nSkamfY4Lw9/AVBU5G5V9p82ScXhANDMBybQwcPH/9+euUtZm04/VFUMaLj4gLFEXxQEy+QP1VQiKgSRbYVIPg==` |
+| Version | `2.12.1` |
+| Source repository | https://github.com/agentclientprotocol/typescript-sdk, tag `v2.12.1` (`89a878b2319725fba8542b10e37d42c08d86a824`, the package's `gitHead`) |
+| Tarball | `https://registry.npmjs.org/@agentclientprotocol/sdk/-/sdk-2.12.1.tgz` |
+| Tarball sha1 (registry `dist.shasum`) | `625b17c08b3236e4a0295d1e541175d7a88f3fa6` |
+| Tarball integrity (registry `dist.integrity`) | `sha512-STHv/LxeTJaJyZkEsz0HxMxNY3Vmqflh4IZiJcmn/1XdzVRtV8Mte5AKbyNycK4eNav8/B20ThkzVxi2E8jmEg==` |
 | File in tarball | `package/schema/v1/schema.json` → `schema.v1.json` |
 | `schema.v1.json` sha256 | `d3ddaefbee593abf74beeda91bdf57b58ef99bf90219dc1cb4ae90be3ba18518` |
 | `LICENSE` sha256 | `6ed4f049cce59e05197d585bdf8a39980b45d546d6ea718ee344555f3a867c3a` |

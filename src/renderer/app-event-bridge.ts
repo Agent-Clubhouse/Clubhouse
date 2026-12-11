@@ -30,10 +30,9 @@ import { pluginEventBus } from './plugins/plugin-events';
 import { wasFoundRunning } from './stores/agent/agentUtils';
 import { useAppCanvasStore, getProjectCanvasStore, hasProjectCanvasStore, getKnownProjectIds } from './plugins/builtin/canvas/main';
 import { applyCanvasMutation } from './plugins/builtin/canvas/canvas-sync';
-import type { AgentHookEvent, AgentStatus, CanvasMutation, HelperDisposeRequest, SoundEvent, ResolvedProtocolAction } from '../shared/types';
+import type { AgentHookEvent, AgentStatus, CanvasMutation, HelperDisposeRequest, ResolvedProtocolAction } from '../shared/types';
 import { summarizeHeadlessTranscript } from '../shared/headless-transcript';
 import { fileState } from './plugins/builtin/files/state';
-import { useSoundStore } from './stores/soundStore';
 import { useSessionSettingsStore } from './stores/sessionSettingsStore';
 import { initAnnexListener } from './stores/annexStore';
 import { initAnnexClientListener } from './stores/annexClientStore';
@@ -41,7 +40,8 @@ import { initPluginSettingSyncListener } from './plugins/plugin-setting-sync';
 import { initGoobersSettingsSyncListener } from './stores/goobersSettingsStore';
 import { useLockStore } from './stores/lockStore';
 import { initMcpBindingListener, useMcpBindingStore } from './stores/mcpBindingStore';
-import { initChatEventListener } from './stores/chatStore';
+import { initChatEventListener, useChatStore } from './stores/chatStore';
+import { isQuestionStatus } from '../shared/chat-agent-status';
 import { initToolActivityListener } from './plugins/builtin/canvas/useWireActivity';
 import { usePendingPermissionStore } from './stores/pendingPermissionStore';
 import { removeHomeViewData } from './services/removed-home-data';
@@ -247,6 +247,7 @@ function initPtyExitListener(): () => void {
       const agent = useAgentStore.getState().agents[agentId];
       // Read before removeAgent() drops it.
       const startedAt = useAgentStore.getState().agentSpawnedAt?.[agentId];
+      usePendingPermissionStore.getState().clearForAgent(agentId);
       useAgentStore.getState().updateAgentStatus(agentId, 'sleeping' as AgentStatus, exitCode, undefined, lastOutput);
 
       // Handle quick agent completion FIRST (before plugin events which could throw)
@@ -367,6 +368,7 @@ function initAgentWakingListener(): () => void {
     useAgentStore.getState().updateAgentStatus(agentId, 'running');
   });
   const removeWakeFailedListener = window.clubhouse.agent.onAgentWakeFailed((agentId: string, errorMessage: string) => {
+    usePendingPermissionStore.getState().clearForAgent(agentId);
     useAgentStore.getState().updateAgentStatus(agentId, 'error', undefined, errorMessage);
   });
   const removeMaterializationFailedListener = window.clubhouse.agent.onAgentMaterializationFailed((agentId: string, errorMessage: string) => {
@@ -376,6 +378,7 @@ function initAgentWakingListener(): () => void {
     );
   });
   const removeSleepingListener = window.clubhouse.agent.onAgentSleeping((agentId: string) => {
+    usePendingPermissionStore.getState().clearForAgent(agentId);
     useAgentStore.getState().updateAgentStatus(agentId, 'sleeping');
   });
   const removeSleepReasonListener = window.clubhouse.agent.onAgentSleepReason((agentId, info) => {
@@ -515,8 +518,24 @@ function initPermissionQueueListener(): () => void {
   const removePendingListener = window.clubhouse.agent.onPermissionPending((_agentId, permission) => {
     usePendingPermissionStore.getState().addPending(permission);
   });
-  const removeSettledListener = window.clubhouse.agent.onPermissionSettled((_agentId, settled) => {
+  const removeSettledListener = window.clubhouse.agent.onPermissionSettled((agentId, settled) => {
+    const existing = usePendingPermissionStore.getState().byRequestId[settled.requestId];
     usePendingPermissionStore.getState().removePending(settled.requestId);
+    const ownerId = settled.agentId || agentId || existing?.agentId;
+    if (!ownerId) return;
+    const stillQueued = Object.values(usePendingPermissionStore.getState().byRequestId).some((p) => p.agentId === ownerId);
+    const chatState = useChatStore.getState();
+    const stillChatPending = chatState.live[ownerId] === true && (chatState.agents[ownerId]?.pendingPermissions.length ?? 0) > 0;
+    if (stillQueued || stillChatPending) return;
+    const detail = useAgentStore.getState().agentDetailedStatus[ownerId];
+    if (detail?.state === 'needs_permission' && !isQuestionStatus(detail)) {
+      useAgentStore.setState((s) => {
+        const current = s.agentDetailedStatus[ownerId];
+        if (!current || current.state !== 'needs_permission' || isQuestionStatus(current)) return s;
+        const { [ownerId]: _removed, ...rest } = s.agentDetailedStatus;
+        return { agentDetailedStatus: rest };
+      });
+    }
   });
 
   return () => {
@@ -535,12 +554,6 @@ function initHookEventListener(): () => void {
       if (!agent) return;
       const name = agent.name;
       useNotificationStore.getState().checkAndNotify(name, event.kind, event.toolName, agentId, agent.projectId);
-
-      // Play sound when a permission decision is sent back to the agent
-      if (event.kind === 'permission_resolved') {
-        const soundEvent = event.message === 'allow' ? 'permission-granted' : 'permission-denied';
-        useSoundStore.getState().playSound(soundEvent as SoundEvent, agent.projectId);
-      }
 
       // Plugins get every hook event here, a turn's end ('stop') included. The
       // start and exit events come from the status emitter and the exit listener.
@@ -566,7 +579,8 @@ function initHookEventListener(): () => void {
           if (runtime?.chat) return;
           const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
           if (project) {
-            window.clubhouse.agent.killAgent(agentId, project.path).catch(() => {});
+            // The run's own end, not a person's stop: it still counts as finished (#4447).
+            window.clubhouse.agent.killAgent(agentId, project.path, undefined, true).catch(() => {});
           } else {
             window.clubhouse.pty.kill(agentId);
           }
@@ -696,12 +710,7 @@ function initAgentStatusEmitter(): () => void {
           name: agent.name,
         });
 
-        // Play wake/sleep sounds on status transitions
-        if (agent.status === 'running' && prevStatuses[id] === 'sleeping') {
-          useSoundStore.getState().playSound('agent-wake', agent.projectId);
-        } else if (agent.status === 'sleeping' && prevStatuses[id] === 'running') {
-          useSoundStore.getState().playSound('agent-sleep', agent.projectId);
-
+        if (agent.status === 'sleeping' && prevStatuses[id] === 'running') {
           // Prompt for session name if the setting is enabled for this project
           if (agent.kind === 'durable') {
             const project = useProjectStore.getState().projects.find((p) => p.id === agent.projectId);
@@ -718,21 +727,6 @@ function initAgentStatusEmitter(): () => void {
       }
     }
     prevStatuses = next;
-  });
-  return unsub;
-}
-
-// ─── Active Agent Sound Effects ───────────────────────────────────────────────
-
-function initActiveAgentSound(): () => void {
-  let prevActiveAgentId = useAgentStore.getState().activeAgentId;
-  const unsub = useAgentStore.subscribe((state) => {
-    const nextActiveAgentId = state.activeAgentId;
-    if (nextActiveAgentId && nextActiveAgentId !== prevActiveAgentId) {
-      const agent = state.agents[nextActiveAgentId];
-      useSoundStore.getState().playSound('agent-focus', agent?.projectId);
-    }
-    prevActiveAgentId = nextActiveAgentId;
   });
   return unsub;
 }
@@ -926,7 +920,6 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initAnnexAgentUpdateListener());
   cleanups.push(initAgentStateBroadcast());
   cleanups.push(initAgentStatusEmitter());
-  cleanups.push(initActiveAgentSound());
   cleanups.push(initNotificationClearing());
   cleanups.push(initAgentAttentionListener());
   cleanups.push(initActionNoticeListener());
