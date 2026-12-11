@@ -398,12 +398,18 @@ export function MonacoEditor({
   useEffect(() => {
     const cached = modelCache.get(filePath);
     if (!cached || cached.syncedValue === value) return;
-    cached.syncedValue = value;
-    if (cached.model.getValue() !== value) {
+    const text = cached.model.getValue();
+    if (text !== value) {
+      // Unsaved edits stay, and syncedValue stays behind so a later remount can
+      // take the new content once they are gone. Edits differ from both: a disk
+      // change moves savedContent under an untouched model, and not every save
+      // moves syncedValue.
+      if (text !== cached.syncedValue && text !== cached.savedContent) return;
       cached.model.setValue(value);
       cached.savedContent = value;
       onDirtyChangeRef.current(false);
     }
+    cached.syncedValue = value;
   }, [value, filePath]);
 
   // Go to a place when asked (search results, file chips in chat)
