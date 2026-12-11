@@ -4188,7 +4188,7 @@ describe('ChatAgentRuntime permission prompt whose queue entry is lost (#4413)',
     const driver = new FakeChatDriver();
     const { runtime } = makeRuntime(driver);
     await runtime.start();
-    driver.last.emit({ type: 'turn_started', turnId: 't1', data: {} });
+    driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
     driver.last.emit({ type: 'permission_request', data: { requestId: 'p1', title: 'Run tests', toolName: 'Bash', options } });
     await flush();
     const [mirrored] = permissionQueue.listPendingForAgent('agent-1');
