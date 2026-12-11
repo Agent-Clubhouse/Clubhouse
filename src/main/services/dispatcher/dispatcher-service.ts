@@ -47,7 +47,7 @@
  * and the configs alone, so turning it back on resumes where it left off. MCP going off
  * at app level derives it off and stops nothing: a running Dispatcher keeps
  * running, loses its connections, and can't be started again until MCP is back,
- * when it returns to what its saved values say and wakes the controller idle.
+ * when it returns to what its saved values say; the controller stays asleep until real demand wakes it (#4368).
  */
 import { pickDispatcherDefault } from './dispatcher-default';
 import { withSavedAccess } from '../free-agent-settings';
@@ -842,7 +842,7 @@ async function readConfig(dir: string = getDispatcherPath()): Promise<DurableAge
     // telemetry-exempt: no folder means it was never turned on
     return null;
   }
-  // Reconciliation can immediately wake the controller. Discovery must not
+  // The config read here can feed a later controller launch. Discovery must not
   // repair a corrupt primary from an older backup before launch verification.
   const agents = await agentConfig.peekDurableConfigs(dir);
   if (agents[0]) return agentConfig.getDurableConfig(dir, agents[0].id, { forLaunch: true });
