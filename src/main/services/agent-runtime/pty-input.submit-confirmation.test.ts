@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 const pty = vi.hoisted(() => ({ writes: [] as string[], buffer: '', grow: true }));
 vi.mock('../pty-manager', () => ({
@@ -40,7 +40,7 @@ afterEach(() => { vi.useRealTimers(); resetAppEventBus(); });
 
 /** Run submitAfterPaste, firing `onEnter(n)` as each Enter is written. */
 async function submit(onEnter: (count: number) => void = () => {}) {
-  const write = (await import('../pty-manager')).write as unknown as ReturnType<typeof vi.fn>;
+  const write = (await import('../pty-manager')).write as unknown as Mock<(id: string, data: string) => void>;
   const original = write.getMockImplementation()!;
   write.mockImplementation((id: string, data: string) => { original(id, data); if (data === '\r') onEnter(enters()); });
   const result = submitAfterPaste(AGENT, timing).then(() => 'submitted', (error) => error);

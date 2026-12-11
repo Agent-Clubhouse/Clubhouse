@@ -3,7 +3,7 @@ import { SubmitUnconfirmedError } from './submit-unconfirmed';
 
 const pty = vi.hoisted(() => ({ processIdentity: vi.fn(() => 'process'), write: vi.fn(), isStopping: vi.fn(() => false), getBuffer: vi.fn(() => '') }));
 vi.mock('../pty-manager', () => pty);
-const input = vi.hoisted(() => ({ writeChunkedBracketedPaste: vi.fn(async () => {}), submitAfterPaste: vi.fn(async () => {}), sleep: vi.fn(async () => {}) }));
+const input = vi.hoisted(() => ({ writeChunkedBracketedPaste: vi.fn(async () => {}), submitAfterPaste: vi.fn(async (..._args: unknown[]) => {}), sleep: vi.fn(async () => {}) }));
 vi.mock('./pty-input', () => input);
 const timing = { initialDelayMs: 2500, retryDelayMs: 800, finalCheckDelayMs: 400, confirmSubmit: { firstWaitMs: 1500, finalWaitMs: 5000 } };
 vi.mock('../../orchestrators', () => ({ getProvider: () => ({ getPasteSubmitTiming: () => timing }), isSessionCapable: () => false }));
