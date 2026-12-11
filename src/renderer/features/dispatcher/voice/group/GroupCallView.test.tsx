@@ -43,7 +43,8 @@ describe('GroupCallView', () => {
     const transcript = screen.getByRole('region', { name: 'Call transcript' });
     expect(within(transcript).getByText('You')).toBeInTheDocument();
     expect(within(transcript).getByText('All green').closest('li')).toHaveAttribute('data-final', 'false');
-    expect(screen.getByText('2:05 left')).toBeInTheDocument();
+    // #5649: no countdown to a cap; the call's one timer counts up.
+    expect(screen.queryByText(/\d+:\d\d left/)).toBeNull();
   });
 
   it.each([
