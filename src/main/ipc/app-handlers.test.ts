@@ -552,6 +552,11 @@ describe('app-handlers', () => {
     expect(annexServer.broadcastThemeChanged).toHaveBeenCalled();
   });
 
+  it('SAVE_THEME tells every window, so open pop-outs follow (#1662)', async () => {
+    await handleHandlers.get(IPC.APP.SAVE_THEME)!({}, { themeId: 'light' });
+    expect(orchestrationBroadcast).toHaveBeenCalledExactlyOnceWith(IPC.APP.THEME_CHANGED);
+  });
+
   it('SYNC_PLUGIN_THEMES forwards themes to plugin-theme-store', async () => {
     const handler = handleHandlers.get(IPC.APP.SYNC_PLUGIN_THEMES)!;
     const themes = [

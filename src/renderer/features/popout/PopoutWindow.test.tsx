@@ -10,9 +10,10 @@ vi.mock('../../stores/annexClientStore', async (importOriginal) => ({
 
 const noop = () => {};
 
+const { mockLoadTheme } = vi.hoisted(() => ({ mockLoadTheme: vi.fn() }));
 vi.mock('../../stores/themeStore', () => ({
   useThemeStore: (selector: (s: any) => any) => selector({
-    loadTheme: vi.fn(),
+    loadTheme: mockLoadTheme,
   }),
 }));
 
@@ -86,6 +87,26 @@ describe('PopoutWindow', () => {
     await waitFor(() => expect(startAnnex).toHaveBeenCalledTimes(1));
     view.unmount();
     expect(stopAnnex).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads the theme when main says it changed, until unmounted (#1662)', async () => {
+    let notify: () => void = noop;
+    const unsubscribe = vi.fn<() => void>();
+    window.clubhouse.app.onThemeChanged = vi.fn((listener: () => void) => {
+      notify = listener;
+      return unsubscribe;
+    });
+    mockLoadTheme.mockClear();
+
+    const view = render(<PopoutWindow />);
+    await screen.findByTestId('popout-agent-view');
+    expect(mockLoadTheme).toHaveBeenCalledTimes(1);
+
+    act(() => notify());
+    expect(mockLoadTheme).toHaveBeenCalledTimes(2);
+
+    view.unmount();
+    expect(unsubscribe).toHaveBeenCalled();
   });
 
   it('has a bare title bar with the agent name in the new layout', async () => {
