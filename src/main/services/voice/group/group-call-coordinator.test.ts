@@ -1906,7 +1906,7 @@ describe('#5654: the person\'s goodbye ends the whole group call', () => {
   const CAP = 4_321;
   const goodbyeTimers = (t: ReturnType<typeof setup>) => t.timers.filter((x) => x.ms === CAP && !x.cleared);
 
-  it('ends every leg once the closing reply has played', async () => {
+  it('a goodbye, then a closing reply that plays: every leg closes, voice is freed once, the end is stopped', async () => {
     const t = setup({ goodbyeCapMs: CAP });
     const s = await started(t);
     say(s, 'Okay, thanks, bye.');
@@ -1959,6 +1959,48 @@ describe('#5654: the person\'s goodbye ends the whole group call', () => {
     s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure, go ahead.' });
     t.call.playbackDrained(s.a);
     expect(t.last().state).toBe('active');
+  });
+
+  it('Interrupt after a goodbye keeps the call; a speech start with no words does not', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'bye');
+    s.sa.emit({ type: 'speech_started', utterance: 'u2' });
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    t.call.interrupt();
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Still here.' });
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('goodbye words that are the heard Dispatcher\'s own reply read back are echo: no goodbye', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'okay thanks bye for now' });
+    expect(t.last().audibleId).toBe(s.a);
+    // The microphone picks up the reply: held by D3, then dropped as echo.
+    s.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    s.sa.emit({ type: 'transcript', speaker: 'person', delta: 'okay thanks bye', utterance: 'u1' });
+    expect(s.sa.cancels).toBe(0);
+    expect(goodbyeTimers(t)).toEqual([]);
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('a goodbye held while a Dispatcher is heard, then confirmed as the person\'s, ends the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green and the tests passed' });
+    s.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'person', delta: 'okay thanks bye', utterance: 'u1' });
+    // Not the reply: the person barges in, and their goodbye counts.
+    expect(s.sa.cancels).toBe(1);
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    t.call.playbackDrained(s.a);
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
   });
 
   it('a request that is not a goodbye, or a goodbye that is a question, keeps the call', async () => {

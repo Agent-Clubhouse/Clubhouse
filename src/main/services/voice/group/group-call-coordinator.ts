@@ -445,7 +445,9 @@ export class GroupCallCoordinator {
    * #5654: the person's current words are a clear goodbye (isHangUp, the 1:1
    * rule): the call ends once a reply has played, or at GROUP_GOODBYE_CAP_MS.
    * Only the person's own words (the scribe's, past the echo check) arm it;
-   * a Dispatcher's words or a relayed reply never do.
+   * a Dispatcher's words or a relayed reply never do. Their next words that
+   * aren't a goodbye, or Interrupt, clear it; a speech start with no words
+   * keeps it.
    */
   private goodbyeTimer: unknown;
   /** When the person was last heard (scribe), for settling who may delegate. */
@@ -978,9 +980,11 @@ export class GroupCallCoordinator {
     this.emit();
   }
 
-  /** The person interrupts whoever is speaking. Replies in line stay there. */
+  /** The person interrupts whoever is speaking. Replies in line stay there. A goodbye waiting to end the call no longer does (#5654). */
   interrupt(): void {
     if (this.state !== 'active') return;
+    // The person took the floor back: the call goes on.
+    this.clearGoodbye();
     this.apply(this.floor.interrupt());
     this.emit();
   }
