@@ -634,3 +634,54 @@ GroupCallSnapshot.pinnedId?: string   // absent in auto and after a one-turn pic
   after a hand-off, a bare "hold" is not a stop word, and the stop-word
   limit is written down.
 - Design: docs/voice-group-turn-taking.md, Q7.
+
+## 18. Delta 9: the Dispatchers hear each other (#5640 phase 3)
+
+Additive; `GROUP_CALL_CONTRACT_VERSION` stays 1. Neither the 1:1
+`disclosureVersion` nor any consent version changes: group consent is
+already taken fresh on every confirmation, so the new line is consented to
+on the call it applies to.
+
+```ts
+GroupCallConsentRequest.relay?: { token: string /* [A-Za-z0-9._:-]{1,128}, single-use */; line: string /* ≤ 300, plain text */ }
+GroupCallSnapshot.relay?: true
+// POST …/group/add
+{ consentId, offerSdp, relayToken? }        // relayToken: [A-Za-z0-9._:-]{1,128}
+// Desktop IPC
+voiceGroup.start(consentId, offers, relayToken?)
+voiceGroup.add(consentId, offer, relayToken?)
+```
+
+- **The offer.** A confirmation carries `relay` only when the call after
+  it has exactly two Dispatchers and both can take a relay. Otherwise it
+  has no `relay` field and the line is never shown. `line` is built by the
+  host from fixed words and the two labels:
+  "Atlas and Nova hear each other: what one says is sent, as text, to the
+  other's provider." Clients show it word for word, as plain text (not
+  Markdown), with the destination list.
+- **The echo.** The start or add echoes `relayToken` only from a
+  confirmation that showed the line. The host checks it against the token
+  it bound to that confirmation at prepare. The confirmation is already
+  bound to the window that asked on the desktop, and on a phone to the
+  pairing (device and pairing incarnation) and the call. The relay is on
+  for the call only with an exact, constant-time match within
+  `GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS` (10 minutes) of the prepare.
+  - A missing, wrong, reused, cancelled or stale token turns no relay on,
+    and the call goes on without it. That is never a refusal. A
+    malformed `relayToken` is `bad_request`, like any other shape error.
+  - The token is used up with its confirmation, and a new prepare makes a
+    new one. Replaying an old token after a new prepare turns nothing on.
+  - Today's phone ignores `relay` and never echoes it, so its calls have
+    no relay.
+- **Membership.** The relay is on only while exactly the two confirmed
+  hosts are on the call (a paused leg still counts). With one gone, it is
+  off. Adding again takes a new confirmation, and that confirmation's own
+  echo decides.
+- **The snapshot.** `relay: true` while it is on. Clients say so in the
+  existing call header status line and its accessible name. The desktop
+  shows "Group call · Hear each other"; the phone shows "Live · Hear each
+  other". There is no new bar.
+- **Not in this delta yet:** the text relay itself (primary → host B
+  route, B's background-context path, the 4-turn budget). No leg can take a
+  relay yet, so no confirmation offers one.
+- Design: docs/voice-group-turn-taking.md, Phase 3 and Q4.

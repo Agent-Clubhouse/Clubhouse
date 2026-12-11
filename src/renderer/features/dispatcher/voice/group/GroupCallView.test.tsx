@@ -133,6 +133,16 @@ describe('GroupCallView', () => {
     expect(onKeepAsking).toHaveBeenCalledWith('b');
   });
 
+  it('#5640 phase 3: says "Hear each other" in the header and the call\'s label only while the relay is on', () => {
+    const { unmount } = render(<GroupCallView {...renderProps({ snapshot: { ...SNAP, relay: true } })} />);
+    expect(screen.getByTestId('group-call-title')).toHaveTextContent('Group call · Hear each other');
+    expect(screen.getByRole('region', { name: 'Group call, hear each other' })).toBeInTheDocument();
+    unmount();
+    renderView();
+    expect(screen.getByTestId('group-call-title')).toHaveTextContent(/^Group call$/);
+    expect(screen.getByRole('region', { name: 'Group call' })).toBeInTheDocument();
+  });
+
   it('hides who left, shows notices and says when the status stops updating', () => {
     renderView({
       snapshot: { ...SNAP, participants: [SNAP.participants[0], { ...SNAP.participants[1], status: 'left', queued: 0, hearsMic: false }] },

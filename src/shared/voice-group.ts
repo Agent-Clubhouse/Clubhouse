@@ -148,7 +148,7 @@ export interface GroupCallConsentRequest {
   /** Adding to a live 1:1 call: that call's id, which the group call keeps. */
   upgradeOf?: string;
   /**
-   * Phase 3 (#5640, provisional names): the Dispatchers would hear each
+   * Phase 3 (#5640): the Dispatchers would hear each
    * other. Present only when the call after this confirmation has two
    * Dispatchers and both can take a relay. `line` is what the confirmation
    * shows; the start or add echoes `token`, and only an exact echo turns the
@@ -245,7 +245,7 @@ export interface GroupCallSnapshot {
   pinnedId?: string;
   /** The participant whose voice is heard now, if any. Only one at a time. */
   audibleId: string | null;
-  /** Phase 3 (#5640, provisional): the Dispatchers hear each other on this call, as the person confirmed. */
+  /** Phase 3 (#5640): the Dispatchers hear each other on this call, as the person confirmed. */
   relay?: true;
   transcript: GroupTranscriptEntryView[];
   /**

@@ -1433,7 +1433,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if ('status' in group) return group;
     let started: GroupCallStartedView;
     try {
-      started = await group.add(parsed.consentId, parsed.offerSdp);
+      // The relay echo is checked against this confirmation alone (bound above to this caller and call).
+      started = await group.add(parsed.consentId, parsed.offerSdp, parsed.relayToken);
     } catch (err) {
       // telemetry-exempt: logged by kind in groupRefusalOf. A refused Add leaves the 1:1 call as it was (§9d).
       return groupRefusalOf(err);

@@ -225,6 +225,23 @@ describe('Add on a live call', () => {
     expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active');
   });
 
+  it('#5640 phase 3: a confirmation with a relay shows its line word for word, and confirming echoes its token', async () => {
+    const line = "Atlas and Nova hear each other: what one says is sent, as text, to the other's provider.";
+    bridge.prepareAdd.mockImplementation(async () => ({ ok: true, value: { id: 'k1', participants: [ATLAS, NOVA], capS: 1200, upgradeOf: 'live_1', relay: { token: 'rtok1', line } } }));
+    await call();
+    await openConfirm();
+    expect(screen.getByTestId('group-call-relay-line')).toHaveTextContent(line);
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    await screen.findByTestId('group-call');
+    expect(bridge.add).toHaveBeenCalledWith('k1', expect.objectContaining({ transport: 'webrtc' }), 'rtok1');
+  });
+
+  it('#5640 phase 3: with no relay offered there is no line and no token', async () => {
+    await call();
+    await openConfirm();
+    expect(screen.queryByTestId('group-call-relay-line')).toBeNull();
+  });
+
   it('confirming turns it into a group call without hanging up', async () => {
     await upgrade();
     expect(bridge.add).toHaveBeenCalledWith('k1', expect.objectContaining({ transport: 'webrtc' }));

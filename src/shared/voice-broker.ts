@@ -283,11 +283,16 @@ export function parseVoiceBrokerGroupPrepareAdd(value: unknown): { sessionId: st
     ? { sessionId: v.sessionId, hostId: v.hostId } : null;
 }
 
-/** POST …/group/add: exactly { consentId, offerSdp }. */
-export function parseVoiceBrokerGroupAdd(value: unknown): { consentId: string; offerSdp: string } | null {
-  const v = exactKeys(value, ['consentId', 'offerSdp']);
-  return v && groupId(v.consentId) && typeof v.offerSdp === 'string' && v.offerSdp.startsWith('v=0') && v.offerSdp.length <= VOICE_OFFER_MAX_CHARS
-    ? { consentId: v.consentId, offerSdp: v.offerSdp } : null;
+/**
+ * POST …/group/add: { consentId, offerSdp, relayToken? }. relayToken echoes
+ * the confirmation's relay token (phase 3, voice-group-v1 §18); absent, no
+ * relay.
+ */
+export function parseVoiceBrokerGroupAdd(value: unknown): { consentId: string; offerSdp: string; relayToken?: string } | null {
+  const v = exactKeys(value, ['consentId', 'offerSdp'], ['relayToken']);
+  if (!v || !groupId(v.consentId) || typeof v.offerSdp !== 'string' || !v.offerSdp.startsWith('v=0') || v.offerSdp.length > VOICE_OFFER_MAX_CHARS) return null;
+  if (!('relayToken' in v)) return { consentId: v.consentId, offerSdp: v.offerSdp };
+  return groupId(v.relayToken) ? { consentId: v.consentId, offerSdp: v.offerSdp, relayToken: v.relayToken } : null;
 }
 
 /**

@@ -37,12 +37,20 @@ describe('add body', () => {
     expect(parseVoiceBrokerGroupAdd({ consentId: 'c-1', offerSdp: `v=0${'x'.repeat(VOICE_OFFER_MAX_CHARS - 3)}` })).not.toBeNull();
   });
 
+  it('#5640 phase 3: takes the relay token the confirmation offered, echoed as relayToken', () => {
+    expect(parseVoiceBrokerGroupAdd({ consentId: 'c-1', offerSdp: 'v=0\r\n', relayToken: 'rAbc_-1' })).toEqual({ consentId: 'c-1', offerSdp: 'v=0\r\n', relayToken: 'rAbc_-1' });
+  });
+
   it.each([
     [{ consentId: 'c-1' }],
     [{ consentId: 'c-1', offerSdp: 'v=0', transport: 'webrtc' }],
     [{ consentId: 'c-1', offerSdp: 'hello' }],
     [{ consentId: 'c-1', offerSdp: `v=0${'x'.repeat(VOICE_OFFER_MAX_CHARS)}` }],
     [{ consentId: 'c 1', offerSdp: 'v=0' }],
+    [{ consentId: 'c-1', offerSdp: 'v=0', relayToken: '' }],
+    [{ consentId: 'c-1', offerSdp: 'v=0', relayToken: 'a b' }],
+    [{ consentId: 'c-1', offerSdp: 'v=0', relayToken: 'x'.repeat(129) }],
+    [{ consentId: 'c-1', offerSdp: 'v=0', relayToken: true }],
   ])('refuses %j', (body) => {
     expect(parseVoiceBrokerGroupAdd(body)).toBeNull();
   });
