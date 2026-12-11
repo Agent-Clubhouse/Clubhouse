@@ -487,10 +487,11 @@ describe('Copilot Dispatcher above the eager-tool ceiling (#3641)', () => {
   });
 
   const start = async (catalog: ReturnType<typeof fakeCatalog>, opts: { loadAllTools?: boolean; defaults?: Record<string, unknown> } = {}) => {
+    const send = vi.fn(async () => 'message-1');
     fake.create.mockImplementationOnce(async (config) => {
       fake.configs.push(config);
       const s = sdkSession();
-      return { ...s, rpc: { ...s.rpc, tools: { getCurrentMetadata: catalog.getCurrentMetadata, initializeAndValidate: catalog.initializeAndValidate }, options: { update: catalog.update } } };
+      return { ...s, send, rpc: { ...s.rpc, tools: { getCurrentMetadata: catalog.getCurrentMetadata, initializeAndValidate: catalog.initializeAndValidate }, options: { update: catalog.update } } };
     });
     const log = vi.fn();
     const session = await new CopilotSdkChatDriver({ log, ...(opts.defaults && { sessionDefaults: opts.defaults }) })
@@ -500,7 +501,7 @@ describe('Copilot Dispatcher above the eager-tool ceiling (#3641)', () => {
       config.events.onEvent({ type, data: {} });
       await settleFit();
     };
-    return { session, log, emit };
+    return { session, log, emit, send };
   };
   const coreNames = (catalog: ReturnType<typeof fakeCatalog>) => catalog.all().filter((t) => 'mcpToolName' in t && isDispatcherCoreTool(String(t.mcpToolName))).map((t) => t.name);
   const warns = (log: ReturnType<typeof vi.fn>) => log.mock.calls.filter(([level]) => level === 'warn');
@@ -512,6 +513,27 @@ describe('Copilot Dispatcher above the eager-tool ceiling (#3641)', () => {
     expect(catalog.initializeAndValidate).toHaveBeenCalled();
     expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
     for (const name of coreNames(catalog)) expect(catalog.upFront()).toContain(name);
+    await session.close();
+  });
+
+  it('starts a turn only once a fit under way has applied, so the message goes out on the fitted list', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(100)] });
+    const { session, send, emit } = await start(catalog);
+    // A wake lands and the runtime's answer about it is slow.
+    catalog.state.clubhouse.push(...wires('w1'));
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => { answer = resolve; });
+    catalog.getCurrentMetadata.mockImplementationOnce(async () => { await slow; return { tools: catalog.visible() }; });
+    await emit('session.tools_updated');
+    const sent = session.send([{ type: 'text', text: 'go' }], 'prompt');
+    await settleFit();
+    expect(send).not.toHaveBeenCalled();
+    answer();
+    await sent;
+    expect(send).toHaveBeenCalledTimes(1);
+    // The wake's wire tools were fitted before the message went out.
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    expect(catalog.upFront().filter((n) => n.endsWith('__send_message'))).toHaveLength(1);
     await session.close();
   });
 

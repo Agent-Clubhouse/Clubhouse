@@ -118,5 +118,5 @@ export function isDispatcherCoreTool(name: string): boolean {
  */
 export const DISPATCHER_MENTIONED_TOOLS: ReadonlySet<string> = new Set(
   [dispatcherInstructions, ...DISPATCHER_SKILLS.map((skill) => skill.text)]
-    .flatMap((text) => text.match(/\b[a-z][a-z0-9_]*\b/g) ?? []),
+    .flatMap((text: string): string[] => text.match(/\b[a-z][a-z0-9_]*\b/g) ?? []),
 );
