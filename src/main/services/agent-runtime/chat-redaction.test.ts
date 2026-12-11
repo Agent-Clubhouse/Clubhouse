@@ -27,7 +27,6 @@ afterAll(async () => {
 
 const at = { threadId: 'fixture-thread', turnId: 'fixture-turn' };
 const answer = (text: string) => ({ type: 'agentMessage' as const, id: 'm1', text, phase: 'final_answer' as const, memoryCitation: null, delivery: null, questions: null });
-const block = { mode: 'block' as const, version: 1, reason: { kind: 'cyber' as const } };
 
 describe('Codex answer blocked after it streamed (#3905)', () => {
   it('leaves no streamed text in the saved transcript or a page rebuilt from it', async () => {
@@ -36,7 +35,7 @@ describe('Codex answer blocked after it streamed (#3905)', () => {
       { method: 'item/started', params: { ...at, item: { ...answer(''), moderation: null }, startedAtMs: 1 } },
       { method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: 'the moderated ' } },
       { method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: 'answer' } },
-      { method: 'item/completed', params: { ...at, completedAtMs: 2, item: { ...answer('the moderated answer'), moderation: { moderated: true, promptWellbeingResults: null, display: block } } } },
+      { method: 'item/completed', params: { ...at, completedAtMs: 2, item: { ...answer('the moderated answer'), moderation: { moderated: true, promptWellbeingResults: null, display: { mode: 'block', version: 1, reason: { kind: 'cyber' } } } } } },
     ];
     const drafts = notifications.flatMap((notification) => mapper.mapNotification(notification));
     const driver = new FakeChatDriver('codex_app_server', 'codex-cli');
