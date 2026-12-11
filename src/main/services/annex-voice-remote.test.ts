@@ -580,3 +580,43 @@ describe('#5640 phase 3: relaying a reply to a paired computer\'s leg', () => {
     expectCleanLogs(log);
   });
 });
+
+describe('#5640 D2 hand-off (voice-group-v1 §21): the cue to a paired computer\'s leg, and its offers', () => {
+  const CUE = { callId: 'g1', cueSeq: 1, from: 'Atlas' };
+  const PATH = '/api/v1/mobile/voice/session/vs_1/group/cue';
+
+  it('POSTs exactly { callId, cueSeq, from } for the owner\'s own live session, and reads applied', async () => {
+    const host = fakeHost({ [`POST ${PATH}`]: { status: 200, body: { applied: true } } });
+    const { c } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.cueGroupLeg(WIN, 'vs_1', CUE)).resolves.toBe(true);
+    await expect(c.cueGroupLeg(WIN + 1, 'vs_1', CUE)).resolves.toBe(false);
+    await expect(c.cueGroupLeg(WIN, 'vs_9', CUE)).resolves.toBe(false);
+    const posts = host.calls.filter((x) => x.input.path.endsWith('/group/cue'));
+    expect(posts).toEqual([{ machine: MACHINE, input: expect.objectContaining({ method: 'POST', path: PATH, body: JSON.stringify(CUE) }) }]);
+  });
+
+  it.each([
+    ['a refusal', { status: 409, body: { error: 'session_gone' } }],
+    ['applied false', { status: 200, body: { applied: false } }],
+    ['not JSON', { status: 200, body: 'nope' }],
+    ['a failed request', new Error('boom Atlas')],
+  ] as Array<[string, Reply]>)('%s is false, never a throw, and no label is logged', async (_label, reply) => {
+    const host = fakeHost({ [`POST ${PATH}`]: reply });
+    const { c, log } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.cueGroupLeg(WIN, 'vs_1', CUE)).resolves.toBe(false);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('Atlas');
+    expectCleanLogs(log);
+  });
+
+  it('voice.group.offer reaches the owner as an event; a bad one is dropped', async () => {
+    const { c } = caller();
+    const heard = vi.fn();
+    c.onEvent(heard);
+    await c.start(WIN, MACHINE, OFFER);
+    c.receive(MACHINE, 'voice.group.offer', { sessionId: 'vs_1', delegationId: 'call_1', voiceAt: 12, words: 'never kept' });
+    c.receive(MACHINE, 'voice.group.offer', { sessionId: 'vs_1', delegationId: 'call_1', voiceAt: -1 });
+    expect(heard.mock.calls).toEqual([[WIN, MACHINE, { type: 'voice.group.offer', sessionId: 'vs_1', delegationId: 'call_1', voiceAt: 12 }]]);
+  });
+});

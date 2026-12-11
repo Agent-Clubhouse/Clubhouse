@@ -21,7 +21,7 @@ import {
   GROUP_LOCAL_HOST_ID, groupPeerHostId, groupPeerMachine, type GroupCallHosts, type GroupCallUnavailable, type GroupCallUnavailableReason,
 } from '../../../../shared/voice-group';
 import type { RemoteVoiceAvailabilityResult, RemoteVoiceErrorCode, RemoteVoiceEvent, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
-import type { VoiceBrokerGroupRelay, VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
+import type { VoiceBrokerGroupCue, VoiceBrokerGroupRelay, VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
 import type { VoiceBackend, VoiceBackendSession } from '../backend';
 import { redactLiveText } from '../live-redaction';
 import { handOverVoiceSession, handoverProviderId, handoverRemainingS, handoverTurns, handoverableVoiceSessionId } from '../voice-handover';
@@ -42,6 +42,7 @@ import { isVoiceGroupCallsEnabled } from './group-call-flag';
 import { localLegSource, type GroupLegSource } from './group-leg';
 import { installGroupRemoteTransport, installedGroupRemoteTransport, onGroupRemoteTransportChanged } from './group-remote-transport';
 import { remoteCandidate, remoteLegSource, unavailableReasonOf, type RemoteLegPort } from './group-remote-leg';
+import { setGroupOfferSource } from './group-offer';
 
 /** This computer, as a group call host. */
 export const LOCAL_GROUP_HOST_ID = GROUP_LOCAL_HOST_ID;
@@ -60,6 +61,8 @@ export interface GroupRemoteTransport {
   answerDelegation(owner: number, sessionId: string, delegationId: string, proceed: boolean): Promise<void>;
   /** Phase 3 (#5640): the other Dispatcher's words for a remote leg (POST …/group/relay). Never throws. */
   relay?(owner: number, sessionId: string, relay: VoiceBrokerGroupRelay): Promise<boolean>;
+  /** #5640 D2 hand-off: the offer-the-floor cue for a remote leg (POST …/group/cue). Never throws. */
+  cue?(owner: number, sessionId: string, cue: VoiceBrokerGroupCue): Promise<boolean>;
   owner: number;
   /** Paired computers: machine key, the name the person gave it, and whether it can be reached now. */
   computers(): Array<{ machine: string; label: string; state: 'connected' | 'offline' | 'unpaired' }>;
@@ -83,12 +86,14 @@ export function setGroupRemoteTransport(provider: (() => Promise<GroupRemoteTran
 function portFor(transport: GroupRemoteTransport): RemoteLegPort {
   if (remotePortMade?.transport === transport) return remotePortMade.port;
   const relayTo = transport.relay?.bind(transport);
+  const cueTo = transport.cue?.bind(transport);
   const port: RemoteLegPort = {
     start: (machine, offerSdp, group) => transport.start(transport.owner, machine, offerSdp, undefined, group),
     stop: (sessionId) => transport.stop(transport.owner, sessionId),
     onEvent: (listener) => transport.onEvent((owner, machine, event) => { if (owner === transport.owner) listener(machine, event); }),
     answerDelegation: (sessionId, delegationId, proceed) => transport.answerDelegation(transport.owner, sessionId, delegationId, proceed),
     ...(relayTo && { relay: (sessionId: string, relay: VoiceBrokerGroupRelay) => relayTo(transport.owner, sessionId, relay) }),
+    ...(cueTo && { cue: (sessionId: string, cue: VoiceBrokerGroupCue) => cueTo(transport.owner, sessionId, cue) }),
   };
   remotePortMade = { transport, port };
   return port;
@@ -145,7 +150,7 @@ export async function groupCallHosts(): Promise<GroupCallHosts> {
       if (read.ok === false) return { unavailable: { hostId, label: computer.label, reason: unreadableReason(read.code) } };
       const reason = unavailableReasonOf(read.group);
       if (reason || !read.group) return { unavailable: { hostId, label: read.group?.label ?? computer.label, reason: reason ?? 'host_outdated' } };
-      return { source: remoteLegSource(computer.machine, remoteCandidate(computer.machine, computer.label, read.group), port, read.group.relay === true) };
+      return { source: remoteLegSource(computer.machine, remoteCandidate(computer.machine, computer.label, read.group), port, read.group.relay === true, read.group.offerFloor === true) };
     }));
     for (const row of rows) {
       if ('source' in row && row.source) { found.push(row.source); eligible.push({ ...row.source.candidate }); } else if ('unavailable' in row && row.unavailable) unavailable.push(row.unavailable);
@@ -172,7 +177,7 @@ async function refreshRemoteSource(hostId: string): Promise<void> {
   if (!computer || computer.state !== 'connected') { keep(null); return; }
   const read = await transport.availability(machine, ['provider_reason', 'group_call']);
   if (read.ok === false || !read.group || unavailableReasonOf(read.group)) { keep(null); return; }
-  keep(remoteLegSource(machine, remoteCandidate(machine, computer.label, read.group), portFor(transport), read.group.relay === true));
+  keep(remoteLegSource(machine, remoteCandidate(machine, computer.label, read.group), portFor(transport), read.group.relay === true, read.group.offerFloor === true));
 }
 
 function localLabel(): string {
@@ -210,7 +215,8 @@ function localBridge(session: VoiceBackendSession, screen?: GroupDelegationScree
     supportsCancelSpeech: backend.info.supportsCancelSpeech,
     ...(screen ? { screen } : {}),
   });
-  return { stop: () => bridge.stop() };
+  // #5640 D2 hand-off: voice_offer_floor binds through this bridge to the Dispatcher's one open turn.
+  return { stop: () => bridge.stop(), offerFloor: () => bridge.offerFloor() };
 }
 
 /** The backend a leg runs on, by its provider id (the selected one when the id is unknown here). */
@@ -269,6 +275,16 @@ export function productionGroupCallDeps(): GroupCallDeps {
 
 let coordinator: GroupCallCoordinator | null = null;
 let depsOverride: GroupCallDeps | undefined;
+
+// #5640 D2 hand-off: voice_offer_floor finds this computer's own live leg with the offer on here (none while no call).
+setGroupOfferSource('group', () => coordinator?.offerLegs(() => {
+  try {
+    return createDispatcherPort().chatAgentId?.() ?? null;
+  } catch {
+    // telemetry-exempt: no Dispatcher chat to name; the tool answers with its one refusal.
+    return null;
+  }
+}) ?? []);
 
 export function groupCallCoordinator(): GroupCallCoordinator {
   coordinator ??= new GroupCallCoordinator(depsOverride ?? productionGroupCallDeps());
