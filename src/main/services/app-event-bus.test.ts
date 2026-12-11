@@ -7,6 +7,7 @@ import {
   hookTurnState,
   isHookWaiting,
   clearHookWait,
+  holdHookWait,
   onAppEvent,
   publishAppEvent,
   publishFromChatEvent,
@@ -409,5 +410,20 @@ describe('whether a terminal agent still waits on you (#5482)', () => {
     asks();
     forgetHookTurn('a1');
     expect(isHookWaiting('a1')).toBe(false);
+  });
+
+  it('does not wait again when the turn that asked is over by its request\'s deadline (#5482)', () => {
+    const request = { kind: 'permission_request', rawName: 'PermissionRequest', toolName: 'Bash' } as const;
+    publishFromHookEvent('a1', request, 10);
+    publishFromHookEvent('a1', { kind: 'stop', rawName: 'Stop' }, 20);
+    holdHookWait('a1', 10);
+    expect(isHookWaiting('a1')).toBe(false);
+    // Nor once the next prompt is under way.
+    publishFromHookEvent('a1', { kind: 'notification', rawName: 'UserPromptSubmit' }, 30);
+    holdHookWait('a1', 10);
+    expect(isHookWaiting('a1')).toBe(false);
+    // A request asked since then, answered by neither, still counts.
+    holdHookWait('a1', 40);
+    expect(isHookWaiting('a1')).toBe(true);
   });
 });

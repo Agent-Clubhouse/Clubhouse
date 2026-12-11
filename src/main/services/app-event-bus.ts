@@ -207,6 +207,9 @@ const hookTurns = new Map<string, { lastAt: number; ended: boolean; turnId?: str
 /** Terminal and headless agents whose hooks last said they wait on you. */
 const hookWaits = new Set<string>();
 
+/** When their hooks last showed a turn ending or a new prompt: what was asked before then needs no answer. */
+const movedOnAt = new Map<string, number>();
+
 /** Terminal agents whose CLI has sent a prompt hook, so their next prompt will be seen too. */
 const promptHookAgents = new Set<string>();
 
@@ -276,11 +279,12 @@ function startHookTurn(agentId: string, at: number, turnId?: string, continuatio
  * Whether a hook leaves the agent waiting on you. Any tool running, the turn
  * ending or a new prompt means it moved on; other hooks say nothing.
  */
-function noteHookWait(agentId: string, { kind, rawName, toolName }: HookFacts): void {
+function noteHookWait(agentId: string, { kind, rawName, toolName }: HookFacts, now: number): void {
+  const movedOn = (kind === 'stop' && (!rawName || TURN_END_HOOKS.has(rawName))) || (!!rawName && PROMPT_HOOKS.has(rawName));
+  if (movedOn) movedOnAt.set(agentId, now);
   if (kind === 'permission_request' || (kind === 'pre_tool' && toolName && QUESTION_TOOLS.has(toolName))) {
     hookWaits.add(agentId);
-  } else if (kind === 'pre_tool' || kind === 'post_tool' || kind === 'tool_error' || kind === 'permission_resolved'
-    || (kind === 'stop' && (!rawName || TURN_END_HOOKS.has(rawName))) || (rawName && PROMPT_HOOKS.has(rawName))) {
+  } else if (movedOn || kind === 'pre_tool' || kind === 'post_tool' || kind === 'tool_error' || kind === 'permission_resolved') {
     hookWaits.delete(agentId);
   }
 }
@@ -290,9 +294,12 @@ export function isHookWaiting(agentId: string): boolean {
   return hookWaits.has(agentId);
 }
 
-/** A held request went to the CLI's own prompt: the agent waits on you again. */
-export function holdHookWait(agentId: string): void {
-  hookWaits.add(agentId);
+/**
+ * A held request went to the CLI's own prompt: the agent waits on you again.
+ * Not if its turn ended, or a new prompt arrived, since it was asked (#5482).
+ */
+export function holdHookWait(agentId: string, askedAt: number): void {
+  if ((movedOnAt.get(agentId) ?? -1) < askedAt) hookWaits.add(agentId);
 }
 
 /** The request was answered from Clubhouse, which no hook reports. */
@@ -311,7 +318,7 @@ export function clearHookWait(agentId: string): void {
  */
 export function publishFromHookEvent(agentId: string, facts: HookFacts, now = Date.now()): void {
   const { kind, rawName, toolName, turnId } = facts;
-  noteHookWait(agentId, facts);
+  noteHookWait(agentId, facts, now);
   const headless = headlessTurns.get(agentId);
   if (headless) {
     if (headless.ended) return;
@@ -385,6 +392,7 @@ export function forgetHookTurn(agentId: string): void {
   completedCopilotHookTurns.delete(agentId);
   headlessTurns.delete(agentId);
   hookWaits.delete(agentId);
+  movedOnAt.delete(agentId);
 }
 
 /** For tests. */
@@ -396,6 +404,7 @@ export function resetAppEventBus(): void {
   completedCopilotHookTurns.clear();
   headlessTurns.clear();
   hookWaits.clear();
+  movedOnAt.clear();
 }
 
 /**

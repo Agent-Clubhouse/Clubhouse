@@ -135,7 +135,8 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
     const runtime = getAgentRuntime(id);
     // A question routed to a parent agent leaves the turn running: it isn't waiting on you.
     // A second request can still be held open after the first was answered.
-    if (runtime?.kind !== 'chat') return isHookWaiting(id) || listPendingForAgent(id).length > 0;
+    // An ended process waits on nobody, though a quick run's hooks and a held request can outlast it.
+    if (runtime?.kind !== 'chat') return isAgentRunning(id) && (isHookWaiting(id) || listPendingForAgent(id).length > 0);
     const state = runtime.getState();
     return state === 'waiting_permission' || state === 'waiting_input';
   },
