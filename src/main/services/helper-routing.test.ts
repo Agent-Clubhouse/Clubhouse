@@ -2,7 +2,7 @@ import * as pressureLedger from '../telemetry/helper-decision-ledger';
 import { preparePressure } from './helper-burn-pressure';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AUTO_TIERS } from './helper-auto-policy';
-import { classifyQuota, describeRouting } from '../../shared/helper-routing';
+import { classifyQuota, describeRouting, QUOTA_STALE_MS } from '../../shared/helper-routing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelInfo, ModelList } from '../orchestrators';
 
@@ -2032,6 +2032,51 @@ describe('Auto (#2671)', () => {
       const next = await decided();
       expect(next.routing.pool).not.toBe(PARTNER);
       expect(next.decision!.candidates.find((c) => c.pool === PARTNER)).toMatchObject({ eligible: false, excluded: 'quota_incomplete' });
+    });
+
+    it('tries a pool not used yet again once the stale window has passed with no new reading', async () => {
+      W.quota.set('claude-code', claudeAt(85));
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 85), pool(PARTNER, 'untried')));
+      expect((await decided()).routing.pool).toBe(PARTNER);
+      // Readings, list and clock all move on together, so only the trial window differs between the two starts.
+      const at = (later: number) => {
+        vi.spyOn(Date, 'now').mockReturnValue(later);
+        const asOf = new Date(later).toISOString();
+        W.quota.set('claude-code', { ...claudeAt(85), asOf });
+        W.quota.set('antigravity-cli', { ...agy(pool('Gemini Models', 85), pool(PARTNER, 'untried')), asOf });
+        W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: later });
+      };
+      at(now + QUOTA_STALE_MS - 1000);
+      const inside = await decided();
+      expect(inside.routing.pool).not.toBe(PARTNER);
+      expect(inside.decision!.candidates.find((c) => c.pool === PARTNER)).toMatchObject({ eligible: false, excluded: 'quota_incomplete' });
+      at(now + QUOTA_STALE_MS + 1000);
+      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', model: 'claude-sonnet-4-6', routing: { pool: PARTNER } });
+    });
+
+    it('keeps every pool out while the CLI is cooling down, even one with room', async () => {
+      W.cooling.add('antigravity-cli');
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 10), pool(PARTNER, 5)));
+      const chosen = await decided();
+      expect(chosen.provider).toBe('claude-code');
+      expect(chosen.routing.skipped?.['antigravity-cli']).toBe('cooling_down');
+      expect(agyCandidates(chosen)).toEqual([{ pool: undefined, eligible: false, excluded: 'cooling_down', chosen: undefined }]);
+    });
+
+    it('keeps every pool out when the cooldown starts after the reads', async () => {
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 10), pool(PARTNER, 5)));
+      const prepared = await auto();
+      if (prepared.ok === false) throw new Error(prepared.message);
+      expect(prepared.plan!.pendingAuto!.options.filter((o) => o.provider === 'antigravity-cli')).toHaveLength(2);
+      W.cooling.add('antigravity-cli');
+      const result = decideAutoPlan(prepared.plan!, {});
+      if (result.ok === false) throw new Error(result.message);
+      expect(result.plan!.provider).toBe('claude-code');
+      expect(result.plan!.routing.skipped?.['antigravity-cli']).toBe('cooling_down');
+      expect(agyCandidates(result.plan!)).toEqual([
+        { pool: 'Gemini Models', eligible: false, excluded: 'cooling_down', chosen: undefined },
+        { pool: PARTNER, eligible: false, excluded: 'cooling_down', chosen: undefined },
+      ]);
     });
 
     it('never picks a model whose pool can\'t be told, and records the pool it couldn\'t offer', async () => {

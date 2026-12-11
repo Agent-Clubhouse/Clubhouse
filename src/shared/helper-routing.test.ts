@@ -289,5 +289,10 @@ describe('quota pools (#5689)', () => {
   it('shows a pool name on one line', () => {
     expect(poolLabel(' Claude and\nGPT   models ')).toBe('Claude and GPT models');
     expect(poolLabel('x'.repeat(100))).toHaveLength(64);
+    // Bidi overrides and isolates can't reorder what's around the label, and C1 controls go too.
+    expect(poolLabel('Gemini\u202EsledoM')).toBe('Gemini sledoM');
+    expect(poolLabel('\u2066Pool\u2069 \u202AA\u202C\u2067\u2068\u202B\u202D')).toBe('Pool A');
+    expect(poolLabel('a\u0085b\u009Fc\u007Fd')).toBe('a b c d');
+    expect(poolLabel('Claude and GPT models')).toBe('Claude and GPT models');
   });
 });

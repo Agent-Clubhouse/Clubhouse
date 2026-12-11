@@ -354,9 +354,14 @@ export function describeRouting(routing: HelperRouting): string {
   return `${what}${pool}. ${routingLabel('reason', reason)}.${budget}${rule}`;
 }
 
+/** Control characters (C0, DEL, C1) and bidi overrides and isolates (U+202A to U+202E, U+2066 to U+2069), which could reorder the text around a label. */
+function hiddenInLabel(code: number): boolean {
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+}
+
 /** A pool's name as a CLI reported it, made safe to show in one line. */
 export function poolLabel(id: string): string {
-  const printable = [...id].map((c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? ' ' : c)).join('');
+  const printable = [...id].map((c) => (hiddenInLabel(c.charCodeAt(0)) ? ' ' : c)).join('');
   return printable.replace(/\s+/g, ' ').trim().slice(0, 64);
 }
 
