@@ -927,7 +927,7 @@ describe('initAppEventBridge', () => {
 
     it('closes a terminal quick agent once it finishes', async () => {
       await stopQuickAgent();
-      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('q1', '/p');
+      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('q1', '/p', undefined, true);
     });
 
     it('keeps a quick agent in chat open: the turn ended, not the conversation', async () => {

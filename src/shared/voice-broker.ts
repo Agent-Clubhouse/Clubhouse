@@ -485,6 +485,13 @@ export interface VoiceBrokerGroupAvailability {
   voiceLabel: string;
   activePerMin: number | null;
   requiresDataChannel: boolean;
+  /**
+   * This host's Dispatcher chat agent id: the id of its snapshot's
+   * `dispatcher.agent` and its key in `agentIcons` and
+   * `GET /api/v1/icons/agent/{agentId}`, so a caller can show its picture
+   * (#5639). Optional and additive: absent from older hosts.
+   */
+  agentId?: string;
 }
 
 /** A transcript delta longer than this is cut before it is sent. */

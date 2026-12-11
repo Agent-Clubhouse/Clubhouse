@@ -192,6 +192,8 @@ export interface AnnexVoiceBrokerDeps {
   groupCallsAllowed?: () => boolean;
   /** This host's Dispatcher's id, for the catalog. Production: getDispatcherAgentId(). */
   dispatcherId?: () => string | null;
+  /** This host's Dispatcher chat agent id, sent in `availability.group.agentId` for its picture (#5639). */
+  dispatcherChatId?: () => string | null;
   /** Whether a key is set. Only presence: the broker never reads the key. */
   hasKey?: () => boolean;
   dispatcherPort?: () => VoiceDispatcherPort;
@@ -576,6 +578,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const voiceEnabled = deps.voiceEnabled ?? isVoiceEnabled;
   const groupCallsAllowed = deps.groupCallsAllowed ?? isVoiceGroupCallsEnabled;
   const dispatcherId = deps.dispatcherId ?? (() => null);
+  const dispatcherChatId = deps.dispatcherChatId ?? (() => null);
   const hasKey = deps.hasKey ?? (() => resolveVoiceKey() !== null);
   const portFor = deps.dispatcherPort ?? createDispatcherPort;
   const desktopBusy = deps.desktopVoiceBusy ?? isVoiceSessionBusy;
@@ -1626,6 +1629,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const info = backend.info;
     const voice = selectedVoice(info);
     const name = (dispatcherName() ?? '').replace(/\s+/g, ' ').trim().slice(0, 64);
+    const agentId = dispatcherChatId();
     return {
       version: GROUP_CALL_CONTRACT_VERSION,
       enabled: reasons.length === 0,
@@ -1638,6 +1642,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       voiceLabel: info.voices.find((v) => v.id === voice)?.label ?? voice,
       activePerMin: info.activePerMin,
       requiresDataChannel: info.requiresDataChannel === true,
+      ...(agentId && { agentId }),
     };
   }
 

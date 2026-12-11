@@ -43,6 +43,8 @@ export interface GroupCallViewProps {
   approvals?: ReactNode;
   /** This computer's Dispatcher, for its picture. */
   primaryAgent?: Agent | null;
+  /** Each participant's agent by participant id, for its picture (#5639). Absent: only the primary's shows. */
+  participantAgents?: Readonly<Record<string, Agent | null>>;
   /** Each participant's voice, for its picture. */
   streams?: Readonly<Record<string, MediaStream>>;
   reducedMotion?: boolean;
@@ -58,11 +60,16 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
   // Removing this computer's own Dispatcher ends the call, so it is asked about first.
   const [confirming, setConfirming] = useState(false);
   return (
-    <li className="flex flex-col items-center gap-1.5 w-52" data-testid="group-call-participant" data-status={p.status}>
-      {/* The status is said in words below; the picture's own region would say it twice. */}
-      <div className={`w-40 h-40 pointer-events-none select-none ${muted || !live ? 'opacity-50' : ''}`} aria-hidden="true">
+    <li className="flex flex-col items-center gap-1.5 min-w-0" data-testid="group-call-participant" data-status={p.status}>
+      {/* The status is said in words below; the picture's own region would say it twice.
+          As in a 1:1 call, the stage scales with the window: each takes its column's width and a share of the height. */}
+      <div
+        className={`w-full h-[clamp(10rem,34vh,22rem)] pointer-events-none select-none ${muted || !live ? 'opacity-50' : ''}`}
+        aria-hidden="true"
+        data-testid="group-call-avatar"
+      >
         <CallIndicator
-          agent={p.primary ? props.primaryAgent ?? null : null}
+          agent={props.participantAgents?.[p.id] ?? (p.primary ? props.primaryAgent ?? null : null)}
           name={p.label}
           status={p.status === 'connecting' ? 'connecting' : live ? 'active' : 'ended'}
           speaking={p.status === 'speaking'}
@@ -85,7 +92,8 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
           </div>
         </div>
       ) : (
-        <div className="flex flex-wrap justify-center gap-1">
+        // One row under the name, never wrapping: the column is at least wide enough for all three.
+        <div className="flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap" data-testid="group-call-participant-controls">
           {live && !muted && props.snapshot.addressedId !== p.id && (
             <Button kind="ghost" onClick={() => props.onTalkTo(p.id)}>{p.queued > 0 ? 'Let speak' : 'Answer next'}</Button>
           )}
@@ -134,7 +142,7 @@ export function GroupCallView(props: GroupCallViewProps) {
 
       <div className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto flex flex-col items-center gap-3 py-4">
         {!addPanel && (
-          <ul className="flex flex-wrap justify-center gap-8">
+          <ul className="w-full max-w-5xl px-7 grid grid-cols-[repeat(auto-fit,minmax(17rem,1fr))] gap-x-8 gap-y-6">
             {shown.map((p) => <Participant key={p.id} p={p} reducedMotion={reduce} props={props} />)}
           </ul>
         )}

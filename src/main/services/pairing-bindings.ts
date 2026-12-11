@@ -374,6 +374,23 @@ export function announceEndedPairings(ended: readonly EndedPairing[]): void {
   }
 }
 
+/**
+ * What listeners are told after the peer file was reset without a readable copy: every
+ * pairing before then ended, and none can be named. Only Reset Annex sends it, once, after
+ * the peer file was replaced.
+ *
+ * Any listener that reads the payload must handle it, by identity (`ended === EVERY_PAIRING`):
+ * - it is not a computer or any network identity: never look it up, connect to it or end
+ *   sockets, shells or calls by its fingerprint;
+ * - it is not a wildcard: it never stands for "each peer" in a match;
+ * - it is never serialised, stored or sent to another computer;
+ * - it grants and proves nothing: no authority is ever read from it.
+ * Its fingerprint is {@link ALL}, the key the ledger already reserves for "every peer". Match it
+ * by identity only, never by that string: a named ending always carries a saved row's own
+ * fingerprint, so even a row saved with that string is a named ending and is handled as one.
+ */
+export const EVERY_PAIRING: EndedPairing = Object.freeze({ fingerprint: ALL, incarnation: '' });
+
 /** The peer file is about to be reset without a readable copy: every pairing before now has ended. Throws, like {@link retireEndedPairings}, if that can't be written. */
 export function retireAllPairings(): void {
   if (!host) return;

@@ -216,6 +216,31 @@ describe('themeStore', () => {
       // State remains at defaults
       expect(getState().themeId).toBe('catppuccin-mocha');
     });
+
+    describe('in a pop-out window (#1662)', () => {
+      const bridge = () => window.clubhouse as unknown as { window?: { isPopout: () => boolean } };
+      beforeEach(() => { bridge().window = { isPopout: () => true }; });
+      afterEach(() => { delete bridge().window; });
+
+      it('does not push the fallback for a theme it does not have', async () => {
+        mockApp.getTheme.mockResolvedValueOnce({ themeId: 'plugin:pack:ocean' });
+
+        await getState().loadTheme();
+
+        expect(getState().theme).toBe(THEMES['catppuccin-mocha']);
+        expect(mockApp.syncActiveTheme).not.toHaveBeenCalled();
+        expect(mockApp.updateTitleBarOverlay).not.toHaveBeenCalled();
+      });
+
+      it('still pushes a theme it does have', async () => {
+        mockApp.getTheme.mockResolvedValueOnce({ themeId: 'nord' });
+
+        await getState().loadTheme();
+
+        expect(mockApp.syncActiveTheme).toHaveBeenCalledWith(expect.objectContaining({ id: 'nord' }));
+        expect(mockApp.updateTitleBarOverlay).toHaveBeenCalled();
+      });
+    });
   });
 
   // ---- setTheme ----

@@ -1,6 +1,7 @@
 /** The group call screen and the add panel, wired to this window's group call (#5189). */
 import type { ReactNode } from 'react';
 import { useAgentStore } from '../../../../stores/agentStore';
+import { useAnnexClientStore } from '../../../../stores/annexClientStore';
 import { GROUP_CALL_MAX_PARTICIPANTS } from '../../../../../shared/voice-group';
 import { useDispatcherAgentId } from '../../dispatcherStore';
 import type { LevelMeterDeps } from '../useAudioLevel';
@@ -9,6 +10,7 @@ import { TRANSCRIPT_MAX_LINES, type TranscriptLine } from '../voice-transcript';
 import { useVoiceCallStore, voiceCall } from '../voiceCallStore';
 import { GroupCallConfirm } from './GroupCallConfirm';
 import { GroupCallView } from './GroupCallView';
+import { groupParticipantAgent } from './group-participant-agent';
 import { groupCall, present, useGroupCallStore } from './groupCallStore';
 
 /** The add list or confirmation, while one is open. Undefined otherwise, so the screen shows as usual. */
@@ -42,8 +44,10 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
   const micLive = useVoiceCallStore((s) => s.call.micLive);
   const agentId = useDispatcherAgentId();
   const agent = useAgentStore((s) => (agentId ? s.agents[agentId] : undefined)) ?? null;
+  const satellites = useAnnexClientStore((s) => s.satellites);
   const addPanel = useGroupAddPanel(addOn);
   if (!snapshot) return null;
+  const participantAgents = Object.fromEntries(snapshot.participants.map((p) => [p.id, groupParticipantAgent(p, agent, satellites)]));
   const room = snapshot.participants.filter(present).length < GROUP_CALL_MAX_PARTICIPANTS;
   const onAdd = addOn && room ? () => { void groupCall.toggleAdd(); } : undefined;
   // One Dispatcher left (#5648): the normal call screen, with its one timer and Add, until another joins.
@@ -92,6 +96,7 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
       addPanel={addPanel}
       approvals={approvals}
       primaryAgent={agent}
+      participantAgents={participantAgents}
       streams={streams}
       levelDeps={levelDeps}
       reducedMotion={reducedMotion}

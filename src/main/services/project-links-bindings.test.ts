@@ -14,7 +14,7 @@ vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: Array(16
 
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import * as pairingBindings from './pairing-bindings';
-import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, PairingNotCurrentError, retireEndedPairings } from './pairing-bindings';
+import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, EVERY_PAIRING, PairingNotCurrentError, retireAllPairings, retireEndedPairings } from './pairing-bindings';
 import {
   _resetProjectLinksStoreForTesting, changeProjectLinks, changeProjectLinksFromController, hydrateProjectLinks, inspectSharedHandoffProjectsLinked, projectLinksStore, sharedHandoffProjectsLinked,
 } from './project-links-store';
@@ -149,6 +149,19 @@ describe('when a pairing ends or is missing', () => {
     const off = projectLinksStore().onChange((change) => changes.push(change));
     try {
       pairAgain();
+      expect(changes).toEqual([{ recordsChanged: false }]);
+      expect(projectLinksStore().records()).toEqual(saved);
+    } finally { off(); }
+  });
+
+  it('tells windows to read the links again when every pairing ended without names (Reset Annex)', async () => {
+    await asPerson(linkOp);
+    const saved = projectLinksStore().records();
+    const changes: unknown[] = [];
+    const off = projectLinksStore().onChange((change) => changes.push(change));
+    try {
+      retireAllPairings(); peers = [];
+      announceEndedPairings([EVERY_PAIRING]);
       expect(changes).toEqual([{ recordsChanged: false }]);
       expect(projectLinksStore().records()).toEqual(saved);
     } finally { off(); }

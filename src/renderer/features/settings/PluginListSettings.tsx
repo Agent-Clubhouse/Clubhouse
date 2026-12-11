@@ -744,6 +744,7 @@ export function PluginListSettings() {
       const result = await refreshCommunityPlugins({
         activeProjectId: activeProjectId ?? undefined,
         activeProjectPath: activeProj?.path,
+        reloadActive: true,
       });
       const parts: string[] = [];
       if (result.discovered.length > 0) {
@@ -754,6 +755,9 @@ export function PluginListSettings() {
       }
       if (result.incompatible.length > 0) {
         parts.push(`${result.incompatible.length} plugin(s) incompatible with this version`);
+      }
+      if (result.failed?.length) {
+        parts.push(`${result.failed.length} plugin${result.failed.length === 1 ? '' : 's'} couldn’t reload`);
       }
       if (parts.length === 0) {
         const refreshCount = result.refreshed.length;

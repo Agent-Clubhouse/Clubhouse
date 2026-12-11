@@ -281,7 +281,7 @@ import { generateQuickName } from '../../shared/name-generator';
 import { generateQuickAgentId } from '../../shared/agent-id';
 import { HostAvailabilityError } from './host-availability';
 import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
-import { knownQuickAgents, observeQuickAgentRuntimes, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
+import { knownQuickAgents, observeQuickAgentRuntimes, quickAgentExitOutcome, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 import { captureReadOnlyProjectWitness, captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
 import { resolveAgentConfigTarget } from './agent-config-reader';
 import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
@@ -346,7 +346,7 @@ import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-inca
 import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, publishVoiceAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
 import { isVoiceBrokerHeartbeat, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
 import { VoiceAdmissions, type VoiceBinding } from './annex-voice-admission';
-import { onPairingRetired } from './pairing-bindings';
+import { EVERY_PAIRING, onPairingRetired } from './pairing-bindings';
 import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
 import { createAnnexAgentInstructions } from './annex-agent-instructions-host';
@@ -12619,7 +12619,7 @@ function startServer(strict = false): Promise<void> {
 
     const tracked = trackedQuickAgents.get(agentId);
     if (tracked) {
-      tracked.status = exitCode === 0 ? 'completed' : 'failed';
+      tracked.status = quickAgentExitOutcome(agentId, exitCode);
       broadcastAndBuffer('agent:completed', {
         id: agentId,
         kind: 'quick',
@@ -13775,7 +13775,11 @@ export function endConnectionsOfEndedPairing(fingerprint: string, incarnation: s
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
   networkChannel.closeFor(fingerprint);
 }
-onPairingRetired(({ fingerprint, incarnation }) => endConnectionsOfEndedPairing(fingerprint, incarnation));
+onPairingRetired((ended) => {
+  // Only Reset Annex says every pairing ended, and it stops this server first: no connection is left to end.
+  if (ended === EVERY_PAIRING) return;
+  endConnectionsOfEndedPairing(ended.fingerprint, ended.incarnation);
+});
 
 /**
  * Cuts a peer's open sockets if it is no longer a paired controller here, for

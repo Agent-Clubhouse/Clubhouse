@@ -579,7 +579,8 @@ function initHookEventListener(): () => void {
           if (runtime?.chat) return;
           const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
           if (project) {
-            window.clubhouse.agent.killAgent(agentId, project.path).catch(() => {});
+            // The run's own end, not a person's stop: it still counts as finished (#4447).
+            window.clubhouse.agent.killAgent(agentId, project.path, undefined, true).catch(() => {});
           } else {
             window.clubhouse.pty.kill(agentId);
           }
