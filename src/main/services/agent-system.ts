@@ -74,6 +74,7 @@ function lowerAccess(a: AccessLevel, b: AccessLevel): AccessLevel {
   return ACCESS_LEVELS.indexOf(a) <= ACCESS_LEVELS.indexOf(b) ? a : b;
 }
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { waitForShellEnvironment } from '../util/shell';
 import { publishAppEvent } from './app-event-bus';
 import { beginQuickAgentRun, finishQuickAgentRun, noteQuickAgentStop, noteQuickAgentRuntime, type QuickAgentRun } from './quick-agent-events';
 import type { QuickAgentOwner } from '../../shared/types';
@@ -551,6 +552,10 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     }
   };
   assertDispatcherCanStart(params);
+  // Early in startup the shell environment may still be loading. Wait here,
+  // ahead of the CLI lookups that would block on their own read (#1638).
+  const envLoading = waitForShellEnvironment();
+  if (envLoading) await envLoading;
   // An agent still being created has no worktree yet, and a failed one never
   // will (#2226): refuse before anything touches its folder.
   // Read once here; the managed delivery step below uses the same read.

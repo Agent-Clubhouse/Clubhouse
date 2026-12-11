@@ -47,6 +47,13 @@ vi.mock('./pty-manager', () => ({
 const mockNodePtySpawn = vi.hoisted(() => vi.fn());
 vi.mock('node-pty', () => ({ spawn: (...args: unknown[]) => mockNodePtySpawn(...args) }));
 
+// The real shell module, except that a test can hold a start on the environment load (#1638).
+const mockWaitForShellEnvironment = vi.hoisted(() => vi.fn());
+vi.mock('../util/shell', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../util/shell')>(),
+  waitForShellEnvironment: () => mockWaitForShellEnvironment(),
+}));
+
 // Mock headless-manager
 const mockHeadlessSpawn = vi.fn();
 const mockHeadlessKill = vi.fn();
@@ -477,6 +484,23 @@ describe('agent-system', () => {
   });
 
   describe('spawnAgent', () => {
+    it('holds a start while the shell environment is still loading (#1638)', async () => {
+      let loaded!: () => void;
+      mockWaitForShellEnvironment.mockReturnValueOnce(new Promise<null>((resolve) => { loaded = () => resolve(null); }));
+      mockTryStartChatAgent.mockResolvedValueOnce(false);
+      const start = spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
+      try {
+        await vi.waitFor(() => expect(mockWaitForShellEnvironment).toHaveBeenCalled(), { timeout: 5000 });
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(mockProvider.checkAvailability).not.toHaveBeenCalled();
+        expect(mockPtySpawn).not.toHaveBeenCalled();
+      } finally {
+        loaded();
+        await start;
+      }
+      expect(mockPtySpawn).toHaveBeenCalledTimes(1);
+    });
+
     it('forwards only a supplied main-owned first-input fence to chat startup', async () => {
       const beforeInput = vi.fn();
       mockTryStartChatAgent.mockResolvedValueOnce('terminal');

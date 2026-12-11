@@ -1,6 +1,12 @@
 import { execSync, execFile } from 'child_process';
 
 let cachedShellEnv: Record<string, string> | null = null;
+/** Settles when the pre-warm's read answers; null when none is running. */
+let pendingPreWarm: Promise<void> | null = null;
+
+/** How long a spawn waits for the pre-warm. Longer than that read's own 5 s
+ *  timeout, which a shell that ignores the signal can outlast. */
+export const SHELL_ENV_WAIT_MS = 6000;
 
 /** Parse raw `env` output into a key-value record */
 function parseEnvOutput(raw: string): Record<string, string> {
@@ -68,7 +74,14 @@ export function preWarmShellEnvironment(): void {
   }
 
   const shell = process.env.SHELL || '/bin/zsh';
+  let answered = false;
+  let settle: () => void = () => {};
+  const read = new Promise<void>((resolve) => { settle = resolve; });
   execFile(shell, ['-ilc', 'env'], { encoding: 'utf-8', timeout: 5000 }, (err, stdout) => {
+    answered = true;
+    pendingPreWarm = null;
+    // Waiters resume after this callback returns, so they see the cache.
+    settle();
     // Don't overwrite if getShellEnv() was called synchronously while we were waiting
     if (cachedShellEnv) return;
     if (err) {
@@ -76,6 +89,30 @@ export function preWarmShellEnvironment(): void {
     } else {
       cachedShellEnv = cleanInheritedEnv({ ...process.env, ...parseEnvOutput(stdout) } as Record<string, string>);
     }
+  });
+  if (!answered) pendingPreWarm = read;
+}
+
+/**
+ * For spawn paths that can run before the pre-warm has finished: wait for it
+ * rather than let getShellEnvironment() block on its own read (#1638).
+ *
+ * Null when there is nothing to wait for, so those paths keep their timing.
+ * Otherwise resolves to null once the read has answered (call
+ * getShellEnvironment()), or, if it hasn't within SHELL_ENV_WAIT_MS, to a copy
+ * of Clubhouse's own environment for this one spawn. That copy isn't cached.
+ */
+export function waitForShellEnvironment(): Promise<Record<string, string> | null> | null {
+  const read = pendingPreWarm;
+  if (cachedShellEnv || !read) return null;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      resolve(cachedShellEnv ? null : cleanInheritedEnv({ ...process.env } as Record<string, string>));
+    }, SHELL_ENV_WAIT_MS);
+    void read.then(() => {
+      clearTimeout(timer);
+      resolve(null);
+    });
   });
 }
 
