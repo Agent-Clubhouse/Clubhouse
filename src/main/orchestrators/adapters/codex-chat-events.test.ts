@@ -580,11 +580,11 @@ describe('Codex answer moderation (#3905)', () => {
 
   const WITHHELD = 'Codex withheld this message.';
   const TEXT = 'the moderated answer';
-  const hide: Moderation = { moderated: true, display: { mode: 'hide', version: 1, replacement: { kind: 'wellbeingPromptHelpline' } } };
-  const block: Moderation = { moderated: true, display: { mode: 'block', version: 1, reason: { kind: 'cyber' } } };
-  const show = (subject: 'answer' | 'prompt'): Moderation => ({
-    moderated: true, display: { mode: 'show', version: 1, annotation: { kind: 'wellbeingHelpline', subject }, trustedContacts: 'skip' },
-  });
+  const moderated = (display: NonNullable<Moderation>['display']): Moderation => ({ moderated: true, display, promptWellbeingResults: null });
+  const hide = moderated({ mode: 'hide', version: 1, replacement: { kind: 'wellbeingPromptHelpline' } });
+  const block = moderated({ mode: 'block', version: 1, reason: { kind: 'cyber' } });
+  const show = (subject: 'answer' | 'prompt') =>
+    moderated({ mode: 'show', version: 1, annotation: { kind: 'wellbeingHelpline', subject }, trustedContacts: 'skip' });
 
   const answer = (moderation: Moderation, text = TEXT): Item =>
     ({ type: 'agentMessage', id: 'm1', text, moderation, phase: null, memoryCitation: null, delivery: null, questions: null });
