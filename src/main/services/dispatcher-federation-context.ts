@@ -34,6 +34,8 @@ export function createFederationTurnContext(now = () => Date.now()) {
   let chatSession: string | undefined;
   let inputOwnershipUnknown = false;
   let currentInputOwnershipKnown = true;
+  // A system turn consumes no input, so it must not launder the ownership state of the turn it interrupts.
+  let ownershipKnownBeforeSystem = true;
   // A contribution's causal authority has its own captured lifetime. Expiry
   // does not settle its execution or identify which provider turn carried it.
   const uncertainAncestry = new Map<symbol, number>();
@@ -76,7 +78,7 @@ export function createFederationTurnContext(now = () => Date.now()) {
     return (open || system) && currentInputOwnershipKnown
       || (ancestryOverflowUntil === -Infinity && uncertainAncestry.size === 0 && !(inputOwnershipUnknown && pending.size > 0));
   };
-  const clear = () => { inputOwnershipUnknown = false; currentInputOwnershipKnown = true; uncertainAncestry.clear(); ancestryOverflowUntil = -Infinity; epoch++; chatSession = undefined; system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); };
+  const clear = () => { inputOwnershipUnknown = false; currentInputOwnershipKnown = true; ownershipKnownBeforeSystem = true; uncertainAncestry.clear(); ancestryOverflowUntil = -Infinity; epoch++; chatSession = undefined; system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); };
   return {
     sessionId() { return chatSession; },
     ownershipEpoch() { return epoch; },
@@ -107,8 +109,8 @@ export function createFederationTurnContext(now = () => Date.now()) {
     },
     // Provider-owned work consumes no input. Keep earlier/pending ancestry,
     // but expose only steers prepared for this system turn while it is running.
-    startSystem() { currentInputOwnershipKnown = true; system = true; observedStarts++; systemActive.clear(); },
-    endSystem() { system = false; systemActive.clear(); },
+    startSystem() { if (!system) ownershipKnownBeforeSystem = currentInputOwnershipKnown; currentInputOwnershipKnown = true; system = true; observedStarts++; systemActive.clear(); },
+    endSystem() { if (system) currentInputOwnershipKnown = ownershipKnownBeforeSystem; system = false; systemActive.clear(); },
     end() { open = false; },
     clear,
     prepare(request: FederatedRequest, delivery: MessageDelivery = 'prompt', append = false) {

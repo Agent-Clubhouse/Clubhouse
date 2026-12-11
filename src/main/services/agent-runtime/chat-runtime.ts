@@ -625,6 +625,18 @@ export class ChatAgentRuntime implements AgentRuntime {
     return !!session && !this.ended && !this.stopping && !this.swapping && this.session === session;
   }
 
+  /**
+   * Whether an accepted submission still awaits its turn start. Native receipts
+   * retain exact pending-turn ownership. Receiptless queue fences are separate
+   * from residual UNKNOWN reservations, which stay recorded without blocking
+   * the queue (#5187).
+   */
+  private awaitingTurnStart(session: ChatDriverSession): boolean {
+    return session.sendWithReceipt
+      ? this.pendingTurns.size > 0
+      : this.receiptlessStarts.size + this.receiptlessQueuedStarts.size > 0;
+  }
+
   /** Whether the runtime may dequeue and dispatch the next held message on `session` (#5261). */
   private canDrainQueue(session: ChatDriverSession | undefined = this.session): session is ChatDriverSession {
     return this.isSameLiveSession(session)
@@ -633,7 +645,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       && this.queueFreezeCount === 0
       && !this.draining
       && this.turnId === undefined
-      && this.pendingTurns.size === 0
+      && !this.awaitingTurnStart(session)
       && this.pendingDispatch === undefined
       && !this.hasUnsettledPermissions()
       && !this.hasUnroutedQuestions();
@@ -1334,10 +1346,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private resumeSubmissionQueue(session: ChatDriverSession): void {
     // Native receipts retain exact pending-turn ownership. Receiptless queue
     // fences are separate from residual UNKNOWN reservations, which stay recorded.
-    const awaitingStart = session.sendWithReceipt ? this.pendingTurns.size
-      : this.receiptlessStarts.size + this.receiptlessQueuedStarts.size;
     if (this.session !== session || this.state !== 'idle'
-      || this.turnId || this.draining || awaitingStart || !this.queued.length || this.queueFreezeCount > 0) return;
+      || this.turnId || this.draining || this.awaitingTurnStart(session) || !this.queued.length || this.queueFreezeCount > 0) return;
     void this.drainQueue().catch(() => {
       // telemetry-exempt: locally records a failed wake; no payload or provider error text.
       appLog('core:chat', 'warn', 'Could not resume chat queue after a submission', { meta: { agentId: this.agentId } });
@@ -1785,7 +1795,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         || session.isClosed?.()
         || this.state !== 'idle'
         || this.turnId !== undefined
-        || this.pendingTurns.size > 0
+        || this.awaitingTurnStart(session)
         || this.hasUnsettledPermissions()
         || this.hasUnroutedQuestions()
       ) {
