@@ -848,19 +848,28 @@ VoiceBrokerGroupStart.offerFloor?: true
 - **The issuance.** The primary's ruling-6 approval of `D` for that leg is the only thing an offer can use.
   - It is stored once, with the call, the leg's session (a rejoin gets a new one) and `personSeq` at approval.
   - It can be used once.
+  - It expires 5 minutes after approval, whatever else has happened.
 - **Which endings carry an offer.** Only `D`'s real final answer. A final answer that is the app's own line (needs you, no answer yet, unavailable) carries none, and the offer lapses.
   - Once the tool has been called, the bridge sends no more progress lines for `D`.
 - **Pinning the reply, by position.** The leg's computer counts every voice transcript character it has sent on that session. It counts `speaker: 'voice'` deltas only, in UTF-16 code units after its own cut, and only deltas actually sent. A new session starts at 0.
-  - After `D`'s final answer has been handed to its session, the computer watches for the first voice delta. It sends the offer just after that delta, once (`voice.group.offer` for a paired computer).
+  - "Handed over" means given to the provider session itself. On this computer's own leg, that is the moment the floor gate releases the answer to the inner session, not the bridge's call to the gate.
+  - After `D`'s final answer has been handed over, the computer watches for the first voice delta. It sends the offer just after that delta, once (`voice.group.offer` for a paired computer). The offer goes on the same channel, right after that delta, so it can't arrive ahead of it.
   - `voiceAt` is the count where that delta began.
-  - The primary counts the same characters for that leg as it receives them, before any floor gating.
+  - The computer stops watching, and the offer lapses, in any of these cases:
+    - 10 s pass;
+    - the person speaks on that leg;
+    - anything else is handed to that session: an answer, an announcement, a relay or a cue.
+  - The offer also lapses if something handed over earlier hasn't started speaking when `D`'s final answer is handed over (no voice delta since it was handed over). This covers answers released together from the floor gate.
+  - The primary counts the same characters for that leg as it receives them, before any floor gating. Each delta reaches the floor with its start position.
+  - The primary remembers the start position of the leg's last reply, and whether it has ended.
+  - The two 4,000-character cuts (`VOICE_BROKER_DELTA_MAX_CHARS` and `REMOTE_VOICE_TRANSCRIPT_MAX_CHARS`) must stay equal. If they differ, every offer lapses.
   - The reply pinned for `D` is the reply that opened at exactly `voiceAt`. It is pinned when that reply opens, or when the offer arrives if the reply opened first. It is pinned once.
   - The offer lapses in any of these cases:
     - The counts disagree (a frame was lost or came out of order).
     - The character at `voiceAt` was not heard, because the leg didn't have the floor.
     - That character continued a reply that was already open.
   - No other reply, earlier or later, can take the offer.
-  - Known limit: the provider doesn't say which reply speaks which answer. If a progress line handed over before the tool call starts speaking only after the final answer was handed over, the pin can land on that line. The offer then applies when that line drains, and `D`'s answer, arriving without the floor, isn't heard. Stopping progress lines once the tool is called makes this unlikely, but it doesn't rule it out.
+  - Known limit: the provider doesn't say which reply speaks which answer. Something handed over before `D`'s final answer could start speaking only after it, with a voice delta already seen in between. That could be a progress, consent or notice line, or another delegation's answer. If so, the pin lands on that reply. The offer then applies when that reply drains, and `D`'s answer, arriving without the floor, isn't heard. The rules above make this unlikely, but they don't rule it out.
   - Recording the offer, pinning the reply and using the issuance each happen in one synchronous step at the primary.
 - **What drops an offer.** Any of these:
   - A duplicate (the issuance was used).
@@ -881,14 +890,16 @@ VoiceBrokerGroupStart.offerFloor?: true
      - the target is next, or the floor is free.
   3. The offer shares the budget unit the relay spent for this reply. If no relay was sent for it, the offer reserves one unit of `GROUP_CALL_RELAY_BUDGET` (4) itself, and if none is left it is dropped. It also marks the issuance used, which makes it the one offer per reply.
   4. Before any speech, the target is marked relayed-to for the current `personSeq`. The app then refuses the target leg's delegations until the person speaks again. The mark is state at the primary, so a delegation from a later reply is screened against it too.
-  5. If the relay already granted the target a reply that was waiting, no cue is sent. That reply is the target's turn.
+  5. If the target already holds the floor after the drain, no cue is sent. That turn is the target's. This can happen through the queue or the relay.
      - Otherwise the target is made next, as a new exchange, and the cue is sent: by the route for a paired computer, or as session instructions for this computer's own leg.
+     - The exchange's token is `personSeq` plus a counter of the person's picks and Keep asking changes.
+     - An applied offer's exchange includes the relay hand-off for that same reply. Relays with no offer are unchanged.
 - **The person stays in control.** What the cued leg says is gated where audio and the floor are gated, like any turn.
   - Mute, and a pick of someone else, already move the floor off the target.
   - The person's words go to whoever they make answer. If those words, or a pick, make the target the one who answers, its next reply is heard as the answer to the person, as for any turn.
-  - **New in this delta:** an Interrupt drops an offer that hasn't been applied yet. If the offer has been applied and its exchange is still waiting, the Interrupt withdraws that exchange: the next speaker goes back to the fallback, and the waiting flag clears. Relay hand-offs (§18) are unchanged.
+  - **New in this delta:** an Interrupt drops an offer that hasn't been applied yet. If the offer has been applied, the Interrupt withdraws its exchange: the next speaker goes back to the fallback, and the waiting flag clears. It does this only when that same exchange (by its token) is still current, and the target is still next because of the offer. Otherwise it does nothing.
   - A cued reply that starts without the floor isn't played, and is stopped where the provider allows. Nothing claims to take back audio that already played.
-- **Failure.** If the cue can't be sent, or comes back `applied: false`, the budget unit and the issuance stay spent. Nothing is retried, and the exchange is withdrawn as for an Interrupt.
+- **Failure.** If the cue can't be sent, or comes back `applied: false`, the budget unit and the issuance stay spent, and nothing is retried. The exchange is withdrawn only when that same exchange (by its token) is still current, and the target is still next because of the offer. A late failure never undoes the person's choice since.
 - **The budget** is reset only by the person's fresh words from the mic, as the scribe heard them (a D3-accepted echo tail included). Relayed text, cue text, the voices' own words and Dispatcher replies never reset it.
 - **The route.** It has the same checks as `/group/relay`:
   - the paired caller that owns that live session;
