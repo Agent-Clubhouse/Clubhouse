@@ -48,4 +48,6 @@ There's no handoff button. Turn on **Offer handoffs** for the agent, then ask it
 
 The receiving side gets a fresh worktree at `.clubhouse/handoffs/<id>` in its project, on a `handoff/` branch named after the offer. The receiving agent is woken with the brief and told to continue there. A new helper made for the handoff stays asleep until the work is applied.
 
+An accepted handoff doesn't wait forever. It fails if it gets nowhere for 15 minutes, for example because the sending computer can't be reached, or if one step shows no progress for 5 minutes. A large transfer that keeps moving can take as long as it needs. The reason arrives with the update, in the sending agent's session, or in the accepting agent's session when the sender is on another computer. To try again, ask for a new offer.
+
 Nothing changes for the agent that sent the work. Its worktree and branch stay as they were, and the skill tells it not to keep changing the files it handed off, unless the offer was declined, refused or cancelled.

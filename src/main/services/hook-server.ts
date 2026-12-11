@@ -235,10 +235,14 @@ function handlePermissionRequest(
       decision: permissionDecision,
     });
 
+    // The run that asked has ended (or been replaced) while the request was held.
+    // A hook event now would read as the agent being awake again (#4448).
+    if (agentRegistry.get(agentId) !== registration) return;
+
     // Remove the hook card for every settlement. A true deadline hands off
     // to the CLI's own prompt; withdrawal/agent-stop before it does not.
     const terminalPrompt = result === 'timeout' && elapsedMs >= permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS
-      && registration?.runtime === 'pty' && agentRegistry.get(agentId) === registration
+      && registration?.runtime === 'pty'
       ? terminalPromptState.hookTimedOut(agentId).terminalPrompt : terminalPromptState.get(agentId)?.terminalPrompt;
     const resolvedEvent = {
       ...(terminalPrompt && { terminalPrompt }),

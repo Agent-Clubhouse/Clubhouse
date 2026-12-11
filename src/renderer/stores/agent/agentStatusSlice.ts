@@ -122,11 +122,12 @@ export function createStatusSlice(set: SetAgentState, get: GetAgentState): Agent
         return;
       }
 
-      // If a sleeping/error agent sends a non-stop hook event, it was woken
-      // externally (e.g. via annex). Transition to 'running' so the store
-      // reflects the actual PTY state.
+      // If a sleeping/error agent sends a hook event, it was woken externally
+      // (e.g. via annex). Transition to 'running' so the store reflects the
+      // actual PTY state. The kinds that only report the end of something can
+      // arrive after the exit, so they don't count as a wake (#4448).
       if (agent.status !== 'running') {
-        if (event.kind === 'stop') return;
+        if (event.kind === 'stop' || event.kind === 'permission_resolved' || event.kind === 'post_tool') return;
         set((s) => {
           const a = s.agents[agentId];
           if (!a) return s;

@@ -1889,7 +1889,7 @@ describe('ChatAgentRuntime', () => {
       check?.();
       return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', signal });
     });
-    const { runtime } = makeRuntime(driver, { startSession }); await runtime.start();
+    const { runtime, onEnded } = makeRuntime(driver, { startSession }); await runtime.start();
     const old = driver.last, id = runtime.getSessionId();
     const close = vi.spyOn(old, 'close');
     if (boundary === 'before') live = false;
@@ -1905,6 +1905,9 @@ describe('ChatAgentRuntime', () => {
       expect(startSession).toHaveBeenCalledTimes(boundary === 'submission' ? 2 : 1);
       if (boundary === 'before') { expect(close).not.toHaveBeenCalled(); expect(runtime.getSessionId()).toBe(id); }
       if (boundary === 'close') expect(runtime.getSessionId()).toBe(id);
+      // Refused before the old session closed: it stays. Afterwards nothing is left to run (#4414).
+      if (boundary === 'before') { expect(runtime.isRunning()).toBe(true); expect(onEnded).not.toHaveBeenCalled(); }
+      else { expect(runtime.getState()).toBe('sleeping'); expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1); }
     } finally { vi.mocked(appendChatEvent).mockImplementation(async event => { transcript.push(event); }); await runtime.stop(); }
   });
 
@@ -1931,10 +1934,49 @@ describe('ChatAgentRuntime', () => {
       if (check) live = false;
       return session;
     });
-    const { runtime } = makeRuntime(driver, { startSession }); await runtime.start();
+    const { runtime, onEnded } = makeRuntime(driver, { startSession }); await runtime.start();
     await expect(runtime.clearContext(() => { if (!live) throw new Error('retired'); })).rejects.toThrow('retired');
     expect(driver.sessions).toHaveLength(2); expect(driver.last.closed).toBe(true); expect(runtime.isRunning()).toBe(false);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
     await runtime.stop();
+  });
+
+  it('ends the runtime when the replacement session fails to start (#4414)', async () => {
+    const driver = new FakeChatDriver();
+    let starts = 0;
+    const { runtime, onEnded } = makeRuntime(driver, {
+      startSession: async () => {
+        if (++starts === 2) throw new Error('login expired');
+        return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask' });
+      },
+    });
+    await runtime.start();
+    await expect(runtime.clearContext()).rejects.toThrow('login expired');
+
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
+    expect(runtime.getState()).toBe('sleeping');
+    expect(runtime.isRunning()).toBe(false);
+    expect(runtime.isSwappingSession()).toBe(false);
+    expect(transcript.filter((e) => e.type === 'session_ended').map((e) => e.data)).toEqual([{ reason: 'error', exitCode: 1, message: 'login expired' }]);
+    await runtime.stop();
+    expect(onEnded).toHaveBeenCalledOnce();
+  });
+
+  it('closes a replacement session that opened before the clear failed (#4414)', async () => {
+    const driver = new FakeChatDriver(); let live = true, started = 0;
+    const { runtime, onEnded } = makeRuntime(driver); await runtime.start();
+    vi.mocked(appendChatEvent).mockImplementation(async (event) => {
+      transcript.push(event);
+      if (event.type === 'session_started') { started++; live = false; }
+    });
+    try {
+      await expect(runtime.clearContext(() => { if (!live) throw new Error('retired'); })).rejects.toThrow('retired');
+      expect(started).toBe(1);
+      expect(driver.sessions).toHaveLength(2);
+      expect(driver.last.closed).toBe(true);
+      expect(runtime.isRunning()).toBe(false);
+      expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
+    } finally { vi.mocked(appendChatEvent).mockImplementation(async (event) => { transcript.push(event); }); await runtime.stop(); }
   });
 
   it('guarded clear owns its session-id change, passes the original cancellation signal and preserves zero-argument clear', async () => {
@@ -2013,7 +2055,7 @@ describe('ChatAgentRuntime', () => {
   it('stops counting as a chat agent when stopped mid-clear (#2218)', async () => {
     const driver = new FakeChatDriver();
     let starts = 0;
-    const { runtime } = makeRuntime(driver, {
+    const { runtime, onEnded } = makeRuntime(driver, {
       startSession: async (resumeId, signal) => {
         if (++starts === 2) await new Promise<void>((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('aborted'))); });
         return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', resumeNativeSessionId: resumeId });
@@ -2027,6 +2069,7 @@ describe('ChatAgentRuntime', () => {
       expect(isChatAgent('agent-1')).toBe(true);
       await runtime.stop();
       expect(await clearing).toBeInstanceOf(ChatStartCancelledError);
+      expect(onEnded).toHaveBeenCalledExactlyOnceWith('stopped', 0);
       expect(runtime.isSwappingSession()).toBe(false);
       expect(isChatAgent('agent-1')).toBe(false);
     } finally {
@@ -4175,5 +4218,103 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
     } finally {
       await runtime.stop();
     }
+  });
+});
+
+describe('ChatAgentRuntime permission prompt whose queue entry is lost (#4413)', () => {
+  const ALLOW_AND_DENY = [
+    { optionId: 'ok', kind: 'allow_once' as const, label: 'Allow' },
+    { optionId: 'no', kind: 'reject_once' as const, label: 'Deny' },
+  ];
+
+  async function waitingOnPermission(options: Array<{ optionId: string; kind: 'allow_once' | 'reject_once'; label: string }> = ALLOW_AND_DENY) {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+    driver.last.emit({ type: 'permission_request', data: { requestId: 'p1', title: 'Run tests', toolName: 'Bash', options } });
+    await flush();
+    const [mirrored] = permissionQueue.listPendingForAgent('agent-1');
+    expect(mirrored).toBeDefined();
+    expect(runtime.getState()).toBe('waiting_permission');
+    return { driver, runtime, queueRequestId: mirrored.requestId };
+  }
+
+  const dismissed = (queueRequestId: string) => broadcasts.calls.some(
+    (c) => c[0] === 'agent:permission-settled' && (c[2] as { requestId: string }).requestId === queueRequestId,
+  );
+
+  async function expectAnswerable(driver: FakeChatDriver, runtime: ChatAgentRuntime) {
+    expect(runtime.getPendingPermissionOptions('p1')).toBeDefined();
+    await runtime.respondPermission('p1', 'ok');
+    expect(driver.last.responses.at(-1)).toEqual({ requestId: 'p1', optionId: 'ok' });
+    expect(runtime.getPendingPermissionOptions('p1')).toBeUndefined();
+    expect(runtime.getState()).toBe('running');
+    await runtime.stop();
+  }
+
+  it('is answerable from chat after the queue is cleared, and drops the desktop prompt that can no longer answer', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    permissionQueue.clearForAgent('agent-1');
+    await flush();
+    expect(dismissed(queueRequestId)).toBe(true);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable when chat answers before the cleared entry is reported back', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    permissionQueue.clearForAgent('agent-1');
+    await expectAnswerable(driver, runtime);
+    expect(dismissed(queueRequestId)).toBe(true);
+  });
+
+  it('is answerable after the queue entry times out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    await flush();
+    expect(permissionQueue.listPendingForAgent('agent-1')).toEqual([]);
+    expect(dismissed(queueRequestId)).toBe(true);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable after a queued decision that no option matches', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission([ALLOW_AND_DENY[0]]);
+    expect(permissionQueue.resolvePermission(queueRequestId, 'deny', { expectedAgentId: 'agent-1' })).toBe(true);
+    await flush();
+    expect(driver.last.responses).toEqual([]);
+    expect(dismissed(queueRequestId)).toBe(true);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable again after a queued decision the driver fails to apply', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    const send = driver.last.respondPermission.bind(driver.last);
+    vi.spyOn(driver.last, 'respondPermission').mockRejectedValueOnce(new Error('stdin closed')).mockImplementation(send);
+    expect(permissionQueue.resolvePermission(queueRequestId, 'deny', { expectedAgentId: 'agent-1' })).toBe(true);
+    await flush();
+    expect(driver.last.responses).toEqual([]);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable again when the entry is cleared during a chat answer that fails', async () => {
+    const { driver, runtime } = await waitingOnPermission();
+    const send = driver.last.respondPermission.bind(driver.last);
+    vi.spyOn(driver.last, 'respondPermission').mockImplementationOnce(async () => {
+      permissionQueue.clearForAgent('agent-1');
+      throw new Error('stdin closed');
+    }).mockImplementation(send);
+    await expect(runtime.respondPermission('p1', 'ok')).rejects.toThrow('stdin closed');
+    await flush();
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('still refuses a second chat answer while the first is in flight', async () => {
+    const { driver, runtime } = await waitingOnPermission();
+    const first = runtime.respondPermission('p1', 'ok');
+    await expect(runtime.respondPermission('p1', 'no')).rejects.toThrow('already answered');
+    await first;
+    expect(driver.last.responses).toEqual([{ requestId: 'p1', optionId: 'ok' }]);
+    await runtime.stop();
   });
 });
