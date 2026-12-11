@@ -1,21 +1,15 @@
-import type { PluginContext, SoundsAPI } from '../../shared/plugin-types';
-import { rendererLog } from './renderer-logger';
-import { pluginDiagNamespace } from '../../shared/telemetry/diag';
+import type { SoundsAPI } from '../../shared/plugin-types';
 
-export function createSoundsAPI(ctx: PluginContext): SoundsAPI {
+/**
+ * Sound packs were removed (#5496). Plugins that declare `sounds` keep loading,
+ * and these calls resolve without doing anything.
+ */
+export function createSoundsAPI(): SoundsAPI {
   return {
-    async registerPack(name?: string): Promise<void> {
-      // Registration is handled by the main process sound service
-      // The plugin's sounds/ directory is discovered automatically
-      // This is a no-op convenience — sounds are picked up from plugin path
-      rendererLog(pluginDiagNamespace(ctx.pluginId), 'info', `Sound pack registered: ${name || ctx.pluginId}`);
-    },
-    async unregisterPack(): Promise<void> {
-      rendererLog(pluginDiagNamespace(ctx.pluginId), 'info', 'Sound pack unregistered');
-    },
+    async registerPack(): Promise<void> {},
+    async unregisterPack(): Promise<void> {},
     async listPacks(): Promise<Array<{ id: string; name: string; source: 'user' | 'plugin' }>> {
-      const packs = await window.clubhouse.app.listSoundPacks();
-      return packs.map((p) => ({ id: p.id, name: p.name, source: p.source }));
+      return [];
     },
   };
 }

@@ -53,6 +53,8 @@ export interface AgentBackupInfo {
 
 export interface AgentCrudSlice {
   agents: Record<string, Agent>;
+  /** Projects whose first read of agents is still in flight (#4460): show "loading", not "none". */
+  loadingAgentLists: Record<string, true>;
   /** Set when a backup has more agents than current — signals the UI to offer recovery */
   pendingRecovery: AgentBackupInfo | null;
   removeAgent: (id: string) => void;

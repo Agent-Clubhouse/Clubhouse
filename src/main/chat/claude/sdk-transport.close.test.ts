@@ -69,6 +69,33 @@ afterEach(() => {
   setPlatform(originalPlatform);
 });
 
+describe('ClaudeSdkTransport.close with a CLI that ignores SIGTERM (#4412)', () => {
+  it('forces it, and resolves once it has gone', async () => {
+    setPlatform('linux');
+    const child = h.child as ReturnType<typeof fakeChild>;
+    const kill = vi.fn((signal: string) => {
+      if (signal !== 'SIGKILL') return;
+      Object.assign(child, { signalCode: 'SIGKILL' });
+      child.emit('exit', null, 'SIGKILL');
+      child.emit('close', null, 'SIGKILL');
+    });
+    Object.assign(child, { kill });
+    const { loader } = fakeSdk();
+    const transport = new ClaudeSdkTransport({ binary: 'claude', cwd: '.', permissionMode: 'default' }, loader);
+    await transport.start();
+
+    let done = false;
+    void transport.close().then(() => { done = true; });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(kill.mock.calls).toEqual([['SIGTERM']]);
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(done).toBe(true);
+  });
+});
+
 describe('ClaudeSdkTransport.close on Windows', () => {
   it('shares the later-turn scrubber with the SDK hook before truncation (#1919 QA)', async () => {
     const { q, loader } = fakeSdk();
@@ -98,7 +125,7 @@ describe('ClaudeSdkTransport.close on Windows', () => {
     await transport.start();
 
     const closed = transport.close();
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(15_000); // stdin grace, forced kill, pipe drain
     await closed;
 
     expect(q.close).toHaveBeenCalled(); // the grace period ran out

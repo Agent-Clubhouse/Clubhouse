@@ -36,6 +36,7 @@ export const IPC = {
     PREVIEW_CONVERT: 'managed:preview-convert',
     APPLY_SETTINGS: 'managed:apply-settings',
     STATUS: 'managed:status',
+    STATUS_BATCH: 'managed:status-batch',
     IS_WORKING: 'managed:is-working',
     RESTART: 'managed:restart',
     SET_CLUBHOUSE_FEATURES: 'managed:set-clubhouse-features',
@@ -419,10 +420,6 @@ export const IPC = {
     READ_CLIPBOARD_IMAGE: 'app:read-clipboard-image',
     GET_SOUND_SETTINGS: 'app:get-sound-settings',
     SAVE_SOUND_SETTINGS: 'app:save-sound-settings',
-    LIST_SOUND_PACKS: 'app:list-sound-packs',
-    IMPORT_SOUND_PACK: 'app:import-sound-pack',
-    DELETE_SOUND_PACK: 'app:delete-sound-pack',
-    GET_SOUND_DATA: 'app:get-sound-data',
     GET_SESSION_SETTINGS: 'app:get-session-settings',
     SAVE_SESSION_SETTINGS: 'app:save-session-settings',
     RESTART: 'app:restart',
@@ -662,7 +659,6 @@ export const IPC = {
     RELATIONSHIP_ADMIT: 'annex-client:relationship-admit',
     RELATIONSHIP_SUBMIT: 'annex-client:relationship-submit',
     RELATIONSHIP_STATUS: 'annex-client:relationship-status',
-    SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
     PAIRING_RECOVERY: 'annex-client:pairing-recovery',
     TERMINAL_DROP_CAPTURE: 'annex-client:terminal-drop-capture',
     TERMINAL_DROP_BEGIN: 'annex-client:terminal-drop-begin',
@@ -723,8 +719,6 @@ export const IPC = {
     APP_SAVE_SESSION_SETTINGS: 'annex-client:app-save-session-settings',
     APP_GET_EXPERIMENTAL_SETTINGS: 'annex-client:app-get-experimental-settings',
     APP_GET_USAGE_SUMMARY: 'annex-client:app-get-usage-summary',
-    APP_LIST_SOUND_PACKS: 'annex-client:app-list-sound-packs',
-    APP_DELETE_SOUND_PACK: 'annex-client:app-delete-sound-pack',
     APP_GET_UPDATE_STATUS: 'annex-client:app-get-update-status',
     APP_GET_FEEDBACK_STATUS: 'annex-client:app-get-feedback-status',
     APP_CONNECT_FEEDBACK: 'annex-client:app-connect-feedback',
@@ -1139,8 +1133,14 @@ export const IPC = {
     PLAYBACK_DRAINED: 'voice-group:playback-drained',
     /** Renderer → main: stop whoever is speaking. */
     INTERRUPT: 'voice-group:interrupt',
-    /** Renderer → main: (legId). Talk to that participant; it speaks next. */
+    /**
+     * Renderer → main: (legId, keep?). Talk to that participant; it speaks
+     * next. With keep ("Keep asking", #5640 Q7) it answers every exchange
+     * until the person picks again or goes back to auto.
+     */
     PICK: 'voice-group:pick',
+    /** Renderer → main: back to auto: who answers follows names and topics again (#5640 Q7). */
+    AUTO: 'voice-group:auto',
     /** Renderer → main: (legId, muted). */
     MUTE: 'voice-group:mute',
     /** Renderer → main: (legId). End that participant only. */

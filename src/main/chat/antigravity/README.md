@@ -26,7 +26,12 @@ in the agent's worktree. Full access adds `--dangerously-skip-permissions`,
 so changing to or from it needs a restart. These flags are not used:
 `--sandbox` (no execution-policy mapping for this provider, which is refused
 upstream), `--add-dir` (no start option carries extra folders yet), and
-`--process-per-session` (no HTTP MCP servers are passed).
+`--process-per-session`.
+
+No HTTP MCP servers are passed. From agy 1.5.26 the default mode accepts them
+without `--process-per-session`, but the driver doesn't use that yet: HTTP
+project servers are left to the workspace config, with a notice
+(`docs/antigravity-version-policy.md`).
 
 ## Claims (documented behaviour ACP can't advertise)
 

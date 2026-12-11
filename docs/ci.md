@@ -58,6 +58,10 @@ whose Plan leaves Windows off starts neither kind of Windows unit job. When
 Windows runs, `runner.os == 'Windows'` selects the pooled wrapper config;
 Linux and macOS keep the standard config.
 
+Linux unit tests use four shards to shorten PR wall time; Windows and optional
+macOS keep two shards, preserving their runner budgets. Scheduled Linux coverage
+merges all four instrumented shard reports.
+
 The two Windows unit shards use Vitest's `unit-pool` mode. Eighteen heavy
 suites (expanded from the original five in #4795) run in two separate Windows
 jobs, nine per job, each capped at two workers:
@@ -248,7 +252,7 @@ The E2E, Annex E2E, Chat E2E, Stable-mode E2E and Classic layout E2E jobs for th
 
 - **npm:** `actions/setup-node` caches it.
 - **ESLint:** `.eslintcache` (`--cache-strategy content`) is cached via `actions/cache@v6`, keyed on `package-lock.json`, `eslint.config.mjs` and `eslint-rules/**` with per-commit primary keys and config-pinned restore keys (#4739).
-- **Incremental TypeScript:** `typecheck` keeps separate `.cache/tsc/root.tsbuildinfo` (keyed on `package-lock.json` and `tsconfig.json`) and `.cache/tsc/tests.tsbuildinfo` (keyed on `package-lock.json`, `tsconfig.json` and `tsconfig.tests.json`) caches via `actions/cache/restore@v6` on every run, and saves them via `actions/cache/save@v6` only at the end of a successful push to `main` (#4817).
+- **Incremental TypeScript:** `typecheck` keeps separate `.cache/tsc/root.tsbuildinfo` and `.cache/tsc/tests.tsbuildinfo` caches, keyed exactly on the OS, the TypeScript version and a hash of every typecheck input from `scripts/ci/tsc-input-key.mjs` (tracked and untracked source, declaration, JS and JSON files outside `node_modules`, the `typecheck` job text, and the Node and npm versions), with no fallback prefixes (#5454). They are restored with `actions/cache/restore@v6` only outside the daily run, which is always cold, and only when the inputs can be shown complete: a tracked symlink, a dirty tracked input, a missing lockfile, a linked package outside the repository or a git dependency not pinned to a commit runs cold with nothing restored or saved. Build info is kept only after an exact hit; otherwise it is removed before `tsc` runs. They are saved via `actions/cache/save@v6` only at the end of a successful push to `main` (#4817). Limits for the current tree: `.css` files aren't hashed, which holds while `noUncheckedSideEffectImports` is off; `.npmrc` and git submodules aren't covered, and the repository has neither. A warm hit happens only when a later commit's inputs match a saved `main` key, such as a docs-only push.
 - **Electron binary:** the build job and the jobs that launch Electron cache the roughly 100 MB binary in its default cache directory, keyed by the lockfile. `electron-forge package` still downloads Electron's `SHASUMS256.txt` on every run, since `@electron/get` never caches it, so the build job retries the package step once when it fails on a GitHub 5xx.
 - **actionlint:** the release tarball is cached by version and checksum, and the download retries.
 - **Skipped downloads and shallow checkouts:** `lint`, `typecheck`, `unit-and-component`, `unit-heavy-windows`, `copilot-sdk-chunk` (#4739) and `macos-unit` set `ELECTRON_SKIP_BINARY_DOWNLOAD=1`, because vitest aliases `electron` to a mock and these jobs never launch Electron. `Plan the run` emits `plugin_types_changed` while `fetch-depth: 0` is already checked out, so `typecheck` uses a shallow checkout (#4739).

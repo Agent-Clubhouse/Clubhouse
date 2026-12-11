@@ -314,6 +314,45 @@ it.each(['setup', 'init', 'timeout', 'hash mismatch', 'secret rejection', 'copie
   expect(fs.existsSync(directory!)).toBe(false);
   await expect(git(receiver, 'cat-file', '-e', `${options.snapshot.manifest.repo.base}^{commit}`)).rejects.toThrow();
 }, 30_000);
+const cleanupReport = ['core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'quarantine', failure: 'busy' } }] as const;
+it('returns the imported commit when its quarantine cannot be removed, and a later sweep removes it', async () => {
+  const options = await prepared();
+  const destination = path.join(root, 'x'.repeat(220 - root.length - 1));
+  await fs.promises.rename(options.snapshot.root, destination);
+  options.snapshot.root = destination;
+  const quarantineRoot = path.join(root, 'q');
+  const allocate = quarantines.createHandoffQuarantine;
+  let directory: string | undefined;
+  vi.spyOn(quarantines, 'createHandoffQuarantine').mockImplementation(async (staging) => {
+    const owned = await allocate(staging, { roots: [quarantineRoot], windows: true });
+    directory = owned.directory;
+    return owned;
+  });
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  const rmdir = fs.promises.rmdir;
+  const held = vi.spyOn(fs.promises, 'rmdir').mockImplementation(async (...args: Parameters<typeof rmdir>) => {
+    if (args[0] === directory) throw Object.assign(new Error('private detail'), { code: 'EBUSY' });
+    return rmdir(...args);
+  });
+  expect(await receive(options)).toEqual({ commit: options.snapshot.manifest.repo.base, source: 'bundle' });
+  expect(log).toHaveBeenCalledWith(...cleanupReport);
+  expect(fs.existsSync(directory!)).toBe(true);
+  held.mockRestore();
+  await quarantines.sweepHandoffQuarantines({ roots: [quarantineRoot], now: Date.now() + quarantines.HANDOFF_QUARANTINE_MAX_AGE + 60_000 });
+  expect(fs.existsSync(directory!)).toBe(false);
+}, 60_000); // real Git receive, plus three Windows ACL checks for the external quarantine
+it('keeps the receive error when the quarantine also cannot be removed', async () => {
+  const options = await prepared();
+  const allocate = quarantines.createHandoffQuarantine;
+  vi.spyOn(quarantines, 'createHandoffQuarantine').mockImplementation(async (staging) => {
+    const owned = await allocate(staging);
+    return { ...owned, cleanup: async () => { await owned.cleanup(); throw Object.assign(new Error('private detail'), { code: 'EBUSY' }); } };
+  });
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  vi.spyOn(bundles, 'scanHandoffGitHistory').mockRejectedValueOnce(new HandoffSnapshotError('secret_blocked'));
+  await expect(receive(options)).rejects.toMatchObject({ code: 'secret_blocked' });
+  expect(log).toHaveBeenCalledWith(...cleanupReport);
+}, 30_000); // real Git receive
 it('rejects hash-valid secret-bearing bundle history before importing it into the registered repository', async () => {
   const token = `ghp_${'a'.repeat(36)}`; fs.writeFileSync(path.join(sender, 'retired.txt'), token);
   await git(sender, 'add', '.'); await git(sender, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'commit', '-qm', 'Malicious peer history');

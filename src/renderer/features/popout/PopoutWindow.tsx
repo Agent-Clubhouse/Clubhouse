@@ -174,9 +174,13 @@ export function PopoutWindow() {
   const agentName = remoteAgentName ?? localAgentName;
 
   useEffect(() => {
+    // Pop-outs don't run initApp, so they follow theme changes here (#1662).
+    // Subscribed before the first read; the store drops the older of two reads.
+    const removeThemeListener = window.clubhouse.app.onThemeChanged(() => { void loadTheme(); });
     loadTheme();
     // Provider display names for the chat header (the main window loads these at startup).
     void useOrchestratorStore.getState().loadSettings();
+    return removeThemeListener;
   }, [loadTheme]);
 
   const params = window.clubhouse.window?.getPopoutParams();

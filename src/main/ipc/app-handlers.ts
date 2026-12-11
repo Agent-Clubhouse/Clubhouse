@@ -28,14 +28,14 @@ import * as logSettings from '../services/log-settings';
 import { isPreviewEligible } from '../services/preview-eligible';
 import { takeRemovedProfilesNotice } from '../services/provider-profiles-removed';
 import { takeRendererRecoveryNotice } from '../renderer-recovery';
-import { ExperimentalSettings, SoundEvent, SoundSettings } from '../../shared/types';
+import { ExperimentalSettings, SoundSettings } from '../../shared/types';
 import * as annexServer from '../services/annex-server';
 import * as experimentalSettings from '../services/experimental-settings';
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
 import * as projectStore from '../services/project-store';
 import * as agentConfig from '../services/agent-config';
 import { stringArg, objectArg, numberArg, booleanArg, arrayArg, withHostSender, withHostValidatedArgs } from './validation';
-import { getLiveAgentsForUpdate, loadPendingResume, clearPendingResume } from '../services/restart-session-service';
+import { captureAwakeDispatchersForRestart, getLiveAgentsForUpdate, loadPendingResume, clearPendingResume } from '../services/restart-session-service';
 import { applyUpdateRestart, captureAndShutDown, resolveAgentForUpdate } from '../services/update-restart-service';
 import { getAppUpdateStatus, onAppUpdateChanged, cancelAppUpdate } from '../services/app-update-request';
 import { cancelAppShutdown, runAppShutdown } from '../services/app-shutdown';
@@ -171,6 +171,8 @@ export function registerAppHandlers(): void {
     async (_event, settings) => {
       await themeService.saveSettings(settings);
       themeChanged(settings.themeId);
+      // Pop-outs re-read the theme on this, as they do after set_theme (#1662).
+      broadcastToAllWindows(IPC.APP.THEME_CHANGED);
       annexServer.broadcastThemeChanged();
     }, IPC.APP.SAVE_THEME,
   ));
@@ -454,7 +456,7 @@ export function registerAppHandlers(): void {
     return dir;
   }, IPC.LOG.GET_LOG_PATH));
 
-  // --- Sound Packs ---
+  // --- Notification sound switches ---
   ipcMain.handle(IPC.APP.GET_SOUND_SETTINGS, withHostSender(() => {
     return soundService.getSettings();
   }, IPC.APP.GET_SOUND_SETTINGS));
@@ -465,28 +467,6 @@ export function registerAppHandlers(): void {
       await soundService.saveSettings(settings);
       settingsChanged('sound');
     }, IPC.APP.SAVE_SOUND_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.APP.LIST_SOUND_PACKS, withHostSender(() => {
-    return soundService.getAllSoundPacks();
-  }, IPC.APP.LIST_SOUND_PACKS));
-
-  ipcMain.handle(IPC.APP.IMPORT_SOUND_PACK, withHostSender(() => {
-    return soundService.importSoundPack();
-  }, IPC.APP.IMPORT_SOUND_PACK));
-
-  ipcMain.handle(IPC.APP.DELETE_SOUND_PACK, withHostValidatedArgs(
-    [stringArg()],
-    (_event, packId) => {
-      return soundService.deleteSoundPack(packId);
-    }, IPC.APP.DELETE_SOUND_PACK,
-  ));
-
-  ipcMain.handle(IPC.APP.GET_SOUND_DATA, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    (_event, packId, event) => {
-      return soundService.getSoundData(packId, event as SoundEvent);
-    }, IPC.APP.GET_SOUND_DATA,
   ));
 
   // --- Session Settings ---
@@ -503,11 +483,32 @@ export function registerAppHandlers(): void {
   ));
 
   // --- App Restart ---
-  const restartApp = async () => {
-    await runAppShutdown('restart');
-    await flushBeforeExit();
-    app.relaunch();
-    app.exit(0);
+  // One restart at a time: another click or a remote retry joins it (#5641).
+  let restarting: Promise<void> | null = null;
+  const restartApp = (): Promise<void> => {
+    restarting ??= (async () => {
+      try {
+        // Before the shutdown stops them: the Dispatchers awake now wake again after the relaunch (#5641).
+        await captureAwakeDispatchersForRestart().catch((err) => {
+          appLog('core:shutdown', 'error', `Failed to record the awake Dispatchers: ${err instanceof Error ? err.message : String(err)}`);
+        });
+        await runAppShutdown('restart');
+        await flushBeforeExit();
+        try {
+          app.relaunch();
+        } catch (err) {
+          // No relaunch: the app stays, so accept launches again, as a failed update apply does.
+          // Nothing should resume from this record at a later start.
+          cancelAppShutdown();
+          await clearPendingResume();
+          throw err;
+        }
+        app.exit(0);
+      } finally {
+        restarting = null;
+      }
+    })();
+    return restarting;
   };
   setRemoteAppRestartHost(restartApp);
   ipcMain.handle(IPC.APP.RESTART, withHostSender(restartApp, IPC.APP.RESTART));

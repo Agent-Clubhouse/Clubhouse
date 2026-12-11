@@ -402,6 +402,34 @@ export function replaceFileSync(filePath: string, body: string, mode: number | u
   while (!step.done) step = steps.next(step.value);
 }
 
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const LEFTOVER_TEMP_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Count (never remove) generated temp files left beside `filePath` and its
+ * `.bak` by other processes at least a day ago. Only the store's own folder
+ * and exact dot-prefixed generated names are considered.
+ */
+export function countLeftoverTempFiles(filePath: string): number {
+  const dir = path.dirname(filePath);
+  const base = escapeRegExp(path.basename(filePath));
+  const generated = new RegExp(`^\\.${base}(?:\\.bak)?\\.tmp-([1-9]\\d*)-[1-9]\\d*$`);
+  let names: string[];
+  try { names = fs.readdirSync(dir); }
+  catch { return 0; } // telemetry-exempt: nothing to count when the folder can't be listed
+  const oldest = Date.now() - LEFTOVER_TEMP_AGE_MS;
+  let count = 0;
+  for (const name of names) {
+    const match = generated.exec(name);
+    if (!match || Number(match[1]) === process.pid) continue;
+    try {
+      const stat = fs.lstatSync(path.join(dir, name));
+      if (stat.isFile() && stat.mtimeMs <= oldest) count++;
+    } catch { /* telemetry-exempt: a file that vanished mid-count is not a leftover */ }
+  }
+  return count;
+}
+
 /**
  * Remove temp files a crash left beside `filePath`, from other processes only:
  * this one's own may still be in flight. Only exact generated names at least

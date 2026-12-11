@@ -196,12 +196,29 @@ export function finishQuickAgentRun(run: QuickAgentRun, outcome: 'completed' | '
   scheduleFinishedExpiry();
 }
 
+export type QuickRunCompletion = NonNullable<QuickAgentRun['completion']>;
+
+/** How a quick run ended, decided here once: a finished run keeps what it was given (#4447). */
+function quickRunOutcome(run: QuickAgentRun, exitCode: number): QuickRunCompletion {
+  if (run.completion) return run.completion;
+  return run.stopped || run.outcome === 'interrupted' ? 'cancelled'
+    : exitCode !== 0 || run.outcome === 'failed' ? 'failed' : 'completed';
+}
+
+/**
+ * The outcome of a quick agent's process exit, as `agent.quick_finished` reports it, for anything else
+ * that reports the same exit (the phone's `agent:completed`). A run this process doesn't know falls back
+ * to its exit code.
+ */
+export function quickAgentExitOutcome(agentId: string, exitCode: number): QuickRunCompletion {
+  const run = runs.get(agentId);
+  return run ? quickRunOutcome(run, exitCode) : exitCode === 0 ? 'completed' : 'failed';
+}
+
 export function finishQuickAgentExit(agentId: string, exitCode: number): void {
   const run = runs.get(agentId);
   if (!run) return;
-  const outcome = run.stopped || run.outcome === 'interrupted' ? 'cancelled'
-    : exitCode !== 0 || run.outcome === 'failed' ? 'failed' : 'completed';
-  finishQuickAgentRun(run, outcome);
+  finishQuickAgentRun(run, quickRunOutcome(run, exitCode));
 }
 
 export function clearQuickAgentRuns(): void {

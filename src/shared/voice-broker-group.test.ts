@@ -51,15 +51,24 @@ describe('add body', () => {
 describe('control body', () => {
   it('names a participant exactly for the actions that act on one', () => {
     for (const action of VOICE_BROKER_GROUP_CONTROL_ACTIONS) {
-      const needsLeg = action !== 'interrupt' && action !== 'end_all';
+      const needsLeg = action !== 'interrupt' && action !== 'end_all' && action !== 'auto';
       expect(parseVoiceBrokerGroupControl({ action, legId: 'vb_1-2' })).toEqual(needsLeg ? { action, legId: 'vb_1-2' } : null);
       expect(parseVoiceBrokerGroupControl({ action })).toEqual(needsLeg ? null : { action });
     }
   });
 
+  it('address takes a scope (#5640 Q7): turn or sticky; none is left for the host to read as one turn', () => {
+    expect(parseVoiceBrokerGroupControl({ action: 'address', legId: 'vb_1-2', scope: 'turn' })).toEqual({ action: 'address', legId: 'vb_1-2', scope: 'turn' });
+    expect(parseVoiceBrokerGroupControl({ action: 'address', legId: 'vb_1-2', scope: 'sticky' })).toEqual({ action: 'address', legId: 'vb_1-2', scope: 'sticky' });
+    expect(parseVoiceBrokerGroupControl({ action: 'address', legId: 'vb_1-2' })).toEqual({ action: 'address', legId: 'vb_1-2' });
+  });
+
   it.each([
     [{ action: 'hang_up' }], [{ action: 'mute', legId: '' }], [{ action: 'mute', legId: 'a b' }],
     [{ action: 'end_all', extra: true }], [{ legId: 'x' }], [null],
+    [{ action: 'address', legId: 'vb_1-2', scope: 'forever' }], [{ action: 'address', legId: 'vb_1-2', scope: null }],
+    [{ action: 'mute', legId: 'vb_1-2', scope: 'turn' }], [{ action: 'auto', scope: 'sticky' }], [{ action: 'auto', legId: 'vb_1-2' }],
+    [{ action: 'address', scope: 'sticky' }],
   ])('refuses %j', (body) => {
     expect(parseVoiceBrokerGroupControl(body)).toBeNull();
   });

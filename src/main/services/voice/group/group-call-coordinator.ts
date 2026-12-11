@@ -40,9 +40,9 @@
  */
 import { VOICE_STANDBY_END_MINUTES, isVoiceMediaOffer, type VoiceMediaOffer, type VoiceTranscriptTurn } from '../../../../shared/voice';
 import {
-  GROUP_CALL_CATCH_UP_MAX_CHARS, GROUP_CALL_DEFAULT_CAP_S, GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_MAX_PARTICIPANTS, GROUP_CALL_NOTICES_MAX,
+  GROUP_CALL_CATCH_UP_MAX_CHARS, GROUP_CALL_NO_CAP_S, GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_MAX_PARTICIPANTS, GROUP_CALL_NOTICES_MAX,
   GROUP_CALL_SNAPSHOT_KEEPALIVE_MS, GROUP_LOCAL_HOST_ID, type GroupCallNotice,
-  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot,
+  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot, type GroupPickScope,
   type GroupParticipantStatus, type GroupParticipantView,
 } from '../../../../shared/voice-group';
 import { appLog } from '../../log-service';
@@ -52,6 +52,7 @@ import { FloorGatedSession, type GroupLegEvent, type GroupLegSource } from './gr
 import { GroupLegRefused, screensRemotely } from './group-remote-leg';
 import { VOICE_BROKER_GROUP_DELEGATION_WAIT_MS } from '../../../../shared/voice-broker';
 import { GroupTranscript } from './group-transcript';
+import { groupEchoVerdict } from './group-echo';
 
 const NS = 'voice:group';
 
@@ -109,20 +110,24 @@ export interface GroupUpgradable {
   /** Its words so far, redacted, for the catch-up. */
   turns: () => VoiceTranscriptTurn[];
   /**
-   * Seconds left before the 1:1 call's own time limit ends it (a phone call's
-   * 30 minutes from its first start, voice-broker-v1), or null/absent for none.
+   * Seconds left before the 1:1 call's own time limit ends it, or null/absent
+   * for none. No source sets one today (a phone call has no time limit,
+   * voice-broker-v1 Delta 1).
    * The group call it becomes ends then too, and its confirmation says so.
    */
   remainingS?: () => number | null;
 }
 
-/** A group call's cap, shortened to what is left of the call it upgrades. Refused with too little left. */
-function capWithin(capS: number, upgradable: GroupUpgradable): number {
+/** A group call's limit: what is left of the call it upgrades, if that has one. Refused with too little left. Null: none. */
+function capWithin(capS: number | null, upgradable: GroupUpgradable): number | null {
   const left = upgradable.remainingS?.() ?? null;
   if (left === null) return capS;
   if (left < UPGRADE_MIN_LEFT_S) throw new GroupCallError('not_upgradable', TOO_LITTLE_LEFT_TEXT);
-  return Math.min(capS, Math.floor(left));
+  return Math.min(capS ?? Infinity, Math.floor(left));
 }
+
+/** A limit as the wire carries it: the placeholder when there is none (contract §14). */
+const wireCap = (capS: number | null): number => capS ?? GROUP_CALL_NO_CAP_S;
 
 /** The 1:1 call's session, taken over by the group call. */
 export interface GroupAdopted {
@@ -200,6 +205,7 @@ export interface GroupCallDeps {
    * whatever else still holds audio or billing to drain (a voice sample).
    */
   drainBeforeOpen?: () => Promise<void>;
+  /** A length limit for every call, in seconds. Tests only: a group call has none of its own (#5649). */
   capS?: number;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -380,10 +386,23 @@ export class GroupCallCoordinator {
   private floor = new GroupFloor(() => this.now());
   /** What the person has said in their current utterance, from the scribe leg. */
   private personText = '';
+  /**
+   * D3 (#5640): the scribe's speech start while a Dispatcher was heard, held
+   * until the person's words confirm it. A speech start alone (echo that got
+   * past echo cancellation, or noise) never cuts the voice that is speaking.
+   */
+  private pendingSpeech: { leg: Leg; utterance?: string; against: string; text: string; wordsLeg?: Leg } | null = null;
+  /** D3: an utterance whose words were the heard Dispatcher's own reply: its later words are dropped too. */
+  private echoUtterance: { utterance?: string } | null = null;
+  private settlingSpeech = false;
   private quietTimer: unknown;
   /** When the person was last heard (scribe), for settling who may delegate. */
   private personAt = 0;
   private answerWaitTimer: unknown;
+  /** The pending hand-off's grace (#5647): when it runs out, a speaker still holding the floor is cut. */
+  private handOffTimer: unknown;
+  /** The kept participant ("Keep asking", Q7) while its leg is paused: kept again when it rejoins. */
+  private keptPaused: string | null = null;
   /** Delegations waiting for the person's words to settle (ruling 6): the name the person said meanwhile, if any. */
   private readonly holds = new Set<DelegationHold>();
   /**
@@ -403,7 +422,8 @@ export class GroupCallCoordinator {
   private yeses = 0;
   private transcript: GroupTranscript;
   private startedAt = 0;
-  private capS: number;
+  /** This call's time limit in seconds, or null for none (#5649). */
+  private capS: number | null;
   private capTimer: unknown;
   private watchdog: { legId: string; handle: unknown } | null = null;
   /** Drains and opens still in flight; endAll keeps the voice slot until they settle. */
@@ -429,7 +449,7 @@ export class GroupCallCoordinator {
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? defaultId;
     this.log = deps.log ?? appLog;
-    this.capS = deps.capS ?? GROUP_CALL_DEFAULT_CAP_S;
+    this.capS = deps.capS ?? null;
     this.transcript = this.newTranscript();
   }
 
@@ -456,7 +476,7 @@ export class GroupCallCoordinator {
       if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
       return { ...source.candidate };
     });
-    this.pending = { id: this.newId(), participants, capS: this.capS };
+    this.pending = { id: this.newId(), participants, capS: wireCap(this.deps.capS ?? null) };
     this.pendingAdd = null;
     return { ...this.pending, participants: participants.map((p) => ({ ...p })) };
   }
@@ -478,7 +498,7 @@ export class GroupCallCoordinator {
         throw new GroupCallError('too_many', `A group call has at most ${GROUP_CALL_MAX_PARTICIPANTS} Dispatchers.`);
       }
       if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
-      const remainingS = Math.max(1, Math.ceil(this.capS - (this.now() - this.startedAt) / 1000));
+      const remainingS = this.capS === null ? GROUP_CALL_NO_CAP_S : Math.max(1, Math.ceil(this.capS - (this.now() - this.startedAt) / 1000));
       this.pending = { id: this.newId(), participants: [...staying.map((l) => ({ ...l.candidate })), { ...source.candidate }], capS: remainingS };
       this.pendingAdd = { hostId };
       return { ...this.pending, participants: this.pending.participants.map((p) => ({ ...p })) };
@@ -491,7 +511,7 @@ export class GroupCallCoordinator {
     if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
     this.assertSameProvider(upgradable, local);
     this.pending = {
-      id: this.newId(), participants: [{ ...local.candidate }, { ...source.candidate }], capS: capWithin(this.deps.capS ?? GROUP_CALL_DEFAULT_CAP_S, upgradable), upgradeOf: upgradable.sessionId,
+      id: this.newId(), participants: [{ ...local.candidate }, { ...source.candidate }], capS: wireCap(capWithin(this.deps.capS ?? null, upgradable)), upgradeOf: upgradable.sessionId,
     };
     this.pendingAdd = { hostId, upgradeOf: upgradable.sessionId };
     return { ...this.pending, participants: this.pending.participants.map((p) => ({ ...p })) };
@@ -594,11 +614,16 @@ export class GroupCallCoordinator {
     this.endReason = undefined;
     this.floor = new GroupFloor(() => this.now());
     this.personText = '';
+    this.pendingSpeech = null;
+    this.echoUtterance = null;
+    this.keptPaused = null;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
     this.startedAt = this.now();
-    this.capS = limitAt === null ? consent.capS : Math.max(1, Math.min(consent.capS, Math.floor((limitAt - this.now()) / 1000)));
+    // The call's own limit (none, #5649), within the 1:1 call's; never the wire's placeholder.
+    const own = this.deps.capS ?? null;
+    this.capS = limitAt === null ? own : Math.max(1, Math.min(own ?? Infinity, Math.floor((limitAt - this.now()) / 1000)));
     const primary: Leg = {
       id: `${sessionId}-1`, order: 0, primary: true, wasLive: false, candidate: { ...local.candidate }, source: local, phase: 'connecting', unsubscribe: [], epoch: 1, reply: '', replyOpen: false,
     };
@@ -607,7 +632,7 @@ export class GroupCallCoordinator {
     };
     this.legs = [primary, added];
     this.transcript.seed(adopted.turns, primary.id, local.candidate.label);
-    this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+    this.armCap();
     this.armKeepalive();
     this.armQuiet();
     const callId = sessionId;
@@ -745,11 +770,14 @@ export class GroupCallCoordinator {
     this.endReason = undefined;
     this.floor = new GroupFloor(() => this.now());
     this.personText = '';
+    this.pendingSpeech = null;
+    this.echoUtterance = null;
+    this.keptPaused = null;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
     this.startedAt = this.now();
-    this.capS = consent.capS;
+    this.capS = this.deps.capS ?? null;
     const joining = picked.map(({ source, offer }, order) => {
       const leg: Leg = {
         id: `${this.callId}-${order + 1}`, order, primary: source.candidate.hostId === GROUP_LOCAL_HOST_ID, wasLive: false,
@@ -758,7 +786,7 @@ export class GroupCallCoordinator {
       return { leg, offer };
     });
     this.legs = joining.map(({ leg }) => leg);
-    this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+    this.armCap();
     this.armKeepalive();
     this.armQuiet();
     // Admitted: only now may a caller take ownership of this call (and its snapshots).
@@ -825,12 +853,26 @@ export class GroupCallCoordinator {
     this.emit();
   }
 
-  /** The person picks who they talk to and who speaks next. */
-  pickNext(legId: string): void {
+  /**
+   * The person picks who they talk to and who speaks next. `'turn'` (a click
+   * on Answer next) is for one turn; `'sticky'` ("Keep asking", #5640 Q7)
+   * keeps that participant as who answers until the person picks again or
+   * returns to auto.
+   */
+  pickNext(legId: string, scope: GroupPickScope = 'turn'): void {
     if (this.state !== 'active') return;
     const leg = this.requireLeg(legId);
     if (leg.phase !== 'live') return;
-    this.apply(this.floor.pick(legId));
+    this.keptPaused = null;
+    this.apply(this.floor.pick(legId, scope === 'sticky'));
+    this.emit();
+  }
+
+  /** Back to auto (Q7): who answers follows names and topics again. */
+  autoNext(): void {
+    if (this.state !== 'active') return;
+    this.keptPaused = null;
+    this.apply(this.floor.auto());
     this.emit();
   }
 
@@ -863,13 +905,22 @@ export class GroupCallCoordinator {
     return this.ending;
   }
 
+  /** Only a call with a limit (a source reporting `remainingS`; none does today) gets a timer; otherwise none (#5649). */
+  private armCap(): void {
+    this.capTimer = this.capS === null ? undefined : (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+  }
+
   private async endNow(reason: GroupCallEndReason): Promise<void> {
     this.state = 'ended';
     this.endReason = reason;
-    (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
+    if (this.capTimer !== undefined) (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
     this.clearKeepalive();
     this.clearQuiet();
     this.clearAnswerWait();
+    this.clearHandOff();
+    this.pendingSpeech = null;
+    this.echoUtterance = null;
+    this.keptPaused = null;
     // N3: nothing of this call's decisions outlives it.
     this.endYes();
     for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
@@ -949,12 +1000,14 @@ export class GroupCallCoordinator {
         primary: leg.primary,
         // Every live leg hears the person, a muted one too; only the floor holder is heard.
         hearsMic: this.state === 'active' && leg.phase === 'live',
+        ...(leg.candidate.agentId && { agentId: leg.candidate.agentId }),
       })),
       addressedId: this.state === 'active' ? this.floor.addressed : null,
+      ...(this.state === 'active' && (this.floor.pinned ?? this.keptPaused) !== null && { pinnedId: (this.floor.pinned ?? this.keptPaused) as string }),
       audibleId: this.state === 'active' ? this.floor.audible : null,
       transcript: this.transcript.view(),
       notices: this.notices.map((n) => ({ ...n })),
-      remainingS: this.state === 'active' ? Math.max(0, Math.ceil(this.capS - elapsed)) : 0,
+      remainingS: this.state !== 'active' ? 0 : this.capS === null ? GROUP_CALL_NO_CAP_S : Math.max(0, Math.ceil(this.capS - elapsed)),
     };
   }
 
@@ -1219,6 +1272,7 @@ export class GroupCallCoordinator {
     leg.wasLive = true;
     leg.meter = this.deps.meter?.({ legId: leg.id, hostId: leg.candidate.hostId, providerId: leg.candidate.providerId }, () => { void this.endAll('idle'); }) ?? undefined;
     this.floor.join(leg.id);
+    if (this.keptPaused === leg.id) { this.keptPaused = null; this.apply(this.floor.restorePin(leg.id)); }
     this.notice('joined', leg);
     this.emit();
     return true;
@@ -1238,39 +1292,38 @@ export class GroupCallCoordinator {
 
   private onLegEvent(leg: Leg, event: GroupLegEvent): void {
     if (this.state !== 'active' || leg.phase !== 'live') return;
-    // The call stays up while the person speaks or a request goes to a Dispatcher; agents talking among themselves don't keep it up.
-    if (event.type === 'speech_started' || event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person')) this.armQuiet();
     if (event.type === 'mode') leg.meter?.setMode(event.mode);
     // Every live leg hears the person; their words are kept from one of them only (the scribe).
     const scribe = this.scribe() === leg;
+    // The call stays up while the person says words or a request goes to a Dispatcher. A speech start alone, blank
+    // words, words dropped as echo (D3) and agents talking among themselves don't keep it up. The scribe's words
+    // count once they are kept (personWords); another leg's count as they come.
+    if (event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person' && !scribe && event.delta.trim() !== '')) this.armQuiet();
     switch (event.type) {
       case 'speech_started':
         // Only the scribe's speech start is the person taking the floor: another leg's (a paired
         // computer's late transcript makes one up) must not cut an answer or open a new exchange.
         if (!scribe) return;
-        this.apply(this.floor.personSpoke());
-        for (const l of this.legs) l.replyOpen = false;
-        this.transcript.personStarted(leg.id, event.utterance);
-        this.personText = '';
-        this.personAt = this.now();
-        this.armAnswerWait();
+        this.echoUtterance = null;
+        // An earlier start that words never confirmed is dropped: this one takes its place.
+        this.pendingSpeech = null;
+        // D3: while a Dispatcher is heard, a speech start waits for the person's words.
+        if (this.floor.audible !== null) {
+          this.pendingSpeech = { leg, utterance: event.utterance, against: this.floor.audible, text: '' };
+          return;
+        }
+        this.personStarted(leg, event.utterance);
         break;
       case 'transcript':
         if (event.speaker === 'person') {
           if (!scribe) return;
-          this.transcript.personWords(leg.id, event.delta, event.utterance);
-          this.personText = (this.personText + event.delta).slice(-PERSON_TEXT_MAX);
-          this.personAt = this.now();
-          // What the person says after a yes: words wholly within it can be a new request.
-          if (this.toldYes) this.toldYes.since = (this.toldYes.since + event.delta).slice(-PERSON_TEXT_MAX);
-          this.armAnswerWait();
-          const choice = this.chooseFor(this.personText);
-          if (this.holds.size > 0) {
-            // Muted and gone participants count here too: a request to one of them is acted on by nobody.
-            const named = firstNamed(this.personText, this.nameLabels());
-            if (named !== null) for (const hold of this.holds) hold.standing = named;
+          const echo = this.echoUtterance;
+          if (echo && (echo.utterance === undefined || event.utterance === undefined || echo.utterance === event.utterance)) return;
+          if (this.pendingSpeech) {
+            if (!this.confirmSpeech(leg, event.delta, event.utterance)) return;
+            break;
           }
-          this.apply(this.floor.address(choice?.id ?? null, choice?.named ?? false));
+          this.personWords(leg, event.delta, event.utterance);
         } else {
           const holder = this.floor.audible === leg.id;
           if (!this.floor.heard(leg.id)) {
@@ -1291,6 +1344,83 @@ export class GroupCallCoordinator {
         return;
     }
     this.emit();
+  }
+
+  /** The person took the floor (the scribe's speech start): whoever is heard stops, and a new exchange opens. */
+  private personStarted(leg: Leg, utterance: string | undefined): void {
+    this.apply(this.floor.personSpoke());
+    for (const l of this.legs) l.replyOpen = false;
+    this.transcript.personStarted(leg.id, utterance);
+    this.personText = '';
+    this.personAt = this.now();
+    this.armAnswerWait();
+  }
+
+  /** The person's words (scribe): kept, and they decide who answers. */
+  private personWords(leg: Leg, delta: string, utterance: string | undefined): void {
+    this.transcript.personWords(leg.id, delta, utterance);
+    if (delta.trim() !== '') this.armQuiet();
+    this.personText = (this.personText + delta).slice(-PERSON_TEXT_MAX);
+    this.personAt = this.now();
+    // What the person says after a yes: words wholly within it can be a new request.
+    if (this.toldYes) this.toldYes.since = (this.toldYes.since + delta).slice(-PERSON_TEXT_MAX);
+    this.armAnswerWait();
+    const choice = this.chooseFor(this.personText);
+    if (this.holds.size > 0) {
+      // Muted and gone participants count here too: a request to one of them is acted on by nobody.
+      const named = firstNamed(this.personText, this.nameLabels());
+      if (named !== null) for (const hold of this.holds) hold.standing = named;
+    }
+    this.apply(this.floor.address(choice?.id ?? null, choice?.named ?? false));
+  }
+
+  /**
+   * D3: words for a held speech start. Words that aren't the heard Dispatcher's
+   * own reply confirm it: the person barges in, and their words count. Words
+   * that are that reply read back are echo, dropped with the rest of the
+   * utterance and logged by kind only. Too few to tell wait for more. True
+   * when the barge-in went ahead.
+   */
+  private confirmSpeech(leg: Leg, delta: string, utterance: string | undefined): boolean {
+    const held = this.pendingSpeech!;
+    held.text = (held.text + delta).slice(-PERSON_TEXT_MAX);
+    // The words are kept from the leg they came on (the scribe now), even if the scribe changed since the start.
+    held.wordsLeg = leg;
+    held.utterance ??= utterance;
+    // Against whoever is heard now (after a hand-off, the new speaker's own echo) AND the one heard at the start:
+    // a late tail of the first reply is echo too, so it can't cut the next speaker.
+    const ids = new Set([this.floor.audible ?? held.against, held.against]);
+    const verdicts = this.legs.filter((l) => ids.has(l.id)).map((l) => groupEchoVerdict(held.text, l.reply));
+    const verdict = verdicts.includes('echo') ? 'echo' : verdicts.includes('wait') ? 'wait' : verdicts.length ? 'real' : groupEchoVerdict(held.text, '');
+    // Too few to tell, but no one is heard any more (playback drained before the words came): nothing is left to echo.
+    if (verdict === 'wait' && this.floor.audible !== null) return false;
+    this.pendingSpeech = null;
+    if (verdict === 'echo') {
+      this.echoUtterance = { utterance: held.utterance };
+      this.log(NS, 'info', 'group call: person words dropped as echo', { meta: { kind: 'echo' } });
+      return false;
+    }
+    this.personStarted(leg, held.utterance);
+    this.personWords(leg, held.text, held.utterance);
+    return true;
+  }
+
+  /**
+   * D3: a held speech start whose few words couldn't be told from echo, once
+   * no Dispatcher is heard: nothing is left to echo, so the person spoke.
+   */
+  private settleSpeech(): void {
+    const held = this.pendingSpeech;
+    if (!held || this.settlingSpeech || this.state !== 'active' || this.floor.audible !== null || held.text.trim() === '') return;
+    this.settlingSpeech = true;
+    try {
+      this.pendingSpeech = null;
+      const leg = held.wordsLeg ?? held.leg;
+      this.personStarted(leg, held.utterance);
+      this.personWords(leg, held.text, held.utterance);
+    } finally {
+      this.settlingSpeech = false;
+    }
   }
 
   /** The floor holder's turn ran past the exchange's time and was cut: stop it, and the next in line goes now. */
@@ -1316,6 +1446,7 @@ export class GroupCallCoordinator {
     leg.grace = undefined;
     if (this.state !== 'active' || leg.phase !== 'paused') return;
     leg.phase = 'left';
+    if (this.keptPaused === leg.id) this.keptPaused = null;
     this.notice('left', leg);
     if (leg.primary || this.legs.every((l) => gone(l.phase))) await this.endAll('backend');
     else this.emit();
@@ -1401,6 +1532,9 @@ export class GroupCallCoordinator {
     for (const off of leg.unsubscribe.splice(0)) off();
     gated?.dropHeld();
     this.transcript.closeLeg(leg.id);
+    // Kept through a pause (Q7); leaving for good, or ending, drops it.
+    if (phase === 'paused' && this.state === 'active' && this.floor.pinned === leg.id) this.keptPaused = leg.id;
+    else if (this.keptPaused === leg.id) this.keptPaused = null;
     this.apply(this.floor.leave(leg.id));
     // Chained: ending a paused leg keeps waiting for the stop its pause started.
     const earlier = leg.stopping;
@@ -1440,6 +1574,42 @@ export class GroupCallCoordinator {
     if ((this.watchdog?.legId ?? null) !== audible) this.armWatchdog(audible);
   }
 
+  /**
+   * Keeps the hand-off timer in step with the floor (#5647): armed once for a
+   * pending hand-off (repeated picks don't re-arm it), cleared as soon as the
+   * floor has none (the turn drained, the person spoke, Interrupt, mute,
+   * leave, the speaker picked back) and when the call ends.
+   */
+  private syncHandOff(): void {
+    const deadline = this.state === 'active' ? this.floor.handOffDeadline : null;
+    if (deadline === null) { this.clearHandOff(); return; }
+    if (this.handOffTimer !== undefined) return;
+    this.handOffTimer = (this.deps.setTimer ?? setTimeout)(() => {
+      this.handOffTimer = undefined;
+      if (this.state !== 'active') return;
+      const cut = this.floor.handOffExpired();
+      const leg = cut === null ? undefined : this.legs.find((l) => l.id === cut);
+      if (cut !== null && !leg) {
+        // The floor was freed for a speaker no leg holds any more: still pass it on, so the picked one goes.
+        this.apply(this.floor.passOn());
+        this.emit();
+        return;
+      }
+      if (!leg) {
+        // Fired early for a newer hand-off: wait out its own grace. Never re-armed at or past a deadline.
+        if ((this.floor.handOffDeadline ?? 0) > this.now()) this.syncHandOff();
+        return;
+      }
+      this.cut(leg);
+    }, Math.max(0, deadline - this.now()));
+  }
+
+  private clearHandOff(): void {
+    if (this.handOffTimer === undefined) return;
+    (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(this.handOffTimer);
+    this.handOffTimer = undefined;
+  }
+
   private apply(effects: FloorEffects): void {
     if (effects.cancel !== undefined) {
       const leg = this.legs.find((l) => l.id === effects.cancel);
@@ -1453,6 +1623,7 @@ export class GroupCallCoordinator {
       // Granted with nothing to say (what it held was dropped): pass the floor on.
       if (held === 0) this.apply(this.floor.drained(effects.grant));
     }
+    this.syncHandOff();
   }
 
   private requireLeg(legId: string): Leg {
@@ -1479,6 +1650,10 @@ export class GroupCallCoordinator {
 
   /** Something changed: a new seq, then the snapshot goes out. */
   private emit(): void {
+    // D3: held words go ahead once no Dispatcher is heard.
+    this.settleSpeech();
+    // Every change goes out through here: the hand-off timer follows the floor (#5647).
+    this.syncHandOff();
     if (this.state !== 'idle' && this.callId !== null) this.seq++;
     this.send();
   }

@@ -23,6 +23,7 @@ import * as annexClient from '../services/annex-client';
 import * as annexServer from '../services/annex-server';
 import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
 import { stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg, withHostSender, withHostValidatedArgs } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
 import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
@@ -31,8 +32,6 @@ import type { RemoteActionIntent } from '../../shared/remote-actions';
 import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
 import type { RemoteFileRequest } from '../../shared/annex-files';
 import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
-import { parseSoundPackImport } from '../services/sound-pack-import-model';
-import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import type { LocalTerminalDropIntent, TerminalDropManifest, LocalTerminalDropOperation } from '../../shared/terminal-file-drop';
 import { parseAgentHelperTemplateChange } from '../services/annex-agent-helper-template';
 import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
@@ -60,6 +59,9 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
   const result = annexClient.sendToSatellite(satelliteId, message);
   if (!result.sent) throw new Error(`Could not send to the other computer: ${result.error || 'connection unavailable'}. Reconnect and try again.`);
 }
+
+/** The remote reads requestMobileRead serves; anything else is refused before it is requested. */
+const MOBILE_READ_RESOURCES: ReadonlySet<string> = new Set(['agent-settings', 'create-options', 'dispatcher-settings', 'helper-routing']);
 
 export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, withHostValidatedArgs([stringArg(), objectArg<UpdateRecoveryAction>({ optional: true })], async (event, fingerprint, action) => {
@@ -297,18 +299,22 @@ export function registerAnnexClientHandlers(): void {
         }
       },
     })],
-    (_event, satelliteId, resource, id, options) => (
-      options !== undefined
+    (_event, satelliteId, resource, id, options) => {
+      if (!MOBILE_READ_RESOURCES.has(resource)) throw new Error('Unsupported remote read');
+      return options !== undefined
         ? annexClient.requestMobileRead(satelliteId, resource, id, options)
-        : annexClient.requestMobileRead(satelliteId, resource, id)
-    ), IPC.ANNEX_CLIENT.MOBILE_READ,
+        : annexClient.requestMobileRead(satelliteId, resource, id);
+    }, IPC.ANNEX_CLIENT.MOBILE_READ,
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_ANSWER, withHostValidatedArgs(
     [stringArg(), objectArg()],
-    (_event, satelliteId, command) => annexClient.answerRemoteChatInteraction(satelliteId, command as Record<string, unknown>), IPC.ANNEX_CLIENT.CHAT_ANSWER,
+    (_event, satelliteId, command) => {
+      assertDesktopChatAnswer(command);
+      return annexClient.answerRemoteChatInteraction(satelliteId, command);
+    }, IPC.ANNEX_CLIENT.CHAT_ANSWER,
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.HELPER_ANSWER, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), booleanArg({ optional: true })],
+    [stringArg(), stringArg({ maxLength: 256 }), stringArg(), booleanArg({ optional: true })],
     (_event, satelliteId, requestId, answer, force) => {
       if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
       return annexClient.answerRemoteHelperRequest(satelliteId, requestId, answer, force);
@@ -716,11 +722,6 @@ export function registerAnnexClientHandlers(): void {
     }, IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY,
   ));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_LIST_SOUND_PACKS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppSoundPacks(satelliteId), IPC.ANNEX_CLIENT.APP_LIST_SOUND_PACKS,
-  ));
-
   ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS, withHostValidatedArgs(
     [stringArg()],
     (_event, satelliteId) => annexClient.requestAppUpdateStatus(satelliteId), IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS,
@@ -785,14 +786,6 @@ export function registerAnnexClientHandlers(): void {
       assertParityHumanWindow(event, 'app_parity_human_window_required');
       return annexClient.requestSaveAppSessionSettings(satelliteId, patch);
     }, IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 100 })],
-    async (event, satelliteId, packId) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestDeleteAppSoundPack(satelliteId, packId);
-    }, IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK,
   ));
 
   ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, withHostValidatedArgs(
@@ -1572,24 +1565,6 @@ export function registerAnnexClientHandlers(): void {
     }
     throw new Error('folder_setting_invalid');
   }, IPC.ANNEX_CLIENT.FOLDER_SETTINGS));
-  ipcMain.handle(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, withHostSender(async (event, host: string, action: string, value?: unknown) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('sound_pack_human_window_required');
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    if (action === 'capabilities') return annexClient.requestSoundPackImportCapabilities(host);
-    if (action === 'catalog') return annexClient.requestSoundPackImportCatalog(host);
-    if (action === 'review') return annexClient.reviewSoundPackImport(host, parseSoundPackImport(value).input);
-    if (action === 'status') {
-      stringArg({ minLength: 36, maxLength: 36 })(value, 'operation');
-      return annexClient.requestSoundPackImportOutcome(host, value as string);
-    }
-    if (action === 'submit') {
-      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !['operation', 'admission'].includes(k))) throw new Error('invalid_sound_pack_admission');
-      const commit = value as SoundPackImportCommit;
-      if (!/^[a-f0-9-]{36}$/.test(commit.operation) || !/^[a-f0-9]{64}$/.test(commit.admission)) throw new Error('invalid_sound_pack_admission');
-      return annexClient.submitSoundPackImport(host, commit);
-    }
-    throw new Error('invalid_sound_pack_request');
-  }, IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS));
   ipcMain.handle(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, withHostSender(async (event, fingerprint: unknown, raw: unknown) => {
     const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender), controller = new AbortController();
     const current = () => {

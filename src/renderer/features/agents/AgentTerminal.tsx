@@ -17,6 +17,7 @@ import { unseenPtySuffix, writeAsync } from '../terminal/pty-stream';
 import { writePtySnapshot, type PtyBufferSnapshot } from '../../../shared/pty-snapshot';
 import { attachInlineFrameGuard, beginErase, detachInlineFrameGuard, endErase, inlineFrameReplayHooks } from '../terminal/inline-frame';
 import { windowsPtyForHost } from '../../../shared/annex-pty';
+import { REMOTE_PTY_MAX_SIZE } from '../../../shared/terminal-geometry';
 import { ptyResize } from '../../services/project-proxy';
 import { rendererLog } from '../../plugins/renderer-logger';
 import { Spinner } from '../../components/Spinner';
@@ -501,7 +502,8 @@ export function AgentTerminal({ agentId, focused, zoneThemeId }: Props) {
   const onFitted = useCallback((trigger: string, cols: number, rows: number, sent: boolean) => {
     diagRef.current?.resize(trigger, cols, rows, sent);
   }, []);
-  fitControlsRef.current = useTerminalFit(agentId, terminalRef, fitAddonRef, containerRef, focused, ptyResize, { readyRef, ptySizeRef, onFitted });
+  // A remote agent's terminal requests no more than the remote size limits (#4409); local ones fit as before.
+  fitControlsRef.current = useTerminalFit(agentId, terminalRef, fitAddonRef, containerRef, focused, ptyResize, { readyRef, ptySizeRef, onFitted, maxSize: isRemote ? REMOTE_PTY_MAX_SIZE : undefined });
 
   // ── Scroll-to-bottom tracking ───────────────────────────────────
   // xterm 6 scrolls virtually: `.xterm-viewport` never scrolls (scrollTop

@@ -1,11 +1,9 @@
-import { app, dialog } from 'electron';
+import { app } from 'electron';
 import * as path from 'path';
-import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import { createSettingsStore } from './settings-store';
 import { pathExists } from './fs-utils';
-import { localSoundPackVersion, SoundPackImportStorage, withSoundPackWriter } from './sound-pack-import-storage';
-import { SoundPackNotPublishedError } from './sound-pack-import-model';
+import { SoundPackImportStorage, withSoundPackWriter } from './sound-pack-import-storage';
 import {
   SoundSettings,
   SoundPackInfo,
@@ -37,38 +35,16 @@ const defaultSettings: SoundSettings = {
 };
 
 /**
- * Migrate legacy settings that used a single `activePack` to the new
- * per-slot `slotAssignments` model.  Also ensures new event keys exist
- * in `eventSettings` for users upgrading from older versions.
+ * Fill in the per-event switches for users upgrading from older versions. Pack
+ * choices (`activePack`, `slotAssignments`, `projectOverrides`) are no longer
+ * read, and are left as saved.
  */
 function migrateSettings(raw: Record<string, unknown>): SoundSettings {
-  const settings = raw as unknown as SoundSettings & { activePack?: string | null };
+  const settings = raw as unknown as SoundSettings;
 
   // Ensure slotAssignments exists
   if (!settings.slotAssignments) {
     settings.slotAssignments = {};
-  }
-
-  // Migrate legacy activePack → slotAssignments
-  if (settings.activePack && Object.keys(settings.slotAssignments).length === 0) {
-    for (const event of ALL_SOUND_EVENTS) {
-      settings.slotAssignments[event] = { packId: settings.activePack };
-    }
-  }
-  delete settings.activePack;
-
-  // Migrate project overrides
-  if (settings.projectOverrides) {
-    for (const [pid, override] of Object.entries(settings.projectOverrides)) {
-      if (override.activePack && !override.slotAssignments) {
-        override.slotAssignments = {};
-        for (const event of ALL_SOUND_EVENTS) {
-          override.slotAssignments[event] = { packId: override.activePack };
-        }
-        delete override.activePack;
-        settings.projectOverrides[pid] = override;
-      }
-    }
   }
 
   // Ensure all event keys exist in eventSettings
@@ -90,16 +66,12 @@ const store = createSettingsStore<SoundSettings>('sound-settings.json', defaultS
 export const getSettings = store.get;
 export const saveSettings = store.save;
 
-// ── Sound packs directory ─────────────────────────────────────────────
+// ── Sound packs for paired computers ──────────────────────────────────
+// This computer no longer plays or imports packs. What follows only serves the
+// Annex pack routes that an older paired computer can still call (#5496).
 
 export function getSoundPacksDir(): string {
   return path.join(app.getPath('home'), '.clubhouse', 'sounds');
-}
-
-async function ensureSoundPacksDir(): Promise<string> {
-  const dir = getSoundPacksDir();
-  await fsp.mkdir(dir, { recursive: true });
-  return dir;
 }
 
 function isSupportedSoundFile(filename: string): boolean {
@@ -138,9 +110,7 @@ async function discoverSoundsInPack(packDir: string): Promise<Partial<Record<Sou
   return sounds;
 }
 
-// ── Public API ────────────────────────────────────────────────────────
-
-export async function listSoundPacks(): Promise<SoundPackInfo[]> {
+export async function getAllSoundPacks(): Promise<SoundPackInfo[]> {
   const dir = getSoundPacksDir();
   if (!await pathExists(dir)) return [];
 
@@ -169,109 +139,6 @@ export async function listSoundPacks(): Promise<SoundPackInfo[]> {
     // Directory not readable
   }
   return packs;
-}
-
-/**
- * Register sounds contributed by a plugin.
- * The plugin's sound files are expected in `pluginPath/sounds/`.
- */
-const pluginSoundPacks = new Map<string, SoundPackInfo>();
-
-export async function registerPluginSounds(pluginId: string, pluginPath: string, packName?: string): Promise<SoundPackInfo | null> {
-  const soundsDir = path.join(pluginPath, 'sounds');
-  if (!await pathExists(soundsDir)) return null;
-
-  const sounds = await discoverSoundsInPack(soundsDir);
-  if (Object.keys(sounds).length === 0) return null;
-
-  const manifest = await readPackManifest(soundsDir);
-  const pack: SoundPackInfo = {
-    id: `plugin:${pluginId}`,
-    name: packName || manifest.name || pluginId,
-    description: manifest.description,
-    author: manifest.author,
-    sounds,
-    source: 'plugin',
-    pluginId,
-  };
-  pluginSoundPacks.set(pluginId, pack);
-  return pack;
-}
-
-export function unregisterPluginSounds(pluginId: string): void {
-  pluginSoundPacks.delete(pluginId);
-}
-
-export async function getAllSoundPacks(): Promise<SoundPackInfo[]> {
-  const userPacks = await listSoundPacks();
-  const pluginPacks = Array.from(pluginSoundPacks.values());
-  return [...userPacks, ...pluginPacks];
-}
-
-/**
- * Import a sound pack from a directory selected by the user.
- * Copies the directory contents into ~/.clubhouse/sounds/<dirName>.
- */
-export async function importSoundPack(): Promise<SoundPackInfo | null> {
-  const result = await dialog.showOpenDialog({
-    title: 'Import Sound Pack',
-    properties: ['openDirectory'],
-    message: 'Select a folder containing sound files (agent-done.mp3, error.mp3, etc.)',
-  });
-
-  if (result.canceled || result.filePaths.length === 0) return null;
-
-  const sourcePath = result.filePaths[0];
-  const dirName = path.basename(sourcePath);
-  const root = getSoundPacksDir(), targetDir = path.join(root, dirName);
-  const imports = new SoundPackImportStorage({ root });
-  await imports.assertIdle();
-  const reviewed = await localSoundPackVersion(targetDir);
-
-  // Check if pack already exists
-  if (reviewed !== 'absent') {
-    const overwrite = dialog.showMessageBoxSync({
-      type: 'question',
-      buttons: ['Replace', 'Cancel'],
-      defaultId: 1,
-      title: 'Sound Pack Exists',
-      message: `A sound pack named "${dirName}" already exists. Replace it?`,
-    });
-    if (overwrite !== 0) return null;
-  }
-
-  // Native selection and Replace confirmation are outside the writer lock.
-  const imported = await withSoundPackWriter<SoundPackInfo | null>(root, async () => {
-    await imports.assertIdle();
-    if (await localSoundPackVersion(targetDir) !== reviewed) throw new SoundPackNotPublishedError('sound_pack_target_changed');
-    await ensureSoundPacksDir();
-    if (reviewed !== 'absent') await fsp.rm(targetDir, { recursive: true, force: true });
-    // Copy directory
-    fs.cpSync(sourcePath, targetDir, { recursive: true });
-
-    // Validate it has sounds
-    const sounds = await discoverSoundsInPack(targetDir);
-    if (Object.keys(sounds).length === 0) {
-      await fsp.rm(targetDir, { recursive: true, force: true });
-      return null;
-    }
-
-    const manifest = await readPackManifest(targetDir);
-    return {
-      id: dirName,
-      name: manifest.name || dirName,
-      description: manifest.description,
-      author: manifest.author,
-      sounds,
-      source: 'user',
-    };
-  });
-  if (!imported) dialog.showMessageBoxSync({
-    type: 'warning',
-    title: 'No Sound Files Found',
-    message: 'The selected folder does not contain any recognized sound files.\nExpected files like: agent-done.mp3, error.wav, permission.ogg, notification.mp3',
-  });
-  return imported;
 }
 
 export async function deleteSoundPack(packId: string, assertAuthorized?: () => void): Promise<boolean> {
@@ -321,73 +188,3 @@ export async function deleteSoundPack(packId: string, assertAuthorized?: () => v
     return true;
   });
 }
-
-/**
- * Read a sound file and return it as a base64 data URL.
- * Returns null if the sound file doesn't exist.
- */
-export async function getSoundData(packId: string, event: SoundEvent): Promise<string | null> {
-  let packDir: string;
-
-  if (packId.startsWith('plugin:')) {
-    const pluginId = packId.slice('plugin:'.length);
-    const pack = pluginSoundPacks.get(pluginId);
-    if (!pack) return null;
-    // Plugin sounds live in the plugin's sounds/ directory
-    const pluginPath = await getPluginSoundsDir(pluginId);
-    if (!pluginPath) return null;
-    packDir = pluginPath;
-  } else {
-    packDir = path.join(getSoundPacksDir(), packId);
-  }
-
-  if (!await pathExists(packDir)) return null;
-
-  // Find the sound file for this event
-  try {
-    const files = await fsp.readdir(packDir);
-    const match = files.find((f) => {
-      const name = path.basename(f, path.extname(f));
-      return name === event && isSupportedSoundFile(f);
-    });
-
-    if (!match) return null;
-
-    const filePath = path.join(packDir, match);
-    const buffer = await fsp.readFile(filePath);
-    const ext = path.extname(match).toLowerCase();
-    const mimeType = ext === '.mp3' ? 'audio/mpeg' : ext === '.wav' ? 'audio/wav' : 'audio/ogg';
-    return `data:${mimeType};base64,${buffer.toString('base64')}`;
-  } catch {
-    return null;
-  }
-}
-
-async function getPluginSoundsDir(pluginId: string): Promise<string | null> {
-  const pack = pluginSoundPacks.get(pluginId);
-  if (!pack) return null;
-  // Reconstruct the sounds dir from the plugin registry
-  // Plugin packs store their path during registration
-  const pluginsDir = path.join(app.getPath('home'), '.clubhouse', 'plugins');
-  const pluginDir = path.join(pluginsDir, pluginId, 'sounds');
-  return await pathExists(pluginDir) ? pluginDir : null;
-}
-
-/**
- * Resolve the pack for a specific sound slot, considering project overrides.
- */
-export function resolveSlotPack(event: SoundEvent, projectId?: string): string | null {
-  const settings = getSettings();
-
-  // Check project-level slot override first
-  if (projectId) {
-    const projectSlots = settings.projectOverrides?.[projectId]?.slotAssignments;
-    if (projectSlots?.[event]) {
-      return projectSlots[event]!.packId;
-    }
-  }
-
-  // Fall back to global slot assignment
-  return settings.slotAssignments[event]?.packId ?? null;
-}
-

@@ -116,6 +116,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import { TEST_CONTROLLER, authHeaders, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
 import * as networkChannel from './annex-network-channel';
+import { EVERY_PAIRING, announceEndedPairings } from './pairing-bindings';
 import * as annexControl from './annex-control';
 import { canonical } from '../../shared/canonical';
 import { annexNetworkProfile } from './annex-network-profile';
@@ -129,7 +130,7 @@ import * as annexPeers from './annex-peers';
 import * as annexEventBus from './annex-event-bus';
 import * as projectStore from './project-store';
 import * as baseDir from './base-dir';
-import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentRun, noteQuickAgentRuntime } from './quick-agent-events';
+import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentRun, noteQuickAgentRuntime, noteQuickAgentStop, noteQuickAgentTurn } from './quick-agent-events';
 import * as agentConfigModule from './agent-config';
 import { deleteAgent } from './agent-delete';
 import * as ptyManagerModule from './pty-manager';
@@ -142,6 +143,7 @@ import * as pluginStorage from './plugin-storage';
 import * as fileServiceModule from './file-service';
 import * as agentIdModule from '../../shared/agent-id';
 import { appLog } from './log-service';
+import { AgentWorkClosedError } from './launch-gate';
 import { ANNEX_FRAME_MAX_BYTES } from '../../shared/icon-limits';
 
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
@@ -3373,8 +3375,13 @@ describe('annex-server', () => {
     const sendMessage = vi.fn(async () => ({ delivery: 'prompt', messageId: 'sent-agy' }));
     registerChatRuntime({ kind: 'chat', agentId: 'a', isRunning: () => true, getState: () => 'idle', getSessionId: () => 'agy-chat',
       getCapabilities: () => MINIMAL_CHAT_CAPABILITIES, readTranscript: async () => ({ events }), sendMessage } as never);
+    // The saved session the history read takes, as a real transcript (#4449: the route reads part of it).
     const transcripts = await import('./agent-runtime/chat-transcript');
-    const saved = vi.spyOn(transcripts, 'readChatTranscript').mockResolvedValue(events);
+    const agentDir = path.dirname(transcripts.transcriptPath('a', 'agy-chat'));
+    const keep = fs.existsSync(agentDir);
+    expect(keep).toBe(false);
+    for (const e of events) await transcripts.appendChatEvent(e);
+    const saved = vi.spyOn(transcripts, 'readChatTranscriptPage');
     try {
       const { port } = await startAndPair();
       const page = await request(port, 'GET', '/api/v1/mobile/agents/a/chat');
@@ -3392,7 +3399,7 @@ describe('annex-server', () => {
       const history = await request(port, 'GET', '/api/v1/mobile/agents/a/chat?sessionId=agy-chat');
       expect(history.status).toBe(200);
       expect(JSON.parse(history.body)).toMatchObject({ sessionId: 'agy-chat', readOnly: true, events: expect.arrayContaining([{ ...events[3] }]) });
-      expect(saved).toHaveBeenCalledWith('a', { sessionId: 'agy-chat' });
+      expect(saved).toHaveBeenCalledWith('a', expect.objectContaining({ sessionId: 'agy-chat' }));
       // The CLI surface already owns a screen buffer; it is not a native session transcript.
       vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: 'Antigravity CLI screen fixture', seq: 4 });
       const screen = await request(port, 'GET', '/api/v1/agents/a/buffer');
@@ -3401,6 +3408,8 @@ describe('annex-server', () => {
     } finally {
       saved.mockRestore();
       clearChatRuntimes();
+      fs.rmSync(agentDir, { recursive: true, force: true });
+      transcripts.resetTranscriptCache();
     }
   });
 
@@ -4397,6 +4406,57 @@ describe('annex-server', () => {
       annexServer.broadcastSnapshotRefresh();
       await vi.waitFor(() => expect(frames(ws).some((f) => f.type === 'snapshot')).toBe(true));
       expect(frames(ws).find((f) => f.type === 'snapshot').payload.quickAgents.proj_1[0].status).toBe('completed');
+    });
+
+    // #4447: the phone's agent:completed status is the outcome main publishes, not the exit code alone.
+    it.each([
+      ['a run stopped by a person, killed with 137', 137, (id: string) => noteQuickAgentStop(id), 'cancelled'],
+      ['a run whose last turn was interrupted', 0, (id: string) => noteQuickAgentTurn(id, 'interrupted'), 'cancelled'],
+      ['a run whose last turn failed, exiting 0', 0, (id: string) => noteQuickAgentTurn(id, 'failed'), 'failed'],
+      ['a run that ended normally', 0, () => {}, 'completed'],
+      ['a run that exited 1', 1, () => {}, 'failed'],
+    ] as const)('reports %s as main does', async (_name, code, note, status) => {
+      const ptyExit = await spawnFromPhone();
+      beginQuickAgentRun({ agentId: QUICK_ID, name: 'Quick', projectPath: '/tmp/test' });
+      try {
+        note(QUICK_ID);
+        const ws = await connect();
+        ws.send.mockClear();
+        ptyExit(QUICK_ID, code);
+        expect(frames(ws).filter((f) => f.type === 'agent:completed').map((f) => f.payload)).toEqual([expect.objectContaining({ id: QUICK_ID, status, exitCode: code })]);
+        expect(annexServer._testing.trackedQuickAgents.get(QUICK_ID)?.status).toBe(status);
+      } finally {
+        clearQuickAgentRuns();
+      }
+    });
+
+    it.each([
+      [0, 'completed'],
+      [1, 'failed'],
+    ] as const)('a run whose turn finished and was then sent its exit (code %s) reads %s on the phone and in the snapshot', async (code, status) => {
+      const ptyExit = await spawnFromPhone();
+      beginQuickAgentRun({ agentId: QUICK_ID, name: 'Quick', projectPath: '/tmp/test' });
+      try {
+        noteQuickAgentTurn(QUICK_ID, 'completed');
+        // The exit after a finished turn doesn't mark the run stopped (agent-system's quickAutoExit).
+        const ws = await connect();
+        ws.send.mockClear();
+        ptyExit(QUICK_ID, code);
+        expect(frames(ws).find((f) => f.type === 'agent:completed')?.payload).toMatchObject({ status, exitCode: code });
+        const wire = JSON.parse(JSON.stringify(await annexServer._testing.buildSnapshot()));
+        expect(wire.quickAgents.proj_1[0]).toMatchObject({ id: QUICK_ID, status });
+      } finally {
+        clearQuickAgentRuns();
+      }
+    });
+
+    it('reports a run main doesn\'t know by its exit code, as before', async () => {
+      const ptyExit = await spawnFromPhone();
+      clearQuickAgentRuns();
+      const ws = await connect();
+      ws.send.mockClear();
+      ptyExit(QUICK_ID, 2);
+      expect(frames(ws).find((f) => f.type === 'agent:completed')?.payload).toMatchObject({ status: 'failed', exitCode: 2 });
     });
 
     // Real timers: a fake timer's handle serializes, so it would hide the circular Timeout.
@@ -9410,6 +9470,16 @@ describe('annex-server', () => {
           expect(annexServer._testing.shellOwners.has('revoke-shell')).toBe(false);
         }, 15_000);
 
+        it('a client frame whose handler throws is answered and never escapes the subscription (#4409)', async () => {
+          const sub = await ready();
+          sub.client({ type: 'pty:spawn-shell', payload: { sessionId: 'restart-shell', projectId: 'p' } });
+          await vi.waitFor(() => expect(sub.frames().some(f => f.type === 'pty:spawn-shell:ack')).toBe(true));
+          vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new AgentWorkClosedError(); });
+          expect(() => sub.client({ type: 'pty:input', payload: { agentId: 'restart-shell', data: 'x' } })).not.toThrow();
+          expect(sub.frames()).toContainEqual({ type: 'error', payload: { message: 'host_restarting', op: 'pty:input', code: 'pty:input_refused', agentId: 'restart-shell' } });
+          expect(sub.ws.close).not.toHaveBeenCalled();
+        }, 15_000); // pairs, then waits for the reverse subscription's snapshot and a shell spawn
+
         it('SECURITY: clipboard image cannot inject input into another subscription shell', async () => {
           const sub = await ready();
           const other = { readyState: 1 };
@@ -10020,6 +10090,17 @@ describe('a saved pairing that ended', () => {
     annexServer.endConnectionsOfEndedPairing(FP, 'a'.repeat(32));
     expect(control.mock.calls).toEqual([[FP, 'in', true]]);
     expect(channel).not.toHaveBeenCalled();
+  });
+
+  it('told every pairing ended without names (Reset Annex, which stopped the server first), treats it as no computer', () => {
+    const control = spy(annexControl, 'closeFor');
+    const channel = spy(networkChannel, 'closeFor');
+    announceEndedPairings([EVERY_PAIRING]);
+    expect(control).not.toHaveBeenCalled();
+    expect(channel).not.toHaveBeenCalled();
+    // A named ending told the same way still reaches it.
+    announceEndedPairings([{ fingerprint: FP, incarnation: 'a'.repeat(32) }]);
+    expect(control).toHaveBeenCalledWith(FP, 'both', true);
   });
 
   it('a row that had no saved pairing gaining one ends nothing that was admitted', () => {

@@ -14,6 +14,19 @@ export const RETIRED_BUILTIN_PLUGIN_IDS: ReadonlySet<string> = new Set([
   ...Object.keys(RETIRED_PLUGINS),
 ]);
 
+/**
+ * Built-in plugins removed with everything they saved left in place (#5495):
+ * enabled lists, settings and shortcut overrides stay on disk, unread. Unlike
+ * the retired ones above, nothing is stripped or deleted; a view or a paired
+ * computer that still names one is ignored.
+ */
+const DROPPED_BUILTIN_PLUGIN_IDS: ReadonlySet<string> = new Set(['review']);
+
+/** One of those, unless a registered plugin now uses the id. */
+export function isDroppedBuiltin(pluginId: string, isRegistered: (pluginId: string) => boolean): boolean {
+  return DROPPED_BUILTIN_PLUGIN_IDS.has(pluginId) && !isRegistered(pluginId);
+}
+
 /** Experimental flags for features that were removed rather than graduated. */
 export const RETIRED_EXPERIMENTAL_FLAGS: readonly string[] = ['assistant', 'agentQueue', 'sessions'];
 
@@ -49,14 +62,14 @@ function pluginIdForTab(tab: ExplorerTab): string | null {
   return null;
 }
 
-/** Map a tab that points at a retired built-in plugin, or the removed Assistant, to the Agents tab. */
+/** Map a tab that points at a retired or dropped built-in plugin, or the removed Assistant, to the Agents tab. */
 export function migrateRetiredExplorerTab(
   tab: ExplorerTab,
   isRegistered: (pluginId: string) => boolean = () => false,
 ): ExplorerTab {
   if (tab === 'assistant') return FALLBACK_EXPLORER_TAB;
   const pluginId = pluginIdForTab(tab);
-  if (pluginId && isRemoved(pluginId, isRegistered)) {
+  if (pluginId && (isRemoved(pluginId, isRegistered) || isDroppedBuiltin(pluginId, isRegistered))) {
     return FALLBACK_EXPLORER_TAB;
   }
   return tab;

@@ -12,6 +12,7 @@ import { unseenPtySuffix, isAsciiBinary, writeAsync } from './pty-stream';
 import { createTerminalRenderDiagnostics, type TerminalRenderDiagnostics } from './render-diagnostics';
 import { writePtySnapshot, type PtyBufferSnapshot } from '../../../shared/pty-snapshot';
 import type { WindowsPtyInfo } from '../../../shared/windows-pty';
+import { REMOTE_PTY_MAX_SIZE } from '../../../shared/terminal-geometry';
 
 /**
  * Abstraction over terminal I/O operations, allowing ShellTerminal to work
@@ -337,8 +338,10 @@ export function ShellTerminal({ sessionId, focused, io, remoteWindowsPty }: Prop
   const onFitted = useCallback((trigger: string, cols: number, rows: number, sent: boolean) => {
     diagRef.current?.resize(trigger, cols, rows, sent);
   }, []);
+  // With `io` the shell is on another computer, so it requests no more than the remote size limits (#4409).
   fitControlsRef.current = useTerminalFit(
-    sessionId, terminalRef, fitAddonRef, containerRef, focused, resizeCallback, { readyRef, ptySizeRef, onFitted },
+    sessionId, terminalRef, fitAddonRef, containerRef, focused, resizeCallback,
+    { readyRef, ptySizeRef, onFitted, maxSize: io ? REMOTE_PTY_MAX_SIZE : undefined },
   );
 
   // Attach clipboard handlers only when clipboard compatibility is enabled

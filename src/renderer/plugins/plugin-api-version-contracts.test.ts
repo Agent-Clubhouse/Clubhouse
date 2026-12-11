@@ -786,8 +786,15 @@ describe('§2 Per-version manifest validation', () => {
 
 describe('§2b v0.7 pack plugins and new contributions', () => {
   describe('pack plugin validation', () => {
+    // Sound packs were removed (#5496); manifests that declare them must still load.
     it('accepts a valid sound pack manifest', () => {
       const result = validateManifest(minimalPackManifest());
+      expect(result.valid).toBe(true);
+    });
+
+    it('accepts a pack that declares the sounds permission and contribution', () => {
+      const result = validateManifest(minimalPackManifest({ permissions: ['sounds'] }));
+      expect(result.errors).toEqual([]);
       expect(result.valid).toBe(true);
     });
 

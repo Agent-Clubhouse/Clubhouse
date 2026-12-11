@@ -190,6 +190,29 @@ describe('PluginListSettings', () => {
     await screen.findByText('1 plugin(s) up to date.');
   });
 
+  it('does not count plugins waiting for approval as up to date', async () => {
+    mockRefreshCommunityPlugins.mockResolvedValue({ discovered: [], refreshed: ['waiting-plug', 'current-plug'], activated: [], incompatible: [] });
+    usePluginStore.setState({
+      plugins: {
+        'waiting-plug': {
+          manifest: { id: 'waiting-plug', name: 'Waiting Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'app' },
+          status: 'pending-approval', source: 'community', pluginPath: '/plugins/waiting-plug',
+        },
+        'current-plug': {
+          manifest: { id: 'current-plug', name: 'Current Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'app' },
+          status: 'activated', source: 'community', pluginPath: '/plugins/current-plug',
+        },
+      },
+      externalPluginsEnabled: true,
+    } as any);
+    render(<PluginListSettings />);
+
+    fireEvent.click(screen.getByTestId('scan-plugins-button'));
+
+    await screen.findByText('1 plugin waiting for approval.');
+    expect(screen.queryByText(/up to date/)).not.toBeInTheDocument();
+  });
+
   it('shows no plugins message when nothing found', async () => {
     mockRefreshCommunityPlugins.mockResolvedValue({ discovered: [], refreshed: [], activated: [], incompatible: [] });
     usePluginStore.setState({
@@ -224,6 +247,22 @@ describe('PluginListSettings', () => {
     fireEvent.click(screen.getByTestId('scan-plugins-button'));
 
     await screen.findByText(/1 plugin\(s\) incompatible/);
+  });
+
+  it('asks for a reload from the button only, and says how many plugins could not reload (#1679)', async () => {
+    mockRefreshCommunityPlugins.mockClear();
+    mockRefreshCommunityPlugins.mockResolvedValue({
+      discovered: [], refreshed: [], activated: [], incompatible: [], failed: ['a', 'b'],
+    } as never);
+    usePluginStore.setState({ externalPluginsEnabled: true } as any);
+    render(<PluginListSettings />);
+    // The refresh on mount does not restart anything.
+    expect(mockRefreshCommunityPlugins.mock.calls).toEqual([[expect.not.objectContaining({ reloadActive: true })]]);
+
+    fireEvent.click(screen.getByTestId('scan-plugins-button'));
+
+    await screen.findByText('2 plugins couldn’t reload.');
+    expect(mockRefreshCommunityPlugins).toHaveBeenLastCalledWith(expect.objectContaining({ reloadActive: true }));
   });
 
   it('auto-refreshes community plugins on mount when external plugins are enabled', async () => {

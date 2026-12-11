@@ -6,6 +6,8 @@ import { randomUUID } from 'crypto';
 import { app } from 'electron';
 import { appLog } from '../log-service';
 import { isChatEvent, messageDisplay, type ChatEvent, type ChatSessionSummary } from '../../../shared/chat';
+import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
+import { SESSION_FOLD_TYPES, chatSessionFold, cloneChatSessionFold, foldChatSession, type ChatSessionFold } from '../../../shared/chat/session-folds';
 
 function transcriptDir(): string {
   return path.join(app.getPath('userData'), 'agent-logs', 'chat');
@@ -336,6 +338,7 @@ async function importLegacyGrowth(state: AgentState): Promise<void> {
 }
 
 function discardState(dir: string): void {
+  forgetScans(dir);
   const state = states.get(dir);
   if (state?.timer) clearTimeout(state.timer);
   states.delete(dir);
@@ -604,6 +607,281 @@ export function readChatTranscript(agentId: string, opts: ReadTranscriptOptions 
     return opts.tail ? events.slice(-opts.tail) : events;
   });
 }
+// ── Ranged reads (#4449) ──────────────────────────────────────────────
+// A chat page or one event is served from part of the file. A scan of each
+// file is kept: its lines grouped into blocks, each with the lowest and
+// highest seq it can hold, and the session's pending requests, controls and
+// slash commands folded from it. A later read scans only the bytes added since.
+
+/** Bytes per read when scanning a file forwards. */
+const SCAN_CHUNK_BYTES = 1024 * 1024;
+/** Lines are grouped into blocks of about this many bytes. */
+const BLOCK_BYTES = 256 * 1024;
+/** Files whose scan is kept. A scan holds a few numbers per block, the fold and queued-row positions. */
+const SCAN_CACHE_MAX = 16;
+/** Bytes before the scanned end compared on each read, so a replaced file isn't taken for a grown one. */
+const BOUNDARY_BYTES = 64;
+
+/**
+ * Every seq-like number on a line. Lines are written with JSON.stringify, so an
+ * event's own seq is among them; nested ones only widen a block's range.
+ */
+const SEQ_TEXT = /"seq"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+/** A line that may be an event a fold reads. Others are never parsed by a scan. */
+const FOLD_TEXT = new RegExp(`"type"\\s*:\\s*"(?:${[...SESSION_FOLD_TYPES].join('|')})"`);
+const USER_MESSAGE_TEXT = /"type"\s*:\s*"user_message"/;
+const QUEUED_TEXT = /"delivery"\s*:\s*"queued"/;
+
+interface LineBlock { start: number; end: number; minSeq: number; maxSeq: number }
+interface TranscriptScan {
+  sessionId: string;
+  dev: number;
+  ino: number;
+  mtimeMs: number;
+  /** Bytes through the last line break. A last line without one is read again each time. */
+  scanned: number;
+  boundary: Buffer;
+  blocks: LineBlock[];
+  fold: ChatSessionFold;
+  /** Where each user message sent as queued is, for a live page's queued rows. */
+  queued: Array<{ start: number; end: number }>;
+}
+const scans = new Map<string, TranscriptScan>();
+
+function forgetScans(dir: string): void {
+  for (const file of scans.keys()) if (path.dirname(file) === dir) scans.delete(file);
+}
+
+/** One line as `readChatTranscript` keeps it: a chat event of this session, else undefined. */
+function sessionEvent(text: string, id: string): ChatEvent | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return isChatEvent(value) && value.sessionId === id ? value : undefined;
+  } catch {
+    // telemetry-exempt: crash-torn or foreign lines are skipped, as parseEvents does.
+    return undefined;
+  }
+}
+
+function seqRange(text: string): [number, number] | undefined {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const match of text.matchAll(SEQ_TEXT)) {
+    const seq = Number(match[1]);
+    if (seq < min) min = seq;
+    if (seq > max) max = seq;
+  }
+  if (min <= max) return [min, max];
+  // Not as JSON.stringify writes it, or not an event: the line decides.
+  try {
+    const value: unknown = JSON.parse(text);
+    if (isChatEvent(value)) return [value.seq, value.seq];
+  } catch {
+    // telemetry-exempt: not an event, so no seq to record.
+  }
+  return undefined;
+}
+
+function scanLine(scan: TranscriptScan, text: string, start: number, end: number): void {
+  let block = scan.blocks[scan.blocks.length - 1];
+  if (!block || block.end - block.start >= BLOCK_BYTES) {
+    block = { start, end, minSeq: Infinity, maxSeq: -Infinity };
+    scan.blocks.push(block);
+  }
+  block.end = end;
+  const range = seqRange(text);
+  if (range) {
+    block.minSeq = Math.min(block.minSeq, range[0]);
+    block.maxSeq = Math.max(block.maxSeq, range[1]);
+  }
+  const folds = FOLD_TEXT.test(text);
+  if (!folds && !(USER_MESSAGE_TEXT.test(text) && QUEUED_TEXT.test(text))) return;
+  const event = sessionEvent(text, scan.sessionId);
+  if (!event) return;
+  if (SESSION_FOLD_TYPES.has(event.type)) foldChatSession(scan.fold, event);
+  if (event.type === 'user_message' && event.data.delivery === 'queued') scan.queued.push({ start, end });
+}
+
+async function readAt(handle: fsp.FileHandle, start: number, end: number): Promise<Buffer> {
+  const buf = Buffer.alloc(Math.max(0, end - start));
+  const { bytesRead } = await handle.read(buf, 0, buf.length, start);
+  return buf.subarray(0, bytesRead);
+}
+
+/** Calls `onLine` for each whole line in [from, to), without its line break. Returns where the last one ended. */
+async function scanLines(handle: fsp.FileHandle, from: number, to: number, onLine: (text: string, start: number, end: number) => void): Promise<number> {
+  let position = from;
+  let lineStart = from;
+  let parts: Buffer[] = [];
+  while (position < to) {
+    const data = await readAt(handle, position, Math.min(to, position + SCAN_CHUNK_BYTES));
+    if (!data.length) break;
+    let next = 0;
+    for (let nl = data.indexOf(10); nl !== -1; nl = data.indexOf(10, next)) {
+      const piece = data.subarray(next, nl);
+      const text = parts.length ? Buffer.concat([...parts, piece]).toString('utf-8') : piece.toString('utf-8');
+      parts = [];
+      const end = position + nl + 1;
+      onLine(text, lineStart, end);
+      lineStart = end;
+      next = nl + 1;
+    }
+    if (next < data.length) parts.push(data.subarray(next));
+    position += data.length;
+  }
+  return lineStart;
+}
+
+/** The lines of [start, end), newest first, with where each starts. A range ending in a line break yields an empty last line. */
+async function* linesBackward(handle: fsp.FileHandle, start: number, end: number): AsyncGenerator<{ text: string; start: number }> {
+  let position = end;
+  let parts: Buffer[] = [];
+  while (position > start) {
+    const length = Math.min(TAIL_CHUNK_BYTES, position - start);
+    position -= length;
+    const data = await readAt(handle, position, position + length);
+    let lineEnd = data.length;
+    for (let nl = lineEnd > 0 ? data.lastIndexOf(10, lineEnd - 1) : -1; nl !== -1; nl = lineEnd > 0 ? data.lastIndexOf(10, lineEnd - 1) : -1) {
+      parts.unshift(data.subarray(nl + 1, lineEnd));
+      yield { text: Buffer.concat(parts).toString('utf-8'), start: position + nl + 1 };
+      parts = [];
+      lineEnd = nl;
+    }
+    parts.unshift(data.subarray(0, lineEnd));
+  }
+  yield { text: Buffer.concat(parts).toString('utf-8'), start };
+}
+
+/** This file's scan, brought up to its current end. Rebuilt when the file was replaced, cut or rewritten. */
+async function currentScan(handle: fsp.FileHandle, file: string, id: string, stat: fs.Stats): Promise<TranscriptScan> {
+  let scan = scans.get(file);
+  if (scan && (scan.sessionId !== id || scan.dev !== stat.dev || scan.ino !== stat.ino || stat.size < scan.scanned
+    || (stat.size === scan.scanned && stat.mtimeMs !== scan.mtimeMs)
+    || !(await readAt(handle, scan.scanned - scan.boundary.length, scan.scanned)).equals(scan.boundary))) scan = undefined;
+  if (!scan) {
+    scan = { sessionId: id, dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs, scanned: 0, boundary: Buffer.alloc(0), blocks: [], fold: chatSessionFold(), queued: [] };
+  }
+  // Out of the cache while it grows: a read that fails partway must not leave it half updated.
+  scans.delete(file);
+  if (stat.size > scan.scanned) {
+    const target = scan;
+    target.scanned = await scanLines(handle, target.scanned, stat.size, (text, start, end) => scanLine(target, text, start, end));
+    target.boundary = await readAt(handle, Math.max(0, target.scanned - BOUNDARY_BYTES), target.scanned);
+  }
+  scan.mtimeMs = stat.mtimeMs;
+  scans.delete(file);
+  scans.set(file, scan);
+  while (scans.size > SCAN_CACHE_MAX) scans.delete(scans.keys().next().value!);
+  return scan;
+}
+
+async function openTranscript(file: string): Promise<fsp.FileHandle | undefined> {
+  try { return await fsp.open(file, 'r'); }
+  catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw err; }
+}
+
+/**
+ * Part of a session, for a chat page: what `readChatTranscript` would return,
+ * filtered by `shown` and `beforeSeq`, cut to what a page of `limit` can use.
+ * Reads the end of the file, or with `beforeSeq` only blocks that can hold an
+ * eligible seq. With `whole`, the fold covers every event of the session.
+ */
+export function readChatTranscriptPage(agentId: string, opts: RuntimeTranscriptPageOptions): Promise<RuntimeTranscriptPage> {
+  return serialized(sessionDir(agentId), async () => {
+    const index = await readIndex(agentId);
+    const id = opts.sessionId ?? index.currentSessionId;
+    const page: RuntimeTranscriptPage = { sessionId: id ?? null, lastSeq: undefined, events: [], ...(opts.whole && { fold: chatSessionFold() }) };
+    if (!id) return page;
+    const handle = await openTranscript(transcriptPath(agentId, id));
+    if (!handle) return page;
+    try {
+      const stat = await handle.stat();
+      const before = opts.beforeSeq;
+      const scan = opts.whole || before !== undefined ? await currentScan(handle, transcriptPath(agentId, id), id, stat) : undefined;
+      // Newest first. Without a scan, the file from its end.
+      const all: Array<[number, number]> = scan
+        ? [[scan.scanned, stat.size], ...scan.blocks.map((b): [number, number] => [b.start, b.end]).reverse()] : [[0, stat.size]];
+      const eligibleIn = scan && before !== undefined
+        ? [all[0], ...scan.blocks.filter((b) => b.minSeq < before).map((b): [number, number] => [b.start, b.end]).reverse()] : all;
+      const tail: ChatEvent[] = [];
+      let tailStart = stat.size;
+      const want = opts.limit + 1;
+      walk: for (const [start, end] of eligibleIn) {
+        for await (const line of linesBackward(handle, start, end)) {
+          const event = sessionEvent(line.text, id);
+          if (!event) continue;
+          if (before === undefined) page.lastSeq ??= event.seq;
+          const shown = opts.shown ? opts.shown(event) : event;
+          if (!shown || (before !== undefined && !(shown.seq < before))) continue;
+          tail.push(shown);
+          tailStart = line.start;
+          if (tail.length >= want) break walk;
+        }
+      }
+      tail.reverse();
+      if (before !== undefined) {
+        last: for (const [start, end] of all) {
+          for await (const line of linesBackward(handle, start, end)) {
+            const event = sessionEvent(line.text, id);
+            if (event) { page.lastSeq = event.seq; break last; }
+          }
+        }
+      }
+      const older: ChatEvent[] = [];
+      if (scan && opts.whole && tail.length >= want) {
+        for (const row of scan.queued) {
+          if (row.start >= tailStart) break;
+          const event = sessionEvent((await readAt(handle, row.start, row.end - 1)).toString('utf-8'), id);
+          const shown = event && (opts.shown ? opts.shown(event) : event);
+          if (shown && (before === undefined || shown.seq < before)) older.push(shown);
+        }
+      }
+      page.events = older.length ? [...older, ...tail] : tail;
+      if (scan && opts.whole) {
+        const fold = cloneChatSessionFold(scan.fold);
+        if (stat.size > scan.scanned) {
+          const event = sessionEvent((await readAt(handle, scan.scanned, stat.size)).toString('utf-8'), id);
+          if (event && SESSION_FOLD_TYPES.has(event.type)) foldChatSession(fold, event);
+        }
+        page.fold = fold;
+      }
+      return page;
+    } finally {
+      await handle.close();
+    }
+  });
+}
+
+/**
+ * The first event with this seq in a session, as `findFullEvent` finds it in
+ * `readChatTranscript(agentId, { sessionId })`. Reads only blocks whose seq range
+ * holds `seq`, and parses only their lines.
+ */
+export function readChatTranscriptEvent(agentId: string, opts: { sessionId?: string; eventSessionId: string; seq: number }): Promise<ChatEvent | undefined> {
+  return serialized(sessionDir(agentId), async () => {
+    const index = await readIndex(agentId);
+    const id = opts.sessionId ?? index.currentSessionId;
+    if (!id || id !== opts.eventSessionId) return undefined;
+    const file = transcriptPath(agentId, id);
+    const handle = await openTranscript(file);
+    if (!handle) return undefined;
+    try {
+      const stat = await handle.stat();
+      const scan = await currentScan(handle, file, id, stat);
+      const ranges = scan.blocks.filter((b) => b.minSeq <= opts.seq && opts.seq <= b.maxSeq).map((b): [number, number] => [b.start, b.end]);
+      if (stat.size > scan.scanned) ranges.push([scan.scanned, stat.size]);
+      for (const [start, end] of ranges) {
+        for (const text of (await readAt(handle, start, end)).toString('utf-8').split('\n')) {
+          const event = sessionEvent(text, id);
+          if (event?.seq === opts.seq) return event;
+        }
+      }
+      return undefined;
+    } finally {
+      await handle.close();
+    }
+  });
+}
 export function listChatSessions(agentId: string): Promise<ChatSessionSummary[]> {
   return serialized(sessionDir(agentId), async () => (await readIndex(agentId)).sessions
     .map(({ bytes: _bytes, lastStartedAt: _lastStartedAt, ...entry }) => entry).sort((a, b) => b.lastActiveAt - a.lastActiveAt));
@@ -633,6 +911,7 @@ export function resetTranscriptCache({ crash = false }: { crash?: boolean } = {}
     if (!crash && state.dirty && fs.existsSync(dir)) fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify(state.index));
   }
   states.clear();
+  scans.clear();
   migrationRetryAt.clear();
   removedDirs.clear();
   stagingCleanup = undefined;

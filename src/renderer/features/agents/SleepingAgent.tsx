@@ -4,7 +4,7 @@ import { useRemoteComputerName } from './useRemoteComputerName';
 import { RemoteAgentDetailsView } from './details/RemoteAgentDetailsView';
 import { CardNote } from './details/DetailsCard';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ATTR, tel } from '../../telemetry';
 import { Agent } from '../../../shared/types';
 import { providerDescriptor } from '../../../shared/providers/descriptors';
@@ -39,8 +39,8 @@ import {
   BranchIcon, FileRow, Kbd, ModelLabel, SectionHead, StateToolbar, ToolbarSeparator,
 } from './states/parts';
 
-// Keep the saved conversation renderer out of ordinary agents' startup import path.
-const DispatcherSavedConversation = lazy(() => import('../dispatcher/DispatcherSavedConversation').then((module) => ({ default: module.DispatcherSavedConversation })));
+// Saved conversations stay eager so a chunk failure cannot hide active chat.
+import { DispatcherSavedConversation } from '../dispatcher/DispatcherSavedConversation';
 
 /** Below either size the view drops the last session and shrinks the mascot (canvas cards, small popouts). */
 const COMPACT_WIDTH = 460;
@@ -461,7 +461,7 @@ export function SleepingAgent({ agent, details = false }: {
             {!compact && !detailsOpen && isDurable && !isRemote && agentProject && <SleepingOrchestration agent={agent} projectPath={agentProject.path} />}
             {remoteHelperCandidate && <div ref={setRemoteInlineTarget} data-testid="sleeping-remote-helper-slot">{remoteInlineVisible && !remoteHelperAdmitted && <CardNote>The selected remote agent and project do not identify the same host. Helper details are unavailable here.</CardNote>}</div>}
 
-            {isDispatcher && !isRemote && <Suspense fallback={<p role="status">Loading saved conversation…</p>}><DispatcherSavedConversation agent={agent} /></Suspense>}
+            {isDispatcher && !isRemote && <DispatcherSavedConversation agent={agent} />}
             {/* The Dispatcher's last session is its conversation: no branch or files. */}
             {!compact && last && ((last.loading && last.sessionId) || last.summary || (!isDispatcher && (last.filesModified.length > 0 || agent.branch))) && (
               <LastSession

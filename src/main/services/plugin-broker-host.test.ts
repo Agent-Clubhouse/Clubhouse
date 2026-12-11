@@ -3,11 +3,6 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('./log-service', () => ({
   appLog: vi.fn(),
 }));
-vi.mock('./sound-service', () => ({
-  getAllSoundPacks: vi.fn(async () => [
-    { id: 'user-pack', name: 'User Pack', source: 'user', sounds: {}, extra: 'dropped' },
-  ]),
-}));
 
 import { IPC } from '../../shared/ipc-channels';
 import type { PluginManifest, PluginPermission } from '../../shared/plugin-types';
@@ -317,9 +312,11 @@ describe('plugin-broker-host (#4939 step 6)', () => {
     expect(hostSent).toHaveLength(0);
   });
 
-  it('lists sound packs in main with only the public fields', async () => {
+  it('answers the sounds calls harmlessly now that sound packs are gone', async () => {
     const port = mint('sounder', ['sounds']);
-    const resp = await request(port, 'sounds.listPacks', {});
-    expect(resp).toMatchObject({ ok: true, result: [{ id: 'user-pack', name: 'User Pack', source: 'user' }] });
+    expect(await request(port, 'sounds.registerPack', { name: 'Mine' })).toMatchObject({ ok: true });
+    expect(await request(port, 'sounds.unregisterPack', {})).toMatchObject({ ok: true });
+    expect(await request(port, 'sounds.listPacks', {})).toMatchObject({ ok: true, result: [] });
+    expect(hostSent).toHaveLength(0);
   });
 });

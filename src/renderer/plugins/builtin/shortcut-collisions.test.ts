@@ -48,7 +48,7 @@ describe('global default shortcuts and editing keys', () => {
   ];
 
   it('include the app and plugin globals', () => {
-    expect(globals.map((g) => g.id)).toEqual(expect.arrayContaining(['command-palette', 'review:review-prev', 'review:review-next']));
+    expect(globals.map((g) => g.id)).toEqual(expect.arrayContaining(['command-palette', 'terminal:restart', 'files:close-tab']));
   });
 
   it.each(KEY_PLATFORMS)('claim no editing key on %s', (platform) => {

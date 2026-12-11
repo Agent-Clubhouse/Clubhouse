@@ -119,8 +119,6 @@ export function parseCodexSlashCommand(content: ContentBlock[]): CodexSlashComma
   return { name: 'review', target: { type: 'custom', instructions: arg } };
 }
 
-/** How long close() waits for the process to exit before giving up. */
-const CLOSE_TIMEOUT_MS = 5_000;
 /** Handshake timeout for probe(). */
 const PROBE_TIMEOUT_MS = 15_000;
 
@@ -256,7 +254,10 @@ class CodexChatSession implements ChatDriverSession {
   readonly capabilities = CODEX_CHAT_CAPABILITIES;
   private readonly queue = new AsyncQueue<ChatEventDraft>();
   // Read lazily: `log` is assigned in the constructor, after field initializers run.
-  private readonly mapper = new CodexChatEventMapper((kind, name) => this.log?.('debug', `[codex-chat] no chat mapping for ${kind} ${name}`, { kind, name }));
+  private readonly mapper = new CodexChatEventMapper(
+    (kind, name) => this.log?.('debug', `[codex-chat] no chat mapping for ${kind} ${name}`, { kind, name }),
+    (info) => this.log?.('debug', '[codex-chat] Moderated answer', { ...info }),
+  );
   private readonly client: CodexAppServerClient;
   private threadId: string | undefined;
   /** Events that arrive before session_started is emitted. */
@@ -728,7 +729,8 @@ class CodexChatSession implements ChatDriverSession {
       if (!this.client.alive) return;
       this.closing = true;
       this.client.kill();
-      await Promise.race([this.exited, new Promise((resolve) => setTimeout(resolve, CLOSE_TIMEOUT_MS))]);
+      // Bounded: a process that survives even the forced kill never reports an exit.
+      await Promise.race([this.exited, this.client.stopped()]);
     } finally {
       this.logRedactor.endRun();
     }

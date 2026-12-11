@@ -774,4 +774,19 @@ describe('ShellTerminal', () => {
     });
   });
 
+  describe('remote size limits (#5603)', () => {
+    it.each([
+      ['a remote shell requests and shows the capped size', true, [1000, 250]],
+      ['a local shell fits as before', false, [1400, 300]],
+    ] as const)('%s', async (_label, remote, [cols, rows]) => {
+      const resize = vi.fn();
+      window.clubhouse.pty.resize = remote ? vi.fn() : resize;
+      const io = remote ? { ...window.clubhouse.pty, resize } : undefined;
+      render(<ShellTerminal sessionId="sized-shell" io={io} />);
+      fitAddon().fit.mockImplementation(() => { term().cols = 1400; term().rows = 300; });
+      await act(async () => {});
+      expect(resize).toHaveBeenLastCalledWith('sized-shell', cols, rows);
+      expect([term().cols, term().rows]).toEqual([cols, rows]);
+    });
+  });
 });

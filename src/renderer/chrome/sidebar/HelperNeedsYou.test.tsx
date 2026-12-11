@@ -16,7 +16,6 @@ import {
   selectRemoteNeedsAttention,
   type PendingPermissionAttention,
 } from './treeModel';
-import { filterNeedsAttention } from '../../plugins/builtin/review/filters';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -44,7 +43,6 @@ import { reduceChatEvent, createChatViewState, foldChatEvents, useChatStore } fr
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { Agent, AgentDetailedStatus, SatelliteSnapshot } from '../../../shared/types';
 import { CHAT_CONTRACT_VERSION, type ChatEvent, type ChatEventOf } from '../../../shared/chat';
-import type { AgentInfo } from '../../../shared/plugin-types';
 import type { GrantRequest } from '../../../shared/grant-requests';
 
 async function renderSidebar(ui: React.ReactElement) {
@@ -365,11 +363,6 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
       useRemoteProjectStore.getState().remoteAgentDetailedStatus,
       Object.values(usePendingPermissionStore.getState().byRequestId),
     )).toEqual([]);
-
-    // Review filter also excludes sleeping agents with stale needs_permission.
-    const sleepingReviewAgent = { id: 'helper-l', status: 'sleeping' } as unknown as AgentInfo;
-    const reviewDetailed = new Map([[sleepingReviewAgent.id, { state: 'needs_permission' as const, message: 'Stale', timestamp: NOW }]]);
-    expect(filterNeedsAttention([sleepingReviewAgent], reviewDetailed)).toEqual([]);
   });
 
   it('rejects stale/invalid remote projections and cross-host mismatches without aging legacy records on an unverified local wall clock', async () => {

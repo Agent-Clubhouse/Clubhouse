@@ -29,6 +29,8 @@ import path from 'path';
 import * as nodeCrypto from 'crypto';
 import * as tlsLib from 'tls';
 import * as annexServer from './annex-server';
+import * as annexControl from './annex-control';
+import { appLog } from './log-service';
 import * as annexSettings from './annex-settings';
 import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
@@ -1046,7 +1048,7 @@ describe('annex-server', () => {
       expect(peers.size).toBe(0);
     });
 
-    it('drops a pairing that never connects while its PIN is live, and keeps one that did', async () => {
+    it('drops a pairing that never connects within the grace after pairing, and keeps one that did', async () => {
       await startServer();
       const connected = device(); const lost = device();
       expect((await pair(connected)).status).toBe(200);
@@ -1067,6 +1069,127 @@ describe('annex-server', () => {
       expect(membershipMod.noteLocalRemoval).not.toHaveBeenCalledWith(connected.fingerprint);
       expect(stillPaired).toEqual([true]);
       vi.mocked(membershipMod.noteLocalRemoval).mockReset();
+    });
+
+    // #4410: the first connection has FIRST_CONNECTION_GRACE_MS from pairing, however late in its PIN's life it paired.
+    const FIRST_CONNECTION_GRACE_MS = 10 * 60 * 1000;
+
+    it('keeps a pairing made late in its PIN\'s life past the PIN\'s end, and drops it the grace after pairing', async () => {
+      await startServer();
+      const late = device();
+      const issued = Date.now();
+      const clock = vi.spyOn(Date, 'now');
+      const pairedAt = issued + annexServer._testing.PIN_TTL_MS - 30_000;
+      clock.mockReturnValue(pairedAt);
+      expect((await pair(late)).status).toBe(200);
+      const membershipMod = await import('./annex-network-membership');
+      vi.mocked(membershipMod.noteLocalRemoval).mockClear();
+      vi.mocked(appLog).mockClear();
+      // 30 s after the PIN's own end, a minute after pairing: still paired.
+      clock.mockReturnValue(issued + annexServer._testing.PIN_TTL_MS + 30_000);
+      annexServer._testing.dropUnconnectedPeers();
+      expect(peers.has(late.fingerprint)).toBe(true);
+      clock.mockReturnValue(pairedAt + FIRST_CONNECTION_GRACE_MS - 1);
+      annexServer._testing.dropUnconnectedPeers();
+      expect(peers.has(late.fingerprint)).toBe(true);
+      expect(membershipMod.noteLocalRemoval).not.toHaveBeenCalled();
+      // The grace after pairing, never connected: removed, with the same log and network removal as before.
+      clock.mockReturnValue(pairedAt + FIRST_CONNECTION_GRACE_MS);
+      annexServer._testing.dropUnconnectedPeers();
+      expect(peers.has(late.fingerprint)).toBe(false);
+      expect(membershipMod.noteLocalRemoval).toHaveBeenCalledWith(late.fingerprint);
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith('core:annex', 'info', 'Removed a pairing that never connected', { meta: { fingerprint: late.fingerprint } });
+      vi.mocked(membershipMod.noteLocalRemoval).mockReset();
+    });
+
+    it('restarts the wait when a device still waiting pairs again near the deadline (#5598)', async () => {
+      await startServer();
+      const retrying = device();
+      const pairedAt = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(pairedAt);
+      expect((await pair(retrying)).status).toBe(200);
+      const againAt = pairedAt + FIRST_CONNECTION_GRACE_MS - 1000;
+      clock.mockReturnValue(againAt);
+      expect((await pair(retrying)).status).toBe(200);
+      // The first pairing's deadline passes: the second one's holds.
+      clock.mockReturnValue(pairedAt + FIRST_CONNECTION_GRACE_MS);
+      annexServer._testing.dropUnconnectedPeers();
+      expect(peers.has(retrying.fingerprint)).toBe(true);
+      // It still never connected: removed the full grace after pairing again.
+      clock.mockReturnValue(againAt + FIRST_CONNECTION_GRACE_MS);
+      annexServer._testing.dropUnconnectedPeers();
+      expect(peers.has(retrying.fingerprint)).toBe(false);
+    });
+
+    it('starts no new wait when a device that has connected pairs again', async () => {
+      await startServer();
+      const connected = device();
+      expect((await pair(connected)).status).toBe(200);
+      expect((await call('GET', '/api/v1/identity', connected)).status).toBe(200);
+      expect((await pair(connected)).status).toBe(200);
+      expect(annexServer._testing.awaitingFirstConnection.has(connected.fingerprint)).toBe(false);
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + FIRST_CONNECTION_GRACE_MS + 60_000);
+      annexServer._testing.dropUnconnectedPeers();
+      expect(peers.has(connected.fingerprint)).toBe(true);
+    });
+
+    describe('a control link as the first connection', () => {
+      /** The authority the server gave the control connection, and a TLS socket presenting `identity` with `pin`. */
+      async function controlAuthority() {
+        const set = vi.spyOn(annexControl, 'setInboundAuthority');
+        await startServer();
+        return set.mock.calls.at(-1)![0];
+      }
+      function presenting(fingerprint: string, pin: string) {
+        vi.mocked(annexTls.extractPeerFingerprint).mockReturnValueOnce(fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateFingerprint).mockReturnValueOnce(pin);
+        return Object.assign(Object.create(tlsLib.TLSSocket.prototype) as tlsLib.TLSSocket, { encrypted: true });
+      }
+      /** A desktop member paired by PIN, which hasn't connected yet. */
+      async function pairedMember() {
+        const member = device();
+        expect((await pair(member)).status).toBe(200);
+        peers.set(member.fingerprint, { ...peers.get(member.fingerprint)!, role: 'member', kind: 'desktop' });
+        expect(annexServer._testing.awaitingFirstConnection.has(member.fingerprint)).toBe(true);
+        return member;
+      }
+
+      it('an accepted control link counts: the pairing is kept past the grace', async () => {
+        const authority = await controlAuthority();
+        const member = await pairedMember();
+        // Checking a link that's already up isn't a first connection.
+        expect(authority.stillAllowed(member.fingerprint, member.certFingerprint)).toBe(true);
+        expect(annexServer._testing.awaitingFirstConnection.has(member.fingerprint)).toBe(true);
+        expect(authority.accept(presenting(member.fingerprint, member.certFingerprint))).toMatchObject({ ok: true, fingerprint: member.fingerprint });
+        expect(annexServer._testing.awaitingFirstConnection.has(member.fingerprint)).toBe(false);
+        vi.spyOn(Date, 'now').mockReturnValue(Date.now() + FIRST_CONNECTION_GRACE_MS + 60_000);
+        annexServer._testing.dropUnconnectedPeers();
+        expect(peers.has(member.fingerprint)).toBe(true);
+      });
+
+      it.each([
+        ['another certificate under its name', (m: Device) => [m.fingerprint, device().certFingerprint] as const, () => {}],
+        ['a role that may not hold a control link', (m: Device) => [m.fingerprint, m.certFingerprint] as const, (m: Device) => { peers.set(m.fingerprint, { ...peers.get(m.fingerprint)!, role: 'controller' }); }],
+        ['a removed pairing', (m: Device) => [m.fingerprint, m.certFingerprint] as const, (m: Device) => { peers.delete(m.fingerprint); }],
+      ] as const)('a refused control link (%s) never counts', async (_name, presented, change) => {
+        const authority = await controlAuthority();
+        const member = await pairedMember();
+        change(member);
+        const [fingerprint, pin] = presented(member);
+        expect(authority.accept(presenting(fingerprint, pin))).toMatchObject({ ok: false });
+        expect(annexServer._testing.awaitingFirstConnection.has(member.fingerprint)).toBe(true);
+      });
+
+      it('a /ws connection still counts, as before', async () => {
+        await startServer();
+        const phone = device();
+        expect((await pair(phone)).status).toBe(200);
+        expect(annexServer._testing.awaitingFirstConnection.has(phone.fingerprint)).toBe(true);
+        const { accepted } = await upgrade(phone);
+        expect(accepted).toBeDefined();
+        expect(annexServer._testing.awaitingFirstConnection.has(phone.fingerprint)).toBe(false);
+        accepted!.close();
+      });
     });
 
     it('never drops an entry that existed before the pairing, even if it does not connect', async () => {

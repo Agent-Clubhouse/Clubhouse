@@ -61,7 +61,8 @@ import {
   type RuntimeTranscriptSlice,
   type SessionEndReason,
 } from '../../../shared/chat';
-import { appendChatEvent, readChatTranscript } from './chat-transcript';
+import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
+import { appendChatEvent, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage } from './chat-transcript';
 import { emitLocalQueueTransition } from '../scribe/queue-telemetry';
 import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
@@ -1850,6 +1851,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     // false; isSwappingSession() keeps the agent counted as a chat agent, so a
     // view asking "which runtime?" mid-clear doesn't get "terminal" (#2218).
     this.swapping = true;
+    let oldClosed = false;
     try {
       this.settleAllPermissions();
       this.answeredHere.clear();
@@ -1868,6 +1870,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.inFlightTools.clear();
       this.toolCallTurns.clear();
       if (old) await old.close();
+      oldClosed = true;
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // Finish queued writes under the old id before starting its replacement.
@@ -1886,6 +1889,16 @@ export class ChatAgentRuntime implements AgentRuntime {
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       await this.openSession(undefined, check);
+    } catch (err) {
+      // The old session is closed and the clear failed: end, so the agent sleeps with a reason (#4414).
+      // A stop in flight ends the runtime itself, and a later clear owns its own replacement.
+      if (oldClosed && !this.ended && !this.stopping && this.contextReplacement === replacement) {
+        const unread = this.session; // opened, but failed before the runtime read it
+        this.session = undefined;
+        await unread?.close().catch((): void => undefined);
+        await this.end('error', 1, err instanceof Error ? err.message : String(err));
+      }
+      throw err;
     } finally {
       this.swapping = false;
     }
@@ -1949,8 +1962,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     const pending = this.permissions.get(requestId);
     // A competing answer must be reported as refused, never as a successful response.
     if (!pending || pending.settled) throw new PendingChatRequestError();
-    const release = pending.queueRequestId ? permissionQueue.claimPermission(pending.queueRequestId, this.agentId) : undefined;
-    if (pending.queueRequestId && !release) throw new PendingChatRequestError();
+    const claim = pending.queueRequestId ? permissionQueue.claimPermission(pending.queueRequestId, this.agentId) : undefined;
+    if (claim === 'busy') throw new PendingChatRequestError();
+    // The queue dropped it (cleared or expired) while the provider still waits: answer from chat.
+    if (claim === 'gone') this.detachMirror(pending, 'queue entry gone');
+    const release = typeof claim === 'object' ? claim.release : undefined;
     pending.settled = true;
     const undo = this.answerHere('p', requestId, session);
     try {
@@ -2045,8 +2061,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     // setLevel is the user's choice (chat level menu, Annex), the only thing
     // allowed to lift the record above the spawn cap.
     this.recordLevel(level, 'lower');
-    await session.setLevel(level);
-    this.recordLevel(level, 'user');
+    const inEffect = (await session.setLevel(level)) || level;
+    // A level the provider didn't apply isn't remembered as the user's ceiling (#3885).
+    const rank = (l: PermissionLevel) => FIVE_LEVELS.indexOf(fiveLevelOf(launchAccessForChatLevel(l)));
+    this.recordLevel(rank(inEffect) < rank(level) ? inEffect : level, 'user');
+    if (inEffect !== level && this.session === session) this.recordLevel(inEffect, 'report');
   }
 
   /**
@@ -2092,6 +2111,18 @@ export class ChatAgentRuntime implements AgentRuntime {
       tail: opts?.tail,
     });
     return { kind: 'chat', events, lastSeq: events.length ? events[events.length - 1].seq : undefined };
+  }
+
+  /** `readTranscript()` cut to a chat page (#4449): the same session, after the same pending writes. */
+  async readTranscriptPage(opts: Omit<RuntimeTranscriptPageOptions, 'sessionId'>): Promise<RuntimeTranscriptPage> {
+    await this.emitChain;
+    return readChatTranscriptPage(this.agentId, { ...opts, sessionId: this.sessionId });
+  }
+
+  /** What `findFullEvent(readTranscript().events, sessionId, seq)` finds, from only the blocks that can hold it (#4449). */
+  async readTranscriptEvent(sessionId: string, seq: number): Promise<ChatEvent | undefined> {
+    await this.emitChain;
+    return readChatTranscriptEvent(this.agentId, { sessionId: this.sessionId, eventSessionId: sessionId, seq });
   }
 
   // ── Internals ──────────────────────────────────────────────────────────
@@ -2295,11 +2326,23 @@ export class ChatAgentRuntime implements AgentRuntime {
       timeoutMs: CHAT_PERMISSION_QUEUE_TIMEOUT_MS,
     });
     void decision.then(async (d) => {
-      if (pending.settled || d === 'timeout' || !this.isSameLiveSession(originSession)) return;
+      if (pending.settled) return;
+      // Cleared or expired without a decision: chat can still answer it.
+      if (d === 'timeout') {
+        this.detachMirror(pending, 'no decision from the queue');
+        return;
+      }
+      if (!this.isSameLiveSession(originSession)) return;
       const option = d === 'allow'
         ? options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_session')
         : options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind === 'reject_always') ?? options.find((o) => o.kind === 'cancel_turn');
-      if (!option) return;
+      if (!option) {
+        appLog('core:chat', 'warn', 'No permission option matches the queued decision', {
+          meta: { agentId: this.agentId, requestId: chatRequestId, decision: d, optionKinds: options.map((o) => o.kind) },
+        });
+        this.detachMirror(pending, 'no option matches the decision');
+        return;
+      }
       pending.settled = true;
       broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, { requestId, agentId: this.agentId, decision: d });
       const undo = this.answerHere('p', chatRequestId, originSession);
@@ -2321,12 +2364,30 @@ export class ChatAgentRuntime implements AgentRuntime {
       } catch (err) {
         if (this.isSameLiveSession(originSession)) {
           undo();
-          await this.settleClosedInFlight(chatRequestId, originSession);
+          // Reopen it for chat, unless the provider closed it meanwhile. The decision used up the queue entry.
+          if (!(await this.settleClosedInFlight(chatRequestId, originSession)) && this.isSameLiveSession(originSession)) {
+            pending.queueRequestId = undefined;
+            pending.settled = false;
+          }
         }
         appLog('core:chat', 'warn', 'Applying queued permission decision failed', {
           meta: { agentId: this.agentId, requestId: chatRequestId, error: err instanceof Error ? err.message : String(err) },
         });
       }
+    });
+  }
+
+  /**
+   * The queue can no longer answer this request, though the provider still
+   * waits: leave it to chat and dismiss the desktop prompt for the dead entry.
+   */
+  private detachMirror(pending: PendingPermission, reason: string): void {
+    const { queueRequestId } = pending;
+    if (!queueRequestId) return;
+    pending.queueRequestId = undefined;
+    permissionQueue.cancelPermission(queueRequestId, reason, this.agentId);
+    broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
+      requestId: queueRequestId, agentId: this.agentId, decision: 'ask',
     });
   }
 

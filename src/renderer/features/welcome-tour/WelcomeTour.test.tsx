@@ -98,6 +98,18 @@ describe('startWelcomeTourIfDue', () => {
   });
 });
 
+describe('with an unreadable project list (#4474)', () => {
+  it('does not open at launch, where it would count the person as having no projects', async () => {
+    useProjectStore.setState({ projectsError: 'EACCES' } as never);
+    try {
+      await expect(startWelcomeTourIfDue()).resolves.toBe(false);
+      expect(useWelcomeTourStore.getState().open).toBe(false);
+    } finally {
+      useProjectStore.setState({ projectsError: null } as never);
+    }
+  });
+});
+
 describe('the tour', () => {
   async function openAs(variant: 'new' | 'upgrade', hasProjects = variant === 'upgrade') {
     useWelcomeTourStore.setState({ saved: stored.state });

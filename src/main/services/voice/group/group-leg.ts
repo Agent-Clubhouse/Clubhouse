@@ -61,6 +61,8 @@ export interface LocalLegSettings {
   instructions: () => string;
   /** The voice this host has configured for the backend (already resolved). */
   voice: () => string;
+  /** This host's Dispatcher chat agent id, for its picture (#5639). */
+  agentId?: () => string | null;
 }
 
 /**
@@ -71,6 +73,7 @@ export interface LocalLegSettings {
 export function localLegSource(backend: VoiceBackend, settings: LocalLegSettings): GroupLegSource {
   const info: VoiceBackendInfo = backend.info;
   const voice = settings.voice();
+  const agentId = settings.agentId?.() ?? null;
   return {
     candidate: {
       hostId: settings.hostId,
@@ -83,6 +86,7 @@ export function localLegSource(backend: VoiceBackend, settings: LocalLegSettings
       activePerMin: info.activePerMin,
       requiresDataChannel: info.requiresDataChannel === true,
       phoneJoinable: info.requiresDataChannel !== true,
+      ...(agentId && { agentId }),
     },
     supportsCancelSpeech: info.supportsCancelSpeech === true,
     supportsAnnounce: info.supportsAnnounce,

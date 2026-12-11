@@ -78,6 +78,15 @@ it('pushes using the real local algorithm and native setup/settings writers, che
   const saved = JSON.parse(await fsp.readFile(primary, 'utf8')); expect(saved.map((a: { model: string }) => a.model)).toEqual(['new-model', 'new-model']);
   expect(saved[0].sandbox).toBe('read-only'); expect(saved[0].approvalPolicy).toBeUndefined(); expect(saved[1].sandbox).toBe('danger-full-access');
   expect(authority.mock.calls.some(([required]) => required === 'full_access')).toBe(true); expect(f.deny).not.toHaveBeenCalled();
+  // Both consumers took their settings, so nothing is kept to push again.
+  expect(JSON.parse(await fsp.readFile(path.join(stateDir, 'state.json'), 'utf8'))).not.toHaveProperty('unapplied');
+});
+it('keeps what a consumer missed when its settings cannot be applied, for a later push (#4434)', async () => {
+  opened = await capture({ settings: async (...args) => { if (args[1] === 'two') throw new Error('fixture refusal'); await applyManagedSettings(...args); } })({ templateId: id }, current);
+  expect(await opened.apply(request('push'), current, authority)).toMatchObject({ result: { complete: false } });
+  const preview = await local.previewTemplatePush(id, edited());
+  expect(preview.changes.map(c => c.kind === 'setting' && c.key)).toContain('model');
+  expect(preview.targets.find(t => t.agentId === 'two')!.applicable).toBeGreaterThan(0);
 });
 it('refuses a reset needing broader defaults before any native effect when the authority is insufficient', async () => {
   const source = await open(), before = await fsp.readFile(primary, 'utf8'), state = await fsp.readFile(path.join(stateDir, 'state.json'), 'utf8');

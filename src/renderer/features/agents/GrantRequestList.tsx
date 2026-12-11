@@ -15,6 +15,22 @@ import { grantRequestsFor, useGrantRequestStore } from '../../stores/grantReques
 import { ImportAgentReview, ImportReview } from '../projects/ImportReview';
 import { DeleteAgentsReview } from './DeleteAgentsReview';
 import { isRepeatClick, swallowHeldKey } from '../../utils/repeat-click';
+import { useAgentStore } from '../../stores/agentStore';
+import { useToastStore } from '../../stores/toastStore';
+
+/** Answers main passes on to the agent that asked (grant-request-answers `tell`). */
+function answerGoesToAgent(request: GrantRequest): boolean {
+  return !request.update && !request.browserEvaluateReview && !request.fileOfferReview && !request.remoteCreateReview
+    && !request.remoteProjectManagement && !request.toolName?.startsWith('handoff.by_hand.');
+}
+
+/** An agent that isn't running gets the answer when it next starts (#4442): say so, since the row goes. */
+function noteAnswerForLater(request: GrantRequest): void {
+  if (!answerGoesToAgent(request)) return;
+  const agent = useAgentStore.getState().agents[request.agentId];
+  if (agent?.status !== 'sleeping' && agent?.status !== 'error') return;
+  useToastStore.getState().addToast(`${agent.name || request.agentName} isn't running. It gets your answer when it next starts.`, 'info');
+}
 
 type Answering = ReturnType<typeof useGrantAnswering>;
 
@@ -43,6 +59,7 @@ export function useGrantAnswering(onAnswered?: () => void) {
         : await window.clubhouse.agent.answerGrantRequest(request.requestId, allow);
       if (result.ok === true) {
         remove([request.requestId]);
+        noteAnswerForLater(request);
         onAnswered?.();
       }
       else setError({ id: request.requestId, message: result.error });

@@ -1,11 +1,14 @@
+import { createAsciiOptimization } from './webpack.optimization';
 import type { Configuration } from 'webpack';
 import CopyWebpackPlugin from 'copy-webpack-plugin';
 
-import { rules } from './webpack.rules';
+import { createRules } from './webpack.rules';
+
+const rendererRules = createRules('esnext');
 import { createRendererPlugins } from './webpack.plugins';
 
 // Monaco editor ships its own CSS — use a simpler loader without PostCSS
-rules.push({
+rendererRules.push({
   test: /\.css$/,
   include: /node_modules[/\\]monaco-editor/,
   use: [
@@ -15,7 +18,7 @@ rules.push({
 });
 
 // Application CSS with PostCSS (Tailwind, etc.)
-rules.push({
+rendererRules.push({
   test: /\.css$/,
   exclude: /node_modules[/\\]monaco-editor/,
   use: [
@@ -32,8 +35,9 @@ export const rendererAssetPlugins = [
 ];
 
 export const rendererConfig: Configuration = {
+  optimization: createAsciiOptimization(),
   module: {
-    rules,
+    rules: rendererRules,
   },
   plugins: [
     ...createRendererPlugins(),

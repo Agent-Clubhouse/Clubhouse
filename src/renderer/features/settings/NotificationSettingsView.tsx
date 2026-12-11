@@ -1,15 +1,13 @@
-import { useEffect, useState } from 'react';
-import { RemoteSoundPackImport } from './RemoteSoundPackImport';
+import { useEffect } from 'react';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { useBadgeStore } from '../../stores/badgeStore';
 import { useBadgeSettingsStore, ResolvedBadgeSettings } from '../../stores/badgeSettingsStore';
-import { useSoundStore } from '../../stores/soundStore';
-import { ALL_SOUND_EVENTS } from '../../../shared/types';
+import { useSoundStore, NOTIFICATION_SOUND_EVENTS } from '../../stores/soundStore';
+import { SOUND_EVENT_LABELS } from '../../../shared/types';
 import { Toggle } from '../../components/Toggle';
-import { SoundEventRow, SoundPackCard, ProjectSoundOverrideSection } from './sound-components';
 import { Spinner } from '../../components/Spinner';
 import { useChromeFlagStore } from '../../chrome/chromeFlag';
-import { SettingsPage, SettingsSection, SettingsField, settingsHelp } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField } from './SettingsLayout';
 import { Button } from '../../components/Button';
 
 type NotificationToggleKey = keyof Omit<import('../../../shared/types').NotificationSettings, 'enabled' | 'playSound'>;
@@ -146,66 +144,30 @@ function BadgeSettingsSection({ projectId }: { projectId?: string }) {
   );
 }
 
-// ── App-level Sound Section ────────────────────────────────────────────
+// ── Sounds ─────────────────────────────────────────────────────────────
 
-function AppSoundSection() {
-  const { settings, packs, saveSettings, importPack, deletePack, applyAllFromPack } = useSoundStore();
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+function SoundSection() {
+  const { settings, saveSettings } = useSoundStore();
 
   if (!settings) return null;
 
   return (
-    <>
-      <SettingsSection title="Sounds" meta="Pick a sound for each event. Mix sounds from different packs.">
-        {ALL_SOUND_EVENTS.map((event) => (
-          <SoundEventRow
-            key={event}
-            event={event}
-            packs={packs}
-          />
-        ))}
-      </SettingsSection>
-
-      <SettingsSection
-        title="Sound packs"
-        actions={
-          <>
-            {Object.keys(settings.slotAssignments).length > 0 && (
-              <Button onClick={() => saveSettings({ slotAssignments: {} })} kind="quiet">
-                Reset to system sounds
-              </Button>
-            )}
-            <Button onClick={() => importPack()} kind="ghost">
-              Import pack…
-            </Button>
-          </>
-        }
-      >
-        <p className={`${settingsHelp} mb-2`}>
-          Drop sound files into <span className="font-mono">~/.clubhouse/sounds/&lt;pack-name&gt;/</span> or import a folder.
-        </p>
-        <RemoteSoundPackImport />
-        {packs.map((pack) => (
-          <SoundPackCard
-            key={pack.id}
-            pack={pack}
-            onApplyAll={() => applyAllFromPack(pack.id)}
-            onDelete={pack.source === 'user' ? () => {
-              if (confirmDelete === pack.id) {
-                deletePack(pack.id);
-                setConfirmDelete(null);
-              } else {
-                setConfirmDelete(pack.id);
-                setTimeout(() => setConfirmDelete(null), 3000);
-              }
-            } : undefined}
-          />
-        ))}
-        {packs.length === 0 && (
-          <p className={`${settingsHelp} py-2 border-t border-surface-0`}>No sound packs installed. Import one to get started.</p>
-        )}
-      </SettingsSection>
-    </>
+    <SettingsSection title="Sounds" meta="Notifications use your system's sound. Turn it off for any event.">
+      {NOTIFICATION_SOUND_EVENTS.map((event) => {
+        const eventSettings = settings.eventSettings[event];
+        return (
+          <SettingsField key={event} label={SOUND_EVENT_LABELS[event]}>
+            <Toggle
+              aria-label={`${SOUND_EVENT_LABELS[event]} sound`}
+              checked={eventSettings?.enabled !== false}
+              onChange={(enabled) => saveSettings({
+                eventSettings: { ...settings.eventSettings, [event]: { ...eventSettings, enabled } },
+              })}
+            />
+          </SettingsField>
+        );
+      })}
+    </SettingsSection>
   );
 }
 
@@ -214,25 +176,23 @@ function AppSoundSection() {
 export function NotificationSettingsView({ projectId }: { projectId?: string }) {
   const { settings, loadSettings, saveSettings } = useNotificationStore();
   const loadBadgeSettings = useBadgeSettingsStore((s) => s.loadSettings);
-  const { loadSettings: loadSoundSettings, loadPacks, packs } = useSoundStore();
+  const loadSoundSettings = useSoundStore((s) => s.loadSettings);
 
   useEffect(() => {
     loadSettings();
     loadBadgeSettings();
     loadSoundSettings();
-    loadPacks();
-  }, [loadSettings, loadBadgeSettings, loadSoundSettings, loadPacks]);
+  }, [loadSettings, loadBadgeSettings, loadSoundSettings]);
 
   if (!settings) {
     return <div className="p-6 flex items-center gap-2 text-ctp-subtext0 text-sm"><Spinner size="sm" /> Loading…</div>;
   }
 
-  // Project context: badges + sound overrides
+  // Project context: badge overrides
   if (projectId) {
     return (
-      <SettingsPage title="Notifications & alerts" description="Badges and sounds for this project. Global uses the app setting.">
+      <SettingsPage title="Notifications & alerts" description="Badges for this project. Global uses the app setting.">
         <BadgeSettingsSection projectId={projectId} />
-        <ProjectSoundOverrideSection projectId={projectId} packs={packs} />
       </SettingsPage>
     );
   }
@@ -268,7 +228,7 @@ export function NotificationSettingsView({ projectId }: { projectId?: string }) 
 
       <BadgeSettingsSection />
 
-      <AppSoundSection />
+      <SoundSection />
     </SettingsPage>
   );
 }

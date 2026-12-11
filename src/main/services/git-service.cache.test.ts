@@ -15,7 +15,7 @@ vi.mock('fs', async importOriginal => {
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 const DIR = '/cache/repo';
-const localRemote = (dir = DIR) => git.resolvePushRemote(dir, undefined, true);
+const localRemote = (dir = DIR) => git.resolvePushRemote(dir, undefined, 'pr_info', true);
 type Callback = (error: Error | null, stdout: string, stderr: string) => void;
 let callbacks: Array<{ args: string[]; cb: Callback }>;
 function immediate() {
@@ -132,6 +132,24 @@ describe('fresh git read coalescing', () => {
     if (_name === 'deleteUntracked') expect(fs.promises.unlink).toHaveBeenCalledWith(path.join(DIR, 'new.txt'));
   });
 
+  it('fences reads after a checkout that git refuses', async () => {
+    const old = localRemote();
+    const queued = localRemote();
+    vi.mocked(execFile).mockImplementation(((_file: string, args: string[], _opts: unknown, cb: Callback) => {
+      if (args[0] === 'checkout') cb(Object.assign(new Error('failed'), { code: 128 }), '', 'fatal: invalid reference: next\n');
+      else cb(null, args[0] === 'remote' ? 'origin\r\n' : '', '');
+      return {};
+    }) as never);
+    const result = await git.checkout(DIR, 'next');
+    expect(result).toEqual(expect.objectContaining({ ok: false, message: "There's no branch named next." }));
+    const count = vi.mocked(execFile).mock.calls.length;
+    expect(await localRemote()).toBe('origin');
+    expect(execFile).toHaveBeenCalledTimes(count + 1);
+    callbacks[0].cb(null, 'old\n', '');
+    expect(await old).toBe('old');
+    expect(await queued).toBe('origin');
+  });
+
   async function signalFence(change: () => void) {
     const old = localRemote();
     const queued = localRemote();
@@ -207,5 +225,59 @@ describe('fresh git read coalescing', () => {
     callbacks[0].cb(null, 'old\n', '');
     expect(await a).toBe('old');
     expect(await Promise.all([b, c])).toEqual(['origin', 'origin']);
+  });
+
+  /** Holds each `diff` or `show` call until the test answers it; answers everything else at once. */
+  function holdDiffReads(): Array<{ args: string[]; cb: Callback }> {
+    const held: Array<{ args: string[]; cb: Callback }> = [];
+    vi.mocked(execFile).mockImplementation(((_file: string, args: string[], _opts: unknown, cb: Callback) => {
+      if (args[0] === 'diff' || args[0] === 'show') held.push({ args, cb });
+      else cb(null, args[0] === 'rev-parse' ? DIR : '', '');
+      return {};
+    }) as never);
+    return held;
+  }
+
+  it('runs a staged (:0:) read and a HEAD read separately, never one for the other', async () => {
+    const held = holdDiffReads();
+    const diffs = [git.getFileDiff(DIR, 'a.txt', true), git.getFileDiff(DIR, 'a.txt', true)];
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    // File diffs are not coalesced: each call runs its own HEAD read, then its own stage-0 read.
+    expect(held.map(h => h.args)).toEqual([['show', 'HEAD:a.txt'], ['show', 'HEAD:a.txt']]);
+    held[0].cb(null, 'head one', '');
+    held[1].cb(null, 'head two', '');
+    await vi.waitFor(() => expect(held).toHaveLength(4));
+    expect(held.slice(2).map(h => h.args)).toEqual([['show', ':0:a.txt'], ['show', ':0:a.txt']]);
+    held[2].cb(null, 'staged one', '');
+    held[3].cb(null, 'staged two', '');
+    expect(await Promise.all(diffs)).toEqual([
+      { original: 'head one', modified: 'staged one' },
+      { original: 'head two', modified: 'staged two' },
+    ]);
+  });
+
+  it('keeps coalesced reads apart when only the ref or the scoped path differs', async () => {
+    const held = holdDiffReads();
+    const reads = [
+      git.getDiffNumstat(DIR, 'HEAD', undefined, true),
+      git.getDiffNumstat(DIR, 'main', undefined, true),
+      git.getDiffNumstat(DIR, 'HEAD', 'src', true),
+      git.getDiffNumstat(DIR, 'HEAD', undefined, true),
+    ];
+    await vi.waitFor(() => expect(held).toHaveLength(3));
+    // The fourth call matches the first exactly, so it waits on a follow-up of that key instead of running.
+    expect(held.map(h => h.args)).toEqual([
+      ['diff', '--numstat', '-z', '--no-renames', 'HEAD', '--'],
+      ['diff', '--numstat', '-z', '--no-renames', 'main', '--'],
+      ['diff', '--numstat', '-z', '--no-renames', 'HEAD', '--', 'src'],
+    ]);
+    held[0].cb(null, '1\t0\thead.txt\0', '');
+    held[1].cb(null, '2\t0\tmain.txt\0', '');
+    held[2].cb(null, '3\t0\tsrc/scoped.txt\0', '');
+    await vi.waitFor(() => expect(held).toHaveLength(4));
+    expect(held[3].args).toEqual(held[0].args);
+    held[3].cb(null, '4\t0\tfresh.txt\0', '');
+    const paths = (await Promise.all(reads)).map(entries => entries.map(e => e.path));
+    expect(paths).toEqual([['head.txt'], ['main.txt'], ['src/scoped.txt'], ['fresh.txt']]);
   });
 });

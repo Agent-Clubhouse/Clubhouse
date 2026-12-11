@@ -713,3 +713,110 @@ describe('initApp – project agents are in before plugins start (#5444)', () =>
     expect(mockRendererLog).toHaveBeenCalledWith('core:agents', 'warn', 'Starting plugins before every agent list loaded');
   });
 });
+
+describe('initApp when the project list can\u2019t be read (#4474)', () => {
+  it('finishes start-up and says the projects are still on disk', async () => {
+    vi.useFakeTimers();
+    useToastStore.setState({ toasts: [] });
+    mockLoadProjects.mockRejectedValue(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }));
+    mockInitializePluginSystem.mockResolvedValue(undefined);
+    mockMarkRendererReady.mockClear();
+    mockInitBadgeSideEffects.mockClear();
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (window.clubhouse.app.getPendingResumes as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+    try {
+      const cleanup = await initApp();
+      expect(mockInitializePluginSystem).toHaveBeenCalled();
+      expect(mockInitBadgeSideEffects).toHaveBeenCalled();
+      expect(mockMarkRendererReady).toHaveBeenCalled();
+      expect(useToastStore.getState().toasts).toEqual([
+        expect.objectContaining({ type: 'error', message: expect.stringContaining('still on disk'), action: expect.objectContaining({ label: 'Try again' }) }),
+      ]);
+      cleanup();
+    } finally {
+      mockLoadProjects.mockResolvedValue(undefined);
+      useToastStore.setState({ toasts: [] });
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('initApp when a settings read fails (#4464)', () => {
+  const SECRET = 'Unexpected token in "do-not-log-this" is not valid JSON';
+  let teardown: (() => void) | undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.setState({ toasts: [] });
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    vi.mocked(window.clubhouse.app.getPendingResumes).mockResolvedValue({ sessions: [{ agentId: 'a1' }] });
+  });
+
+  afterEach(() => {
+    teardown?.();
+    teardown = undefined;
+    useToastStore.setState({ toasts: [] });
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['notification settings', mockLoadNotificationSettings],
+    ['the theme', mockLoadTheme],
+    ['CLI settings', mockLoadOrchestratorSettings],
+    ['logging settings', mockLoadLoggingSettings],
+    ['agent mode settings', mockLoadHeadlessSettings],
+    ['badge settings', mockLoadBadgeSettings],
+    ['session settings', mockLoadSessionSettings],
+    ['update settings', mockLoadUpdateSettings],
+  ])('finishes start-up and names %s in one toast', async (setting, load) => {
+    load.mockRejectedValueOnce(new Error(SECRET));
+
+    teardown = await initApp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(mockInitBadgeSideEffects).toHaveBeenCalledTimes(1);
+    expect(initUpdateListener).toHaveBeenCalledTimes(1);
+    expect(initPluginUpdateListener).toHaveBeenCalledTimes(1);
+    expect(mockProcessResumeQueue).toHaveBeenCalledTimes(1);
+    expect(mockMarkRendererReady).toHaveBeenCalledTimes(1);
+    expect(useToastStore.getState().toasts).toEqual([
+      expect.objectContaining({ type: 'error', message: `Couldn’t load ${setting}. Restart Clubhouse to try again.` }),
+    ]);
+    const logged = mockRendererLog.mock.calls.filter(([ns]) => ns === 'core:startup');
+    expect(logged).toEqual([
+      ['core:startup', 'error', 'Could not load settings at start-up', { meta: { setting } }],
+    ]);
+  });
+
+  it('waits for the other reads before starting plugins', async () => {
+    let finish!: () => void;
+    mockLoadUpdateSettings.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    mockLoadNotificationSettings.mockRejectedValueOnce(new Error(SECRET));
+
+    const initializing = initApp();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+
+    finish();
+    teardown = await initializing;
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+  });
+
+  it('still applies a theme change made afterwards', async () => {
+    let themeChanged!: () => void;
+    vi.mocked(window.clubhouse.app.onThemeChanged).mockImplementation((listener) => {
+      themeChanged = listener as () => void;
+      return () => {};
+    });
+    mockLoadNotificationSettings.mockRejectedValueOnce(new Error(SECRET));
+
+    teardown = await initApp();
+    mockLoadTheme.mockClear();
+    themeChanged();
+
+    expect(mockLoadTheme).toHaveBeenCalledTimes(1);
+  });
+});

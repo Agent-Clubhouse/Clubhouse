@@ -38,6 +38,44 @@ import { startWelcomeTourIfDue } from './features/welcome-tour/welcomeTourStore'
 // ─── Settings Loading ───────────────────────────────────────────────────────
 
 /**
+ * A project list that can't be read says so, and start-up goes on without it:
+ * plugins, listeners and resumes don't depend on it (#4474).
+ */
+async function loadProjectsOrSayWhy(): Promise<void> {
+  try {
+    await useProjectStore.getState().loadProjects();
+  } catch (err) {
+    rendererLog('core:project-store', 'error', 'Could not load the project list', {
+      meta: { error: err instanceof Error ? err.message : String(err) },
+    });
+    useToastStore.getState().addToast(
+      'Couldn’t read the project list. Your projects are still on disk.',
+      'error',
+      { label: 'Try again', onClick: () => { void loadProjectsOrSayWhy(); } },
+      'project-list-unreadable',
+    );
+  }
+}
+
+/**
+ * A settings read that fails is logged and named, and start-up goes on without
+ * it (#4464). The log says which read failed and nothing from the error, whose
+ * text can quote the file it came from.
+ */
+async function sayWhichLoadsFailed(loads: [name: string, load: Promise<unknown>][]): Promise<void> {
+  const results = await Promise.allSettled(loads.map(([, load]) => load));
+  const failed = loads.filter((_, i) => results[i].status === 'rejected').map(([name]) => name);
+  if (failed.length === 0) return;
+  for (const setting of failed) {
+    rendererLog('core:startup', 'error', 'Could not load settings at start-up', { meta: { setting } });
+  }
+  useToastStore.getState().addToast(
+    `Couldn’t load ${failed.join(', ')}. Restart Clubhouse to try again.`,
+    'error',
+  );
+}
+
+/**
  * Start every settings load. Startup waits for `settingsLoaded`.
  *
  * CLI availability is not part of it (#5444): the checks start as soon as the
@@ -56,15 +94,17 @@ function loadAllSettings(): { settingsLoaded: Promise<unknown>; availabilityChec
     });
   // All store loads are independent — run them in parallel.
   const settingsLoaded = Promise.all([
-    useProjectStore.getState().loadProjects(),
-    useNotificationStore.getState().loadSettings(),
-    useThemeStore.getState().loadTheme(),
-    orchestratorsLoaded,
-    useLoggingStore.getState().loadSettings(),
-    useHeadlessStore.getState().loadSettings(),
-    useBadgeSettingsStore.getState().loadSettings(),
-    useSessionSettingsStore.getState().loadSettings(),
-    useUpdateStore.getState().loadSettings(),
+    loadProjectsOrSayWhy(),
+    sayWhichLoadsFailed([
+      ['notification settings', useNotificationStore.getState().loadSettings()],
+      ['the theme', useThemeStore.getState().loadTheme()],
+      ['CLI settings', orchestratorsLoaded],
+      ['logging settings', useLoggingStore.getState().loadSettings()],
+      ['agent mode settings', useHeadlessStore.getState().loadSettings()],
+      ['badge settings', useBadgeSettingsStore.getState().loadSettings()],
+      ['session settings', useSessionSettingsStore.getState().loadSettings()],
+      ['update settings', useUpdateStore.getState().loadSettings()],
+    ]),
   ]);
   return { settingsLoaded, availabilityChecked };
 }
