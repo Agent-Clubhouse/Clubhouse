@@ -53,7 +53,8 @@ import { callerGrants } from './grant-check';
 import * as durableConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { DISPATCHER_CHAT_INSTRUCTIONS } from '../dispatcher/dispatcher-service';
-import { DISPATCHER_CORE_TOOLS, isDispatcherCoreTool } from '../dispatcher/dispatcher-internal-tools';
+import { DISPATCHER_CORE_TOOLS, DISPATCHER_MENTIONED_TOOLS, isDispatcherCoreTool } from '../dispatcher/dispatcher-internal-tools';
+import { COPILOT_EAGER_TOOL_CEILING, copilotCeilingExclusions } from '../../chat/copilot/driver';
 import { bindingManager } from './binding-manager';
 
 /**
@@ -231,6 +232,20 @@ describe('the Dispatcher', () => {
     } finally {
       bindingManager.unbind('dispatcher', 'worker-3641');
     }
+  });
+
+  it('keeps every tool its instructions and skills name when over the Copilot ceiling at idle (#3641)', () => {
+    const offered = names('dispatcher');
+    // The CLI's own tools, generously, and none of the user's.
+    const own = Array.from({ length: 30 }, (_, i) => ({ name: `builtin_${i}` }));
+    const catalog = [...own, ...offered.map((tool) => ({ name: `clubhouse-${tool}`, mcpServerName: 'clubhouse', mcpToolName: tool }))];
+    const { total, exclude, fits } = copilotCeilingExclusions(catalog);
+    expect(total).toBeGreaterThan(COPILOT_EAGER_TOOL_CEILING);
+    expect(fits).toBe(true);
+    const hidden = exclude.map((name) => name.replace(/^clubhouse-/, ''));
+    expect(hidden.filter((tool) => DISPATCHER_MENTIONED_TOOLS.has(tool) || isDispatcherCoreTool(tool))).toEqual([]);
+    // What the text names is a real part of the list, not an accident of matching.
+    expect(offered.filter((tool) => DISPATCHER_MENTIONED_TOOLS.has(tool)).length).toBeGreaterThan(20);
   });
 
   it('is not offered tell_user once it is tracked as the chat instead', () => {
