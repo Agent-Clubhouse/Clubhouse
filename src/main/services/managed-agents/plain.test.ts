@@ -30,6 +30,7 @@ import { createManagedStateStore } from './state-store';
 import { createManagedAgentsService, type ManagedAgentsService } from './service';
 import { BUILTIN_BLOCK_IDS, BUILTIN_SKILL_IDS } from './builtins';
 import { deliverManagedSetup } from './delivery';
+import { CODEX_HELPER_TOOLS_NOTE } from './codex-helper-note';
 import { backupInstructions } from './before-managed';
 import { backupMcpFile } from './mcp-backup';
 import { linesAddedSince, previewSwitchToPlain, switchToPlain, withAddedLines, type PlainDeps } from './plain';
@@ -279,6 +280,40 @@ describe('Switch to plain without copies (#2927)', () => {
     const preview = await user(() => previewSwitchToPlain(deps, project, agent.id));
     expect(preview.instructions.file).toBe('AGENTS.md');
     expect(preview.mcp).toBeNull();
+  });
+
+  describe('a helper\'s tool-access note (#3781)', () => {
+    const codex = { ...conventions, configDir: '.codex', legacyInstructionsFile: 'AGENTS.md', mcpConfigFile: '.codex/config.toml', settingsFormat: 'toml', skillsRoot: '.agents/skills' };
+    beforeEach(() => {
+      agent.parentAgentId = 'orchestrator-1';
+      agent.managed = { version: 1, blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] };
+    });
+
+    it('a Codex helper\'s delivered AGENTS.md, note included, reads as unchanged, even when its saved CLI is another', async () => {
+      // The CLI it starts on decides, not the saved one: Auto routing can start a helper saved on Claude Code on Codex.
+      agent.orchestrator = 'claude-code';
+      deps.providerFor = async () => provider(codex, 'codex-cli');
+      await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(codex, 'codex-cli') }));
+      expect(read('AGENTS.md')).toContain(CODEX_HELPER_TOOLS_NOTE);
+      const preview = await user(() => previewSwitchToPlain(deps, project, agent.id));
+      expect(preview.instructions).toMatchObject({ file: 'AGENTS.md', changedSince: false, addedLines: 0 });
+    });
+
+    it('the same helper on Claude Code gets no note and reads as unchanged, even when its saved CLI is Codex', async () => {
+      agent.orchestrator = 'codex-cli';
+      await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider() }));
+      expect(read('CLAUDE.md')).not.toContain('tools.exec_command');
+      const preview = await user(() => previewSwitchToPlain(deps, project, agent.id));
+      expect(preview.instructions).toMatchObject({ file: 'CLAUDE.md', changedSince: false, addedLines: 0 });
+    });
+
+    it('a Codex helper whose AGENTS.md lost the note reads as changed', async () => {
+      deps.providerFor = async () => provider(codex, 'codex-cli');
+      await user(() => deliverManagedSetup({ service, projectPath: project, agent, provider: provider(codex, 'codex-cli') }));
+      fs.writeFileSync(path.join(wt, 'AGENTS.md'), read('AGENTS.md').replace(`\n\n${CODEX_HELPER_TOOLS_NOTE}`, ''));
+      const preview = await user(() => previewSwitchToPlain(deps, project, agent.id));
+      expect(preview.instructions.changedSince).toBe(true);
+    });
   });
 
   it('refuses an agent that is already plain', async () => {

@@ -9,6 +9,7 @@ import type { DurableAgentConfig } from '../../shared/types';
 import type { OrchestratorProvider } from '../orchestrators/types';
 import { providerSettingsCommitFence, managedProviderCommitFence, managedProviderMarker, managedProviderStartGuard, prepareManagedProviderTransition, previewManagedProviderTransition, type ManagedProviderPlan } from './managed-provider-transition';
 import { setGrantedSkills } from './managed-agents/delivery';
+import { CODEX_HELPER_TOOLS_NOTE } from './managed-agents/codex-helper-note';
 
 vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), open: vi.fn(), lstat: vi.fn() }));
 const state = vi.hoisted(() => ({ catalog: '', revision: 1, text: 'managed instructions', missing: false, runtime: 'terminal' }));
@@ -222,6 +223,66 @@ describe.skipIf(!managedProviderPlatformCapability().supported)('persisted read-
     state.revision++;
     await expect(managedProviderStartGuard(project, agent, provider('codex-cli'), agent.worktreePath!, () => agent)).rejects.toMatchObject({ code: 'managed_transition_stale' });
     expect(agent.sessionHistory).toEqual(history);
+  });
+});
+
+// A helper reaches guided provider changes like any durable agent; on Codex it gets the tool-access note (#3781).
+describe.skipIf(!managedProviderPlatformCapability().supported)('a helper\'s guided provider change (#3781)', () => {
+  const withNote = () => `${state.text}\n\n${CODEX_HELPER_TOOLS_NOTE}`;
+  beforeEach(() => { agent.parentAgentId = 'orchestrator-1'; });
+  async function startOnCodex() {
+    agent.providerTransition = managedProviderMarker(agent.id, await preview()); agent.orchestrator = 'codex-cli';
+    await fs.mkdir(path.join(project, '.clubhouse'), { recursive: true });
+    await fs.writeFile(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify([agent]));
+    return managedProviderStartGuard(project, agent, provider('codex-cli'), agent.worktreePath!, () => agent);
+  }
+
+  it('Claude to Codex: the source matches without the note, the target is prepared with it, and the start isn\'t stale', async () => {
+    const plan = await preview();
+    expect(plan.blocked).toBeNull();
+    expect(plan.instructions).toBe(withNote());
+    await prepareManagedProviderTransition(plan, async () => {});
+    expect(await fs.readFile(plan.targetPath, 'utf8')).toBe(withNote());
+    expect(await fs.readFile(plan.sourcePath, 'utf8')).toBe(state.text);
+    const guard = await startOnCodex();
+    expect(() => guard()).not.toThrow();
+  });
+
+  it('a target prepared without the note is stale at the Codex start', async () => {
+    await prepareManagedProviderTransition(await preview(), async () => {});
+    const guard = await startOnCodex();
+    await fs.writeFile(path.join(agent.worktreePath!, 'AGENTS.md'), state.text);
+    expect(guard).toThrow();
+  });
+
+  it('a source that already has the note conflicts: Claude Code was never given it', async () => {
+    await fs.writeFile(path.join(agent.worktreePath!, 'CLAUDE.md'), withNote());
+    expect(await preview()).toMatchObject({ blocked: 'managed_source_conflict' });
+  });
+
+  it('Codex to Codex (re-establishing the marker) reads the delivered AGENTS.md, note included, as in sync', async () => {
+    agent.orchestrator = 'codex-cli';
+    await fs.writeFile(path.join(agent.worktreePath!, 'AGENTS.md'), withNote());
+    const plan = await previewManagedProviderTransition(project, agent, provider('codex-cli'), provider('codex-cli'), { reestablishMarker: true });
+    expect(plan.blocked).toBeNull();
+    // Without the note it's not what Codex was given.
+    await fs.writeFile(path.join(agent.worktreePath!, 'AGENTS.md'), state.text);
+    expect(await previewManagedProviderTransition(project, agent, provider('codex-cli'), provider('codex-cli'), { reestablishMarker: true }))
+      .toMatchObject({ blocked: 'managed_source_conflict' });
+  });
+
+  it('Codex to Claude Code isn\'t a guided change: the read-only lane refuses it', async () => {
+    agent.orchestrator = 'codex-cli';
+    await fs.writeFile(path.join(agent.worktreePath!, 'AGENTS.md'), withNote());
+    await expect(previewManagedProviderTransition(project, agent, provider('codex-cli'), provider('claude-code')))
+      .rejects.toMatchObject({ code: 'managed_delivery_unsupported' });
+  });
+
+  it('an agent that isn\'t a helper is unchanged: no note on either side', async () => {
+    delete agent.parentAgentId;
+    const plan = await preview();
+    expect(plan.blocked).toBeNull();
+    expect(plan.instructions).toBe(state.text);
   });
 });
 

@@ -45,6 +45,7 @@ import { helperTemplateFor } from './helpers';
 import { ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../../shared/providers/antigravity';
 import { commitAntigravityInstructions, hasAntigravityMarkerLine, parseAntigravityInstructions, planAntigravityInstructions, removeAntigravityInstructionsBlock, type AntigravityInstructionsReceipt } from './antigravity-instructions';
 import { isManagedStartRefused, ManagedStartRefused } from './start-refused';
+import { withCodexHelperNote } from './codex-helper-note';
 
 /** Written beside the managed skills so a later start removes only what Clubhouse put there. */
 export const SKILLS_MANIFEST = MANAGED_SKILLS_MANIFEST;
@@ -136,9 +137,13 @@ function composeManagedText(resolved: Resolved): string {
   return composed.text;
 }
 
-/** What the setup renders to, with wildcards filled in for this agent. */
-export async function renderManagedInstructions(projectPath: string, agent: DurableAgentConfig, resolved: Resolved): Promise<string> {
-  return replaceManagedWildcards(composeManagedText(resolved), wildcardContextFor(projectPath, agent));
+/**
+ * What the setup renders to, with wildcards filled in for this agent. A Codex
+ * helper also gets its tool-access note (#3781). `providerId` is the CLI it
+ * starts on; left out, its saved CLI decides.
+ */
+export async function renderManagedInstructions(projectPath: string, agent: DurableAgentConfig, resolved: Resolved, providerId?: string): Promise<string> {
+  return withCodexHelperNote(replaceManagedWildcards(composeManagedText(resolved), wildcardContextFor(projectPath, agent)), agent, providerId);
 }
 
 /**
@@ -870,7 +875,7 @@ export async function deliverManagedSetup(params: {
     // Names only, never values (D46).
     appLog('core:managed', 'warn', 'MCP parts were stored with env values Clubhouse no longer uses; set these in the environment', { meta: { agentId: agent.id, names: dropped } });
   }
-  const instructions = await renderManagedInstructions(projectPath, agent, resolved);
+  const instructions = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const worktree = agent.worktreePath;
   const antigravity = provider.id === ANTIGRAVITY_PROVIDER_ID;
   // Antigravity: every check runs before anything is written, so a refusal leaves the folder as it was (#3792).
@@ -1194,7 +1199,7 @@ export async function previewManagedSetup(params: {
   const resolved = await resolveSetup(params.service, setup, params.agent);
   const rawInstructions = composeManagedText(resolved);
   // The same render delivery writes, so Preview matches the file byte for byte.
-  const instructions = await renderManagedInstructions(params.projectPath, params.agent, resolved);
+  const instructions = await renderManagedInstructions(params.projectPath, params.agent, resolved, params.provider?.id);
   const ctx = wildcardContextFor(params.projectPath, params.agent);
   const usage = new Map<string, number>();
   for (const b of resolved.blocks) usage.set(b.id, (await params.service.consumers(b.id)).length);
