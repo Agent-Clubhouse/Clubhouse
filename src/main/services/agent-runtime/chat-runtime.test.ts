@@ -3284,7 +3284,14 @@ describe('held message diagnostics (#3297)', () => {
     const old = driver.last;
     const order: string[] = [];
     const settled = vi.fn(async (..._args: unknown[]) => { order.push('settled'); });
-    deliveryUnknown.persist = async (input) => { order.push('persist'); return { durable: true, messageIds: [...input.messageIds] }; };
+    // What persist sees as it is invoked: the transcript at that moment, across the runtime/ledger boundary.
+    let atPersist: { rows: unknown[]; warnings: number; ended: boolean } | undefined;
+    let commit!: () => void;
+    deliveryUnknown.persist = (input) => {
+      order.push('persist');
+      atPersist = { rows: unknownRows().map((e) => e.data), warnings: warnings().length, ended: transcript.some((e) => e.type === 'session_ended') };
+      return new Promise((resolve) => { commit = () => resolve({ durable: true, messageIds: [...input.messageIds] }); });
+    };
     const queued = await runtime.sendMessage('synthetic scheduled input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled } });
     let rejectSend: ((error: Error) => void) | undefined;
     const send = old.send.bind(old);
@@ -3295,10 +3302,23 @@ describe('held message diagnostics (#3297)', () => {
     old.emit({ type: 'turn_ended', data: {} });
     await flush();
     const sessionId = runtime.getSessionId();
-    await runtime.stop();
+    const stopping = runtime.stop();
     await flush();
     expect(settled.mock.calls).toEqual(uncertainOnce);
     expect(order).toEqual(['settled', 'persist']);
+    // Persist is invoked only after the provisional row is written, and before any durable row, warning or end.
+    expect(atPersist).toEqual({
+      rows: [expect.objectContaining({ transition: { messageIds: [queued.messageId], status: 'delivery_unknown', durable: false } })],
+      warnings: 0,
+      ended: false,
+    });
+    // While the commit is pending: still no durable upgrade, warning or end.
+    expect(unknownRows()).toHaveLength(1);
+    expect(warnings()).toEqual([]);
+    expect(transcript.some((e) => e.type === 'session_ended')).toBe(false);
+    commit();
+    await stopping;
+    await flush();
     expect(deliveryUnknown.calls).toEqual([{
       agentId: 'agent-1', sessionId, messageIds: [queued.messageId], attemptId: (settled.mock.calls[0][1] as { attemptId: string }).attemptId,
     }]);
