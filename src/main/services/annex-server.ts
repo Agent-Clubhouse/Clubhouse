@@ -970,10 +970,9 @@ const CLIPBOARD_IMAGE_CLEANUP_MS = 30 * 60 * 1000; // 30 minutes
 
 /**
  * Save a pasted image and paste its path into the agent's terminal. Returns
- * the error to send back when the terminal is shutting down (nothing is
- * written then), else undefined.
+ * the error to send back when the paste is refused or fails, else undefined.
  */
-export function handleClipboardImage(agentId: string, base64: string, _mimeType: string): { code: string; message: string } | undefined {
+export function handleClipboardImage(agentId: string, base64: string, _mimeType: string): { code: string; message: string; op?: string; agentId?: string } | undefined {
   if (typeof base64 !== 'string' || base64.length > CLIPBOARD_IMAGE_MAX_BASE64) {
     return { code: 'too_large', message: 'clipboard:image data exceeds 10MB limit' };
   }
@@ -1001,15 +1000,8 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
   try {
     fs.writeFileSync(filePath, buffer);
 
-    appLog('core:annex-server', 'info', 'clipboard:image — wrote temp file', {
-      meta: { agentId, filePath, size: buffer.length },
-    });
-
-    // Inject the file path into the agent's PTY input using bracketed paste
-    // so the terminal treats it as pasted content (same as Cmd+V text paste).
-    ptyManager.write(agentId, `\x1b[200~${filePath}\x1b[201~`);
-
-    // Schedule cleanup (30 minutes — long enough for the agent to read the file)
+    // Schedule cleanup (30 minutes — long enough for the agent to read the file). Scheduled as soon
+    // as the file exists, so a paste that fails after this doesn't leave it behind.
     setTimeout(() => {
       try { fs.unlinkSync(filePath); } catch (err) {
         appLog('core:annex', 'debug', 'Clipboard image cleanup failed (file may already be removed)', {
@@ -1017,10 +1009,21 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
         });
       }
     }, CLIPBOARD_IMAGE_CLEANUP_MS);
+
+    appLog('core:annex-server', 'info', 'clipboard:image — wrote temp file', {
+      meta: { agentId, filePath, size: buffer.length },
+    });
+
+    // Inject the file path into the agent's PTY input using bracketed paste
+    // so the terminal treats it as pasted content (same as Cmd+V text paste).
+    ptyManager.write(agentId, `\x1b[200~${filePath}\x1b[201~`);
   } catch (err) {
     appLog('core:annex-server', 'error', 'clipboard:image — failed to write temp file', {
       meta: { agentId, error: err instanceof Error ? err.message : String(err) },
     });
+    // The sender gets a fixed code (#5602), never the error text or anything of the image.
+    const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
+    return { code, message: code, op: 'clipboard:image', agentId };
   }
 }
 

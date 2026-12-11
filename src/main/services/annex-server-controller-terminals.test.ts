@@ -9,6 +9,14 @@ import Bonjour from 'bonjour-service';
 const { mockBroadcastToAllWindows } = vi.hoisted(() => ({ mockBroadcastToAllWindows: vi.fn() }));
 
 // Mocks that differ between the Annex sibling suites; the rest are in annex-server-mocks.
+// The server writes through `import * as fs`, which a spy on this file's default import never reaches:
+// these shared mocks are what both see. They call the real functions unless a test says otherwise.
+vi.mock('fs', async (original) => {
+  const actual = await original<typeof import('fs')>();
+  const writeFileSync = vi.fn(actual.writeFileSync);
+  const unlinkSync = vi.fn(actual.unlinkSync);
+  return { ...actual, writeFileSync, unlinkSync, default: { ...actual, writeFileSync, unlinkSync } };
+});
 vi.mock('./experimental-settings', () => {
   const getSettings = vi.fn((): Record<string, boolean> => ({}));
   const savedSettingsUnreadable = vi.fn(() => false);
@@ -618,7 +626,7 @@ describe('annex-server', () => {
         const b = await connect();
         await spawn(a, { sessionId: 's1', projectId: 'p' });
         vi.mocked(ptyManagerModule.write).mockClear();
-        const writeFile = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+        const writeFile = vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
         try {
           b.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
           expect(ptyManagerModule.write).not.toHaveBeenCalled();
@@ -856,6 +864,46 @@ describe('annex-server', () => {
         expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'internal_error', op: 'pty:input', code: 'pty:input_refused', agentId: 's1' } }]);
         ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'b' } }));
         expect(ptyManagerModule.write).toHaveBeenLastCalledWith('s1', 'b');
+      });
+    });
+
+    describe('an image paste that fails (#5602)', () => {
+      const failures = [
+        ['the image cannot be saved', () => { vi.mocked(fs.writeFileSync).mockImplementationOnce(() => { throw new Error('ENOSPC: /private/path'); }); }, 'internal_error'],
+        ['the terminal write fails', () => { vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new Error('write failed at /private/path'); }); }, 'internal_error'],
+        ['a restart is preparing', () => { vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new AgentWorkClosedError(); }); }, 'host_restarting'],
+      ] as const;
+
+      it.each(failures)('is answered with a fixed code when %s', async (_label, fail, code) => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        const writeFile = vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
+        try {
+          fail();
+          ws.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
+          // Exactly these fields: no error text, no path and nothing of the image.
+          expect(sent(ws)).toEqual([{ type: 'error', payload: { message: code, code, op: 'clipboard:image', agentId: 's1' } }]);
+        } finally { writeFile.mockRestore(); }
+      });
+
+      it('still removes the saved image later when the terminal write fails', async () => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        const writeFile = vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
+        const unlink = vi.mocked(fs.unlinkSync).mockImplementation(() => undefined);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new Error('write failed'); });
+          ws.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
+          const saved = writeFile.mock.calls[0][0];
+          // Kept for the same 30 minutes as a pasted one.
+          vi.advanceTimersByTime(30 * 60 * 1000 - 1);
+          expect(unlink).not.toHaveBeenCalledWith(saved);
+          vi.advanceTimersByTime(1);
+          expect(unlink).toHaveBeenCalledWith(saved);
+        } finally { vi.useRealTimers(); unlink.mockRestore(); writeFile.mockRestore(); }
       });
     });
 
