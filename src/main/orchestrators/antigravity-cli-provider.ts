@@ -77,7 +77,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
   readonly id = ANTIGRAVITY_PROVIDER_ID;
   readonly displayName = 'Antigravity CLI';
   readonly shortName = 'AGY';
-  readonly badge = 'Experimental';
+  readonly badge = 'Beta';
 
   readonly conventions: OrchestratorConventions = {
     configDir: ANTIGRAVITY_PATHS.configDir,

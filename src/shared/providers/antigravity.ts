@@ -24,7 +24,13 @@ export function antigravityEffortError(effort: string | undefined, advertised?: 
   return undefined;
 }
 
-/** Preview-only experimental flag; the provider is hidden while it is off. */
+/**
+ * The old preview switch that listed Antigravity CLI. Since v1.0 the CLI is always
+ * listed in Agents & CLIs, so a leftover false can't hide it. Listed is not on: the
+ * CLI stays off until the person turns it on there, and Clubhouse never does. A
+ * saved false still holds the CLI off, even if its old toggle is on, until the
+ * person turns it on there again (orchestrator-settings.ts).
+ */
 export const ANTIGRAVITY_EXPERIMENTAL_FLAG = 'antigravityProvider';
 
 /** The ACP chat driver id (`c.chat.driver`). Not registered until its gates close. */

@@ -1,6 +1,6 @@
 # Antigravity CLI
 
-Antigravity CLI is Google's `agy` command line agent. Clubhouse runs it in chat, through its Agent Client Protocol (ACP) server, in a terminal (the CLI view), or through `agy -p` for supported headless work, as you choose for each agent. It is experimental and off by default. It never becomes your default CLI, and the Dispatcher does not offer it.
+Antigravity CLI is Google's `agy` command line agent. Clubhouse runs it in chat, through its Agent Client Protocol (ACP) server, in a terminal (the CLI view), or through `agy -p` for supported headless work, as you choose for each agent. It is off until you turn it on. It never becomes your default CLI, and the Dispatcher does not offer it.
 
 This page paraphrases Google's documentation as read on 2026-11-23, with headless details checked on 2026-12-05. Google changes these pages without dated notes, so follow the links when a detail matters to you.
 
@@ -8,7 +8,7 @@ This page paraphrases Google's documentation as read on 2026-11-23, with headles
 
 1. **Install it.** Follow Google's [getting started guide](https://antigravity.google/docs/getting-started/), then run `agy --version` in a terminal to check that it works.
 2. **Sign in once.** Run `agy` in a terminal and finish its sign-in. Chat reuses that sign-in. Over SSH or on a computer without a browser, run `agy acp --login` instead. Clubhouse does not sign in for you, and it never reads, copies or stores your Antigravity credentials.
-3. **Turn it on.** It takes two steps. First switch on **Antigravity CLI** in **Settings > Experimental** and restart Clubhouse. Until then Antigravity CLI is hidden. Then open **Settings > Agents & CLIs**, where it shows an Experimental badge, and switch it on once Clubhouse finds the `agy` command. A project or agent chooses it through its **Runs on** setting like any other CLI. With both switches on, its agents open in chat; switch an agent to the CLI view if you'd rather use the terminal. Clubhouse never turns it on for you. With Smart selection enabled, it can choose Antigravity for helpers when the CLI is enabled, signed in and its weekly usage is readable.
+3. **Turn it on.** Open **Settings > Agents & CLIs**, where it is listed with a Beta badge, and switch it on once Clubhouse finds the `agy` command. A project or agent chooses it through its **Runs on** setting like any other CLI. Once it is on, its agents open in chat; switch an agent to the CLI view if you'd rather use the terminal. Clubhouse never turns it on for you. With Smart selection enabled, it can choose Antigravity for helpers when the CLI is enabled, signed in and its weekly usage is readable.
 
 Clubhouse does not change Antigravity's trust list. The first time `agy` opens a folder it has not seen, it asks whether you trust that folder. A new agent folder counts as a new folder, so answer the prompt in the agent's CLI view.
 

@@ -22,4 +22,11 @@ describe('isVoiceGroupCallsEnabled', () => {
     flags.value = {};
     expect(isVoiceGroupCallsEnabled()).toBe(false);
   });
+
+  it('needs only its own switch once voice graduated (v1.0): voice missing reads on, saved false off', () => {
+    flags.value = { [VOICE_GROUP_CALLS_FLAG]: true };
+    expect(isVoiceGroupCallsEnabled()).toBe(true);
+    flags.value = { [VOICE_DISPATCHER_FLAG]: false, [VOICE_GROUP_CALLS_FLAG]: true };
+    expect(isVoiceGroupCallsEnabled()).toBe(false);
+  });
 });

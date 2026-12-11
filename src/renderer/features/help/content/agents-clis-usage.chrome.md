@@ -41,8 +41,8 @@ Clubhouse checks each CLI's version when chat starts. A CLI older than chat supp
 
 Usage is recorded while **Record locally** is on in **Settings > Logging**, with the `core:usage` namespace on and **Minimum level** at info or debug. Terminal runs are read from Claude Code and Codex session files, so Copilot and Antigravity runs in Terminal aren't counted.
 
-## Experimental CLIs
+## Antigravity CLI (Beta)
 
-Antigravity CLI is experimental. Turn it on with **Antigravity CLI** in **Settings > Experimental**, then restart Clubhouse. Clubhouse never turns it on for you. When enabled and signed in, Antigravity can join Smart selection if its weekly usage is readable. See [Antigravity CLI](#help:agents-antigravity).
+Antigravity CLI is off until you turn it on in **Settings > Agents & CLIs**. Clubhouse never turns it on for you. When enabled and signed in, Antigravity can join Smart selection if its weekly usage is readable. See [Antigravity CLI](#help:agents-antigravity).
 
 See also [Agents and CLIs](#help:orchestrators), [Durable agents](#help:agents-durable)

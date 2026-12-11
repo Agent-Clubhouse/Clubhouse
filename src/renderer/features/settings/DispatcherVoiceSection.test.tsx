@@ -1,8 +1,7 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { DispatcherVoiceSection, voiceUnavailable } from './DispatcherVoiceSection';
-import { GPT_LIVE_DESCRIPTOR, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
+import { GPT_LIVE_DESCRIPTOR, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, VOICE_SPOKEN_APPROVALS_FLAG, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
 import { browserSampleDeps, startVoiceSample, type VoiceSampleDeps } from './voice-sample';
-import { useUIStore } from '../../stores/uiStore';
 
 const SOURCE = { source: 'env' as const, name: 'OPENAI_API_KEY' };
 const MIC_OK: VoiceMicStatus = { clubhouse: 'none', system: 'granted', platform: 'darwin' };
@@ -193,28 +192,76 @@ describe('DispatcherVoiceSection', () => {
     ]);
   });
 
-  it('when the flag is off, says so and opens Experimental settings', async () => {
-    getSettings.mockResolvedValue(ready({ enabled: false }));
+  /** The saved flags main returns, and what the switches save over them. */
+  function flags(saved: Record<string, boolean>) {
+    const w = window as unknown as { clubhouse: { app: Record<string, unknown> } };
+    const getExperimentalSettings = vi.fn(async () => ({ ...saved }));
+    const saveExperimentalSettings = vi.fn(async (next: Record<string, boolean>) => { Object.assign(saved, next); });
+    w.clubhouse.app = { ...w.clubhouse.app, getExperimentalSettings, saveExperimentalSettings };
+    return { saveExperimentalSettings };
+  }
+
+  it('when voice is off, shows only the Voice switch, and turning it on saves over the saved flags', async () => {
+    const { saveExperimentalSettings } = flags({ goobers: true, [VOICE_DISPATCHER_FLAG]: false });
+    getSettings.mockResolvedValueOnce(ready({ enabled: false })).mockResolvedValue(ready());
     render(<DispatcherVoiceSection name="Navi" />);
-    const why = await screen.findByTestId('voice-unavailable');
-    expect(why).toHaveAttribute('data-reason', 'off');
-    expect(screen.getByTestId('voice-provider-status-gpt-live')).toHaveTextContent('Turned off');
-    expect(why).toHaveTextContent('Turn on Voice with the Dispatcher in Settings > Experimental.');
-    fireEvent.click(within(why).getByRole('button', { name: 'Open' }));
-    expect(useUIStore.getState().settingsSubPage).toBe('experimental');
+    const voice = await screen.findByRole('switch', { name: 'Voice' });
+    expect(voice).not.toBeChecked();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByTestId('voice-list')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test this voice' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Allow calls from paired devices' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Spoken approvals' })).toBeNull();
+    fireEvent.click(voice);
+    await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ goobers: true, [VOICE_DISPATCHER_FLAG]: true }));
+    expect(await screen.findByRole('switch', { name: 'Voice' })).toBeChecked();
+    expect(screen.getByRole('radio')).toBeInTheDocument();
   });
 
-  it('when the flag is off, the provider and voice cannot be changed', async () => {
-    getSettings.mockResolvedValue(ready({ enabled: false }));
+  it('when voice is on, the Voice switch turns it off and nothing else is saved', async () => {
+    const { saveExperimentalSettings } = flags({});
     render(<DispatcherVoiceSection name="Navi" />);
-    await screen.findByTestId('voice-unavailable');
-    expect(screen.getByRole('radio')).toBeDisabled();
-    const pearl = screen.getByRole('option', { name: /^pearl/ });
-    expect(pearl).toHaveAttribute('aria-disabled', 'true');
-    saveChoice.mockClear();
-    fireEvent.click(pearl);
-    fireEvent.keyDown(pearl, { key: 'Enter' });
+    const voice = await screen.findByRole('switch', { name: 'Voice' });
+    expect(voice).toBeChecked();
+    getSettings.mockResolvedValue(ready({ enabled: false }));
+    fireEvent.click(voice);
+    await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ [VOICE_DISPATCHER_FLAG]: false }));
     expect(saveChoice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', {}, false],
+    ['saved false', { [VOICE_REMOTE_CALLS_FLAG]: false }, false],
+    ['saved true', { [VOICE_REMOTE_CALLS_FLAG]: true }, true],
+  ])('Allow calls from paired devices with its flag %s, and saves the change', async (_name, saved, on) => {
+    const { saveExperimentalSettings } = flags({ ...saved });
+    render(<DispatcherVoiceSection name="Navi" />);
+    const remote = await screen.findByRole('switch', { name: 'Allow calls from paired devices' });
+    await waitFor(() => expect(remote).toHaveAttribute('aria-checked', String(on)));
+    fireEvent.click(remote);
+    await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ ...saved, [VOICE_REMOTE_CALLS_FLAG]: !on }));
+  });
+
+  it.each([
+    ['missing (the default)', {}, false],
+    ['saved false', { [VOICE_SPOKEN_APPROVALS_FLAG]: false }, false],
+    ['saved true', { [VOICE_SPOKEN_APPROVALS_FLAG]: true }, true],
+  ])('Spoken approvals with its flag %s, off unless turned on separately, and saves the change', async (_name, saved, on) => {
+    const { saveExperimentalSettings } = flags({ ...saved });
+    render(<DispatcherVoiceSection name="Navi" />);
+    const spoken = await screen.findByRole('switch', { name: 'Spoken approvals' });
+    await waitFor(() => expect(spoken).toHaveAttribute('aria-checked', String(on)));
+    fireEvent.click(spoken);
+    await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ ...saved, [VOICE_SPOKEN_APPROVALS_FLAG]: !on }));
+  });
+
+  it('a switch that fails to save says so and reads back what is saved', async () => {
+    const { saveExperimentalSettings } = flags({});
+    saveExperimentalSettings.mockRejectedValueOnce(new Error('disk full'));
+    render(<DispatcherVoiceSection name="Navi" />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Allow calls from paired devices' }));
+    expect(await screen.findByTestId('voice-switch-error')).toHaveTextContent("Couldn't save that setting");
+    expect(screen.getByRole('switch', { name: 'Allow calls from paired devices' })).not.toBeChecked();
   });
 
   it('when the key is missing, gives the setup steps and Check again re-reads', async () => {
@@ -284,7 +331,6 @@ describe('DispatcherVoiceSection', () => {
   });
 
   it.each([
-    ['off', ready({ enabled: false })],
     ['no key', ready({}, { key: 'missing' })],
     ['no disclosure', ready({ disclosureAccepted: false })],
   ])('cannot be clicked while voice is unavailable (%s)', async (_n, state) => {
@@ -320,14 +366,15 @@ describe('DispatcherVoiceSection', () => {
     expect(screen.getByRole('button', { name: 'Test this voice' })).not.toBeDisabled();
   });
 
-  it('locks provider radios and voice options when Voice is off and saves nothing', async () => {
+  it('offers no provider or voice choice when Voice is off, only the switch, and saves nothing', async () => {
+    // Since v1.0 the section shows just the intro and the Voice switch while Voice is off,
+    // so there is nothing to choose: provider radios and voice options aren't rendered at all.
     getSettings.mockResolvedValue(ready({ enabled: false }));
     render(<DispatcherVoiceSection name="Navi" />);
-    const group = await screen.findByRole('radiogroup', { name: 'Voice provider' });
-    expect(within(group).getByRole('radio')).toBeDisabled();
-    const pearl = screen.getByRole('option', { name: /^pearl/ });
-    expect(pearl).toHaveAttribute('aria-disabled', 'true');
-    fireEvent.click(pearl);
+    expect(await screen.findByRole('switch', { name: 'Voice' })).not.toBeChecked();
+    expect(screen.queryByRole('radiogroup', { name: 'Voice provider' })).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
     expect(saveChoice).not.toHaveBeenCalled();
   });
 

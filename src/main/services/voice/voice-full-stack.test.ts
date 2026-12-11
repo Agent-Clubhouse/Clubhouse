@@ -23,7 +23,7 @@ const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=ice-pwd:offerpwdsentinel\r\n
 const ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\na=ice-pwd:answerpwdsentinel\r\n';
 
 const shell = vi.hoisted(() => ({ env: {} as Record<string, string> }));
-const flags = vi.hoisted(() => ({ voice: true, dispatcher: true, dispatcherName: 'Juniper' }));
+const flags = vi.hoisted(() => ({ voice: true, spokenApprovals: true, dispatcher: true, dispatcherName: 'Juniper' }));
 const disk = vi.hoisted(() => new Map<string, unknown>());
 const registry = vi.hoisted(() => ({ runtimes: new Map<string, unknown>() }));
 const openai = vi.hoisted(() => ({
@@ -48,8 +48,10 @@ vi.mock('../../util/shell', () => ({
   readLoginShellEnvironmentUncached: async () => shell.env,
 }));
 vi.mock('../experimental-settings', () => ({
-  getSettings: () => ({ voiceDispatcher: flags.voice }),
-  isGraduatedFeatureOn: () => false,
+  // Spoken approvals is its own opt-in (off unless saved true); this suite turns it on except where it says.
+  getSettings: () => ({ voiceDispatcher: flags.voice, voiceSpokenApprovals: flags.spokenApprovals }),
+  // Voice graduated (v1.0) and is read here; other graduated features stay off in this suite.
+  isGraduatedFeatureOn: (key: string) => (key === 'voiceDispatcher' ? flags.voice : false),
 }));
 // Settings files in memory: the disclosure and the usage counts.
 vi.mock('../settings-store', () => ({
@@ -187,6 +189,7 @@ function expectNoSecretsOut(...rendererSaw: unknown[]): void {
 beforeEach(async () => {
   shell.env = { OPENAI_API_KEY: FAKE_KEY };
   flags.voice = true;
+  flags.spokenApprovals = true;
   flags.dispatcher = true;
   flags.dispatcherName = 'Juniper';
   waitingElsewhere.mine = 0;
@@ -422,6 +425,28 @@ describe('without what it needs, a call never reaches OpenAI', () => {
   });
 });
 
+describe('Spoken approvals off (the default): approvals wait for a tap', () => {
+  it('a call gets tap-only instructions and no approval listener, and a yes allows nothing', async () => {
+    flags.spokenApprovals = false;
+    const respond = vi.spyOn(transport, 'respondToPermission');
+    await startCall();
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string) as { session: { instructions: string } };
+    expect(body.session.instructions).toContain('A spoken yes never answers one, so never invite one.');
+    expect(body.session.instructions).not.toContain('spoken yes works');
+    personSays('run the tests', 'item_1');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'npm test' }, suggestions: [] } as never);
+    await until(() => expect(runtime.listPendingPermissions()).toHaveLength(1));
+    expect(listVoiceApprovals()).toEqual([]);
+    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    personSays('yes, allow it');
+    vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
+    await settle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
+  });
+});
+
 describe('voice approvals on a live call: the person\'s own yes, after the question', () => {
   const QUESTION = 'You can say yes to allow this once. I want to run npm test. Should I allow it?';
 
@@ -588,6 +613,17 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     await answerAndSettle();
     expect(respond).not.toHaveBeenCalled();
     expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+  });
+
+  it('Spoken approvals turned off mid-call means nothing is allowed', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    flags.spokenApprovals = false;
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    expect(listVoiceApprovals()).toEqual([]);
   });
 
   it('with no live call, nothing is listed and nothing can be approved', async () => {

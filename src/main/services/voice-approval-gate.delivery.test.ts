@@ -4,7 +4,7 @@ import type { ChatEvent } from '../../shared/chat';
 
 const state = vi.hoisted(() => ({ requests: [] as PendingPermissionRequest[], respond: vi.fn(), events: new Set<() => void>() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./experimental-settings', () => ({ getSettings: () => ({ voiceDispatcher: true }) }));
+vi.mock('./experimental-settings', () => ({ getSettings: () => ({ voiceDispatcher: true, voiceSpokenApprovals: true }), isGraduatedFeatureOn: (key: string) => key === 'voiceDispatcher' }));
 vi.mock('./voice/voice-credentials', () => ({ isVoiceEnabled: () => true, resolveVoiceKey: () => null }));
 vi.mock('./agent-runtime/chat-event-bus', () => ({ onChatEvent: (fn: () => void) => { state.events.add(fn); return () => state.events.delete(fn); } }));
 vi.mock('./agent-runtime/chat-runtime', () => ({ ChatAgentRuntime: class {

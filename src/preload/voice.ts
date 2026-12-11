@@ -88,7 +88,7 @@ export const voice = {
       ipcRenderer.invoke(IPC.VOICE.SAVE_CHOICE, update?.voice === undefined
         ? { provider: String(update?.provider) }
         : { provider: String(update.provider), voice: String(update.voice) }),
-    /** Save non-secret Azure Foundry resource endpoint and optional tenant ID (only when both voiceDispatcher and voiceAzureLive are on). */
+    /** Save non-secret Azure Foundry resource endpoint and optional tenant ID (only while voiceDispatcher is on). */
     saveAzureConfig: (update: VoiceAzureConfigUpdate): Promise<VoiceSettingsState> =>
       ipcRenderer.invoke(IPC.VOICE.SAVE_AZURE_CONFIG, update?.tenantId === undefined
         ? { endpoint: String(update?.endpoint ?? '') }

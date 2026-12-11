@@ -234,7 +234,7 @@ export function remoteVoiceErrorMessage(code: RemoteVoiceErrorCode, peer: Remote
     case 'renegotiate_unsupported': return `The call with ${name} lost its connection.`;
     case 'provider_unsupported_for_paired_calls': return `${computer}'s voice provider can't take calls from paired devices.`;
     case 'group_calls_off': return `Group calls are turned off on ${computer}. Turn them on in that computer's Experimental settings.`;
-    case 'off': return 'Voice is turned off in Experimental settings.';
+    case 'off': return 'Voice is turned off in Dispatcher settings.';
     case 'disclosure': return 'Read and accept how voice works before calling.';
     case 'unreachable': return `${computer} isn't connected right now. Check that it's on and paired, then call again.`;
     case 'bad_answer': return `${computer} answered in a way this computer doesn't understand. Update Clubhouse on both computers.`;
@@ -336,7 +336,7 @@ export function remoteVoiceWhyNot(availability: VoiceBrokerAvailability, peer: R
   const { name, computer } = peer;
   const lines = availability.voice.reasons.map((reason) => {
     switch (reason) {
-      case 'voice_off': return `Voice is off on ${computer}. Turn it on in that computer's Experimental settings.`;
+      case 'voice_off': return `Voice is off on ${computer}. Turn it on in that computer's Dispatcher settings.`;
       case 'calls_from_devices_off':
         if (availability.voice.allowPairedCalls && !availability.voice.providerAvailable) {
           return `${computer}'s voice provider can't take calls from paired devices.`;

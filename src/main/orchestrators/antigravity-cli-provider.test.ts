@@ -65,7 +65,7 @@ describe('AntigravityCliProvider', () => {
     it('is the experimental antigravity-cli provider', () => {
       expect(provider.id).toBe('antigravity-cli');
       expect(provider.displayName).toBe('Antigravity CLI');
-      expect(provider.badge).toBe('Experimental');
+      expect(provider.badge).toBe('Beta');
     });
 
     it('uses the documented workspace files', () => {

@@ -11,7 +11,7 @@ An orchestrator agent is a different thing. It's an agent that starts and manage
 | **Claude Code** | Anthropic's CLI for Claude. Most complete Clubhouse integration. | Stable |
 | **GitHub Copilot CLI** | GitHub Copilot's CLI. Best for GitHub-centric workflows. | Beta |
 | **Codex CLI** | OpenAI's Codex CLI. Its own sandbox and approval settings. | Beta |
-| **Antigravity CLI** | Google's `agy` CLI. Chat, terminal and Full access headless runs. See **Antigravity CLI**. | Experimental |
+| **Antigravity CLI** | Google's `agy` CLI. Chat, terminal and Full access headless runs. See **Antigravity CLI**. | Beta |
 
 ## Setup
 

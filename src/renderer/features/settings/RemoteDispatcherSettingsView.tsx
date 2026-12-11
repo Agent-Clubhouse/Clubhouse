@@ -17,6 +17,7 @@ import {
   settingsTextArea,
 } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
+import { RemoteVoiceSettingsSection } from './RemoteVoiceSettingsSection';
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -393,6 +394,12 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
               )}
             </SettingsBlock>
           </SettingsSection>
+          <RemoteVoiceSettingsSection
+            fingerprint={satellite?.fingerprint || satelliteId}
+            hostName={hostName}
+            connected={connected}
+            generation={satellite?.connectionGeneration ?? 0}
+          />
         </>
       )}
 
