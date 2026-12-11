@@ -300,6 +300,16 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     cut.call.interrupt();
     expect(cut.last().nextId).toBeUndefined();
     expect(cut.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+
+    // An ended snapshot never names who answers next, even with a hand-off pending when the call ended.
+    const end = setup();
+    const four = await started(end);
+    end.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    end.call.pickNext(four.b);
+    expect(end.last().nextId).toBe(four.b);
+    await end.call.endAll();
+    expect(end.last().state).toBe('ended');
+    expect(end.last().nextId).toBeUndefined();
   });
 
   it('#5640 Q7: Keep asking keeps the picked one answering over a name, until a one-turn pick or back to auto', async () => {
