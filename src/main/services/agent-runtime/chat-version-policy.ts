@@ -60,15 +60,14 @@ export const TESTED_CLI_VERSIONS: Readonly<Partial<Record<ChatDriverId, CliVersi
   // trip: the fake-model smoke now fails before any Clubhouse tool reaches the
   // model, on 0.166.0 too (#3887), so testedMax and the nightly pin stay at 0.166.0.
   codex_app_server: { testedMax: '0.166.0' },
-  // @microsoft/copilot-sdk 2.0.0 requires protocol 4; its paired runtime is
-  // CLI 1.0.113. Deterministic boundary fixtures cover this pair and reject v3.
-  // SDK 2.0.2 (2026-11-25) is still protocol 4 and bundles runtime 1.0.115; it
-  // passed the same fixture replays, but no installed 1.0.115 handshake has run
-  // in the sandboxed QA boundary, so testedMax stays 1.0.113.
-  // SDK 2.0.4 (2026-12-07) is still protocol 4 and bundles runtime 1.0.117, with
-  // the same fixture replays and no installed handshake; testedMax is unchanged.
+  // @microsoft/copilot-sdk 2.x requires protocol 4; the oldest CLI it is paired
+  // with is 1.0.113. Deterministic boundary fixtures cover that pair and reject v3.
+  // SDK 2.0.7 (2026-12-10) bundles runtime 1.0.120. The fixture replays passed on
+  // it, and a credential-free handshake passed in the sandboxed QA boundary with
+  // CLI 1.0.113 and 1.0.120 installed, so testedMax is 1.0.120. That covers
+  // protocol negotiation only: no session or prompt has run on either.
   // Older protocol-3 feature-probe evidence is historical, not v2 coverage.
-  copilot_sdk: { minVersion: '1.0.113', testedMax: '1.0.113' },
+  copilot_sdk: { minVersion: '1.0.113', testedMax: '1.0.120' },
   // Antigravity CLI (#3800). Floor 1.5.10 from the CLI changelog, verbatim entries in
   // docs/antigravity-version-policy.md: `agy acp` is 1.5.0, cancel and update ordering 1.5.1,
   // a second permission approval hanging a turn 1.5.4, context usage 1.5.8, and 1.5.10 delivers

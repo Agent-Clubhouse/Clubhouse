@@ -84,6 +84,8 @@ export interface EngineState {
   lastFiredDate?: Record<string, string>;
   /** Started runs retained independently of the short run history, for per-action throttles. */
   throttleStarts?: Record<string, number[]>;
+  /** Run start times in the last hour per action, so MAX_RUNS_PER_HOUR holds across a restart. */
+  hourlyStarts?: Record<string, number[]>;
   /** Latest quiet stretch already delivered by each board-idle Action. */
   idleFiredAt?: Record<string, number>;
 }
@@ -322,8 +324,6 @@ export class ActionsEngine {
   private started = false;
   /** Actions with a run going, and what waits behind it. */
   private running = new Map<string, QueuedRun[]>();
-  /** Run start times in the last hour, per action. */
-  private recentStarts = new Map<string, number[]>();
   /** When each agent last started a turn, for the idle re-check. */
   private lastTurnStart = new Map<string, number>();
   /** Live-only fixed windows. Ordinary events are never replayed after relaunch. */
@@ -368,6 +368,7 @@ export class ActionsEngine {
       ...loaded.state, nextAt: { ...loaded.state.nextAt }, waits: [...loaded.state.waits],
       ...(loaded.state.lastFiredDate && { lastFiredDate: { ...loaded.state.lastFiredDate } }),
       ...(loaded.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(loaded.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
+      ...(loaded.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(loaded.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
       ...(loaded.state.idleFiredAt && { idleFiredAt: { ...loaded.state.idleFiredAt } }),
     };
     const dates = this.state.lastFiredDate;
@@ -376,6 +377,9 @@ export class ActionsEngine {
     }
     for (const id of Object.keys(this.state.throttleStarts ?? {})) {
       if (!this.actions.has(id)) delete this.state.throttleStarts![id];
+    }
+    for (const id of Object.keys(this.state.hourlyStarts ?? {})) {
+      if (!this.actions.has(id)) delete this.state.hourlyStarts![id];
     }
     for (const id of Object.keys(this.state.idleFiredAt ?? {})) {
       if (!this.actions.has(id)) delete this.state.idleFiredAt![id];
@@ -652,6 +656,20 @@ export class ActionsEngine {
     }, owner, { subscription: true });
   }
 
+  /**
+   * Give back the mark that builds before #4437 dropped on load, to an action
+   * that still has a subscription's shape. Nothing else changes, so a wait in
+   * progress is kept.
+   */
+  restoreSubscription(id: string): Action {
+    const current = this.require(id);
+    if (current.subscription || !isSubscriptionShape(current, this.subscriberOf(current.owner))) return current;
+    const next: Action = { ...current, subscription: true };
+    this.actions.set(id, next);
+    this.persist();
+    return next;
+  }
+
   /** Replace an action's definition. The owner stays; rights are checked against it. */
   update(id: string, input: unknown, author: ActionOwner = { kind: 'user' }): Action {
     const current = this.require(id);
@@ -741,6 +759,7 @@ export class ActionsEngine {
     this.actions.delete(id);
     if (this.state.lastFiredDate) delete this.state.lastFiredDate[id];
     if (this.state.throttleStarts) delete this.state.throttleStarts[id];
+    if (this.state.hourlyStarts) delete this.state.hourlyStarts[id];
     if (this.state.idleFiredAt) delete this.state.idleFiredAt[id];
     this.idleVersions.delete(id);
     this.dropWaits(id);
@@ -839,11 +858,23 @@ export class ActionsEngine {
   }
 
   private saveState(): void {
+    this.trimHourlyStarts();
     this.deps.storage.saveState({
       ...this.state, nextAt: { ...this.state.nextAt }, waits: [...this.state.waits],
       ...(this.state.lastFiredDate && { lastFiredDate: { ...this.state.lastFiredDate } }),
       ...(this.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(this.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
+      ...(this.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(this.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
     });
+  }
+
+  /** Drop starts the hourly limit no longer counts, so the saved file doesn't grow. */
+  private trimHourlyStarts(): void {
+    const now = this.now();
+    const starts = this.state.hourlyStarts ?? {};
+    for (const [id, times] of Object.entries(starts)) {
+      starts[id] = times.filter((t) => now - t < HOUR_MS);
+      if (!starts[id].length) delete starts[id];
+    }
   }
 
   // ── Clock ──
@@ -1359,9 +1390,7 @@ export class ActionsEngine {
 
   private underHourlyLimit(actionId: string): boolean {
     const now = this.now();
-    const starts = (this.recentStarts.get(actionId) ?? []).filter((t) => now - t < HOUR_MS);
-    this.recentStarts.set(actionId, starts);
-    return starts.length < MAX_RUNS_PER_HOUR;
+    return (this.state.hourlyStarts?.[actionId] ?? []).filter((t) => now - t < HOUR_MS).length < MAX_RUNS_PER_HOUR;
   }
 
   private redactedTrigger(trigger: ActionRunTrigger): ActionRunTrigger {
@@ -1476,9 +1505,8 @@ export class ActionsEngine {
       this.actions.set(actionId, action);
       if (!this.enforceLifetime(action)) this.persist();
     }
-    const starts = this.recentStarts.get(actionId) ?? [];
-    starts.push(this.now());
-    this.recentStarts.set(actionId, starts);
+    ((this.state.hourlyStarts ??= {})[actionId] ??= []).push(this.now());
+    this.saveState();
     const hidden = action.owner.kind === 'app';
     const run: ActionRun = { id: runId, actionId, owner: action.owner, trigger, chain, startedAt: this.now(), outcome: 'running', steps: [] };
     if (!hidden) this.deps.history.put(run);

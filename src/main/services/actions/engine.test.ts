@@ -144,6 +144,33 @@ const notify: ActionStep = { kind: 'notify', text: 'hi' };
 const weekdays9 = { kind: 'schedule', preset: 'weekdays', cron: '0 9 * * 1-5', missed: 'skip' } as const;
 const user = { kind: 'user' } as const;
 
+describe('the hourly run limit (#4437)', () => {
+  it('still holds after a restart, and forgets starts more than an hour old', async () => {
+    const h = setup();
+    h.engine.start();
+    // Far from the times below, so the schedule itself never starts a run here.
+    const action = h.engine.create({ trigger: { ...weekdays9, cron: '0 20 * * 1-5' }, steps: [notify] }, user);
+    for (let i = 0; i < MAX_RUNS_PER_HOUR; i++) {
+      h.engine.runNow(action.id);
+      await flush();
+    }
+
+    const restarted = setup({ start: START + MIN, actions: h.saved.actions, state: h.saved.state });
+    restarted.engine.start();
+    restarted.engine.runNow(action.id);
+    await flush();
+    expect(restarted.stepCalls).toHaveLength(0);
+    expect(restarted.history(action.id)).toMatchObject([{ outcome: 'skipped', reason: `Ran ${MAX_RUNS_PER_HOUR} times in the last hour` }]);
+
+    const later = setup({ start: START + 61 * MIN, actions: restarted.saved.actions, state: restarted.saved.state });
+    later.engine.start();
+    expect(later.saved.state.hourlyStarts ?? {}).toEqual({});
+    later.engine.runNow(action.id);
+    await flush();
+    expect(later.stepCalls).toHaveLength(1);
+  });
+});
+
 describe('group project event triggers', () => {
   it('arms an already quiet board on creation, enable and restart, once per quiet stretch', async () => {
     let latest = START - 20_000;
