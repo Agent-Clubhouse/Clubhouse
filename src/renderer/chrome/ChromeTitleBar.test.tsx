@@ -47,12 +47,13 @@ afterEach(() => {
 describe('ChromeTitleBar', () => {
   it('reads tab layout only for changed inputs or sizes, not unrelated renders', () => {
     const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
-    vi.stubGlobal('ResizeObserver', class {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
       targets = new Set<Element>();
       constructor(callback: ResizeObserverCallback) { observers.push({ callback, targets: this.targets }); }
       observe(target: Element) { this.targets.add(target); }
       disconnect() { this.targets.clear(); }
-    });
+    } as unknown as typeof ResizeObserver;
     const reads = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(80);
     try {
       const view = render(<ChromeTitleBar />);
@@ -86,7 +87,7 @@ describe('ChromeTitleBar', () => {
       expect(observers.every((observer) => observer.targets.size === 0)).toBe(true);
     } finally {
       vi.restoreAllMocks();
-      vi.unstubAllGlobals();
+      globalThis.ResizeObserver = originalResizeObserver;
     }
   });
 
