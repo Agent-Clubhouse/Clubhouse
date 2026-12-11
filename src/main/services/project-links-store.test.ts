@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectLinksStore } from './project-links-store';
-import { applyProjectLinksOp } from '../../shared/project-links';
+import { applyProjectLinksOp, PROJECT_LINKS_REMOVED_RETENTION_MS } from '../../shared/project-links';
+import { appLog } from './log-service';
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 const A = Array(16).fill('aa').join(':'), B = Array(16).fill('bb').join(':');
 const remote = `remote||${B}||copy`;
 function replica() {
@@ -57,5 +59,53 @@ describe('durable project link replica', () => {
     const incoming = applyProjectLinksOp(store.records(), { type: 'unlink', a: 'site' }, A, 200);
     await expect(store.merge(incoming, B, () => false)).rejects.toThrow('pairing changed');
     expect(store.view().links).toHaveLength(1);
+  });
+});
+
+describe('tombstone collection and the record cap (#3484)', () => {
+  function durable(options: { maxRecords?: number } = {}) {
+    let disk: Parameters<ConstructorParameters<typeof ProjectLinksStore>[0]['save']>[0] = { version: 1, records: [], migrated: [] };
+    const clock = { now: 1_000 };
+    const make = () => new ProjectLinksStore({
+      read: () => structuredClone(disk), save: async (value) => { disk = structuredClone(value); },
+      self: () => A, legacyMirror: () => undefined, now: () => clock.now, ...options,
+    });
+    return { make, clock };
+  }
+
+  it('clears a removed computer\'s choices after the retention period, and keeps the old link out after a restart', async () => {
+    const f = durable(), store = f.make();
+    const old = applyProjectLinksOp([], { type: 'link', a: 'site', b: remote }, A, 500);
+    await store.merge(old, B);
+    await store.apply({ type: 'unlink', a: 'site' });
+    const removed = new Map([[B, 2_000]]);
+
+    f.clock.now = 2_000 + PROJECT_LINKS_REMOVED_RETENTION_MS - 1;
+    await store.collect(removed);
+    expect(store.records()).toHaveLength(1);
+
+    f.clock.now += 1;
+    await store.collect(removed);
+    expect(store.records()).toEqual([]);
+
+    const restarted = f.make();
+    await restarted.merge(old, 'a-computer-that-was-away');
+    expect(restarted.records()).toEqual([]);
+  });
+
+  it('at the cap keeps syncing held pairs and says once that new ones are left out', async () => {
+    const store = durable({ maxRecords: 1 }).make();
+    const first = applyProjectLinksOp([], { type: 'link', a: 'site', b: remote }, A, 100);
+    const other = applyProjectLinksOp([], { type: 'link', a: 'blog', b: remote }, A, 200);
+    await store.merge(first, B);
+    expect(store.full()).toBe(true);
+
+    await store.merge(other, B);
+    await store.merge(other, B);
+    expect(store.records()).toEqual(first);
+    expect(vi.mocked(appLog).mock.calls.filter((call) => call[1] === 'error')).toHaveLength(1);
+
+    await store.merge(applyProjectLinksOp(first, { type: 'unlink', a: 'site' }, A, 300), B);
+    expect(store.records().map((r) => r.linked)).toEqual([false]);
   });
 });
