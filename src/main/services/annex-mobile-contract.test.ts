@@ -28,6 +28,7 @@ import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
 import { noteSessionCaptureFailure, clearSessionCaptures } from './session-capture-barrier';
 import { _resetProviderQuotaForTesting, noteProviderFailure } from './provider-quota';
 import { readUsageSummary } from './usage-summary';
+import { _forgetSentPermissionsForTest } from './annex-chat-bounds';
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { _settleHelperRoutingForTesting } from './helper-routing';
 import type { HelperStartWarning } from '../../shared/helper-routing';
@@ -1399,7 +1400,12 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
   }, TEST_TIMEOUT_MS);
   afterAll(() => { annexServer.stop(); clearChatRuntimes(); });
   // restoreMocks clears the clock between tests.
-  beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(NOW); });
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    // The fixtures are stamped from NOW, a fixed date, while the record started at the real load time.
+    // Cover them, as if sent since start, so approvals don't depend on today's date (#512).
+    _forgetSentPermissionsForTest(0);
+  });
 
   it('capabilities', async () => {
     const res = await send('GET', '/api/v1/mobile/capabilities');
