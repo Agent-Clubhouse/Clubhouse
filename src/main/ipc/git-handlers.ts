@@ -16,7 +16,7 @@ function deferInvocation<Result>(operation: () => Promise<Result> | Result): Pro
 }
 
 export function registerGitHandlers(): void {
-  // Only the profiled local UI reads opt in; remote and effect reads keep fresh queries.
+  // Only the profiled local UI reads coalesce; remote and effect reads stay independent.
   ipcMain.handle(IPC.GIT.INFO, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) => {
     return deferInvocation(() => gitService.getGitInfo(dirPath, undefined, true));
   }, IPC.GIT.INFO));
