@@ -36,6 +36,7 @@ export const IPC = {
     PREVIEW_CONVERT: 'managed:preview-convert',
     APPLY_SETTINGS: 'managed:apply-settings',
     STATUS: 'managed:status',
+    STATUS_BATCH: 'managed:status-batch',
     IS_WORKING: 'managed:is-working',
     RESTART: 'managed:restart',
     SET_CLUBHOUSE_FEATURES: 'managed:set-clubhouse-features',

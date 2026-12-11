@@ -49,6 +49,7 @@ import {
   type ResolvedSetupMetadata,
   type QuickManagedLaunch,
 } from './delivery';
+import { libraryHeadsOnce, resolveSetupForStatus, type LibraryHeads } from './status-memo';
 
 let service: ManagedAgentsService | null = null;
 
@@ -215,9 +216,14 @@ export async function managedMcpServersFor(agent: DurableAgentConfig): Promise<R
   return mcpServersOf(await resolveManagedSetup(managedAgents(), agent.managed, agent));
 }
 
-export async function statusFor(projectPath: string, agentId: string): Promise<ManagedAgentStatus> {
+/** `libraryHeads` lets a batch read the library's index once (#5445). */
+export async function statusFor(projectPath: string, agentId: string, libraryHeads?: () => Promise<LibraryHeads>): Promise<ManagedAgentStatus> {
   const agent = await agentConfig.getDurableConfig(projectPath, agentId);
-  return statusForSnapshot(agent, agentId, (selected) => resolveManagedSetup(managedAgents(), selected.managed!, selected));
+  return statusForSnapshot(agent, agentId, (selected) => resolveSetupForStatus(managedAgents(), selected, libraryHeads));
+}
+
+export function statusBatchHeads(): () => Promise<LibraryHeads> {
+  return libraryHeadsOnce(managedAgents());
 }
 
 async function statusForSnapshot(agent: DurableAgentConfig | null, agentId: string, resolve: (selected: DurableAgentConfig) => Promise<ResolvedSetupMetadata>, receipts?: DisplayReceipt[]): Promise<ManagedAgentStatus> {

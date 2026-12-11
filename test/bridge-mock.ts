@@ -1166,6 +1166,11 @@ export function createBridgeMock() {
       previewConvert: async () => ({ ok: true, value: { blocks: [], skills: [], mcps: [], notes: [] } }),
       applySettings: async () => ({ ok: true, value: undefined }),
       status: async () => ({ ok: true, value: { managed: false, running: false, waiting: false, changes: [], cliChanged: false } }),
+      // Answers through `status`, so a test that stubs that one covers several rows too.
+      statusBatch: async (agents: Array<{ projectPath: string; agentId: string }>) => ({
+        ok: true,
+        value: await Promise.all(agents.map((a) => (globalThis as unknown as { clubhouse: { managed: { status(p: string, id: string): Promise<unknown> } } }).clubhouse.managed.status(a.projectPath, a.agentId))),
+      }),
       isWorking: async () => ({ ok: true, value: false }),
       dismissMigrationNotice: async () => ({ ok: true, value: undefined }),
       projectGitExcludes: async () => ({ ok: true, value: [] }),
