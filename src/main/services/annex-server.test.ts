@@ -142,6 +142,7 @@ import * as pluginStorage from './plugin-storage';
 import * as fileServiceModule from './file-service';
 import * as agentIdModule from '../../shared/agent-id';
 import { appLog } from './log-service';
+import { AgentWorkClosedError } from './launch-gate';
 import { ANNEX_FRAME_MAX_BYTES } from '../../shared/icon-limits';
 
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
@@ -9416,6 +9417,16 @@ describe('annex-server', () => {
           expect(ptyManagerModule.killShell).toHaveBeenCalledWith('revoke-shell');
           expect(annexServer._testing.shellOwners.has('revoke-shell')).toBe(false);
         }, 15_000);
+
+        it('a client frame whose handler throws is answered and never escapes the subscription (#4409)', async () => {
+          const sub = await ready();
+          sub.client({ type: 'pty:spawn-shell', payload: { sessionId: 'restart-shell', projectId: 'p' } });
+          await vi.waitFor(() => expect(sub.frames().some(f => f.type === 'pty:spawn-shell:ack')).toBe(true));
+          vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new AgentWorkClosedError(); });
+          expect(() => sub.client({ type: 'pty:input', payload: { agentId: 'restart-shell', data: 'x' } })).not.toThrow();
+          expect(sub.frames()).toContainEqual({ type: 'error', payload: { message: 'host_restarting', op: 'pty:input', agentId: 'restart-shell' } });
+          expect(sub.ws.close).not.toHaveBeenCalled();
+        }, 15_000); // pairs, then waits for the reverse subscription's snapshot and a shell spawn
 
         it('SECURITY: clipboard image cannot inject input into another subscription shell', async () => {
           const sub = await ready();

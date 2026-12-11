@@ -147,6 +147,8 @@ import { appLog } from './log-service';
 import { registerChatRuntime, clearChatRuntimes } from './agent-runtime';
 import { getSettings as getExperimentalSettings, savedSettingsUnreadable } from './experimental-settings';
 import { freshSavedPairing } from './annex-pairing-incarnation';
+import { AgentWorkClosedError } from './launch-gate';
+import tlsLib from 'tls';
 
 const { suiteCredentials, request, startAndPair } = createAnnexServerTestHarness({
   annexServer,
@@ -764,6 +766,131 @@ describe('annex-server', () => {
       expect(ptyManagerModule.write).toHaveBeenCalledTimes(1);
       expect(ptyManagerModule.write).toHaveBeenCalledWith('s1', 'ls\r');
       expect(ptyManagerModule.resize).toHaveBeenCalledWith('s1', 80, 24);
+    });
+
+    describe('remote terminal size limits (#4409)', () => {
+      async function ownShell() {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(ptyManagerModule.resize).mockClear();
+        return ws;
+      }
+      const resize = (ws: Awaited<ReturnType<typeof connect>>, cols: unknown, rows: unknown) =>
+        ws.emit('message', JSON.stringify({ type: 'pty:resize', payload: { agentId: 's1', cols, rows } }));
+
+      it.each([
+        ['the smallest size', 1, 1],
+        ['the column limit', 1000, 1],
+        ['the row limit', 1, 500],
+        ['the column limit at the cell limit', 1000, 250],
+        ['the row limit at the cell limit', 500, 500],
+      ])('accepts %s (%i × %i)', async (_label, cols, rows) => {
+        const ws = await ownShell();
+        resize(ws, cols, rows);
+        expect(ptyManagerModule.resize).toHaveBeenCalledWith('s1', cols, rows);
+        expect(sent(ws)).toEqual([]);
+      });
+
+      it.each([
+        ['zero columns', 0, 24],
+        ['zero rows', 80, 0],
+        ['negative columns', -1, 24],
+        ['one column past the limit', 1001, 1],
+        ['one row past the limit', 1, 501],
+        ['one row past the cell limit', 1000, 251],
+        ['one column past the cell limit', 501, 500],
+        ['fractional columns', 80.5, 24],
+        ['fractional rows', 80, 24.5],
+        ['NaN', Number.NaN, 24],
+      ])('refuses %s with invalid_size and keeps the current size', async (_label, cols, rows) => {
+        const ws = await ownShell();
+        resize(ws, 120, 40);
+        resize(ws, cols, rows);
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'invalid_size', op: 'pty:resize', agentId: 's1' } }]);
+        expect(vi.mocked(ptyManagerModule.resize).mock.calls).toEqual([['s1', 120, 40]]);
+      });
+
+      it('ignores an infinite size, which JSON carries as null, as before', async () => {
+        const ws = await ownShell();
+        resize(ws, Infinity, 24);
+        expect(ptyManagerModule.resize).not.toHaveBeenCalled();
+        expect(sent(ws)).toEqual([]);
+      });
+    });
+
+    describe('a frame whose handler throws (#4409)', () => {
+      it('answers host_restarting while a restart is preparing, and logs only the type and code', async () => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(appLog).mockClear();
+        vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new AgentWorkClosedError(); });
+        expect(() => ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'secret-input\r' } }))).not.toThrow();
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'host_restarting', op: 'pty:input', agentId: 's1' } }]);
+        const logged = vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'WebSocket frame failed');
+        expect(logged).toEqual([['core:annex', 'warn', 'WebSocket frame failed', { meta: { type: 'pty:input', code: 'host_restarting' } }]]);
+      });
+
+      it('answers internal_error for any other failure, without its text', async () => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(appLog).mockClear();
+        vi.mocked(ptyManagerModule.resize).mockImplementationOnce(() => { throw new Error('resize failed at /private/path'); });
+        expect(() => ws.emit('message', JSON.stringify({ type: 'pty:resize', payload: { agentId: 's1', cols: 80, rows: 24 } }))).not.toThrow();
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'internal_error', op: 'pty:resize', agentId: 's1' } }]);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('/private/path');
+        // The socket keeps working.
+        ws.emit('message', JSON.stringify({ type: 'pty:resize', payload: { agentId: 's1', cols: 100, rows: 30 } }));
+        expect(ptyManagerModule.resize).toHaveBeenLastCalledWith('s1', 100, 30);
+      });
+    });
+
+    describe('the /ws socket error listener (#4409)', () => {
+      /** Sends an upgrade to /ws and returns the socket the server accepted (the `ws` stub writes no 101). */
+      async function upgrade(port: number, query: string, onAccept?: (ws: import('events').EventEmitter & { close: (...args: unknown[]) => void }) => void) {
+        const wss = annexServer._testing.wss!;
+        const original = wss.handleUpgrade.bind(wss);
+        let accepted: any;
+        const thrown: unknown[] = [];
+        vi.spyOn(wss, 'handleUpgrade').mockImplementation((req: any, socket: any, head: any, cb: any) => original(req, socket, head, (ws: any) => {
+          accepted = ws;
+          onAccept?.(ws);
+          try { cb(ws); } catch (err) { thrown.push(err); }
+        }));
+        await new Promise<void>((resolve, reject) => {
+          const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+            socket.write([`GET /ws${query} HTTP/1.1`, 'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
+              'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', ''].join('\r\n'));
+          });
+          socket.on('error', reject);
+          vi.waitFor(() => expect(accepted).toBeDefined()).then(() => { socket.destroy(); resolve(); }, reject);
+        });
+        return { ws: accepted, thrown };
+      }
+
+      it('an unsupported snapshot offer whose close errors: no uncaught exception, one bounded log', async () => {
+        const { port } = await startAndPair();
+        vi.mocked(appLog).mockClear();
+        const { ws, thrown } = await upgrade(port, '?snapshotMin=99&snapshotMax=99', (socket) => {
+          socket.close = () => { socket.emit('error', Object.assign(new Error('write EPIPE /private/path'), { code: 'EPIPE' })); };
+        });
+        expect(thrown).toEqual([]);
+        expect(ws.listenerCount('error')).toBe(1);
+        const logged = vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'Annex WebSocket error');
+        expect(logged).toEqual([['core:annex', 'debug', 'Annex WebSocket error', { meta: { code: expect.any(String) } }]]);
+        expect(JSON.stringify(logged)).not.toContain('/private/path');
+      }, 10_000); // pairs and upgrades over a real loopback TLS socket
+
+      it('an accepted socket has exactly one error listener', async () => {
+        const { port } = await startAndPair();
+        const { ws, thrown } = await upgrade(port, '');
+        await vi.waitFor(() => expect(ws.listenerCount('message')).toBe(1));
+        expect(thrown).toEqual([]);
+        expect(ws.listenerCount('error')).toBe(1);
+        expect(() => ws.emit('error', new Error('Max payload size exceeded'))).not.toThrow();
+      }, 10_000); // pairs and upgrades over a real loopback TLS socket
     });
 
     it('writes binary input unconverted, under the same rules as text input (#4669)', async () => {
