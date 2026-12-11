@@ -878,6 +878,25 @@ describe('annex-server', () => {
           expect(sent(ws)).toEqual([{ type: 'error', payload: { message: code, code, op: 'clipboard:image', agentId: 's1' } }]);
         } finally { writeFile.mockRestore(); }
       });
+
+      it('still removes the saved image later when the terminal write fails', async () => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        const writeFile = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+        const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => undefined);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new Error('write failed'); });
+          ws.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
+          const saved = writeFile.mock.calls[0][0];
+          // Kept for the same 30 minutes as a pasted one.
+          vi.advanceTimersByTime(30 * 60 * 1000 - 1);
+          expect(unlink).not.toHaveBeenCalledWith(saved);
+          vi.advanceTimersByTime(1);
+          expect(unlink).toHaveBeenCalledWith(saved);
+        } finally { vi.useRealTimers(); unlink.mockRestore(); writeFile.mockRestore(); }
+      });
     });
 
     describe('the /ws socket error listener (#4409)', () => {

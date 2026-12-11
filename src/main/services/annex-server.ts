@@ -1000,15 +1000,8 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
   try {
     fs.writeFileSync(filePath, buffer);
 
-    appLog('core:annex-server', 'info', 'clipboard:image — wrote temp file', {
-      meta: { agentId, filePath, size: buffer.length },
-    });
-
-    // Inject the file path into the agent's PTY input using bracketed paste
-    // so the terminal treats it as pasted content (same as Cmd+V text paste).
-    ptyManager.write(agentId, `\x1b[200~${filePath}\x1b[201~`);
-
-    // Schedule cleanup (30 minutes — long enough for the agent to read the file)
+    // Schedule cleanup (30 minutes — long enough for the agent to read the file). Scheduled as soon
+    // as the file exists, so a paste that fails after this doesn't leave it behind.
     setTimeout(() => {
       try { fs.unlinkSync(filePath); } catch (err) {
         appLog('core:annex', 'debug', 'Clipboard image cleanup failed (file may already be removed)', {
@@ -1016,6 +1009,14 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
         });
       }
     }, CLIPBOARD_IMAGE_CLEANUP_MS);
+
+    appLog('core:annex-server', 'info', 'clipboard:image — wrote temp file', {
+      meta: { agentId, filePath, size: buffer.length },
+    });
+
+    // Inject the file path into the agent's PTY input using bracketed paste
+    // so the terminal treats it as pasted content (same as Cmd+V text paste).
+    ptyManager.write(agentId, `\x1b[200~${filePath}\x1b[201~`);
   } catch (err) {
     appLog('core:annex-server', 'error', 'clipboard:image — failed to write temp file', {
       meta: { agentId, error: err instanceof Error ? err.message : String(err) },
