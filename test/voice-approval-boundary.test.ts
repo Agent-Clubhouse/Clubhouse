@@ -215,10 +215,12 @@ const BROKER_MEMBERS = [
   // groupDelegation (#5189 ruling 6): the hosting computer's yes/no on one of this group leg's own delegations.
   // It only gates whether that delegation goes on to this computer's Dispatcher; it answers no approval and no
   // Needs-you item.
+  // groupRelay (#5640 phase 3): the hosting computer hands this group leg the other Dispatcher's finished words as
+  // fenced background. It answers nothing and can't approve anything.
   // groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl (voice-group-v1 §6): the owner phone's own
   // group call (list hosts, ask to add one, add it, read it, and mute/address/end its legs). None answers an
   // approval, a permission or a Needs-you item.
-  'availability', 'dispose', 'groupAdd', 'groupControl', 'groupDelegation', 'groupHosts', 'groupPrepareAdd', 'groupSnapshot', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+  'availability', 'dispose', 'groupAdd', 'groupControl', 'groupDelegation', 'groupHosts', 'groupPrepareAdd', 'groupRelay', 'groupSnapshot', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */

@@ -19,7 +19,7 @@ import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from '../
 import { useCallScreenFocus } from '../useCallScreenFocus';
 import { VoiceCallTimer } from '../VoiceCallTimer';
 import type { GroupParticipantView, GroupCallSnapshot } from '../../../../../shared/voice-group';
-import { ANSWERS_EACH_TIME, ANSWERS_NEXT, BACK_TO_AUTO, CALL_NOT_UPDATING, KEEP_ASKING, STATUS_WORDS } from './group-words';
+import { ANSWERS_EACH_TIME, ANSWERS_NEXT, BACK_TO_AUTO, CALL_NOT_UPDATING, HEAR_EACH_OTHER, KEEP_ASKING, STATUS_WORDS } from './group-words';
 
 export interface GroupCallViewProps {
   snapshot: GroupCallSnapshot;
@@ -179,12 +179,14 @@ export function GroupCallView(props: GroupCallViewProps) {
       tabIndex={-1}
       onKeyDown={onKeyDown}
       role="region"
-      aria-label="Group call"
+      aria-label={snapshot.relay ? `Group call, ${HEAR_EACH_OTHER.toLowerCase()}` : 'Group call'}
       className="absolute inset-0 z-20 flex flex-col bg-ctp-base focus:outline-none"
       data-testid="group-call"
     >
       <div className="flex flex-shrink-0 items-center gap-2 px-7 py-2 border-b border-surface-0">
-        <span className="text-sm text-ctp-text font-medium">Group call</span>
+        <span className="text-sm text-ctp-text font-medium" data-testid="group-call-title">
+          Group call{snapshot.relay ? ` · ${HEAR_EACH_OTHER}` : ''}
+        </span>
         <VoiceCallTimer />
         <span className="flex items-center gap-1.5 text-xs text-ctp-text" role="status" data-testid="voice-call-mic-indicator">
           <span className="w-2 h-2 rounded-full bg-ctp-red" aria-hidden="true" />

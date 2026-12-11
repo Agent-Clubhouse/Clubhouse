@@ -92,6 +92,16 @@ export class FakeVoiceSession implements VoiceBackendSession {
     this.cancelled++;
   }
 
+  /** Phase 3 (#5640): what was relayed to this session as background, as sent. */
+  readonly relayed: string[] = [];
+
+  /** Present on every test session: the other Dispatcher's fenced words (group relay). */
+  relayContext(text: string): boolean {
+    if (this.isClosed) return false;
+    this.relayed.push(text);
+    return true;
+  }
+
   async close(): Promise<VoiceBackendClosed> {
     this.closeCalls++;
     this.end('requested');

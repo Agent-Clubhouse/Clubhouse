@@ -550,3 +550,33 @@ describe('the group delegation verdict (#5189 ruling 6, 1d)', () => {
     expect(heard.mock.calls).toEqual([[WIN, MACHINE, { type: 'voice.group.delegation', sessionId: 'vs_1', delegationId: 'call_1' }]]);
   });
 });
+
+describe('#5640 phase 3: relaying a reply to a paired computer\'s leg', () => {
+  const RELAY = { callId: 'g1', from: 'Atlas', text: 'the build is green' };
+  const PATH = '/api/v1/mobile/voice/session/vs_1/group/relay';
+
+  it('POSTs exactly { callId, from, text } for the owner\'s own live session, and reads applied', async () => {
+    const host = fakeHost({ [`POST ${PATH}`]: { status: 200, body: { applied: true } } });
+    const { c } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.relayToGroupLeg(WIN, 'vs_1', RELAY)).resolves.toBe(true);
+    await expect(c.relayToGroupLeg(WIN + 1, 'vs_1', RELAY)).resolves.toBe(false);
+    await expect(c.relayToGroupLeg(WIN, 'vs_9', RELAY)).resolves.toBe(false);
+    const posts = host.calls.filter((x) => x.input.path.endsWith('/group/relay'));
+    expect(posts).toEqual([{ machine: MACHINE, input: expect.objectContaining({ method: 'POST', path: PATH, body: JSON.stringify(RELAY) }) }]);
+  });
+
+  it.each([
+    ['a refusal', { status: 409, body: { error: 'session_gone' } }],
+    ['applied false', { status: 200, body: { applied: false } }],
+    ['not JSON', { status: 200, body: 'nope' }],
+    ['a failed request', new Error('boom the build is green')],
+  ] as Array<[string, Reply]>)('%s is false, never a throw, and no words are logged', async (_label, reply) => {
+    const host = fakeHost({ [`POST ${PATH}`]: reply });
+    const { c, log } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.relayToGroupLeg(WIN, 'vs_1', RELAY)).resolves.toBe(false);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('the build is green');
+    expectCleanLogs(log);
+  });
+});

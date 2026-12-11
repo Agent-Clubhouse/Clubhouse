@@ -62,6 +62,8 @@ export function GroupCallConfirm({ add, onPick, onConfirm, onCancel }: Props) {
             </li>
           ))}
         </ul>
+        {/* Phase 3 (#5640): the host's own line, word for word, as plain text. Confirming it echoes the relay token. */}
+        {add.consent.relay && <p className="text-xs text-ctp-text" data-testid="group-call-relay-line">{add.consent.relay.line}</p>}
         <div className="flex gap-2 justify-end">
           <Button kind="quiet" onClick={onCancel} disabled={cancelling}>Cancel</Button>
           <Button kind="primary" disabled={busy} onClick={onConfirm} data-testid="group-call-start">{cancelling ? 'Cancelling' : busy ? 'Adding' : 'Add to call'}</Button>
