@@ -89,8 +89,11 @@ export interface ClaudeTransport {
   /** Spawn the CLI and complete the `initialize` handshake. Sends no prompt. */
   start(): Promise<void>;
   send(input: ClaudeUserInput, onBeforeWrite?: () => void): void;
-  /** Answer a `permission_request`. Permissions are never answered without this call. */
-  respondToPermission(requestId: string, decision: ClaudePermissionDecision): void;
+  /**
+   * Answer a `permission_request`. Permissions are never answered without this call.
+   * False, with nothing sent, when the request is no longer open.
+   */
+  respondToPermission(requestId: string, decision: ClaudePermissionDecision): boolean;
   interrupt(): Promise<void>;
   setPermissionMode(mode: ClaudePermissionMode): Promise<void>;
   /** Omit to restore the default model. */
@@ -204,15 +207,16 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
   abstract appliedSettings(): Promise<ClaudeAppliedSettings>;
   abstract close(): Promise<void>;
 
-  respondToPermission(requestId: string, decision: ClaudePermissionDecision): void {
+  respondToPermission(requestId: string, decision: ClaudePermissionDecision): boolean {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) {
       this.log('warn', 'Permission response for unknown or settled request', { requestId });
-      return;
+      return false;
     }
     this.pendingPermissions.delete(requestId);
     this.log('info', 'Permission decision', { requestId, behavior: decision.behavior });
     pending.resolve(toWirePermissionResult(decision, pending.input, pending.toolUseId));
+    return true;
   }
 
   protected log(level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>): void {
