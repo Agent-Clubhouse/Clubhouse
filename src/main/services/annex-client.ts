@@ -397,7 +397,7 @@ import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, t
  */
 import type { PermissionResolveOutcome } from '../../shared/permission-types';
 import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconState } from './remote-icon-fetch';
-import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
+import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import type * as http from 'http';
 import { bracketHost, pinnedPost, plainGet, requestOnce, requestOverRoute } from './annex-request';
@@ -1226,7 +1226,9 @@ function fetchSatelliteLeftOutIcons(sat: SatelliteConnectionInternal): void {
 /** The agent's terminal buffer, by the client's one request (#4406): direct while connected, else the control link. */
 function fetchSatelliteBuffer(sat: SatelliteConnectionInternal, agentId: string): Promise<SatelliteBuffer | null> {
   return requestSatelliteRaw(sat.fingerprint, {
-    method: 'GET', path: `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`, timeoutMs: 5000,
+    // The host sends at most a frame's worth (annex-server's readBoundedPtyBuffer), so more is refused here.
+    // The limit also sets the cap: 8 MiB at the floor rate, about 128 s, rather than 20 × 5 s.
+    method: 'GET', path: `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`, timeoutMs: 5000, maxResponseBytes: ANNEX_FRAME_MAX_BYTES,
   }).then((response): SatelliteBuffer | null => {
     if (response.status === 503) return { data: '', unavailable: true };
     if (response.status !== 200) return null;

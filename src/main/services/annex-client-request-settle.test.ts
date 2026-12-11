@@ -114,6 +114,7 @@ import { ControlRequestError } from './annex-control';
 import { GROUP_PROJECT_WRITE_PATH } from '../../shared/group-project-network';
 import { ANNEX_FILE_LIMITS } from '../../shared/annex-files';
 import { ANNEX_CLIENT_HEADER } from '../../shared/annex-client-info';
+import { ANNEX_FRAME_MAX_BYTES } from '../../shared/icon-limits';
 
 const LOCAL_IDENTITY = { publicKey: 'local-pub-key', privateKey: 'local-priv-key', fingerprint: 'aa:bb:cc:dd', createdAt: '2026-01-01T00:00:00.000Z' };
 const SAT_FP = 'dd:04:dd:04';
@@ -314,6 +315,22 @@ describe('the icon and buffer reads go through the shared request (#4406)', () =
     expect(error).toMatchObject({ resolved: { data: '' } });
     expect(elapsed).toBeGreaterThanOrEqual(5_000); // the buffer read's 5 s deadline, within a step
     expect(elapsed).toBeLessThanOrEqual(6_000);
+  });
+
+  it('a buffer larger than a frame is refused and seeds nothing', async () => {
+    handle = (_req, res) => { res.writeHead(200); res.end(Buffer.alloc(ANNEX_FRAME_MAX_BYTES + 1, 'a')); };
+    expect((await annexClient.requestPtyBufferSnapshot(SAT_FP, 'agent-oversize')).data).toBe('');
+  });
+
+  it('a large buffer on a slow link gets its byte limit\'s cap, not 20 × its timeout', async () => {
+    const cap = annexClient.directResponseCapMs(5_000, ANNEX_FRAME_MAX_BYTES);
+    expect(cap).toBe(128_000); // 8 MiB at 64 KiB/s
+    const step = 4_000; // under the 5 s deadline, so the trickle past 64 KiB keeps feeding it
+    const { error, elapsed } = await trickleUntilCut(() => annexClient.requestPtyBufferSnapshot(SAT_FP, 'agent-slow'), step, cap * 2);
+    expect(error).toMatchObject({ resolved: { data: '' } });
+    expect(elapsed).toBeGreaterThan(5_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    expect(elapsed).toBeGreaterThanOrEqual(cap);
+    expect(elapsed).toBeLessThanOrEqual(cap + step);
   });
 
   it('a buffer read sends the client header, as every request does', async () => {
