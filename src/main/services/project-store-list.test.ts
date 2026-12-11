@@ -19,7 +19,7 @@ vi.mock('./sound-service', () => ({ getSettings: vi.fn(), saveSettings: vi.fn() 
 
 import { appLog } from './log-service';
 import { moveFinishedQuickAgents } from './finished-quick-agents-store';
-import { list, update } from './project-store';
+import { list, peekProjectsChecked, update } from './project-store';
 
 const one = { id: 'proj_one', name: 'One', path: path.resolve('/one') };
 const two = { id: 'proj_two', name: 'Two', path: path.resolve('/two') };
@@ -36,6 +36,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await fsp.rm(base.dir, { recursive: true, force: true });
 });
@@ -137,6 +138,25 @@ describe('list() with a file in an older format', () => {
     for (let i = 0; i < 5; i++) await expect(list()).resolves.toEqual([{ ...one, color: 'red' }]);
 
     expect(moveFinishedQuickAgents).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries a failed rewrite again after a short wait', async () => {
+    // Only the clock is faked: the disk is real.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    await put(registry(one, { ...one, id: 'proj_again' }));
+    const rename = vi.spyOn(fsp, 'rename').mockRejectedValueOnce(diskFull());
+    await list();
+
+    vi.setSystemTime(start + 29_999);
+    await list();
+    expect(rename).toHaveBeenCalledTimes(1);
+    await expect(peekProjectsChecked({ strict: true })).resolves.toMatchObject({ readable: false });
+
+    vi.setSystemTime(start + 30_000);
+    await expect(list()).resolves.toEqual([one]);
+    expect(rename).toHaveBeenCalledTimes(2);
+    await expect(peekProjectsChecked({ strict: true })).resolves.toEqual({ projects: [one], readable: true });
   });
 
   it('rewrites it with the next change', async () => {
