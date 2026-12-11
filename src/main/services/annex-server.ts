@@ -8831,9 +8831,12 @@ async function handleNetworkConnectionsRoute(ctx: AnnexRouteContext): Promise<vo
     agentCalls.receiveDirections(machine, body, Date.now(), publication));
   // Answered with this machine's own share, so the sender has it even if this one can't reach it.
   if ('applied' in outcome) {
-    const directions = await agentCalls.shareForAnswer(machine);
+    const shared = await agentCalls.shareForAnswer(machine);
     if (!publication.current()) { sendJson(ctx.res, 403, { error: 'pairing_changed' }); return; }
-    sendJson(ctx.res, 200, { ...outcome, directions, controller: agentCalls.federationControllerForShare(), extra: agentCalls.federationExtraForShare(), epoch: publication.epoch });
+    // Annex Network membership turned off meanwhile: the answer carries none either.
+    const paused = agentCalls.directionSyncPaused();
+    const directions = paused ? [] : shared;
+    sendJson(ctx.res, 200, { ...outcome, ...(paused && { directionsPaused: true }), directions, controller: agentCalls.federationControllerForShare(), extra: agentCalls.federationExtraForShare(), epoch: publication.epoch });
   }
   else sendJson(ctx.res, outcome.status, { error: outcome.error, message: outcome.message });
 }

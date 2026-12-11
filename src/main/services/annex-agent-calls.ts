@@ -41,6 +41,7 @@ import { onPairingRenewed } from './annex-pairing-renewal';
 import { appLog } from './log-service';
 import { trackOperation } from './main-stall-monitor';
 import { createSettingsStore } from './settings-store';
+import { networkEnabled } from './annex-settings';
 import {
   boundedDeliveryResult, createAnnexDeliveryStore, DeliveryStoreError, deliveryFailure, deliveryHash, DELIVERY_MAX_AGE_MS, DELIVERY_RETENTION_MS,
   agentCallPayloadHash, validGroupAgentCallIntent, type GroupAgentCallIntent,
@@ -1577,7 +1578,8 @@ async function expireHeldSourceMessages(machine: string): Promise<void> {
 async function syncThenFlush(machine: string): Promise<void> {
   try {
     await expireHeldSourceMessages(machine);
-    if (await syncDirectionsWith(machine)) await flushOutbox(machine);
+    // Paused directions (Annex Network membership off at either end) don't hold back what waited.
+    if (await syncDirectionsOutcome(machine) !== 'failed') await flushOutbox(machine);
     else if (waitingFor(machine).length > 0) retryLater(machine);
   } catch (err) {
     // telemetry-exempt: logged; the next connect or retry tries again.
@@ -2666,26 +2668,44 @@ async function toWire(d: ConnectionDirection, self: string): Promise<WireDirecti
 
 let listDirections: () => ConnectionDirection[] = () => listAllConnectionDirections();
 
+/**
+ * Connection directions are exchanged only while Annex Network membership
+ * (`networkEnabled`) is on here. Off, the exchange still runs for the
+ * controller and lead, with no directions either way; saved ones stay.
+ */
+export function directionSyncPaused(): boolean {
+  return !networkEnabled();
+}
+
+/** How a pass went: directions exchanged, the exchange went through with directions paused at either end, or it didn't get through. */
+export type DirectionSyncOutcome = 'synced' | 'paused' | 'failed';
+
 /** One sync at a time per machine; a change during one sends again after it, and callers wait for the last pass. */
-const syncing = new Map<string, Promise<boolean>>();
+const syncing = new Map<string, Promise<DirectionSyncOutcome>>();
 const syncAgain = new Set<string>();
 
 /**
  * Sends `machine` every direction this one has with it, and takes the newer of
  * what it answers with: its own share, so both copies meet even when only one
- * of the two can reach the other. Resolves whether the last pass got through.
+ * of the two can reach the other. Resolves whether the last pass got through
+ * with directions exchanged; a pass with directions paused resolves false.
  */
-export function syncDirectionsWith(machine: string): Promise<boolean> {
+export async function syncDirectionsWith(machine: string): Promise<boolean> {
+  return await syncDirectionsOutcome(machine) === 'synced';
+}
+
+/** `syncDirectionsWith`, telling a pass with directions paused from one that didn't get through. */
+export function syncDirectionsOutcome(machine: string): Promise<DirectionSyncOutcome> {
   const running = syncing.get(machine);
   if (running) { syncAgain.add(machine); return running; }
   const run = (async () => {
-    let ok = false;
+    let outcome: DirectionSyncOutcome = 'failed';
     try {
       do {
         syncAgain.delete(machine);
-        ok = await trackOperation('Annex connection exchange', () => exchangeShare(machine));
+        outcome = await trackOperation('Annex connection exchange', () => exchangeShare(machine));
       } while (syncAgain.has(machine));
-      return ok;
+      return outcome;
     } finally {
       syncing.delete(machine);
     }
@@ -2696,24 +2716,28 @@ export function syncDirectionsWith(machine: string): Promise<boolean> {
 
 /** This machine's directions with `machine`, as sent: the most recent first, at most one request's worth. */
 async function shareFor(machine: string, self: string): Promise<WireDirection[]> {
+  if (directionSyncPaused()) return [];
   // A direction made under an earlier pairing with that computer stays here, unsent, until the person turns it back on.
   const share = listDirections().filter((d) => peersFor(d, self).includes(machine) && connectionDirectionActive(d))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   return Promise.all(share.slice(0, DIRECTIONS_PER_REQUEST).map((d) => toWire(d, self)));
 }
 
-async function exchangeShare(machine: string): Promise<boolean> {
+async function exchangeShare(machine: string): Promise<DirectionSyncOutcome> {
   const self = selfFingerprint();
-  if (!self || !transport?.connected(machine) || !isNetworkComputer(machine)) return false;
+  if (!self || !transport?.connected(machine) || !isNetworkComputer(machine)) return 'failed';
   const publication = captureControllerPublication(machine);
   const owner = federation;
   try {
-    const directions = await shareFor(machine, self);
-    if (!publication.current()) return false;
+    const shared = await shareFor(machine, self);
+    if (!publication.current()) return 'failed';
+    // Checked again just before sending: turned off meanwhile, none go.
+    const pausedHere = directionSyncPaused();
+    const directions = pausedHere ? [] : shared;
     const response = await transport.post(machine, '/api/v1/network/connections', { v: AGENT_CALL_VERSION, directions: directions as unknown as Record<string, unknown>[], ...(owner && { controller: owner.local(), epoch: publication.epoch }), ...(owner?.extra && { extra: owner.extra.local() }) });
-    if (response.status !== 200 || !publication.current()) return false;
-    const answer = response.body as { controller?: unknown; epoch?: unknown; extra?: unknown } | null;
-    if ((answer?.epoch !== undefined || (owner && answer?.controller !== undefined)) && !publicationEpochMatches(answer?.epoch, publication.epoch)) return false;
+    if (response.status !== 200 || !publication.current()) return 'failed';
+    const answer = response.body as { controller?: unknown; epoch?: unknown; extra?: unknown; directionsPaused?: unknown } | null;
+    if ((answer?.epoch !== undefined || (owner && answer?.controller !== undefined)) && !publicationEpochMatches(answer?.epoch, publication.epoch)) return 'failed';
     if (owner && answer?.controller !== undefined) {
       await owner.learn(machine, answer.controller, publication);
     }
@@ -2721,14 +2745,19 @@ async function exchangeShare(machine: string): Promise<boolean> {
     if (owner?.extra && answer?.extra !== undefined && publicationEpochMatches(answer.epoch, publication.epoch)) {
       await owner.extra.learn(machine, answer.extra, publication);
     }
-    if (!publication.current()) return false;
+    if (!publication.current()) return 'failed';
+    // An older machine's answer has no marker; its directions are taken as before, unless paused here.
+    if (pausedHere || directionSyncPaused()) return 'paused';
     const theirs = (response.body as { directions?: unknown } | null)?.directions;
-    if (Array.isArray(theirs) && theirs.length > 0) await receiveDirections(machine, { v: AGENT_CALL_VERSION, directions: theirs });
-    return true;
+    if (Array.isArray(theirs) && theirs.length > 0) {
+      const taken = await receiveDirections(machine, { v: AGENT_CALL_VERSION, directions: theirs });
+      if ('directionsPaused' in taken) return 'paused';
+    }
+    return answer?.directionsPaused === true ? 'paused' : 'synced';
   } catch (err) {
     // telemetry-exempt: logged; the next connect or change sends them again.
     appLog('core:annex', 'warn', 'Could not exchange connections with another machine', { meta: { error: err instanceof Error ? err.message : String(err) } });
-    return false;
+    return 'failed';
   }
 }
 
@@ -2743,7 +2772,7 @@ export async function shareForAnswer(machine: string): Promise<WireDirection[]> 
  * one. Only directions between an agent here and one on the sender's machine
  * are taken, and only for agents here that exist; the newer copy wins.
  */
-export async function receiveDirections(senderMachine: string, raw: unknown, now = Date.now(), authenticated?: FederationPublicationGuard): Promise<{ applied: number } | AgentCallRefusal> {
+export async function receiveDirections(senderMachine: string, raw: unknown, now = Date.now(), authenticated?: FederationPublicationGuard): Promise<{ applied: number; directionsPaused?: true } | AgentCallRefusal> {
   const self = selfFingerprint();
   const machine = senderMachine.toLowerCase();
   const list = (raw as { v?: unknown; directions?: unknown } | null);
@@ -2764,6 +2793,8 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
     await federation.extra.learn(machine, metadata.extra, publication);
     if (!publication.current()) return { status: 403, error: 'pairing_changed', message: 'The network pairing changed before the lead record committed.' };
   }
+  // Membership off here: the controller and lead above are taken, no direction is.
+  if (directionSyncPaused()) return { applied: 0, directionsPaused: true };
   let applied = 0;
   // Links count toward the cap; a link turned off (a deleted agent's, say) doesn't.
   let kept = listDirections().filter((d) => peersFor(d, self).includes(machine) && (!!d.link || !!d.cardLink || !!activeAgentLinks(d).length)).length;
@@ -2840,6 +2871,8 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
     if (!publication.current()) return { status: 403, error: 'pairing_changed', message: 'The network pairing changed during connection source inspection.' };
     const effectiveUserLink = protectUserTools || !legacyPair ? !!current?.link : userLink;
     const effectiveCardLink = protectUserTools ? !!current?.cardLink : cardLink;
+    // Checked again before each write: turned off meanwhile, what was written stays and nothing more is.
+    if (directionSyncPaused()) { await learnNames(learned); return { applied, directionsPaused: true }; }
     const wrote = await putConnectionDirection({
       from, to, disabledTools: protectUserTools ? current?.disabledTools ?? protectedLive?.disabledTools ?? [] : tools,
       ...(!from.machineId && !to.machineId && (protectUserTools ? localWakeOn(current, protectedLive?.enabledTools) : !tools.includes(WAKE_TOOL)) && { enabledTools: [WAKE_TOOL] }),

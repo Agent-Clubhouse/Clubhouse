@@ -1,0 +1,259 @@
+/**
+ * Connection directions while Annex Network membership (`networkEnabled`) is
+ * off here: the exchange still runs for the controller and lead, carries no
+ * directions either way, applies none, and doesn't hold back queued calls.
+ * Synthetic peers only; the mode is a test flag, never a saved setting.
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const state = vi.hoisted(() => ({ base: '', membership: true }));
+const SELF = Array(16).fill('aa').join(':');
+const OTHER = Array(16).fill('bb').join(':');
+vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => state.base } }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: SELF.toUpperCase() }) }));
+vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: 'self-epoch' }) }));
+vi.mock('./annex-settings', async (original) => ({ ...await original<typeof import('./annex-settings')>(), networkEnabled: () => state.membership }));
+vi.mock('./annex-peers', () => ({
+  trustOf: (peer: Record<string, unknown>) => ({ fingerprint: peer.fingerprint, publicKey: peer.publicKey, role: peer.role, tlsCertificateFingerprint: peer.tlsCertificateFingerprint, pairingId: peer.pairingId, pairedAt: peer.pairedAt, networkPending: peer.networkPending }),
+  listPeers: () => [{ fingerprint: OTHER.toUpperCase(), alias: 'Studio', role: 'member', kind: 'desktop', pairingId: 'peer-epoch', tlsCertificateFingerprint: 'peer-pin', publicKey: 'peer-key' }],
+}));
+state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-direction-pause-'));
+
+import {
+  AGENT_CALL_VERSION, captureControllerPublication, currentRemoteCaller, directionSyncPaused, forwardAgentCall, receiveAgentCall, receiveDirections, shareForAnswer,
+  startAgentCalls, syncDirectionsOutcome, syncDirectionsWith, waitingFor, _clearOutboxForTesting, type AgentCallTransport,
+} from './annex-agent-calls';
+import { createAnnexDeliveryStore } from './annex-delivery-store';
+import { getConnectionDirection, removeConnectionDirections, setConnectionLink, setConnectionTools } from './connection-grants-store';
+import type { McpToolResult } from './clubhouse-mcp/types';
+
+const CONNECTIONS = '/api/v1/network/connections';
+const AGENT_CALL = '/api/v1/network/agent-call';
+const ok = (text: string): McpToolResult => ({ content: [{ type: 'text', text }] });
+
+let posts: Array<{ machine: string; path: string; body: Record<string, unknown> }> = [];
+let connected = true;
+let connectedListener: ((machine: string) => void) | null = null;
+let respond: (urlPath: string, body: Record<string, unknown>) => { status: number; body: unknown };
+let describeHook: (id: string) => void = () => {};
+const ran: Array<{ tool: string; targetId: string }> = [];
+
+const transport: AgentCallTransport = {
+  connected: () => connected,
+  supportsDurableDelivery: async () => true,
+  supportsGroupCalls: async () => false,
+  supportsWakeGrants: async () => true,
+  post: async (machine, urlPath, body) => { posts.push({ machine, path: urlPath, body }); return respond(urlPath, body); },
+  machineName: () => 'Studio',
+  onConnected: (listener) => { connectedListener = listener; return () => { connectedListener = null; }; },
+};
+
+/** The receiver's answer as the route sends it; `marker` false is an older build's answer. */
+function answer(directions: unknown[], { marker = false, epoch = true } = {}) {
+  return { status: 200, body: { applied: 0, ...(marker && { directionsPaused: true }), directions, ...(epoch && { epoch: { sender: 'peer-epoch', receiver: 'self-epoch' } }) } };
+}
+const delivered = (body: Record<string, unknown>) => ({ status: 200, body: { result: ok('done there'), delivery: { callId: body.callId, state: 'delivered', receiptAt: new Date().toISOString() } } });
+
+/** A direction from an agent on the other computer to one here, as that computer sends it. */
+const AT = new Date().toISOString();
+function theirDirection(agentId = 'there', at = AT) {
+  return { from: { agentId, machine: OTHER, name: 'Far agent' }, to: { agentId: 'receiver', machine: SELF }, disabledTools: [], link: true, updatedAt: at };
+}
+
+const here = { agentId: 'here' };
+const there = { agentId: 'there', machineId: OTHER };
+const sentDirections = () => posts.filter((p) => p.path === CONNECTIONS).map((p) => p.body.directions);
+
+let stop: () => void = () => {};
+beforeEach(async () => {
+  for (const id of ['here', 'there', 'there-2', 'receiver', 'sender']) await removeConnectionDirections(id);
+  await _clearOutboxForTesting();
+  state.membership = true;
+  connected = true;
+  posts = [];
+  ran.length = 0;
+  describeHook = () => {};
+  respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([]) : delivered(body));
+  stop = startAgentCalls({
+    deliveryStore: createAnnexDeliveryStore(),
+    transport,
+    authorizeQueuedCall: async () => ({ allowed: true }),
+    runTool: async (tool, targetId) => { ran.push({ tool, targetId }); void currentRemoteCaller(); return ok('ran here'); },
+    describeLocalAgent: async (id) => { describeHook(id); return id === 'receiver' ? { name: 'Builder' } : id === 'here' ? { name: 'Helper', projectName: 'Atlas' } : undefined; },
+  });
+  // A saved direction from here to the other computer.
+  await setConnectionLink(here, there, true);
+  await setConnectionTools(here, there, []);
+  await vi.waitFor(() => expect(posts.some((p) => p.path === CONNECTIONS)).toBe(true));
+  // Joins the sync that saving started, so each test begins with none under way.
+  await syncDirectionsOutcome(OTHER);
+  posts = [];
+});
+afterEach(() => { stop(); vi.restoreAllMocks(); });
+
+describe('membership on: the exchange is as before', () => {
+  it('sends and applies directions, answers with its own, and calls that synced', async () => {
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()]) : delivered(body));
+    expect(await syncDirectionsOutcome(OTHER)).toBe('synced');
+    expect(sentDirections()[0]).toEqual([expect.objectContaining({ from: { agentId: 'here', machine: SELF, name: 'Helper' }, link: true })]);
+    expect(getConnectionDirection(there, { agentId: 'receiver' })?.link).toBeTruthy();
+    // Its own share now holds both: the one made here and the one it took.
+    expect(await shareForAnswer(OTHER)).toHaveLength(2);
+    expect(directionSyncPaused()).toBe(false);
+  });
+});
+
+describe('membership off', () => {
+  beforeEach(() => { state.membership = false; });
+
+  it('sends an empty list with the controller and epoch, applies none of the answer, and keeps saved directions', async () => {
+    const before = getConnectionDirection(here, there);
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()]) : delivered(body));
+    expect(await syncDirectionsOutcome(OTHER)).toBe('paused');
+    expect(await syncDirectionsWith(OTHER)).toBe(false);
+    const request = posts.find((p) => p.path === CONNECTIONS)!;
+    expect(request.body).toMatchObject({ v: AGENT_CALL_VERSION, directions: [] });
+    expect(getConnectionDirection(there, { agentId: 'receiver' })).toBeUndefined();
+    expect(getConnectionDirection(here, there)).toEqual(before);
+  });
+
+  it('receives a request without applying its directions, and answers with none', async () => {
+    const publication = captureControllerPublication(OTHER);
+    const result = await receiveDirections(OTHER, { v: AGENT_CALL_VERSION, directions: [theirDirection()] }, Date.now(), publication);
+    expect(result).toEqual({ applied: 0, directionsPaused: true });
+    expect(getConnectionDirection(there, { agentId: 'receiver' })).toBeUndefined();
+    expect(await shareForAnswer(OTHER)).toEqual([]);
+    expect(getConnectionDirection(here, there)?.link).toBeTruthy();
+  });
+
+  it('still refuses a malformed or re-paired request as before, not as paused', async () => {
+    expect(await receiveDirections(OTHER, { v: 999, directions: [] })).toMatchObject({ status: 400, error: 'invalid_connections' });
+    const stale = { epoch: { sender: 'someone-else', receiver: 'self-epoch' }, current: () => true } as unknown as ReturnType<typeof captureControllerPublication>;
+    expect(await receiveDirections(OTHER, { v: AGENT_CALL_VERSION, directions: [], epoch: { sender: 'x', receiver: 'y' } }, Date.now(), stale)).toMatchObject({ status: 403, error: 'pairing_changed' });
+  });
+
+  it('delivers what waited after an exchange that went through with directions paused', async () => {
+    connected = false;
+    await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'later' });
+    expect(waitingFor(OTHER)).toHaveLength(1);
+    connected = true;
+    posts = [];
+    connectedListener!(OTHER);
+    await vi.waitFor(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
+    expect(sentDirections()).toEqual([[]]);
+    await vi.waitFor(() => expect(waitingFor(OTHER)).toHaveLength(0));
+  });
+
+  it.each([
+    ['a server error', () => ({ status: 503, body: {} })],
+    ['a mismatched epoch', () => ({ status: 200, body: { directionsPaused: true, directions: [], epoch: { sender: 'other', receiver: 'self-epoch' } } })],
+  ])('keeps today\'s failure handling for %s: nothing waited is sent', async (_name, fail) => {
+    connected = false;
+    await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'later' });
+    connected = true;
+    posts = [];
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? fail() : delivered(body));
+    // Today's failure path: what waited is kept and a retry is scheduled (a minute later).
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    connectedListener!(OTHER);
+    await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms === 60_000)).toBe(true));
+    expect(await syncDirectionsOutcome(OTHER)).toBe('failed');
+    expect(posts.some((p) => p.path === AGENT_CALL)).toBe(false);
+    expect(waitingFor(OTHER)).toHaveLength(1);
+  });
+
+  it('keeps an unrelated paired API working: a call from the other computer runs here', async () => {
+    await setConnectionLink({ agentId: 'sender', machineId: OTHER }, { agentId: 'receiver' }, true);
+    const result = await receiveAgentCall(OTHER, { v: AGENT_CALL_VERSION, callId: 'c-off', from: { agentId: 'sender', name: 'Scout' }, to: 'receiver', tool: 'send_message', args: { message: 'hi' } }, Date.now());
+    expect(result).toMatchObject({ result: ok('ran here') });
+    expect(ran).toEqual([{ tool: 'send_message', targetId: 'receiver' }]);
+  });
+});
+
+describe('older and newer computers together', () => {
+  it('this one on, talking to an older one: its ordinary answer is applied, as before, and what waited goes', async () => {
+    connected = false;
+    await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'later' });
+    connected = true;
+    posts = [];
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()]) : delivered(body));
+    connectedListener!(OTHER);
+    await vi.waitFor(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
+    expect(sentDirections()[0]).toHaveLength(1);
+    expect(getConnectionDirection(there, { agentId: 'receiver' })?.link).toBeTruthy();
+    expect(await syncDirectionsOutcome(OTHER)).toBe('synced');
+  });
+
+  it('this one on, the other newer one off: its marked answer means paused, not synced; nothing is applied and what waited goes', async () => {
+    connected = false;
+    await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'later' });
+    connected = true;
+    posts = [];
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([], { marker: true }) : delivered(body));
+    connectedListener!(OTHER);
+    await vi.waitFor(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
+    expect(sentDirections()[0]).toHaveLength(1);
+    expect(await syncDirectionsOutcome(OTHER)).toBe('paused');
+    expect(await syncDirectionsWith(OTHER)).toBe(false);
+  });
+
+  it('an older one sending to this one while off: nothing applied here, and the answer gives it nothing to apply while it still flushes', async () => {
+    state.membership = false;
+    // What an older build sends: its directions and epoch; it knows no marker.
+    const publication = captureControllerPublication(OTHER);
+    const received = await receiveDirections(OTHER, { v: AGENT_CALL_VERSION, directions: [theirDirection(), theirDirection('there-2')], epoch: { sender: 'peer-epoch', receiver: 'self-epoch' } }, Date.now(), publication);
+    expect(received).toEqual({ applied: 0, directionsPaused: true });
+    expect(getConnectionDirection(there, { agentId: 'receiver' })).toBeUndefined();
+    // The answer as the route builds it from these results.
+    const paused = directionSyncPaused();
+    const body = { ...received, ...(paused && { directionsPaused: true }), directions: paused ? [] : await shareForAnswer(OTHER), epoch: publication.epoch };
+    expect(body.directions).toEqual([]);
+    // The older build's own rules for an answer: a 200 whose epoch mirrors the one it sent
+    // counts as got through (it then sends what waited); it applies only a non-empty list.
+    const sentEpoch = { sender: 'peer-epoch', receiver: 'self-epoch' };
+    const older = { gotThrough: body.epoch.sender === sentEpoch.receiver && body.epoch.receiver === sentEpoch.sender, applies: body.directions.length };
+    expect(older).toEqual({ gotThrough: true, applies: 0 });
+  });
+});
+
+describe('membership turned off while an exchange is under way', () => {
+  it('between building the request and sending it: an empty list goes', async () => {
+    describeHook = (id) => { if (id === 'here') state.membership = false; };
+    expect(await syncDirectionsOutcome(OTHER)).toBe('paused');
+    expect(sentDirections()).toEqual([[]]);
+  });
+
+  it('while the answer is on its way: it is not applied', async () => {
+    respond = (urlPath, body) => {
+      if (urlPath !== CONNECTIONS) return delivered(body);
+      state.membership = false;
+      return answer([theirDirection()]);
+    };
+    expect(await syncDirectionsOutcome(OTHER)).toBe('paused');
+    expect(sentDirections()[0]).toHaveLength(1);
+    expect(getConnectionDirection(there, { agentId: 'receiver' })).toBeUndefined();
+  });
+
+  it('between two writes of one request: the first stays, no later one is written', async () => {
+    // Turned off once the first is written, before the second is.
+    describeHook = (id) => { if (id === 'receiver' && getConnectionDirection(there, { agentId: 'receiver' })) state.membership = false; };
+    const result = await receiveDirections(OTHER, { v: AGENT_CALL_VERSION, directions: [theirDirection('there'), theirDirection('there-2')] }, Date.now(), captureControllerPublication(OTHER));
+    expect(result).toEqual({ applied: 1, directionsPaused: true });
+    expect(getConnectionDirection(there, { agentId: 'receiver' })?.link).toBeTruthy();
+    expect(getConnectionDirection({ agentId: 'there-2', machineId: OTHER }, { agentId: 'receiver' })).toBeUndefined();
+  });
+
+  it('back on: the next exchange sends and applies directions again', async () => {
+    state.membership = false;
+    expect(await syncDirectionsOutcome(OTHER)).toBe('paused');
+    state.membership = true;
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()]) : delivered(body));
+    expect(await syncDirectionsOutcome(OTHER)).toBe('synced');
+    expect(sentDirections().at(-1)).toEqual(expect.arrayContaining([expect.objectContaining({ from: { agentId: 'here', machine: SELF, name: 'Helper' } })]));
+    expect(getConnectionDirection(there, { agentId: 'receiver' })?.link).toBeTruthy();
+  });
+});
