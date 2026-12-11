@@ -880,3 +880,29 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
     expect((await service.retireForUser(review.id)).retirement?.phase).toBe('completed');
   });
 });
+
+// Last in this file: it fills the shared registry with import provenance.
+describe('repository import membership capacity (#4523)', () => {
+  it('counts only imports still in flight; every finished import keeps its provenance', async () => {
+    const at = (name: string) => path.join(temp.root, 'capacity', name);
+    const finished = Array.from({ length: 40 }, () => randomUUID());
+    for (const [i, id] of finished.entries()) await projectStore.reserveRepositoryImport(at(`finished-${i}`), id, 'dispatcher', () => false);
+    const live = new Set<string>();
+    for (let i = 0; i < 32; i++) {
+      const id = randomUUID();
+      live.add(id);
+      await projectStore.reserveRepositoryImport(at(`live-${i}`), id, 'dispatcher', (importId) => live.has(importId));
+    }
+    // A 33rd import in flight is refused; the finished ones never counted.
+    const extra = randomUUID();
+    live.add(extra);
+    await expect(projectStore.reserveRepositoryImport(at('extra'), extra, 'dispatcher', (importId) => live.has(importId)))
+      .rejects.toThrow(/membership is full/);
+    const stored = JSON.parse(fs.readFileSync(path.join(temp.base, 'projects.json'), 'utf8')) as { repositoryImports: Array<{ importId: string }> };
+    const ids = stored.repositoryImports.map((entry) => entry.importId);
+    expect(ids).toEqual(expect.arrayContaining(finished));
+    expect(ids).not.toContain(extra);
+    // The registry still loads with more than 32 entries.
+    await expect(projectStore.list()).resolves.toBeDefined();
+  });
+});

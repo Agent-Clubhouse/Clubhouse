@@ -157,9 +157,14 @@ The private app-owned `project-imports.json` ledger retains immutable plans and
 operation receipts. It is lifecycle history, **not settings** (classified in
 `settings-audit-inventory.test.ts`), not an audit or permission source. Schema
 corruption fails closed without replacing the file. The exact persisted UTF-8
-pretty-JSON encoding, including newline/escaping, is capped at 128 KiB, with up to
-32 plans and 32 receipts. Unused previews expire after ten minutes; receipts are
-not silently evicted. A full history refuses new imports. Only one import runs
+pretty-JSON encoding, including newline/escaping, is capped at 128 KiB. At most
+32 imports may be previewed or in progress at once; finished, failed and cancelled
+imports don't count toward that. Unused previews expire after ten minutes. A
+finished import keeps its receipt, which carries its own copy of the plan, and its
+registry provenance. When the ledger nears its byte cap, the oldest receipts whose
+retirement completed and that name no project are removed; their registry entry
+keeps the retirement id. No other receipt is removed, so a ledger full of other
+outcomes still refuses new imports. Only one import runs
 at a time; metadata output is capped at 1 MiB, remote checks at 30 seconds and
 each Git operation at ten minutes. Shallow download bounds history, not the
 repository's total byte size; there is no disk quota or repository-size promise.
@@ -275,6 +280,8 @@ project identities, and unreadable/ambiguous stores refuse the operation.
 Retirement writes a durable intent before releasing the matching registry claim.
 The original plan, receipt stage/reason/outcomes and history bounds are retained;
 the receipt also records the reviewed outcome and pending/completed retirement.
+A completed retirement's receipt is the only kind removed to make room near the
+ledger's byte cap (see above); its registry entry still holds the retirement id.
 The registry retains the exact retirement id. A failed store commit is reconciled
 by reviewing that same retirement again, including after restart. Recovery never
 replays checkout or registration. No Git process runs and no checkout content,

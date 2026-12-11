@@ -184,6 +184,11 @@ async function restorePreservedIcon(project: Project, selected?: string): Promis
 /** Thrown when a parsed registry does not have a shape we can safely accept. */
 class InvalidStoreError extends Error { readonly telemetryName = 'InvalidStoreError'; }
 
+/** In-flight repository imports reserved at once. Finished imports keep their provenance and don't count (#4523). */
+const REPOSITORY_IMPORT_LIVE_MAX = 32;
+/** A bound on the provenance kept for every import ever started, far above any real use. */
+const REPOSITORY_IMPORT_MEMBERSHIP_MAX = 4096;
+
 function isValidProject(entry: unknown): entry is Project {
   if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return false;
   const p = entry as Record<string, unknown>;
@@ -330,7 +335,7 @@ function migrate(raw: unknown): MigrateResult {
   const source = !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   if (source.ordinaryProjectIds !== undefined && (!Array.isArray(source.ordinaryProjectIds)
     || !source.ordinaryProjectIds.every((id) => typeof id === 'string'))) throw new InvalidStoreError('Invalid project registration membership');
-  if (source.repositoryImports !== undefined && (!Array.isArray(source.repositoryImports) || source.repositoryImports.length > 32
+  if (source.repositoryImports !== undefined && (!Array.isArray(source.repositoryImports) || source.repositoryImports.length > REPOSITORY_IMPORT_MEMBERSHIP_MAX
     || !source.repositoryImports.every((entry: unknown) => {
       if (!entry || typeof entry !== 'object') return false;
       const value = entry as Record<string, unknown>;
@@ -849,7 +854,11 @@ export async function projectImportMembership(project: Project): Promise<'ordina
 }
 
 /** Reserve provenance before checkout effects, including partial destinations registered later through Add project. */
-export async function reserveRepositoryImport(destination: string, importId: string, agentId: string): Promise<void> {
+export async function reserveRepositoryImport(
+  destination: string, importId: string, agentId: string,
+  /** Whether an import is still in flight, from the import ledger. Without it, every unretired entry counts. */
+  isLive: (importId: string) => boolean = () => true,
+): Promise<void> {
   await registryMutation(() => {
     const run = async () => {
       const state = await loadStore(true);
@@ -860,7 +869,10 @@ export async function reserveRepositoryImport(destination: string, importId: str
         if (existing.importId === importId && existing.agentId === agentId) return;
         throw new Error('This destination already belongs to a repository import. Inspect its existing outcome.');
       }
-      if (entries.length >= 32) throw new Error('Repository import membership is full. Existing import outcomes were preserved.');
+      if (entries.length >= REPOSITORY_IMPORT_MEMBERSHIP_MAX
+        || entries.filter((entry) => !entry.retiredBy && isLive(entry.importId)).length >= REPOSITORY_IMPORT_LIVE_MAX) {
+        throw new Error('Repository import membership is full. Existing import outcomes were preserved.');
+      }
       await writeStore({ ...state, repositoryImports: [...entries, { destination, importId, agentId }] });
     };
     return inRegistryQueue(run);

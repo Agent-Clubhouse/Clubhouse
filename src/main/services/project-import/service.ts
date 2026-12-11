@@ -10,7 +10,7 @@ import { getOriginUrl } from '../git-service';
 import { appLog } from '../log-service';
 import { createImportGit, type ImportGit } from './git';
 import { checkoutFingerprint, protectedRuntimeName } from './checkout';
-import { ImportStore, IMPORT_HISTORY_MAX } from './store';
+import { ImportStore, IMPORT_HISTORY_MAX, compactRetiredReceipts, isLiveReceipt } from './store';
 import {
   ACTIVE_PHASES, IMPORT_EFFECTS, ImportAgentReceiptError, ImportError, compareDirectoryIdentity, containsControlCharacters, directoryIdentity, matchesDirectoryIdentity, validateGithubUrl, validateImportBranch,
   type ImportInput, type ImportPlan, type ImportReceipt,
@@ -210,13 +210,16 @@ export class ProjectImportService {
       createdAt: now, expiresAt: now + PLAN_TTL_MS, effects: IMPORT_EFFECTS,
     };
     await this.deps.store.update((current) => {
-      current.plans = current.plans.filter((p) => p.expiresAt > now || current.receipts.some((r) => r.plan.id === p.id));
+      // A finished receipt keeps its own copy of its plan, so only unused previews and live imports' plans stay.
+      current.plans = current.plans.filter((p) => !current.receipts.some((r) => r.plan.id === p.id && !isLiveReceipt(r))
+        && (p.expiresAt > now || current.receipts.some((r) => r.plan.id === p.id)));
       const same = current.plans.find((p) => p.agentId === agentId && p.url === plan.url && p.destination === plan.destination
         && p.parentIdentity === plan.parentIdentity && p.branch === plan.branch && p.commit === plan.commit
         && p.defaultBranch === plan.defaultBranch && p.headCommit === plan.headCommit && p.expiresAt > now);
       if (same) { plan = same; return; }
-      if (current.plans.length >= IMPORT_HISTORY_MAX) throw new ImportError('history_limit', 'Too many import plans are retained. Nothing was cloned; let unused previews expire before trying again.');
+      if (current.plans.length >= IMPORT_HISTORY_MAX) throw new ImportError('history_limit', 'Too many imports are previewed or running at once. Nothing was cloned; wait for running imports to finish or unused previews to expire (10 minutes), then try again.');
       current.plans.push(plan);
+      compactRetiredReceipts(current);
     });
     return {
       status: 'ready' as const, plan,
@@ -276,13 +279,15 @@ export class ProjectImportService {
         id: randomUUID(), plan, phase: 'reserved', updatedAt: this.deps.now(), cloneCompleted: false,
         agentCreated: false, agentStarted: false,
       };
-      await this.deps.store.update((current) => {
+      const reserved = await this.deps.store.update((current) => {
         if (JSON.stringify(current.plans.find((p) => p.id === plan.id)) !== JSON.stringify(plan)) throw new ImportError('plan_changed', 'The reviewed plan changed before reservation. Preview and approve again.');
         if (current.receipts.some((r) => r.plan.destination === destination)) throw new ImportError('destination_reserved', 'This destination already has an import receipt. Inspect/reuse that import; no duplicate checkout was started.');
-        if (current.receipts.length >= IMPORT_HISTORY_MAX) throw new ImportError('history_limit', 'The bounded import history is full. Existing receipts and checkouts were preserved; no new checkout was started.');
+        if (current.receipts.filter(isLiveReceipt).length >= IMPORT_HISTORY_MAX) throw new ImportError('history_limit', 'Too many imports are in progress. Existing receipts and checkouts were preserved; no new checkout was started.');
         current.receipts.push(receipt);
+        compactRetiredReceipts(current);
       });
-      await this.deps.reserveMembership(destination, receipt.id, agentId);
+      const liveIds = new Set(reserved.receipts.filter(isLiveReceipt).map((r) => r.id));
+      await this.deps.reserveMembership(destination, receipt.id, agentId, (importId) => liveIds.has(importId));
       const controller = new AbortController();
       this.running.set(receipt.id, { controller, receipt });
       const assertCurrent = async () => { await this.assertPlanCurrent(plan); await decision.assertCurrent(); };
