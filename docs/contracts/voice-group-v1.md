@@ -810,3 +810,82 @@ At the primary, the coordinator ends the call when the person says goodbye.
   waiting is not asked here. A delegation still being screened (ruling 6)
   when the call ends is declined with the call, without a question. Approval
   cards stay where they are; ending the call answers none of them.
+
+## 21. Delta 12: a Dispatcher offers the floor (#5640 D2 hand-off)
+
+Additive, so `GROUP_CALL_CONTRACT_VERSION` stays 1. When a Dispatcher on a group call finishes a reply, it can offer the other participant the floor ("anything to add?"). If the offer is taken, the other participant's leg gets one fixed cue and is prompted to answer. Whether that answer is heard is decided by the floor, as for any turn.
+
+```ts
+// MCP tool (the Dispatcher's chat only): voice_offer_floor
+{ callId: string }                                         // exactly this key
+// Paired computer B → primary, on that leg session's existing event channel
+{ type: 'voice.group.offer'; sessionId: string; delegationId: string; voiceAt: number }
+// Primary → B
+// POST /api/v1/mobile/voice/session/{id}/group/cue
+{ callId: string, cueSeq: number /* integer ≥ 1 */, from: string /* ≤ 64 */ }   // exactly these keys
+→ 200 { applied: boolean }
+// Catalog, and the leg's group start body
+VoiceBrokerGroupAvailability.offerFloor?: true
+VoiceBrokerGroupStart.offerFloor?: true
+```
+
+- **When it's offered.** Only on a call where relay ("Hear each other", §18) is on with the same consented hosts. The call has exactly two participants, and both computers advertise `offerFloor`.
+  - The primary puts `offerFloor: true` in a leg's group start body only when that computer advertised it. An older computer refuses unknown group keys, so it never gets one.
+  - A computer turns the tool and the cue route on for a session only when that session's start body said so. Relay support alone turns on nothing.
+  - Azure legs never get relay, so they never get offers.
+- **Who can offer.** Only the Dispatcher's own chat agent can call the tool. It is in the `dispatcherChat` group, with grant `agent.message` on `self`. That grant only covers the Dispatcher acting on itself, so it doesn't decide which leg the offer comes from. The handler decides that:
+  - It accepts only when this computer has exactly one live voice session that is a group leg with this `callId`, has the offer turned on, and whose Dispatcher is the caller.
+  - Every other case gets the same refusal.
+  - The tool takes no agent, host, target or text.
+- **What an offer is tied to.**
+  - It is tied to one delegation `D`: the delegation behind the Dispatcher's active chat turn when the tool is called. The voice bridge already maps each delegation to its chat turn. If the turn belongs to none of this leg's live delegations (for example, the person typing), there is no offer.
+  - The primary's ruling-6 approval of `D` for that leg is the only thing an offer can use. It is stored once, with the call, the leg's epoch (which changes when the leg leaves or rejoins) and `personSeq` at approval. It can be used once.
+  - Before handing `D`'s final answer to its session, the leg's computer sends the offer, if one was made, once. For a paired computer, that is `voice.group.offer`. A tool call made after `D`'s final answer was handed over is refused.
+    - `voiceAt` is the number of the voice's transcript characters it has sent on that session so far.
+    - The primary compares `voiceAt` with its own count for that leg. If they differ, a transcript frame was lost or came out of order, and the offer is dropped.
+  - **The reply is pinned once.** The first reply of that leg that opens after the offer is recorded as `D`'s reply when it opens, before anything else is weighed. A reply already open when the offer arrives is not `D`'s.
+    - The offer applies only after that pinned reply drains.
+    - A reply that opens later, even for the same `D`, never takes the offer.
+    - If the answer is spoken inside a reply that was already open, nothing is pinned, and the offer lapses.
+  - Recording an offer, using it and pinning its reply each happen in one synchronous step at the primary.
+- **What drops an offer.** Any of these:
+  - a duplicate, because the approval was already used;
+  - the person's non-blank words since `D`'s approval (`personSeq` moved);
+  - a newer approved delegation on that leg;
+  - the leg leaving or rejoining, or the call ending;
+  - an event from a session that isn't that leg's;
+  - 30 s passing after `D`'s approval without the offer being applied.
+- **Applying it (primary, after the pinned reply drains, in one synchronous step).**
+  1. It checks again that:
+     - relay is still on with the same hosts;
+     - both legs are live;
+     - the target isn't muted;
+     - no Interrupt happened after the drain;
+     - no pick, unanswered name or Keep asking holds the floor elsewhere;
+     - the floor is free.
+  2. It reserves one unit of `GROUP_CALL_RELAY_BUDGET` (4, shared with relays). It also marks the approval used, which is the one offer per reply.
+  3. Before any speech, it marks the target as relayed-to for the current `personSeq`. The app then refuses the target leg's delegations until the person speaks again. The mark is state at the primary, so a delegation from a later reply is screened against it too.
+  4. It sets `addressedId` to the target as a new exchange, then sends the cue. For a paired computer the cue goes by the route; for this computer's own leg it goes as a session instruction.
+- **The person stays in control.** What the cued leg says is gated where audio and the floor are gated, like any turn.
+  - An offer's exchange is withdrawn by mute, by Interrupt, by the person's words and by a pick.
+  - A cued reply that starts after that doesn't hold the floor. It is not played, and it is stopped where the provider allows.
+  - Nothing claims to take back audio that already played.
+- **Failure.** If the cue can't be sent, or comes back `applied: false`, the budget unit and the approval stay spent. Nothing is retried, and the exchange is withdrawn.
+- **The budget** is reset only by the person's fresh words from the mic, as the scribe heard them (a D3-accepted echo tail included). Relayed text, cue text, the voices' own words and Dispatcher replies never reset it.
+- **The route.** It takes the same checks as `/group/relay`:
+  - the paired caller that owns that live session;
+  - the session is a group leg with this `callId`;
+  - the offer was turned on at the session's start.
+  - Anything else is `session_gone`, or `bad_request` for a malformed body.
+  - `cueSeq` must be above the last one this session took. The session keeps only that number, for its own lifetime. A repeated, older or out-of-order cue gets `applied: false`.
+  - The computer also refuses a cue while its leg is speaking.
+- **Who the routes accept.** `/group/relay` and `/group/cue` accept any paired device that owns the leg session, and the effect stays within that session. A desktop-only restriction would need a device kind owned by the server, which one-to-one pairings don't have today (#5726).
+- **The cue's words are fixed:** "<from> asked if you have anything to add. Answer briefly, or stay silent if you have nothing useful."
+  - `<from>` is the offering participant's label from the primary's snapshot.
+  - Both computers treat it as untrusted quoted data, like the relay's `from`: redacted, cut to 64 characters, folded to one line, with brackets stripped.
+  - Nothing else carries text.
+  - It is fenced as another participant's words, and it approves nothing.
+  - Approvals stay tap-only on group calls.
+- **Logs.** Only kinds and outcomes are logged (offered, dropped with a reason, applied or not), never words or labels.
+- **The phone** gets no new action. It sees the offer through `addressedId` and `audibleId`.
+- Design: docs/voice-group-turn-taking.md, D2 (hand-off).
