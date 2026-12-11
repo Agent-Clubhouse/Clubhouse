@@ -29,8 +29,8 @@ export const REMOTE_SIZE_REFUSED_MESSAGE = 'The remote computer refused this ter
 const SIZE_REFUSALS_MAX = 256;
 /**
  * Refusals already shown, once per remote terminal (null: a refusal naming no valid agent,
- * once per host). Forgotten when the host disconnects or the agent leaves its snapshot;
- * past the bound the oldest goes first, which can only show a notice again.
+ * once per host). Forgotten when the host disconnects, the agent leaves its snapshot or the
+ * shell closes; past the bound the oldest goes first, which can only show a notice again.
  */
 const sizeRefusals = new Map<string, { satelliteId: string; agentId: string | null }>();
 
@@ -52,11 +52,23 @@ function routeSizeRefusal(satelliteId: string, payload: unknown): boolean {
   return true;
 }
 
+/** A Canvas or plugin shell, by the ids this desktop gives them. Snapshots list agents, never shells. */
+const isShellSessionId = (id: string) => id.startsWith('canvas-widget-terminal:') || id.startsWith('plugin:');
+
+/** Forget a shell's shown refusal once the host says it exited or closed. */
+function forgetClosedShellRefusal(satelliteId: string, type: string, payload: unknown): void {
+  if ((type !== 'pty:exit' && type !== 'pty:close:ack') || !payload || typeof payload !== 'object') return;
+  const p = payload as Record<string, unknown>;
+  // An exit names an agent or a shell; a close ack, only a shell.
+  const id = type === 'pty:close:ack' ? p.sessionId : p.agentId;
+  if (typeof id === 'string' && (type === 'pty:close:ack' || isShellSessionId(id))) sizeRefusals.delete(JSON.stringify([satelliteId, id]));
+}
+
 /** Forget a host's shown refusals: all of them, or those of agents not in `present`. */
 function forgetSizeRefusals(satelliteId: string, present?: ReadonlySet<string>): void {
   for (const [key, entry] of sizeRefusals) {
     if (entry.satelliteId !== satelliteId) continue;
-    if (!present || (entry.agentId !== null && !present.has(entry.agentId))) sizeRefusals.delete(key);
+    if (!present || (entry.agentId !== null && !isShellSessionId(entry.agentId) && !present.has(entry.agentId))) sizeRefusals.delete(key);
   }
 }
 
@@ -996,6 +1008,7 @@ export function initAnnexClientListener(): () => void {
     const currentSatellite = useAnnexClientStore.getState().satellites.find((sat) => sat.id === satelliteId);
     if (currentSatellite && eventDomains[type]) comparisonFor(currentSatellite).uncertain |= eventDomains[type];
     journal.record(event);
+    forgetClosedShellRefusal(satelliteId, type, payload);
     if (type === 'snapshot') {
       const satellite = useAnnexClientStore.getState().satellites.find((s) => s.id === satelliteId);
       // A late frame cannot restore a removed host's catalog or permissions.

@@ -309,6 +309,22 @@ describe('plugin-api-annex', () => {
       expect(mockAnnexClient.ptyResize).toHaveBeenCalledWith('sat-1', 'session-1', 80, 24);
     });
 
+    it('ptyResize requests no more than the remote size limits (#5603)', async () => {
+      const api = createAnnexAPI(mockPluginContext);
+
+      await api.ptyResize('sat-1', 'session-1', 600, 600);
+
+      expect(mockAnnexClient.ptyResize).toHaveBeenCalledExactlyOnceWith('sat-1', 'session-1', 600, 416);
+    });
+
+    it('ptyResize requests nothing for a size that is not a whole, positive pair', async () => {
+      const api = createAnnexAPI(mockPluginContext);
+
+      await expect(api.ptyResize('sat-1', 'session-1', 80.5, 24)).resolves.toBeUndefined();
+
+      expect(mockAnnexClient.ptyResize).not.toHaveBeenCalled();
+    });
+
     it('ptyGetBuffer passthrough works', async () => {
       const api = createAnnexAPI(mockPluginContext);
       

@@ -1304,6 +1304,42 @@ describe('annexClientStore', () => {
       expect(notices()).toBe(4);
     });
 
+    const shells = ['canvas-widget-terminal:w1', 'plugin:terminal:shell-1'];
+    const refuseShells = () => { for (const id of shells) receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: id }) }); };
+
+    it('keeps a shell\'s notice across snapshots, which never list shells', () => {
+      refuseShells();
+      receive({ satelliteId: sat, type: 'snapshot', payload: {
+        protocolVersion: ANNEX_PROTOCOL_VERSION, agentRunStateVersion: 1,
+        projects: [{ id: 'p1', name: 'Synthetic', path: '/synthetic' }],
+        agents: { p1: [] }, quickAgents: {}, theme: {}, orchestrators: {}, pendingPermissions: [], lastSeq: 1,
+      } });
+      refuseShells();
+      expect(notices()).toBe(2);
+      changed([{ ...SATELLITE, state: 'disconnected' }]);
+      changed([SATELLITE]);
+      refuseShells();
+      expect(notices()).toBe(4);
+    });
+
+    it.each([
+      ['pty:exit', 'agentId'],
+      ['pty:close:ack', 'sessionId'],
+    ])('shows a shell\'s notice again after its %s, and only that shell\'s', (type, field) => {
+      refuseShells();
+      receive({ satelliteId: 'other-host', type, payload: { [field]: shells[1] } });
+      receive({ satelliteId: sat, type, payload: { [field]: shells[0] } });
+      refuseShells();
+      expect(notices()).toBe(3);
+    });
+
+    it('keeps an agent\'s notice when its process exits', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'pty:exit', payload: { agentId: 'a1', exitCode: 0 } });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      expect(notices()).toBe(1);
+    });
+
     it('holds at most 256 shown refusals, oldest first', () => {
       for (let i = 0; i < 300; i++) receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: `a${i}` }) });
       expect(notices()).toBe(300);
