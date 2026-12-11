@@ -17,11 +17,15 @@ const h = vi.hoisted(() => ({ provider: null as unknown }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-system', () => ({ resolveOrchestrator: vi.fn(async () => h.provider) }));
 vi.mock('./chat-idle-settings', () => ({ setAgentIdleSleep: vi.fn() }));
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({ PATH: process.env.PATH ?? '' })),
-  invalidateShellEnvironmentCache: vi.fn(),
-  buildCliSpawnEnv: vi.fn(() => ({})),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({ PATH: process.env.PATH ?? '' })),
+    invalidateShellEnvironmentCache: vi.fn(),
+    buildCliSpawnEnv: vi.fn(() => ({})),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 import { clearAgentConfigCache, createDurable, flushAllAgentConfigs, getDurableConfig } from './agent-config';
 import { copyIntoAgent, previewCopyIntoAgent, previewCopyIntoNewAgent } from './legacy-defaults';
