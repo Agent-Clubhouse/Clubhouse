@@ -482,7 +482,11 @@ describe('disclosure and limits', () => {
     live.create.mockResolvedValue(session);
     await expect(startVoiceSession(OFFER)).resolves.toMatchObject({ sessionId: 'live_1' });
     const { ends, off } = collectEnds();
-    advance(3 * 60 * 60_000);
+    // The person keeps talking, so the quiet end never comes.
+    for (let i = 0; i < 45; i++) {
+      advance(4 * 60_000);
+      session.hear(`still here ${i}`);
+    }
     expect(isVoiceSessionActive()).toBe(true);
     expect(ends).toEqual([]);
     off();
@@ -507,13 +511,17 @@ describe('disclosure and limits', () => {
 
   it('counts standby at its own rate and ends a call left in standby with idle', async () => {
     const standbyEndMs = VOICE_STANDBY_END_MINUTES * 60_000;
-    live.create.mockResolvedValue(fakeSession());
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
     await startVoiceSession(OFFER);
     const { ends, off } = collectEnds();
     advance(60_000);
+    // Words keep the 5-minute quiet end away, so this is standby's own end.
+    session.hear('one moment');
     setMode('standby');
     advance(standbyEndMs - 1_000);
     setMode('active');
+    session.hear('back again');
     setMode('standby');
     // Talking again starts standby over.
     advance(standbyEndMs - 1_000);
@@ -550,6 +558,76 @@ describe('disclosure and limits', () => {
     expect(clock.timers.filter((t) => t.live)).toHaveLength(0);
     advance(60 * 60_000);
     expect(clock.saved).toMatchObject({ activeSeconds: 90 });
+  });
+});
+
+describe('the quiet end: 5 minutes with no real activity, on every backend', () => {
+  const QUIET = VOICE_STANDBY_END_MINUTES * 60_000;
+  function collectEnds() {
+    const ends: Array<{ sessionId: string; reason: string }> = [];
+    const off = onVoiceSessionEnded((e) => ends.push(e));
+    return { ends, off };
+  }
+
+  describe.each([
+    ['a backend with standby (GPT-Live)', FAKE_VOICE_INFO],
+    ['a backend with no standby', { ...FAKE_VOICE_INFO, standbyAfterS: 0 }],
+  ])('on %s', (_label, info) => {
+    beforeEach(() => { _setVoiceBackendForTesting(fakeVoiceBackend(live.create, info)); });
+
+    it('ends at 5:00 on noise only: speech starts, blank words, usage and mode never reset it', async () => {
+      const session = fakeSession();
+      live.create.mockResolvedValue(session);
+      await startVoiceSession(OFFER);
+      const { ends, off } = collectEnds();
+      for (let i = 0; i < 4; i++) {
+        advance(60_000);
+        session.speechStarted();
+        session.hear('  ');
+        session.emit({ type: 'usage', seconds: 60 });
+        session.mode('active');
+      }
+      advance(QUIET - 4 * 60_000 - 1_000);
+      expect(ends).toEqual([]);
+      advance(1_000);
+      expect(ends).toEqual([{ sessionId: 'live_1', reason: 'idle' }]);
+      off();
+    });
+
+    it('counts the 5 minutes from the person\'s last words', async () => {
+      const session = fakeSession();
+      live.create.mockResolvedValue(session);
+      await startVoiceSession(OFFER);
+      const { ends, off } = collectEnds();
+      advance(4 * 60_000);
+      session.speechStarted();
+      session.hear('what is running?');
+      advance(QUIET - 1_000);
+      expect(ends).toEqual([]);
+      advance(1_000);
+      expect(ends).toEqual([{ sessionId: 'live_1', reason: 'idle' }]);
+      off();
+    });
+
+    it('counts a delegation and the Dispatcher\'s answer, but not its unprompted words', async () => {
+      const session = fakeSession();
+      live.create.mockResolvedValue(session);
+      await startVoiceSession(OFFER);
+      const { ends, off } = collectEnds();
+      advance(4 * 60_000);
+      session.delegate('d1');
+      advance(4 * 60_000);
+      session.say('The build finished.');
+      advance(4 * 60_000);
+      expect(ends).toEqual([]);
+      // A speech start with no words closes the answer: more words from the voice don't count.
+      session.speechStarted();
+      advance(30_000);
+      session.say('More news.');
+      advance(31_000);
+      expect(ends).toEqual([{ sessionId: 'live_1', reason: 'idle' }]);
+      off();
+    });
   });
 });
 
