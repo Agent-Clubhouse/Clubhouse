@@ -7,7 +7,7 @@ import { remoteManaged } from '../services/remote-managed';
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import type { ManagedPartContent, ManagedPartKind, ManagedPlainChoice, ManagedResult, ManagedTemplate, ManagedTemplateSettings, ProjectPartChoice } from '../../shared/managed-agents-types';
-import { dismissMigrationNotice, managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, isAgentWorking } from '../services/managed-agents';
+import { dismissMigrationNotice, managedAgents, previewPlain, switchPlain, restartManagedAgent, runningSnapshotFor, statusFor, statusBatchHeads, isAgentWorking } from '../services/managed-agents';
 import { applyManagedSettings, convertToManaged, createManagedAgent, previewConvert } from '../services/managed-agents/agents';
 import { withSwitchLock } from '../services/managed-agents/auto-migrate';
 import { previewManagedSetup } from '../services/managed-agents/delivery';
@@ -233,11 +233,15 @@ export function registerManagedAgentsHandlers(): void {
     (_e, id, next, targets) => result(async (): Promise<{ failed: Array<{ agentId: string; message: string }> }> => {
       const results = await s().pushTemplate(id, next, targets);
       const failed: Array<{ agentId: string; message: string }> = [];
+      const applied: Array<{ projectPath: string; agentId: string }> = [];
       for (const t of results) {
         if (t.failed) { failed.push({ agentId: t.agentId, message: t.failed }); continue; }
-        try { await applyManagedSettings(t.projectPath, t.agentId, t.settings); }
-        catch (err) { failed.push({ agentId: t.agentId, message: err instanceof Error ? err.message : String(err) }); }
+        try {
+          await applyManagedSettings(t.projectPath, t.agentId, t.settings);
+          if (Object.keys(t.settings).length > 0) applied.push({ projectPath: t.projectPath, agentId: t.agentId });
+        } catch (err) { failed.push({ agentId: t.agentId, message: err instanceof Error ? err.message : String(err) }); }
       }
+      await s().settleTemplatePush(id, applied);
       return { failed };
     }), IPC.MANAGED.PUSH_TEMPLATE,
   ));
@@ -262,12 +266,24 @@ export function registerManagedAgentsHandlers(): void {
     (_e, projectPath, agentId) => result(() => previewConvert(projectPath, agentId)), IPC.MANAGED.PREVIEW_CONVERT));
   ipcMain.handle(IPC.MANAGED.APPLY_SETTINGS, withHostValidatedArgs([stringArg(), idArg(), objectArg<ManagedTemplateSettings>()],
     (_e, projectPath, agentId, settings) => result(() => applyManagedSettings(projectPath, agentId, settings)), IPC.MANAGED.APPLY_SETTINGS));
+  const status = (projectPath: string, agentId: string, heads?: ReturnType<typeof statusBatchHeads>) => result(async () => {
+    const remote = await remoteManaged<Awaited<ReturnType<typeof statusFor>>>(agentId, 'status');
+    if (remote) return remoteValue(remote);
+    return heads ? statusFor(projectPath, agentId, heads) : statusFor(projectPath, agentId);
+  });
   ipcMain.handle(IPC.MANAGED.STATUS, withHostValidatedArgs([stringArg(), remoteIdArg()],
-    (_e, projectPath, agentId) => result(async () => {
-      const remote = await remoteManaged<Awaited<ReturnType<typeof statusFor>>>(agentId, 'status');
-      if (remote) return remoteValue(remote);
-      return statusFor(projectPath, agentId);
-    }), IPC.MANAGED.STATUS));
+    (_e, projectPath, agentId) => status(projectPath, agentId), IPC.MANAGED.STATUS));
+  // One call for a list of agents (#5445). Each answers for itself: one that fails doesn't fail the others.
+  ipcMain.handle(IPC.MANAGED.STATUS_BATCH, withHostValidatedArgs(
+    [arrayArg(objectArg<{ projectPath: string; agentId: string }>({ validate: (v) => {
+      stringArg()(v.projectPath, 'projectPath');
+      remoteIdArg()(v.agentId, 'agentId');
+    } }), { maxLength: 2000 })],
+    (_e, agents) => result(async () => {
+      const heads = statusBatchHeads();
+      return Promise.all(agents.map((a) => status(a.projectPath, a.agentId, heads)));
+    }), IPC.MANAGED.STATUS_BATCH,
+  ));
   ipcMain.handle(IPC.MANAGED.DISMISS_MIGRATION_NOTICE, withHostValidatedArgs([stringArg(), idArg()],
     (_e, projectPath, agentId) => result(() => dismissMigrationNotice(projectPath, agentId)), IPC.MANAGED.DISMISS_MIGRATION_NOTICE));
   ipcMain.handle(IPC.MANAGED.PROJECT_GIT_EXCLUDES, withHostValidatedArgs([stringArg()],

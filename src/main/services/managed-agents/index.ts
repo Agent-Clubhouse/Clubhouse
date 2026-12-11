@@ -49,6 +49,7 @@ import {
   type ResolvedSetupMetadata,
   type QuickManagedLaunch,
 } from './delivery';
+import { libraryHeadsOnce, resolveSetupForStatus, type LibraryHeads } from './status-memo';
 
 let service: ManagedAgentsService | null = null;
 
@@ -72,11 +73,11 @@ export function managedAgents(): ManagedAgentsService {
       state: createManagedStateStore(),
       listProjects: async () => (await projectStore.peekProjects()).map((p) => ({ id: p.id, path: p.path, name: p.displayName || p.name })),
       listAgents: (projectPath) => agentConfig.peekDurableConfigs(projectPath),
-      listProjectsChecked: async () => {
-        const { projects, readable } = await projectStore.peekProjectsChecked();
+      listProjectsChecked: async (options) => {
+        const { projects, readable } = await projectStore.peekProjectsChecked(options);
         return { projects: projects.map((p) => ({ path: p.path, name: p.displayName || p.name })), readable };
       },
-      listAgentsChecked: (projectPath) => agentConfig.peekDurableConfigsChecked(projectPath),
+      listAgentsChecked: (projectPath, options) => agentConfig.peekDurableConfigsChecked(projectPath, options),
       getAgent: (projectPath, agentId) => agentConfig.getDurableConfig(projectPath, agentId),
       setManagedSetup: (projectPath, agentId, setup, precondition) => precondition
         ? agentConfig.setManagedSetup(projectPath, agentId, setup, precondition)
@@ -215,9 +216,14 @@ export async function managedMcpServersFor(agent: DurableAgentConfig): Promise<R
   return mcpServersOf(await resolveManagedSetup(managedAgents(), agent.managed, agent));
 }
 
-export async function statusFor(projectPath: string, agentId: string): Promise<ManagedAgentStatus> {
+/** `libraryHeads` lets a batch read the library's index once (#5445). */
+export async function statusFor(projectPath: string, agentId: string, libraryHeads?: () => Promise<LibraryHeads>): Promise<ManagedAgentStatus> {
   const agent = await agentConfig.getDurableConfig(projectPath, agentId);
-  return statusForSnapshot(agent, agentId, (selected) => resolveManagedSetup(managedAgents(), selected.managed!, selected));
+  return statusForSnapshot(agent, agentId, (selected) => resolveSetupForStatus(managedAgents(), selected, libraryHeads));
+}
+
+export function statusBatchHeads(): () => Promise<LibraryHeads> {
+  return libraryHeadsOnce(managedAgents());
 }
 
 async function statusForSnapshot(agent: DurableAgentConfig | null, agentId: string, resolve: (selected: DurableAgentConfig) => Promise<ResolvedSetupMetadata>, receipts?: DisplayReceipt[]): Promise<ManagedAgentStatus> {

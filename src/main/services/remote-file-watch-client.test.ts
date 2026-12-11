@@ -60,9 +60,9 @@ it('cannot stop another window, and a late old loop cannot retire a replacement 
   response.resolve({ ...old, sequence: 1, state: 'closed', events: [] }); await Promise.resolve(); await Promise.resolve();
   expect(send).not.toHaveBeenCalled(); expect(request.mock.calls.filter(call => call[1] === 'GET')[1][5].aborted).toBe(false);
 });
-it.each(['404', 'malformed', 'escape'])('fails closed on %s with static error and no repeated admission', async kind => {
+it.each(['404', 'plain-text', 'malformed', 'escape'])('fails closed on %s with static error and no repeated admission', async kind => {
   const admitted = ticket(); request.mockImplementation(async (_h, method) => {
-    if (method === 'POST') { if (kind === '404') throw new Error('watch_not_supported'); return kind === 'malformed' ? {} : admitted; }
+    if (method === 'POST') { if (kind === '404') throw new RemoteWatchClientError('watch_not_supported'); if (kind === 'plain-text') throw new Error('watch_not_supported'); return kind === 'malformed' ? {} : admitted; }
     if (method === 'GET') return { ...admitted, sequence: 1, state: 'active', events: [{ type: 'modified', path: '../secret' }] };
     return {};
   });

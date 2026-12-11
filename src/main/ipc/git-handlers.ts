@@ -16,8 +16,9 @@ function deferInvocation<Result>(operation: () => Promise<Result> | Result): Pro
 }
 
 export function registerGitHandlers(): void {
+  // Only the profiled local UI reads coalesce; remote and effect reads stay independent.
   ipcMain.handle(IPC.GIT.INFO, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) => {
-    return deferInvocation(() => gitService.getGitInfo(dirPath));
+    return deferInvocation(() => gitService.getGitInfo(dirPath, undefined, true));
   }, IPC.GIT.INFO));
 
   ipcMain.handle(IPC.GIT.CHECKOUT, withHostValidatedArgs([stringArg(), stringArg()], (_event, dirPath: string, branch: string) => {
@@ -109,11 +110,11 @@ export function registerGitHandlers(): void {
   ipcMain.handle(IPC.GIT.DIFF_NUMSTAT, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true, maxLength: 256 })],
     async (_event, dirPath: string, base?: string) => {
-      return deferInvocation(() => gitService.getDiffNumstat(dirPath, base));
+      return deferInvocation(() => gitService.getDiffNumstat(dirPath, base, undefined, true));
     }, IPC.GIT.DIFF_NUMSTAT,
   ));
   ipcMain.handle(IPC.GIT.BRANCH_CHANGES, withHostValidatedArgs([stringArg(), stringArg({ optional: true, maxLength: 256 }), booleanArg({ optional: true })], async (_event, dirPath: string, base?: string, counts?: boolean) => {
-    return deferInvocation(() => gitService.getBranchChanges(dirPath, base, !!counts));
+    return deferInvocation(() => gitService.getBranchChanges(dirPath, base, !!counts, undefined, true));
   }, IPC.GIT.BRANCH_CHANGES));
 
   ipcMain.handle(IPC.GIT.BRANCH_LOG, withHostValidatedArgs([stringArg(), stringArg({ optional: true, maxLength: 256 })], async (_event, dirPath: string, base?: string) => {
@@ -138,7 +139,7 @@ export function registerGitHandlers(): void {
   }, IPC.GIT.OPEN_PULL_REQUEST));
 
   ipcMain.handle(IPC.GIT.GITHUB_REPO, withHostValidatedArgs([stringArg()], async (_event, dirPath: string) => {
-    return deferInvocation(() => gitService.getGithubRepo(dirPath));
+    return deferInvocation(() => gitService.getGithubRepo(dirPath, true));
   }, IPC.GIT.GITHUB_REPO));
 
   // The service validates repo, kind and id before anything reaches gh.

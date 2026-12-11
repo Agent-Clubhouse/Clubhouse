@@ -38,7 +38,7 @@ import { applyLaunchWrapper, validateWrapperConfig } from '../orchestrators/shar
 import type { DurableAgentConfig, LaunchWrapperConfig, FreeAgentPermissionMode, QuickTemplateChoice } from '../../shared/types';
 import type { AgentRuntime, RoutedMessagePart } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
-import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR } from './agent-registry';
+import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR, type LaunchAccess } from './agent-registry';
 import { assertGroupWakeRegistrationFence, registerGroupWake } from './group-wake-registration';
 import { waitReady as waitMcpBridgeReady, getCurrentAgentConnection } from './clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
@@ -56,6 +56,7 @@ import { resolveHelperLaunchSettings, syncOrchestrationGate } from './orchestrat
 import { findParent } from './helper-index';
 import { isHelperSpawning } from './helper-activity';
 import {
+  effectiveHelperRequestedAccess,
   isLowerAccess,
   launchAccessFor,
   providerAccessLevel,
@@ -73,6 +74,7 @@ function lowerAccess(a: AccessLevel, b: AccessLevel): AccessLevel {
   return ACCESS_LEVELS.indexOf(a) <= ACCESS_LEVELS.indexOf(b) ? a : b;
 }
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { waitForShellEnvironment } from '../util/shell';
 import { publishAppEvent } from './app-event-bus';
 import { beginQuickAgentRun, finishQuickAgentRun, noteQuickAgentStop, noteQuickAgentRuntime, type QuickAgentRun } from './quick-agent-events';
 import type { QuickAgentOwner } from '../../shared/types';
@@ -85,6 +87,7 @@ import { removedProfileStateDirs } from './provider-profiles-removed';
 import { noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './agent-runtime/sleep-reason';
 import { broadcastAgentExit, onAgentExit } from './agent-exit-broadcast';
 import { noteAgentStarting, noteAgentAwake, noteAgentWakeFailed } from './agent-display-state';
+import { forgetLastSleepReason } from './agent-runtime/last-sleep-reason';
 import { sessionCaptureFor, trackSessionCapture, noteSessionCaptureFailure, noteSessionCaptureOutcome } from './session-capture-barrier';
 import { assertLaunchesOpen } from './launch-gate';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -181,6 +184,8 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   beforeInput?: () => void;
   /** Told where the start ended up and whether it resumed, once the runtime has started (#4619). */
   onOutcome?: (outcome: SpawnOutcome) => void;
+  /** Main-only: receives this exact launch attempt's resolved access, independent of SpawnOutcome (#5260). */
+  onLaunchAccess?: (launchAccess: LaunchAccess) => void;
   /** Main-only: marks a safe-point Auto failover wake so saved CLI model/effort/context are not bled across providers (#4766). */
   autoFailoverSwitch?: boolean;
   /** Main-only: marks that helper Auto wake re-routing already ran for this launch (e.g. from start_helper or wake_helper). */
@@ -262,6 +267,18 @@ export function getRunningAgentIds(agentIds: string[]): string[] {
 /** Spawns in progress; shutdown lets them settle before stopping runtimes (#2053). */
 const inflightSpawns = new Map<Promise<void>, string>();
 
+/** One start per agent (#3879): what a second start for it while this one runs shares. */
+const startsByAgent = new Map<string, Promise<void>>();
+
+/**
+ * A start that brings its own work or checks (a mission, a resume, a fence, a
+ * callback) needs a start of its own, so it can't share one already running.
+ */
+function needsOwnStart(params: SpawnAgentParams): boolean {
+  return !!(params.mission || params.strictResume || params.beforeCreate || params.beforeInput
+    || params.onRuntimeCreated || params.onOutcome || params.onLaunchAccess || params.groupWakeRegistration);
+}
+
 /** Includes launch preflights, before a runtime or registry entry exists. */
 export function isAgentStarting(agentId: string): boolean {
   return [...inflightSpawns.values()].includes(agentId);
@@ -320,8 +337,8 @@ async function capHelperLaunch(
     const parent = await findParent(projectPath, helper);
     if (!parent) throw new Error('Orchestrator not found');
     const resolved = await resolveHelperLaunchSettings(parent.projectPath, helper.parentAgentId, { helperProvider: providerId });
-    cap = rankHelperLaunch(resolved, helper.requestedAccess, providerId);
-    // The five-level ceiling (#3000): the orchestrator's live level, lowered to what start_helper asked.
+    cap = rankHelperLaunch(resolved, effectiveHelperRequestedAccess(helper), providerId);
+    // The five-level ceiling (#3000): the orchestrator's live level, lowered to the helper's effective access ceiling (#5260).
     ceilingAccess = cap.access;
   } catch (err) {
     // telemetry-exempt: fails safe to standard and is logged; the spawn goes on.
@@ -361,6 +378,8 @@ export function spawnAccess(
 /** The agent is up: tell windows, and the app event bus (#2950). */
 function announceAwake(agentId: string): void {
   noteAgentAwake(agentId);
+  // Awake: an earlier sleep's reason no longer says why it isn't running (#5506).
+  forgetLastSleepReason(agentId);
   broadcastToAllWindows(IPC.AGENT.AGENT_AWOKE, agentId);
   publishAppEvent({ type: 'agent.awake', agentId });
 }
@@ -369,6 +388,7 @@ function announceAwake(agentId: string): void {
 export const RESUME_BLOCKED_NOTICE = "That session kept failing every turn, so it isn't resumed. A new session started instead.";
 
 export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
+  const ownStart = needsOwnStart(params);
   const remote = captureRemoteManagementAuthority();
   if (remote) {
     remote();
@@ -378,12 +398,22 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
   assertGroupWakeRegistrationFence(params.groupWakeRegistration);
   // Quit and update close this before stopping runtimes (#2053).
   assertLaunchesOpen();
+  const underway = startsByAgent.get(params.agentId);
+  if (underway) {
+    if (ownStart) throw tagError(new Error('This agent is already starting. Try again once it is running.'), 'preflight_failed');
+    return underway;
+  }
   retireProviderAttempt(params.agentId);
   let quickRun: ReturnType<typeof beginQuickAgentRun> | undefined;
   // Register before calling preflight: even its synchronous callbacks may drain.
   let complete!: () => void; let fail!: (error: unknown) => void;
   const spawn = new Promise<void>((resolve, reject) => { complete = resolve; fail = reject; });
   inflightSpawns.set(spawn, params.agentId);
+  let shareOk!: () => void; let shareFail!: (error: unknown) => void;
+  const shared = new Promise<void>((resolve, reject) => { shareOk = resolve; shareFail = reject; });
+  shared.catch(() => {}); // telemetry-exempt: the leader's own await reports the error
+  startsByAgent.set(params.agentId, shared);
+  let failure: { error: unknown } | undefined;
   const launch = async () => {
     if (params.kind === 'durable' && !managedProviderPlatformCapability().supported) {
       let config: DurableAgentConfig | null;
@@ -409,12 +439,15 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
   try {
     await spawn;
   } catch (error) {
+    failure = { error };
     if (!isAgentRunning(params.agentId)) noteAgentWakeFailed(params.agentId, error);
     if (quickRun) finishQuickAgentRun(quickRun, 'failed');
     throw error;
   } finally {
     inflightSpawns.delete(spawn);
+    if (startsByAgent.get(params.agentId) === shared) startsByAgent.delete(params.agentId);
     if (isAgentRunning(params.agentId) && !isAgentStarting(params.agentId)) publishAgentInputReady(params.agentId);
+    if (failure) shareFail(failure.error); else shareOk();
   }
 }
 
@@ -524,6 +557,13 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
   // Why a requested resume became a new session, for the caller (#4619).
   let freshReason: FreshStartReason | undefined;
   const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: { resumed?: boolean; terminalFallback?: string; notStarted?: SpawnOutcome['notStarted']; failure?: string } = {}) => {
+    const launchAccess: LaunchAccess | undefined = runtime !== 'not_started' && params.freeAgentMode !== undefined
+      ? {
+          freeAgentMode: params.freeAgentMode,
+          ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
+          ...(params.access !== undefined && { access: params.access }),
+        }
+      : undefined;
     try {
       inParams.onOutcome?.({
         runtime,
@@ -534,8 +574,17 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         ...(extra.failure && { failure: extra.failure }),
       });
     } catch { /* telemetry-exempt: a report callback never affects the started runtime. */ }
+    if (launchAccess) {
+      try {
+        inParams.onLaunchAccess?.(launchAccess);
+      } catch { /* telemetry-exempt: a launch-access callback never affects the started runtime. */ }
+    }
   };
   assertDispatcherCanStart(params);
+  // Early in startup the shell environment may still be loading. Wait here,
+  // ahead of the CLI lookups that would block on their own read (#1638).
+  const envLoading = waitForShellEnvironment();
+  if (envLoading) await envLoading;
   // An agent still being created has no worktree yet, and a failed one never
   // will (#2226): refuse before anything touches its folder.
   // Read once here; the managed delivery step below uses the same read.
@@ -761,6 +810,9 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       withErrorType('orchestrator_unknown', () => resolveOrchestrator(params.projectPath, params.orchestrator)),
     );
     facts.orchestrator = provider.id;
+    if (provider.id === 'antigravity-cli' && orchestratorSettings.isAntigravityHeldOff()) {
+      throw tagError(new Error('Antigravity CLI is off. Turn it on in Settings > Agents & CLIs to start this agent.'), 'preflight_failed');
+    }
     if (assertReadOnlyManaged && provider.id !== firstConfig?.providerTransition?.provider) throw new MobileControlError('managed_transition_stale');
     if (!params.orchestrator) {
       // An agent with no CLI of its own runs on its project's "Agents run on" (#2975).
@@ -1899,6 +1951,8 @@ export interface KillAgentOptions {
   exitCommand?: string;
   /** For an agent_tool kill: the name of the agent that asked, shown as the sleep reason. */
   by?: string;
+  /** The exit sent to a terminal quick agent after its turn finished: the run ended, nobody stopped it (#4447). */
+  quickAutoExit?: boolean;
   /** Main-only, synchronous authorization fence before any stop and after asynchronous preparation. */
   beforeStop?: () => void;
 }
@@ -1917,7 +1971,8 @@ export async function killAgent(
   noteKillRequest(agentId, { trigger, ...(opts.by ? { by: opts.by } : {}) });
   // Headless finalization knows whether the process had already exited when
   // stop was requested. Do not turn a completed run with held pipes into a cancellation.
-  if (agentRegistry.get(agentId)?.runtime !== 'headless' && !headlessManager.isHeadless(agentId)) noteQuickAgentStop(agentId);
+  // Nor is the exit sent after a finished turn a person's stop (#4447).
+  if (!opts.quickAutoExit && agentRegistry.get(agentId)?.runtime !== 'headless' && !headlessManager.isHeadless(agentId)) noteQuickAgentStop(agentId);
   try {
     // A chat start in progress is cancelled (and its runtime stopped) here.
     if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure })) return;

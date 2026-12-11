@@ -3,6 +3,7 @@ import type { RemoteAgentChanges, RemoteChangesQuery } from '../../shared/remote
 import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES } from '../../shared/remote-agent-changes';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { resolveAgentConfigTarget } from './agent-config-reader';
+import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 import { agentRegistry } from './agent-registry';
 import { getAgentRuntime } from './agent-runtime';
 import { isAgentRunning } from './agent-system';
@@ -147,7 +148,7 @@ export async function readRemoteAgentChanges(agentId: string, query: RemoteChang
     return { status: 200, body: result };
   } catch (error) {
     if (!authorized()) return refused();
-    return error instanceof Error && error.message === 'No registered agent matches that reference.' ? { status: 404, body: { error: 'agent_not_found' } }
+    return error instanceof AgentConfigTargetNotFoundError ? { status: 404, body: { error: 'agent_not_found' } }
       : { status: 500, body: { error: 'changes_evidence_unreadable' } };
   } finally { inFlight.delete(agentId); }
 }

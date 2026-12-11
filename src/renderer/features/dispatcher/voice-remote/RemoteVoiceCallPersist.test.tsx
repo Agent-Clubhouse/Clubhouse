@@ -12,12 +12,10 @@
 import { webcrypto } from 'node:crypto';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DispatcherLeadState } from '../../../../shared/dispatcher-lead';
 import { VOICE_DISCLOSURE_VERSION, VOICE_DISPATCHER_FLAG, type VoiceMediaOffer } from '../../../../shared/voice';
 import type { RemoteVoiceEvent, RemoteVoiceEventNotice, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
-import { _resetLeadStoreForTesting, useLeadStore } from '../leadStore';
 import { useDispatcherStore } from '../dispatcherStore';
 import { RemoteDispatcherCall } from '../RemoteDispatcherCall';
 import { VoiceCallButton } from '../voice/VoiceCallButton';
@@ -33,11 +31,6 @@ import { resetRemoteVoiceCallStoreForTests, useRemoteVoiceCallStore } from './re
 vi.mock('../../../plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
 
 const MACHINE = 'MACMINI';
-const LEAD: DispatcherLeadState = {
-  available: true, canChoose: true, role: 'peer', following: false, tookBack: false, lead: null, choices: [],
-  confirmedBy: [], waitingOn: [], clearedFor: null, changedByName: null, changedAt: null,
-  leadLastSeen: null, outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null },
-} as unknown as DispatcherLeadState;
 
 function satellite({ needsPairing = false } = {}) {
   return {
@@ -112,9 +105,7 @@ beforeEach(() => {
     restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
     onEvent: (l: (n: RemoteVoiceEventNotice) => void) => { eventListeners.add(l); return () => { eventListeners.delete(l); }; },
   };
-  w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher, getLead: vi.fn(async () => LEAD) };
-  _resetLeadStoreForTesting();
-  useLeadStore.setState({ state: LEAD });
+  w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher };
   useAnnexClientStore.setState({ satellites: [satellite()] } as never);
   useDispatcherStore.setState({ project: { id: 'dispatcher', name: 'Dispatcher', path: '/tmp/d' } as never, state: { agentId: 'disp_local', chatAgentId: 'disp_local', config: { name: 'Local' } } as never });
   useAgentStore.setState({ agents: { disp_local: { id: 'disp_local', name: 'Local', projectId: 'dispatcher', kind: 'durable', status: 'running', color: 'cyan' } as never } });

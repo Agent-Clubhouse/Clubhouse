@@ -52,7 +52,7 @@ vi.mock('./app-event-sources', () => ({
 vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => 'chat', getDispatcherAgentId: () => 'controller', dispatcherDisplayName: () => 'Navi',
 }));
-vi.mock('./experimental-settings', () => ({ getSettings: () => ({ voiceDispatcher: true }) }));
+vi.mock('./experimental-settings', () => ({ getSettings: () => ({ voiceDispatcher: true, voiceSpokenApprovals: true }), isGraduatedFeatureOn: (key: string) => key === 'voiceDispatcher' }));
 
 import type { PermissionOption } from '../../shared/chat';
 import type { PendingPermissionRequest } from './agent-runtime/chat-runtime';

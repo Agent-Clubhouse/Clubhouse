@@ -55,3 +55,16 @@ it('refuses a deadline-expired write even before its queued timeout callback run
     expect(await request.background).toBe('');
   } finally { request.cancel(); now.mockRestore(); vi.useRealTimers(); }
 });
+
+it('asks the Dispatcher to name the computer the call is on, so any backend can say where it runs', async () => {
+  let asked = '';
+  const request = requestVoiceCallContext({ sendCallContextRequest: (text) => ({ cancel() {}, sent: (async () => {
+    asked = text;
+    return { kind: 'sent' as const };
+  })() }) });
+  await Promise.resolve();
+  await Promise.resolve();
+  request.cancel();
+  expect(asked).toContain('which computer this call is on');
+  expect(asked).toContain('Never include secrets');
+});

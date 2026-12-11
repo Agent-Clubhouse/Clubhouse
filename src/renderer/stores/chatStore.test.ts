@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ChatEvent, ChatEventDataMap, ChatEventType } from '../../shared/chat';
-import { COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
+import { COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES, publishDeliveryUnknown, type DurableCommit } from '../../shared/chat';
 import {
   createChatViewState,
   foldChatEvents,
@@ -662,6 +662,154 @@ describe('reduceChatEvent', () => {
         const s = fold([sessionStarted(ev), ...held('q1', 'q2'), ev('queue_removed', { messageIds: ['q1'] }), transition('removed', 'q1', ['q2'])]);
         expect(s.queued.map((q) => q.messageId)).toEqual(['q2']);
         expect(users(s)).toEqual([]);
+      });
+
+      describe('delivery_unknown (#5187)', () => {
+        const unknownWire = (id: string, left: string[] = []) =>
+          ev('queue_state', { queuedMessageIds: left, transition: { messageIds: [id], status: 'failed', reason: 'delivery_unknown' } });
+
+        it('is terminal: later queued, dispatching, delivered and failed for the id are ignored', () => {
+          let s = fold([sessionStarted(ev), ...held('q1', 'q2'), transition('dispatching', 'q1', ['q2']), transition('delivery_unknown', 'q1', ['q2'])]);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+          s = fold([
+            transition('queued', 'q1', ['q1', 'q2']),
+            transition('dispatching', 'q1', ['q2']),
+            transition('delivered', 'q1', ['q2']),
+            transition('failed', 'q1', ['q2']),
+            ev('turn_started', { trigger: 'prompt' }, { turnId: 't2' }),
+            ev('turn_ended', { stopReason: 'end_turn' }, { turnId: 't2' }),
+            ev('session_ended', { reason: 'process_exit' }),
+          ], s);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown'], ['q2', 'not_delivered']]);
+        });
+
+        it('takes a row still in the queue straight to unknown', () => {
+          const s = fold([sessionStarted(ev), ...held('q1', 'q2'), transition('delivery_unknown', 'q1', ['q2'])]);
+          expect(s.queued.map((q) => q.messageId)).toEqual(['q2']);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+        });
+
+        it('still lets removal and clearing through', () => {
+          const s = fold([
+            sessionStarted(ev), ...held('q1', 'q2'),
+            transition('delivery_unknown', 'q1', ['q2']),
+            ev('queue_state', { queuedMessageIds: [], transition: { messageIds: ['q1', 'q2'], status: 'removed' } }),
+          ]);
+          expect(s.queued).toEqual([]);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+        });
+
+        it('folds the older-peer wire form (failed + reason) as unknown, with the same fence', () => {
+          const s = fold([
+            sessionStarted(ev), ...held('q1'),
+            transition('dispatching', 'q1'),
+            unknownWire('q1'),
+            transition('delivered', 'q1'),
+            ev('turn_started', { trigger: 'prompt' }, { turnId: 't2' }),
+          ]);
+          expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+        });
+
+        it('an older peer that ignores the reason shows a plain failure: never delivered, never queued or sent again', () => {
+          // What a peer from before #5187 folds: the wire form without the reason it doesn't read.
+          const s = fold([
+            sessionStarted(ev), ...held('q1'),
+            transition('dispatching', 'q1'),
+            transition('failed', 'q1'),
+            ev('turn_started', { trigger: 'prompt' }, { turnId: 't2' }),
+            ev('turn_ended', { stopReason: 'end_turn' }, { turnId: 't2' }),
+          ]);
+          expect(s.queued).toEqual([]);
+          expect(users(s).map((u) => [u.messageId, u.sendState, u.turnId])).toEqual([['q1', 'not_delivered', undefined]]);
+        });
+
+        describe('durability (session end, upgrade, late events)', () => {
+          const unknownEv = (ids: string[], durable: boolean) =>
+            ev('queue_state', { queuedMessageIds: [], transition: { messageIds: ids, status: 'delivery_unknown', ...(!durable && { durable: false as const }) } });
+          const sendStates = (s: ChatViewState) => users(s).map((u) => [u.messageId, u.sendState, u.sendDurable]);
+          /** Runs the shared publish gate with `persist`, collecting what it publishes as events. */
+          const gate = (persist: () => Promise<DurableCommit>, startTimer?: (fire: () => void) => () => void) => {
+            const published: ChatEvent[] = [];
+            const result = publishDeliveryUnknown({
+              messageIds: ['q1'], persist,
+              publish: (durable) => { published.push(unknownEv(['q1'], durable)); },
+              startTimer: startTimer ?? (() => () => undefined),
+            });
+            return { published, result };
+          };
+          /** The row is dispatching when the writer finds delivery unknown; the gate runs, then the session ends. */
+          const sessionEndAfter = async (start: () => ReturnType<typeof gate>, settle: (run: ReturnType<typeof gate>) => Promise<unknown>) => {
+            const before = [sessionStarted(ev), ...held('q1', 'q2'), transition('dispatching', 'q1', ['q2'])];
+            const run = start();
+            await settle(run);
+            return { run, s: fold([...before, ...run.published, ev('session_ended', { reason: 'process_exit' })]) };
+          };
+
+          it('a failed persist, then session end: unknown and unsaved, never Not delivered', async () => {
+            const { run, s } = await sessionEndAfter(() => gate(() => Promise.reject(new Error('EIO'))), (r) => r.result);
+            expect((await run.result).state).toBe('failed');
+            expect(sendStates(s)).toEqual([['q1', 'delivery_unknown', false], ['q2', 'not_delivered', undefined]]);
+          });
+
+          it('a timed-out persist, then session end: unknown and unsaved, never Not delivered', async () => {
+            let fire!: () => void;
+            const { run, s } = await sessionEndAfter(
+              () => gate(() => new Promise<DurableCommit>(() => undefined), (f) => { fire = f; return () => undefined; }),
+              async (r) => { await vi.waitFor(() => expect(fire).toBeDefined()); fire(); return r.result; },
+            );
+            expect((await run.result).state).toBe('not_awaited');
+            expect(sendStates(s)[0]).toEqual(['q1', 'delivery_unknown', false]);
+          });
+
+          it('a persist still pending at session end: unknown and unsaved, never Not delivered', async () => {
+            // The non-durable unknown is published before the persist starts, so it is already out.
+            const { run, s } = await sessionEndAfter(() => gate(() => new Promise<DurableCommit>(() => undefined)), () => Promise.resolve());
+            expect(run.published).toHaveLength(1);
+            expect(sendStates(s)[0]).toEqual(['q1', 'delivery_unknown', false]);
+          });
+
+          it('a durable commit replaces the unsaved unknown; an unsaved one never replaces a durable one', () => {
+            let s = fold([sessionStarted(ev), ...held('q1'), transition('dispatching', 'q1'), unknownEv(['q1'], false)]);
+            expect(sendStates(s)).toEqual([['q1', 'delivery_unknown', false]]);
+            s = fold([unknownEv(['q1'], true)], s);
+            expect(sendStates(s)).toEqual([['q1', 'delivery_unknown', undefined]]);
+            s = fold([unknownEv(['q1'], false)], s);
+            expect(sendStates(s)).toEqual([['q1', 'delivery_unknown', undefined]]);
+          });
+
+          it('after a terminal unknown: a late ack, delivered and a second settle are all ignored', () => {
+            for (const durable of [true, false]) {
+              const terminal = fold([sessionStarted(ev), ...held('q1'), transition('dispatching', 'q1'), unknownEv(['q1'], durable)]);
+              const row = users(terminal)[0];
+              let s = terminal;
+              for (const late of [
+                transition('dispatching', 'q1'), // a late ack of the hand-over
+                transition('delivered', 'q1'),
+                transition('failed', 'q1'),
+                ev('queue_state', { queuedMessageIds: [], transition: { messageIds: ['q1'], status: 'failed', reason: 'delivery_unknown', durable: false } }),
+                ...(durable ? [unknownEv(['q1'], false)] : []), // a second, unsaved settle can't undo a durable one
+                ev('turn_started', { trigger: 'prompt' }, { turnId: 't9' }),
+                ev('session_ended', { reason: 'process_exit' }),
+              ]) {
+                s = fold([late], s);
+                expect(users(s)).toEqual([row]);
+              }
+              expect(users(s).some((u) => u.sendState === undefined || u.sendState === 'not_delivered')).toBe(false);
+            }
+          });
+        });
+
+        it('replays from a persisted transcript as terminal, in one fold or event by event', () => {
+          const transcript = [
+            sessionStarted(ev), ...held('q1'),
+            transition('dispatching', 'q1'),
+            transition('delivery_unknown', 'q1'),
+            transition('delivered', 'q1'),
+          ];
+          const whole = fold(transcript);
+          const stepped = transcript.reduce<ChatViewState | undefined>((acc, e) => fold([e], acc), undefined)!;
+          for (const s of [whole, stepped]) expect(users(s).map((u) => [u.messageId, u.sendState])).toEqual([['q1', 'delivery_unknown']]);
+        });
       });
 
       it('keeps a merged row whole through dispatching', () => {
@@ -1618,6 +1766,123 @@ describe('remote 404 eviction (#4722)', () => {
       }
     } finally {
       if (prevAnnex) (window as any).clubhouse.annexClient = prevAnnex;
+    }
+  });
+});
+
+describe('runtime and chatStore permission/question turn ownership alignment (#5261)', () => {
+  const questionItem = (s: ChatViewState | undefined, requestId: string) =>
+    s?.items.find((i): i is QuestionItem => i.kind === 'question' && i.requestId === requestId);
+
+  it('retires only prompts explicitly tagged with the ended turn in foldChatEvents, preserving other-turn and untagged prompts', () => {
+    const ev = makeEmitter();
+    const s = fold([
+      sessionStarted(ev),
+      ev('permission_request', { requestId: 'p-untagged', title: 'Untagged P', options: [] }),
+      ev('question', { requestId: 'q-untagged', questions: [{ id: 'u', prompt: 'Untagged Q?', allowFreeText: true }] }),
+      ev('turn_started', { trigger: 'prompt' }, { turnId: 't1' }),
+      ev('permission_request', { requestId: 'p-t1', title: 'T1 P', options: [] }, { turnId: 't1' }),
+      ev('question', { requestId: 'q-t1', questions: [{ id: 'a', prompt: 'T1 Q?', allowFreeText: true }] }, { turnId: 't1' }),
+      ev('permission_request', { requestId: 'p-t2', title: 'T2 P', options: [] }, { turnId: 't2' }),
+      ev('question', { requestId: 'q-t2', questions: [{ id: 'b', prompt: 'T2 Q?', allowFreeText: true }] }, { turnId: 't2' }),
+      ev('turn_ended', { stopReason: 'end_turn' }, { turnId: 't1' }),
+    ]);
+
+    expect(s.pendingPermissions.map((p) => p.requestId)).toEqual(['p-untagged', 'p-t2']);
+    expect(s.pendingQuestions.map((q) => q.requestId)).toEqual(['q-untagged', 'q-t2']);
+    expect(questionItem(s, 'q-t1')?.expired).toBe(true);
+    expect(questionItem(s, 'q-t2')?.expired).toBeUndefined();
+    expect(questionItem(s, 'q-untagged')?.expired).toBeUndefined();
+    expect(s.state).toBe('waiting_permission');
+  });
+
+  it('projects corresponding runtime-emitted events through useChatStore.agents so live UI and history fold agree on explicit, other-turn, subagent, escalated, and out-of-turn waits', () => {
+    const agentId = 'agent-align-5261';
+    const ev = makeEmitter(agentId);
+    const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+    const qFields = (id: string) => [{ id, prompt: `Ask ${id}?`, multiSelect: false, allowFreeText: true }];
+
+    useChatStore.getState().reset(agentId);
+    const applied: ChatEvent[] = [];
+    const emit = (event: ChatEvent) => {
+      applied.push(event);
+      useChatStore.getState().applyEvent(event);
+    };
+    const ui = () => useChatStore.getState().agents[agentId];
+
+    try {
+      // Exact event sequence emitted by ChatAgentRuntime for explicit, other-turn, escalated, subagent, and out-of-turn waits.
+      emit(sessionStarted(ev));
+      emit(ev('session_state', { state: 'idle' }));
+
+      // Out-of-turn waits arriving outside any turn (no turnId).
+      emit(ev('permission_request', { requestId: 'p-out', title: 'P out', toolName: 'synthetic_tool', options: opt }));
+      emit(ev('session_state', { state: 'waiting_permission' }));
+      emit(ev('question', { requestId: 'q-out', questions: qFields('out') }));
+      emit(ev('session_state', { state: 'waiting_input' }));
+
+      // Turn t1 (e.g. ACP/Antigravity or Codex provider-correlated turn).
+      emit(ev('turn_started', { trigger: 'prompt', nativeTurnId: 't1' }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'running' }));
+      // Explicit t1 permission & question (including an escalated t1 question retaining turnId: 't1').
+      emit(ev('permission_request', { requestId: 'p-t1', title: 'P t1', toolName: 'synthetic_tool', options: opt }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'waiting_permission' }));
+      emit(ev('question', { requestId: 'q-t1', questions: qFields('t1'), routedTo: { agentId: 'orch', name: 'Orch' } }, { turnId: 't1' }));
+      emit(ev('question', { requestId: 'q-t1', questions: qFields('t1') }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'waiting_input' }));
+      // Explicit other-turn waits (t2).
+      emit(ev('permission_request', { requestId: 'p-t2', title: 'P t2', toolName: 'synthetic_tool', options: opt }, { turnId: 't2' }));
+      emit(ev('question', { requestId: 'q-t2', questions: qFields('t2') }, { turnId: 't2' }));
+      // Untagged waits arriving during t1 (e.g. subagent or out-of-turn prompt without parent turnId).
+      emit(ev('permission_request', { requestId: 'p-in', title: 'P in', toolName: 'synthetic_tool', subagentId: 'sub-thread', options: opt }));
+      emit(ev('question', { requestId: 'q-in', questions: qFields('in'), subagentId: 'sub-thread' }));
+
+      // Turn t1 ends (cancelled or completed) -> runtime emits turn_ended(t1) + session_state('waiting_permission').
+      emit(ev('turn_ended', { stopReason: 'cancelled' }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'waiting_permission' }));
+
+      expect(ui()?.state).toBe('waiting_permission');
+      expect(ui()?.pendingPermissions.map((p) => ({ id: p.requestId, turnId: p.turnId }))).toEqual([
+        { id: 'p-out', turnId: undefined },
+        { id: 'p-t2', turnId: 't2' },
+        { id: 'p-in', turnId: undefined },
+      ]);
+      expect(ui()?.pendingQuestions.map((q) => ({ id: q.requestId, turnId: q.turnId }))).toEqual([
+        { id: 'q-out', turnId: undefined },
+        { id: 'q-t2', turnId: 't2' },
+        { id: 'q-in', turnId: undefined },
+      ]);
+      expect(questionItem(ui(), 'q-t1')?.expired).toBe(true);
+      expect(questionItem(ui(), 'q-t2')?.expired).toBeUndefined();
+      expect(questionItem(ui(), 'q-in')?.expired).toBeUndefined();
+      expect(questionItem(ui(), 'q-out')?.expired).toBeUndefined();
+
+      // Clear all retained permissions -> transitions to waiting_input.
+      emit(ev('permission_resolved', { requestId: 'p-out', optionId: 'allow', decision: 'allow', by: 'user' }));
+      emit(ev('permission_resolved', { requestId: 'p-t2', optionId: 'allow', decision: 'allow', by: 'user' }, { turnId: 't2' }));
+      emit(ev('permission_resolved', { requestId: 'p-in', optionId: 'allow', decision: 'allow', by: 'user' }));
+      emit(ev('session_state', { state: 'waiting_input' }));
+      expect(ui()?.state).toBe('waiting_input');
+      expect(ui()?.pendingPermissions).toEqual([]);
+
+      // Clear all retained questions -> transitions to idle.
+      emit(ev('question_resolved', { requestId: 'q-t2', answers: { t2: 'done' } }, { turnId: 't2' }));
+      emit(ev('question_resolved', { requestId: 'q-in', answers: { in: 'done' } }));
+      expect(ui()?.state).toBe('waiting_input');
+      emit(ev('question_resolved', { requestId: 'q-out', answers: { out: 'done' } }));
+      emit(ev('session_state', { state: 'idle' }));
+      expect(ui()?.state).toBe('idle');
+      expect(ui()?.pendingQuestions).toEqual([]);
+
+      // Replaying the exact same transcript history via foldChatEvents produces identical ownership and state.
+      const replayed = foldChatEvents(undefined, agentId, applied);
+      expect(replayed.state).toBe(ui()?.state);
+      expect(replayed.pendingPermissions).toEqual(ui()?.pendingPermissions);
+      expect(replayed.pendingQuestions).toEqual(ui()?.pendingQuestions);
+      expect(questionItem(replayed, 'q-t1')?.expired).toBe(true);
+      expect(questionItem(replayed, 'q-out')?.answers).toEqual({ out: 'done' });
+    } finally {
+      useChatStore.getState().reset(agentId);
     }
   });
 });

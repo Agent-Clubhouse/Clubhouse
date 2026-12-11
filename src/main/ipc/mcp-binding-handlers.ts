@@ -14,12 +14,8 @@ import { nativeWakeGrantReceiver } from '../services/annex-agent-wake-grants';
 
 import { parseAgentAddress } from '../../shared/agent-address';
 import { federationBindingSource, learnFederationController, localFederationController, watchFederation } from '../services/dispatcher-federation';
-import { learnLeadShare, leadShare, startDispatcherLead } from '../services/dispatcher-federation-lead';
 import { getDispatcherPresence, onDispatcherPresenceChanged, watchDispatcherPresence } from '../services/dispatcher-presence';
 import { watchPeerPages } from '../services/dispatcher/dispatcher-peer-pages';
-import { startLeadOutbox } from '../services/dispatcher-lead-outbox';
-import { forwardNewsToLead, newsDeliveryFailed, startFollowerNews } from '../services/dispatcher-follower-news';
-import { setChatForwarder } from '../services/dispatcher/dispatcher-channel';
 import { federationDirection } from '../services/dispatcher-federation-policy';
 import { auditChanged } from '../services/settings-audit';
 import { watchSessionQuota } from '../services/provider-quota';
@@ -78,7 +74,7 @@ import { groupProjectRemoteCreate } from '../services/group-project-remote-creat
 import * as annexEventBus from '../services/annex-event-bus';
 import { remoteGroupProjectGrantGate } from '../services/group-project-remote-grants';
 import { purgeGroupProjectViews } from '../services/group-project-delete-service';
-import { onMembershipChanged as onNetworkMembershipChanged } from '../services/annex-network-membership';
+import { onMembershipChanged as onNetworkMembershipChanged, removedDevices } from '../services/annex-network-membership';
 import { injectPtyMessage } from '../services/group-project-lifecycle';
 import { authorizeQueuedAnnexCall, isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
 import { nativeHeldMessageRecipient } from '../services/annex-held-recipient';
@@ -513,11 +509,8 @@ let stopProjectLinksNetwork: (() => void) | undefined;
 let stopLinkedProjectStateNetwork: (() => void) | undefined;
 let stopFederatedRequests: (() => void) | undefined;
 let stopWatchingFederation: (() => void) | null = null;
-let stopDispatcherLead: (() => void) | null = null;
 let stopWatchingDispatcherPresence: (() => void) | null = null;
 let stopWatchingPeerPages: (() => void) | null = null;
-let stopLeadOutbox: (() => void) | null = null;
-let stopFollowerNews: (() => void) | null = null;
 let stopWatchingMcpCallers: (() => void) | null = null;
 
 /**
@@ -570,63 +563,17 @@ export function restorePersistedBindings(): Promise<void> {
         if (peer.role === 'member' && peer.kind !== 'phone') void syncDirectionsWith(peer.fingerprint.toLowerCase());
       }
     }, (machine) => annexClient.canReachMachine(machine));
-    // A lead change goes to every connected computer member at once (#3351).
-    stopDispatcherLead = startDispatcherLead({
-      push: () => {
-        for (const peer of annexPeers.listPeers()) {
-          if (peer.role === 'member' && peer.kind !== 'phone') void syncDirectionsWith(peer.fingerprint.toLowerCase());
-        }
-      },
-      connected: (machine) => annexClient.canReachMachine(machine),
-    });
     startHandoffs();
     // Other computers' Dispatchers (#3349): one read-only snapshot, recomputed when its sources change.
     stopWatchingDispatcherPresence = watchDispatcherPresence((machine) => annexClient.canReachMachine(machine), (machine) => annexClient.lastConfirmedConnectivity(machine));
     // And its memory pages for them, keyed by machine-qualified address.
     stopWatchingPeerPages = watchPeerPages({ remotes: () => getDispatcherPresence().remotes, enabled: isDispatcherEnabled, onChanged: onDispatcherPresenceChanged });
-    // A follower's agent news goes to the lead's chat while it's reachable (#3352).
-    stopFollowerNews = startFollowerNews({
-      connected: (machine) => annexClient.canReachMachine(machine),
-      machineName: (machine) => annexClient.machineAlias(machine),
-    });
-    setChatForwarder(forwardNewsToLead);
-    // Messages typed while the lead was offline go when it's back (#3353).
-    stopLeadOutbox = startLeadOutbox({
-      connected: (machine) => annexClient.canReachMachine(machine),
-      dispatcherAgentId: (machine) => annexClient.machineDispatcherAgentId(machine),
-      chatSession: async (machine, agentId) => {
-        const key = annexClient.satelliteKeyFor(machine);
-        if (!key) return { sessionId: null, live: false };
-        const page = await annexClient.requestChatPage(key, agentId, { limit: 1 }) as { sessionId?: unknown; readOnly?: unknown } | null;
-        return { sessionId: typeof page?.sessionId === 'string' ? page.sessionId : null, live: page?.readOnly === false };
-      },
-      epoch: machine => annexClient.leadOutboxEpoch(annexClient.satelliteKeyFor(machine) ?? machine),
-      receipt: (machine, epoch, commandId) => annexClient.readLeadOutboxReceipt(annexClient.satelliteKeyFor(machine) ?? machine, epoch, commandId),
-      wake: (machine, agentId, message, commandId, epoch) => {
-        const key = annexClient.satelliteKeyFor(machine);
-        if (!key) return Promise.reject(new Error('Satellite not connected'));
-        return annexClient.sendLeadOutboxCommand(key, { type: 'agent.start', agentId, resume: true, message }, commandId, epoch);
-      },
-      send: (machine, command, commandId, epoch) => {
-        const key = annexClient.satelliteKeyFor(machine);
-        if (!key) return Promise.reject(new Error('Satellite not connected'));
-        return annexClient.sendLeadOutboxCommand(key, command, commandId, epoch);
-      },
-      // Its snapshot names the lead's Dispatcher, and comes just after the connection opens.
-      onConnected: (listener) => {
-        const offConnected = annexClient.onMachineReachable(listener);
-        const offSnapshot = annexClient.onSatelliteSnapshot(listener);
-        return () => { offConnected(); offSnapshot(); };
-      },
-    });
     startAgentCalls({
       ...(GROUP_AGENT_CALL_ACTIVATED && { groupReceiver: nativeGroupCallReceiver }),
       wakeReceiver: nativeWakeGrantReceiver,
       remoteDispatcher: federationReceiver,
       federation: {
         local: localFederationController, learn: learnFederationController,
-        // The network-wide lead (#3351) rides the same exchange.
-        extra: { local: leadShare, learn: learnLeadShare },
       },
       transport: {
         connected: (machine) => annexClient.canReachMachine(machine),
@@ -662,8 +609,7 @@ export function restorePersistedBindings(): Promise<void> {
         : isDispatcherChatAgentId(id) ? dispatcherDisplayName() : undefined,
       authorizeQueuedCall: authorizeQueuedAnnexCall,
       heldRecipient: nativeHeldMessageRecipient,
-      // News a follower queued for the lead and the lead didn't take shows here instead (#3352).
-      onDeliveryFailure: async (notice) => (await newsDeliveryFailed(notice)) || reportAnnexDeliveryFailure(notice),
+      onDeliveryFailure: reportAnnexDeliveryFailure,
     });
     stopFederatedRequests = startFederatedRequests();
     const replicaOptions: ReplicaNetworkOptions = {
@@ -677,7 +623,7 @@ export function restorePersistedBindings(): Promise<void> {
       pairing: (machine) => { const peer = annexPeers.getPeer(machine); return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId]); },
       onMembershipChanged: (listener) => onNetworkMembershipChanged(listener),
     };
-    stopProjectLinksNetwork = startProjectLinksNetwork(replicaOptions);
+    stopProjectLinksNetwork = startProjectLinksNetwork({ ...replicaOptions, removedComputers: () => removedDevices() });
     // Pin and Mark inactive of linked copies, on the same members and transport.
     stopLinkedProjectStateNetwork = startLinkedProjectStateNetwork(replicaOptions);
     // Network group projects (#3363): copies of other computers' group projects, and writes to their hosts.
@@ -755,19 +701,12 @@ export function _resetHandlersForTesting(): void {
   stopFederatedRequests?.();
   stopFederatedRequests = undefined;
   stopWatchingFederation = null;
-  stopDispatcherLead?.();
-  stopDispatcherLead = null;
   stopWatchingCardConnections?.();
   stopWatchingCardConnections = null;
   stopWatchingDispatcherPresence?.();
   stopWatchingDispatcherPresence = null;
   stopWatchingPeerPages?.();
   stopWatchingPeerPages = null;
-  stopLeadOutbox?.();
-  stopLeadOutbox = null;
-  stopFollowerNews?.();
-  stopFollowerNews = null;
-  setChatForwarder(null);
   stopWatchingHelperWires?.();
   stopWatchingHelperWires = null;
   stopWatchingOrchestratorConnections?.();

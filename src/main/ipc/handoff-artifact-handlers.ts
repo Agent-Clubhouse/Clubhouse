@@ -82,14 +82,29 @@ export function registerHandoffArtifactHandlers(): void {
     const { document, window, host } = await human(event as Electron.IpcMainInvokeEvent);
     let input: ReturnType<typeof parseArtifactSaveRequest>;
     try { input = parseArtifactSaveRequest(raw); } catch { return invalid(); }
-    if (input.action === 'decline') {
-      const declined = await host.decline(document, input.id);
-      try { document.current(); } catch { throw new HandoffArtifactError('outcome_unknown'); }
-      return { kind: 'declined', ...declined };
-    }
     if (input.action === 'cancel') { await host.cancelSave(document, input.id); document.current(); return { kind: 'cancellation-requested' }; }
-    if (input.action !== 'save') return invalid();
-    const saved = await host.save(document, input.id, {
+    if (input.action !== 'save' && input.action !== 'decline') return invalid();
+    // One answer per offer (#5167): this takes its Needs you request, or refuses while a device's answer is under way.
+    const { claimFileOfferOnThisComputer } = await import('../services/file-offer-requests');
+    const ended = claimFileOfferOnThisComputer(input.id);
+    try {
+      if (input.action === 'decline') {
+        const declined = await host.decline(document, input.id); ended({ state: 'declined' });
+        try { document.current(); } catch { throw new HandoffArtifactError('outcome_unknown'); }
+        return { kind: 'declined', ...declined };
+      }
+      const { savedAs, ...saved } = await saveOnThisComputer(document, window, host, input.id); ended({ state: 'received', savedAs });
+      try { document.current(); } catch { throw new HandoffArtifactError('outcome_unknown'); }
+      return { kind: 'saved', ...saved };
+    } catch (error) {
+      const failure = artifactFailure(error);
+      // A refused or cancelled answer settled nothing: Needs you asks again. Anything else is this answer's outcome.
+      ended(['cancelled', 'refused', 'busy'].includes(failure.code) ? { state: 'cancelled' } : { state: 'failed', reason: failure.code });
+      throw error;
+    } finally { ended({ state: 'cancelled' }); }
+  }), IPC.PROJECT.SAVE_HANDOFF_ARTIFACT));
+  const saveOnThisComputer = (document: ArtifactHumanDocument, window: Electron.BrowserWindow, host: ReturnType<typeof artifactHost>, id: string) =>
+    host.save(document, id, {
       chooseFolder: async () => {
         document.current(); const chosen = await dialog.showOpenDialog(window, { title: 'Choose where to save the offered file', properties: ['openDirectory', 'createDirectory'] }); document.current();
         if (chosen.canceled || chosen.filePaths.length === 0) return undefined;
@@ -100,9 +115,6 @@ export function registerHandoffArtifactHandlers(): void {
           message: `Replace “${name}”?`, detail: 'The existing file will be replaced by the verified offered bytes.', noLink: true }); document.current(); return answer.response === 1;
       },
     });
-    try { document.current(); } catch { throw new HandoffArtifactError('outcome_unknown'); }
-    return { kind: 'saved', ...saved };
-  }), IPC.PROJECT.SAVE_HANDOFF_ARTIFACT));
   ipcMain.handle(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, withHostSender((event, raw: unknown) => result<ArtifactPreviewValue>(async () => {
     const { document, host } = await human(event as Electron.IpcMainInvokeEvent), input = record(raw, ['id']);
     if (Object.keys(input).length !== 1 || !isArtifactId(input.id)) return invalid();

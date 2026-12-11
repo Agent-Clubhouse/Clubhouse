@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
 import { flushOwnerInbox, listPending, _setOwnerInboxDepsForTesting } from '../../helper-ownership/owner-inbox';
+import { rerouteOnWake } from '../../helper-ownership/reroute-wake-notes';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
@@ -16,6 +17,8 @@ import * as remoteProjectReads from '../../annex-agent-calls';
 import * as remoteSnapshots from './remote-snapshots';
 import { setDispatcherAgent as markDispatcher } from '../dispatcher-gate';
 import * as recipientGrantStore from '../../agent-grants-store';
+import { dropCallApprovalsFor } from '../../grant-requests';
+import { normalizeTemplateGrants } from '../../../../shared/agent-grant-changes';
 import { captureFederationInputs, prepareFederationInput, startFederationTurnTracking } from '../../dispatcher-federation-context';
 import { _setLocalWorkStoreForTesting, type LocalWorkFile } from '../../dispatcher-federation-local-work';
 import { publishFromHookEvent, forgetHookTurn } from '../../app-event-bus';
@@ -37,6 +40,8 @@ function memoryLocalWork(read: () => LocalWorkFile, write: (file: LocalWorkFile)
 // ── Mocks: no CLI, git or disk is touched ──────────────────────────────────
 
 const agents = new Map<string, DurableAgentConfig>();
+/** What the native agent cache holds for an orchestrator, for the start admission fence; unset reads as not loaded. */
+const cachedPeek = new Map<string, DurableAgentConfig>();
 /**
  * The project an agent's row is in, for agents in another project (#2515).
  * Reads and writes for those agents only find them at that path.
@@ -58,6 +63,7 @@ vi.mock('../../../telemetry/helper-usage', () => ({
 
 const mockCheckDurableCreation = vi.fn(async (_projectPath: string, _params: Record<string, unknown>) => {});
 vi.mock('../../agent-config', () => ({
+  peekCachedDurableConfig: (_project: string, id: string) => cachedPeek.get(id) ?? null,
   updateDurableConfig: vi.fn(async (_project: string, id: string, patch: object) => {
     const agent = agents.get(id);
     if (agent) agents.set(id, { ...agent, ...patch });
@@ -69,9 +75,29 @@ vi.mock('../../agent-config', () => ({
   }),
   getDurableConfig: vi.fn(async (projectPath: string, id: string) => (isAt(projectPath, id) ? agents.get(id) ?? null : null)),
   isSameProject: vi.fn(async (a: string, b: string) => path.resolve(a) === path.resolve(b)),
-  setHelperStartFields: vi.fn(async (projectPath: string, id: string, fields: { pendingTask?: string | null; requestedAccess?: string | null; reroute?: { orchestrator: string; model: string | null; effort: string | null; routing: unknown } }) => {
+  setHelperStartFields: vi.fn(async (projectPath: string, id: string, fields: {
+    pendingTask?: string | null;
+    requestedAccess?: string | null;
+    reroute?: { orchestrator: string; model: string | null; effort: string | null; routing: unknown };
+    guard?: {
+      parentAgentId?: string;
+      expectedPendingTask?: string | null;
+      match?: (agent: Readonly<DurableAgentConfig>) => boolean;
+    };
+  }) => {
     const agent = agents.get(id);
-    if (!agent || !isAt(projectPath, id)) return;
+    if (!agent || !isAt(projectPath, id)) return false;
+    if (fields.guard) {
+      if (fields.guard.parentAgentId !== undefined && (agent.parentAgentId !== fields.guard.parentAgentId || Boolean(agent.disposedAt))) {
+        return false;
+      }
+      if (fields.guard.expectedPendingTask !== undefined && (agent.pendingTask ?? null) !== fields.guard.expectedPendingTask) {
+        return false;
+      }
+      if (fields.guard.match && !fields.guard.match(agent)) {
+        return false;
+      }
+    }
     const next: Record<string, unknown> = { ...agent };
     for (const key of ['pendingTask', 'requestedAccess'] as const) {
       if (fields[key] === undefined) continue;
@@ -92,6 +118,7 @@ vi.mock('../../agent-config', () => ({
       }
     }
     agents.set(id, next as unknown as DurableAgentConfig);
+    return true;
   }),
 }));
 
@@ -221,11 +248,13 @@ const mockCheckLimit = vi.fn();
 const mockGetPolicy = vi.fn();
 const mockResolveLaunch = vi.fn();
 const mockCrossAllowed = vi.fn();
-vi.mock('../../orchestration-policy', () => ({
+vi.mock('../../orchestration-policy', async (original) => ({
   isCrossProjectAllowed: (...args: unknown[]) => mockCrossAllowed(...args),
   checkHelperLimitFor: (...args: unknown[]) => mockCheckLimit(...args),
   getOrchestrationPolicy: (...args: unknown[]) => mockGetPolicy(...args),
   resolveHelperLaunchSettings: (...args: unknown[]) => mockResolveLaunch(...args),
+  // The real per-agent policy lock, which setOrchestrationPolicy takes.
+  withAgentLock: (await original<typeof import('../../orchestration-policy')>()).withAgentLock,
 }));
 
 /** Model lists per provider id (#2569); a provider without one can't list models. */
@@ -290,6 +319,7 @@ import { CLUBHOUSE_MCP_PART_ID } from '../../../../shared/managed-agents-types';
 /** The orchestrator's live launch access, the ceiling the policy mock ranks against. */
 let live: AgentLaunchAccess;
 const setLiveAccess = (value: AgentLaunchAccess) => { live = value; };
+const getLiveAccess = () => live;
 
 const PROJECT = path.join(path.sep, 'tmp', 'project');
 /** Another registered project, in another repository (#2515). */
@@ -327,10 +357,17 @@ function parse(result: McpToolResult): Record<string, unknown> {
 }
 
 /** A creation the test finishes by hand. */
-function controllableCreation() {
+/**
+ * A mocked creation shaped like beginDurableCreation: `preflight` stands for
+ * its awaited reads and directories, then the writePrecondition is checked
+ * synchronously right before the first record is added.
+ */
+function controllableCreation(options: { preflight?: () => Promise<void> } = {}) {
   let finish!: (outcome: 'ready' | 'failed' | 'cancelled') => void;
   const done = new Promise<'ready' | 'failed' | 'cancelled'>((resolve) => { finish = resolve; });
-  mockStartDurableCreation.mockImplementation(async (projectPath: string, params: { name: string; folderName?: string; parentAgentId: string; parentProjectPath?: string }) => {
+  mockStartDurableCreation.mockImplementation(async (projectPath: string, params: { name: string; folderName?: string; parentAgentId: string; parentProjectPath?: string }, creation?: { writePrecondition?: { check(): void } }) => {
+    if (options.preflight) await options.preflight();
+    creation?.writePrecondition?.check();
     const folder = params.folderName ?? params.name;
     if (projectPath !== PROJECT) where.set(`helper_${params.name}`, projectPath);
     const config = addAgent({
@@ -375,6 +412,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   modelLists.clear();
   agents.clear();
+  cachedPeek.clear();
   where.clear();
   gitDirs.clear();
   projects.splice(0, projects.length,
@@ -399,7 +437,28 @@ beforeEach(() => {
   // The real ranking, against the orchestrator's live level in `live`.
   mockResolveLaunch.mockImplementation(async (_p: string, _o: string, options: { helperProvider?: string } = {}) =>
     resolveHelperAccess(live, 'same', options.helperProvider));
-  mockSpawnAgent.mockImplementation(async (params: { agentId: string }) => { running.add(params.agentId); });
+  mockSpawnAgent.mockImplementation(async (params: {
+    agentId: string;
+    resume?: boolean;
+    freeAgentMode?: boolean;
+    permissionMode?: 'auto' | 'skip-all';
+    access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access';
+    onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+    onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+  }) => {
+    running.add(params.agentId);
+    if (params.freeAgentMode !== undefined) {
+      params.onLaunchAccess?.({
+        freeAgentMode: params.freeAgentMode,
+        ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
+        ...(params.access !== undefined && { access: params.access }),
+      });
+    }
+    params.onOutcome?.({
+      runtime: 'chat',
+      resumed: !!params.resume,
+    });
+  });
   // With waitForExit, killAgent resolves once the process is gone.
   mockKillAgent.mockImplementation(async (id: string) => { running.delete(id); });
   mockGetGitInfo.mockResolvedValue({
@@ -1838,6 +1897,636 @@ describe('start_helper cli "auto" (#2671)', () => {
     expect(agents.get('helper_h')?.routing).toBeUndefined();
     expect(reservationSummary().held).toBe(0);
   });
+
+  it('preserves canonical saved Full access across Auto reroute to Antigravity and aligns launcher with wake receipt (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+      expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
+
+      // Synthetic pre-#5260 diverged state: person saved Full access while requestedAccess remained auto.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      });
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+      mockSpawnAgent.mockClear();
+      mockSpawnAgent.mockImplementationOnce(async (params: {
+        agentId: string;
+        resume?: boolean;
+        freeAgentMode?: boolean;
+        permissionMode?: 'auto' | 'skip-all';
+        access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access';
+        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+        onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+      }) => {
+        running.add(params.agentId);
+        const launchAccess = {
+          freeAgentMode: params.freeAgentMode === true,
+          permissionMode: params.permissionMode,
+          access: params.access,
+        };
+        agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+        agentRegistry.setLaunchCap(params.agentId, launchAccess);
+        params.onLaunchAccess?.(launchAccess);
+        params.onOutcome?.({ runtime: 'chat', resumed: !!params.resume });
+      });
+
+      const woke = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Resume on Antigravity' }));
+      expect(woke).toMatchObject({
+        helperId: 'helper_h',
+        status: 'running',
+        rerouted: true,
+        provider: 'antigravity-cli',
+        access: 'bypass',
+        accessLevel: 'full_access',
+        accessProvenance: 'launched',
+      });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        agentId: 'helper_h',
+        orchestrator: 'antigravity-cli',
+        access: 'full_access',
+        freeAgentMode: true,
+        permissionMode: 'skip-all',
+      }));
+    } finally { agyQuota = null; }
+  });
+
+  it('keeps pre-fix downgrade / creation clamp at Ask first on later Antigravity reroute and fails closed on malformed records (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'full_access' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+
+      // Saved ask + stale bypass (indistinguishable pre-fix human downgrade vs creation clamp): never silently restores full_access.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'ask',
+        freeAgentMode: false,
+        requestedAccess: 'bypass',
+      });
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+      mockSpawnAgent.mockClear();
+
+      const wokeDowngraded = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Downgraded helper' }));
+      expect(wokeDowngraded).toMatchObject({
+        rerouted: true,
+        provider: 'antigravity-cli',
+        access: 'standard',
+        accessLevel: 'ask',
+        accessProvenance: 'launched',
+      });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        orchestrator: 'antigravity-cli',
+        access: 'ask',
+        freeAgentMode: false,
+        permissionMode: 'auto',
+      }));
+
+      // Plan distinction stays Plan (not Ask first) and malformed records fail closed to Ask first.
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'plan',
+        freeAgentMode: false,
+        requestedAccess: 'bypass',
+      });
+      mockSpawnAgent.mockClear();
+      const wokePlan = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Plan helper' }));
+      expect(wokePlan).toMatchObject({ access: 'standard', accessLevel: 'plan', accessProvenance: 'launched' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({ access: 'plan', freeAgentMode: false }));
+
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'superadmin' as never,
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+      });
+      mockSpawnAgent.mockClear();
+      const wokeMalformed = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Malformed helper' }));
+      expect(wokeMalformed).toMatchObject({ access: 'standard', accessLevel: 'ask', accessProvenance: 'launched' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({ access: 'ask', freeAgentMode: false }));
+    } finally { agyQuota = null; }
+  });
+
+  it('preserves concurrent human Access edits across finishHelperStart and wake_helper, refuses deleted/unreadable configs, and reports honest exit-before-receipt provenance (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+
+    // 1. Concurrent human edit during worktree creation is NOT clobbered by finishHelperStart.
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      expect(agents.get('helper_h')?.requestedAccess).toBe('auto');
+      // Person edits Access to Plan while worktree creation is in flight.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'plan',
+        freeAgentMode: undefined,
+        requestedAccess: 'plan',
+      });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      expect(agents.get('helper_h')?.requestedAccess).toBe('plan');
+      expect(mockSpawnAgent).toHaveBeenLastCalledWith(expect.objectContaining({ access: 'plan', freeAgentMode: false }));
+
+      // 2. Concurrent human edit during wake_helper reroute probe aborts stale reroute and launches with edited Access.
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'auto',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      });
+      const { appLog } = await import('../../log-service');
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+      let enteredProbe!: () => void;
+      const probeEntered = new Promise<void>((resolve) => { enteredProbe = resolve; });
+      let releaseProbe!: () => void;
+      const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+      mockGetPolicy.mockImplementationOnce(async () => {
+        enteredProbe();
+        await probeGate;
+        return policy;
+      });
+      mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
+      const wakePromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Concurrent edit' });
+      await probeEntered;
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'plan',
+        freeAgentMode: undefined,
+        requestedAccess: 'plan',
+      });
+      releaseProbe();
+      const wokeConcurrent = parse(await wakePromise);
+      expect(wokeConcurrent.rerouted).toBeUndefined();
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
+      expect(wokeConcurrent).toMatchObject({ access: 'standard', accessLevel: 'plan', accessProvenance: 'launched' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({ access: 'plan', freeAgentMode: false }));
+
+      // 3. Helper deleted during wake_helper fails closed instead of falling back to stale snapshot.
+      running.delete('helper_h');
+      mockResolveLaunch.mockImplementationOnce(async (_p: string, _o: string, options: { helperProvider?: string } = {}) => {
+        agents.delete('helper_h');
+        return resolveHelperAccess(getLiveAccess(), 'same', options.helperProvider);
+      });
+      mockSpawnAgent.mockClear();
+      const deletedWake = await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'After delete' });
+      expect(deletedWake.isError).toBe(true);
+      expect(deletedWake.content[0].text).toContain('no longer available');
+      expect(mockSpawnAgent).not.toHaveBeenCalled();
+
+      // 4. Exit-before-receipt tests:
+      // (a) Helper exits immediately after spawnAgent reports clamped launchAccess via onLaunchAccess -> receipt stays exact.
+      addAgent({
+        id: 'helper_exit',
+        name: 'exit-helper',
+        parentAgentId: 'orch',
+        orchestrator: 'antigravity-cli',
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+        worktreePath: worktreeOf('exit-helper'),
+      });
+      mockSpawnAgent.mockImplementationOnce(async (params: {
+        agentId: string;
+        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+        onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+      }) => {
+        // Spawn clamped to Ask first, then process exited and untracked before wake_helper reads agentRegistry.
+        params.onLaunchAccess?.({ freeAgentMode: false, permissionMode: 'auto', access: 'ask' });
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+        agentRegistry.untrack(params.agentId);
+      });
+      const wokeExitedCaptured = parse(await callTool('orch', 'wake_helper', { helper: 'helper_exit' }));
+      expect(wokeExitedCaptured).toMatchObject({
+        access: 'standard',
+        accessLevel: 'ask',
+        accessProvenance: 'launched',
+      });
+
+      // (b) Helper exits before registry lookup without onLaunchAccess -> receipt marks unverified/unknown, never presenting pre-spawn estimate as actual.
+      mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
+        agentRegistry.untrack(params.agentId);
+      });
+      const wokeExitedUnverified = parse(await callTool('orch', 'wake_helper', { helper: 'helper_exit' }));
+      expect(wokeExitedUnverified).toMatchObject({
+        access: 'unknown',
+        accessProvenance: 'unverified',
+        estimatedAccess: 'bypass',
+      });
+    } finally { agyQuota = null; }
+  });
+
+  it('reports actual launcher access in wake_helper receipt, lowers unsupported Auto on Antigravity, and refuses incompatible retained sandbox (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+      expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
+
+      // Canonical Auto (unsupported on Antigravity) lowers safely to standard / Ask first.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'auto',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      });
+      const { appLog } = await import('../../log-service');
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+      mockSpawnAgent.mockClear();
+
+      const wokeAuto = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Auto reroute' }));
+      expect(wokeAuto).toMatchObject({ rerouted: true, provider: 'antigravity-cli', access: 'standard' });
+      // The CLI move is noted for the parent's prompt notice (#5235).
+      expect(rerouteOnWake('helper_h')).toMatchObject({ from: 'claude-code', to: 'antigravity-cli', decidedAt: agents.get('helper_h')?.routing?.decidedAt });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        orchestrator: 'antigravity-cli',
+        access: 'ask',
+        freeAgentMode: false,
+        permissionMode: 'auto',
+      }));
+
+      // If spawnAgent clamps the effective launch in this attempt's outcome, wake_helper reports the actual launcher level.
+      running.delete('helper_h');
+      agentRegistry.untrack('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+      });
+      mockSpawnAgent.mockClear();
+      mockSpawnAgent.mockImplementationOnce(async (params: {
+        agentId: string;
+        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+        onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+      }) => {
+        running.add(params.agentId);
+        const launchAccess = { freeAgentMode: false, permissionMode: 'auto' as const, access: 'ask' as const };
+        agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+        agentRegistry.setLaunchCap(params.agentId, launchAccess);
+        params.onLaunchAccess?.(launchAccess);
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+      const wokeClamped = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Clamped at spawn' }));
+      expect(wokeClamped).toMatchObject({ status: 'running', access: 'standard', accessLevel: 'ask', accessProvenance: 'launched' });
+
+      // Retained explicit Codex sandbox blocks Auto reroute onto Antigravity (execution_policy_incompatible).
+      running.delete('helper_h');
+      agentRegistry.untrack('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        orchestrator: 'codex-cli',
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+        sandbox: 'workspace-write',
+      });
+      vi.mocked(appLog).mockClear();
+      const outcome = await rerouteAutoHelperOnWake({
+        helperPath: PROJECT,
+        helper: structuredClone(agents.get('helper_h')!),
+        parentProjectPath: PROJECT,
+        parent: agents.get('orch')!,
+      });
+      expect(outcome).toEqual({ rerouted: false });
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'execution_policy_incompatible' }),
+        }),
+      );
+      expect(agents.get('helper_h')?.orchestrator).toBe('codex-cli');
+    } finally { agyQuota = null; }
+  });
+
+  it('uses only this attempt\'s captured spawnOutcome.launchAccess for start and wake receipts, ignoring newer agentRegistry entries (#5260)', async () => {
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    addAgent({
+      id: 'helper_race',
+      name: 'race-helper',
+      parentAgentId: 'orch',
+      orchestrator: 'antigravity-cli',
+      access: 'ask',
+      freeAgentMode: false,
+      requestedAccess: 'standard',
+      worktreePath: worktreeOf('race-helper'),
+    });
+
+    // 1. wake_helper: this attempt has no onLaunchAccess while a newer run already registered full_access in agentRegistry.
+    mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
+      agentRegistry.untrack(params.agentId);
+      agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap(params.agentId, { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    });
+    const wokeUnverified = parse(await callTool('orch', 'wake_helper', { helper: 'helper_race' }));
+    expect(wokeUnverified).toMatchObject({
+      access: 'unknown',
+      accessProvenance: 'unverified',
+      estimatedAccess: 'standard',
+    });
+    expect(wokeUnverified).not.toHaveProperty('accessLevel');
+
+    // 2. wake_helper: this attempt captured clamped ask via onLaunchAccess, then a newer run registered full_access in agentRegistry.
+    mockSpawnAgent.mockImplementationOnce(async (params: {
+      agentId: string;
+      onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+      onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
+    }) => {
+      params.onLaunchAccess?.({ freeAgentMode: false, permissionMode: 'auto', access: 'ask' });
+      params.onOutcome?.({ runtime: 'chat', resumed: false });
+      agentRegistry.untrack(params.agentId);
+      agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap(params.agentId, { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    });
+    const wokeAttemptOnly = parse(await callTool('orch', 'wake_helper', { helper: 'helper_race' }));
+    expect(wokeAttemptOnly).toMatchObject({
+      access: 'standard',
+      accessLevel: 'ask',
+      accessProvenance: 'launched',
+    });
+    expect(wokeAttemptOnly).not.toHaveProperty('estimatedAccess');
+
+    // 3. start_helper / finishHelperStart: no onLaunchAccess while a newer run registered full_access in agentRegistry.
+    const creation = controllableCreation();
+    mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
+      agentRegistry.untrack(params.agentId);
+      agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap(params.agentId, { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    });
+    await callTool('orch', 'start_helper', { name: 'startrace', task: 'Run once', access: 'standard' });
+    creation.ready('helper_startrace');
+    await _settleHelperStartsForTesting();
+    const notices = sent.get('orch') ?? [];
+    expect(notices[notices.length - 1]).toContain('unverified access (estimated standard)');
+    expect(notices[notices.length - 1]).not.toContain('bypass access');
+  });
+
+  it('revalidates parent, sandbox, approvalPolicy, model, effort, and access across probing, reroute commit, and final launch (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+
+      const { appLog } = await import('../../log-service');
+      _resetProviderQuotaForTesting();
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
+
+      // 1. Mid-probe edit to sandbox + approvalPolicy aborts stale reroute and preserves edited execution policy.
+      let enteredProbe!: () => void;
+      let probeEntered = new Promise<void>((resolve) => { enteredProbe = resolve; });
+      let releaseProbe!: () => void;
+      let probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+      mockGetPolicy.mockImplementationOnce(async () => {
+        enteredProbe();
+        await probeGate;
+        return policy;
+      });
+      mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
+      const wakePolicyPromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Policy race' });
+      await probeEntered;
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        sandbox: 'workspace-write',
+        approvalPolicy: 'on-request',
+      });
+      releaseProbe();
+      const wokePolicy = parse(await wakePolicyPromise);
+      expect(wokePolicy.rerouted).toBeUndefined();
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
+      expect(agents.get('helper_h')).toMatchObject({
+        orchestrator: 'claude-code',
+        sandbox: 'workspace-write',
+        approvalPolicy: 'on-request',
+      });
+
+      // 2. Mid-probe edit to model + effort aborts stale reroute and launches with the edited model and effort.
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        sandbox: undefined,
+        approvalPolicy: undefined,
+      });
+      probeEntered = new Promise<void>((resolve) => { enteredProbe = resolve; });
+      probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+      mockGetPolicy.mockImplementationOnce(async () => {
+        enteredProbe();
+        await probeGate;
+        return policy;
+      });
+      mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
+      const wakeModelPromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Model race' });
+      await probeEntered;
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        model: 'haiku',
+        effort: 'low',
+      });
+      releaseProbe();
+      const wokeModel = parse(await wakeModelPromise);
+      expect(wokeModel.rerouted).toBeUndefined();
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        orchestrator: 'claude-code',
+        model: 'haiku',
+        effort: 'low',
+      }));
+
+      // 3. Mid-resolveLaunchFor edit to model/effort/sandbox triggers pass-2 revalidation before final launch.
+      running.delete('helper_h');
+      mockResolveLaunch.mockImplementationOnce(async (_p: string, _o: string, options: { helperProvider?: string } = {}) => {
+        agents.set('helper_h', {
+          ...agents.get('helper_h')!,
+          model: 'sonnet',
+          effort: 'high',
+          sandbox: 'read-only',
+        });
+        return resolveHelperAccess(getLiveAccess(), 'same', options.helperProvider);
+      });
+      mockSpawnAgent.mockClear();
+      await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Resolve race' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'sonnet',
+        effort: 'high',
+      }));
+
+      // 4. Mid-probe reparenting aborts reroute commit AND blocks final launch.
+      running.delete('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        orchestrator: 'claude-code',
+        sandbox: undefined,
+        approvalPolicy: undefined,
+      });
+      probeEntered = new Promise<void>((resolve) => { enteredProbe = resolve; });
+      probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+      mockGetPolicy.mockImplementationOnce(async () => {
+        enteredProbe();
+        await probeGate;
+        return policy;
+      });
+      mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
+      const wakeReparentPromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Reparent race' });
+      await probeEntered;
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        parentAgentId: 'other_orch',
+      });
+      releaseProbe();
+      const wokeReparent = await wakeReparentPromise;
+      expect(wokeReparent.isError).toBe(true);
+      expect(wokeReparent.content[0].text).toContain('no longer your helper');
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
+      expect(mockSpawnAgent).not.toHaveBeenCalled();
+      expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
+    } finally { agyQuota = null; }
+  });
+
+  it('scopes pendingTask clear and failure restore to the same owner and exact task (#5260)', async () => {
+    // 1. finishHelperStart failure after helper was reparented does NOT write old pendingTask onto the reparented helper.
+    const creation1 = controllableCreation();
+    let fail1!: (err: Error) => void;
+    mockSpawnAgent.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail1 = reject; }));
+    await callTool('orch', 'start_helper', { name: 'repfail', task: 'Old parent task' });
+    creation1.ready('helper_repfail');
+    await vi.waitFor(() => expect(mockSpawnAgent).toHaveBeenCalledTimes(1));
+    expect(agents.get('helper_repfail')?.pendingTask).toBeUndefined();
+    agents.set('helper_repfail', { ...agents.get('helper_repfail')!, parentAgentId: 'other_orch' });
+    fail1(new Error('spawn exploded'));
+    await _settleHelperStartsForTesting();
+    expect(agents.get('helper_repfail')?.parentAgentId).toBe('other_orch');
+    expect(agents.get('helper_repfail')?.pendingTask).toBeUndefined();
+
+    // 2. finishHelperStart failure after a replacement task was stored does NOT overwrite the replacement task.
+    const creation2 = controllableCreation();
+    let fail2!: (err: Error) => void;
+    mockSpawnAgent.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail2 = reject; }));
+    await callTool('orch', 'start_helper', { name: 'replfail', task: 'Task A' });
+    creation2.ready('helper_replfail');
+    await vi.waitFor(() => expect(mockSpawnAgent).toHaveBeenCalledTimes(2));
+    agents.set('helper_replfail', { ...agents.get('helper_replfail')!, pendingTask: 'Task B' });
+    fail2(new Error('spawn exploded'));
+    await _settleHelperStartsForTesting();
+    expect(agents.get('helper_replfail')?.pendingTask).toBe('Task B');
+
+    // 3. wake_helper refuses to clear a replacement pendingTask written during resolveLaunchFor and does not spawn.
+    addAgent({
+      id: 'helper_wake_task',
+      name: 'wake-task-helper',
+      parentAgentId: 'orch',
+      orchestrator: 'claude-code',
+      pendingTask: 'Wake A',
+      worktreePath: worktreeOf('wake-task-helper'),
+    });
+    mockResolveLaunch.mockImplementationOnce(async (_p: string, _o: string, options: { helperProvider?: string } = {}) => {
+      agents.set('helper_wake_task', { ...agents.get('helper_wake_task')!, pendingTask: 'Wake B' });
+      return resolveHelperAccess(getLiveAccess(), 'same', options.helperProvider);
+    });
+    mockSpawnAgent.mockClear();
+    const wakeReplaced = await callTool('orch', 'wake_helper', { helper: 'helper_wake_task' });
+    expect(wakeReplaced.isError).toBe(true);
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(agents.get('helper_wake_task')?.pendingTask).toBe('Wake B');
+
+    // 4. wake_helper failure after release does NOT write pendingTask back onto the released agent.
+    let failWake!: (err: Error) => void;
+    mockSpawnAgent.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { failWake = reject; }));
+    const wakeFailPromise = callTool('orch', 'wake_helper', { helper: 'helper_wake_task' });
+    await vi.waitFor(() => expect(mockSpawnAgent).toHaveBeenCalledTimes(1));
+    expect(agents.get('helper_wake_task')?.pendingTask).toBeUndefined();
+    agents.set('helper_wake_task', { ...agents.get('helper_wake_task')!, parentAgentId: undefined });
+    failWake(new Error('wake exploded'));
+    const wakeFailed = await wakeFailPromise;
+    expect(wakeFailed.isError).toBe(true);
+    expect(agents.get('helper_wake_task')?.parentAgentId).toBeUndefined();
+    expect(agents.get('helper_wake_task')?.pendingTask).toBeUndefined();
+  });
 });
 
 describe('start_helper re-checks at spawn time', () => {
@@ -2981,5 +3670,577 @@ describe('helpers in another project', () => {
         { name: 'plain', path: plain, defaultBranch: null, notGit: true },
       ]);
     });
+  });
+});
+
+/**
+ * The approval setting can change
+ * between the control decision and the creation. The start is held at its
+ * first launch resolution, which runs under the start lock after the control
+ * read. The setting changes there, as setControlRow would through
+ * setOrchestrationPolicy, which takes withAgentLock rather than the start lock.
+ */
+describe('start_helper when the approval setting changes after the control decision', () => {
+  const HANDS_OFF = { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5 } as const;
+
+  /** Hold the first launch resolution of the start; the default implementation runs afterwards. */
+  function holdLaunch() {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reached: () => void = () => undefined;
+    const atHold = new Promise<void>((resolve) => { reached = resolve; });
+    const fallback = mockResolveLaunch.getMockImplementation()!;
+    mockResolveLaunch.mockImplementationOnce(async (...args: unknown[]) => { reached(); await gate; return fallback(...(args as Parameters<typeof fallback>)); });
+    return { atHold, release: () => release() };
+  }
+
+  async function changeWhileHeld(change: () => Promise<void> | void) {
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    controllableCreation();
+    const hold = holdLaunch();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atHold;
+    // The control decision is already made: the policy was read, nothing was created yet.
+    expect(mockGetPolicy).toHaveBeenCalled();
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    const policyReads = mockGetPolicy.mock.calls.length;
+    await change();
+    hold.release();
+    const result = await call;
+    return { result, policyReadsAfterHold: mockGetPolicy.mock.calls.length - policyReads };
+  }
+
+  it('a policy write can land while the start waits, and the start re-checks under the policy lock', async () => {
+    const { withAgentLock } = await import('../../orchestration-policy');
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    controllableCreation();
+    const hold = holdLaunch();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atHold;
+    // The writer's lock is free while the start waits; the write lands, as setControlRow's would.
+    await withAgentLock(PROJECT, 'orch', async () => { mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' }); });
+    hold.release();
+    expect(parse(await call)).toMatchObject({ state: 'needs_approval' });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  /** Hold the creation in its preflight (before its first record); `atPreflight` resolves once it is there. */
+  function holdPreflight() {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reached: () => void = () => undefined;
+    const atPreflight = new Promise<void>((resolve) => { reached = resolve; });
+    controllableCreation({ preflight: async () => { reached(); await gate; } });
+    return { atPreflight, release: () => release() };
+  }
+  /** A policy write as setOrchestrationPolicy makes it: the stored policy in the agent cache, then the gate. */
+  function storePolicy(policy: { orchestrate: boolean; control: 'hands-off' | 'ask-before-start' | 'ask-everything' }) {
+    cachedPeek.set('orch', { ...agents.get('orch')!, orchestration: { orchestrate: policy.orchestrate, control: policy.control } });
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, ...policy });
+    setOrchestrationEnabled('orch', policy.orchestrate, { control: policy.control });
+  }
+
+  it('a policy write during a held creation preflight is not blocked, and the creation then refuses with no record', async () => {
+    const { withAgentLock } = await import('../../orchestration-policy');
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    const hold = holdPreflight();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atPreflight;
+    // The creation is stalled before its first record; the writer's lock is free and the write completes.
+    let written = false;
+    await withAgentLock(PROJECT, 'orch', async () => { storePolicy({ orchestrate: true, control: 'ask-before-start' }); }).then(() => { written = true; });
+    expect(written).toBe(true);
+    hold.release();
+    expect(parse(await call)).toMatchObject({ state: 'needs_approval' });
+    expect(agents.has('helper_h')).toBe(false);
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('turning orchestration off during a held creation preflight completes, and no record is made', async () => {
+    const { withAgentLock } = await import('../../orchestration-policy');
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    const hold = holdPreflight();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atPreflight;
+    await withAgentLock(PROJECT, 'orch', async () => { storePolicy({ orchestrate: false, control: 'hands-off' }); });
+    hold.release();
+    expect((await call).isError).toBe(true);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('the orchestrator stops (untrack, no policy lock) during the creation preflight: no record', async () => {
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    const hold = holdPreflight();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atPreflight;
+    agentRegistry.untrack('orch');
+    hold.release();
+    expect((await call).isError).toBe(true);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('approved, then the orchestrator stops during the creation preflight: no record', async () => {
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' });
+    expect(parse(await callTool('orch', 'start_helper', { name: 'h', task: 't' }))).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const hold = holdPreflight();
+    const approving = approveHelperStart(PROJECT, request.requestId);
+    await hold.atPreflight;
+    agentRegistry.untrack('orch');
+    hold.release();
+    expect((await approving).ok).toBe(false);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('approved, then Ask first changes level during the preflight: the approval still answers it, one record', async () => {
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' });
+    expect(parse(await callTool('orch', 'start_helper', { name: 'h', task: 't' }))).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const hold = holdPreflight();
+    const approving = approveHelperStart(PROJECT, request.requestId);
+    await hold.atPreflight;
+    storePolicy({ orchestrate: true, control: 'ask-everything' });
+    hold.release();
+    expect((await approving).ok).toBe(true);
+    expect(agents.has('helper_h')).toBe(true);
+  });
+
+  it('control: a steady hands-off start with a preflight makes exactly one record', async () => {
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    const hold = holdPreflight();
+    const call = callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    await hold.atPreflight;
+    hold.release();
+    expect((await call).isError).toBeFalsy();
+    expect(agents.has('helper_h')).toBe(true);
+  });
+
+  it('Allow then Ask first (ask-before-start): creates nothing and asks the user', async () => {
+    const { result } = await changeWhileHeld(() => { mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' }); });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('Allow then Ask first (ask-everything): creates nothing and asks the user', async () => {
+    const { result } = await changeWhileHeld(() => { mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-everything' }); });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+  });
+
+  it('Allow then orchestration off (the Off/revoke of starting helpers): creates nothing', async () => {
+    const { result } = await changeWhileHeld(() => {
+      mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, orchestrate: false });
+      setOrchestrationEnabled('orch', false);
+    });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+  });
+
+  it('the orchestration gate alone closing while the start waits: creates nothing', async () => {
+    const { result } = await changeWhileHeld(() => { setOrchestrationEnabled('orch', false); });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+  });
+
+  /** A held start the user approves; the approved run is held at its launch resolution while the setting changes. */
+  async function approvedThen(change: () => Promise<void> | void) {
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' });
+    expect(parse(await callTool('orch', 'start_helper', { name: 'h', task: 't' }))).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    controllableCreation();
+    const hold = holdLaunch();
+    const approving = approveHelperStart(PROJECT, request.requestId);
+    await hold.atHold;
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    await change();
+    hold.release();
+    return approving;
+  }
+
+  it('approved, then orchestration off before creation: refused, nothing created', async () => {
+    const outcome = await approvedThen(() => {
+      mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start', orchestrate: false });
+      setOrchestrationEnabled('orch', false);
+    });
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  it('approved, then the gate revoked before creation: refused, nothing created', async () => {
+    const outcome = await approvedThen(() => { setOrchestrationEnabled('orch', false); });
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('approved, then the setting changes between Ask first levels: the approval still answers it, one creation', async () => {
+    const outcome = await approvedThen(() => { mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-everything' }); });
+    expect(outcome.ok).toBe(true);
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  // Steady settings.
+  it('control: steady hands-off creates exactly one helper', async () => {
+    const { result } = await changeWhileHeld(() => undefined);
+    expect(result.isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  it('control: ask-before-start at the decision creates nothing and records one request', async () => {
+    mockGetPolicy.mockResolvedValue({ ...HANDS_OFF, control: 'ask-before-start' });
+    const result = await callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('control: orchestration off before the call creates nothing', async () => {
+    setOrchestrationEnabled('orch', false);
+    const result = await callTool('orch', 'start_helper', { name: 'h', task: 't' });
+    expect(result.isError).toBe(true);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The Dispatcher's own "agent.create on my helpers" permission: Ask first
+ * asks in Needs you for each start, Allow starts with no prompt, Off starts
+ * nothing. The permission is set through the grant store's reads (spied), as
+ * a person's change through setAgentGrant would leave it.
+ */
+describe('start_helper and the Dispatcher\'s agent.create on my helpers', () => {
+  const HANDS_OFF = { orchestrate: true, access: 'same', control: 'hands-off', maxHelpers: 5 } as const;
+  type RowMode = 'absent' | 'allow' | 'ask' | 'off';
+  /** `absent`: no saved change for the row (its default stands). `allow`: a saved Allow. */
+  const row = { mode: 'absent' as RowMode, revision: 'rev-1', extra: [] as object[], other: [] as object[], template: [] as object[] };
+  const setRow = (mode: RowMode) => { row.mode = mode; row.revision = `rev-${Math.random()}`; };
+  const rowChange = (mode: 'allow' | 'ask' | 'off') => ({ action: 'agent.create', target: { kind: 'my_helpers' }, mode, by: 'user', at: 't' });
+  let spies: Array<{ mockRestore: () => void }> = [];
+
+  beforeEach(() => {
+    row.mode = 'absent';
+    row.revision = 'rev-1';
+    row.extra = [];
+    row.other = [];
+    row.template = [];
+    markDispatcher('orch', true);
+    mockGetPolicy.mockResolvedValue(HANDS_OFF);
+    spies = [
+      vi.spyOn(recipientGrantStore, 'getAgentGrantChanges').mockImplementation((id: string) => {
+        if (id !== 'orch') return (row.other.length ? { changes: row.other } : undefined) as never;
+        const changes = [...row.extra, ...(row.mode === 'absent' ? [] : [rowChange(row.mode)])];
+        return (changes.length || row.template.length ? { changes, ...(row.template.length && { template: row.template }) } : undefined) as never;
+      }),
+      vi.spyOn(recipientGrantStore, 'getAgentGrantRevision').mockImplementation((id: string) => (id === 'orch' ? row.revision : 'legacy')),
+    ];
+  });
+  afterEach(() => {
+    for (const spy of spies) spy.mockRestore();
+    markDispatcher('orch', false);
+  });
+
+  function holdLaunch() {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reached: () => void = () => undefined;
+    const atHold = new Promise<void>((resolve) => { reached = resolve; });
+    const fallback = mockResolveLaunch.getMockImplementation()!;
+    mockResolveLaunch.mockImplementationOnce(async (...args: unknown[]) => { reached(); await gate; return fallback(...(args as Parameters<typeof fallback>)); });
+    return { atHold, release: () => release() };
+  }
+  const start = () => callTool('orch', 'start_helper', { name: 'h', task: 't' });
+
+  it('steady Allow: one helper, no request', async () => {
+    controllableCreation();
+    const result = await start();
+    expect(result.isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  it('Ask first at the decision: nothing created, one request in Needs you', async () => {
+    setRow('ask');
+    controllableCreation();
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval', control: 'ask-before-start' });
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('Off at the decision: refused, nothing created, nothing asked', async () => {
+    setRow('off');
+    controllableCreation();
+    expect((await start()).isError).toBe(true);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  for (const [label, mode] of [['Allow then Ask first', 'ask'], ['Allow then Off', 'off']] as const) {
+    it(`${label} between the decision and the creation: nothing created`, async () => {
+      controllableCreation();
+      const hold = holdLaunch();
+      const call = start();
+      await hold.atHold;
+      expect(mockStartDurableCreation).not.toHaveBeenCalled();
+      setRow(mode);
+      hold.release();
+      const result = await call;
+      expect(mockStartDurableCreation).not.toHaveBeenCalled();
+      if (mode === 'ask') {
+        expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+        expect(listStartRequests()).toHaveLength(1);
+      } else {
+        expect(result.isError).toBe(true);
+        expect(listStartRequests()).toHaveLength(0);
+      }
+    });
+  }
+
+  /** Ask first, a held start, and the person's approval held at its launch resolution while `change` runs. */
+  async function approvedThen(change: () => void) {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    controllableCreation();
+    const hold = holdLaunch();
+    const approving = approveHelperStart(PROJECT, request.requestId);
+    await hold.atHold;
+    change();
+    hold.release();
+    return approving;
+  }
+
+  it('approved under a steady Ask first: exactly one helper', async () => {
+    const outcome = await approvedThen(() => undefined);
+    expect(outcome.ok).toBe(true);
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  it('approved, then the permission is saved again (a new grant revision): refused, nothing created', async () => {
+    const outcome = await approvedThen(() => setRow('ask'));
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('approved, then one-time approvals are dropped (a new approval version): refused, nothing created', async () => {
+    const outcome = await approvedThen(() => dropCallApprovalsFor('orch'));
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('approved, then Off: refused, nothing created', async () => {
+    const outcome = await approvedThen(() => setRow('off'));
+    expect(outcome.ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  it('the permission changed between the request and the answer: refused, nothing created', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    setRow('ask');
+    controllableCreation();
+    expect((await approveHelperStart(PROJECT, request.requestId)).ok).toBe(false);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+  });
+
+  /** The creation held in its preflight, before its first record, while `change` runs. */
+  async function changeDuringPreflight(call: () => Promise<unknown>, change: () => void) {
+    let reached: () => void = () => undefined;
+    const atPreflight = new Promise<void>((resolve) => { reached = resolve; });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    controllableCreation({ preflight: async () => { reached(); await gate; } });
+    const pending = call();
+    await atPreflight;
+    change();
+    release();
+    return pending;
+  }
+
+  it('Allow then Off during the creation preflight: no record', async () => {
+    const result = await changeDuringPreflight(start, () => setRow('off')) as Awaited<ReturnType<typeof start>>;
+    expect(result.isError).toBe(true);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('Allow then Ask first during the creation preflight: no record, asked in Needs you', async () => {
+    const result = await changeDuringPreflight(start, () => setRow('ask')) as Awaited<ReturnType<typeof start>>;
+    expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+    expect(agents.has('helper_h')).toBe(false);
+    expect(listStartRequests()).toHaveLength(1);
+  });
+
+  it('approved, then the permission is saved again during the creation preflight: refused, no record', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const outcome = await changeDuringPreflight(() => approveHelperStart(PROJECT, request.requestId), () => setRow('ask')) as { ok: boolean };
+    expect(outcome.ok).toBe(false);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('approved, then Off during the creation preflight: refused, no record', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const outcome = await changeDuringPreflight(() => approveHelperStart(PROJECT, request.requestId), () => setRow('off')) as { ok: boolean };
+    expect(outcome.ok).toBe(false);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('approved under a steady Ask first, with a preflight: one record', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const outcome = await changeDuringPreflight(() => approveHelperStart(PROJECT, request.requestId), () => undefined) as { ok: boolean };
+    expect(outcome.ok).toBe(true);
+    expect(agents.has('helper_h')).toBe(true);
+  });
+
+  // The row only ever adds a restriction to the existing decisions.
+  for (const [mode, expected] of [['absent', 'created'], ['allow', 'created'], ['ask', 'asked'], ['off', 'refused']] as const) {
+    it(`default any-project Allow with the row ${mode}: ${expected}`, async () => {
+      setRow(mode);
+      controllableCreation();
+      const result = await start();
+      expect(mockStartDurableCreation).toHaveBeenCalledTimes(expected === 'created' ? 1 : 0);
+      expect(listStartRequests()).toHaveLength(expected === 'asked' ? 1 : 0);
+      if (expected === 'asked') expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+      else expect(!!result.isError).toBe(expected === 'refused');
+    });
+  }
+
+  it('a broader Deny (agent.create on any project Off) with the row Allow: refused, nothing created or asked', async () => {
+    setRow('allow');
+    row.extra = [{ action: 'agent.create', target: { kind: 'project', project: 'any' }, mode: 'off', by: 'user', at: 't' }];
+    controllableCreation();
+    const result = await start();
+    expect(result.isError).toBe(true);
+    expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  it('the existing grant decision refusing still refuses with the row Allow', async () => {
+    const grantCheck = await import('../grant-check');
+    setRow('allow');
+    const decideOriginal = grantCheck.decideGrant;
+    const decide = vi.spyOn(grantCheck, 'decideGrant').mockImplementation((agentId, action, target, read) => (
+      action === 'agent.create' && target.kind === 'agent' && target.relations?.includes('my_helper')
+        ? { outcome: 'refuse', reason: 'no_grant' } : decideOriginal(agentId, action, target, read)));
+    try {
+      controllableCreation();
+      const result = await start();
+      expect(result.isError).toBe(true);
+      expect(mockStartDurableCreation).not.toHaveBeenCalled();
+    } finally { decide.mockRestore(); }
+  });
+
+  it('older defaults without the row and no saved Off: created with no request, as before', async () => {
+    const grantCheck = await import('../grant-check');
+    const original = grantCheck.callerGrants;
+    const legacy = vi.spyOn(grantCheck, 'callerGrants').mockImplementation((id, read) =>
+      original(id, read).filter((g) => !(g.action === 'agent.create' && g.target.kind === 'my_helpers')));
+    try {
+      controllableCreation();
+      const result = await start();
+      expect(result.isError).toBeFalsy();
+      expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+      expect(listStartRequests()).toHaveLength(0);
+    } finally { legacy.mockRestore(); }
+  });
+
+  it('a saved change unrelated to the row (another project): no new prompt, created', async () => {
+    row.extra = [{ action: 'agent.create', target: { kind: 'project', project: { path: '/elsewhere/project' } }, mode: 'ask', by: 'user', at: 't' }];
+    controllableCreation();
+    expect((await start()).isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  // Only the "my helpers" row governs a helper start: its default Allow still covers one under a broader Ask first.
+  for (const project of ['any', 'own'] as const) {
+    it(`a saved agent.create on ${project} project Ask first: no prompt, created`, async () => {
+      row.extra = [{ action: 'agent.create', target: { kind: 'project', project }, mode: 'ask', by: 'user', at: 't' }];
+      const { callerGrants } = await import('../grant-check');
+      expect(callerGrants('orch')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ action: 'agent.create', target: { kind: 'project', project }, mode: 'ask' }),
+        expect.objectContaining({ action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'allow' }),
+      ]));
+      controllableCreation();
+      const result = await start();
+      expect(result.isError).toBeFalsy();
+      expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+      expect(listStartRequests()).toHaveLength(0);
+    });
+  }
+
+  for (const [mode, expected] of [['ask', 'asked'], ['off', 'refused']] as const) {
+    it(`the row ${mode} from the template layer, with no saved change: ${expected}, as a saved one`, async () => {
+      row.template = [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode }];
+      // A state a template can really leave: the row is not one of the Helper control rows a template drops.
+      expect(normalizeTemplateGrants(row.template)).toHaveLength(1);
+      controllableCreation();
+      const result = await start();
+      expect(mockStartDurableCreation).not.toHaveBeenCalled();
+      expect(listStartRequests()).toHaveLength(expected === 'asked' ? 1 : 0);
+      if (expected === 'asked') expect(parse(result)).toMatchObject({ state: 'needs_approval' });
+      else expect(result.isError).toBe(true);
+    });
+  }
+
+  it('another agent\'s row Off does not apply to this Dispatcher', async () => {
+    row.other = [rowChange('off')];
+    controllableCreation();
+    expect((await start()).isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  it('this Dispatcher\'s row does not apply to a project orchestrator', async () => {
+    setRow('off');
+    markDispatcher('orch', false);
+    controllableCreation();
+    expect((await start()).isError).toBeFalsy();
+    expect(mockStartDurableCreation).toHaveBeenCalledTimes(1);
+  });
+
+  it('approved, then one-time approvals dropped during the creation preflight (a concurrent new version): refused, no record', async () => {
+    setRow('ask');
+    expect(parse(await start())).toMatchObject({ state: 'needs_approval' });
+    const [request] = listStartRequests();
+    const outcome = await changeDuringPreflight(() => approveHelperStart(PROJECT, request.requestId), () => dropCallApprovalsFor('orch')) as { ok: boolean };
+    expect(outcome.ok).toBe(false);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('denied at the record fence: no record, no spawn, no request, nothing left half made', async () => {
+    const helpersBefore = [...agents.keys()];
+    const result = await changeDuringPreflight(start, () => setRow('off')) as Awaited<ReturnType<typeof start>>;
+    expect(result.isError).toBe(true);
+    expect([...agents.keys()]).toEqual(helpersBefore);
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(listStartRequests()).toHaveLength(0);
+  });
+
+  it('the Dispatcher stops during the creation preflight with the row Allow: no record', async () => {
+    const result = await changeDuringPreflight(start, () => agentRegistry.untrack('orch')) as Awaited<ReturnType<typeof start>>;
+    expect(result.isError).toBe(true);
+    expect(agents.has('helper_h')).toBe(false);
+  });
+
+  it('two concurrent calls and one approval, both answers reaching the record fence: at most one record', async () => {
+    setRow('ask');
+    const [a, b] = await Promise.all([start(), start()]);
+    expect(parse(a)).toMatchObject({ state: 'needs_approval' });
+    expect(parse(b)).toMatchObject({ state: 'needs_approval' });
+    expect(listStartRequests()).toHaveLength(1);
+    const [request] = listStartRequests();
+    controllableCreation({ preflight: async () => { await Promise.resolve(); } });
+    const helpersBefore = [...agents.keys()].filter((id) => id.startsWith('helper_')).length;
+    const answers = await Promise.all([approveHelperStart(PROJECT, request.requestId), approveHelperStart(PROJECT, request.requestId)]);
+    expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
+    expect([...agents.keys()].filter((id) => id.startsWith('helper_')).length - helpersBefore).toBe(1);
   });
 });

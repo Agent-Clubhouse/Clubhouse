@@ -23,6 +23,7 @@ import {
   MCP_STATUS_TIMEOUT_MS,
   APPLIED_SETTINGS_TIMEOUT_MS,
   claudePermissionOptions,
+  CLAUDE_OPTION_ALLOW,
   claudeToolContent,
   claudeToolKind,
   claudeToolTitle,
@@ -353,6 +354,23 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     await expect(s.setLevel('full_access')).rejects.toThrow(/restarting/);
   });
 
+  it('records the mode the CLI says is in effect when it keeps another one (#3885)', async () => {
+    const s = await start({ env: { FAKE_CLAUDE_REFUSE_MODE: 'auto' } });
+    await s.setLevel('plan');
+    await expect(s.setLevel('auto')).resolves.toBe('plan');
+    const notice = await drafts.waitFor('notice', (d) => d.data.code === 'level_not_applied');
+    expect(notice.data.message).toBe("Claude didn't switch to Auto. It's in Plan.");
+    expect(drafts.of('mode_changed').map((d) => d.data)).toEqual([{ level: 'plan', nativeMode: 'plan' }]);
+  });
+
+  it('claims no native mode when the CLI names none (#3885)', async () => {
+    const s = await start({ env: { FAKE_CLAUDE_OMIT_MODE: '1' } });
+    await expect(s.setLevel('plan')).resolves.toBeUndefined();
+    await drafts.waitFor('mode_changed');
+    expect(drafts.of('mode_changed')[0].data).toEqual({ level: 'plan' });
+    expect(drafts.of('notice').filter((d) => d.data.code === 'level_not_applied')).toEqual([]);
+  });
+
   it('offers the model menu with each model\'s effort levels, and reports the applied model and effort (#2091)', async () => {
     await start();
     const menu = await drafts.waitFor('session_info', (d) => !!d.data.models);
@@ -544,9 +562,15 @@ class ScriptedTransport implements ClaudeTransport {
   }
   async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: this.models, raw: { claude_code_version: '2.1.300' } }); }
   send(input: ClaudeUserInput, onBeforeWrite?: () => void): void { onBeforeWrite?.(); this.sent.push(input); }
-  respondToPermission(requestId: string, decision: ClaudePermissionDecision): void { this.answers.push([requestId, decision]); }
+  /** False: the CLI has withdrawn the request, as ClaudeTransportBase reports it. */
+  openRequests = true;
+  respondToPermission(requestId: string, decision: ClaudePermissionDecision): boolean {
+    if (!this.openRequests) return false;
+    this.answers.push([requestId, decision]);
+    return true;
+  }
   async interrupt(): Promise<void> {}
-  async setPermissionMode(): Promise<void> {}
+  async setPermissionMode(): Promise<string | void> {}
   readonly calls: string[] = [];
   async setModel(model?: string): Promise<void> { this.calls.push(`model:${model ?? 'default'}`); }
   async setEffort(effort: string): Promise<void> {
@@ -610,6 +634,32 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
   const result = (over: Partial<Extract<ClaudeChatEventBody, { kind: 'turn_ended' }>> = {}): ClaudeChatEventBody =>
     ({ kind: 'turn_ended', subtype: 'success', isError: false, ...over });
   const settle = () => new Promise((r) => setImmediate(r));
+
+  it('refuses an answer to a request the CLI has withdrawn, and records the cancellation (#4413)', async () => {
+    const { transport, session, drafts } = await scripted();
+    transport.emit({ kind: 'permission_request', requestId: 'p1', toolName: 'Bash', input: { command: 'ls' }, suggestions: [] });
+    await drafts.waitFor('permission_request');
+    // The transport drops the request before the driver has read its permission_cancelled.
+    transport.openRequests = false;
+    await expect(session.respondPermission('p1', CLAUDE_OPTION_ALLOW)).rejects.toThrow('no longer open');
+    transport.emit({ kind: 'permission_cancelled', requestId: 'p1' });
+    await drafts.waitFor('permission_resolved');
+    expect(drafts.of('permission_resolved').map((d) => d.data)).toEqual([{ requestId: 'p1', decision: 'cancelled', by: 'agent' }]);
+    await session.close();
+  });
+
+  it('refuses an answer to a question the CLI has withdrawn, and records the cancellation (#4413)', async () => {
+    const { transport, session, drafts } = await scripted();
+    const input = { questions: [{ question: 'Which?', header: 'Pick', options: [{ label: 'A' }, { label: 'B' }] }] };
+    transport.emit({ kind: 'permission_request', requestId: 'q1', toolName: 'AskUserQuestion', input, suggestions: [] });
+    await drafts.waitFor('question');
+    transport.openRequests = false;
+    await expect(session.answerQuestion('q1', { 'Which?': 'A' })).rejects.toThrow('no longer open');
+    transport.emit({ kind: 'permission_cancelled', requestId: 'q1' });
+    await drafts.waitFor('question_resolved');
+    expect(drafts.of('question_resolved').map((d) => d.data)).toEqual([{ requestId: 'q1', answers: {}, cancelled: true }]);
+    await session.close();
+  });
 
   it('sends the provider inventory (skills and MCP tool names only) when it changes, for verified activation (#2855)', async () => {
     const { transport, drafts } = await scripted();
@@ -1124,6 +1174,36 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(drafts.of('plan_document').map((d) => d.data)).toEqual([{ planId: 't3', markdown: '# Plan\n1. Fix', status: 'ready', toolCallId: 't3' }]);
   });
 
+  it('keeps nothing for finished tool calls, however long the session runs (#4486)', async () => {
+    const { session, transport, drafts } = await scripted();
+    const kept = session as unknown as Record<'tools' | 'runningTools' | 'finishedTools', Map<string, unknown> | Set<string>>;
+    for (let turn = 0; turn < 5; turn++) {
+      await session.send([{ type: 'text', text: 'run' }], 'prompt');
+      for (let call = 0; call < 200; call++) {
+        const toolCallId = `t${turn}-${call}`;
+        transport.emit({ kind: 'tool_call', toolCallId, name: 'Write', input: { file_path: '/work/a.txt', content: 'x'.repeat(100) } });
+        transport.emit({ kind: 'tool_progress', toolCallId, toolName: 'Write', elapsedSeconds: 1, heartbeat: false });
+        transport.emit({ kind: 'tool_call_update', toolCallId, name: 'Write', status: 'completed', content: 'ok' });
+      }
+      transport.emit(result({}));
+    }
+    await settle();
+    expect(drafts.of('turn_ended')).toHaveLength(5);
+    expect(drafts.of('tool_call_update').filter((d) => d.data.status === 'completed')).toHaveLength(1000);
+    expect([kept.tools.size, kept.runningTools.size, kept.finishedTools.size]).toEqual([0, 0, 0]);
+  });
+
+  it('keeps an open call across a turn end, for its title, subagent and plan (#4486)', async () => {
+    const { session, transport, drafts } = await scripted();
+    await session.send([{ type: 'text', text: 'run' }], 'prompt');
+    transport.emit({ kind: 'tool_call', toolCallId: 'bg', name: 'Bash', input: { command: 'npm test' }, parentToolCallId: 'task' });
+    transport.emit(result({}));
+    transport.emit({ kind: 'permission_request', requestId: 'p1', toolName: 'Bash', toolCallId: 'bg', input: { command: 'npm test' }, suggestions: [] });
+    const request = await drafts.waitFor('permission_request');
+    expect(request.data.subagentId).toBe('task');
+    expect(request.data.title).toContain('npm test');
+  });
+
   it('marks a tool running on its first progress report, once, and never after it finished (#2109)', async () => {
     const { session, transport, drafts } = await scripted();
     await session.send([{ type: 'text', text: 'run' }], 'prompt');
@@ -1237,6 +1317,21 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(drafts.of('workspace_changed').map((d) => d.data)).toEqual([{ reason: 'vcs', vcsKind: 'commit', branch: 'fix/x' }]);
     expect(drafts.of('protocol_unknown')).toHaveLength(0);
     expect(drafts.of('turn_started')).toHaveLength(0);
+  });
+
+  it('ignores an older permission answer that arrives after a newer one (#3885)', async () => {
+    const answers: Array<(mode: string) => void> = [];
+    const { session, drafts } = await scripted({}, (t) => {
+      t.setPermissionMode = () => new Promise<string>((resolve) => { answers.push(resolve); });
+    });
+    const older = session.setLevel('auto');
+    const newer = session.setLevel('plan');
+    answers[1]('plan');
+    await newer;
+    answers[0]('auto');
+    await older;
+    await settle();
+    expect(drafts.of('mode_changed').map((d) => d.data)).toEqual([{ level: 'plan', nativeMode: 'plan' }]);
   });
 
   it('maps system/status permission mode changes', async () => {

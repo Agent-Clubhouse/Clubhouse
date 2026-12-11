@@ -1,5 +1,6 @@
 import { AgentUISlice, GetAgentState, SetAgentState } from './types';
 import { useAnnexClientStore } from '../annexClientStore';
+import { guarded } from '../navigationGuard';
 import { isRemoteAgentId, parseNamespacedId, useRemoteProjectStore } from '../remoteProjectStore';
 
 export function createUISlice(set: SetAgentState, get: GetAgentState): AgentUISlice {
@@ -11,14 +12,15 @@ export function createUISlice(set: SetAgentState, get: GetAgentState): AgentUISl
     projectActiveAgent: {},
     agentSelectionSeq: 0,
 
-    setActiveAgent: (id, projectId?) => {
+    // These can unmount the agent settings pane, so they ask first when it holds unsaved edits (#4509).
+    setActiveAgent: (id, projectId?) => guarded(() => {
       set((s) => ({ activeAgentId: id, agentSettingsOpenFor: null, agentSelectionSeq: id ? s.agentSelectionSeq + 1 : s.agentSelectionSeq }));
       if (projectId) {
         set((s) => ({ projectActiveAgent: { ...s.projectActiveAgent, [projectId]: id } }));
       }
-    },
+    }),
 
-    restoreProjectAgent: (projectId) => {
+    restoreProjectAgent: (projectId) => guarded(() => {
       const saved = get().projectActiveAgent[projectId];
       if (saved) {
         // The sidebar can select a remote agent while switching projects. Remote
@@ -38,17 +40,21 @@ export function createUISlice(set: SetAgentState, get: GetAgentState): AgentUISl
         }
       }
       set({ activeAgentId: null, agentSettingsOpenFor: null });
-    },
+    }),
 
     openAgentSettings: (agentId) => {
-      const agent = get().agents[agentId];
-      set((s) => ({ agentSettingsOpenFor: agentId, activeAgentId: agentId, agentSelectionSeq: s.agentSelectionSeq + 1 }));
-      if (agent) {
-        set((s) => ({ projectActiveAgent: { ...s.projectActiveAgent, [agent.projectId]: agentId } }));
-      }
+      const open = () => {
+        const agent = get().agents[agentId];
+        set((s) => ({ agentSettingsOpenFor: agentId, activeAgentId: agentId, agentSelectionSeq: s.agentSelectionSeq + 1 }));
+        if (agent) {
+          set((s) => ({ projectActiveAgent: { ...s.projectActiveAgent, [agent.projectId]: agentId } }));
+        }
+      };
+      // Opening the settings that are already open changes nothing, so it never asks.
+      guarded(open, () => get().agentSettingsOpenFor === agentId);
     },
 
-    closeAgentSettings: () => set({ agentSettingsOpenFor: null }),
+    closeAgentSettings: () => guarded(() => set({ agentSettingsOpenFor: null })),
 
     openDeleteDialog: (agentId) => set({ deleteDialogAgent: agentId }),
 

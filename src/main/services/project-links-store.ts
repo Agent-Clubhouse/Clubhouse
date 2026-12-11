@@ -4,15 +4,16 @@ import { app } from 'electron';
 import {
   applyProjectLinksOp, legacyProjectLinkRecords, mergeProjectLinkRecords, parseProjectLinkRecords,
   parseProjectLinksOp, parseIncomingProjectLinkRecords, PROJECT_LINKS_MAX_RECORDS, projectLinkGroups, projectLinkPairKey, projectLinksView, PROJECT_LINKS_PAGE_SIZE,
-  type ProjectLinkRecord, type ProjectLinksView,
+  collectProjectLinkTombstones, mergeIncomingProjectLinkRecords, isNetworkMachine, PROJECT_LINKS_REMOVED_RETENTION_MS,
+  type ForgottenComputers, type ProjectLinkRecord, type ProjectLinksView,
 } from '../../shared/project-links';
 import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
 import { getIdentity } from './annex-identity';
 import { appLog } from './log-service';
 import { auditChanged, currentSettingsOrigin } from './settings-audit';
-import { bindCreatedRecords, capturePairing, onPairingRetired, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
+import { bindCreatedRecords, capturePairing, onPairingRetired, PairingNotCurrentError, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
 
-interface Saved { version: 1; records: ProjectLinkRecord[]; migrated: string[] }
+interface Saved { version: 1; records: ProjectLinkRecord[]; migrated: string[]; forgotten?: ForgottenComputers }
 export interface ProjectLinksChange { source?: string; recordsChanged: boolean }
 interface StoreOptions {
   read(): Saved;
@@ -20,6 +21,8 @@ interface StoreOptions {
   self(): string | null;
   legacyMirror(): unknown;
   now?(): number;
+  /** The record cap, PROJECT_LINKS_MAX_RECORDS unless a test lowers it. */
+  maxRecords?: number;
   /**
    * Whether a link may act: false when it was made under a pairing with another
    * computer that has since ended. Kept, and Keep separate always applies.
@@ -40,7 +43,22 @@ export class ProjectLinksStore {
   private pending: Promise<unknown> = Promise.resolve();
   private pendingLegacy: unknown;
   private listeners = new Set<(change: ProjectLinksChange) => void>();
+  private reportedFull = false;
   constructor(private options: StoreOptions) {}
+  private get max(): number { return this.options.maxRecords ?? PROJECT_LINKS_MAX_RECORDS; }
+  /** At the record cap: another computer's records may be missing here. */
+  full(): boolean { return this.get().records.length >= this.max; }
+  /** Merge records from another computer or a legacy source, saying so once when some don't fit. */
+  private take(records: ProjectLinkRecord[], incoming: readonly ProjectLinkRecord[], forgotten?: ForgottenComputers) {
+    const result = mergeIncomingProjectLinkRecords(records, incoming, forgotten, this.max);
+    if (result.skipped > 0 && !this.reportedFull) {
+      this.reportedFull = true;
+      appLog('core:annex', 'error', 'Project links are at their record limit, so some new ones were not saved. Changes to saved pairs still sync.', {
+        meta: { limit: this.max, skipped: result.skipped },
+      });
+    } else if (result.records.length < this.max) this.reportedFull = false;
+    return result;
+  }
   private get(): Saved { return this.state ??= this.options.read(); }
   /** Every saved record, inactive ones included. */
   records(): ProjectLinkRecord[] { return structuredClone(this.get().records); }
@@ -128,10 +146,12 @@ export class ProjectLinksStore {
         const key = `${self}/${kind}`;
         if (migrated.includes(key) || kind === 'renderer' && this.pendingLegacy === undefined) continue;
         const raw = kind === 'renderer' ? this.pendingLegacy : this.options.legacyMirror();
-        records = mergeProjectLinkRecords(records, legacyProjectLinkRecords(raw, self));
-        migrated.push(key);
+        const taken = this.take(records, legacyProjectLinkRecords(raw, self), state.forgotten);
+        records = taken.records;
+        // A source that didn't fit is imported again once there is room.
+        if (taken.skipped === 0) migrated.push(key);
       }
-      return migrated.length === state.migrated.length ? state : { ...state, records, migrated };
+      return records === state.records && migrated.length === state.migrated.length ? state : { ...state, records, migrated };
     }, undefined, undefined, { bind: false });
   }
   /**
@@ -156,9 +176,25 @@ export class ProjectLinksStore {
   merge(raw: unknown, source: string, current?: () => boolean): Promise<ProjectLinksView> {
     const incoming = parseIncomingProjectLinkRecords(raw, PROJECT_LINKS_MAX_RECORDS, (this.options.now ?? Date.now)());
     return this.update((state) => {
-      const records = mergeProjectLinkRecords(state.records, incoming);
+      const { records } = this.take(state.records, incoming, state.forgotten);
       return records === state.records ? state : { ...state, records };
     }, source, current);
+  }
+  /**
+   * Collect the tombstones of computers removed from the network (`removed`:
+   * machine to removal time) once the retention period has passed.
+   */
+  collect(removed: ReadonlyMap<string, number>): Promise<ProjectLinksView> {
+    return this.update((state) => {
+      const self = this.options.self();
+      if (!self) return state;
+      const cutoff = (this.options.now ?? Date.now)() - PROJECT_LINKS_REMOVED_RETENTION_MS;
+      const due = new Map([...removed].filter(([machine, at]) => machine !== self && at <= cutoff));
+      const { records, forgotten } = collectProjectLinkTombstones(state.records, due, state.forgotten);
+      if (records === state.records) return state;
+      appLog('core:annex', 'info', 'Cleared project link choices for removed computers', { meta: { count: state.records.length - records.length } });
+      return { ...state, records, forgotten };
+    }, undefined, undefined, { bind: false });
   }
 }
 
@@ -180,7 +216,7 @@ function bindProjectLinks(created: readonly ProjectLinkRecord[], relinked: reado
     if (!peers.length) continue;
     try { rebindRecord('project-link', linkKey(record), peers); }
     catch (error) {
-      if (error instanceof Error && error.message === 'pairing_not_current') throw new Error(NOT_PAIRED);
+      if (error instanceof PairingNotCurrentError) throw new Error(NOT_PAIRED);
       throw error;
     }
   }
@@ -188,7 +224,10 @@ function bindProjectLinks(created: readonly ProjectLinkRecord[], relinked: reado
 
 function parseSaved(raw: Record<string, unknown>): Saved {
   if (raw.version !== 1 || !Array.isArray(raw.migrated) || !raw.migrated.every((k) => typeof k === 'string' && k.length <= 160)) throw new Error('Invalid shared project links.');
-  return { version: 1, records: mergeProjectLinkRecords([], parseProjectLinkRecords(raw.records)), migrated: raw.migrated as string[] };
+  const forgotten = raw.forgotten as ForgottenComputers | undefined;
+  if (forgotten !== undefined && (!forgotten || typeof forgotten !== 'object' || Array.isArray(forgotten)
+    || !Object.entries(forgotten).every(([machine, at]) => isNetworkMachine(machine) && Number.isSafeInteger(at) && at >= 0))) throw new Error('Invalid shared project links.');
+  return { version: 1, records: mergeProjectLinkRecords([], parseProjectLinkRecords(raw.records)), migrated: raw.migrated as string[], ...(forgotten && { forgotten }) };
 }
 let store: ProjectLinksStore | undefined;
 export function projectLinksStore(): ProjectLinksStore {

@@ -5,9 +5,12 @@ import * as path from 'path';
 import { app } from 'electron';
 import { canonical } from '../../shared/canonical';
 import { PREVIEW_ONLY_EXPERIMENTAL_FLAGS } from '../../shared/types';
+import { VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../shared/voice';
+import { VOICE_GROUP_CALLS_FLAG } from '../../shared/voice-group';
 import { parseRemoteAppSettingsPatch, REMOTE_APP_SETTING_DEFINITIONS, validRemoteSettingValue, type RemoteAppSetting, type RemoteAppSettingKey, type RemoteAppSettings } from '../../shared/remote-app-settings';
 import * as experimental from './experimental-settings';
 import * as annex from './annex-settings';
+import { isAntigravityHeldOff } from './orchestrator-settings';
 import { DEFAULT_UPDATE_SETTINGS } from './update-settings';
 import { summarizeAnnexNetworkSettings } from './annex-settings-status';
 import { peekStoredSettingsSync, type SettingsCommitPrecondition } from './settings-store';
@@ -69,6 +72,22 @@ function sources(key: RemoteAppSettingKey, context = readContext()): unknown {
   if (key.startsWith('chatRuntime.')) return [context.primary('chat-runtime-settings.json'), context.primary(), context.primary('orchestrator-settings.json')];
   return [instanceId, context.primary(), context.primary('annex-settings.json'), context.primary('telemetry-settings.json')];
 }
+/** Graduated permissions: off unless saved true, in every build, as on the host. */
+const DEFAULT_OFF_FLAGS: readonly string[] = [VOICE_REMOTE_CALLS_FLAG];
+/** Shown to a paired computer but changed only on the host: a permission for paired devices isn't granted by one. */
+const HOST_ONLY_FLAGS: Readonly<Record<string, string>> = {
+  [VOICE_REMOTE_CALLS_FLAG]: 'It lets paired devices call this host, so it changes only on the host.',
+};
+/**
+ * Flags from removed preview switches that v1.0 ignores: always on, whatever is
+ * saved, so nothing can strand a person with no switch. Rows stay for older clients.
+ */
+const IGNORED_FLAGS: Readonly<Record<string, string>> = {
+  antigravityProvider: 'Antigravity CLI is always listed now. Turn it on or off in Agents & CLIs on that computer.',
+};
+/** Voice keys whose change ends or shows calls at once, as the local save does. */
+const VOICE_FOLLOW_UP_FLAGS: readonly string[] = [VOICE_DISPATCHER_FLAG, VOICE_GROUP_CALLS_FLAG];
+
 function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAppSetting {
   const field = key.split('.')[1];
   const revision = hash(sources(key, context));
@@ -108,12 +127,17 @@ function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAp
   const previewOff = previewOnly && context.preview() !== true;
   const resolved = key.startsWith('annex.')
     ? (context.annex() as unknown as Record<string, boolean | string>)[field] ?? (field === 'networkEnabled' || field === 'acceptHandoffs' ? true : field === 'loopbackOnly' ? false : '')
-    : PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) ? !previewOff && context.flags()[field] === true : !experimental.savedSettingsUnreadable(context.primary()) && isGraduatedFlagOn(context.flags(), field);
+    : PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) ? !previewOff && context.flags()[field] === true
+      : IGNORED_FLAGS[field] ? true
+      : DEFAULT_OFF_FLAGS.includes(field) ? !experimental.savedSettingsUnreadable(context.primary()) && context.flags()[field] === true
+        : !experimental.savedSettingsUnreadable(context.primary()) && isGraduatedFlagOn(context.flags(), field);
+  const hostOnly = key.startsWith('experimental.') ? HOST_ONLY_FLAGS[field] ?? IGNORED_FLAGS[field] : undefined;
   const definition = REMOTE_APP_SETTING_DEFINITIONS.find((d) => d.key === key)!;
   const effective = definition.kind === 'boolean' ? resolved === true : typeof resolved === 'string' ? resolved : '';
   return { key, revision, stored: unreadable ? null : stored as boolean | string | null, effective,
-    source: unreadable || previewUnavailable ? 'unreadable' : stored === null ? 'default' : 'saved', writable: !unreadable && !previewOff,
-    ...(previewOff && { reason: previewUnavailable ? 'Preview eligibility evidence is unavailable on this host.' : 'This host build is not eligible for experimental features.' }) };
+    source: unreadable || previewUnavailable ? 'unreadable' : stored === null ? 'default' : 'saved', writable: !unreadable && !previewOff && !hostOnly,
+    ...(previewOff ? { reason: previewUnavailable ? 'Preview eligibility evidence is unavailable on this host.' : 'This host build is not eligible for experimental features.' }
+      : hostOnly ? { reason: hostOnly } : {}) };
 }
 
 /**
@@ -138,7 +162,8 @@ function chatRuntimeRow(key: RemoteAppSettingKey, provider: string, revision: st
     : typeof orchestrators === 'object' && !Array.isArray(orchestrators)
       ? orchestrators.enabled === undefined ? ['claude-code'] : Array.isArray(orchestrators.enabled) ? orchestrators.enabled : null
       : null;
-  const enabled = !!enabledList?.includes(provider);
+  // Antigravity held off by a preview opt-out counts as off until turned on again in Agents & CLIs.
+  const enabled = !!enabledList?.includes(provider) && !(provider === 'antigravity-cli' && isAntigravityHeldOff());
   const reason = !chatOn ? 'Chat is off on this computer, so its agents open in Terminal.'
     : !available ? 'This CLI is not available on this computer.'
       : !enabled ? 'This CLI is turned off in Agents & CLIs on this computer.' : undefined;
@@ -176,8 +201,12 @@ export async function patchRemoteAppSettings(input: unknown, assertCurrent: () =
   check();
   const precondition: SettingsCommitPrecondition = { prepare: async () => {}, check };
   if (key.startsWith('experimental.')) {
-    await experimental.setStoredFlag(key.split('.')[1], value as boolean, precondition);
+    const field = key.split('.')[1];
+    await experimental.setStoredFlag(field, value as boolean, precondition);
     settingsChanged('experimental');
+    // As a local save does: voice turned off ends its calls, and open windows show or hide voice.
+    // Loaded on use: the handler module pulls in the whole IPC layer.
+    if (VOICE_FOLLOW_UP_FLAGS.includes(field)) await (await import('../ipc/app-handlers')).runExperimentalSettingsFollowUps();
   } else if (key.startsWith('update.')) {
     const { saveUpdateSettings } = await import('./update-settings-control');
     check();

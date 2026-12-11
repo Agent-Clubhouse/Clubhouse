@@ -82,7 +82,12 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       const theme = resolveTheme(id);
       const experimentalGradients = isGraduatedFlagOn(experimental, 'themeGradients');
       applyTheme(theme, { experimentalGradients });
-      syncAppliedTheme(theme, experimentalGradients);
+      // A pop-out has no plugin themes, so it can be showing a fallback for the
+      // selected one. Pushing that would replace the main window's colors in
+      // every title bar and on paired phones.
+      if (theme.id === id || !window.clubhouse.window?.isPopout()) {
+        syncAppliedTheme(theme, experimentalGradients);
+      }
       set({ themeId: id, theme, experimentalGradients, availableThemeIds: getAllThemeIds() });
     } catch {
       if (version !== themeLoadVersion) return;

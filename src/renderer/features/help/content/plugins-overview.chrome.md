@@ -7,10 +7,10 @@ Plugins add views, commands and tools to Clubhouse.
 | Scope | Where it shows up | Works with |
 |-------|-------------------|------------|
 | **Project** | A tab in the title bar, in each project where it's turned on | That project's files, Git and agents |
-| **App** | The row under Search, beside Canvas and Review, or an icon in the sidebar footer | Everything, not tied to a project |
+| **App** | The row under Search, beside Canvas, or an icon in the sidebar footer | Everything, not tied to a project |
 | **Dual** | Both | Either |
 
-A project tab with its own list, such as Files or Git, swaps the sidebar to that list while it's open. Tabs that fill the pane, such as Canvas, keep the agent tree. App plugins that don't fit beside Canvas and Review go in that row's **More** menu.
+A project tab with its own list, such as Files or Git, swaps the sidebar to that list while it's open. Tabs that fill the pane, such as Canvas, keep the agent tree. App plugins that don't fit beside Canvas go in that row's **More** menu.
 
 ## Built-in plugins
 
@@ -21,7 +21,6 @@ A project tab with its own list, such as Files or Git, swaps the sidebar to that
 | **Git** | Status, diffs, commits and branches for the selected agent or project |
 | **Browser** | A web browser inside the pane |
 | **Canvas** | A board for laying out agents and notes, per project or app-wide |
-| **Review** | Go through agents one at a time, starting with the ones that need you |
 | **Group Project** and **Sticky Notes** | Cards on a canvas. They're listed while Canvas is on. |
 
 ## Turning plugins on

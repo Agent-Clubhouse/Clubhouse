@@ -17,7 +17,7 @@ import { VOICE_DISCLOSURE_VERSION } from '../../../../shared/voice';
 import { remoteVoiceWhyNot, type RemoteVoiceAvailabilityResult, type RemoteVoicePeer } from '../../../../shared/voice-remote';
 import { Button } from '../../../components/Button';
 import { useVoiceFlag } from '../voice/useVoiceCall';
-import { useVoiceCallStore } from '../voice/voiceCallStore';
+import { localCallOn, useVoiceCallStore } from '../voice/voiceCallStore';
 import { VoiceCallOverlay } from '../voice/VoiceCallOverlay';
 import type { LevelMeterDeps } from '../voice/useAudioLevel';
 import type { VoiceDisclosureStore } from '../voice/VoiceDisclosure';
@@ -100,14 +100,14 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
   const storeCall = useRemoteVoiceCallStore((s) => s.call);
   const storeScreen = useRemoteVoiceCallStore((s) => s.screen);
   const disclosureError = useRemoteVoiceCallStore((s) => s.disclosureError);
-  const localLive = useVoiceCallStore((s) => s.call.phase !== 'idle');
+  const localLive = useVoiceCallStore(localCallOn);
 
   const isThisMachine = activeMachine === normMachine;
   const otherRemoteLive = storeCall.phase !== 'idle' && !isThisMachine;
   const anotherCallLive = localLive || otherRemoteLive;
   const state = isThisMachine ? storeCall : IDLE_REMOTE_CALL;
   const shown = isThisMachine ? storeScreen : 'closed';
-  const { phase, micLive, error, attention } = state;
+  const { phase, micLive, muted, error, attention } = state;
 
   const whyNot = useWhyNot(normMachine, peer, phase, readAvailability ?? mainAvailability);
   const showCall = useRef<HTMLButtonElement>(null);
@@ -153,7 +153,7 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
       {micLive && (
         <span className="flex items-center gap-1.5 text-xs text-ctp-text" role="status" data-testid="remote-voice-mic-indicator">
           <span className="w-2 h-2 rounded-full bg-ctp-red" aria-hidden="true" />
-          Microphone on
+          {muted ? 'Microphone on, muted' : 'Microphone on'}
         </span>
       )}
       {shownError && phase === 'idle' && shown === 'closed' && <span className="text-xs text-ctp-error" role="alert" data-testid="remote-voice-error">{shownError}</span>}
@@ -198,6 +198,9 @@ export function RemoteVoiceCallScreen({ state, ended, peer, agent, approvals, on
       name={remoteCallName(peer)}
       remote={state.remote}
       transcript={state.transcript}
+      micLive={state.micLive}
+      muted={state.muted}
+      onToggleMute={() => remoteVoiceCall.setMuted(!state.muted)}
       approvals={approvals}
       endedMessage={ended ? state.error : null}
       onHangUp={onHangUp}

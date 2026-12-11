@@ -4,15 +4,16 @@
  * its full call screen isn't currently mounted or visible.
  *
  * Matches VoiceCallPill's visual treatment: compact cosmic indicator,
- * "<Name> · <Computer>", status, End (hang up), and Return (expand back to
- * the remote Dispatcher chat it came from).
+ * "<Name> · <Computer>", status, Mute, End (hang up), and Return (expand back to
+ * the remote Dispatcher chat it came from). Something waiting on the person
+ * there shows as words, with no ring on the avatar (#5678).
  */
 import { useEffect, useRef } from 'react';
 import { getAgentColorHex } from '../../../../shared/name-generator';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from '../voice/useAudioLevel';
 import { CALL_STATUS_TEXT } from '../voice/VoiceCallTimer';
 import { pillShowing } from '../voice/VoiceCallPill';
-import { useVoiceCallStore } from '../voice/voiceCallStore';
+import { localCallOn, useVoiceCallStore } from '../voice/voiceCallStore';
 import { CallIndicator, type CallIndicatorStatus } from '../voice/indicator/CallIndicator';
 import { remoteCallName } from './RemoteVoiceCallControls';
 import { remotePillShowing, remoteVoiceCall, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
@@ -30,6 +31,8 @@ const icon = (d: string) => (
   </svg>
 );
 const HANG_UP = 'M3 14c5-4.5 13-4.5 18 0l-2.5 3-3.5-1.5v-2.5a10 10 0 0 0-6 0v2.5L5.5 17z';
+const MIC = 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3';
+const MIC_OFF = 'M15 10V6a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5 2.2M5 11a7 7 0 0 0 11 5.7M19 11a7 7 0 0 1-.6 2.8M12 18v3M4 4l16 16';
 const EXPAND = 'M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7';
 const CLOSE = 'M6 6l12 12M18 6L6 18';
 
@@ -38,7 +41,7 @@ const button = 'w-8 h-8 flex-shrink-0 rounded-full grid place-items-center focus
 export function RemoteVoiceCallPill({ onReturn, levelDeps, reducedMotion }: Props) {
   const showing = useRemoteVoiceCallStore(remotePillShowing);
   const remoteEnded = useRemoteVoiceCallStore((s) => s.call.phase === 'idle' && s.screen === 'ended');
-  const localLiveOrPill = useVoiceCallStore((s) => s.call.phase !== 'idle' || pillShowing(s));
+  const localLiveOrPill = useVoiceCallStore((s) => localCallOn(s) || pillShowing(s));
   // Show at most one pill: a live call (or an existing local pill) wins over an ended remote pill.
   if (!showing || (remoteEnded && localLiveOrPill)) return null;
   return <Pill onReturn={onReturn} levelDeps={levelDeps} reducedMotion={reducedMotion} />;
@@ -90,7 +93,7 @@ function Pill({ onReturn, levelDeps, reducedMotion }: Props) {
         data-ring-color={color}
         aria-hidden="true"
       >
-        <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={false} reducedMotion={reduce} approvalPending={!ended && !!call.attention} getLevel={() => level.current} />
+        <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={call.muted && !ended} reducedMotion={reduce} getLevel={() => level.current} />
       </div>
 
       <div className="min-w-0 flex flex-col">
@@ -99,11 +102,16 @@ function Pill({ onReturn, levelDeps, reducedMotion }: Props) {
           <span role="status" data-testid="remote-voice-call-pill-status">
             {call.phase === 'reconnecting' ? 'Reconnecting' : CALL_STATUS_TEXT[status]}
           </span>
+          {call.muted && !ended && <span data-testid="remote-voice-call-pill-muted">Muted</span>}
         </span>
         {ended && call.error && (
           <span className="text-xs text-ctp-error truncate" role="alert" data-testid="remote-voice-call-pill-ended-message">
             {call.error}
           </span>
+        )}
+        {/* Something there waits on the person (#5678): said in words, as the local pill's "N waiting", not as a ring. */}
+        {!ended && call.attention && (
+          <span className="text-xs text-ctp-text" data-testid="remote-voice-call-pill-waiting">Waiting on you</span>
         )}
       </div>
 
@@ -113,6 +121,17 @@ function Pill({ onReturn, levelDeps, reducedMotion }: Props) {
         </button>
       ) : (
         <span className="flex items-center gap-1 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => remoteVoiceCall.setMuted(!call.muted)}
+            aria-label="Mute"
+            aria-pressed={call.muted}
+            title={call.muted ? 'Unmute' : 'Mute'}
+            className={`${button} ${call.muted ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0'}`}
+            data-testid="remote-voice-pill-mute"
+          >
+            {icon(call.muted ? MIC_OFF : MIC)}
+          </button>
           <button
             type="button"
             onClick={remoteVoiceCall.hangUp}

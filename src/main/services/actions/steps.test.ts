@@ -111,6 +111,92 @@ describe('step runner', () => {
     expect(message.routed).toEqual([{ fromClubhouse: true, text: 'Action “Review     changes”: Check it.\nWhat happened: Reporter      finished.' }]);
   });
 
+  it.each(['message', 'wake'] as const)('waits for an outside start and delivers the %s exactly once', async (kind) => {
+    const sendMessage = vi.fn(async () => ({ delivery: 'queued' }));
+    const waitForRunning = vi.fn(async () => {
+      runtimes.set('pm', { kind: 'chat', isRunning: () => true, getState: () => 'running', sendMessage, onStateChange: () => () => undefined });
+      return true;
+    });
+    const d = deps({ wake: vi.fn(async () => ({ ok: true, status: 'starting', messageDelivered: false, text: '{}' })), waitForRunning });
+    const step = kind === 'message' ? { kind, agentId: 'pm', text: 'hi' } : { kind, agentId: 'pm', prompt: 'hi' };
+    expect(await createStepRunner(d).run(step, ctx)).toMatchObject({ outcome: 'done', delivery: 'queued' });
+    expect(waitForRunning).toHaveBeenCalledWith('pm', 120_000);
+    expect(d.wake).toHaveBeenCalledTimes(1);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves both messages when two steps wake the same sleeping agent', async () => {
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => { finish = resolve; });
+    const received: string[] = [];
+    const sendMessage = vi.fn(async (text: string) => { received.push(text); return { delivery: 'prompt' }; });
+    const wake = vi.fn<StepDeps['wake']>().mockImplementationOnce(async (req) => {
+      await started;
+      received.push(req.mission!);
+      return { ok: true, status: 'running', messageDelivered: true, text: '{}' };
+    }).mockResolvedValue({ ok: true, status: 'starting', messageDelivered: false, text: '{}' });
+    const runner = createStepRunner(deps({ wake, waitForRunning: async () => {
+      await started;
+      return true;
+    } }));
+    const first = runner.run({ kind: 'message', agentId: 'pm', text: 'first' }, ctx);
+    const second = runner.run({ kind: 'message', agentId: 'pm', text: 'second' }, ctx);
+    runtimes.set('pm', { kind: 'chat', isRunning: () => true, getState: () => 'idle', sendMessage, onStateChange: () => () => undefined });
+    finish();
+    expect((await Promise.all([first, second])).map((r) => r.outcome)).toEqual(['done', 'done']);
+    expect(received).toEqual(['[Clubhouse action “Morning”] first', '[Clubhouse action “Morning”] second']);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['chat', 'pty'])('polls for a newly registered %s runtime and delivers once', async (kind) => {
+    vi.useFakeTimers();
+    try {
+      const sendMessage = vi.fn(async () => ({ delivery: 'prompt' }));
+      const d = deps({ wake: vi.fn(async () => ({ ok: true, status: 'starting', messageDelivered: false, text: '{}' })) });
+      const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sendMessage).not.toHaveBeenCalled();
+      runtimes.set('pm', { kind, isRunning: () => true, getState: () => 'idle', sendMessage, onStateChange: () => () => undefined });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toMatchObject({ outcome: 'done', delivery: 'delivered' });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('fails clearly when the bounded start wait expires', async () => {
+    const d = deps({ wake: vi.fn(async () => ({ ok: true, status: 'starting', text: '{}' })), waitForRunning: vi.fn(async () => false) });
+    expect(await createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx)).toMatchObject({ outcome: 'failed', detail: expect.stringContaining('Timed out after 2 minutes') });
+  });
+
+  it('bounds the production wait when the start fails without registering a runtime', async () => {
+    vi.useFakeTimers();
+    try {
+      const d = deps({ wake: vi.fn(async () => ({ ok: true, status: 'starting', text: '{}' })) });
+      const pending = createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(await pending).toMatchObject({ outcome: 'failed', detail: expect.stringContaining('Timed out') });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['running', 'already_running'])('accepts wake status %s with a delivered mission', async (status) => {
+    const d = deps({ wake: vi.fn(async () => ({ ok: true, status, messageDelivered: true, text: '{}' })) });
+    expect(await createStepRunner(d).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx)).toMatchObject({ outcome: 'done' });
+  });
+
+  it.each([true, false])('retries a stopping wake once (retry succeeds: %s)', async (success) => {
+    vi.useFakeTimers();
+    try {
+      const wake = vi.fn<StepDeps['wake']>().mockResolvedValueOnce({ ok: true, status: 'stopping', text: '{}' })
+        .mockResolvedValue({ ok: true, status: success ? 'running' : 'stopping', text: '{}' });
+      const pending = createStepRunner(deps({ wake })).run({ kind: 'message', agentId: 'pm', text: 'hi' }, ctx);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await pending).toMatchObject({ outcome: success ? 'done' : 'failed' });
+      expect(wake).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('wakes a sleeping agent with the prompt as its first message', async () => {
     const d = deps();
     const r = await createStepRunner(d).run({ kind: 'wake', agentId: 'pm', prompt: 'Post the plan' }, ctx);

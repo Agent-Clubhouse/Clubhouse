@@ -1,3 +1,4 @@
+import { LazyMonacoDiffEditor as MonacoDiffEditorLazy } from '../canvas/LazyMonacoDiffEditor';
 import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
@@ -534,10 +535,7 @@ function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAP
 
 const h = React.createElement;
 
-/** Lazily imported MonacoDiffEditor — avoids pulling Monaco into the git plugin bundle at parse time. */
-const MonacoDiffEditorLazy = React.lazy(
-  () => import('../canvas/MonacoDiffEditor').then((m) => ({ default: m.MonacoDiffEditor })),
-);
+
 
 function renderFileSection(
   gitState: ReturnType<typeof gitStateFor>,

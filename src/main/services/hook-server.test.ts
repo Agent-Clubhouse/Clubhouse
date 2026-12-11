@@ -5,7 +5,7 @@ import { agentRegistry as realRegistry } from './agent-registry';
 import { accessLevelOf } from '../../shared/orchestration-policy';
 import { recentGitCommands, resetGitCommandLog } from './git-command-log';
 import { CopilotCliProvider } from '../orchestrators/copilot-cli-provider';
-import { forgetHookTurn, onAppEvent, type AppEvent } from './app-event-bus';
+import { forgetHookTurn, isHookWaiting, onAppEvent, type AppEvent } from './app-event-bus';
 
 // Track what gets sent to BrowserWindow
 const mockSend = vi.fn();
@@ -74,7 +74,7 @@ vi.mock('./annex-event-bus', () => ({
   emitHookEvent: (...args: unknown[]) => mockEmitHookEvent(...args),
 }));
 
-import { start, stop, getPort, waitReady, setEnabled, isEnabled } from './hook-server';
+import { start, stop, getPort, waitReady, setEnabled, isEnabled, HOOK_SUMMARY_IDLE_MS } from './hook-server';
 
 // The real response is a completion barrier: non-permission processing and
 // refusal happen before handleRequest ends it. No post-response sleep needed.
@@ -671,6 +671,8 @@ describe('hook-server', () => {
 
       const body = JSON.parse(response.body);
       expect(body.hookSpecificOutput.permissionDecision).toBe('deny');
+      // Answered from Clubhouse: the agent no longer waits on the person (#5482).
+      expect(isHookWaiting('agent-1')).toBe(false);
     });
 
     it('returns "ask" fallback when permission times out', async () => {
@@ -694,6 +696,8 @@ describe('hook-server', () => {
 
       const body = JSON.parse(response.body);
       expect(body.hookSpecificOutput.permissionDecision).toBe('ask');
+      // The CLI now asks in its own terminal, so the wait goes on.
+      expect(isHookWaiting('agent-1')).toBe(true);
     });
 
     it('uses "unknown" as tool name when normalized event has no toolName', async () => {
@@ -807,6 +811,46 @@ describe('hook-server', () => {
       );
     });
 
+    // #4448: the agent can be stopped while its permission is still held. The
+    // release then settles after the exit, and a hook event would read as a wake.
+    it.each([
+      ['its registration was removed', () => realRegistry.untrack('agent-1')],
+      ['it was started again', () => realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' })],
+    ])('settles the prompt but sends no hook event once %s', async (_why, change) => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      let release!: (value: string) => void;
+      mockCreatePermission.mockReturnValue({
+        requestId: 'req-gone',
+        decision: new Promise<string>((resolve) => { release = resolve; }),
+      });
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })),
+        toolVerb: vi.fn(() => 'Running command'),
+      });
+      try {
+        const response = postToServerWithBody(port, '/hook/agent-1', {
+          hook_event_name: 'PermissionRequest',
+        }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled(), { interval: 1 });
+        mockSend.mockClear();
+        mockEmitHookEvent.mockClear();
+
+        change();
+        release('timeout');
+        expect(JSON.parse((await response).body).hookSpecificOutput.permissionDecision).toBe('ask');
+
+        expect(mockSend).toHaveBeenCalledWith(
+          'agent:permission-settled',
+          'agent-1',
+          { requestId: 'req-gone', agentId: 'agent-1', decision: 'ask' },
+        );
+        expect(mockSend).not.toHaveBeenCalledWith('agent:hook-event', expect.anything(), expect.anything());
+        expect(mockEmitHookEvent).not.toHaveBeenCalled();
+      } finally {
+        realRegistry.untrack('agent-1');
+      }
+    });
+
     it('broadcasts permission_resolved after allow decision', async () => {
       mockCreatePermission.mockReturnValue({
         requestId: 'req-resolved-allow',
@@ -886,6 +930,37 @@ describe('hook-server', () => {
           kind: 'permission_resolved', message: 'ask', terminalPrompt: { state: 'waiting_input', kind: 'permission', label: 'Permission required in terminal' },
         }));
         expect(mockEmitHookEvent).toHaveBeenCalledWith('agent-1', expect.objectContaining({ terminalPrompt: expect.objectContaining({ kind: 'permission' }) }));
+      } finally {
+        realRegistry.untrack('agent-1');
+        clock.mockRestore();
+      }
+    });
+
+    it('keeps the wait when one request is allowed and another then falls back to the CLI prompt (#5482)', async () => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const answers: Array<(result: string) => void> = [];
+      mockCreatePermission.mockImplementation(() => ({
+        requestId: `req-two-${answers.length}`,
+        decision: new Promise<string>((resolve) => { answers.push(resolve); }),
+      }));
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })),
+        toolVerb: vi.fn(() => 'Running command'),
+      });
+      const request = () => postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PermissionRequest' }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      try {
+        const first = request();
+        await vi.waitFor(() => expect(answers).toHaveLength(1));
+        const second = request();
+        await vi.waitFor(() => expect(answers).toHaveLength(2));
+        answers[0]('allow');
+        await first;
+        now += 110_000;
+        answers[1]('timeout');
+        await second;
+        expect(isHookWaiting('agent-1')).toBe(true);
       } finally {
         realRegistry.untrack('agent-1');
         clock.mockRestore();
@@ -1037,7 +1112,7 @@ describe('hook-server', () => {
       mockGetAgentNonce.mockReturnValue(VALID_NONCE);
     });
 
-    it('logs INFO when a hook event is received and successfully normalized', async () => {
+    it('logs each received hook event at DEBUG, not INFO (#1927)', async () => {
       mockResolveOrchestrator.mockResolvedValue({
         id: 'claude-code',
         parseHookEvent: vi.fn(() => ({
@@ -1055,7 +1130,7 @@ describe('hook-server', () => {
       }, { 'X-Clubhouse-Nonce': VALID_NONCE });
 
       expect(mockAppLog).toHaveBeenCalledWith(
-        'core:hook-server', 'info', 'Hook event received',
+        'core:hook-server', 'debug', 'Hook event received',
         expect.objectContaining({
           meta: expect.objectContaining({
             agentId: 'agent-1',
@@ -1065,6 +1140,7 @@ describe('hook-server', () => {
           }),
         }),
       );
+      expect(mockAppLog).not.toHaveBeenCalledWith('core:hook-server', 'info', 'Hook event received', expect.anything());
     });
 
     it('logs WARN when parseHookEvent returns null (unknown event)', async () => {
@@ -1169,6 +1245,123 @@ describe('hook-server', () => {
           }),
         }),
       );
+    });
+  });
+
+  describe('per-run hook summary (#1927)', () => {
+    const VALID_NONCE = 'summary-nonce';
+    const summaryCalls = () => mockAppLog.mock.calls.filter((c: unknown[]) => c[2] === 'Hook event summary');
+    let kind = 'pre_tool';
+
+    beforeEach(() => {
+      kind = 'pre_tool';
+      mockGetAgentProjectPath.mockReturnValue('/my/project');
+      mockGetAgentOrchestrator.mockReturnValue('claude-code');
+      mockGetAgentNonce.mockReturnValue(VALID_NONCE);
+      mockResolveOrchestrator.mockResolvedValue({
+        id: 'claude-code',
+        parseHookEvent: vi.fn(() => ({ kind, toolName: 'Bash', toolInput: { command: 'cat secret.txt' }, message: 'a hook body' })),
+        toolVerb: vi.fn(() => 'Running command'),
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      realRegistry.untrack('agent-1');
+    });
+
+    async function send(k: string, agentId = 'agent-1'): Promise<void> {
+      kind = k;
+      await postToServer(port, `/hook/${agentId}`, { hook_event_name: 'X', tool_input: { command: 'cat secret.txt' } }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+    }
+
+    it('writes one INFO line with counts by kind when the run ends, then forgets the agent', async () => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      await send('pre_tool');
+      await send('post_tool');
+      await send('pre_tool');
+      await send('stop');
+      expect(summaryCalls()).toHaveLength(0);
+
+      realRegistry.untrack('agent-1');
+
+      expect(summaryCalls()).toHaveLength(1);
+      const [ns, level, , opts] = summaryCalls()[0];
+      expect(ns).toBe('core:hook-server');
+      expect(level).toBe('info');
+      expect(opts.meta).toEqual({
+        agentId: 'agent-1',
+        orchestrator: 'claude-code',
+        reason: 'run-ended',
+        total: 4,
+        counts: { pre_tool: 2, post_tool: 1, stop: 1 },
+        durationMs: expect.any(Number),
+      });
+      // Metadata only: never the hook body or tool input.
+      expect(JSON.stringify(opts)).not.toContain('secret');
+      expect(JSON.stringify(opts)).not.toContain('a hook body');
+
+      // State was cleared: a second end-of-run writes nothing more.
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      realRegistry.untrack('agent-1');
+      expect(summaryCalls()).toHaveLength(1);
+    });
+
+    it('writes the summary when the hook stream goes quiet, and starts afresh after', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await send('pre_tool');
+      await send('post_tool');
+
+      vi.advanceTimersByTime(HOOK_SUMMARY_IDLE_MS - 1);
+      expect(summaryCalls()).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(summaryCalls()).toHaveLength(1);
+      expect(summaryCalls()[0][3].meta).toMatchObject({ agentId: 'agent-1', reason: 'idle', total: 2, counts: { pre_tool: 1, post_tool: 1 } });
+
+      await send('notification');
+      vi.advanceTimersByTime(HOOK_SUMMARY_IDLE_MS);
+      expect(summaryCalls()).toHaveLength(2);
+      expect(summaryCalls()[1][3].meta).toMatchObject({ reason: 'idle', total: 1, counts: { notification: 1 } });
+    });
+
+    it('restarts the quiet window on each event', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      await send('pre_tool');
+      vi.advanceTimersByTime(HOOK_SUMMARY_IDLE_MS - 10);
+      await send('post_tool');
+      vi.advanceTimersByTime(HOOK_SUMMARY_IDLE_MS - 10);
+      expect(summaryCalls()).toHaveLength(0);
+      vi.advanceTimersByTime(10);
+      expect(summaryCalls()).toHaveLength(1);
+      expect(summaryCalls()[0][3].meta).toMatchObject({ total: 2 });
+    });
+
+    it('keeps each agent separate and writes pending summaries when the server stops', async () => {
+      await send('pre_tool', 'agent-1');
+      await send('stop', 'agent-2');
+      stop();
+      const metas = summaryCalls().map((c: unknown[]) => (c[3] as { meta: Record<string, unknown> }).meta);
+      expect(metas).toEqual(expect.arrayContaining([
+        expect.objectContaining({ agentId: 'agent-1', reason: 'server-stopped', counts: { pre_tool: 1 } }),
+        expect.objectContaining({ agentId: 'agent-2', reason: 'server-stopped', counts: { stop: 1 } }),
+      ]));
+      expect(metas).toHaveLength(2);
+    });
+
+    it('bounds the distinct kinds it counts per agent', async () => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      for (let i = 0; i < 20; i++) await send(`kind-${i}`);
+      realRegistry.untrack('agent-1');
+      const meta = summaryCalls()[0][3].meta;
+      expect(Object.keys(meta.counts)).toHaveLength(17);
+      expect(meta.counts.other).toBe(4);
+      expect(meta.total).toBe(20);
+    });
+
+    it('writes nothing for events refused before normalization', async () => {
+      await postToServer(port, '/hook/agent-1', { hook_event_name: 'X' }, { 'X-Clubhouse-Nonce': 'wrong' });
+      stop();
+      expect(summaryCalls()).toHaveLength(0);
     });
   });
 

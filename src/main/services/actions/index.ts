@@ -37,7 +37,10 @@ import type { Project } from '../../../shared/types';
 import type { MessageDelivery } from '../../../shared/chat';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { isAgentRunning } from '../agent-system';
-import { onAppEvent, publishAppEvent } from '../app-event-bus';
+import { isHookWaiting, onAppEvent, publishAppEvent } from '../app-event-bus';
+import { getAgentRuntime } from '../agent-runtime';
+import { lastSleepReason } from '../agent-runtime/last-sleep-reason';
+import { listPendingForAgent } from '../annex-permission-queue';
 import { knownAgent, knownAgents } from '../app-event-sources';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
 import { parseAgentAddress } from '../../../shared/agent-address';
@@ -57,7 +60,7 @@ import * as notificationService from '../notification-service';
 import * as projectStore from '../project-store';
 import { startActionQuickAgent } from './quick-routing';
 import { createActionsStorage, createRunHistory, purgeStoredGroupProjectActions, storedGroupProjectActions } from './actions-store';
-import { ActionsEngine, type EngineFacts, type EngineObservation } from './engine';
+import { ActionsEngine, type ActionRights, type EngineFacts, type EngineObservation } from './engine';
 import { matchProjectRef } from './project-ref';
 import { createGrantRights } from './rights';
 import { grantsFromFacts } from '../agent-grants-service';
@@ -129,12 +132,23 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   // The Dispatcher counts as an agent here, so its subscriptions can message it (#3042).
   agentExists: (id) => !!knownAgent(id) || isDispatcherAgentId(id),
   isRunning: (id) => isAgentRunning(id),
+  sleepReason: (id) => isAgentRunning(id) ? undefined : lastSleepReason(id),
+  isWaiting: (id) => {
+    const runtime = getAgentRuntime(id);
+    // A question routed to a parent agent leaves the turn running: it isn't waiting on you.
+    // A second request can still be held open after the first was answered.
+    // An ended process waits on nobody, though a quick run's hooks and a held request can outlast it.
+    if (runtime?.kind !== 'chat') return isAgentRunning(id) && (isHookWaiting(id) || listPendingForAgent(id).length > 0);
+    const state = runtime.getState();
+    return state === 'waiting_permission' || state === 'waiting_input';
+  },
   agentName: (id) => parseAgentAddress(id).machine ? remoteActionAgent(id)?.name : isDispatcherAgentId(id) ? dispatcherDisplayName() : knownAgent(id)?.name,
   isQuickAgent: (id) => knownAgent(id)?.quick === true,
   agentProjectId: (id) => {
     const a = knownAgent(id);
     return a ? projectIdForPath(a.projectPath) : undefined;
   },
+  agentsInProject: (projectId) => [...knownAgents().keys()].filter((id) => facts.agentProjectId(id) === projectId),
   projectName: (id) => {
     const p = projectById(id);
     return p ? projectLabel(p) : undefined;
@@ -249,6 +263,8 @@ export function observeActions(fn: (o: EngineObservation) => void): () => void {
 }
 
 let engine: ActionsEngine | null = null;
+/** The rights the running engine checks with, so a reader is judged by the same rule as its history (#3672). */
+let engineRights: ActionRights | null = null;
 let starting: Promise<void> | null = null;
 let pendingPurge: Promise<void> = Promise.resolve();
 
@@ -415,6 +431,7 @@ function createEngine(): ActionsEngine {
       deliver: deliverActionToDispatcher,
     },
   });
+  engineRights = rights;
   return new ActionsEngine({
     clock: { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
     storage: createActionsStorage(),
@@ -487,6 +504,7 @@ export function stopActions(): void {
   unsubs = [];
   engine?.stop();
   engine = null;
+  engineRights = null;
 }
 
 function requireEngine(): ActionsEngine {
@@ -667,6 +685,26 @@ export function canReadDevices(reader: ActionOwner): boolean {
   return requireEngine().canReadDevices(reader);
 }
 
+/**
+ * May this reader see what a board watcher has done (#3672)? True for an Action that
+ * watches no group board. For one that does, an agent or the Dispatcher needs what the
+ * board read tools need, the same check the engine's history uses: a current member on
+ * the group's host holding group_project.read, Ask first counting as no. People read
+ * everything. `reader` must come from the caller's authenticated binding, never its input.
+ */
+export function readsActionBoard(reader: ActionOwner, action: Pick<Action, 'trigger'>): boolean {
+  const { trigger } = action;
+  if (trigger.kind !== 'event' || trigger.source.kind !== 'group_project') return true;
+  if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
+  requireEngine();
+  const rights = engineRights;
+  if (!rights) throw new ActionError('unavailable', 'Actions are still starting. Try again in a moment.');
+  const { groupProjectId } = trigger.source;
+  return !!groupProjectId && rights.checkSource(reader, {
+    kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId },
+  }) === null;
+}
+
 // ── Lookups for the Clubhouse MCP tools ─────────────────────────────────────
 
 /** Display-only project label from already initialized cache; never refreshes it. */
@@ -732,7 +770,9 @@ export function ensureAppSubscription(key: string, input: { trigger: EventTrigge
   const owner: ActionOwner = { kind: 'app' };
   const recipient = e.subscriberOf(owner);
   if (!recipient) throw new ActionError('not_allowed', 'There is no Dispatcher to tell yet.');
-  const existing = findAppAction(e, key);
+  let existing = findAppAction(e, key);
+  // Saved by a build that lost the mark: put it back rather than replace the action (#4437).
+  if (existing && !existing.subscription) existing = e.restoreSubscription(existing.id);
   if (existing?.subscription) {
     const named = { name: key, trigger: input.trigger, steps: [subscriptionStep(recipient, input.note)], overlap: 'queue', enabled: input.enabled !== false };
     if (sameDefinition(existing, assertActionInput(named))) return existing;

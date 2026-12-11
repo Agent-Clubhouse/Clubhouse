@@ -196,7 +196,7 @@ describe('plugin-manifest-registry', () => {
     expect(getManifest('canvas')).toBeDefined();
     expect(getManifest('sessions')).toBeUndefined();
     expect(getManifest('group-project')).toBeDefined();
-    expect(getManifest('review')).toBeDefined();
+    expect(getManifest('review')).toBeUndefined();
     expect(getManifest('sticky-note')).toBeDefined();
     expect(getManifest('goobers')).toBeDefined();
   });

@@ -2,8 +2,10 @@
  * The Azure Voice Live backend's own boundary, narrower than voice's as a
  * whole (voice-approval-boundary.test.ts):
  *
- * - It imports only the voice contract, the backend interface and three
- *   packages (crypto for ids, util for redaction, ws for the control socket).
+ * - It imports only the voice contract, the backend interface, the shared
+ *   delegation wording (voice-delegation.ts, #5368) and three packages
+ *   (crypto for ids, util for redaction, ws for the control socket). The
+ *   delegation wording is held to every rule here too, and imports nothing.
  *   No approval, consent, Dispatcher, settings, credentials or shell module.
  * - It reads no environment, runs no process and makes no fetch: the wiring
  *   passes it a config and a credential function.
@@ -25,7 +27,9 @@ import { VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX } from '../eslint-r
 
 const root = path.resolve(__dirname, '..');
 const FILE = 'src/main/services/voice/azure-voice-live-backend.ts';
-const IMPORTS = ['../../../shared/voice', './backend', 'crypto', 'util', 'ws'];
+/** The shared delegation wording it builds its tool from: strings only, scanned by the same rules. */
+const DELEGATION_FILE = 'src/main/services/voice/voice-delegation.ts';
+const IMPORTS = ['../../../shared/voice', './backend', './voice-delegation', 'crypto', 'util', 'ws'];
 /** Ways to reach the environment, a process, the network outside ws, or anything loaded. */
 const FORBIDDEN_IDENTIFIERS = ['process', 'require', 'globalThis', 'global', 'fetch', 'env', 'execFile', 'execFileSync', 'exec', 'spawn', 'spawnSync', 'eval', 'Function'];
 const GATE_NAMES = /^(approveByVoice|openVoiceApprovalCall|listVoiceApprovals|onVoiceApprovalsChanged|VoiceApprovalCall)$/;
@@ -69,18 +73,18 @@ const scan = new ESLint({
   cwd: root,
   overrideConfigFile: path.join(root, 'eslint.config.mjs'),
   overrideConfig: [{
-    files: [FILE],
+    files: [FILE, DELEGATION_FILE],
     plugins: { 'azure-voice': { rules: { scan: scanRule } } },
     rules: { 'azure-voice/scan': 'warn' },
   }],
 });
 const real = new ESLint({ cwd: root, overrideConfigFile: path.join(root, 'eslint.config.mjs') });
 
-let scanned: Promise<ESLint.LintResult[]> | undefined;
+const scanned = new Map<string, Promise<ESLint.LintResult[]>>();
 
-async function found(prefix: string): Promise<string[]> {
-  scanned ??= scan.lintFiles([path.join(root, FILE)]);
-  const [result] = await scanned;
+async function found(prefix: string, file = FILE): Promise<string[]> {
+  if (!scanned.has(file)) scanned.set(file, scan.lintFiles([path.join(root, file)]));
+  const [result] = await scanned.get(file)!;
   expect(result.fatalErrorCount).toBe(0);
   return result.messages
     .filter((m) => m.ruleId === 'azure-voice/scan' && m.message.startsWith(prefix))
@@ -88,10 +92,16 @@ async function found(prefix: string): Promise<string[]> {
 }
 
 describe('the Azure Voice Live backend', () => {
-  it('imports only the voice contract, the backend interface, crypto, util and ws', async () => {
+  it('imports only the voice contract, the backend interface, the delegation wording, crypto, util and ws', async () => {
     const imports = await found('import:');
     expect([...new Set(imports)].sort()).toEqual([...IMPORTS].sort());
     for (const specifier of imports) expect(specifier).not.toMatch(new RegExp(VOICE_FORBIDDEN_IMPORT_REGEX));
+  });
+
+  it('builds its tool from delegation wording that imports nothing and holds nothing the scan forbids', async () => {
+    for (const prefix of ['import:', 'identifier:', 'name:', 'words:', 'owner:', 'unclaimed:']) {
+      expect(await found(prefix, DELEGATION_FILE)).toEqual([]);
+    }
   });
 
   it('reads no environment, runs nothing and fetches nothing', async () => {
@@ -140,8 +150,9 @@ describe('the Azure Voice Live backend', () => {
   });
 
   it('passes the real lint config, voice block included, with no error', async () => {
-    const [result] = await real.lintFiles([path.join(root, FILE)]);
-    expect(result.fatalErrorCount).toBe(0);
-    expect(result.messages.filter((m) => m.severity === 2).map((m) => `${m.line} ${m.ruleId} ${m.message}`)).toEqual([]);
+    for (const result of await real.lintFiles([path.join(root, FILE), path.join(root, DELEGATION_FILE)])) {
+      expect(result.fatalErrorCount).toBe(0);
+      expect(result.messages.filter((m) => m.severity === 2).map((m) => `${m.line} ${m.ruleId} ${m.message}`)).toEqual([]);
+    }
   });
 });

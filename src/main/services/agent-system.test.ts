@@ -47,6 +47,13 @@ vi.mock('./pty-manager', () => ({
 const mockNodePtySpawn = vi.hoisted(() => vi.fn());
 vi.mock('node-pty', () => ({ spawn: (...args: unknown[]) => mockNodePtySpawn(...args) }));
 
+// The real shell module, except that a test can hold a start on the environment load (#1638).
+const mockWaitForShellEnvironment = vi.hoisted(() => vi.fn());
+vi.mock('../util/shell', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../util/shell')>(),
+  waitForShellEnvironment: () => mockWaitForShellEnvironment(),
+}));
+
 // Mock headless-manager
 const mockHeadlessSpawn = vi.fn();
 const mockHeadlessKill = vi.fn();
@@ -342,8 +349,10 @@ vi.mock('../orchestrators', () => ({
 // Per-orchestrator hook server gating. Defaults to enabled so existing
 // injection assertions hold; individual tests override it to exercise the gate.
 const mockIsHookServerEnabled = vi.fn(() => true);
+const mockAntigravityHeldOff = vi.fn(() => false);
 vi.mock('./orchestrator-settings', () => ({
   isHookServerEnabled: (...args: unknown[]) => mockIsHookServerEnabled(...(args as [])),
+  isAntigravityHeldOff: () => mockAntigravityHeldOff(),
 }));
 
 // The project's free-agent permission mode: skip-all, the shipped default.
@@ -398,7 +407,8 @@ import { onAgentInputReady } from './agent-input-ready';
 import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { resolveProjectMcpServers } from './agent-mcp-servers';
 import { onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
-import { beginQuickAgentRun, clearQuickAgentRuns, knownQuickAgents, quickRuntimeDisplay, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
+import { lastSleepReason, noteLastSleepReason } from './agent-runtime/last-sleep-reason';
+import { beginQuickAgentRun, clearQuickAgentRuns, knownQuickAgents, noteQuickAgentTurn, quickAgentExitOutcome, quickRuntimeDisplay, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 
 /** Give a mock provider the SessionCapable surface, with the real CLIs' "resume <uuid>" pattern. */
 function sessionCapable(provider: Record<string, unknown>): void {
@@ -477,6 +487,23 @@ describe('agent-system', () => {
   });
 
   describe('spawnAgent', () => {
+    it('holds a start while the shell environment is still loading (#1638)', async () => {
+      let loaded!: () => void;
+      mockWaitForShellEnvironment.mockReturnValueOnce(new Promise<null>((resolve) => { loaded = () => resolve(null); }));
+      mockTryStartChatAgent.mockResolvedValueOnce(false);
+      const start = spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' });
+      try {
+        await vi.waitFor(() => expect(mockWaitForShellEnvironment).toHaveBeenCalled(), { timeout: 5000 });
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(mockProvider.checkAvailability).not.toHaveBeenCalled();
+        expect(mockPtySpawn).not.toHaveBeenCalled();
+      } finally {
+        loaded();
+        await start;
+      }
+      expect(mockPtySpawn).toHaveBeenCalledTimes(1);
+    });
+
     it('forwards only a supplied main-owned first-input fence to chat startup', async () => {
       const beforeInput = vi.fn();
       mockTryStartChatAgent.mockResolvedValueOnce('terminal');
@@ -739,6 +766,73 @@ describe('agent-system', () => {
         expect(states).toEqual([false]);
         expect(mockPtySpawn).toHaveBeenCalledTimes(1);
       } finally { offBad(); off(); }
+    });
+
+    describe('one start per agent (#3879)', () => {
+      const wake = (extra: Partial<Parameters<typeof spawnAgent>[0]> = {}) =>
+        spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable', ...extra });
+      const holdProcessCreate = () => {
+        let entered!: () => void; let release!: () => void;
+        const atCreate = new Promise<void>((resolve) => { entered = resolve; });
+        const hold = new Promise<void>((resolve) => { release = resolve; });
+        mockPtySpawn.mockImplementationOnce(async () => { entered(); await hold; mockPtyIsRunning.mockReturnValue(true); });
+        return { atCreate, release };
+      };
+
+      it('a second wake while the first is starting shares it: one terminal, both resolve', async () => {
+        const { atCreate, release } = holdProcessCreate();
+        const first = wake();
+        await atCreate;
+        const second = wake();
+        release();
+        await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+        expect(mockPtySpawn).toHaveBeenCalledOnce();
+      });
+
+      it.each(['darwin', 'win32'])('two wakes in the same tick share one start (%s)', async (hostPlatform) => {
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', { ...platform, value: hostPlatform });
+        try {
+          mockPtySpawn.mockImplementationOnce(async () => { mockPtyIsRunning.mockReturnValue(true); });
+          await expect(Promise.all([wake(), wake()])).resolves.toEqual([undefined, undefined]);
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        } finally { Object.defineProperty(process, 'platform', platform); }
+      });
+
+      it('a failed start fails every wake that shared it, and the next wake starts afresh', async () => {
+        mockPtySpawn.mockImplementationOnce(async () => { throw new Error('pty failed'); });
+        const [first, second] = [wake(), wake()];
+        await expect(first).rejects.toThrow('pty failed');
+        await expect(second).rejects.toThrow('pty failed');
+        expect(mockPtySpawn).toHaveBeenCalledOnce();
+        mockPtySpawn.mockImplementationOnce(async () => { mockPtyIsRunning.mockReturnValue(true); });
+        await expect(wake()).resolves.toBeUndefined();
+        expect(mockPtySpawn).toHaveBeenCalledTimes(2);
+      });
+
+      it('a start with its own mission or checks is refused while one runs, and the running one carries on', async () => {
+        const { atCreate, release } = holdProcessCreate();
+        const first = wake();
+        await atCreate;
+        const onOutcome = vi.fn();
+        await expect(wake({ mission: 'Do the thing' })).rejects.toThrow('already starting');
+        await expect(wake({ onOutcome })).rejects.toThrow('already starting');
+        release();
+        await expect(first).resolves.toBeUndefined();
+        expect(mockPtySpawn).toHaveBeenCalledOnce();
+        expect(onOutcome).not.toHaveBeenCalled();
+      });
+
+      it('another agent starts alongside', async () => {
+        const { atCreate, release } = holdProcessCreate();
+        const first = wake();
+        await atCreate;
+        mockPtySpawn.mockImplementationOnce(async () => undefined);
+        const other = spawnAgent({ agentId: 'agent-2', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' });
+        release();
+        await Promise.all([first, other]);
+        expect(mockPtySpawn).toHaveBeenCalledTimes(2);
+      });
     });
 
     it('refuses to launch while the app shuts down (#2053)', async () => {
@@ -1254,6 +1348,21 @@ describe('agent-system', () => {
       ).rejects.toThrowError('OPENAI_API_KEY is not set');
     });
 
+    it('never starts Antigravity CLI while a preview opt-out holds it off (v1.0)', async () => {
+      const { id } = mockProvider;
+      Object.assign(mockProvider, { id: 'antigravity-cli' });
+      mockAntigravityHeldOff.mockReturnValue(true);
+      try {
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' }))
+          .rejects.toThrowError('Antigravity CLI is off. Turn it on in Settings > Agents & CLIs to start this agent.');
+        expect(mockProvider.checkAvailability).not.toHaveBeenCalled();
+        expect(mockProvider.buildSpawnCommand).not.toHaveBeenCalled();
+      } finally {
+        mockAntigravityHeldOff.mockReturnValue(false);
+        Object.assign(mockProvider, { id });
+      }
+    });
+
     it('counts a failed pre-flight as a spawn with error.type preflight_failed', async () => {
       const count = vi.fn();
       setProducingRuntime({
@@ -1493,6 +1602,17 @@ describe('agent-system', () => {
         kind: 'durable',
       });
       expect(mockBroadcastToAllWindows).toHaveBeenCalledWith('agent:agent-awoke', 'agent-1');
+    });
+
+    it('forgets the last sleep reason once the agent is up (#5506)', async () => {
+      noteLastSleepReason('agent-1', 'idle');
+      await spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project',
+        kind: 'durable',
+      });
+      expect(lastSleepReason('agent-1')).toBeUndefined();
     });
 
     it('does not broadcast AGENT_AWOKE when spawn fails', async () => {
@@ -2035,6 +2155,24 @@ describe('agent-system', () => {
       await expect(withRemoteManagementAuthority(() => { if (!live) throw new RemoteManagementAuthorityError(); },
         () => killAgent('agent-1', path.resolve('project')))).rejects.toThrow('No further management effect');
       expect(mockPtyGracefulKill).not.toHaveBeenCalled();
+    });
+
+    // #4447: the exit sent after a terminal quick agent's finished turn isn't a person's stop.
+    it.each([
+      ['a person\'s stop', {}, true, 'cancelled', 'cancelled'],
+      ['the exit after a finished turn', { quickAutoExit: true }, false, 'completed', 'failed'],
+    ] as const)('records %s on the quick run as stopped: %s', async (_name, opts, stopped, onZero, onNonZero) => {
+      beginQuickAgentRun({ agentId: 'quick-auto', name: 'Quick', projectPath: '/project' });
+      try {
+        noteQuickAgentTurn('quick-auto', 'completed');
+        await killAgent('quick-auto', '/project', undefined, 'user', opts);
+        expect(!!knownQuickAgents().get('quick-auto')?.stopped).toBe(stopped);
+        // What the phone's agent:completed and Actions then report for the exit.
+        expect(quickAgentExitOutcome('quick-auto', 0)).toBe(onZero);
+        expect(quickAgentExitOutcome('quick-auto', 137)).toBe(onNonZero);
+      } finally {
+        clearQuickAgentRuns();
+      }
     });
 
     it('refuses a strict stop at entry before cancelling a chat start', async () => {

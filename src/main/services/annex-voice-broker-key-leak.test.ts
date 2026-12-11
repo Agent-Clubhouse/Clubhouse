@@ -113,6 +113,8 @@ function broker(events: VoiceBrokerEvent[]) {
       addVoiceNote: async () => undefined,
       waitingOnPerson: () => null,
       waitingItems: () => ({ status: 'fresh', capturedAt: 0, items: [] }),
+      listAsks: () => [],
+      onAsksChanged: () => () => undefined,
       turnCarries: () => false,
       turnIsNews: () => false,
       onDispatcherEvent: () => () => undefined,

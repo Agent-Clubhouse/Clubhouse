@@ -32,16 +32,26 @@ describe('durable handoff cancellation and notification claims', () => {
     expect(new HandoffCommandStore().list()).toEqual([]);
   });
 
-  it('serializes competing notice claims and retains a claim across restart and uncertain delivery', async () => {
-    const store = new HandoffCommandStore();
-    expect(await Promise.all([store.claimNotice('id:receiver', 1), store.claimNotice('id:receiver', 1)])).toEqual([true, false]);
-    const restarted = new HandoffCommandStore();
-    expect(restarted.hasNotice('id:receiver', 1)).toBe(true);
-    expect(await restarted.claimNotice('id:receiver', 1)).toBe(false);
-    expect(await restarted.claimNotice('id:receiver', 2)).toBe(true);
-    await restarted.deliveredNotice('id:receiver', 2);
-    expect(await new HandoffCommandStore().claimNotice('id:receiver', 2)).toBe(false);
-    expect(await new HandoffCommandStore().claimNotice('id:other', 2)).toBe(true);
+  it('serializes competing notice claims and retries an undelivered one when it is stale or after restart', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const store = new HandoffCommandStore();
+      expect(await Promise.all([store.claimNotice('id:receiver', 1), store.claimNotice('id:receiver', 1)])).toEqual([true, false]);
+      expect(store.hasNotice('id:receiver', 1)).toBe(false);
+      now.mockReturnValue(1_000_000 + 2 * 60_000 - 1);
+      expect(await store.claimNotice('id:receiver', 1)).toBe(false);
+      now.mockReturnValue(1_000_000 + 2 * 60_000);
+      expect(await store.claimNotice('id:receiver', 1)).toBe(true);
+      const restarted = new HandoffCommandStore();
+      expect(restarted.hasNotice('id:receiver', 1)).toBe(false);
+      expect(await restarted.claimNotice('id:receiver', 1)).toBe(true);
+      expect(await restarted.claimNotice('id:receiver', 2)).toBe(true);
+      expect(await restarted.claimNotice('id:receiver', 1)).toBe(false);
+      await restarted.deliveredNotice('id:receiver', 2);
+      expect(new HandoffCommandStore().hasNotice('id:receiver', 2)).toBe(true);
+      expect(await new HandoffCommandStore().claimNotice('id:receiver', 2)).toBe(false);
+      expect(await new HandoffCommandStore().claimNotice('id:other', 2)).toBe(true);
+    } finally { now.mockRestore(); }
   });
 
   it('fails closed on malformed storage without overwriting evidence, and never stores secret reasons', async () => {
@@ -62,6 +72,7 @@ it('persists attempts and acknowledgements and prunes retired notice metadata ac
   await store.markUndelivered(first); expect(new HandoffCommandStore().isUndelivered(first)).toBe(true);
   await store.markAttempted(first); expect(new HandoffCommandStore().isUndelivered(first)).toBe(false);
   await store.acknowledge(first, 2); await store.claimNotice(`${first}:receiver`, 2); await store.claimNotice(`${second}:receiver`, 1);
+  await store.deliveredNotice(`${second}:receiver`, 1);
   expect(new HandoffCommandStore().acknowledged(first)).toBe(2);
   await store.prune(new Set([second]));
   const restarted = new HandoffCommandStore();

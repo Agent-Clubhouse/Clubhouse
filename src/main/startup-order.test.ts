@@ -36,7 +36,10 @@ describe('main startup ordering', () => {
     expect(activation).toContain('if (!startupCanCreateWindow) return;');
     expect(source.match(/startupCanCreateWindow = true;/g)).toHaveLength(1);
     const ready = source.slice(source.indexOf("app.on('ready'"), source.indexOf("app.on('window-all-closed'"));
-    expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(ready.indexOf('await durableInitialization;'));
     expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(ready.indexOf('registerAllHandlers();'));
+    // Every project is registered before the window can ask for it, and the window doesn't wait for the pass (#4460).
+    const pass = ready.indexOf('void initializeDurableProjects(projects);');
+    expect(pass).toBeGreaterThan(-1);
+    expect(ready.indexOf('startupCanCreateWindow = true;')).toBeGreaterThan(pass);
   });
 });

@@ -11,6 +11,7 @@ import { openNewAgentPage } from '../../../chrome/startPage';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { isDispatcherAgent, useDispatcherStore } from '../../../features/dispatcher/dispatcherStore';
 import { openDispatcher } from '../../../features/dispatcher/dispatcherNav';
+import { useAgentStore } from '../../../stores/agentStore';
 
 interface AgentCanvasViewProps {
   view: AgentCanvasViewType;
@@ -43,6 +44,9 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
   const [createError, setCreateError] = useState<string | null>(null);
   // The Dispatcher by the name the user gave it, else its working name.
   const dispatcherName = useDispatcherStore((s) => s.state?.config?.name?.trim() || 'Dispatcher');
+  // The picker's project may not have its saved agents yet (#4460).
+  const pickerProjectId = isAppMode ? selectedProjectId : api.context.projectId;
+  const loadingAgents = useAgentStore((s) => !!pickerProjectId && !!s.loadingAgentLists[pickerProjectId]);
 
   useEffect(() => {
     const sub = api.agents.onAnyChange(() => setAgentTick((n) => n + 1));
@@ -277,7 +281,7 @@ export function AgentCanvasView({ view, api, onUpdate, zoneThemeId, onCreateAgen
       <>
         <WidgetPicker
           searchPlaceholder={projectName ? `Find an agent in ${projectName}` : 'Find an agent'}
-          emptyText={isAppMode ? 'No agents in this project' : 'No agents available'}
+          emptyText={loadingAgents ? 'Loading agents…' : isAppMode ? 'No agents in this project' : 'No agents available'}
           onBack={isAppMode && selectedProjectId ? handleBackToProjects : undefined}
           backLabel="Projects"
           scrollTestId="canvas-agent-picker-scroll"

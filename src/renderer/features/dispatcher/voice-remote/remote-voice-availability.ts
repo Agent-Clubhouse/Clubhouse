@@ -29,6 +29,7 @@ export type RemoteVoiceHideReason =
   | 'disclosure_mismatch'
   | 'voice_off'
   | 'calls_from_devices_off'
+  | 'provider_unsupported_for_paired_calls'
   | 'key_missing'
   | 'dispatcher_off'
   | 'not_allowed'

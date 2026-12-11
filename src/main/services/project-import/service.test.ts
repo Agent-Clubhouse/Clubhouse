@@ -62,9 +62,10 @@ vi.mock('../agent-config', () => ({
 }));
 
 import { ProjectImportService, type ImportAuthorization } from './service';
-import { ImportStore } from './store';
+import { ImportStore, IMPORT_HISTORY_MAX, IMPORT_STATE_MAX_BYTES } from './store';
+import { randomUUID } from 'crypto';
 import { createImportGit, importGitEnvironment, parseRemoteIdentity, type ImportGit } from './git';
-import { ACTIVE_PHASES, ImportError, type ImportReceipt } from './types';
+import { ACTIVE_PHASES, IMPORT_EFFECTS, ImportError, type ImportReceipt } from './types';
 import * as projectStore from '../project-store';
 import { registerProjectFolder } from '../project-add';
 import { ensureGitignore } from '../agent-config';
@@ -369,6 +370,79 @@ describe('bounded import user flow using isolated real Git fixtures', { timeout:
     await expect(f.service.cancel('different-agent', receipt.id, f.destination)).rejects.toMatchObject({ reason: 'import_not_found' });
     await expect(f.service.start('different-agent', plan.id, plan.destination, authorized)).rejects.toMatchObject({ reason: 'plan_mismatch' });
   }, 10_000); // Complete real Git checkout and guarded registration.
+});
+
+describe('finished imports never use up import capacity (#4523)', { timeout: REAL_GIT_FLOW_BUDGET_MS }, () => {
+  let f: ReturnType<typeof fixture>;
+  beforeEach(() => { f = fixture(environment, seedRefs); });
+
+  /** An earlier import's receipt, with its plan still retained as older builds kept it. */
+  /** Fills the ledger to just under its byte cap, so the next preview or start has to make room. */
+  function fill(state: import('./types').ImportState, next: (i: number) => ImportReceipt): void {
+    const bytes = () => Buffer.byteLength(`${JSON.stringify(state, null, 2)}\n`);
+    for (let i = 1; ; i++) {
+      state.receipts.push(next(i));
+      if (bytes() > IMPORT_STATE_MAX_BYTES - 200) { state.receipts.pop(); return; }
+    }
+  }
+
+  function earlier(kind: 'completed' | 'failed' | 'retired', updatedAt: number): ImportReceipt {
+    const id = randomUUID();
+    const parent = path.join(f.work, `earlier-${id}`);
+    const plan = {
+      id: randomUUID(), agentId: 'dispatcher', url: f.url, branch: 'trunk', defaultBranch: 'trunk', commit: f.commit, headCommit: f.commit,
+      parent, destination: path.join(parent, 'repo'), parentIdentity: '1:2', createdAt: 1, expiresAt: 2, effects: IMPORT_EFFECTS,
+    };
+    const receipt: ImportReceipt = { id, plan, phase: 'completed', updatedAt, cloneCompleted: true, projectId: `proj_${id}`, agentCreated: false, agentStarted: false };
+    if (kind === 'completed') return receipt;
+    const failed: ImportReceipt = { ...receipt, phase: 'failed', failedAt: 'reserved', reason: 'git_failed', cloneCompleted: false, projectId: undefined };
+    if (kind === 'failed') return failed;
+    return { ...failed, retirement: { id: randomUUID(), importId: id, agentId: 'dispatcher', destination: plan.destination,
+      outcome: { phase: 'failed', reason: 'git_failed', failedAt: 'reserved' }, reviewedAt: 1, phase: 'completed' } };
+  }
+
+  it(`previews and starts after ${IMPORT_HISTORY_MAX} earlier imports that completed, failed or were cancelled`, async () => {
+    await f.store.update((state) => {
+      for (let i = 0; i < IMPORT_HISTORY_MAX; i++) {
+        const r = earlier(i % 2 ? 'completed' : 'failed', i);
+        state.receipts.push(r);
+        state.plans.push(structuredClone(r.plan));
+      }
+    });
+    const { receipt } = await start(f);
+    expect(await finished(f.service, receipt.id)).toMatchObject({ phase: 'completed', cloneCompleted: true });
+    const state = await f.store.get();
+    expect(state.receipts).toHaveLength(IMPORT_HISTORY_MAX + 1);
+    // Finished receipts keep their own copy of the plan; the ledger keeps no second one.
+    expect(state.plans.map((p) => p.id)).toEqual([receipt.plan.id]);
+  }, 10_000); // Complete real Git checkout and guarded registration.
+
+  it('a ledger near its byte cap with retired receipts still starts, keeping every other receipt', async () => {
+    const completed = earlier('completed', 0);
+    await f.store.update((state) => {
+      state.receipts.push(completed);
+      fill(state, (i) => earlier('retired', i));
+    });
+    const before = (await f.store.get()).receipts;
+    const { receipt } = await start(f);
+    expect(await finished(f.service, receipt.id)).toMatchObject({ phase: 'completed', cloneCompleted: true });
+    const after = (await f.store.get()).receipts;
+    expect(after.map((r) => r.id)).toContain(completed.id);
+    expect(after.map((r) => r.id)).toContain(receipt.id);
+    // Only the oldest retirements made room.
+    const retired = before.filter((r) => r.retirement);
+    const kept = after.filter((r) => r.retirement);
+    expect(kept.length).toBeLessThan(retired.length);
+    expect(kept.map((r) => r.id)).toEqual(retired.slice(retired.length - kept.length).map((r) => r.id));
+  }, 10_000); // Complete real Git checkout and guarded registration.
+
+  it('a ledger full of outcomes that are not retired still refuses, and keeps them all', async () => {
+    await f.store.update((state) => fill(state, (i) => earlier('completed', i)));
+    const before = (await f.store.get()).receipts.map((r) => r.id);
+    await expect(start(f)).rejects.toMatchObject({ reason: 'history_limit' });
+    expect((await f.store.get()).receipts.map((r) => r.id)).toEqual(before);
+    expect(fs.existsSync(f.destination)).toBe(false);
+  });
 });
 
 describe('approval and placement change invalidation', { timeout: REAL_GIT_FLOW_BUDGET_MS }, () => {

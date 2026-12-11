@@ -4,7 +4,7 @@ import { useAgentStore } from './agentStore';
 import { useUIStore } from './uiStore';
 import { useProjectStore } from './projectStore';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
-import { useSoundStore, mapNotificationToSoundEvent, hasAnyCustomPack } from './soundStore';
+import { useSoundStore, isNotificationSoundOff } from './soundStore';
 import { useRemoteProjectStore } from './remoteProjectStore';
 
 /**
@@ -57,6 +57,9 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   settings: null,
 
   loadSettings: async () => {
+    // The per-event sound switches apply from start-up, not only once Settings
+    // has been opened. A failed read leaves every sound on.
+    void useSoundStore.getState().loadSettings().catch(() => {});
     const settings = await window.clubhouse.app.getNotificationSettings();
     set({ settings });
   },
@@ -100,19 +103,9 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       return;
     }
 
-    // When a custom sound is assigned for this event, silence the OS notification
-    // sound and play our custom sound instead
-    const soundEvent = mapNotificationToSoundEvent(eventKind);
-    const soundSettings = useSoundStore.getState().settings;
-    const hasCustom = soundSettings ? hasAnyCustomPack(soundSettings, projectId) : false;
-
-    const effectiveSilent = hasCustom ? true : silent;
-    window.clubhouse.app.sendNotification(title, body, effectiveSilent, agentId, projectId);
-
-    // Play custom sound
-    if (soundEvent && s.playSound) {
-      useSoundStore.getState().playSound(soundEvent, projectId);
-    }
+    // The operating system's sound, unless the person switched it off for this event.
+    const soundOff = isNotificationSoundOff(useSoundStore.getState().settings, eventKind);
+    window.clubhouse.app.sendNotification(title, body, silent || soundOff, agentId, projectId);
   },
 
   clearNotification: (agentId, projectId) => {

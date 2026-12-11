@@ -205,7 +205,7 @@ describe('coverage-summary (#4530)', () => {
     expect(unitJob).toContain('--reporter=default --reporter=junit --outputFile.junit=test-results.xml');
     expect(unitJob).toContain("github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard'");
     expect(unitJob).toContain('name: coverage-blob-${{ matrix.os }}-${{ matrix.shard }}');
-    expect(unitJob).toContain('path: .vitest/blob/blob-${{ matrix.shard }}-2.json');
+    expect(unitJob).toContain('path: .vitest/blob/blob-${{ matrix.shard }}-${{ matrix.os == \'ubuntu-latest\' && 4 || 2 }}.json');
     expect(unitJob).toContain('include-hidden-files: true');
     expect(unitJob).toContain('name: coverage-shard-summary-${{ matrix.os }}-${{ matrix.shard }}');
     expect(unitJob).toContain('path: coverage-shard/coverage-summary.json');
@@ -221,10 +221,10 @@ describe('coverage-summary (#4530)', () => {
     expect(mergeJob).not.toContain('actions/cache');
     expect(mergeJob).toContain('pattern: coverage-blob-ubuntu-latest-*');
     expect(mergeJob).toContain('merge-multiple: true');
-    expect(mergeJob).toContain('--verify-blobs .vitest/blob --expected-blobs blob-1-2.json,blob-2-2.json --step-summary');
+    expect(mergeJob).toContain('--verify-blobs .vitest/blob --expected-blobs blob-1-4.json,blob-2-4.json,blob-3-4.json,blob-4-4.json --step-summary');
     expect(mergeJob).toContain('pattern: coverage-shard-summary-ubuntu-latest-*');
     expect(mergeJob).toContain('path: coverage-shard-summaries');
-    expect(mergeJob).toContain('--verify-shard-summaries coverage-shard-summaries --expected-summaries coverage-shard-summary-ubuntu-latest-1,coverage-shard-summary-ubuntu-latest-2 --step-summary');
+    expect(mergeJob).toContain('--verify-shard-summaries coverage-shard-summaries --expected-summaries coverage-shard-summary-ubuntu-latest-1,coverage-shard-summary-ubuntu-latest-2,coverage-shard-summary-ubuntu-latest-3,coverage-shard-summary-ubuntu-latest-4 --step-summary');
     expect(mergeJob.indexOf('--verify-shard-summaries')).toBeLessThan(mergeJob.indexOf('--merge-reports=.vitest/blob'));
     expect(mergeJob).toContain('npx vitest run --merge-reports=.vitest/blob --reporter=default --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportsDirectory=coverage-merged');
     expect(mergeJob).toContain('node scripts/ci/coverage-summary.mjs --summary coverage-merged/coverage-summary.json --repo-root "$REPO_ROOT" --sha "$RUN_SHA" --step-summary');

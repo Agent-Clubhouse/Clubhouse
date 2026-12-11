@@ -9,6 +9,8 @@ import type { PermissionReason } from './chat';
 /** A permission request awaiting an allow/deny decision. */
 export interface PendingPermissionInfo {
   requestId: string;
+  /** Linked chat permission_request id when mirrored from a chat runtime (#5261). */
+  chatRequestId?: string;
   agentId: string;
   toolName: string;
   toolInput?: Record<string, unknown>;

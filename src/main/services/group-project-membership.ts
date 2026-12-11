@@ -492,14 +492,20 @@ export const membershipBindingSource: PersistedBindingSource = {
     holdCopyTools();
     if (!complete || migrated) return;
     migrated = true;
-    void migrateLegacyGroupProjects().then(() => { migrationDeferred = null; }, async (err) => {
+    const run = migrateLegacyGroupProjects().then(() => { migrationDeferred = null; }, async (err) => {
       // telemetry-exempt: legacy group projects stay on their wires and the next rebuild retries; logged
       migrated = false;
       migrationDeferred = await canvasProblemSummary();
       appLog('core:group-project', 'warn', 'Group project membership migration deferred: a Canvas store could not be read completely', { meta: { error: err instanceof Error ? err.message : String(err) } });
     });
+    // A failed run allows a retry while its handler is still finishing, so keep both.
+    // This also marks a throw from that handler as handled. Ends in nothing, so no run's result is retained.
+    migrationRuns = Promise.allSettled([migrationRuns, run]).then((): undefined => undefined);
   },
 };
+
+/** Every migration started so far, so a test can wait for their writes. */
+let migrationRuns: Promise<unknown> = Promise.resolve();
 
 /**
  * Give every group project without a record one: a new project group auto-joins; one
@@ -1348,7 +1354,22 @@ export function _resetMembershipForTesting(): void {
   listeners.clear();
   stopWatching?.();
   reconcileChain = Promise.resolve();
+  migrationRuns = Promise.resolve();
   hadAgents.clear();
+}
+
+/**
+ * For tests: resolves once no migration or queued reconcile is pending, including
+ * one started while waiting. A watch timer that has not fired is not pending; stop it first.
+ */
+export async function _whenMembershipIdleForTesting(): Promise<void> {
+  let migrations: Promise<unknown>;
+  let reconciles: Promise<unknown>;
+  do {
+    migrations = migrationRuns;
+    reconciles = reconcileChain;
+    await Promise.allSettled([migrations, reconciles]);
+  } while (migrations !== migrationRuns || reconciles !== reconcileChain);
 }
 
 /** For tests: mark the first rebuild done without running one. */

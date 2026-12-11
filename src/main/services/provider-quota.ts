@@ -19,6 +19,7 @@ import {
   antigravityAutoQuota,
   antigravityBucketWindowName,
   classifyQuota,
+  QUOTA_NEAR_LIMIT_PERCENT,
   QUOTA_STALE_MS,
   type HelperStartWarning,
   type PlanQuotaReading,
@@ -42,7 +43,7 @@ import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { agentRegistry } from './agent-registry';
 import { appLog } from './log-service';
 import { recordQuotaHistory } from './quota-history';
-import { quotaWindowKey } from '../../shared/quota-pace';
+import { quotaWindowKey, sameReset } from '../../shared/quota-pace';
 
 /** These are tunable starting proposals, not measured values. */
 export const QUOTA_CACHE_MS = 5 * 60_000;
@@ -431,28 +432,50 @@ export async function forceProviderQuota(providerId: string, options: { budgetMs
 /** A session reports these too, but they aren't limits on work: credits past the plan, and other apps' share. */
 const SESSION_WINDOWS_LEFT_OUT = new Set(['overage', 'week_oauth_apps', 'week_overage_included']);
 
-/** Windows a running session reported. They update what's known, by window, without touching the rest. */
-function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], now: number): void {
-  const counted = limits.filter((limit) => !SESSION_WINDOWS_LEFT_OUT.has(limit.window));
-  if (counted.length === 0) return;
-  for (const limit of counted) {
+/**
+ * Windows a running session reported. They update what's known, by window,
+ * without touching the rest, and return whether anything was taken.
+ *
+ * A session can still hold the window from before a reset, so a reading whose
+ * reset is earlier than the current one is ignored. Nothing is carried from one
+ * window into the next, and a limit said to be reached doesn't survive a newer
+ * percent that shows room (#5294).
+ */
+function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], now: number): boolean {
+  let merged = false;
+  for (const limit of limits) {
+    if (SESSION_WINDOWS_LEFT_OUT.has(limit.window)) continue;
     const known = entry.windows.find((w) => w.name === limit.window);
+    // A fallback cooldown's reset isn't the provider's, so it says nothing about which window this is.
+    const knownReset = known?.syntheticReset ? undefined : known?.resetsAt;
+    const otherWindow = knownReset !== undefined && limit.resetsAt !== undefined && !sameReset(knownReset, limit.resetsAt);
+    if (otherWindow && knownReset > now && limit.resetsAt! < knownReset) continue;
+    const rolledOver = otherWindow || (known?.resetsAt !== undefined && known.resetsAt <= now);
+    const prior = rolledOver ? undefined : known;
     const hasAuthoritativeReset = limit.resetsAt !== undefined;
+    const usedPercent = limit.utilization !== undefined ? Math.round(limit.utilization * 100) : undefined;
+    // A flag set while the percent already showed room is about something else (credits, say), so it stays.
+    const roomAgain = usedPercent !== undefined && usedPercent < QUOTA_NEAR_LIMIT_PERCENT
+      && !(prior?.usedPercent !== undefined && prior.usedPercent < QUOTA_NEAR_LIMIT_PERCENT);
     const next: QuotaWindow = {
       name: limit.window,
-      ...(limit.utilization !== undefined ? { usedPercent: Math.round(limit.utilization * 100) } : known?.usedPercent !== undefined ? { usedPercent: known.usedPercent } : {}),
-      ...(hasAuthoritativeReset ? { resetsAt: limit.resetsAt } : known?.resetsAt !== undefined ? { resetsAt: known.resetsAt } : {}),
+      ...(usedPercent !== undefined ? { usedPercent } : prior?.usedPercent !== undefined ? { usedPercent: prior.usedPercent } : {}),
+      ...(hasAuthoritativeReset ? { resetsAt: limit.resetsAt } : prior?.resetsAt !== undefined ? { resetsAt: prior.resetsAt } : {}),
       // Preserve per-window synthetic provenance if the carried reset came from a fallback cooldown;
       // an authoritative resetsAt on this window clears it for this window only.
-      ...(!hasAuthoritativeReset && known?.syntheticReset ? { syntheticReset: true } : {}),
-      // Only the provider's own word: `ok` clears an earlier one, and silence keeps it.
-      ...(limit.status === 'exceeded' || (limit.status === undefined && known?.limitReached) ? { limitReached: true } : {}),
+      ...(!hasAuthoritativeReset && prior?.syntheticReset ? { syntheticReset: true } : {}),
+      // Only the provider's own word: `ok` clears an earlier one, and silence keeps it within the window.
+      ...(limit.status === 'exceeded' || (limit.status === undefined && prior?.limitReached && !roomAgain) ? { limitReached: true } : {}),
       asOf: now,
     };
     entry.windows = [...entry.windows.filter((w) => w.name !== limit.window), next];
+    merged = true;
   }
-  entry.notApplicable = false;
-  entry.source = 'session_event';
+  if (merged) {
+    entry.notApplicable = false;
+    entry.source = 'session_event';
+  }
+  return merged;
 }
 
 export type StartFailureClass = 'auth' | 'quota' | 'availability';
@@ -740,7 +763,7 @@ export function watchSessionQuota(): () => void {
     if (registration.orchestrator === ANTIGRAVITY_PROVIDER_ID) return;
     try {
       const now = Date.now();
-      mergeSessionLimits(entryFor(registration.orchestrator), limits, now);
+      if (!mergeSessionLimits(entryFor(registration.orchestrator), limits, now)) return;
       recordQuotaHistory(registration.orchestrator, entryFor(registration.orchestrator).windows, now);
       emitQuotaSignal({ kind: 'quota_updated', providerId: registration.orchestrator, source: 'session_event', now });
     } catch (err) {

@@ -5,6 +5,9 @@ import {
   forgetHookTurn,
   HOOK_TURN_STALE_MS,
   hookTurnState,
+  isHookWaiting,
+  clearHookWait,
+  holdHookWait,
   onAppEvent,
   publishAppEvent,
   publishFromChatEvent,
@@ -367,5 +370,60 @@ describe('from terminal hooks', () => {
     publishFromHookEvent('a1', { kind: 'permission_request', rawName: 'PermissionRequest' }, 0);
     publishFromHookEvent('a1', { kind: 'pre_tool', toolName: 'AskUserQuestion' }, 1);
     expect(events.filter((e) => e.type === 'agent.waiting').map((e) => e.type === 'agent.waiting' && e.reason)).toEqual(['permission', 'question']);
+  });
+});
+
+describe('whether a terminal agent still waits on you (#5482)', () => {
+  const asks = () => publishFromHookEvent('a1', { kind: 'permission_request', rawName: 'PermissionRequest', toolName: 'Bash' });
+
+  it('waits from a permission request or a question tool', () => {
+    expect(isHookWaiting('a1')).toBe(false);
+    asks();
+    expect(isHookWaiting('a1')).toBe(true);
+    publishFromHookEvent('a2', { kind: 'pre_tool', rawName: 'PreToolUse', toolName: 'AskUserQuestion' });
+    expect(isHookWaiting('a2')).toBe(true);
+  });
+
+  it.each([
+    { kind: 'post_tool', rawName: 'PostToolUse' },
+    { kind: 'tool_error', rawName: 'PostToolUseFailure' },
+    { kind: 'pre_tool', rawName: 'PreToolUse', toolName: 'Read' },
+    { kind: 'stop', rawName: 'Stop' },
+    { kind: 'notification', rawName: 'UserPromptSubmit' },
+  ] as const)('stops waiting once the agent moves on ($rawName)', (facts) => {
+    asks();
+    publishFromHookEvent('a1', facts);
+    expect(isHookWaiting('a1')).toBe(false);
+  });
+
+  it('keeps waiting through a notification and a subagent stopping', () => {
+    asks();
+    publishFromHookEvent('a1', { kind: 'notification', rawName: 'Notification' });
+    publishFromHookEvent('a1', { kind: 'stop', rawName: 'SubagentStop' });
+    expect(isHookWaiting('a1')).toBe(true);
+  });
+
+  it('stops waiting when answered from Clubhouse or when the process ends', () => {
+    asks();
+    clearHookWait('a1');
+    expect(isHookWaiting('a1')).toBe(false);
+    asks();
+    forgetHookTurn('a1');
+    expect(isHookWaiting('a1')).toBe(false);
+  });
+
+  it('does not wait again when the turn that asked is over by its request\'s deadline (#5482)', () => {
+    const request = { kind: 'permission_request', rawName: 'PermissionRequest', toolName: 'Bash' } as const;
+    publishFromHookEvent('a1', request, 10);
+    publishFromHookEvent('a1', { kind: 'stop', rawName: 'Stop' }, 20);
+    holdHookWait('a1', 10);
+    expect(isHookWaiting('a1')).toBe(false);
+    // Nor once the next prompt is under way.
+    publishFromHookEvent('a1', { kind: 'notification', rawName: 'UserPromptSubmit' }, 30);
+    holdHookWait('a1', 10);
+    expect(isHookWaiting('a1')).toBe(false);
+    // A request asked since then, answered by neither, still counts.
+    holdHookWait('a1', 40);
+    expect(isHookWaiting('a1')).toBe(true);
   });
 });

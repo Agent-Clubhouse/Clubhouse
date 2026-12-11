@@ -21,9 +21,9 @@ vi.mock('./dispatcher-bridge', () => ({ VoiceDispatcherBridge: class { construct
 import { GPT_LIVE_DESCRIPTOR, VOICE_SAMPLE_MAX_MS } from '../../../shared/voice';
 import { PERSONALITY_PRESET_TEXT, type DispatcherPersonality } from '../../../shared/dispatcher-personality';
 import type { VoiceBackendSession, VoiceSessionSettings } from './backend';
-import { FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
+import { FAKE_OPENING_PROMPT_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 import {
-  VOICE_SAMPLE_MIN_GAP_MS, _setVoiceSampleDepsForTesting, isVoiceSamplePlaying, playVoiceSample, sampleInstructions, sampleIntro, stopVoiceSample,
+  VOICE_SAMPLE_MIN_GAP_MS, _setVoiceSampleDepsForTesting, isVoiceSamplePlaying, playVoiceSample, sampleInstructions, sampleIntro, sampleStartPrompt, stopVoiceSample,
   type VoiceSampleSpeaker,
 } from './voice-preview';
 import { appLog } from '../log-service';
@@ -110,6 +110,19 @@ describe('the intro', () => {
 });
 
 describe('Test this voice', () => {
+  it('asks a backend that can speak first to say the intro, in the chosen voice, once', async () => {
+    _setVoiceSampleDepsForTesting({
+      backend: () => fakeVoiceBackend(create, FAKE_OPENING_PROMPT_VOICE_INFO),
+      callActive: () => false, enabled: () => true, disclosureAccepted: () => true,
+      speaker: () => speaker, now: () => clock.now, usage: usageDeps(),
+      setTimer: () => null, clearTimer: () => undefined,
+    });
+    await playVoiceSample(OFFER);
+    expect(create.mock.calls[0][1].voice).toBe('bright');
+    expect(sessions[0].startPrompts).toEqual([sampleStartPrompt(speaker)]);
+    expect(sessions[0].announced).toEqual([]);
+  });
+
   it('starts a session with the chosen voice and the intro, attached, and answers its media', async () => {
     const started = await playVoiceSample(OFFER);
     expect(started).toEqual({ sampleId: expect.stringMatching(/^sample_\d+$/), answerSdp: 'v=0\r\ntest-answer', maxMs: VOICE_SAMPLE_MAX_MS });
@@ -263,8 +276,9 @@ describe('Test this voice', () => {
   });
 });
 
-it('refuses GPT-Live before creating a billed session', async () => {
-  _setVoiceSampleDepsForTesting({ enabled: () => true, disclosureAccepted: () => true, speaker: () => speaker, backend: () => ({ ...fakeVoiceBackend(create), info: GPT_LIVE_DESCRIPTOR }) });
+it('refuses a backend that can\'t speak first before creating a billed session', async () => {
+  const info = { ...GPT_LIVE_DESCRIPTOR, supportsOpeningPrompt: false };
+  _setVoiceSampleDepsForTesting({ enabled: () => true, disclosureAccepted: () => true, speaker: () => speaker, backend: () => fakeVoiceBackend(create, info) });
   await expect(playVoiceSample(OFFER)).rejects.toThrow("can't play a sample yet");
   expect(create).not.toHaveBeenCalled();
 });

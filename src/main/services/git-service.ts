@@ -6,6 +6,8 @@ import type { ChangedFile } from '../../shared/chat-checkpoints';
 import type { BranchChanges, BranchFilePatch, BranchFileStatus, PullRequestInfo } from '../../shared/git-branch';
 import { getShellEnvironment } from '../util/shell';
 import { appLog } from './log-service';
+import { onAppEvent } from './app-event-bus';
+import { onWatchedFileChange } from './file-watch-service';
 import { isTelemetryActive, replaySpan, tel } from '../telemetry/facade';
 import { classifyGitFailure, type GitFailure } from '../telemetry/workspace';
 import { ATTR, countBucket, type GitOp, type SpanName } from '../../shared/telemetry/attributes';
@@ -76,12 +78,44 @@ function validateFilePath(filePath: string): void {
   }
 }
 
+/** One `git status --porcelain=v1 -z` entry: its two status columns, its path and, for a rename or copy, the path it came from. */
+export interface StatusZEntry {
+  x: string;
+  y: string;
+  path: string;
+  origPath?: string;
+}
+
+/**
+ * Parse `git status --porcelain=v1 -z` (#4458). Each entry is `XY path`, ended
+ * by NUL, with no quoting, so a name with spaces, quotes or non-ASCII is
+ * given exactly. A rename or copy is followed by its original path in a field
+ * of its own: the new path comes first.
+ */
+export function parseStatusZ(output: string): StatusZEntry[] {
+  const fields = output.split('\0');
+  const entries: StatusZEntry[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (field.length < 4 || field[2] !== ' ') continue;
+    const x = field[0];
+    const y = field[1];
+    const entry: StatusZEntry = { x, y, path: field.slice(3) };
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      const orig = fields[++i];
+      if (orig) entry.origPath = orig;
+    }
+    entries.push(entry);
+  }
+  return entries;
+}
+
 /** Normalize a repo-relative file path to POSIX separators without leading `./`. */
 function normalizeGitRelPath(filePath: string): string {
   return normalizeSessionConfigPath(filePath);
 }
 
-/** Unquote a C-quoted path produced by `git status --porcelain` (without `-z`). */
+/** Unquote a C-quoted path that git printed without `-z` (the commit file list). */
 function unquotePorcelainPath(rawPath: string): string {
   if (!rawPath.startsWith('"') || !rawPath.endsWith('"') || rawPath.length < 2) return rawPath;
   const inner = rawPath.slice(1, -1);
@@ -106,6 +140,79 @@ function unquotePorcelainPath(rawPath: string): string {
   return Buffer.from(bytes).toString('utf8');
 }
 
+// Local read handlers opt in to one running query plus one shared follow-up.
+// A later caller never takes a snapshot started before it arrived. Settled
+// output is never retained; parsing (including porcelain/CRLF) stays unchanged.
+interface GitQueryEntry {
+  promise: Promise<string>;
+  queued?: Promise<string>;
+}
+const gitQueries = new Map<string, GitQueryEntry>();
+const branchInFlight = new Map<string, Promise<BranchChanges>>();
+let gitMutations = 0;
+
+/** Fence running/queued lookups so later calls cannot join pre-change work. */
+export function invalidateGitQueryCache(): void {
+  gitQueries.clear();
+  branchInFlight.clear();
+}
+
+onWatchedFileChange(invalidateGitQueryCache);
+onAppEvent(event => {
+  if (event.type === 'git.commit' || event.type === 'git.branch_switched' || event.type === 'git.remote_updated') {
+    // Shared refs can affect other worktrees and cwd aliases as well.
+    invalidateGitQueryCache();
+  }
+});
+
+function isReadOnlyGitQuery(args: string[]): boolean {
+  switch (args[0]) {
+    case 'rev-parse': case 'status': case 'log': case 'show': case 'diff': case 'diff-tree':
+    case 'rev-list': case 'merge-base': case 'ls-files': case 'ls-tree': case 'cat-file':
+      return true;
+    case 'branch': return args.length === 2 && args[1] === '--no-color';
+    case 'remote': return args.length === 1 || args[1] === 'get-url';
+    case 'config': return args[1] === '--get';
+    case 'symbolic-ref': return args[1] === '--quiet' && args[2] === '--short' && args.length === 4;
+    case 'stash': return args.length === 2 && args[1] === 'list';
+    case 'worktree': return args[1] === 'list';
+    default: return false;
+  }
+}
+
+function coalesceGitRead(
+  args: string[], cwd: string, options: unknown[], coalesceReads: boolean, execute: () => Promise<string>,
+): Promise<string> {
+  if (!isReadOnlyGitQuery(args)) {
+    invalidateGitQueryCache();
+    gitMutations++;
+    return execute().finally(() => {
+      gitMutations--;
+      invalidateGitQueryCache();
+    });
+  }
+  // Remote/fence and effect preparation reads remain independent. A global
+  // write guard also covers shared refs and cwd aliases without extra probes.
+  if (!coalesceReads || gitMutations) return execute();
+  const key = JSON.stringify([cwd, args, options]);
+  const start = (): Promise<string> => {
+    const entry: GitQueryEntry = { promise: Promise.resolve('') };
+    entry.promise = execute().finally(() => {
+      if (gitQueries.get(key) === entry && !entry.queued) gitQueries.delete(key);
+    });
+    gitQueries.set(key, entry);
+    return entry.promise;
+  };
+  const running = gitQueries.get(key);
+  if (!running) return start();
+  if (!running.queued) {
+    const followUp = () => gitQueries.get(key) === running && !gitMutations ? start() : execute();
+    // Retry after errors too: the queued callers requested a fresh observation.
+    running.queued = running.promise.then(followUp, followUp);
+  }
+  return running.queued;
+}
+
 function gitExecBuffer(
   args: string[],
   cwd: string,
@@ -115,7 +222,7 @@ function gitExecBuffer(
   literalPathspecs = false,
 ): Promise<Buffer> {
   const startMs = Date.now();
-  return new Promise((resolve, reject) => {
+  return new Promise<Buffer>((resolve, reject) => {
     const opts = {
       cwd,
       encoding: 'buffer' as const,
@@ -310,9 +417,10 @@ function gitExec(
   op: GitOp = 'other',
   maxBuffer?: number,
   literalPathspecs = false,
+  coalesceReads = false,
 ): Promise<string> {
   const startMs = Date.now();
-  return new Promise((resolve, reject) => {
+  return coalesceGitRead(args, cwd, [timeout, maxBuffer, literalPathspecs, 'utf-8'], coalesceReads, () => new Promise<string>((resolve, reject) => {
     const opts = {
       cwd,
       encoding: 'utf-8' as const,
@@ -329,7 +437,7 @@ function gitExec(
         resolve(stdout as string);
       }
     });
-  });
+  }));
 }
 
 /** Extract a human-readable error message from a git command failure. */
@@ -357,9 +465,10 @@ async function runResultDetailed(
   preserveWhitespace = false,
   maxBuffer?: number,
   literalPathspecs = false,
+  coalesceReads = false,
 ): Promise<Attempt<GitOpResult>> {
   try {
-    const output = await gitExec(args, cwd, timeout, op, maxBuffer, literalPathspecs);
+    const output = await gitExec(args, cwd, timeout, op, maxBuffer, literalPathspecs, coalesceReads);
     return { value: { ok: true, message: preserveWhitespace ? output : output.trim() } };
   } catch (err: unknown) {
     const msg = extractGitError(err);
@@ -370,8 +479,8 @@ async function runResultDetailed(
   }
 }
 
-async function run(args: string[], cwd: string, op: GitOp = 'other', literalPathspecs = false): Promise<string> {
-  const { value } = await runResultDetailed(args, cwd, undefined, op, false, undefined, literalPathspecs);
+async function run(args: string[], cwd: string, op: GitOp = 'other', literalPathspecs = false, coalesceReads = false): Promise<string> {
+  const { value } = await runResultDetailed(args, cwd, undefined, op, false, undefined, literalPathspecs, coalesceReads);
   return value.ok ? value.message : '';
 }
 
@@ -438,9 +547,9 @@ export async function isInsideGitRepo(dirPath: string): Promise<boolean> {
 }
 
 /** Status reads must distinguish a missing repository from an unavailable probe. */
-async function probeGitRepo(dirPath: string): Promise<{ inside: boolean } | { error: GitFailure }> {
+async function probeGitRepo(dirPath: string, coalesceReads = false): Promise<{ inside: boolean } | { error: GitFailure }> {
   try {
-    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath);
+    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath, undefined, 'other', undefined, false, coalesceReads);
     return { inside: out.trim() === 'true' };
   } catch (error) {
     const failure = classifyGitFailure(error);
@@ -533,10 +642,10 @@ export function stripUrlCredentials(url: string): string {
  * duration histogram bucketed by changed-file count, a poll counter, and a
  * Detailed-level exemplar span only when one poll takes over 2 s.
  */
-export async function getGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInfo> {
-  if (!isTelemetryActive()) return readGitInfo(dirPath, pathPrefix);
+export async function getGitInfo(dirPath: string, pathPrefix?: string, coalesceReads = false): Promise<GitInfo> {
+  if (!isTelemetryActive()) return readGitInfo(dirPath, pathPrefix, coalesceReads);
   const startMs = Date.now();
-  const info = await readGitInfo(dirPath, pathPrefix);
+  const info = await readGitInfo(dirPath, pathPrefix, coalesceReads);
   const endMs = Date.now();
   const files = [ATTR.gitStatusFileCount(countBucket(info.status.length))];
   tel.count('clubhouse.git.status.polls');
@@ -555,9 +664,9 @@ function statusReadError(failure?: GitFailure): NonNullable<GitInfo['statusError
 
 const emptyGitInfo = (hasGit: boolean): GitInfo => ({ branch: '', branches: [], status: [], log: [], hasGit, ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false });
 
-async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInfo> {
+async function readGitInfo(dirPath: string, pathPrefix?: string, coalesceReads = false): Promise<GitInfo> {
   if (pathPrefix) validatePathPrefix(pathPrefix);
-  const probe = await probeGitRepo(dirPath);
+  const probe = await probeGitRepo(dirPath, coalesceReads);
   if ('error' in probe) {
     return { ...emptyGitInfo(true), statusError: statusReadError(probe.error) };
   }
@@ -571,12 +680,12 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
 
   // Run independent git commands in parallel
   const [branchRead, branchesRaw, statusRead, logRaw, remoteRaw, stashRaw] = await Promise.all([
-    runResultDetailed(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status'),
-    run(['branch', '--no-color'], dirPath, 'status'),
-    runResultDetailed(['status', '--porcelain', '-uall', ...scopeArgs], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER, literal),
-    run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20', ...scopeArgs], dirPath, 'status', literal),
-    run(['remote'], dirPath, 'status'),
-    run(['stash', 'list'], dirPath, 'status'),
+    runResultDetailed(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status', false, undefined, false, coalesceReads),
+    run(['branch', '--no-color'], dirPath, 'status', false, coalesceReads),
+    runResultDetailed(['status', '--porcelain=v1', '-z', '-uall', ...scopeArgs], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER, literal, coalesceReads),
+    run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20', ...scopeArgs], dirPath, 'status', literal, coalesceReads),
+    run(['remote'], dirPath, 'status', false, coalesceReads),
+    run(['stash', 'list'], dirPath, 'status', false, coalesceReads),
   ]);
 
   const branch = branchRead.value.ok ? branchRead.value.message : '';
@@ -591,36 +700,23 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
 
   let hasConflicts = false;
   const rawStatus: Array<{ entry: GitStatusFile; x: string; y: string; rel: string; origRel?: string }> = [];
-  for (const line of statusRaw.split('\n').filter(Boolean)) {
-    const x = line[0];
-    const y = line[1];
+  for (const row of parseStatusZ(statusRaw)) {
+    const { x, y, path: filePath } = row;
+    let origPath = row.origPath;
     const staged = x !== ' ' && x !== '?';
-    const statusCode = line.slice(0, 2).trim();
-    let filePath = line.slice(3);
-    let origPath: string | undefined;
-
-    // Renames show as "R  old-name -> new-name"
-    if (statusCode.startsWith('R') || statusCode.startsWith('C')) {
-      const arrowIdx = filePath.indexOf(' -> ');
-      if (arrowIdx !== -1) {
-        origPath = filePath.slice(0, arrowIdx);
-        filePath = filePath.slice(arrowIdx + 4);
-      }
-    }
+    const statusCode = `${x}${y}`.trim();
 
     if (pathPrefix) {
       if (!matchesPathPrefix(filePath, pathPrefix)) continue;
       if (origPath && !matchesPathPrefix(origPath, pathPrefix)) origPath = undefined;
     }
 
-    const rel = unquotePorcelainPath(filePath);
-    const origRel = origPath ? unquotePorcelainPath(origPath) : undefined;
     rawStatus.push({
       entry: { path: filePath, status: statusCode, staged, ...(origPath ? { origPath } : {}) },
       x,
       y,
-      rel,
-      origRel,
+      rel: filePath,
+      origRel: origPath,
     });
   }
 
@@ -653,12 +749,12 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
       return { hash, shortHash, subject, author, date };
     });
 
-  // Remote tracking info
-  const remote = remoteRaw.split('\n')[0] || '';
+  // Remote tracking info: the remote Push and Pull use (#4459).
+  const remote = branch ? await chooseRemote(dirPath, remoteRaw, branch, 'status', coalesceReads).catch((): null => null) ?? '' : '';
   let ahead = 0;
   let behind = 0;
   if (remote && branch) {
-    const abRaw = await run(['rev-list', '--left-right', '--count', `${remote}/${branch}...HEAD`], dirPath, 'status');
+    const abRaw = await run(['rev-list', '--left-right', '--count', `${remote}/${branch}...HEAD`], dirPath, 'status', false, coalesceReads);
     if (abRaw) {
       const parts = abRaw.split(/\s+/);
       behind = parseInt(parts[0], 10) || 0;
@@ -673,23 +769,31 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
 }
 
 export async function checkout(dirPath: string, branchName: string): Promise<GitOpResult> {
-  return gitOp('checkout', () => {
+  return gitOp('checkout', async () => {
     validateBranchName(branchName);
-    return runResultDetailed(['checkout', branchName], dirPath, undefined, 'checkout');
+    // The trailing `--` makes the name a branch only: a name that matches a file but
+    // no branch is refused, never taken as a file to restore.
+    const attempt = await runResultDetailed(['checkout', branchName, '--'], dirPath, undefined, 'checkout');
+    if (!attempt.value.ok && /^fatal: invalid reference: /m.test(attempt.value.message)) {
+      return { ...attempt, value: { ok: false, message: `There's no branch named ${branchName}.` } };
+    }
+    return attempt;
   });
 }
 
+// Stage, unstage and discard take a file's name as a literal pathspec: a name
+// with `*`, `?`, `[` or a leading `:` means that one file, never a pattern or magic.
 export async function stage(dirPath: string, filePath: string): Promise<GitOpResult> {
   return gitOp('stage', () => {
     validateFilePath(filePath);
-    return runResultDetailed(['add', '--', filePath], dirPath, undefined, 'stage');
+    return runResultDetailed(['add', '--', filePath], dirPath, undefined, 'stage', false, undefined, true);
   });
 }
 
 export async function unstage(dirPath: string, filePath: string): Promise<GitOpResult> {
   return gitOp('unstage', () => {
     validateFilePath(filePath);
-    return runResultDetailed(['reset', 'HEAD', '--', filePath], dirPath, undefined, 'unstage');
+    return runResultDetailed(['reset', 'HEAD', '--', filePath], dirPath, undefined, 'unstage', false, undefined, true);
   });
 }
 
@@ -697,15 +801,34 @@ export async function commit(dirPath: string, message: string): Promise<GitOpRes
   return opRun('commit', ['commit', '-m', message], dirPath);
 }
 
+/**
+ * Push, pull and push-upstream run as long as a transfer needs, up to this
+ * (#4459). A slow link or a large branch takes longer than a local command.
+ */
+const NETWORK_OP_TIMEOUT_MS = 10 * 60_000;
+
+const detachedHead = (verb: string): Attempt<GitOpResult> => ({
+  value: { ok: false, message: `HEAD is detached. Check out a branch to ${verb} it.` },
+  failure: { errorType: 'validation', timedOut: false },
+});
+
+/** The branch and remote Push and Pull use: the branch's upstream remote, else origin, else the only remote (#4459). */
+async function networkTarget(dirPath: string, op: 'push' | 'pull', verb: string): Promise<{ branch: string; remote: string } | Attempt<GitOpResult>> {
+  const branch = (await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, op)) ?? '';
+  if (!branch) return unknownBranch();
+  if (branch === 'HEAD') return detachedHead(verb);
+  validateBranchName(branch);
+  const remote = await resolvePushRemote(dirPath, branch, op);
+  if (!remote) return noRemote();
+  return { branch, remote };
+}
+
 export async function push(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('push', async () => {
-    const info = await readGitInfo(dirPath);
-    if (!info.branch) return unknownBranch();
-    if (!info.remote) return noRemote();
-    validateRemoteName(info.remote);
-    validateBranchName(info.branch);
+    const target = await networkTarget(dirPath, 'push', 'push');
+    if ('value' in target) return target;
     await beforeEffect?.();
-    return runResultDetailed(['push', '--', info.remote, info.branch], dirPath, undefined, 'push');
+    return runResultDetailed(['push', '--', target.remote, target.branch], dirPath, NETWORK_OP_TIMEOUT_MS, 'push');
   });
 }
 
@@ -717,14 +840,12 @@ export async function push(dirPath: string, beforeEffect?: () => Promise<void>):
 export async function pushUpstream(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('push', async () => {
     const branch = (await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'push')) ?? '';
-    if (!branch || branch === 'HEAD') {
-      return { value: { ok: false, message: 'HEAD is detached. Check out a branch to push it.' }, failure: { errorType: 'validation', timedOut: false } };
-    }
+    if (!branch || branch === 'HEAD') return detachedHead('push');
     validateBranchName(branch);
     const remote = await resolvePushRemote(dirPath, branch);
     if (!remote) return noRemote();
     await beforeEffect?.();
-    return runResultDetailed(['push', '--set-upstream', '--', remote, 'HEAD'], dirPath, 60_000, 'push');
+    return runResultDetailed(['push', '--set-upstream', '--', remote, 'HEAD'], dirPath, NETWORK_OP_TIMEOUT_MS, 'push');
   });
 }
 
@@ -733,12 +854,17 @@ export async function pushUpstream(dirPath: string, beforeEffect?: () => Promise
  * origin, else the only remote. Null when there's none, or several and none
  * of them is origin.
  */
-export async function resolvePushRemote(dirPath: string, branch?: string): Promise<string | null> {
-  const remotes = ((await tryGitExec(['remote'], dirPath, 'pr_info')) ?? '').split('\n').map((r) => r.trim()).filter(Boolean);
+export async function resolvePushRemote(dirPath: string, branch?: string, op: GitOp = 'pr_info', coalesceReads = false): Promise<string | null> {
+  return chooseRemote(dirPath, (await tryGitExec(['remote'], dirPath, op, false, coalesceReads)) ?? '', branch, op, coalesceReads);
+}
+
+/** resolvePushRemote's choice among `git remote`'s output, already read. */
+async function chooseRemote(dirPath: string, remoteOutput: string, branch: string | undefined, op: GitOp, coalesceReads = false): Promise<string | null> {
+  const remotes = remoteOutput.split('\n').map((r) => r.trim()).filter(Boolean);
   if (remotes.length === 0) return null;
   let pick: string | undefined;
-  if (branch && !branch.startsWith('-')) {
-    const upstream = await tryGitExec(['config', '--get', `branch.${branch}.remote`], dirPath, 'pr_info');
+  if (branch && branch !== 'HEAD' && !branch.startsWith('-')) {
+    const upstream = await tryGitExec(['config', '--get', `branch.${branch}.remote`], dirPath, op, false, coalesceReads);
     if (upstream && remotes.includes(upstream)) pick = upstream;
   }
   pick ??= remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : undefined;
@@ -834,9 +960,10 @@ async function readFileDiff(
 
   let modified = '';
   if (staged) {
-    // Staged version from the index
+    // Staged version from the index. The explicit stage keeps a name like `0:notes.txt`
+    // from being read as stage 0 of `notes.txt`.
     try {
-      modified = await gitExec(['show', `:${target.repoRel}`], target.gitCwd, undefined, 'diff');
+      modified = await gitExec(['show', `:0:${target.repoRel}`], target.gitCwd, undefined, 'diff');
     } catch {
       modified = '';
     }
@@ -889,13 +1016,10 @@ async function readFileDiff(
 
 export async function pull(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('pull', async () => {
-    const info = await readGitInfo(dirPath);
-    if (!info.branch) return unknownBranch();
-    if (!info.remote) return noRemote();
-    validateRemoteName(info.remote);
-    validateBranchName(info.branch);
+    const target = await networkTarget(dirPath, 'pull', 'pull into');
+    if ('value' in target) return target;
     await beforeEffect?.();
-    return runResultDetailed(['pull', '--', info.remote, info.branch], dirPath, undefined, 'pull');
+    return runResultDetailed(['pull', '--', target.remote, target.branch], dirPath, NETWORK_OP_TIMEOUT_MS, 'pull');
   });
 }
 
@@ -912,15 +1036,18 @@ export async function discardFile(dirPath: string, filePath: string, isUntracked
     validateFilePath(filePath);
     if (isUntracked) {
       // Remove untracked file from disk
+      invalidateGitQueryCache();
       try {
         await fs.promises.unlink(path.join(dirPath, filePath));
         return { value: { ok: true, message: 'Deleted untracked file' } };
       } catch (err: any) {
         // A filesystem error, not a git exit; the span still records the failure.
         return { value: { ok: false, message: err?.message || 'Failed to delete file' }, failure: { errorType: 'nonzero_exit', timedOut: false } };
+      } finally {
+        invalidateGitQueryCache();
       }
     }
-    return runResultDetailed(['restore', '--', filePath], dirPath, undefined, 'discard');
+    return runResultDetailed(['restore', '--', filePath], dirPath, undefined, 'discard', false, undefined, true);
   });
 }
 
@@ -1344,20 +1471,20 @@ async function untrackedEntry(root: string, rootReal: string, relPath: string, b
  * with every line an addition. Paths are relative to the repository root.
  * Returns [] when `dirPath` is not a repository or git fails.
  */
-export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?: string): Promise<GitNumstatEntry[]> {
+export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?: string, coalesceReads = false): Promise<GitNumstatEntry[]> {
   const ref = base || 'HEAD';
   if (ref.startsWith('-') || ref.includes('\0')) return [];
   if (pathPrefix) validatePathPrefix(pathPrefix);
   try {
     // Run from the top level so ls-files and diff both report root-relative paths.
-    const root = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'diff_numstat')).trim();
+    const root = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'diff_numstat', undefined, false, coalesceReads)).trim();
     if (!root) return [];
     const diffArgs = ['diff', '--numstat', '-z', '--no-renames', ref, '--', ...(pathPrefix ? [pathPrefix] : [])];
     const untrackedArgs = ['ls-files', '--others', '--exclude-standard', '-z', ...(pathPrefix ? ['--', pathPrefix] : [])];
     const literal = !!pathPrefix;
     const [diffRaw, untrackedRaw] = await Promise.all([
-      gitExec(diffArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal),
-      gitExec(untrackedArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal),
+      gitExec(diffArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal, coalesceReads),
+      gitExec(untrackedArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal, coalesceReads),
     ]);
     const parsed = parseNumstatZ(diffRaw);
     const rawEntries = pathPrefix ? parsed.filter((e) => matchesPathPrefix(e.path, pathPrefix)) : parsed;
@@ -1418,9 +1545,9 @@ function validateBaseRef(ref: string): void {
   }
 }
 
-async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspecs = false): Promise<string | null> {
+async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspecs = false, coalesceReads = false): Promise<string | null> {
   try {
-    return (await gitExec(args, cwd, undefined, op, undefined, literalPathspecs)).trim();
+    return (await gitExec(args, cwd, undefined, op, undefined, literalPathspecs, coalesceReads)).trim();
   } catch {
     // telemetry-exempt: a probe (a ref, a merge base); failing just means it isn't there.
     return null;
@@ -1434,24 +1561,24 @@ async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspe
  * the newer one wins, so origin's later commits never count as the agent's
  * work. origin's default branch (origin/HEAD) names the line when known.
  */
-export async function resolveMergeBase(root: string, base?: string): Promise<{ name: string; sha: string } | null> {
+export async function resolveMergeBase(root: string, base?: string, coalesceReads = false): Promise<{ name: string; sha: string } | null> {
   const op: GitOp = 'branch_changes';
   let names: string[];
   if (base) {
     validateBaseRef(base);
     names = [base.replace(/^origin\//, '')];
   } else {
-    const originHead = await tryGitExec(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root, op);
+    const originHead = await tryGitExec(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root, op, false, coalesceReads);
     names = originHead ? [originHead.replace(/^origin\//, '')] : ['main', 'master'];
   }
   for (const name of names) {
     const refs = [`refs/remotes/origin/${name}`, `refs/heads/${name}`];
-    const bases = (await Promise.all(refs.map((r) => tryGitExec(['merge-base', 'HEAD', r], root, op)))).filter((s): s is string => !!s);
+    const bases = (await Promise.all(refs.map((r) => tryGitExec(['merge-base', 'HEAD', r], root, op, false, coalesceReads)))).filter((s): s is string => !!s);
     if (bases.length === 0) continue;
     let sha = bases[0];
     if (bases.length === 2 && bases[0] !== bases[1]) {
       // The descendant of the two is the newer point on the main line.
-      const firstIsOlder = (await tryGitExec(['merge-base', '--is-ancestor', bases[0], bases[1]], root, op)) !== null;
+      const firstIsOlder = (await tryGitExec(['merge-base', '--is-ancestor', bases[0], bases[1]], root, op, false, coalesceReads)) !== null;
       sha = firstIsOlder ? bases[1] : bases[0];
     }
     return { name, sha };
@@ -1480,39 +1607,41 @@ function parseNameStatusZ(raw: string): Map<string, BranchFileStatus> {
   return map;
 }
 
-/** Concurrent reads of the same folder share one run (several panes, quick refreshes). */
-const branchInFlight = new Map<string, Promise<BranchChanges>>();
-
 /**
  * Files an agent's branch changed since it left main: committed,
  * uncommitted and untracked, with line counts from getDiffNumstat (which
  * caps and budgets untracked reads). Paths are relative to the repo root.
  */
-export function getBranchChanges(dirPath: string, base?: string, counts = false, pathPrefix?: string): Promise<BranchChanges> {
-  const key = `${dirPath}\0${base ?? ''}\0${counts ? 1 : 0}\0${pathPrefix ?? ''}`;
+export function getBranchChanges(dirPath: string, base?: string, counts = false, pathPrefix?: string, coalesceReads = false): Promise<BranchChanges> {
+  // Each local graph must reach the raw-query follow-up queue; sharing an old
+  // graph here would bypass the per-query freshness guarantee.
+  if (coalesceReads) return readBranchChanges(dirPath, base, counts, pathPrefix, true);
+  const key = `${dirPath}\0${base ?? ''}\0${counts ? 1 : 0}\0${pathPrefix ?? ''}\0${coalesceReads ? 1 : 0}`;
   const running = branchInFlight.get(key);
   if (running) return running;
-  const run = readBranchChanges(dirPath, base, counts, pathPrefix).finally(() => branchInFlight.delete(key));
+  const run = readBranchChanges(dirPath, base, counts, pathPrefix, coalesceReads).finally(() => {
+    if (branchInFlight.get(key) === run) branchInFlight.delete(key);
+  });
   branchInFlight.set(key, run);
   return run;
 }
 
 /** `counts` also reads how many commits the branch has and how many files are uncommitted (the review and project page). */
-async function readBranchChanges(dirPath: string, base: string | undefined, counts: boolean, pathPrefix?: string): Promise<BranchChanges> {
+async function readBranchChanges(dirPath: string, base: string | undefined, counts: boolean, pathPrefix: string | undefined, coalesceReads: boolean): Promise<BranchChanges> {
   if (pathPrefix) validatePathPrefix(pathPrefix);
   const op: GitOp = 'branch_changes';
-  const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
+  const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op, false, coalesceReads);
   if (!root) return { available: false, files: [] };
-  const head = await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], root, op);
+  const head = await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], root, op, false, coalesceReads);
   // A detached HEAD shows as its short sha.
-  const branch = head && head !== 'HEAD' ? head : (await tryGitExec(['rev-parse', '--short', 'HEAD'], root, op)) ?? undefined;
-  const resolved = await resolveMergeBase(root, base);
+  const branch = head && head !== 'HEAD' ? head : (await tryGitExec(['rev-parse', '--short', 'HEAD'], root, op, false, coalesceReads)) ?? undefined;
+  const resolved = await resolveMergeBase(root, base, coalesceReads);
   if (!resolved) return { available: true, branch, files: [], noBase: true };
   const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
   const literal = !!pathPrefix;
   const [numstat, nameStatus] = await Promise.all([
-    getDiffNumstat(root, resolved.sha, pathPrefix),
-    gitExec(['diff', '--no-renames', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--', ...(pathPrefix ? [pathPrefix] : [])], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
+    getDiffNumstat(root, resolved.sha, pathPrefix, coalesceReads),
+    gitExec(['diff', '--no-renames', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--', ...(pathPrefix ? [pathPrefix] : [])], root, undefined, op, NUMSTAT_MAX_BUFFER, literal, coalesceReads).catch(() => ''),
   ]);
   const statuses = parseNameStatusZ(nameStatus);
   const files: ChangedFile[] = numstat
@@ -1522,8 +1651,8 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
   const out: BranchChanges = { available: true, branch, base: resolved.name, mergeBase: resolved.sha, files };
   if (counts) {
     const [ahead, dirty] = await Promise.all([
-      tryGitExec(['rev-list', '--count', `${resolved.sha}..HEAD`, ...scopeArgs], root, op, literal),
-      gitExec(['status', '--porcelain', '-z', '--untracked-files=all', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
+      tryGitExec(['rev-list', '--count', `${resolved.sha}..HEAD`, ...scopeArgs], root, op, literal, coalesceReads),
+      gitExec(['status', '--porcelain', '-z', '--untracked-files=all', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER, literal, coalesceReads).catch(() => ''),
     ]);
     out.ahead = Number(ahead) || 0;
     const parts = dirty.split('\0');
@@ -1580,9 +1709,9 @@ export function githubRepoOf(remoteUrl: string): string | null {
  * The "owner/repo" of the GitHub remote of the repo at `dirPath` (origin, else
  * the only remote), or null when it has none on github.com (#2351).
  */
-export async function getGithubRepo(dirPath: string): Promise<string | null> {
-  const remote = await resolvePushRemote(dirPath).catch((): null => null);
-  const remoteUrl = remote ? await tryGitExec(['remote', 'get-url', '--', remote], dirPath, 'pr_info') : null;
+export async function getGithubRepo(dirPath: string, coalesceReads = false): Promise<string | null> {
+  const remote = await resolvePushRemote(dirPath, undefined, 'pr_info', coalesceReads).catch((): null => null);
+  const remoteUrl = remote ? await tryGitExec(['remote', 'get-url', '--', remote], dirPath, 'pr_info', false, coalesceReads) : null;
   return remoteUrl ? githubRepoOf(remoteUrl) : null;
 }
 

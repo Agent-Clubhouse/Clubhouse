@@ -34,7 +34,8 @@ export type GroupProjectDeliveryHoldCode =
   | 'unreadable_machine_id'
   | 'ephemeral_machine_id'
   | 'invalid_post_id'
-  | 'ambiguous_recipient';
+  | 'ambiguous_recipient'
+  | 'unreadable_ledger';
 
 /**
  * Visible local hold status when automatic group-project delivery cannot

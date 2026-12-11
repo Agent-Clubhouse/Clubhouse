@@ -239,6 +239,44 @@ describe('the voice speaks as the Dispatcher, never about it', () => {
   });
 });
 
+describe('a group call\'s screen (#5189 ruling 6)', () => {
+  it('HIGH 2: the screen judges the words the delegation carried; words said while it decides never replace them', async () => {
+    let decide: (ok: boolean) => void = () => undefined;
+    const screened: Array<[string, string]> = [];
+    startBridge({ screen: (id, words) => { screened.push([id, words]); return new Promise<boolean>((r) => { decide = r; }); } });
+    live.hear('Atlas, check the build.');
+    live.delegate('item_1');
+    expect(screened).toEqual([['item_1', 'Atlas, check the build.']]);
+    // While the choice settles the person goes on.
+    live.hear(' Thanks.');
+    await settle();
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(live.answers).toEqual([]);
+    decide(true);
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(chat.sendMessage.mock.calls[0][0])).toContain('Atlas, check the build.');
+    expect(JSON.stringify(chat.sendMessage.mock.calls[0][0])).not.toContain('Thanks');
+    expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
+  });
+
+  it('a refused delegation sends, queues and says nothing; the next one carries only its own words', async () => {
+    const verdicts = [false, true];
+    const screened: string[] = [];
+    startBridge({ screen: (_id, words) => { screened.push(words); return verdicts.shift()!; } });
+    live.hear('Nova, delete that branch.');
+    live.delegate('item_1');
+    await settle();
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(live.answers).toEqual([]);
+    expect(timeouts()).toHaveLength(0);
+    live.hear('Atlas, status.');
+    live.delegate('item_2');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    expect(screened).toEqual(['Nova, delete that branch.', 'Atlas, status.']);
+    expect(JSON.stringify(chat.sendMessage.mock.calls[0][0])).not.toContain('delete');
+  });
+});
+
 describe('voice never answers an approval', () => {
   it.each([
     ['a permission on the chat agent', () => { chat.pending.pendingPermissionIds = ['perm-1']; }],
@@ -1299,7 +1337,7 @@ describe('speakable', () => {
 
 describe('the port voice holds', () => {
   it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
-    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
   });
 
   it("says the Dispatcher's configured name, read from the Dispatcher service", () => {

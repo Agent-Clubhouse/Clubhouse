@@ -22,6 +22,7 @@ vi.mock('./managed-agents', () => ({ managedAgents: () => ({
   getTemplateForDisplay: mocks.template,
 }), readManagedStatusForDisplay: async () => ({ state: 'ok', value: await mocks.status(), inputs: [], libraryEvidence: { source: 'committed-index', revisionPayloadsVerified: false } }) }));
 import { readRemoteAgentSettings } from './remote-agent-settings';
+import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 import { isRemoteAgentSettings } from '../../shared/remote-agent-settings';
 const config = () => ({ id: 'a1', name: 'Host', color: 'teal', model: 'host-model', idleSleep: 15,
   approvalPolicy: 'on-request', sandbox: 'workspace-write', access: 'full_access',
@@ -156,10 +157,27 @@ describe('host Settings summary', () => {
     expect((await readRemoteAgentSettings('a1', () => allowed)).status).toBe(403);
   });
   it('distinguishes missing targets from host lookup failures without leaking their messages', async () => {
-    mocks.resolve.mockRejectedValueOnce(new Error('No registered agent matches that reference.'));
+    mocks.resolve.mockRejectedValueOnce(new AgentConfigTargetNotFoundError());
     expect((await readRemoteAgentSettings('missing', () => true)).status).toBe(404);
     mocks.resolve.mockRejectedValueOnce(new Error('private-path-read-failed'));
     expect(await readRemoteAgentSettings('a1', () => true)).toEqual({ status: 500, body: { error: 'settings_read_failed' } });
+  });
+  it.each([
+    { kind: 'reworded missing', error: new AgentConfigTargetNotFoundError('PRIVATE different missing-agent wording'), status: 404, code: 'agent_not_found' },
+    { kind: 'ordinary wording lookalike', error: new Error('No registered agent matches that reference.'), status: 500, code: 'settings_read_failed' },
+    { kind: 'unreadable inventory', error: new Error('PRIVATE inventory failure'), status: 500, code: 'settings_read_failed' },
+  ])('classifies $kind by lookup type without exposing its wording', async ({ error, status, code }) => {
+    mocks.resolve.mockRejectedValueOnce(error);
+    const response = await readRemoteAgentSettings('a1', () => true);
+    expect(response).toEqual({ status, body: { error: code } });
+    expect(JSON.stringify(response)).not.toContain(error.message);
+    expect(mocks.provider).not.toHaveBeenCalled();
+  });
+  it('prioritizes revocation over a reworded missing-agent lookup', async () => {
+    let allowed = true;
+    mocks.resolve.mockImplementationOnce(async () => { allowed = false; throw new AgentConfigTargetNotFoundError('PRIVATE changed wording'); });
+    expect(await readRemoteAgentSettings('a1', () => allowed)).toEqual({ status: 403, body: { error: 'settings_read_refused' } });
+    expect(mocks.provider).not.toHaveBeenCalled();
   });
   it('withholds Settings after target changes during a setup await and prioritizes revocation', async () => {
     mocks.entries.mockImplementation(async () => { mocks.current.mockReturnValue(false); return {}; });

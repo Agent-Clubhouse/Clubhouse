@@ -5,13 +5,12 @@
  * full call screen isn't up. Expand/Return opens the Dispatcher view (local or
  * remote) where the call screen and its approval cards live.
  *
- * The pill gets only a count: this computer's Needs you queue, the same
- * useNeedsAttentionHere the call screen's cards (VoiceCallApprovals) read. It
+ * The pill gets only a count: the Needs you queue, the same
+ * useWaitingQueue the call screen's cards (VoiceCallApprovals) read. It
  * is read here, outside the voice folder; nothing here or in the pill answers
  * anything: the pill's only buttons are Mute, Hang up and Expand (VoiceControls.test.tsx).
  */
-import { useNeedsAttentionHere } from '../../chrome/sidebar/useNeedsAttention';
-import { isWaitingReason } from '../../chrome/sidebar/treeModel';
+import { useWaitingQueue } from '../../chrome/sidebar/useNeedsAttention';
 import { openDispatcher } from './dispatcherNav';
 import { VoiceCallHost } from './voice/VoiceCallHost';
 import { VoiceCallPill } from './voice/VoiceCallPill';
@@ -19,8 +18,8 @@ import { RemoteVoiceCallHost } from './voice-remote/RemoteVoiceCallHost';
 import { RemoteVoiceCallPill } from './voice-remote/RemoteVoiceCallPill';
 
 function CallPill() {
-  const pending = useNeedsAttentionHere().items.filter((item) => isWaitingReason(item.reason)).length;
-  return <VoiceCallPill pending={pending} onExpand={() => openDispatcher({ local: true })} />;
+  const pending = useWaitingQueue().queue.length;
+  return <VoiceCallPill pending={pending} onExpand={() => openDispatcher()} />;
 }
 
 export function VoiceCallShell() {

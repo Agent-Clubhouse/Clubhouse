@@ -20,7 +20,7 @@ interface Artifact {
   utf16?: boolean;
 }
 const windows = 'Unit + Component Tests (windows-latest, 2/2)';
-const ubuntu = 'Unit + Component Tests (ubuntu-latest, 1/2)';
+const ubuntu = 'Unit + Component Tests (ubuntu-latest, 4/4)';
 const xml = (cases: string) => `<testsuites><testsuite name="src/main/example.test.ts">${cases}</testsuite></testsuites>`;
 const failed = (name: string) => `<testcase classname="${name}"><failure message="PRIVATE MESSAGE">PRIVATE STACK</failure></testcase>`;
 // The harness writes these fixed stderr lines; a timeout reports the last one seen.
@@ -128,7 +128,7 @@ it('rejects UTF-16 DTDs rather than bypassing the UTF-8 entity check', () => {
 it('preserves readable evidence with missing, expired, unmapped and unavailable artifacts', () => {
   const result = collect([windows, ubuntu, 'ESLint', 'Heavy Unit Tests (windows-latest, transfer)', 'Heavy Unit Tests (windows-latest, producer)'], [
     { name: 'test-results-windows-latest-2', entries: { 'test-results.xml': xml(failed('src/main/example.test.ts')) } },
-    { name: 'test-results-ubuntu-latest-1', expired: true },
+    { name: 'test-results-ubuntu-latest-4', expired: true },
     { name: 'test-results-windows-latest-heavy-producer', unavailable: true },
   ]);
   expect(result.output).toContain('Coverage: 1/5');
@@ -155,7 +155,7 @@ it('charges malformed XML against the total uncompressed budget before a later a
   const malformed = '<testsuite>broken';
   const result = collect([windows, ubuntu], [
     { name: 'test-results-windows-latest-2', entries: { 'test-results.xml': malformed } },
-    { name: 'test-results-ubuntu-latest-1', entries: { 'test-results.xml': xml(failed('src/main/example.test.ts')) } },
+    { name: 'test-results-ubuntu-latest-4', entries: { 'test-results.xml': xml(failed('src/main/example.test.ts')) } },
   ], { MAX_TOTAL_XML: Buffer.byteLength(malformed) });
   expect(result.loads).toEqual([1, 2]);
   expect(result.output).toContain('Coverage: 0/2');
@@ -188,7 +188,7 @@ const skippedGuard = `<testcase classname="${guard}"><skipped/></testcase>`;
 it.each(['failure', 'timed_out'])('attributes a chunk guard step %s to the Linux chunk job, not the shard that skipped it', conclusion => {
   const result = collect([chunkJob(conclusion), ubuntu], [
     guardReport(failed(guard)),
-    { name: 'test-results-ubuntu-latest-1', entries: { 'test-results.xml': xml(skippedGuard) } },
+    { name: 'test-results-ubuntu-latest-4', entries: { 'test-results.xml': xml(skippedGuard) } },
   ]);
   expect(result.output.match(/^- `.*`$/gm)).toEqual([`- \`${guard}\``]);
   expect(result.output).toContain('Coverage: 2/2');

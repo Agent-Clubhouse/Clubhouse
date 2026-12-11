@@ -78,6 +78,8 @@ describe('voice attention truthfulness (#5270)', () => {
       addVoiceNote: vi.fn(async () => undefined),
       waitingOnPerson: () => waitingState,
       waitingItems: () => snapshot,
+      listAsks: () => [],
+      onAsksChanged: () => () => undefined,
       turnCarries: (turnId: string, messageId: string) => turnId === `turn-${messageId}`,
       turnIsNews: () => false,
       onDispatcherEvent: (l) => {

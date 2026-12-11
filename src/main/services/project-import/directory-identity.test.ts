@@ -455,7 +455,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
       agentStarted: false,
     };
     await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
 
     const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
     await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
@@ -489,7 +489,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
       agentStarted: false,
     };
     await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
 
     const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
     const review = await service.reviewRetirementForUser('dispatcher', receipt.id, destination);
@@ -524,7 +524,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
       agentStarted: false,
     };
     await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
 
     const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
     await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
@@ -557,7 +557,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
       agentStarted: false,
     };
     await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
 
     const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
     await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
@@ -591,7 +591,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
       agentStarted: false,
     };
     await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
 
     const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
     const review = await service.reviewRetirementForUser('dispatcher', receipt.id, destination);
@@ -629,7 +629,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
       },
     };
     await second.store.update((state) => { state.plans.push(secondPlan); state.receipts.push(pendingReceipt); });
-    await projectStore.reserveRepositoryImport(second.destination, secondId, 'dispatcher');
+    await projectStore.reserveRepositoryImport(second.destination, secondId, 'dispatcher', () => 'live');
     const secondService = new ProjectImportService({ store: second.store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
     const reconcileReview = await secondService.reviewRetirementForUser('dispatcher', secondId, second.destination);
 
@@ -668,7 +668,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
       agentStarted: false,
     };
     await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
 
     const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
     const review = await service.reviewRetirementForUser('dispatcher', receipt.id, destination);
@@ -825,7 +825,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
       agentStarted: false,
     };
     await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
 
     const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
     await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
@@ -869,7 +869,7 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
       },
     };
     await store.update((state) => { state.plans.push(plan); state.receipts.push(pending); });
-    await projectStore.reserveRepositoryImport(destination, importId, 'dispatcher');
+    await projectStore.reserveRepositoryImport(destination, importId, 'dispatcher', () => 'live');
     const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
     const review = await service.reviewRetirementForUser('dispatcher', importId, destination);
 
@@ -878,5 +878,119 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
 
     overrides.byPath.set(normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_C) });
     expect((await service.retireForUser(review.id)).retirement?.phase).toBe('completed');
+  });
+});
+
+describe('repository import provenance beside projects.json (#4523)', () => {
+  const registry = () => path.join(temp.base, 'projects.json');
+  const provenance = () => path.join(temp.base, 'project-import-provenance.json');
+  const at = (name: string) => path.join(temp.root, 'capacity', name);
+  const onDisk = (file: string) => (JSON.parse(fs.readFileSync(file, 'utf8')) as { repositoryImports: Array<{ importId: string }> })
+    .repositoryImports.map((entry) => entry.importId);
+  const finished = () => 'finished' as const;
+  beforeEach(() => {
+    for (const file of [registry(), `${registry()}.bak`, provenance()]) fs.rmSync(file, { force: true });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  async function reserveFinished(count: number): Promise<string[]> {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      ids.push(randomUUID());
+      await projectStore.reserveRepositoryImport(at(`done-${i}`), ids[i], 'dispatcher', finished);
+    }
+    return ids;
+  }
+
+  it('keeps projects.json at 32 import entries after 45 imports, so an older build still reads it', async () => {
+    const ids = await reserveFinished(45);
+    const kept = onDisk(registry());
+    // 32 is every older build's bound on this list; more and it treats projects.json as damaged.
+    expect(kept).toHaveLength(32);
+    expect(kept).toEqual(ids.slice(13));
+    expect(onDisk(provenance())).toEqual(ids.slice(0, 13));
+    await expect(projectStore.list()).resolves.toEqual([]);
+    // A moved import still holds its destination.
+    await expect(projectStore.reserveRepositoryImport(at('done-0'), randomUUID(), 'dispatcher', finished)).rejects.toThrow(/already belongs/);
+  });
+
+  function writeRegistry(retired: number): Array<{ destination: string; importId: string; agentId: string; retiredBy?: string }> {
+    const entries = Array.from({ length: 32 }, (_, i) => ({ destination: at(`old-${i}`), importId: randomUUID(), agentId: 'dispatcher',
+      ...(i === retired && { retiredBy: randomUUID() }) }));
+    fs.mkdirSync(temp.base, { recursive: true });
+    fs.writeFileSync(registry(), JSON.stringify({ version: 1, projects: [], repositoryImports: entries }));
+    return entries;
+  }
+
+  it('moves retired entries first, then the oldest finished ones', async () => {
+    const entries = writeRegistry(5);
+    // The ledger removed the retired import's receipt, which it does only after the retirement completed.
+    const outcome = (importId: string) => (importId === entries[5].importId ? undefined : 'finished' as const);
+    await projectStore.reserveRepositoryImport(at('new-1'), randomUUID(), 'dispatcher', outcome);
+    await projectStore.reserveRepositoryImport(at('new-2'), randomUUID(), 'dispatcher', outcome);
+    expect(onDisk(provenance())).toEqual([entries[5].importId, entries[0].importId]);
+    expect(onDisk(registry())).toHaveLength(32);
+  });
+
+  it('keeps a retirement the ledger has not finished in projects.json, so reviewing it again still reconciles', async () => {
+    const entries = writeRegistry(0);
+    const pending = entries[0];
+    const outcome = (importId: string) => (importId === pending.importId ? 'retirable' as const : 'finished' as const);
+    await projectStore.reserveRepositoryImport(at('new-1'), randomUUID(), 'dispatcher', outcome);
+    expect(onDisk(provenance())).toEqual([entries[1].importId]);
+    expect(onDisk(registry())).toContain(pending.importId);
+    const scope = { importId: pending.importId, agentId: pending.agentId, destination: pending.destination };
+    await expect(projectStore.reviewRepositoryImportRetirement(scope)).resolves.toMatchObject({ membership: { retiredBy: pending.retiredBy } });
+    const review = { ...scope, id: pending.retiredBy!, outcome: { phase: 'failed' as const } };
+    await expect(projectStore.retireRepositoryImport(review, async () => () => {}, () => {})).resolves.toBeUndefined();
+  });
+
+  it('never moves a live or still-retirable import: full of those, a new import is refused and nothing moves', async () => {
+    const ids: string[] = [];
+    const outcome = (importId: string) => (ids.indexOf(importId) % 2 ? 'live' : 'retirable') as 'live' | 'retirable';
+    for (let i = 0; i < 32; i++) {
+      ids.push(randomUUID());
+      await projectStore.reserveRepositoryImport(at(`held-${i}`), ids[i], 'dispatcher', outcome);
+    }
+    await expect(projectStore.reserveRepositoryImport(at('extra'), randomUUID(), 'dispatcher', outcome)).rejects.toThrow(/membership is full/);
+    expect(onDisk(registry())).toEqual(ids);
+    expect(fs.existsSync(provenance())).toBe(false);
+  });
+
+  it('a missing provenance file means no provenance for those imports; projects.json is unaffected', async () => {
+    const ids = await reserveFinished(40);
+    fs.rmSync(provenance());
+    await expect(projectStore.list()).resolves.toEqual([]);
+    expect(onDisk(registry())).toEqual(ids.slice(8));
+    await projectStore.reserveRepositoryImport(at('done-0'), randomUUID(), 'dispatcher', finished);
+    expect(onDisk(registry())).toHaveLength(32);
+  });
+
+  it('an unreadable provenance file is never overwritten: a move is refused, projects.json still loads', async () => {
+    const ids = await reserveFinished(32);
+    fs.writeFileSync(provenance(), '{ not json');
+    await expect(projectStore.reserveRepositoryImport(at('extra'), randomUUID(), 'dispatcher', finished)).rejects.toThrow(/membership is full/);
+    expect(fs.readFileSync(provenance(), 'utf8')).toBe('{ not json');
+    expect(onDisk(registry())).toEqual(ids);
+    await expect(projectStore.list()).resolves.toEqual([]);
+  });
+
+  it('a crash between the two writes leaves a copy in both, read once, and the retry completes', async () => {
+    const ids = await reserveFinished(32);
+    const rename = fsp.rename;
+    const failRegistry = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (to === registry()) throw Object.assign(new Error('crash'), { code: 'EIO' });
+      return rename(from, to);
+    });
+    const extra = randomUUID();
+    await expect(projectStore.reserveRepositoryImport(at('extra'), extra, 'dispatcher', finished)).rejects.toThrow();
+    expect(onDisk(provenance())).toEqual([ids[0]]);
+    expect(onDisk(registry())).toEqual(ids);
+    // The copy in both still holds its destination once.
+    await expect(projectStore.reserveRepositoryImport(at('done-0'), randomUUID(), 'dispatcher', finished)).rejects.toThrow(/already belongs/);
+    failRegistry.mockRestore();
+    await projectStore.reserveRepositoryImport(at('extra'), extra, 'dispatcher', finished);
+    expect(onDisk(provenance())).toEqual([ids[0]]);
+    expect(onDisk(registry())).toEqual([...ids.slice(1), extra]);
   });
 });

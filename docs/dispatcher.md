@@ -12,7 +12,7 @@ These are display labels, not saved identities. Existing agent IDs, connections,
 
 ## Approvals across computers (#3696)
 
-Every paired desktop shows the approval rows offered by each connected host, including one-to-one pairings, regardless of lead selection or its local Dispatcher. Only human UI clicks answer; host grants and current-request checks still decide. Updates offer the same restart choices as local approvals.
+Every paired desktop shows the approval rows offered by each connected host, including one-to-one pairings, regardless of its local Dispatcher. Only human UI clicks answer; host grants and current-request checks still decide. Updates offer the same restart choices as local approvals.
 
 The host remains authoritative: it checks the authenticated machine, current pairing, request visibility, expiry and offered answer again before consuming a request. The stored request binds the answer to its requesting agent and exact call; the answer cannot supply a different requester. The first answer wins. An exact transport retry returns its cached receipt without applying anything again; a new command answering a consumed request is rejected.
 
@@ -224,13 +224,9 @@ Each Annex Network computer retains its own Dispatcher controller, grants, memor
 | A rate or queue resource bound is reached | The excess call is refused with a code and retry-after hint. The link stays active; fresh calls flow when the window or queue permits. Offline links are marked paused. Removal invalidates queued work and replies. |
 | An authorized project agent sends news or a file | The sender checks `agent.message` on `remote_dispatcher`; the receiver validates membership, hidden-controller target, readiness and bounds. No local Dispatcher work turn is required. |
 | An agent offers a Handoff to a remote Dispatcher | The normal `callTool('offer_handoff')` approval and agreement lifecycle apply, with no automatic acceptance. Its sending agent remains the origin. A source-Dispatcher memory copy grants no participant rights. |
-| A person chooses Lead | A versioned network-wide record converges, including after reconnect. No agent tool or grant changes it. None preserves peer behavior. |
-| A computer follows | Its pane and phone show the lead's live chat, and typed messages go to that conversation. Its earlier local chat remains read-only and separate. Its controller still works locally. |
-| The lead is offline | Followers retain history and bounded waiting messages. There is no automatic election or takeback. Take back changes only this computer; Settings can follow again. |
-| The lead is removed | Members clear the lead and return to peer chats. |
-| A follower raises an approval | The lead and origin show the machine-labelled item. Only a human UI answer can settle it, from any desktop or phone UI authorized to answer ordinary grants on the origin while still valid; first answer wins. |
+| Another computer raises an approval | Every paired desktop and the origin show the machine-labelled item. Only a human UI answer can settle it, from any desktop or phone UI authorized to answer ordinary grants on the origin while still valid; first answer wins. |
 
-`dispatcher-federation.ts` derives links and binds publications to pairing epochs. `annex-agent-calls.ts` carries durable admission, receipts and retry. `dispatcher-federation-requests.ts` retains triage, reports, causal tracing, resource admission and controller prompts. `dispatcher-presence.ts` exposes one read-only snapshot for desktop, phone and tools. The lead/follower modules keep shared selection separate from each computer's local following choice; memory is never shared.
+`dispatcher-federation.ts` derives links and binds publications to pairing epochs. `annex-agent-calls.ts` carries durable admission, receipts and retry. `dispatcher-federation-requests.ts` retains triage, reports, causal tracing, resource admission and controller prompts. `dispatcher-presence.ts` exposes one read-only snapshot for desktop, phone and tools. Each computer keeps its own Dispatcher chat; memory is never shared. Lead is retired (#5646); see dispatcher-orchestrator-controls.md.
 
 Causal depth follows runtime-delivered input (#3553). A remote hop adds one to the deepest cause delivered into the caller's turn; selecting a parent labels that ancestry and cannot lower its depth. A linked local request can recover its authenticated remote parent even after its outcome is terminal, until its pairing authorization or seven-day expiry ends. Independent human and idle turns begin at depth zero. Replies retain the original request's depth plus one, and retries/replays reuse their first cause.
 

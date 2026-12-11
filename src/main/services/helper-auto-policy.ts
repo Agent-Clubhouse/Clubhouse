@@ -98,6 +98,11 @@ export interface AutoCandidate {
   /** One calibrated aggregate for active work plus this start, strictly beyond the quota sample. */
   remainingPressure?: Array<{ name?: AutoBudgetQuota['windows'][number]['name']; resetsAtMs?: number; usedBp: number; upperBp: number }>;
   budgetQuota?: AutoBudgetQuota;
+  /**
+   * A plan-limit pool that hasn't been used yet (#5689): its 0% is unknown, not room.
+   * It ranks with the unmeasured, behind every candidate known to have room.
+   */
+  untried?: true;
 }
 
 export interface AutoPolicyInput {
@@ -386,6 +391,10 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
     // A provider declared quota `unknown` (Copilot) has no reader. Preserve its distinct, unscored last-resort status and saved allowance.
     if (isLastResortProvider(c.provider) && c.quotaState === 'unknown' && c.quotaUnknownReason === 'not_supported') {
       e.tier = 'last_resort'; e.score = { basis: 'unmeasured' }; admitted.push(c); continue;
+    }
+    // An untried pool has no reading to hold against the reserve. It's admitted as unmeasured, never as headroom.
+    if (c.untried) {
+      e.tier = 'unmeasured'; e.score = { basis: 'unmeasured' }; admitted.push({ ...c, quotaState: 'unknown' }); continue;
     }
     const provider = AUTO_RESERVE_PROVIDERS.find((p) => p === c.provider);
     const retained = provider ? autoReserve(rules.reserves, provider) : undefined;

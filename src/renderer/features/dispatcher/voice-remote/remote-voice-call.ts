@@ -9,6 +9,8 @@
  *   computer; it answers the SDP answer and a session id. No key reaches here.
  * - Every way a call ends goes through end(), which stops every microphone
  *   track and closes the connection.
+ * - Mute disables the microphone tracks here, so only silence is sent; the
+ *   call and the other side's audio go on, and a resume keeps it (#5307).
  * - A dropped connection is first restarted (ICE restart, same session); if
  *   the host can't renegotiate, the call is resumed as a new session that
  *   replaces the old one, at most REMOTE_VOICE_RESUME_MAX times. Main checks
@@ -33,6 +35,8 @@ export interface RemoteVoiceCallState {
   phase: RemoteVoicePhase;
   /** A microphone track is live. */
   micLive: boolean;
+  /** The person muted the call: the microphone stays open, but sends silence. */
+  muted: boolean;
   /** Why the last call couldn't start or ended, in words for the person. */
   error: string | null;
   /** The code behind that error, so the view can offer its fix (the disclosure again). */
@@ -65,7 +69,7 @@ export interface RemoteVoiceCallDeps {
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
 
-const IDLE: RemoteVoiceCallState = { phase: 'idle', micLive: false, error: null, code: null, mode: 'active', remote: null, transcript: [], attention: null };
+const IDLE: RemoteVoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, code: null, mode: 'active', remote: null, transcript: [], attention: null };
 
 export class RemoteVoiceCall {
   private state: RemoteVoiceCallState = IDLE;
@@ -115,6 +119,8 @@ export class RemoteVoiceCall {
       const stream = await this.deps.getUserMedia(MIC_CONSTRAINTS);
       if (!current()) { stopTracks(stream); return; }
       this.stream = stream;
+      // Muted while connecting: the track starts silent.
+      this.applyMute();
       for (const track of stream.getTracks()) track.addEventListener('ended', this.refreshMic);
       this.refreshMic();
 
@@ -150,8 +156,22 @@ export class RemoteVoiceCall {
     this.end({ tellHost: true, error: null, code: null });
   }
 
+  /**
+   * Mute or unmute while a call is on. Only the microphone tracks' `enabled`
+   * changes: they stay live and the session goes on. The host isn't told.
+   */
+  setMuted(muted: boolean): void {
+    if (this.state.phase === 'idle' || this.state.muted === muted) return;
+    this.set({ muted });
+    this.applyMute();
+  }
+
   dispose(): void {
     this.end({ tellHost: true, error: null, code: null });
+  }
+
+  private applyMute(): void {
+    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !this.state.muted;
   }
 
   private newPeer(generation: number): RTCPeerConnection {
@@ -315,7 +335,7 @@ export class RemoteVoiceCall {
     this.awaitingResume = false;
     this.early = [];
     // The transcript stays for the ended screen; the next call clears it.
-    this.set({ phase: 'idle', micLive: false, mode: 'active', remote: null, attention: null, error, code });
+    this.set({ phase: 'idle', micLive: false, muted: false, mode: 'active', remote: null, attention: null, error, code });
   }
 
   private closePeer(): void {

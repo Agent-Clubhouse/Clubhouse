@@ -102,6 +102,14 @@ describe('AgentBranches', () => {
     useAgentStore.setState({ agents: { a: agent('a', 'gallant-swift'), b: agent('b', 'bold-falcon') } as never, agentDetailedStatus: {} });
   });
 
+  it('says the agents are loading, not that there are no branches, until they arrive (#4460)', () => {
+    useAgentStore.setState({ agents: {}, loadingAgentLists: { p1: true } });
+    render(<AgentBranches project={project} refreshKey={0} />);
+    expect(screen.getByText('Loading agents…')).toBeInTheDocument();
+    act(() => { useAgentStore.setState({ loadingAgentLists: {} }); });
+    expect(screen.getByText(/there are no agent branches to compare/)).toBeInTheDocument();
+  });
+
   it('flags a file two agents touch, and stops once one of them is gone', async () => {
     render(<AgentBranches project={project} refreshKey={0} />);
     const noteFor = (id: string) => screen.getAllByTestId('project-agent-branch').find((r) => r.getAttribute('data-agent-id') === id)!;

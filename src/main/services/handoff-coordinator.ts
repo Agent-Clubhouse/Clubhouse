@@ -47,6 +47,10 @@ export interface HandoffCoordinatorOptions {
   bindOffer?(record: Handoff): Promise<void>;
   offerSettled?(id: string): void;
 }
+/** How long a finished cross-computer record may wait for the other computer. The receiver waits longer:
+ * its copy is the only way a sender that never got the result can still learn it. */
+const SENDER_RETENTION_MS = 30 * 24 * 60 * 60_000;
+const RECEIVER_RETENTION_MS = 90 * 24 * 60 * 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export function parseHandoffCancellation(raw: unknown): HandoffCancellation {
@@ -210,6 +214,8 @@ export class HandoffCoordinator {
         return incoming;
       }
       record = await this.service.receiveSnapshot(incoming, machine, ...(beforeAdopt ? [beforeAdopt] as const : []));
+      // The receiver pushed a final state and it is saved here: this record owes that computer nothing more.
+      if (isTerminalHandoff(record.state)) await this.options.commands.acknowledge?.(record.id, record.version, ...(beforeAdopt ? [beforeAdopt] as const : []));
     }
     else if (body.op === 'cancel') {
       const command = parseHandoffCancellation(body.command);
@@ -340,17 +346,21 @@ export class HandoffCoordinator {
     this.acknowledged.set(id, version);
   }
 
-  /** Acknowledged or removed-peer terminal history is evictable; pending decisions/commands remain durable. */
+  /** Acknowledged, removed-peer or long-unanswered terminal history is evictable; pending decisions/commands remain durable. */
   private async prune(): Promise<void> {
     const now = (this.options.now ?? Date.now)();
-    const orphaned = new Set(this.options.store.list().filter((record) => isTerminalHandoff(record.state) && record.from.machine !== record.to.machine
-      && this.options.peerRemoved?.(record.from.machine === this.options.machine ? record.to.machine : record.from.machine)).map((record) => record.id));
-    for (const command of this.options.commands.list()) if (orphaned.has(command.id)) await this.options.commands.remove(command.operationId);
+    const abandoned = new Set(this.options.store.list().filter((record) => {
+      if (!isTerminalHandoff(record.state) || record.from.machine === record.to.machine) return false;
+      const sending = record.from.machine === this.options.machine;
+      return this.options.peerRemoved?.(sending ? record.to.machine : record.from.machine)
+        || now - record.updatedAt >= (sending ? SENDER_RETENTION_MS : RECEIVER_RETENTION_MS);
+    }).map((record) => record.id));
+    for (const command of this.options.commands.list()) if (abandoned.has(command.id)) await this.options.commands.remove(command.operationId);
     const candidates = this.options.store.list().filter((record) => isTerminalHandoff(record.state)
       && !this.options.commands.list().some((command) => command.id === record.id)
-      && (orphaned.has(record.id) || record.from.machine === record.to.machine || record.state === 'cancelled' && this.options.commands.isUndelivered?.(record.id) || this.options.commands.acknowledged?.(record.id) === record.version
+      && (abandoned.has(record.id) || record.from.machine === record.to.machine || record.state === 'cancelled' && this.options.commands.isUndelivered?.(record.id) || this.options.commands.acknowledged?.(record.id) === record.version
         || this.acknowledged.get(record.id) === record.version)).sort((a, b) => b.updatedAt - a.updatedAt);
-    const removed = new Set(candidates.filter((record, index) => orphaned.has(record.id) || index >= 200 || now - record.updatedAt >= 7 * 24 * 60 * 60_000).map((record) => record.id));
+    const removed = new Set(candidates.filter((record, index) => abandoned.has(record.id) || index >= 200 || now - record.updatedAt >= 7 * 24 * 60 * 60_000).map((record) => record.id));
     if (removed.size) await this.options.store.prune?.(removed);
     for (const id of removed) this.acknowledged.delete(id);
     await this.options.commands.prune?.(new Set([...this.options.store.list().map((record) => record.id), ...this.preparing]));

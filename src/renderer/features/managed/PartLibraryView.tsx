@@ -183,8 +183,12 @@ function PartDetail({ part, onEdit, onFork, onDelete }: {
   );
 }
 
-/** Deleting a custom part: agents that use it keep a copy, or lose it at their next start. */
-export function DeletePartDialog({ part, onClose }: { part: ManagedPartSummary; onClose: (deleted: boolean) => void }) {
+/**
+ * Deleting a custom part: agents that use it keep a copy, or lose it at their
+ * next start. `gone` says the library no longer has it, as after a delete that
+ * failed part way (#5393): the error stays, and there is nothing to delete again.
+ */
+export function DeletePartDialog({ part, gone, onClose }: { part: ManagedPartSummary; gone?: boolean; onClose: (deleted: boolean) => void }) {
   const [mode, setMode] = useState<'copy' | 'remove'>('copy');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -202,15 +206,16 @@ export function DeletePartDialog({ part, onClose }: { part: ManagedPartSummary; 
     }
   };
   const n = part.usedBy.length;
+  const over = !!gone && !!error;
   return (
     <Modal
       open
-      onClose={() => onClose(false)}
+      onClose={() => onClose(over)}
       busy={busy}
       title={`Delete ${part.name}?`}
       width="w-[520px]"
       testId="managed-delete-dialog"
-      footer={(dismiss) => <>
+      footer={(dismiss) => over ? <Button onClick={dismiss}>Close</Button> : <>
         <Button onClick={dismiss} disabled={busy}>Cancel</Button>
         <Button kind="danger-solid" onClick={() => void confirm()} disabled={busy} data-testid="managed-delete-confirm">Delete</Button>
       </>}
@@ -252,6 +257,12 @@ export function DeletePartDialog({ part, onClose }: { part: ManagedPartSummary; 
   );
 }
 
+/** The names forkPart gives a library copy: "X copy", then "X copy 2" and on. */
+function isCopyName(name: string, of: string): boolean {
+  const wanted = `${of} copy`;
+  return name === wanted || (name.startsWith(`${wanted} `) && /^\d+$/.test(name.slice(wanted.length + 1)));
+}
+
 /**
  * Settings, Managed agents, Agent parts (#2894): every instruction block,
  * skill or MCP server in the library, who uses it, and what it holds.
@@ -264,7 +275,8 @@ export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ editId?: string } | null>(null);
   const [deleting, setDeleting] = useState<ManagedPartSummary | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  // The last fork that failed, with the parts there were before it.
+  const [failedFork, setFailedFork] = useState<{ of: string; before: ReadonlySet<string>; message: string } | null>(null);
   const plural = partKindLabel(kind, true);
   const singular = partKindLabel(kind).toLowerCase();
 
@@ -278,14 +290,22 @@ export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
     return { shown: showSingle ? matching : matching.filter((p) => !usedByOneAgent(p)), hidden: showSingle ? 0 : single.length };
   }, [parts, query, source, showSingle]);
 
+  // A fork can fail after its copy is saved (#5393). Name a copy that turned up,
+  // so the person looks at it before making another.
+  const leftover = failedFork && parts?.find((p) => !failedFork.before.has(p.id) && isCopyName(p.name, failedFork.of));
+  const actionError = leftover
+    ? `The copy didn't finish, but ${leftover.name} is in the library. Check it before you copy again.`
+    : failedFork?.message;
+
   const fork = async (p: ManagedPartSummary) => {
-    setActionError(null);
+    setFailedFork(null);
+    const before = new Set((parts ?? []).map((x) => x.id));
     try {
       const copy = await unwrap(managed().forkPart(p.id));
       setSelected(copy.id);
     } catch (err) {
       // telemetry-exempt: shown above the list.
-      setActionError(errorText(err));
+      setFailedFork({ of: p.name, before, message: errorText(err) });
     }
   };
 
@@ -365,7 +385,7 @@ export function PartLibraryView({ kind }: { kind: ManagedPartKind }) {
         />
       )}
       {deleting && (
-        <DeletePartDialog part={deleting} onClose={(deleted) => { if (deleted && selected === deleting.id) setSelected(null); setDeleting(null); }} />
+        <DeletePartDialog part={deleting} gone={!!parts && !parts.some((p) => p.id === deleting.id)} onClose={(deleted) => { if (deleted && selected === deleting.id) setSelected(null); setDeleting(null); }} />
       )}
     </SettingsPage>
   );

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { isRemoteAgentChanges } from '../../shared/remote-agent-changes';
 import { readRemoteAgentChanges } from './remote-agent-changes';
 import { ReadOnlyGitError } from './read-only-repository-changes';
+import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 const m = vi.hoisted(() => ({ target: vi.fn(), registry: vi.fn(), runtime: vi.fn(), running: vi.fn(), root: vi.fn(), git: vi.fn(), changes: vi.fn(), refs: '', message: '', witnessCurrent: true }));
 vi.mock('./read-only-agent-target-witness', () => ({ captureReadOnlyAgentTargetWitness: () => ({ current: () => m.witnessCurrent }) }));
 vi.mock('./agent-config-reader', () => ({ resolveAgentConfigTarget: m.target }));
@@ -74,13 +75,30 @@ describe('exact selected-agent passive Changes reader', () => {
     m.target.mockResolvedValueOnce({ agent: { id: 'different' }, project: { path: '/private' } });
     expect((await readRemoteAgentChanges('a1', { scope: 'branch' }, () => true)).status).toBe(404);
   });
+  it.each([
+    { kind: 'reworded missing', error: new AgentConfigTargetNotFoundError('PRIVATE different missing-agent wording'), status: 404, code: 'agent_not_found' },
+    { kind: 'ordinary wording lookalike', error: new Error('No registered agent matches that reference.'), status: 500, code: 'changes_evidence_unreadable' },
+    { kind: 'unreadable inventory', error: new Error('PRIVATE inventory failure'), status: 500, code: 'changes_evidence_unreadable' },
+  ])('classifies $kind by lookup type without exposing its wording', async ({ error, status, code }) => {
+    m.target.mockRejectedValueOnce(error);
+    const response = await readRemoteAgentChanges('a1', { scope: 'branch' }, () => true);
+    expect(response).toEqual({ status, body: { error: code } });
+    expect(JSON.stringify(response)).not.toContain(error.message);
+    expect(m.git).not.toHaveBeenCalled();
+  });
+  it('prioritizes revocation over a reworded missing-agent lookup', async () => {
+    let allowed = true;
+    m.target.mockImplementationOnce(async () => { allowed = false; throw new AgentConfigTargetNotFoundError('PRIVATE changed wording'); });
+    expect(await readRemoteAgentChanges('a1', { scope: 'branch' }, () => allowed)).toEqual({ status: 403, body: { error: 'details_read_refused' } });
+    expect(m.git).not.toHaveBeenCalled();
+  });
   it.each(['revoked', 'restart', 'stopped', 'removed', 'branch'] as const)('refuses late result when %s changes during the comparison', async (condition) => {
     let allowed = true;
     m.changes.mockImplementation(async () => {
       if (condition === 'revoked') allowed = false;
       if (condition === 'restart') m.registry.mockReturnValue({ nonce: 'run-b', runtime: 'chat', cwd: '/host/selected/subdir' });
       if (condition === 'stopped') m.running.mockReturnValue(false);
-      if (condition === 'removed') m.target.mockRejectedValue(new Error('No registered agent matches that reference.'));
+      if (condition === 'removed') m.target.mockRejectedValue(new AgentConfigTargetNotFoundError('PRIVATE changed late-removal wording'));
       if (condition === 'branch') m.git.mockResolvedValue(Buffer.from(end));
       return { files: [], totalFiles: 0, offset: 0, nextOffset: null, uncompared: 0 };
     });

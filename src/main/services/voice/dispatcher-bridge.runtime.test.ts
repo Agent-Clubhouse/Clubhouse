@@ -57,6 +57,7 @@ class FakeLive implements LiveSessionLike {
   onEvent(l: (e: LiveServerEvent) => void) { this.events.add(l); return () => { this.events.delete(l); }; }
   onClosed(_l: (c: LiveSessionClosed) => void) { return () => undefined; }
   appendCommentary(delegationId: string, content: string) { this.spoken.push({ delegationId, content }); return `c${this.spoken.length}`; }
+  appendInstructions() { return 'i1'; }
   hear(words: string) {
     for (const l of this.events) l({ type: 'session.input_transcript.delta', delta: words } as LiveServerEvent);
   }

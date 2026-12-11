@@ -2,12 +2,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseHandoff, transitionHandoff, type Handoff } from '../../shared/handoffs';
 import { HANDOFF_TRANSFER_DEFAULTS, type HandoffWorktreeManifest } from '../../shared/handoff-manifest';
 import { HandoffWorker, HandoffProjectUnavailable, type HandoffWorkerOptions } from './handoff-worker';
 import { HandoffSnapshotError } from './handoff-snapshot';
 import { HandoffTransferInterrupted } from './handoff-transfer-receiver';
+import * as logging from './log-service';
 let root: string;
 const machine = Array(16).fill('ab').join(':'); const sender = { machine: Array(16).fill('cd').join(':'), agentId: 'sender' }; const target = { machine, agentId: 'receiver' };
 beforeEach(async () => { root = await fs.promises.realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-worker-'))); });
@@ -38,6 +39,44 @@ it('automatically transfers, independently verifies, stages, wakes and records t
   expect(f.current()).toMatchObject({ state: 'applied', result: { agent: target, branch: 'handoff/test', commit: f.manifest.repo.base } });
   expect(f.order).toEqual(['transferring', 'transferring', 'verifying', 'scan-history', 'applying', 'move-complete-tree', 'wake', 'applied']);
   expect(f.options.sync).toHaveBeenCalledWith(f.id); expect(f.options.wake).toHaveBeenCalledTimes(1);
+});
+it.each(['applied', 'failed'] as const)('keeps the %s outcome and reports it when removing staging fails', async (outcome) => {
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  const f = fixture();
+  if (outcome === 'failed') vi.mocked(f.options.apply!).mockRejectedValue(new HandoffSnapshotError('git_failed'));
+  const remove = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(Object.assign(new Error('private detail'), { code: 'EBUSY' }));
+  await f.worker.run(f.id);
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(f.current().state).toBe(outcome);
+  expect(log).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'busy' } });
+});
+it('goes on to later terminal records when one staging folder cannot be removed (#5613)', async () => {
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  const stuck = fixture(); const later = fixture();
+  await stuck.worker.run(stuck.id); await later.worker.run(later.id);
+  for (const id of [stuck.id, later.id]) fs.mkdirSync(path.join(root, id));
+  const worker = new HandoffWorker({ ...stuck.options, records: () => [stuck.current(), later.current()] });
+  vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(Object.assign(new Error('private detail'), { code: 'EBUSY' }));
+  await expect(worker.flush()).resolves.toBeUndefined();
+  expect(fs.existsSync(path.join(root, stuck.id))).toBe(true);
+  expect(fs.existsSync(path.join(root, later.id))).toBe(false);
+  expect(log).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'busy' } });
+});
+it('retries staging cleanup on each sweep but warns once per failure class (#5626)', async () => {
+  const f = fixture();
+  await f.worker.run(f.id);
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  const remove = vi.spyOn(fs.promises, 'rm')
+    .mockRejectedValueOnce({ code: 'EBUSY' })
+    .mockRejectedValueOnce({ code: 'EBUSY' })
+    .mockRejectedValueOnce({ code: 'EPERM' });
+  for (let i = 0; i < 4; i++) await f.worker.flush();
+  expect(remove).toHaveBeenCalledTimes(4);
+  expect(remove).toHaveBeenCalledWith(path.join(root, f.id), {
+    recursive: true, force: true, maxRetries: 2, retryDelay: 100,
+  });
+  expect(log).toHaveBeenCalledTimes(2);
+  expect(log).toHaveBeenLastCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'permission' } });
 });
 it('does not apply or wake after a receiver-side hash or secret failure', async () => {
   const f = fixture(); vi.mocked(f.options.receive!).mockRejectedValue(new HandoffSnapshotError('secret_blocked', 'fixture.txt'));
@@ -147,4 +186,86 @@ it('bounds shutdown when staging cleanup never settles', async () => {
     // Let the cancelled attempt's own bounded run finish too.
     await vi.advanceTimersByTimeAsync(10 * 60_000);
   } finally { remove.mockRestore(); }
+});
+
+describe('deadlines after acceptance (#4428)', () => {
+  const minutes = (count: number) => count * 60_000;
+  const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+  const EXPIRED = 'Handoff expired: no progress for 15 minutes after it was accepted.';
+  const interrupted = async (): Promise<never> => { throw new HandoffTransferInterrupted(); };
+  beforeEach(() => { vi.useFakeTimers(); });
+
+  it.each(['accepted', 'transferring'] as const)('expires a handoff still %s after 15 minutes with no progress, with the reason', async (state) => {
+    const f = fixture();
+    if (state === 'accepted') vi.mocked(f.options.resolve).mockImplementation(interrupted);
+    else vi.mocked(f.options.receive!).mockImplementation(interrupted);
+    await f.worker.run(f.id);
+    await vi.advanceTimersByTimeAsync(minutes(15) - 1); await f.worker.run(f.id);
+    expect(f.current().state).toBe(state);
+    await vi.advanceTimersByTimeAsync(1); await f.worker.run(f.id);
+    expect(f.current()).toMatchObject({ state: 'failed', failure: { step: 'transfer', code: 'transfer_failed' } });
+    expect(f.current().history.at(-1)?.reason).toBe(EXPIRED);
+  });
+
+  it('does not expire an interrupted transfer that keeps moving, then does once it stops', async () => {
+    const f = fixture(); let bytes = 0; let moving = true;
+    vi.mocked(f.options.receive!).mockImplementation(async (input) => {
+      if (moving) await input.progress?.(++bytes, 100_000);
+      throw new HandoffTransferInterrupted();
+    });
+    for (let index = 0; index < 8; index++) { await f.worker.run(f.id); await vi.advanceTimersByTimeAsync(minutes(10)); }
+    expect(f.current().state).toBe('transferring');
+    moving = false;
+    await vi.advanceTimersByTimeAsync(minutes(5)); await f.worker.run(f.id);
+    expect(f.current().history.at(-1)?.reason).toBe(EXPIRED);
+  });
+
+  it('fails a step that is idle for 5 minutes, counting from its last progress, with the reason', async () => {
+    const f = fixture();
+    vi.mocked(f.options.receive!).mockImplementation(async (input) => {
+      await pause(minutes(4)); await input.progress?.(1, 100_000);
+      return new Promise<never>(() => {});
+    });
+    const running = f.worker.run(f.id);
+    await vi.advanceTimersByTimeAsync(minutes(9) - 1);
+    expect(f.current().state).toBe('transferring');
+    await vi.advanceTimersByTimeAsync(1); await running;
+    expect(f.current()).toMatchObject({ state: 'failed', failure: { step: 'transfer', code: 'transfer_failed' } });
+    expect(f.current().history.at(-1)?.reason).toBe('Handoff expired: no progress for 5 minutes while copying the files.');
+  });
+
+  it('never expires a long handoff that keeps making progress', async () => {
+    const f = fixture();
+    vi.mocked(f.options.receive!).mockImplementation(async (input) => {
+      for (let step = 1; step <= 15; step++) { await pause(minutes(4)); await input.progress?.(step, 100_000); }
+      await input.progress?.(3, 3);
+      return { root: path.join(root, f.id), manifest: f.manifest };
+    });
+    vi.mocked(f.options.acquire!).mockImplementation(async (input) => {
+      for (let step = 0; step < 5; step++) { await pause(minutes(4)); await input.authorize(); }
+      return { commit: f.manifest.repo.base, source: 'bundle' };
+    });
+    const running = f.worker.run(f.id);
+    for (let index = 0; index < 20; index++) { await vi.advanceTimersByTimeAsync(minutes(4)); await f.worker.flush(); }
+    await running;
+    expect(f.current().state).toBe('applied');
+  });
+
+  it('does not count time spent waiting behind two other transfers', async () => {
+    const all = [fixture(), fixture(), fixture()];
+    const [first, second, third] = all;
+    let release = false;
+    const worker = new HandoffWorker({ ...first.options, records: () => all.map((f) => f.current()),
+      advance: (current, update) => all.find((f) => f.id === current.id)!.options.advance(current, update),
+      receive: async (input) => {
+        if (input.id !== third.id) for (let step = 1; !release; step++) { await pause(minutes(4)); await input.progress?.(step, 100_000); }
+        throw new HandoffTransferInterrupted();
+      } });
+    await worker.run(third.id);
+    const busy = [worker.run(first.id), worker.run(second.id)];
+    for (let index = 0; index < 5; index++) { await vi.advanceTimersByTimeAsync(minutes(4)); await worker.run(third.id); }
+    release = true; await vi.advanceTimersByTimeAsync(minutes(4)); await Promise.all(busy);
+    await worker.run(third.id);
+    expect(third.current().state).toBe('transferring');
+  });
 });

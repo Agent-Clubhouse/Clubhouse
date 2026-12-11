@@ -40,9 +40,12 @@ vi.mock('util', async (importOriginal) => ({
 
 vi.mock('./shared', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./shared')>();
+  const findBinaryInPath = vi.fn((..._args: Parameters<typeof actual.findBinaryInPath>): string => '/usr/local/bin/copilot');
   return {
     ...actual,
-    findBinaryInPath: vi.fn(() => '/usr/local/bin/copilot'),
+    findBinaryInPath,
+    // #5511: the availability check's lookup answers as the sync one is mocked to.
+    findBinaryInPathAsync: vi.fn(async (...args: Parameters<typeof actual.findBinaryInPath>) => findBinaryInPath(...args)),
     homePath: vi.fn((...segments: string[]) => `/home/user/${segments.join('/')}`),
     humanizeModelId: vi.fn((id: string) => id),
     validateHookUrl: vi.fn((url: string) => url),
@@ -64,9 +67,13 @@ vi.mock('./copilot-session-store', () => ({
   findCopilotTranscript: vi.fn(async () => null),
 }));
 
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({ PATH: `/usr/local/bin${path.delimiter}/usr/bin` })),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({ PATH: `/usr/local/bin${path.delimiter}/usr/bin` })),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';

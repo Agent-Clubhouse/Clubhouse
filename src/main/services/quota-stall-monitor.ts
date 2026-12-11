@@ -13,11 +13,8 @@
  * - Unknown/unmeasured providers (Copilot, API-key logins, stale/failed reads)
  *   stay `unknown` and never produce false-positive alerts unless an actual
  *   runtime `rate_limited` error is observed on a running durable agent.
- * - Remote forwarding uses the existing Annex follower -> lead controller
- *   `send_message` link; no new wire protocol or grants are invented.
  * - Never includes raw CLI error strings, prompts, credentials, or account IDs.
  */
-import { createHash } from 'crypto';
 import * as path from 'path';
 import { formatAgentAddress } from '../../shared/agent-address';
 import { isDisposedAgent } from '../../shared/agent-helpers';
@@ -52,19 +49,17 @@ import {
   strictIsoTimestamp,
   type QuotaAlertState,
   type QuotaStallAlert,
+  type ReadableQuotaWindow,
 } from '../../shared/quota-stall-alert';
 import { peekCachedDurableConfig } from './agent-config';
 import { agentRegistry, type AgentRegistration } from './agent-registry';
-import { forwardAgentCall } from './annex-agent-calls';
-import { canReachMachine, getSatellite, onRemoteHelperRoutingRead, type SatelliteConnection } from './annex-client';
-import type { McpToolResult } from './clubhouse-mcp/types';
+import { getSatellite, onRemoteHelperRoutingRead, type SatelliteConnection } from './annex-client';
 import { getIdentity } from './annex-identity';
 import * as annexSettings from './annex-settings';
 import { onAppEvent, publishAppEvent, type AppEvent } from './app-event-bus';
 import { knownAgent } from './app-event-sources';
 import { deliverToDispatcher, dispatcherInboxId, type DispatcherDelivery, type DispatcherDeliveryRequest } from './clubhouse-mcp/tools/dispatcher-delivery';
 import { remoteFederationController } from './dispatcher-federation';
-import { isFollowingLead, leadRecord } from './dispatcher-federation-lead';
 import { dispatcherDisplayName, getDispatcherAgentId, isDispatcherIdentityAgentId, isDispatcherPath } from './dispatcher/dispatcher-service';
 import { isDispatcherEnabled } from './dispatcher/dispatcher-settings';
 import { clearDispatcherBackgroundWork, noteDispatcherBackgroundWork } from './dispatcher/dispatcher-usage';
@@ -129,17 +124,6 @@ export interface QuotaStallMonitorDeps {
   deliverToDispatcher(req: DispatcherDeliveryRequest): Promise<DispatcherDelivery>;
   noteBackgroundWork(agentId: string): void;
   clearBackgroundWork(agentId: string): void;
-  isFollowingLead(): boolean;
-  leadMachine(): string | null;
-  canReachMachine(machine: string): boolean;
-  remoteLeadController(machine: string): { agentId: string; name: string; enabled: boolean } | undefined;
-  forwardToLead(
-    localDispatcherId: string,
-    targetAddress: string,
-    targetName: string,
-    message: string,
-    idempotencyKey: string,
-  ): Promise<McpToolResult>;
   getAutoBudgetSetting(): AutoBudgetSetting | undefined;
   getNotificationSettings(): Pick<NotificationSettings, 'enabled' | 'playSound'>;
   sendNotification(title: string, body: string, silent: boolean): void;
@@ -211,18 +195,6 @@ const defaultDeps: QuotaStallMonitorDeps = {
   deliverToDispatcher,
   noteBackgroundWork: noteDispatcherBackgroundWork,
   clearBackgroundWork: clearDispatcherBackgroundWork,
-  isFollowingLead,
-  leadMachine: () => leadRecord().lead,
-  canReachMachine,
-  remoteLeadController: (machine) => {
-    const controller = remoteFederationController(machine);
-    return controller?.agentId ? { agentId: controller.agentId, name: controller.name, enabled: controller.enabled } : undefined;
-  },
-  forwardToLead: (localDispatcherId, targetAddress, targetName, message, idempotencyKey) =>
-    forwardAgentCall(localDispatcherId, targetAddress, targetName, 'send_message', {
-      message,
-      idempotency_key: idempotencyKey,
-    }),
   getAutoBudgetSetting,
   getNotificationSettings: () => notificationService.getSettings(),
   sendNotification: (title, body, silent) => notificationService.sendNotification(title, body, silent),
@@ -287,6 +259,20 @@ function sanitizeResetsAt(providerId: string, resetsAt: string | null, windowNam
   return deps.isSyntheticQuotaReset(providerId, ms, windowName) ? null : new Date(ms).toISOString();
 }
 
+/** True when a reading shows a window well clear of `thresholdPercent`, as after a reset. */
+function hasRoomAgain(window: ReadableQuotaWindow, thresholdPercent: number): boolean {
+  return !window.limitReached && window.usedPercent < thresholdPercent - options.hysteresisDropPercent;
+}
+
+/** Discard queued, not yet delivered readings that a newer one has overtaken. An observed rate limit still goes. */
+function dropRecoveredPending(machineId: string, agentId: string, provider: string, windows: readonly ReadableQuotaWindow[]): void {
+  for (const w of windows) {
+    if (!hasRoomAgain(w, options.nearLimitPercent)) continue;
+    const key = quotaAlertKey(machineId, agentId, provider, w.windowName);
+    if (pending.get(key)?.alert.trigger !== 'runtime_rate_limit') pending.delete(key);
+  }
+}
+
 function enqueueAlert(alert: QuotaStallAlert, now: number): void {
   if (!tracker.wouldEmit(alert, now)) return;
   const key = quotaAlertKey(alert.machine.id, alert.agent.id, alert.provider, alert.limitingWindow);
@@ -339,6 +325,7 @@ function evaluateLocalAgentFromCache(
   }));
   if (readableWindows.length > 0) {
     tracker.recordWindowReadings(machine.id, agent.id, agent.provider, readableWindows, now);
+    dropRecoveredPending(machine.id, agent.id, agent.provider, readableWindows);
   }
 
   if (result.kind === 'healthy') return;
@@ -494,13 +481,18 @@ function pruneUserAlertsForProvider(providerId: string, now: number): void {
   }
 }
 
-function rearmRolledOverUserAlerts(providerId: string, quota: QuotaView, now: number): void {
+function rearmRolledOverUserAlerts(providerId: string, quota: QuotaView, now: number, thresholdPercent: number): void {
   const readable = extractReadableWindows(providerId, quota, now);
   if (readable.length === 0) return;
   for (const w of readable) {
     const key = providerUserAlertKey(providerId, w.windowName);
     const prev = userAlertedWindows.get(key);
-    if (!prev || prev.resetsAtMs === null) continue;
+    if (!prev) continue;
+    if (hasRoomAgain(w, thresholdPercent)) {
+      userAlertedWindows.delete(key);
+      continue;
+    }
+    if (prev.resetsAtMs === null) continue;
     const sanitized = sanitizeResetsAt(providerId, w.resetsAt, w.windowName);
     const nextResetMs = sanitized ? Date.parse(sanitized) : null;
     if (nextResetMs !== null && Number.isFinite(nextResetMs) && !sameReset(prev.resetsAtMs, nextResetMs)) {
@@ -521,7 +513,7 @@ function evaluateProviderNearLimitForUser(providerId: string, now: number): void
   const result = evaluateQuotaForAgent(providerId, quota, now, { nearLimitPercent });
   if (result.kind === 'unknown') return;
 
-  rearmRolledOverUserAlerts(providerId, quota, now);
+  rearmRolledOverUserAlerts(providerId, quota, now, nearLimitPercent);
   if (result.kind === 'healthy') return;
 
   const resetsAt = sanitizeResetsAt(providerId, result.resetsAt, result.limitingWindow);
@@ -682,6 +674,7 @@ export function observeRemoteProviderQuotas(
       const readableWindows = extractReadableWindows(provider, quota, now, { ...(model && { model }) });
       if (readableWindows.length > 0) {
         tracker.recordWindowReadings(machineId, agent.id, provider, readableWindows, now);
+        dropRecoveredPending(machineId, agent.id, provider, readableWindows);
       }
 
       if (result.kind === 'healthy') continue;
@@ -709,66 +702,6 @@ export function observeRemoteProviderQuotas(
         observedAt: result.observedAt,
       }, now);
     }
-  }
-}
-
-function batchIdempotencyKey(alerts: readonly QuotaStallAlert[]): string {
-  const fingerprint = alerts
-    .map((a) => `${a.machine.id}|${a.agent.id}|${a.provider}|${a.state}|${a.limitingWindow ?? 'runtime'}|${a.resetsAt ?? a.observedAt}`)
-    .sort()
-    .join('\n');
-  return `quota-alert:${createHash('sha256').update(fingerprint).digest('hex').slice(0, 32)}`;
-}
-
-function reScopeForLead(alerts: readonly QuotaStallAlert[]): QuotaStallAlert[] {
-  const self = deps.selfMachine();
-  const hasRealFingerprint = self.id !== 'local';
-  return alerts.map((alert) => ({
-    ...alert,
-    scope: 'remote',
-    machine: self,
-    agent: {
-      ...alert.agent,
-      address: hasRealFingerprint ? formatAgentAddress({ agentId: alert.agent.id, machine: self.id }) : alert.agent.address,
-    },
-  }));
-}
-
-async function tryForwardLocalBatchToLead(alerts: readonly QuotaStallAlert[]): Promise<boolean> {
-  if (!deps.isFollowingLead()) return false;
-  const lead = deps.leadMachine();
-  const localId = deps.dispatcherAgentId();
-  if (!lead || !localId) return false;
-  if (!deps.canReachMachine(lead)) return false;
-  const controller = deps.remoteLeadController(lead);
-  if (!controller?.agentId || !controller.enabled) return false;
-  const forwarded = reScopeForLead(alerts);
-  const message = formatQuotaStallAlertBatch(forwarded);
-  const key = batchIdempotencyKey(forwarded);
-  const targetAddress = formatAgentAddress({ agentId: controller.agentId, machine: lead });
-  try {
-    const result = await deps.forwardToLead(localId, targetAddress, controller.name, message, key);
-    if (result.isError) {
-      appLog(NS, 'warn', 'Lead Dispatcher refused forwarded quota alert; falling back locally', {
-        meta: { count: alerts.length, lead },
-      });
-      return false;
-    }
-    appLog(NS, 'info', 'Forwarded quota stall alert to Lead Dispatcher', {
-      meta: {
-        count: alerts.length,
-        lead,
-        states: [...new Set(alerts.map((a) => a.state))],
-        providers: [...new Set(alerts.map((a) => a.provider))],
-      },
-    });
-    return true;
-  } catch (err) {
-    // telemetry-exempt: logged; falls back to local Dispatcher when enabled
-    appLog(NS, 'warn', 'Could not forward quota alert to Lead Dispatcher', {
-      meta: { count: alerts.length, error: err instanceof Error ? err.name : 'unknown' },
-    });
-    return false;
   }
 }
 
@@ -851,19 +784,10 @@ async function deliverPendingBatch(entries: PendingAlertEntry[], batchMonitorGen
   const live = filterLiveEntries(entries, batchMonitorGen);
   if (live.length === 0) return;
 
-  const localAlerts = live.filter((a) => a.scope === 'local');
-  const remoteAlerts = live.filter((a) => a.scope === 'remote');
-  const forLocalDispatcher: QuotaStallAlert[] = [...remoteAlerts];
-
-  if (localAlerts.length > 0) {
-    if (batchMonitorGen !== monitorGeneration) return;
-    const forwarded = await tryForwardLocalBatchToLead(localAlerts);
-    if (forwarded) {
-      if (batchMonitorGen === monitorGeneration) markDelivered(localAlerts);
-    } else {
-      forLocalDispatcher.unshift(...localAlerts);
-    }
-  }
+  const forLocalDispatcher: QuotaStallAlert[] = [
+    ...live.filter((a) => a.scope === 'local'),
+    ...live.filter((a) => a.scope === 'remote'),
+  ];
   if (forLocalDispatcher.length > 0) {
     if (batchMonitorGen !== monitorGeneration) return;
     const delivered = await deliverBatchToLocalDispatcher(forLocalDispatcher);

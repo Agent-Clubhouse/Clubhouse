@@ -86,10 +86,11 @@ function ProjectContextMenu({ position, onClose, onSettings, onCloseProject }: {
 }
 
 
-const ProjectIcon = React.memo(function ProjectIcon({ project, isActive, onClick, expanded }: {
+const ProjectIcon = React.memo(function ProjectIcon({ project, isActive, onSelect, expanded }: {
   project: Project;
   isActive: boolean;
-  onClick: () => void;
+  /** Takes the id so every icon can share one callback, which memo needs (#1702). */
+  onSelect: (projectId: string) => void;
   expanded: boolean;
 }) {
   const projectIcons = useProjectStore((s) => s.projectIcons);
@@ -109,7 +110,7 @@ const ProjectIcon = React.memo(function ProjectIcon({ project, isActive, onClick
 
   return (
     <button
-      onClick={onClick}
+      onClick={() => onSelect(project.id)}
       title={label}
       data-testid={`project-${project.id}`}
       data-active={isActive}
@@ -287,7 +288,6 @@ export function ProjectRail() {
   const toggleHelp = useUIStore((s) => s.toggleHelp);
   const explorerTab = useUIStore((s) => s.explorerTab);
   const setExplorerTab = useUIStore((s) => s.setExplorerTab);
-  const previousExplorerTab = useUIStore((s) => s.previousExplorerTab);
   const activeHostId = useUIStore((s) => s.activeHostId);
   const setActiveHost = useUIStore((s) => s.setActiveHost);
 
@@ -399,15 +399,21 @@ export function ProjectRail() {
     document.documentElement.style.setProperty('--rail-width', `${width}px`);
   }, [collapsedWidth, railPinned, railWidth]);
 
+  // Reads the view at click time, so its identity (and selectProject's) holds across navigation.
   const exitSettingsAndNavigate = useCallback((action: () => void) => {
-    if (inSettings || inHelp) {
+    const { explorerTab: tab, previousExplorerTab } = useUIStore.getState();
+    if (tab === 'settings' || tab === 'help') {
       setExplorerTab(previousExplorerTab || 'agents');
       useUIStore.setState({ previousExplorerTab: null });
-    } else if (isAppPlugin) {
+    } else if (tab.startsWith('plugin:app:')) {
       setExplorerTab('agents');
     }
     action();
-  }, [inSettings, inHelp, isAppPlugin, previousExplorerTab, setExplorerTab]);
+  }, [setExplorerTab]);
+
+  const selectProject = useCallback((projectId: string) => {
+    exitSettingsAndNavigate(() => setActiveProject(projectId));
+  }, [exitSettingsAndNavigate, setActiveProject]);
 
   const [contextMenu, setContextMenu] = useState<{ projectId: string; x: number; y: number } | null>(null);
 
@@ -598,7 +604,7 @@ export function ProjectRail() {
                   <ProjectIcon
                     project={p}
                     isActive={!inSettings && !inHelp && !isAppPlugin && p.id === activeProjectId}
-                    onClick={() => exitSettingsAndNavigate(() => setActiveProject(p.id))}
+                    onSelect={selectProject}
                     expanded={expanded}
                   />
                 </div>

@@ -133,6 +133,7 @@ vi.mock('../services/orchestrator-settings', () => ({
   autoDetectDefaults: vi.fn(async () => {}),
   getSettings: vi.fn(() => ({ enabled: ['claude-code'] })),
   saveSettings: vi.fn(),
+  setAntigravityPreviewOptOut: vi.fn(),
 }));
 
 vi.mock('../services/headless-settings', () => ({
@@ -164,10 +165,6 @@ vi.mock('../services/auto-update-service', () => ({
 vi.mock('../services/sound-service', () => ({
   getSettings: vi.fn(() => ({ packId: 'default', enabled: true })),
   saveSettings: vi.fn(),
-  getAllSoundPacks: vi.fn(() => []),
-  importSoundPack: vi.fn(async () => null),
-  deleteSoundPack: vi.fn(),
-  getSoundData: vi.fn(() => null),
 }));
 
 vi.mock('../services/session-settings', () => ({
@@ -226,9 +223,13 @@ vi.mock('../services/agent-config', () => ({
 }));
 
 // ── Service mocks (process-handlers deps) ──────────────────────────────
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({ PATH: '/usr/bin' })),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({ PATH: '/usr/bin' })),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 vi.mock('../services/plugin-manifest-registry', () => ({
   getAllowedCommands: vi.fn(() => []),
@@ -502,6 +503,11 @@ describe('registerAllHandlers — integration', () => {
     expect(logInitOrder).toBeLessThan(retentionOrder);
     expect(retentionOrder).toBeLessThan(firstHandleOrder);
     expect(policiesOrder).toBeLessThan(firstHandleOrder);
+  });
+
+  it('always lists Antigravity CLI: a saved antigravityProvider is ignored since v1.0', () => {
+    // Listed is not on: the CLI stays off until the person turns it on in Agents & CLIs.
+    expect(registerBuiltinProviders).toHaveBeenCalledWith({ antigravity: true });
   });
 
   it('starts the hook server after IPC handler registration', () => {

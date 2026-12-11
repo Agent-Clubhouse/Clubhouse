@@ -1,5 +1,6 @@
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
 import { boundChatEvent } from '../annex-chat-bounds';
+import { buildChatPage } from '../annex-chat-pages';
 import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from '../dispatcher-federation-context';
 import * as localCausalWork from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
@@ -352,7 +353,9 @@ describe('native submission ownership', () => {
       expect(await sending).toMatchObject({ delivery: 'prompt' });
       rejectClose(closeError);
       expect(await stopping).toBe(closeError);
+      expect(runtime.wasStopped).toBe(true);
       expect(runtime.isRunning()).toBe(true);
+      expect(runtime.getDisplayRunId()).toBeTruthy();
       expect(driver.sessions).toEqual([session]);
       expect.soft(runtime.hasPendingWork()).toBe(true);
       const second = await runtime.sendMessage('second', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'second', onSettled: settled } });
@@ -607,6 +610,16 @@ describe('native submission ownership', () => {
       expect(runtime.hasPendingWork()).toBe(true);
       expect(driver.last.sent).toHaveLength(1);
       driver.last.emit({ type: 'turn_ended', data: {} }); await flush();
+      // Untagged permission and question emitted during the turn remain outstanding across turn_ended (#5261).
+      expect(runtime.getState()).toBe('waiting_permission');
+      expect(runtime.listPendingPermissions().map((x) => x.requestId)).toEqual(['p']);
+      expect(runtime.hasPendingQuestion('q')).toBe(true);
+      expect(driver.last.sent).toHaveLength(1);
+      await runtime.respondPermission('p', 'yes'); await flush();
+      expect(runtime.getState()).toBe('waiting_input');
+      expect(driver.last.sent).toHaveLength(1);
+      await runtime.answerQuestion('q', { q: 'done' }); await flush();
+      expect(runtime.getState()).toBe('idle');
       expect(driver.last.sent).toHaveLength(2);
       driver.last.emit({ type: 'turn_started', data: { nativeTurnId: 'native-2' } });
       driver.last.emit({ type: 'turn_ended', data: {} }); await flush();
@@ -1505,8 +1518,8 @@ describe('ChatAgentRuntime', () => {
       session.emit({ type: 'question_resolved', data: { requestId, answers } });
     };
     session.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
-    session.emit({ type: 'permission_request', data: { requestId: 'dc7bd13e', title: 'Run ls', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } });
-    session.emit({ type: 'question', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
+    session.emit({ type: 'permission_request', turnId: 'turn-1', data: { requestId: 'dc7bd13e', title: 'Run ls', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } });
+    session.emit({ type: 'question', turnId: 'turn-1', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
     await flush();
 
     await runtime.respondPermission('dc7bd13e', 'allow');
@@ -1535,6 +1548,7 @@ describe('ChatAgentRuntime', () => {
     session.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
     session.emit({
       type: 'permission_request',
+      turnId: 'turn-1',
       data: { requestId: 'cx1', title: 'Run rm', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }, { optionId: 'stop', kind: 'cancel_turn', label: 'Deny and stop the turn' }] },
     });
     await flush();
@@ -1876,7 +1890,7 @@ describe('ChatAgentRuntime', () => {
       check?.();
       return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', signal });
     });
-    const { runtime } = makeRuntime(driver, { startSession }); await runtime.start();
+    const { runtime, onEnded } = makeRuntime(driver, { startSession }); await runtime.start();
     const old = driver.last, id = runtime.getSessionId();
     const close = vi.spyOn(old, 'close');
     if (boundary === 'before') live = false;
@@ -1892,6 +1906,9 @@ describe('ChatAgentRuntime', () => {
       expect(startSession).toHaveBeenCalledTimes(boundary === 'submission' ? 2 : 1);
       if (boundary === 'before') { expect(close).not.toHaveBeenCalled(); expect(runtime.getSessionId()).toBe(id); }
       if (boundary === 'close') expect(runtime.getSessionId()).toBe(id);
+      // Refused before the old session closed: it stays. Afterwards nothing is left to run (#4414).
+      if (boundary === 'before') { expect(runtime.isRunning()).toBe(true); expect(onEnded).not.toHaveBeenCalled(); }
+      else { expect(runtime.getState()).toBe('sleeping'); expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1); }
     } finally { vi.mocked(appendChatEvent).mockImplementation(async event => { transcript.push(event); }); await runtime.stop(); }
   });
 
@@ -1918,10 +1935,49 @@ describe('ChatAgentRuntime', () => {
       if (check) live = false;
       return session;
     });
-    const { runtime } = makeRuntime(driver, { startSession }); await runtime.start();
+    const { runtime, onEnded } = makeRuntime(driver, { startSession }); await runtime.start();
     await expect(runtime.clearContext(() => { if (!live) throw new Error('retired'); })).rejects.toThrow('retired');
     expect(driver.sessions).toHaveLength(2); expect(driver.last.closed).toBe(true); expect(runtime.isRunning()).toBe(false);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
     await runtime.stop();
+  });
+
+  it('ends the runtime when the replacement session fails to start (#4414)', async () => {
+    const driver = new FakeChatDriver();
+    let starts = 0;
+    const { runtime, onEnded } = makeRuntime(driver, {
+      startSession: async () => {
+        if (++starts === 2) throw new Error('login expired');
+        return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask' });
+      },
+    });
+    await runtime.start();
+    await expect(runtime.clearContext()).rejects.toThrow('login expired');
+
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
+    expect(runtime.getState()).toBe('sleeping');
+    expect(runtime.isRunning()).toBe(false);
+    expect(runtime.isSwappingSession()).toBe(false);
+    expect(transcript.filter((e) => e.type === 'session_ended').map((e) => e.data)).toEqual([{ reason: 'error', exitCode: 1, message: 'login expired' }]);
+    await runtime.stop();
+    expect(onEnded).toHaveBeenCalledOnce();
+  });
+
+  it('closes a replacement session that opened before the clear failed (#4414)', async () => {
+    const driver = new FakeChatDriver(); let live = true, started = 0;
+    const { runtime, onEnded } = makeRuntime(driver); await runtime.start();
+    vi.mocked(appendChatEvent).mockImplementation(async (event) => {
+      transcript.push(event);
+      if (event.type === 'session_started') { started++; live = false; }
+    });
+    try {
+      await expect(runtime.clearContext(() => { if (!live) throw new Error('retired'); })).rejects.toThrow('retired');
+      expect(started).toBe(1);
+      expect(driver.sessions).toHaveLength(2);
+      expect(driver.last.closed).toBe(true);
+      expect(runtime.isRunning()).toBe(false);
+      expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
+    } finally { vi.mocked(appendChatEvent).mockImplementation(async (event) => { transcript.push(event); }); await runtime.stop(); }
   });
 
   it('guarded clear owns its session-id change, passes the original cancellation signal and preserves zero-argument clear', async () => {
@@ -2000,7 +2056,7 @@ describe('ChatAgentRuntime', () => {
   it('stops counting as a chat agent when stopped mid-clear (#2218)', async () => {
     const driver = new FakeChatDriver();
     let starts = 0;
-    const { runtime } = makeRuntime(driver, {
+    const { runtime, onEnded } = makeRuntime(driver, {
       startSession: async (resumeId, signal) => {
         if (++starts === 2) await new Promise<void>((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('aborted'))); });
         return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', resumeNativeSessionId: resumeId });
@@ -2014,6 +2070,7 @@ describe('ChatAgentRuntime', () => {
       expect(isChatAgent('agent-1')).toBe(true);
       await runtime.stop();
       expect(await clearing).toBeInstanceOf(ChatStartCancelledError);
+      expect(onEnded).toHaveBeenCalledExactlyOnceWith('stopped', 0);
       expect(runtime.isSwappingSession()).toBe(false);
       expect(isChatAgent('agent-1')).toBe(false);
     } finally {
@@ -2660,6 +2717,25 @@ describe('ChatAgentRuntime stop during start (#2087)', () => {
       expect(level()).toBe('standard');
     });
 
+    it('records the level in effect when the provider kept another one (#3885)', async () => {
+      // Spawned at ask, so only a level the user chose could lift a later report above it.
+      agentRegistry.register('agent-1', { projectPath: '/repo', orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.setLaunchCap('agent-1', { freeAgentMode: false, permissionMode: 'auto' });
+      const driver = new FakeChatDriver();
+      const { runtime } = makeRuntime(driver);
+      await runtime.start();
+      const level = () => accessLevelOf(agentRegistry.get('agent-1')?.launchAccess);
+      await runtime.setLevel('ask');
+      driver.last.setLevel = (async () => 'ask') as never;
+      await runtime.setLevel('full_access');
+      expect(level()).toBe('standard');
+
+      // The refused level is not remembered as the user's ceiling.
+      driver.last.emit({ type: 'mode_changed', data: { level: 'full_access' } });
+      await flush();
+      expect(level()).toBe('standard');
+    });
+
     it('keeps the old level when a raise fails', async () => {
       const driver = new FakeChatDriver();
       const { runtime } = makeRuntime(driver);
@@ -3220,5 +3296,1077 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
     } finally {
       await runtime.stop();
     }
+  });
+
+  it('settles an in-flight queued dispatch as uncertain when the session stops before its receipt', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    const settled = vi.fn();
+    let rejectSend!: (reason: Error) => void;
+    let entered!: () => void;
+    const atSend = new Promise<void>((resolve) => { entered = resolve; });
+    const pendingSend = new Promise<never>((_resolve, reject) => { rejectSend = reject; });
+    try {
+      await runtime.start();
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      await flush();
+      await runtime.sendMessage('group notice', {
+        source: 'group_project',
+        delivery: 'queued',
+        actionQueue: { actionId: 'group-project:gp1', onSettled: settled },
+      });
+      driver.last.send = async () => { entered(); return pendingSend; };
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
+      await atSend;
+      await runtime.stop();
+      rejectSend(new Error('transport closed with receipt unknown'));
+      await flush();
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveBeenCalledWith('uncertain');
+    } finally {
+      rejectSend?.(new Error('cleanup'));
+      await runtime.stop();
+    }
+  });
+});
+
+describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#5261)', () => {
+  it('links queueRequestId to chatRequestId in permissionQueue and PERMISSION_PENDING, and retires only turn-owned prompts on turn_ended', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      // Out-of-turn active prompt (no turnId) must survive a later turn ending.
+      driver.last.emit({
+        type: 'permission_request',
+        data: {
+          requestId: 'chat-req-out',
+          title: 'Synthetic out-of-turn action',
+          toolName: 'synthetic_tool',
+          options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }],
+        },
+      });
+      await flush();
+
+      // Turn-scoped prompt in turn t1.
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      driver.last.emit({
+        type: 'permission_request',
+        turnId: 't1',
+        data: {
+          requestId: 'chat-req-t1',
+          title: 'Synthetic turn action',
+          toolName: 'synthetic_tool',
+          options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }],
+        },
+      });
+      await flush();
+
+      const queued = permissionQueue.listPendingForAgent('agent-1');
+      expect(queued).toHaveLength(2);
+      const outEntry = queued.find((p) => p.chatRequestId === 'chat-req-out');
+      const t1Entry = queued.find((p) => p.chatRequestId === 'chat-req-t1');
+      expect(outEntry).toBeDefined();
+      expect(t1Entry).toBeDefined();
+      expect(outEntry!.requestId).not.toBe('chat-req-out');
+      expect(t1Entry!.requestId).not.toBe('chat-req-t1');
+
+      const pendingBroadcasts = broadcasts.calls.filter(([channel]) => channel === 'agent:permission-pending');
+      expect(pendingBroadcasts.some(([, id, payload]) => id === 'agent-1'
+        && (payload as { requestId?: string; chatRequestId?: string }).requestId === t1Entry!.requestId
+        && (payload as { chatRequestId?: string }).chatRequestId === 'chat-req-t1')).toBe(true);
+
+      // Ending turn t1 retires ONLY chat-req-t1; chat-req-out stays live and runtime stays waiting_permission.
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'cancelled' } });
+      await flush();
+
+      const remaining = permissionQueue.listPendingForAgent('agent-1');
+      expect(remaining.map((p) => p.chatRequestId)).toEqual(['chat-req-out']);
+      expect(runtime.getPendingPermissionOptions('chat-req-t1')).toBeUndefined();
+      expect(runtime.getPendingPermissionOptions('chat-req-out')).toHaveLength(1);
+      expect(runtime.getState()).toBe('waiting_permission');
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it.each(['chat', 'mirrored', 'provider_closure'] as const)(
+    'resumes idle and drains a held queued message exactly once after unrelated permission clears via %s with no open turn',
+    async (mode) => {
+      const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime } = makeRuntime(driver);
+      await runtime.start();
+      const states: string[] = [];
+      runtime.onStateChange((s) => states.push(s));
+      try {
+        // Unrelated out-of-turn permission P remains open after turn A ends.
+        driver.last.emit({
+          type: 'permission_request',
+          data: {
+            requestId: 'chat-p-unrelated',
+            title: 'Unrelated synthetic approval',
+            toolName: 'synthetic_tool',
+            options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }],
+          },
+        });
+        await flush();
+
+        driver.last.emit({ type: 'turn_started', turnId: 'turn-a', data: { trigger: 'prompt' } });
+        await flush();
+        expect(await runtime.sendMessage('held after turn A', { source: 'user', delivery: 'queued' })).toMatchObject({ delivery: 'queued' });
+        driver.last.emit({ type: 'turn_ended', turnId: 'turn-a', data: { stopReason: 'end_turn' } });
+        await flush();
+
+        // Before clearance: stays waiting_permission and dispatches nothing.
+        expect(runtime.getState()).toBe('waiting_permission');
+        expect(driver.last.sent).toHaveLength(0);
+
+        states.length = 0;
+        if (mode === 'chat') {
+          await runtime.respondPermission('chat-p-unrelated', 'allow');
+        } else if (mode === 'mirrored') {
+          const [queued] = permissionQueue.listPendingForAgent('agent-1');
+          expect(queued?.chatRequestId).toBe('chat-p-unrelated');
+          expect(permissionQueue.resolvePermission(queued.requestId, 'allow', { expectedAgentId: 'agent-1' })).toBe(true);
+        } else {
+          driver.last.emit({
+            type: 'permission_resolved',
+            data: { requestId: 'chat-p-unrelated', optionId: 'allow', decision: 'allow', by: 'user' },
+          });
+        }
+        await flush();
+
+        // Publishes idle (never running with no open turn) and dispatches the held message exactly once.
+        expect(states).toEqual(['idle']);
+        expect(runtime.getState()).toBe('idle');
+        expect(driver.last.sent).toHaveLength(1);
+        expect(driver.last.sent[0].content).toEqual([{ type: 'text', text: 'held after turn A' }]);
+      } finally {
+        await runtime.stop();
+      }
+    },
+  );
+
+  it('waits until the last unrelated permission clears before draining and arms the idle timer only when eligible after dispatch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // Case 1: With a queued message, clearing P1 sends nothing; clearing P2 dispatches once and does not idle-sleep while the dispatched turn awaits start.
+      const driverWithQueue = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtQueue, onEnded: onEndedQueue } = makeRuntime(driverWithQueue, { idleTimeoutMs: 60_000 });
+      await rtQueue.start();
+      try {
+        driverWithQueue.last.emit({
+          type: 'permission_request',
+          data: { requestId: 'p1', title: 'P1', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        driverWithQueue.last.emit({
+          type: 'permission_request',
+          data: { requestId: 'p2', title: 'P2', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        await flush();
+        driverWithQueue.last.emit({ type: 'turn_started', turnId: 'turn-a', data: { trigger: 'prompt' } });
+        await flush();
+        await rtQueue.sendMessage('queued after both', { source: 'user', delivery: 'queued' });
+        driverWithQueue.last.emit({ type: 'turn_ended', turnId: 'turn-a', data: { stopReason: 'end_turn' } });
+        await flush();
+
+        await rtQueue.respondPermission('p1', 'allow');
+        await flush();
+        expect(rtQueue.getState()).toBe('waiting_permission');
+        expect(driverWithQueue.last.sent).toHaveLength(0);
+
+        await rtQueue.respondPermission('p2', 'allow');
+        await flush();
+        expect(driverWithQueue.last.sent).toHaveLength(1);
+        // Dispatched turn is pending start: idle timer must NOT be armed yet.
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedQueue).not.toHaveBeenCalled();
+        expect(driverWithQueue.last.closed).toBe(false);
+      } finally {
+        await rtQueue.stop();
+      }
+
+      // Case 2: With no queued message and no open turn, clearing the last permission arms the idle timer and sleeps after timeout.
+      const driverIdle = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtIdle, onEnded: onEndedIdle } = makeRuntime(driverIdle, { idleTimeoutMs: 60_000 });
+      await rtIdle.start();
+      try {
+        driverIdle.last.emit({
+          type: 'permission_request',
+          data: { requestId: 'p-idle', title: 'P idle', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        await flush();
+        driverIdle.last.emit({ type: 'turn_started', turnId: 'turn-b', data: { trigger: 'prompt' } });
+        driverIdle.last.emit({ type: 'turn_ended', turnId: 'turn-b', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(rtIdle.getState()).toBe('waiting_permission');
+
+        // While waiting on permission, idle timeout does not fire.
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedIdle).not.toHaveBeenCalled();
+
+        // Provider closure clears the last permission -> publishes idle and arms idle timer.
+        driverIdle.last.emit({
+          type: 'permission_resolved',
+          data: { requestId: 'p-idle', optionId: 'allow', decision: 'allow', by: 'user' },
+        });
+        await flush();
+        expect(rtIdle.getState()).toBe('idle');
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedIdle).toHaveBeenCalledWith('idle_timeout', 0);
+      } finally {
+        await rtIdle.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores running when a turn remains open and never revives retired or replaced sessions after in-flight permission resolution', async () => {
+    // 1. Open turn restores running and does not drain queued message prematurely.
+    const driverOpen = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtOpen } = makeRuntime(driverOpen);
+    await rtOpen.start();
+    try {
+      driverOpen.last.emit({ type: 'turn_started', turnId: 'open-t1', data: { trigger: 'prompt' } });
+      driverOpen.last.emit({
+        type: 'permission_request',
+        turnId: 'open-t1',
+        data: { requestId: 'p-open', title: 'Open turn prompt', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      });
+      await flush();
+      await rtOpen.sendMessage('wait for turn end', { source: 'user', delivery: 'queued' });
+      await rtOpen.respondPermission('p-open', 'allow');
+      await flush();
+      expect(rtOpen.getState()).toBe('running');
+      expect(driverOpen.last.sent).toHaveLength(0);
+    } finally {
+      await rtOpen.stop();
+    }
+
+    // 2. Retired session (stop while chat respondPermission is in flight) is never revived and sends nothing.
+    const driverRetired = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtRetired } = makeRuntime(driverRetired);
+    await rtRetired.start();
+    let releaseRetired!: () => void;
+    driverRetired.last.respondPermission = vi.fn(() => new Promise<void>((resolve) => { releaseRetired = resolve; }));
+    driverRetired.last.emit({
+      type: 'permission_request',
+      data: { requestId: 'p-retire', title: 'Retire mid-answer', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+    });
+    await flush();
+    await rtRetired.sendMessage('never send after stop', { source: 'user', delivery: 'queued' });
+    const inFlightChat = rtRetired.respondPermission('p-retire', 'allow');
+    await rtRetired.stop();
+    releaseRetired();
+    await inFlightChat;
+    await flush();
+    expect(rtRetired.getState()).toBe('sleeping');
+    expect(driverRetired.last.sent).toHaveLength(0);
+
+    // 3. Replaced session (clearContext while mirrored queue decision is in flight) is never polluted or revived.
+    const driverReplaced = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtReplaced } = makeRuntime(driverReplaced);
+    await rtReplaced.start();
+    try {
+      const session1 = driverReplaced.last;
+      let releaseMirrored!: () => void;
+      session1.respondPermission = vi.fn(() => new Promise<void>((resolve) => { releaseMirrored = resolve; }));
+      session1.emit({
+        type: 'permission_request',
+        data: { requestId: 'p-swap', title: 'Swap mid-mirror', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      });
+      await flush();
+      const [mirrored] = permissionQueue.listPendingForAgent('agent-1');
+      expect(mirrored?.chatRequestId).toBe('p-swap');
+      expect(permissionQueue.resolvePermission(mirrored.requestId, 'allow', { expectedAgentId: 'agent-1' })).toBe(true);
+      await flush();
+
+      await rtReplaced.clearContext();
+      const session2 = driverReplaced.last;
+      expect(session2).not.toBe(session1);
+      const eventsBeforeRelease = transcript.length;
+
+      releaseMirrored();
+      await flush();
+      expect(session1.sent).toHaveLength(0);
+      expect(session2.sent).toHaveLength(0);
+      expect(transcript.slice(eventsBeforeRelease).filter((e) => e.type === 'permission_resolved')).toEqual([]);
+      expect(rtReplaced.getState()).toBe('idle');
+    } finally {
+      await rtReplaced.stop();
+    }
+  });
+
+  it('rechecks drain eligibility inside runAgentWork so concurrent drains and an accepted send awaiting turn_started do not dispatch a second queued item', async () => {
+    // 1. Accepted send awaiting turn_started blocks a racing post-permission drain from dispatching the queued item.
+    const driverRace = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtRace } = makeRuntime(driverRace);
+    await rtRace.start();
+    try {
+      driverRace.last.emit({
+        type: 'permission_request',
+        data: { requestId: 'p-race', title: 'Race prompt', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      });
+      await flush();
+      driverRace.last.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
+      await flush();
+      const queuedMsg = await rtRace.sendMessage('queued-after-direct', { source: 'user', delivery: 'queued' });
+      driverRace.last.emit({ type: 'turn_ended', turnId: 'turn-1', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      let sentDirect = false;
+      rtRace.onStateChange((state) => {
+        if (state === 'idle' && !sentDirect) {
+          sentDirect = true;
+          void rtRace.sendMessage('direct-awaiting-start', { source: 'user', delivery: 'prompt' });
+        }
+      });
+
+      await rtRace.respondPermission('p-race', 'allow');
+      await flush();
+
+      // Only the accepted direct send was dispatched; the queued message stays held until turn-2 finishes.
+      expect(driverRace.last.sent).toHaveLength(1);
+      expect(driverRace.last.sent[0].content).toEqual([{ type: 'text', text: 'direct-awaiting-start' }]);
+      expect(rtRace.getQueueState().queuedMessageIds).toEqual([queuedMsg.messageId]);
+
+      driverRace.last.emit({ type: 'turn_started', turnId: 'turn-2', data: { trigger: 'prompt' } });
+      driverRace.last.emit({ type: 'turn_ended', turnId: 'turn-2', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driverRace.last.sent).toHaveLength(2);
+      expect(driverRace.last.sent[1].content).toEqual([{ type: 'text', text: 'queued-after-direct' }]);
+    } finally {
+      await rtRace.stop();
+    }
+
+    // 2. Concurrent drains (deferred reopenLaunches + freezeQueue release) with two queued messages dispatch only the first until its turn completes.
+    const driverConcurrent = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtConcurrent } = makeRuntime(driverConcurrent);
+    await rtConcurrent.start();
+    try {
+      driverConcurrent.last.emit({ type: 'turn_started', turnId: 't-init', data: { trigger: 'prompt' } });
+      await flush();
+      await rtConcurrent.sendMessage('queued-first', { source: 'user', delivery: 'queued' });
+      const second = await rtConcurrent.sendMessage('queued-second', { source: 'user', delivery: 'queued' });
+
+      // Pause work across turn_ended so drainQueue registers a whenAgentWorkOpen waiter, then also freeze/release on reopen.
+      closeAgentWork();
+      driverConcurrent.last.emit({ type: 'turn_ended', turnId: 't-init', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driverConcurrent.last.sent).toHaveLength(0);
+
+      const freeze = rtConcurrent.freezeQueueForStop();
+      reopenLaunches();
+      freeze.release();
+      await flush();
+
+      // Exactly one queued item was dispatched; the second stays queued while the first awaits turn_started.
+      expect(driverConcurrent.last.sent).toHaveLength(1);
+      expect(driverConcurrent.last.sent[0].content).toEqual([{ type: 'text', text: 'queued-first' }]);
+      expect(rtConcurrent.getQueueState().queuedMessageIds).toEqual([second.messageId]);
+
+      driverConcurrent.last.emit({ type: 'turn_started', turnId: 't-first', data: { trigger: 'prompt' } });
+      driverConcurrent.last.emit({ type: 'turn_ended', turnId: 't-first', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driverConcurrent.last.sent).toHaveLength(2);
+      expect(driverConcurrent.last.sent[1].content).toEqual([{ type: 'text', text: 'queued-second' }]);
+    } finally {
+      reopenLaunches();
+      await rtConcurrent.stop();
+    }
+  });
+
+  it('preserves waiting_input for open unrouted questions across turn_ended and permission clearance, and rechecks eligibility after awaits before arming idle timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // 1. Turn-owned question is retired on turn_ended while unrelated permission + unrouted question survive -> stays waiting_input after permission clears, sends 0 queued items, does not arm idle timer, and eventually drains once answered.
+      const driverQ = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtQ, onEnded: onEndedQ } = makeRuntime(driverQ, { idleTimeoutMs: 60_000 });
+      await rtQ.start();
+      try {
+        driverQ.last.emit({
+          type: 'permission_request',
+          data: { requestId: 'p-with-q', title: 'Unrelated P', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        driverQ.last.emit({
+          type: 'question',
+          data: { requestId: 'q-unrouted', questions: [{ id: 'a', prompt: 'Pick one?', multiSelect: false, allowFreeText: true }] },
+        });
+        await flush();
+        driverQ.last.emit({ type: 'turn_started', turnId: 't-q', data: { trigger: 'prompt' } });
+        driverQ.last.emit({
+          type: 'question',
+          turnId: 't-q',
+          data: { requestId: 'q-in-turn', questions: [{ id: 'b', prompt: 'Turn-scoped?', multiSelect: false, allowFreeText: true }] },
+        });
+        await flush();
+        await rtQ.sendMessage('held-until-question-answered', { source: 'user', delivery: 'queued' });
+        driverQ.last.emit({ type: 'turn_ended', turnId: 't-q', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(rtQ.hasPendingQuestion('q-in-turn')).toBe(false);
+        expect(rtQ.hasPendingQuestion('q-unrouted')).toBe(true);
+        expect(rtQ.getState()).toBe('waiting_permission');
+
+        await rtQ.respondPermission('p-with-q', 'allow');
+        await flush();
+        expect(rtQ.getState()).toBe('waiting_input');
+        expect(driverQ.last.sent).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedQ).not.toHaveBeenCalled();
+
+        // Answering the outstanding unrouted question now publishes idle and eventually dispatches the held message once without arming idle sleep.
+        await rtQ.answerQuestion('q-unrouted', { a: 'choice' });
+        await flush();
+        expect(rtQ.getState()).toBe('idle');
+        expect(driverQ.last.sent).toHaveLength(1);
+        expect(driverQ.last.sent[0].content).toEqual([{ type: 'text', text: 'held-until-question-answered' }]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedQ).not.toHaveBeenCalled();
+      } finally {
+        await rtQ.stop();
+      }
+
+      // 2. turn_ended with an unrelated open unrouted question preserves waiting_input until answered, then eventually drains.
+      const driverQOnly = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtQOnly, onEnded: onEndedQOnly } = makeRuntime(driverQOnly, { idleTimeoutMs: 60_000 });
+      await rtQOnly.start();
+      try {
+        driverQOnly.last.emit({
+          type: 'question',
+          data: { requestId: 'q-only', questions: [{ id: 'a', prompt: 'Continue?', multiSelect: false, allowFreeText: true }] },
+        });
+        await flush();
+        driverQOnly.last.emit({ type: 'turn_started', turnId: 't-qo', data: { trigger: 'prompt' } });
+        await flush();
+        await rtQOnly.sendMessage('held-by-q-only', { source: 'user', delivery: 'queued' });
+        driverQOnly.last.emit({ type: 'turn_ended', turnId: 't-qo', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(rtQOnly.getState()).toBe('waiting_input');
+        expect(driverQOnly.last.sent).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedQOnly).not.toHaveBeenCalled();
+
+        await rtQOnly.answerQuestion('q-only', { a: 'yes' });
+        await flush();
+        expect(rtQOnly.getState()).toBe('idle');
+        expect(driverQOnly.last.sent).toHaveLength(1);
+        expect(driverQOnly.last.sent[0].content).toEqual([{ type: 'text', text: 'held-by-q-only' }]);
+      } finally {
+        await rtQOnly.stop();
+      }
+
+      // 3. A late direct send arriving during turn_ended's idle transition reserves a turn -> idle timer must NOT be armed after awaits.
+      const driverLate = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtLate, onEnded: onEndedLate } = makeRuntime(driverLate, { idleTimeoutMs: 60_000 });
+      await rtLate.start();
+      try {
+        driverLate.last.emit({ type: 'turn_started', turnId: 't-late', data: { trigger: 'prompt' } });
+        await flush();
+        let sentLate = false;
+        rtLate.onStateChange((state) => {
+          if (state === 'idle' && !sentLate) {
+            sentLate = true;
+            void rtLate.sendMessage('late-direct-send', { source: 'user', delivery: 'prompt' });
+          }
+        });
+        driverLate.last.emit({ type: 'turn_ended', turnId: 't-late', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(driverLate.last.sent).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedLate).not.toHaveBeenCalled();
+      } finally {
+        await rtLate.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fences session replacement before touching closedInFlight or answeredHere even when the replacement session reuses the same driver requestId', async () => {
+    for (const oldOutcome of ['resolve', 'reject'] as const) {
+      const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime } = makeRuntime(driver);
+      await runtime.start();
+      try {
+        const session1 = driver.last;
+        let finishS1!: (err?: Error) => void;
+        session1.respondPermission = vi.fn(
+          () => new Promise<void>((resolve, reject) => { finishS1 = (err) => (err ? reject(err) : resolve()); }),
+        );
+        session1.emit({
+          type: 'permission_request',
+          data: { requestId: 'req-same', title: 'Session 1 prompt', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        await flush();
+
+        const s1Call = runtime.respondPermission('req-same', 'allow');
+
+        // Replace session1 with session2, which reuses the exact same driver requestId ('req-same').
+        await runtime.clearContext();
+        const session2 = driver.last;
+        expect(session2).not.toBe(session1);
+
+        let rejectS2!: (err: Error) => void;
+        session2.respondPermission = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectS2 = reject; }));
+        session2.emit({
+          type: 'permission_request',
+          data: { requestId: 'req-same', title: 'Session 2 prompt', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        await flush();
+
+        const s2Call = runtime.respondPermission('req-same', 'allow');
+        // Provider closes session2's 'req-same' while session2's respondPermission is in flight -> stored in closedInFlight.
+        session2.emit({
+          type: 'permission_resolved',
+          data: { requestId: 'req-same', optionId: 'deny', decision: 'deny', by: 'user' },
+        });
+        await flush();
+
+        // Now session1's old in-flight call settles (resolve or reject) — MUST NOT delete session2's closedInFlight entry!
+        if (oldOutcome === 'resolve') {
+          finishS1();
+          await s1Call;
+        } else {
+          finishS1(new Error('stale session1 failure'));
+          await expect(s1Call).rejects.toThrow('stale session1 failure');
+        }
+        await flush();
+
+        // Now session2's respondPermission fails because the provider already closed 'req-same':
+        // settleClosedInFlight must still find session2's preserved closure and settle cleanly instead of reopening.
+        const eventsBeforeS2Reject = transcript.length;
+        rejectS2(new Error('provider already closed'));
+        await expect(s2Call).rejects.toThrow('provider already closed');
+        await flush();
+
+        expect(runtime.listPendingPermissions()).toEqual([]);
+        expect(runtime.getState()).toBe('idle');
+        const resolved = transcript.slice(eventsBeforeS2Reject).filter((e) => e.type === 'permission_resolved');
+        expect(resolved).toHaveLength(1);
+        expect(resolved[0].type === 'permission_resolved' && resolved[0].data.decision).toBe('deny');
+      } finally {
+        await runtime.stop();
+      }
+    }
+  });
+
+  it('keeps wasStopped latched after explicit stop including close rejection while separating active stopping from stop history', async () => {
+    // 1. Strict failed-close preserves live session custody & recovery while keeping wasStopped latched.
+    const driverStrict = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtStrict, onEnded: onEndedStrict } = makeRuntime(driverStrict);
+    await rtStrict.start();
+    const strictSession = driverStrict.last;
+    const initialRunId = rtStrict.getDisplayRunId();
+    expect(initialRunId).toBeTruthy();
+    const closeErr = new Error('driver close rejected');
+    const strictCloseSpy = vi.spyOn(strictSession, 'close').mockRejectedValueOnce(closeErr);
+    try {
+      strictSession.emit({
+        type: 'permission_request',
+        data: { requestId: 'p-strict', title: 'Approve after close fail?', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      });
+      await flush();
+      await rtStrict.sendMessage('queued-after-failed-close', { source: 'user', delivery: 'queued' });
+
+      await expect(rtStrict.stop({ throwOnFailure: true })).rejects.toBe(closeErr);
+      // Stop history stays latched, while active stop cleared so live session custody and recovery remain intact.
+      expect(rtStrict.wasStopped).toBe(true);
+      expect(rtStrict.isRunning()).toBe(true);
+      expect(rtStrict.getDisplayRunId()).toBe(initialRunId);
+      expect(onEndedStrict).not.toHaveBeenCalled();
+
+      await rtStrict.respondPermission('p-strict', 'allow');
+      await flush();
+      expect(rtStrict.getState()).toBe('idle');
+      expect(strictSession.sent).toHaveLength(1);
+      expect(strictSession.sent[0].content).toEqual([{ type: 'text', text: 'queued-after-failed-close' }]);
+    } finally {
+      strictCloseSpy.mockRestore();
+      await rtStrict.stop();
+    }
+
+    // 2. Non-strict stop whose close rejects still latches wasStopped and ends cleanly without PTY fallback.
+    const driverNonStrict = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtNonStrict, onEnded: onEndedNonStrict } = makeRuntime(driverNonStrict);
+    await rtNonStrict.start();
+    const nonStrictCloseSpy = vi.spyOn(driverNonStrict.last, 'close').mockRejectedValueOnce(new Error('close failure'));
+    try {
+      await expect(rtNonStrict.stop()).resolves.toBeUndefined();
+      expect(rtNonStrict.wasStopped).toBe(true);
+      expect(rtNonStrict.isRunning()).toBe(false);
+      expect(rtNonStrict.getState()).toBe('sleeping');
+      expect(rtNonStrict.getDisplayRunId()).toBeUndefined();
+      expect(onEndedNonStrict).toHaveBeenCalledExactlyOnceWith('stopped', 0);
+    } finally {
+      nonStrictCloseSpy.mockRestore();
+    }
+
+    // 3. Non-strict cancellation during initial mission send whose close rejects keeps wasStopped latched so callers never fall back to PTY.
+    const driverStartCancel = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    let rejectMission!: (err: Error) => void;
+    let missionSent!: () => void;
+    const missionWaiting = new Promise<void>((r) => { missionSent = r; });
+    const { runtime: rtStartCancel, onEnded: onEndedStartCancel } = makeRuntime(driverStartCancel, {
+      startSession: async (resumeId) => {
+        const s = await driverStartCancel.start({
+          agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', resumeNativeSessionId: resumeId,
+        });
+        s.send = vi.fn(() => {
+          missionSent();
+          return new Promise<never>((_resolve, reject) => { rejectMission = reject; });
+        });
+        s.close = vi.fn().mockRejectedValueOnce(new Error('close rejected during start cancel'));
+        return s;
+      },
+    });
+    const starting = rtStartCancel.start('initial mission');
+    await missionWaiting;
+    await rtStartCancel.stop();
+    rejectMission(new Error('session closed'));
+    await expect(starting).rejects.toThrow('session closed');
+    expect(rtStartCancel.wasStopped).toBe(true);
+    expect(rtStartCancel.isRunning()).toBe(false);
+    expect(rtStartCancel.getState()).toBe('sleeping');
+    expect(onEndedStartCancel).toHaveBeenCalledExactlyOnceWith('stopped', 0);
+  });
+
+  it('preserves explicit vs untagged turn provenance for permissions and questions across turns and resumes once retained waits clear', async () => {
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+      const qFields = (id: string) => [{ id, prompt: `Question ${id}?`, multiSelect: false, allowFreeText: true }];
+
+      // Untagged requests arriving OUTSIDE any turn.
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-outside', title: 'P outside', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', data: { requestId: 'q-outside', questions: qFields('out') } });
+      await flush();
+
+      // Start turn t1 and emit: explicit matching (t1), explicit other-turn (t2), and untagged during t1.
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'permission_request', turnId: 't1', data: { requestId: 'p-t1', title: 'P t1', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', turnId: 't1', data: { requestId: 'q-t1', questions: qFields('t1') } });
+      driver.last.emit({ type: 'permission_request', turnId: 't2', data: { requestId: 'p-t2', title: 'P t2', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', turnId: 't2', data: { requestId: 'q-t2', questions: qFields('t2') } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-untagged-in', title: 'P untagged in', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', data: { requestId: 'q-untagged-in', questions: qFields('in') } });
+      await flush();
+
+      // Emitted events must preserve explicit vs absent turnId without stamping current turnId onto untagged prompts.
+      const permEvents = Object.fromEntries(
+        transcript.filter((e): e is Extract<ChatEvent, { type: 'permission_request' }> => e.type === 'permission_request')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      const qEvents = Object.fromEntries(
+        transcript.filter((e): e is Extract<ChatEvent, { type: 'question' }> => e.type === 'question')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      expect(permEvents).toEqual({ 'p-outside': undefined, 'p-t1': 't1', 'p-t2': 't2', 'p-untagged-in': undefined });
+      expect(qEvents).toEqual({ 'q-outside': undefined, 'q-t1': 't1', 'q-t2': 't2', 'q-untagged-in': undefined });
+
+      await runtime.sendMessage('resume-after-retained-waits', { source: 'user', delivery: 'queued' });
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      // Only explicit t1 waits retire; other-turn and untagged (both during and outside turn) stay live and answerable.
+      expect(runtime.listPendingPermissions().map((p) => p.requestId)).toEqual(['p-outside', 'p-t2', 'p-untagged-in']);
+      expect(runtime.hasPendingQuestion('q-t1')).toBe(false);
+      expect(runtime.hasPendingQuestion('q-t2')).toBe(true);
+      expect(runtime.hasPendingQuestion('q-untagged-in')).toBe(true);
+      expect(runtime.hasPendingQuestion('q-outside')).toBe(true);
+      expect(runtime.getState()).toBe('waiting_permission');
+      expect(driver.last.sent).toHaveLength(0);
+
+      // Every retained wait stays answerable and resumes only once the last retained wait clears.
+      await runtime.respondPermission('p-outside', 'allow');
+      await runtime.respondPermission('p-t2', 'allow');
+      await flush();
+      expect(runtime.getState()).toBe('waiting_permission');
+      expect(driver.last.sent).toHaveLength(0);
+
+      await runtime.respondPermission('p-untagged-in', 'allow');
+      await flush();
+      expect(runtime.getState()).toBe('waiting_input');
+      expect(driver.last.sent).toHaveLength(0);
+
+      await runtime.answerQuestion('q-t2', { t2: 'ans-t2' });
+      await runtime.answerQuestion('q-untagged-in', { in: 'ans-in' });
+      await flush();
+      expect(runtime.getState()).toBe('waiting_input');
+      expect(driver.last.sent).toHaveLength(0);
+
+      await runtime.answerQuestion('q-outside', { out: 'ans-out' });
+      await flush();
+      expect(runtime.getState()).toBe('idle');
+      expect(driver.last.sent).toHaveLength(1);
+      expect(driver.last.sent[0].content).toEqual([{ type: 'text', text: 'resume-after-retained-waits' }]);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('preserves provable in-turn identity through request, answer, escalation, history and completion/cancellation for ACP/Antigravity and Codex adapter shapes', async () => {
+    const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+    const qFields = (id: string) => [{ id, prompt: `Ask ${id}?`, multiSelect: false, allowFreeText: true }];
+
+    // 1. Codex-shaped stream: provider turnId + toolCallId correlation + escalated question + subagent & out-of-turn prompts surviving turn completion.
+    const codexDriver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime: rtCodex } = makeRuntime(codexDriver, {
+      routeQuestion: async (q) => (q.requestId === 'q-routed' ? { agentId: 'orch', name: 'Orch' } : null),
+    });
+    await rtCodex.start();
+    try {
+      codexDriver.last.emit({ type: 'permission_request', data: { requestId: 'p-codex-out', title: 'Out-of-turn', toolName: 'commandExecution', options: opt } });
+      await flush();
+
+      codexDriver.last.emit({ type: 'turn_started', turnId: 'codex-turn-1', data: { trigger: 'prompt', nativeTurnId: 'codex-turn-1' } });
+      codexDriver.last.emit({ type: 'tool_call', data: { toolCallId: 'cmd-1', kind: 'execute', title: 'Run test', status: 'in_progress', toolName: 'commandExecution' } });
+      // Tool-correlated permission without explicit draft.turnId proves codex-turn-1 ownership; explicit question is escalated and keeps codex-turn-1.
+      codexDriver.last.emit({ type: 'permission_request', data: { requestId: 'p-cmd-1', title: 'Approve cmd-1', toolCallId: 'cmd-1', toolName: 'commandExecution', options: opt } });
+      codexDriver.last.emit({ type: 'question', turnId: 'codex-turn-1', data: { requestId: 'q-routed', toolCallId: 'cmd-1', questions: qFields('r') } });
+      // Subagent tool call + permission must NOT inherit parent turn ownership.
+      codexDriver.last.emit({ type: 'tool_call', data: { toolCallId: 'sub-cmd-1', kind: 'execute', title: 'Subagent cmd', status: 'in_progress', toolName: 'commandExecution', subagentId: 'sub-thread-1' } });
+      codexDriver.last.emit({ type: 'permission_request', data: { requestId: 'p-sub', title: 'Approve sub', toolCallId: 'sub-cmd-1', toolName: 'commandExecution', subagentId: 'sub-thread-1', options: opt } });
+      await flush();
+
+      expect(await rtCodex.escalateQuestion('q-routed', 'Escalated to user')).toBe(true);
+      await flush();
+
+      // Verify transcript history carries provable turnId on request & escalation, while subagent and out-of-turn stay untagged.
+      const historyBeforeEnd = (await rtCodex.readTranscript()).events ?? [];
+      expect(historyBeforeEnd.find((e) => e.type === 'permission_request' && e.data.requestId === 'p-cmd-1')?.turnId).toBe('codex-turn-1');
+      const routedHistory = historyBeforeEnd.filter((e) => e.type === 'question' && e.data.requestId === 'q-routed');
+      expect(routedHistory).toHaveLength(2);
+      expect(routedHistory.map((e) => e.turnId)).toEqual(['codex-turn-1', 'codex-turn-1']);
+      expect(historyBeforeEnd.find((e) => e.type === 'permission_request' && e.data.requestId === 'p-sub')?.turnId).toBeUndefined();
+      expect(historyBeforeEnd.find((e) => e.type === 'permission_request' && e.data.requestId === 'p-codex-out')?.turnId).toBeUndefined();
+
+      // Answer p-cmd-1 in turn -> answer event preserves codex-turn-1.
+      await rtCodex.respondPermission('p-cmd-1', 'allow');
+      await flush();
+      const historyAfterAnswer = (await rtCodex.readTranscript()).events ?? [];
+      expect(historyAfterAnswer.find((e) => e.type === 'permission_resolved' && e.data.requestId === 'p-cmd-1')?.turnId).toBe('codex-turn-1');
+
+      await rtCodex.sendMessage('codex-next', { source: 'user', delivery: 'queued' });
+      codexDriver.last.emit({ type: 'turn_ended', turnId: 'codex-turn-1', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      // Escalated codex-turn-1 question retired on turn_ended; out-of-turn and subagent waits survive and remain answerable.
+      expect(rtCodex.hasPendingQuestion('q-routed')).toBe(false);
+      expect(rtCodex.listPendingPermissions().map((p) => p.requestId)).toEqual(['p-codex-out', 'p-sub']);
+      expect(rtCodex.getState()).toBe('waiting_permission');
+      expect(codexDriver.last.sent).toHaveLength(0);
+
+      await rtCodex.respondPermission('p-codex-out', 'allow');
+      await rtCodex.respondPermission('p-sub', 'allow');
+      await flush();
+      expect(rtCodex.getState()).toBe('idle');
+      expect(codexDriver.last.sent).toHaveLength(1);
+      expect(codexDriver.last.sent[0].content).toEqual([{ type: 'text', text: 'codex-next' }]);
+    } finally {
+      await rtCodex.stop();
+    }
+
+    // 2. ACP/Antigravity-shaped stream: turn cancellation retires in-turn prompts while preserving out-of-turn prompts.
+    const acpDriver = new FakeChatDriver('antigravity_acp', 'antigravity', STEERLESS);
+    const { runtime: rtAcp } = makeRuntime(acpDriver);
+    await rtAcp.start();
+    try {
+      acpDriver.last.emit({ type: 'question', data: { requestId: 'q-acp-out', questions: qFields('acp-out') } });
+      await flush();
+
+      acpDriver.last.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
+      acpDriver.last.emit({ type: 'permission_request', turnId: 'turn-1', data: { requestId: 'p-acp-1', title: 'ACP tool', toolName: 'synthetic_tool', options: opt } });
+      acpDriver.last.emit({ type: 'question', turnId: 'turn-1', data: { requestId: 'q-acp-1', questions: qFields('acp-1') } });
+      await flush();
+
+      await rtAcp.sendMessage('acp-next', { source: 'user', delivery: 'queued' });
+      acpDriver.last.emit({ type: 'turn_ended', turnId: 'turn-1', data: { stopReason: 'cancelled' } });
+      await flush();
+
+      expect(rtAcp.listPendingPermissions()).toEqual([]);
+      expect(rtAcp.hasPendingQuestion('q-acp-1')).toBe(false);
+      expect(rtAcp.hasPendingQuestion('q-acp-out')).toBe(true);
+      expect(rtAcp.getState()).toBe('waiting_input');
+      expect(acpDriver.last.sent).toHaveLength(0);
+
+      await rtAcp.answerQuestion('q-acp-out', { 'acp-out': 'yes' });
+      await flush();
+      expect(rtAcp.getState()).toBe('idle');
+      expect(acpDriver.last.sent).toHaveLength(1);
+      expect(acpDriver.last.sent[0].content).toEqual([{ type: 'text', text: 'acp-next' }]);
+    } finally {
+      await rtAcp.stop();
+    }
+  });
+
+  it('never stamps active turnId onto local, mirrored, or provider-cancelled resolutions of unowned or subagent prompts while an unrelated turn is active', async () => {
+    const driver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+      const qFields = (id: string) => [{ id, prompt: `Ask ${id}?`, multiSelect: false, allowFreeText: true }];
+
+      // Out-of-turn / unowned prompts opened before any turn.
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-local', title: 'Local out', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-mirror', title: 'Mirrored out', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-cancel', title: 'Provider cancel out', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', data: { requestId: 'q-local', questions: qFields('ql') } });
+      driver.last.emit({ type: 'question', data: { requestId: 'q-cancel', questions: qFields('qc') } });
+      await flush();
+
+      // Start an unrelated active turn t-active and also open a subagent prompt without parent turnId and an explicitly owned t-active prompt.
+      driver.last.emit({ type: 'turn_started', turnId: 't-active', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-sub', title: 'Subagent', toolName: 'synthetic_tool', subagentId: 'sub-1', options: opt } });
+      driver.last.emit({ type: 'permission_request', turnId: 't-active', data: { requestId: 'p-owned', title: 'Owned', toolName: 'synthetic_tool', options: opt } });
+      await flush();
+
+      // 1. Local answers while t-active is running.
+      await runtime.respondPermission('p-local', 'allow');
+      await runtime.respondPermission('p-sub', 'allow');
+      await runtime.respondPermission('p-owned', 'allow');
+      await runtime.answerQuestion('q-local', { ql: 'ok' });
+
+      // 2. Mirrored queue/Annex resolution while t-active is running.
+      const mirroredEntry = permissionQueue.listPendingForAgent(runtime.agentId).find((p) => p.chatRequestId === 'p-mirror');
+      expect(mirroredEntry).toBeDefined();
+      expect(permissionQueue.resolvePermission(mirroredEntry!.requestId, 'allow', { expectedAgentId: runtime.agentId })).toBe(true);
+
+      // 3. Provider-sent cancellations while t-active is running.
+      driver.last.emit({ type: 'permission_resolved', data: { requestId: 'p-cancel', decision: 'cancelled', by: 'agent' } });
+      driver.last.emit({ type: 'question_resolved', data: { requestId: 'q-cancel', answers: {}, cancelled: true } });
+      await flush();
+
+      const history = (await runtime.readTranscript()).events ?? [];
+      const permResolved = Object.fromEntries(
+        history.filter((e): e is Extract<ChatEvent, { type: 'permission_resolved' }> => e.type === 'permission_resolved')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      const qResolved = Object.fromEntries(
+        history.filter((e): e is Extract<ChatEvent, { type: 'question_resolved' }> => e.type === 'question_resolved')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      expect(permResolved).toEqual({
+        'p-local': undefined,
+        'p-sub': undefined,
+        'p-mirror': undefined,
+        'p-cancel': undefined,
+        'p-owned': 't-active',
+      });
+      expect(qResolved).toEqual({
+        'q-local': undefined,
+        'q-cancel': undefined,
+      });
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('scopes toolCallTurns to live turn and source, expires ended-turn entries, and handles reused/unowned IDs and collisions without borrowing or erasing unrelated provenance', async () => {
+    const driver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+
+      // Unowned tool_call outside any turn establishes an unowned ID on main source.
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-unowned', kind: 'execute', title: 'Unowned', status: 'in_progress', toolName: 'commandExecution' } });
+      await flush();
+
+      // Turn t1: normal tool_call ('tc-reuse', 'tc-clean', 'tc-collide'), cross-source subagent collision ('tc-clean'),
+      // same-source reuse of 'tc-unowned', and same-source explicit other-turn collision on 'tc-collide'.
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-reuse', kind: 'execute', title: 'Reuse', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-clean', kind: 'execute', title: 'Clean main', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-clean', kind: 'execute', title: 'Sub same id', status: 'in_progress', toolName: 'commandExecution', subagentId: 'sub-a' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-unowned', kind: 'execute', title: 'Reused unowned', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-collide', kind: 'execute', title: 'Collide main', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'tool_call', turnId: 't-other', data: { toolCallId: 'tc-collide', kind: 'execute', title: 'Other turn same id', status: 'in_progress', toolName: 'commandExecution' } });
+      await flush();
+
+      // Main 'tc-clean' kept t1 provenance despite subagent 'sub-a' using 'tc-clean'; subagent does NOT borrow t1.
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-clean-main', title: 'Clean main', toolCallId: 'tc-clean', toolName: 'commandExecution', options: opt } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-clean-sub', title: 'Clean sub', toolCallId: 'tc-clean', subagentId: 'sub-a', toolName: 'commandExecution', options: opt } });
+      // Reused unowned ID and cross-turn collided ID stay unowned (no guessing).
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-unowned-reuse', title: 'Unowned reuse', toolCallId: 'tc-unowned', toolName: 'commandExecution', options: opt } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-collided', title: 'Collided', toolCallId: 'tc-collide', toolName: 'commandExecution', options: opt } });
+      await flush();
+
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      // After t1 ended, 'tc-reuse' expired: an untagged prompt referencing 'tc-reuse' outside a turn or in t2 before t2 emits 'tc-reuse' must NOT borrow t1 or t2.
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-after-t1', title: 'After t1', toolCallId: 'tc-reuse', toolName: 'commandExecution', options: opt } });
+      driver.last.emit({ type: 'turn_started', turnId: 't2', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-in-t2-before-tool', title: 'Before t2 tool', toolCallId: 'tc-reuse', toolName: 'commandExecution', options: opt } });
+      // Once t2 legitimately emits a fresh tool_call('tc-reuse'), a prompt referencing it proves t2 ownership.
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-reuse', kind: 'execute', title: 'Fresh t2', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-in-t2-fresh', title: 'Fresh t2', toolCallId: 'tc-reuse', toolName: 'commandExecution', options: opt } });
+      await flush();
+
+      const history = (await runtime.readTranscript()).events ?? [];
+      const permTurns = Object.fromEntries(
+        history.filter((e): e is Extract<ChatEvent, { type: 'permission_request' }> => e.type === 'permission_request')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      expect(permTurns).toEqual({
+        'p-clean-main': 't1',
+        'p-clean-sub': undefined,
+        'p-unowned-reuse': undefined,
+        'p-collided': undefined,
+        'p-after-t1': undefined,
+        'p-in-t2-before-tool': undefined,
+        'p-in-t2-fresh': 't2',
+      });
+      // Only p-clean-main retired on t1; p-in-t2-fresh retires on t2; all unowned prompts survive both turns.
+      driver.last.emit({ type: 'turn_ended', turnId: 't2', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.listPendingPermissions().map((p) => p.requestId)).toEqual([
+        'p-clean-sub', 'p-unowned-reuse', 'p-collided', 'p-after-t1', 'p-in-t2-before-tool',
+      ]);
+    } finally {
+      await runtime.stop();
+    }
+  });
+});
+
+describe('Codex answer moderated only once it completes (#3905)', () => {
+  it('persists and pages none of the streamed text', async () => {
+    const at = { threadId: 'fixture-thread', turnId: 'fixture-turn' };
+    const answer = (text: string) => ({ type: 'agentMessage' as const, id: 'm1', text, phase: 'final_answer' as const, memoryCitation: null, delivery: null, questions: null });
+    const mapper = new CodexChatEventMapper();
+    const drafts = ([
+      { method: 'item/started', params: { ...at, item: { ...answer(''), moderation: null }, startedAtMs: 1 } },
+      { method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: 'the moderated ' } },
+      { method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: 'answer' } },
+      { method: 'item/completed', params: { ...at, completedAtMs: 2, item: { ...answer('the moderated answer'), moderation: {
+        moderated: true, promptWellbeingResults: null, display: { mode: 'block', version: 1, reason: { kind: 'cyber' } },
+      } } } },
+    ] as const).flatMap((notification) => mapper.mapNotification(notification));
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      driver.last.emit({ type: 'turn_started', turnId: 'fixture-turn', data: { trigger: 'prompt' } });
+      for (const draft of drafts) driver.last.emit(draft);
+      await flush();
+      const page = buildChatPage({ metadata: { version: 1 }, eligible: [...transcript], limit: 2000, pendingPermissions: [], pendingQuestions: [] });
+      for (const kept of [transcript, page]) {
+        expect(JSON.stringify(kept)).toContain('Codex withheld this message.');
+        expect(JSON.stringify(kept)).not.toContain('the moderated');
+        expect(JSON.stringify(kept)).not.toContain('agent_message_chunk');
+      }
+    } finally {
+      await runtime.stop();
+    }
+  });
+});
+
+describe('ChatAgentRuntime permission prompt whose queue entry is lost (#4413)', () => {
+  const ALLOW_AND_DENY = [
+    { optionId: 'ok', kind: 'allow_once' as const, label: 'Allow' },
+    { optionId: 'no', kind: 'reject_once' as const, label: 'Deny' },
+  ];
+
+  async function waitingOnPermission(options: Array<{ optionId: string; kind: 'allow_once' | 'reject_once'; label: string }> = ALLOW_AND_DENY) {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+    driver.last.emit({ type: 'permission_request', data: { requestId: 'p1', title: 'Run tests', toolName: 'Bash', options } });
+    await flush();
+    const [mirrored] = permissionQueue.listPendingForAgent('agent-1');
+    expect(mirrored).toBeDefined();
+    expect(runtime.getState()).toBe('waiting_permission');
+    return { driver, runtime, queueRequestId: mirrored.requestId };
+  }
+
+  const dismissed = (queueRequestId: string) => broadcasts.calls.some(
+    (c) => c[0] === 'agent:permission-settled' && (c[2] as { requestId: string }).requestId === queueRequestId,
+  );
+
+  async function expectAnswerable(driver: FakeChatDriver, runtime: ChatAgentRuntime) {
+    expect(runtime.getPendingPermissionOptions('p1')).toBeDefined();
+    await runtime.respondPermission('p1', 'ok');
+    expect(driver.last.responses.at(-1)).toEqual({ requestId: 'p1', optionId: 'ok' });
+    expect(runtime.getPendingPermissionOptions('p1')).toBeUndefined();
+    expect(runtime.getState()).toBe('running');
+    await runtime.stop();
+  }
+
+  it('is answerable from chat after the queue is cleared, and drops the desktop prompt that can no longer answer', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    permissionQueue.clearForAgent('agent-1');
+    await flush();
+    expect(dismissed(queueRequestId)).toBe(true);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable when chat answers before the cleared entry is reported back', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    permissionQueue.clearForAgent('agent-1');
+    await expectAnswerable(driver, runtime);
+    expect(dismissed(queueRequestId)).toBe(true);
+  });
+
+  it('is answerable after the queue entry times out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    await flush();
+    expect(permissionQueue.listPendingForAgent('agent-1')).toEqual([]);
+    expect(dismissed(queueRequestId)).toBe(true);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable after a queued decision that no option matches', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission([ALLOW_AND_DENY[0]]);
+    expect(permissionQueue.resolvePermission(queueRequestId, 'deny', { expectedAgentId: 'agent-1' })).toBe(true);
+    await flush();
+    expect(driver.last.responses).toEqual([]);
+    expect(dismissed(queueRequestId)).toBe(true);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable again after a queued decision the driver fails to apply', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    const send = driver.last.respondPermission.bind(driver.last);
+    vi.spyOn(driver.last, 'respondPermission').mockRejectedValueOnce(new Error('stdin closed')).mockImplementation(send);
+    expect(permissionQueue.resolvePermission(queueRequestId, 'deny', { expectedAgentId: 'agent-1' })).toBe(true);
+    await flush();
+    expect(driver.last.responses).toEqual([]);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable again when the entry is cleared during a chat answer that fails', async () => {
+    const { driver, runtime } = await waitingOnPermission();
+    const send = driver.last.respondPermission.bind(driver.last);
+    vi.spyOn(driver.last, 'respondPermission').mockImplementationOnce(async () => {
+      permissionQueue.clearForAgent('agent-1');
+      throw new Error('stdin closed');
+    }).mockImplementation(send);
+    await expect(runtime.respondPermission('p1', 'ok')).rejects.toThrow('stdin closed');
+    await flush();
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('still refuses a second chat answer while the first is in flight', async () => {
+    const { driver, runtime } = await waitingOnPermission();
+    const first = runtime.respondPermission('p1', 'ok');
+    await expect(runtime.respondPermission('p1', 'no')).rejects.toThrow('already answered');
+    await first;
+    expect(driver.last.responses).toEqual([{ requestId: 'p1', optionId: 'ok' }]);
+    await runtime.stop();
   });
 });

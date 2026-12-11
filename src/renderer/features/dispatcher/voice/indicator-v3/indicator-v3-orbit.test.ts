@@ -75,7 +75,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
     }
   });
 
-  it('gives each state a distinct orbital geometry: loose idle swirl, faint compact listening disc, crisp Saturn rings with Cassini gap, and voice-flexing speaking orbitals', () => {
+  it('gives each state a distinct orbital geometry: loose idle swirl, tilted listening rings, crisp Saturn rings with Cassini gap, and voice-flexing speaking rings', () => {
     const L = layoutForV3(1160, 400)!;
     const dust = dustForV3(L, DEFAULT_SEED);
     const nonCrossing = dust.filter((m) => !m.crossing);
@@ -87,12 +87,18 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
     expect(idleMeanScatter).toBeGreaterThan(0.8);
     expect(idleIncSpread).toBeGreaterThan(0.25);
 
-    // 2) listen: gathered faint disc (softer alpha, tighter radius spread & inclination than idle).
-    const listenMeanAlpha = nonCrossing.reduce((s, m) => s + m.targets[1].alphaScale, 0) / nonCrossing.length;
-    const listenMaxA = Math.max(...nonCrossing.map((m) => m.targets[1].a));
-    const idleMaxA = Math.max(...nonCrossing.map((m) => m.targets[0].a));
-    expect(listenMeanAlpha).toBeLessThan(0.75);
-    expect(listenMaxA).toBeLessThan(idleMaxA * 0.8);
+    // 2) listen: the dust organises into coherent tilted rings (each ring one plane: tight node and
+    //    inclination spread, far calmer than idle) plus a loose fluid halo near the rim.
+    for (const r of [0, 1, 2]) {
+      const ring = nonCrossing.filter((m) => m.ring === r);
+      expect(ring.length).toBeGreaterThan(300);
+      expect(stdDev(ring.map((m) => m.targets[1].omega))).toBeLessThan(0.05);
+      expect(stdDev(ring.map((m) => m.targets[1].inc))).toBeLessThan(0.12);
+      expect(ring.reduce((s, m) => s + m.targets[1].scatter, 0) / ring.length).toBeLessThan(idleMeanScatter);
+    }
+    const fluid = nonCrossing.filter((m) => m.ring < 0);
+    expect(fluid.length).toBeGreaterThan(nonCrossing.length * 0.08);
+    expect(fluid.every((m) => m.family === 'halo')).toBe(true);
 
     // 3) think: crisp coaxial Saturn rings with clear Cassini gap and very low scatter.
     const innerRing = nonCrossing.filter((m) => m.saturnBand === 'inner');
@@ -256,49 +262,49 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
     }
   });
 
-  it('enforces face density, alpha-weighted coverage <= 2.5%, radius <= 1.5px, alpha <= 0.5, and middle-third exclusion across all states and viewports', () => {
-    const cases: Array<[number, number]> = [
-      [1160, 400],
-      [280, 260],
-      [56, 56],
-    ];
-    for (const [w, h] of cases) {
-      const L = layoutForV3(w, h)!;
-      const dust = dustForV3(L, DEFAULT_SEED);
-      const poses = allocatePoses(dust.length);
-      let maxFrontCount = 0;
-      let maxCoverage = 0;
-      let maxRadius = 0;
-      let maxAlpha = 0;
-      let minDistFrac = Infinity;
-      let sawOccluded = false;
-      let sawFront = false;
+  // One case per viewport, so no single case carries all three under the 15 s budget: the
+  // nightly coverage run timed the combined case out (#4529). Each still checks every state
+  // and step, with its own locals and bounds.
+  it.each([
+    { w: 1160, h: 400 },
+    { w: 280, h: 260 },
+    { w: 56, h: 56 },
+  ])('enforces face density, alpha-weighted coverage <= 2.5%, radius <= 1.5px, alpha <= 0.5, and middle-third exclusion across all states at the $w x $h viewport', ({ w, h }) => {
+    const L = layoutForV3(w, h)!;
+    const dust = dustForV3(L, DEFAULT_SEED);
+    const poses = allocatePoses(dust.length);
+    let maxFrontCount = 0;
+    let maxCoverage = 0;
+    let maxRadius = 0;
+    let maxAlpha = 0;
+    let minDistFrac = Infinity;
+    let sawOccluded = false;
+    let sawFront = false;
 
-      for (const state of ['idle', 'listen', 'think', 'speak'] as const) {
-        let clock = createClock(state, false);
-        const props = makeProps(state, { level: state === 'speak' ? 1 : 0 });
-        for (let step = 0; step <= 240; step++) {
-          clock = stepClock(clock, (step * 1000) / 20, props);
-          evaluatePosesV3(dust, poses, L, clock, coronaAlpha(clock));
-          const m = faceMetrics(poses, L);
-          if (m.occludedCount > 0) sawOccluded = true;
-          if (m.frontCount > 0) sawFront = true;
-          maxFrontCount = Math.max(maxFrontCount, m.frontCount);
-          maxCoverage = Math.max(maxCoverage, m.alphaWeightedCoverage);
-          maxRadius = Math.max(maxRadius, m.maxFaceRadiusPx);
-          maxAlpha = Math.max(maxAlpha, m.maxFaceAlpha);
-          minDistFrac = Math.min(minDistFrac, m.minFrontDistFrac);
-        }
+    for (const state of ['idle', 'listen', 'think', 'speak'] as const) {
+      let clock = createClock(state, false);
+      const props = makeProps(state, { level: state === 'speak' ? 1 : 0 });
+      for (let step = 0; step <= 240; step++) {
+        clock = stepClock(clock, (step * 1000) / 20, props);
+        evaluatePosesV3(dust, poses, L, clock, coronaAlpha(clock));
+        const m = faceMetrics(poses, L);
+        if (m.occludedCount > 0) sawOccluded = true;
+        if (m.frontCount > 0) sawFront = true;
+        maxFrontCount = Math.max(maxFrontCount, m.frontCount);
+        maxCoverage = Math.max(maxCoverage, m.alphaWeightedCoverage);
+        maxRadius = Math.max(maxRadius, m.maxFaceRadiusPx);
+        maxAlpha = Math.max(maxAlpha, m.maxFaceAlpha);
+        minDistFrac = Math.min(minDistFrac, m.minFrontDistFrac);
       }
-
-      expect(sawOccluded).toBe(true);
-      expect(sawFront).toBe(true);
-      expect(maxFrontCount).toBeLessThanOrEqual(FACE_COUNT_CAP[L.tier]);
-      expect(maxCoverage).toBeLessThanOrEqual(MAX_FACE_COVERAGE);
-      expect(maxRadius).toBeLessThanOrEqual(MAX_FACE_RADIUS_PX + 1e-6);
-      expect(maxAlpha).toBeLessThanOrEqual(MAX_FACE_ALPHA + 1e-6);
-      expect(minDistFrac).toBeGreaterThan(MIDDLE_THIRD_FRAC);
     }
+
+    expect(sawOccluded).toBe(true);
+    expect(sawFront).toBe(true);
+    expect(maxFrontCount).toBeLessThanOrEqual(FACE_COUNT_CAP[L.tier]);
+    expect(maxCoverage).toBeLessThanOrEqual(MAX_FACE_COVERAGE);
+    expect(maxRadius).toBeLessThanOrEqual(MAX_FACE_RADIUS_PX + 1e-6);
+    expect(maxAlpha).toBeLessThanOrEqual(MAX_FACE_ALPHA + 1e-6);
+    expect(minDistFrac).toBeGreaterThan(MIDDLE_THIRD_FRAC);
   });
 
   it('fades every mote to alpha 0 before elliptical containment (rx, ry) across all states', () => {
@@ -405,7 +411,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
       let morph = createMorphState('idle');
       clock = stepClock(clock, 0, sequence(0, reducedMotion));
       morph = stepMorphState(morph, clock);
-      evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights);
+      evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
 
       let maxStepPx = 0;
       let maxAlphaDelta = 0;
@@ -415,7 +421,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
         if (next === clock) continue;
         clock = next;
         morph = stepMorphState(morph, clock);
-        evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights);
+        evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
         for (let i = 0; i < dust.length; i++) {
           const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
           const dAlpha = Math.abs(curr[i].alpha - prev[i].alpha);
@@ -447,7 +453,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
       clock = stepClock(clock, (f * 1000) / 60, props);
       morph = stepMorphState(morph, clock);
     }
-    evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights);
+    evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
 
     let wraps = 0;
     let maxStepPx = 0;
@@ -458,7 +464,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
       clock = stepClock(clock, (f * 1000) / 60, props);
       if (clock.pulsePhase < beforePulse) wraps++;
       morph = stepMorphState(morph, clock);
-      evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights);
+      evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
       for (let i = 0; i < dust.length; i++) {
         const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
         const dAlpha = Math.abs(curr[i].alpha - prev[i].alpha);
@@ -493,7 +499,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
       let morph = createMorphState('connecting');
       clock = stepClock(clock, 0, sequence(0, reducedMotion));
       morph = stepMorphState(morph, clock);
-      evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights);
+      evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
 
       let maxStepPx = 0;
       let maxAlphaDelta = 0;
@@ -503,7 +509,7 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
         if (next === clock) continue;
         clock = next;
         morph = stepMorphState(morph, clock);
-        evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights);
+        evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights, morph.ringPhase);
         for (let i = 0; i < dust.length; i++) {
           const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
           const dAlpha = Math.abs(curr[i].alpha - prev[i].alpha);

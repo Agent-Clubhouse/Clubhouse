@@ -128,6 +128,31 @@ describe('UsageSettingsView', () => {
       expect(row().textContent).toContain('as of 3h ago');
     });
 
+    it('retries a missed refresh without reopening the page and replaces the old reading', async () => {
+      seed(100, 3 * 60 * MIN);
+      let recovered = false;
+      mount(async (_days, options) => options ? recovered ? codex(20) : failed() : new Promise<UsageSummary>(() => {}));
+      await waitFor(() => expect(row().textContent).toContain('couldn’t refresh'));
+      expect(row().textContent).toContain('as of 3h ago');
+      recovered = true;
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(row().textContent).toContain('80% remaining'));
+      expect(row().textContent).not.toContain('couldn’t refresh');
+      expect(row().textContent).toContain('as of just now');
+    });
+
+    it('keeps the visible bars and failure warning when a late summary repeats the cached reading', async () => {
+      const cachedAt = iso(-3 * 60 * MIN - 5_000);
+      seed(25, 3 * 60 * MIN + 5_000);
+      let answer!: (summary: UsageSummary) => void;
+      mount((_days, options) => options ? Promise.resolve(failed()) : new Promise<UsageSummary>((resolve) => { answer = resolve; }));
+      await waitFor(() => expect(row().textContent).toContain('couldn’t refresh'));
+      await act(async () => { answer(codex(25, { asOf: cachedAt })); });
+      expect(row().textContent).toContain('75% remaining');
+      expect(row().textContent).toContain('as of 3h ago');
+      expect(row().textContent).toContain('couldn’t refresh');
+    });
+
     it('keeps the last readings when the read itself throws', async () => {
       seed(25, 3 * 60 * MIN);
       mount(async () => { throw new Error('gone'); });

@@ -451,6 +451,8 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     // Restricting to loopback interrupts existing remote connections.
     update_annex_network_settings: INTERNAL_DESTRUCTIVE,
     set_theme: INTERNAL_WRITE,
+    get_voice_settings: INTERNAL_READ,
+    update_voice_settings: INTERNAL_WRITE,
     // Scribe storage and observation tools (#4754).
     scribe_record_episode: INTERNAL_WRITE,
     scribe_emit_finding: INTERNAL_WRITE,

@@ -6,11 +6,17 @@
  * - Reuses V2's layout, particle tier budgets, face-safety constants, and
  *   connecting arrival helper read-only without modifying `indicator-v2/`.
  * - Every mote carries four deterministic 3D orbital targets:
- *   1) idle: loose multi-belt swirl matching V2's organic cloud;
- *   2) listen: motes gather into a calm, compact, faint equatorial disc;
+ *   1) idle (and connecting): loose multi-belt swirl matching V2's organic cloud;
+ *   2) listen: the dust settles into 3 tilted orbital ring volumes (2 in the pill)
+ *      on different planes; each ring's rear arc rises above and passes BEHIND
+ *      the face, its front arc sweeps beneath it, and the same motes travel both;
+ *      the innermost halo stays loose fluid dust near the rim;
  *   3) think: motes spiral into clean, crisp coaxial Saturn rings (inner B-ring
  *      + outer A-ring separated by a clear Cassini gap, very low scatter);
- *   4) speak: multi-plane 3D orbitals that flex harmonically with voice level.
+ *   4) speak: the same rings, a little wider and brighter, flexing with the voice.
+ * - Depth cues on every mote: perspective size and parallax (a shorter ring focal
+ *   in the call states), depth-of-field focus on the face plane, and light (near
+ *   motes brighter, rear motes dimmer and shadowed as they slip behind the face).
  * - Transitions interpolate each mote's own orbital parameters (radius,
  *   inclination, ascending node, eccentricity, phase offset, scatter, alpha,
  *   and sprite scale) smoothly between state targets so partway blends form
@@ -27,16 +33,15 @@ import {
   MIDDLE_THIRD_FRAC,
   ORBIT_FAMILIES,
   TIER_PARTICLES_V2,
-  allocatePoses,
   connectingGather,
-  createEmptyPose,
   faceMetrics,
   familyCounts,
   type FaceMetrics,
-  type MotePose,
+  type MotePose as MotePoseV2,
   type OrbitFamily,
 } from '../indicator-v2/indicator-v2-orbit';
-import { MAX_PLANE_PUSH_NDC, type IndicatorV3Layout } from './indicator-v3-state';
+import { COSMIC_ORBITAL_SPEC, type CosmicRingSpec } from '../../../../../shared/voice/cosmic-orbital-spec';
+import { MAX_PLANE_PUSH_NDC, steadyRingPhase, type IndicatorV3Layout } from './indicator-v3-state';
 
 export {
   DEFAULT_SEED,
@@ -47,17 +52,130 @@ export {
   MIDDLE_THIRD_FRAC,
   ORBIT_FAMILIES,
   TIER_PARTICLES_V2 as TIER_PARTICLES_V3,
-  allocatePoses,
-  createEmptyPose,
   faceMetrics,
   familyCounts,
   radialFade,
   type FaceMetrics,
-  type MotePose,
   type OrbitFamily,
 };
 
 export type SaturnBand = 'inner' | 'outer' | 'crossing';
+
+/** V3 pose: V2's pose plus a depth-of-field focus cue (0 = in focus at the face plane, 1 = fully defocused). */
+export interface MotePose extends MotePoseV2 {
+  blur: number;
+}
+
+export function createEmptyPose(): MotePose {
+  return { x: 0, y: 0, z: 0, persp: 1, r: 0, alpha: 0, insideDisc: false, occluded: false, overFace: false, blur: 0 };
+}
+
+/** Pre-allocate one reusable pose object per mote (zero per-frame allocations). */
+export function allocatePoses(count: number): MotePose[] {
+  return Array.from({ length: count }, createEmptyPose);
+}
+
+/**
+ * One tilted orbital ring volume used by the call states (listen and speak). Values come from the shared
+ * desktop/phone spec (`src/shared/voice/cosmic-orbital-spec.ts`); see its `intent` and `frontBack` notes.
+ */
+export type OrbitalRingSpec = CosmicRingSpec;
+
+const RINGS = COSMIC_ORBITAL_SPEC.rings;
+const CUES = COSMIC_ORBITAL_SPEC.depthCues;
+
+export const ORBITAL_RINGS: readonly OrbitalRingSpec[] = RINGS.list;
+
+/** Rings per tier (the 56 px pill keeps two, A and C, so each still reads as an arc). */
+export function ringsForTier(tier: IndicatorV3Layout['tier']): readonly OrbitalRingSpec[] {
+  return RINGS.byTier[tier].map((id) => ORBITAL_RINGS.find((r) => r.id === id)!);
+}
+
+/** Radius growth of a fully defocused mote (bokeh), 1 + DEFOCUS_GROW at blur 1. */
+export const DEFOCUS_GROW = CUES.focus.defocusGrow;
+/** Maximum dimming of a rear mote right at the avatar silhouette (its shadow). */
+export const REAR_SHADOW = CUES.light.rearShadow;
+/** Ring luminance reference density (motes per CSS px of circumference); denser rings dim so arcs never stack into a hoop. */
+export const RING_REF_DENSITY = RINGS.refDensity;
+/** Arc length (NDC) each ring mote sweeps along its orbit while the swirl settles into the rings. */
+export const RING_SWEEP_NDC = COSMIC_ORBITAL_SPEC.states.callStartSweepNdc;
+/** Share of the near-rim halo that stays loose fluid dust (not ring-bound) in the call states. */
+export const FLUID_HALO_SHARE = COSMIC_ORBITAL_SPEC.families.fluidHaloShare;
+/** Front arcs clear the face by this multiple of pictureR plus one sprite radius (the face-safety zone ends at 1.24×). */
+export const RING_FRONT_CLEAR = COSMIC_ORBITAL_SPEC.frontBack.frontClear;
+/** Front arcs stay inside this NDC height so they never reach the containment fade. */
+export const RING_FRONT_MAX_NDC = COSMIC_ORBITAL_SPEC.frontBack.frontMaxNdc;
+
+/** Ring radial span in isotropic NDC for a layout. */
+export function ringSpan(layout: IndicatorV3Layout): { lo: number; hi: number } {
+  const lo = layout.minOrbitNdc * RINGS.span.spanLoMul;
+  const hi = Math.max(lo + RINGS.span.minWidth, layout.maxReachX * RINGS.span.spanHiMul);
+  return { lo, hi };
+}
+
+/**
+ * Perspective focal distance (NDC) for the call-state rings. Shorter than V2's
+ * layout focal so the rear arc shrinks and the front arc swells (parallax): that
+ * is what lets one ring pass behind the face yet sweep clear beneath it.
+ */
+export function ringFocalNdc(layout: IndicatorV3Layout): number {
+  const { hi } = ringSpan(layout);
+  const aMax = hi * (1 + ORBITAL_RINGS[ORBITAL_RINGS.length - 1].thicknessFrac);
+  return Math.max(aMax * RINGS.focal.focalMul, aMax + RINGS.focal.focalAdd);
+}
+
+const perspAt = (F: number, z: number) => F / Math.max(0.5, F - z);
+
+// One-entry cache: every mote of a frame shares the same layout object.
+let focalLayout: IndicatorV3Layout | null = null;
+let focalValue = 0;
+function ringFocalCached(layout: IndicatorV3Layout): number {
+  if (layout !== focalLayout) {
+    focalLayout = layout;
+    focalValue = ringFocalNdc(layout);
+  }
+  return focalValue;
+}
+
+/** Projected rear (z < 0) and front (z > 0) minor half-axes of a circular orbit of radius `a` at inclination `inc`. */
+export function ringMinorAxes(a: number, inc: number, F: number): { rear: number; front: number } {
+  const b = a * Math.cos(inc);
+  const zc = a * Math.sin(inc);
+  return { rear: b * perspAt(F, -zc), front: b * perspAt(F, zc) };
+}
+
+function bisectInc(f: (inc: number) => number, lo: number, hi: number): number {
+  // f is decreasing on [lo, hi]; find f(inc) = 0.
+  let a = lo;
+  let b = hi;
+  for (let i = 0; i < 28; i++) {
+    const mid = (a + b) / 2;
+    if (f(mid) > 0) a = mid;
+    else b = mid;
+  }
+  return (a + b) / 2;
+}
+
+/**
+ * Solve a ring mote's inclination so its rear arc's minor half-axis is `rearNdc`
+ * (passing behind the face when < pictureNdc) while its front arc stays between
+ * `frontMin` (clear of the face) and `frontMax` (clear of the containment fade).
+ */
+export function solveRingInc(a: number, F: number, rearNdc: number, frontMin: number, frontMax: number): number {
+  const hiInc = 88 * DEG;
+  // The front axis is decreasing for sin(inc) > a / F; search only there.
+  const loInc = Math.max(8 * DEG, Math.asin(clamp(a / F, 0, 0.99)));
+  let inc = bisectInc((i) => ringMinorAxes(a, i, F).rear - rearNdc, 8 * DEG, hiInc);
+  inc = clamp(inc, loInc, hiInc);
+  if (ringMinorAxes(a, inc, F).front > frontMax) {
+    inc = bisectInc((i) => ringMinorAxes(a, i, F).front - frontMax, loInc, hiInc);
+  }
+  // Face clearance wins over stage height when both cannot hold.
+  if (ringMinorAxes(a, inc, F).front < frontMin) {
+    inc = bisectInc((i) => ringMinorAxes(a, i, F).front - frontMin, loInc, hiInc);
+  }
+  return inc;
+}
 
 /** Per-state 3D orbital parameters for a single mote. */
 export interface OrbitalTarget {
@@ -91,10 +209,14 @@ export interface OrbitalMoteV3 {
   readonly saturnBand: SaturnBand;
   /** Which 3D orbital plane (0, 1, or 2) this mote belongs to in `speak`. */
   readonly orbitalPlane: 0 | 1 | 2;
+  /** Index into `ringsForTier(tier)` this mote travels in listen/speak, or −1 for loose fluid halo dust. */
+  readonly ring: number;
   /** Initial orbital angle in radians. */
   readonly theta0: number;
-  /** Keplerian angular rate, integrated with orbitPhase. */
+  /** Keplerian angular rate, integrated with orbitPhase (idle/think). */
   readonly kepler: number;
+  /** Angular rate on its ring in the call states, integrated with the morph ring phase (= kepler off-ring). */
+  readonly ringKepler: number;
   /** Orbit direction (+1 prograde, -1 retrograde). */
   readonly dir: 1 | -1;
   /** Integer libration frequency multiplier on yawPhase (keeps 2pi wrap continuous). */
@@ -259,6 +381,19 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
   const sizeScale = clamp(layout.unit / 95, 0.56, 1.0);
   const clearDiscNdc = layout.pictureNdc * 1.08 + MAX_PLANE_PUSH_NDC * 1.25;
   const saturn = saturnRingBounds(layout);
+  const rings = ringsForTier(layout.tier);
+  const span = ringSpan(layout);
+  const ringF = ringFocalNdc(layout);
+  const frontMin = layout.pictureNdc * RING_FRONT_CLEAR + layout.maxInnerSpriteNdc;
+  // Expected ring populations (for density normalisation).
+  const ringCount = rings.map(() => 0);
+  ringCount[0] += Math.round(counts.halo * (1 - FLUID_HALO_SHARE));
+  ringCount[rings.length === 3 ? 1 : 0] += counts.beltA;
+  ringCount[rings.length - 1] += counts.beltB + counts.outer;
+  const ringGain = rings.map((r, i) => {
+    const circumferencePx = TAU * (ringSpan(layout).lo + r.radiusFrac * (span.hi - span.lo)) * layout.unit;
+    return clamp(RING_REF_DENSITY / Math.max(1e-6, ringCount[i] / circumferencePx), RINGS.densityGainMin, 1);
+  });
 
   const motes: OrbitalMoteV3[] = [];
 
@@ -361,9 +496,61 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
     // Normalized order-preserving rank from idle radius so transitions travel short spiral arcs.
     const radialRank = clamp((idleA - minA) / Math.max(0.2, maxX - minA), 0, 1);
 
-    // --- 2) LISTEN TARGET (dots gather into a faint compact disc) ---
+    // Ring membership for the call states: the innermost share of the halo stays loose fluid dust,
+    // every other non-crossing mote travels one tilted ring volume.
+    let ringIdx = -1;
+    if (!crossing && !(family === 'halo' && u1 < FLUID_HALO_SHARE)) {
+      if (family === 'halo') ringIdx = 0;
+      else if (family === 'beltA') ringIdx = rings.length === 3 ? 1 : 0;
+      else ringIdx = rings.length - 1;
+    }
+    const ringSpec = ringIdx >= 0 ? rings[ringIdx] : null;
+    const ur1 = rand();
+    const ur2 = rand();
+    const ur3 = rand();
+    if (ringSpec) dir = ringSpec.dir;
+
+    // --- 2) LISTEN TARGET (tilted orbital ring volumes; the fluid halo stays loose near the rim) ---
     let listenTarget: OrbitalTarget;
-    if (crossing) {
+    let speakRingTarget: OrbitalTarget | null = null;
+    if (ringSpec) {
+      const width = span.hi - span.lo;
+      const aRing = span.lo + ringSpec.radiusFrac * width + (ur1 + ur2 - 1) * ringSpec.thicknessFrac * width;
+      const rearNdc = ringSpec.rearFrac * layout.pictureNdc * (0.8 + 0.4 * ur3);
+      const ringFrontMin = Math.min(frontMin * ringSpec.frontLift, Math.max(frontMin, RING_FRONT_MAX_NDC)) * (0.97 + 0.06 * ur2);
+      const gain = ringGain[ringIdx];
+      const nodeCap = Math.asin(clamp(0.5 / Math.max(0.05, aRing), 0, 1)) / DEG;
+      const nodeDeg = Math.sign(ringSpec.nodeDeg) * Math.min(Math.abs(ringSpec.nodeDeg), nodeCap) + (u3 - 0.5) * 4;
+      const omega = unwrapNear(nodeDeg * DEG, idleOmega);
+      const listenA = Math.max(minA * 1.06, aRing * RINGS.listenRadiusMul);
+      const speakA = Math.max(minA * 1.06, aRing * RINGS.speakRadiusMul);
+      // Spiral sweep into the ring at call start: a constant arc length (not angle), so outer rings don't whip.
+      const sweep = ringSpec.dir * clamp((RING_SWEEP_NDC * (0.85 + 0.3 * ur3)) / Math.max(0.3, aRing), 0.15, 0.9);
+      listenTarget = {
+        a: listenA,
+        inc: solveRingInc(listenA, ringF, rearNdc, Math.max(frontMin, ringFrontMin), RING_FRONT_MAX_NDC),
+        omega,
+        ecc: RINGS.listenEcc,
+        argPeri: u4 * Math.PI,
+        phaseOffset: sweep,
+        scatter: ringSpec.scatter,
+        alphaScale: ringSpec.alpha * gain,
+        sizeScale: 1.0,
+        librationAmp: RINGS.librationDeg.listen * DEG,
+      };
+      speakRingTarget = {
+        a: speakA,
+        inc: solveRingInc(speakA, ringF, rearNdc, Math.max(frontMin * 1.08, ringFrontMin), RING_FRONT_MAX_NDC),
+        omega,
+        ecc: RINGS.speakEcc,
+        argPeri: u4 * Math.PI,
+        phaseOffset: sweep + ringSpec.dir * 0.1,
+        scatter: Math.min(1, ringSpec.scatter + 0.06),
+        alphaScale: ringSpec.alpha * gain * 1.08,
+        sizeScale: 1.04,
+        librationAmp: RINGS.librationDeg.speak * DEG,
+      };
+    } else if (crossing) {
       // Keep crossing semi-major axis generous so simultaneous over-face count stays well below FACE_COUNT_CAP.
       const listenA = Math.max(minA * 1.16, idleA * 0.96);
       const targetFrac = 0.64 + (u2 - 0.5) * 0.16;
@@ -392,8 +579,8 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
         ecc: listenEcc,
         argPeri: u4 * Math.PI,
         phaseOffset: clamp((idleA - listenA) * 0.45 / Math.max(0.6, listenA), -0.35, 0.35),
-        scatter: 0.30,
-        alphaScale: 0.68,
+        scatter: 0.9,
+        alphaScale: 0.6,
         sizeScale: 0.90,
         librationAmp: 6 * DEG,
       };
@@ -444,9 +631,22 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
       };
     }
 
-    // --- 4) SPEAK TARGET (multi-plane 3D orbitals that flex with the voice level) ---
+    // --- 4) SPEAK TARGET (the same tilted rings, expanded, flexing with the voice level) ---
     let speakTarget: OrbitalTarget;
-    if (crossing) {
+    if (speakRingTarget) {
+      speakTarget = speakRingTarget;
+    } else if (!crossing) {
+      // Fluid halo dust: stays loose near the rim, a little wider and brighter while the agent speaks.
+      speakTarget = {
+        ...listenTarget,
+        a: listenTarget.a * 1.04,
+        phaseOffset: listenTarget.phaseOffset + 0.12,
+        scatter: 1.0,
+        alphaScale: 0.8,
+        sizeScale: 1.0,
+        librationAmp: 8 * DEG,
+      };
+    } else {
       const isA = family === 'crossingA';
       const speakA = Math.max(minA * 1.18, idleA);
       const targetFrac = (isA ? 0.63 : 0.73) + (u2 - 0.5) * 0.14;
@@ -462,39 +662,22 @@ export function dustForV3(layout: IndicatorV3Layout, seed: number = DEFAULT_SEED
         sizeScale: 0.96,
         librationAmp: 8 * DEG,
       };
-    } else {
-      const planeOmegas = [-22, 22, 0];
-      const planeIncs = wide ? [67, 67, 73] : [48, 48, 54];
-      const planeLo = minA * 1.12;
-      const planeHi = Math.max(planeLo + 0.22, maxX * 0.86);
-      const shellFrac = (0.28 + 0.44 * (orbitalPlane / 2)) * 0.35 + radialRank * 0.65;
-      const speakA = planeLo + clamp(shellFrac, 0.02, 0.98) * (planeHi - planeLo);
-      const speakEcc = 0.08 + u2 * 0.04;
-      const rawSpeakInc = (planeIncs[orbitalPlane] + (u2 - 0.5) * 4.0) * DEG;
-      speakTarget = {
-        a: speakA,
-        inc: clampNonCrossingInc(rawSpeakInc, speakA, speakEcc, clearDiscNdc, 0.90),
-        omega: unwrapNear((planeOmegas[orbitalPlane] + (u3 - 0.5) * 4.5) * DEG, idleOmega),
-        ecc: speakEcc,
-        argPeri: orbitalPlane * (TAU / 3),
-        phaseOffset: clamp(((idleA - speakA) * 0.5 + (orbitalPlane - 1) * 0.28) / Math.max(0.7, speakA), -0.4, 0.4),
-        scatter: 0.22,
-        alphaScale: 1.06,
-        sizeScale: 1.02,
-        librationAmp: 9 * DEG,
-      };
     }
 
-    const kepler = (0.14 / Math.pow(Math.max(0.35, idleA), 1.5)) * (0.85 + 0.3 * rand());
+    const kr = rand();
+    const kepler = (0.14 / Math.pow(Math.max(0.35, idleA), 1.5)) * (0.85 + 0.3 * kr);
+    const ringKepler = ringSpec ? ringSpec.speed * (0.92 + 0.16 * kr) : kepler;
 
     motes.push({
       index: idx,
       family,
       crossing,
       saturnBand,
-      orbitalPlane,
+      orbitalPlane: ringIdx >= 0 ? (Math.min(2, ringIdx) as 0 | 1 | 2) : orbitalPlane,
+      ring: ringIdx,
       theta0,
       kepler,
+      ringKepler,
       dir,
       librationFreq,
       librationPhase,
@@ -558,6 +741,7 @@ export function motePoseV3(
   corona = 1,
   morphWeights: StateWeights = clock.weights,
   out: MotePose = createEmptyPose(),
+  ringPhase: number = steadyRingPhase(clock, morphWeights),
 ): MotePose {
   const [wI, wL, wT, wS] = morphWeights;
   const amp = clock.motionAmp;
@@ -567,9 +751,12 @@ export function motePoseV3(
 
   // Interpolate this mote's own orbital parameters across the active state weights.
   const b = blendedTarget(m, morphWeights, blendScratch);
+  // Muted: ring dust calms (less turbulence) on top of the corona dimming, so mute reads as "still", not just "dim".
+  if (m.ring >= 0) b.scatter *= 1 - COSMIC_ORBITAL_SPEC.states.muted.ringScatterCalm * clock.mutedWeight;
 
   // Integrated orbital angle + interpolated per-state spiral phase offset.
-  const theta = m.theta0 + b.phaseOffset + m.dir * m.kepler * clock.orbitPhase;
+  // Keplerian everywhere, plus the ring-speed difference over the phase spent in the call states.
+  const theta = m.theta0 + b.phaseOffset + m.dir * (m.kepler * clock.orbitPhase + (m.ringKepler - m.kepler) * ringPhase);
 
   // Elliptical orbital radius with subtle voice-driven eccentricity flex in `speak`.
   const eccEff = clamp(b.ecc + wS * (m.crossing ? 0.015 : 0.048) * clock.envFast * amp, 0, 0.22);
@@ -620,12 +807,16 @@ export function motePoseV3(
   const v = v0 + dv;
 
   // 1) Tilt around X-axis by interpolated inclination (with subtle voice-flex tilt in `speak`, continuous across pulsePhase 2pi wrap).
-  let inc = b.inc + wS * (m.crossing ? 0 : 0.035 * clock.envSlow * amp * Math.sin(clock.pulsePhase + m.orbitalPlane));
+  let inc = b.inc + wS * (m.crossing ? 0 : 0.012 * clock.envSlow * amp * Math.sin(clock.pulsePhase + m.orbitalPlane));
   if (!m.crossing) {
-    // Mathematically guarantee non-crossing motes never dip inside the avatar disc during blends or voice flex.
+    // Idle/think orbits (and the fluid halo) keep V3's rule: their whole projected orbit encircles the disc.
+    // Ring motes in listen/speak are released from it in proportion to the ring weight, because their
+    // solved targets already keep the FRONT arc clear of the face while the rear arc passes behind it.
+    // (This unconditional clamp was what pinned every ring flat around the picture: see PR notes.)
     const clearDiscNdc = L.pictureNdc * 1.06 + MAX_PLANE_PUSH_NDC * 1.25;
     const safeCos = clamp(clearDiscNdc / Math.max(0.05, rEff * 0.94), 0.14, 0.98);
-    const maxSafeInc = Math.acos(safeCos);
+    const release = m.ring >= 0 ? wL + wS : 0;
+    const maxSafeInc = Math.acos(safeCos) + (Math.PI / 2 - Math.acos(safeCos)) * release;
     if (inc > maxSafeInc) inc = maxSafeInc;
   }
   const cosI = Math.cos(inc);
@@ -641,19 +832,30 @@ export function motePoseV3(
   const x2 = x1 * cosO - y1 * sinO;
   const y2 = x1 * sinO + y1 * cosO;
 
-  // 3) True isotropic perspective projection: s = F / (F - z).
-  const persp = L.focalNdc / Math.max(0.5, L.focalNdc - z);
+  // 3) True isotropic perspective projection: s = F / (F - z). The call states (listen/speak) use the
+  // shorter ring focal for stronger parallax; the blend follows the morph weights, so it is continuous.
+  const focal = (wI + wT) * L.focalNdc + (wL + wS) * ringFocalCached(L);
+  const persp = focal / Math.max(0.5, focal - z);
   const sx = L.cx + x2 * persp * L.unit;
   const sy = L.cy + y2 * persp * L.unit;
 
-  // 4) Continuous z-only depth cues.
+  // 4) Continuous depth cues (all equal to their neutral value at z = 0, so bucket swaps never pop):
+  //    size  - sprites scale with perspective (near motes larger, far motes smaller);
+  //    focus - depth of field focused on the face plane: blur grows with |z| (front faster than rear);
+  //    light - near motes catch more light, far motes are dimmer but stay legible (rear floor ~0.6).
   const zRef = Math.max(0.65, 0.55 * L.maxReachX);
   const zCue = Math.tanh(z / zRef);
-  const sizeDepth = 0.92 + 0.36 * zCue;
-  const alphaDepth = 0.73 + 0.27 * zCue;
-  const frontEmit = zCue > 0 ? 0.16 * Math.pow(zCue, 1.5) : 0;
+  const sizeDepth = clamp(Math.pow(persp, CUES.size.perspExp), CUES.size.min, CUES.size.max) * (1 + CUES.size.zTilt * zCue);
+  const alphaDepth = CUES.light.base + CUES.light.zSlope * zCue;
+  const frontEmit = zCue > 0 ? CUES.light.frontEmit * Math.pow(zCue, CUES.light.frontEmitExp) : 0;
+  const blur = z >= 0
+    ? clamp(Math.pow(zCue, CUES.focus.frontExp) * CUES.focus.frontGain, 0, 1)
+    : clamp(Math.pow(-zCue, CUES.focus.rearExp) * CUES.focus.rearGain, 0, 1);
+  const defocusGrow = 1 + DEFOCUS_GROW * blur;
+  // Spread the same light over the larger disc (partial energy conservation keeps bokeh readable).
+  const defocusDim = 1 / Math.pow(defocusGrow, CUES.focus.defocusDimExp);
 
-  let drawR = m.baseRadiusPx * b.sizeScale * sizeDepth;
+  let drawR = m.baseRadiusPx * b.sizeScale * sizeDepth * defocusGrow;
 
   // 5) Elliptical containment fade: strictly 0 before (rx - drawR, ry - drawR).
   const availRx = L.rx - drawR;
@@ -676,13 +878,21 @@ export function motePoseV3(
   const outerCorona = 1 - (1 - effectiveCorona) * coronaBlend;
   const arrivalAlpha = reduced ? clock.connectingFade : gather.alpha;
   const arrivalGain = 1 + gatherWeight * (arrivalAlpha - 1);
-  let alpha = arrivalGain * b.alphaScale * m.brightness * (alphaDepth + frontEmit) * waveGain * edgeFade * outerCorona;
+  let alpha = arrivalGain * b.alphaScale * m.brightness * (alphaDepth + frontEmit) * defocusDim * waveGain * edgeFade * outerCorona;
 
   // 7) Avatar disc relationship & continuous face-readability attenuation (no threshold pop).
   const dist = Math.hypot(sx - L.cx, sy - L.cy);
   const insideDisc = dist < L.pictureR;
   const occluded = z < 0 && insideDisc;
   const overFace = z >= 0 && insideDisc;
+
+  // Light cue: rear motes dim as they slip into the avatar's shadow just before it occludes them.
+  if (z < 0) {
+    const shade =
+      (1 - smoothstep(L.pictureR * CUES.light.rearShadowFromR, L.pictureR * CUES.light.rearShadowToR, dist)) *
+      smoothstep(0, CUES.light.rearShadowZRamp, -z);
+    alpha *= 1 - REAR_SHADOW * shade;
+  }
 
   if (z > 0) {
     const outsideBlend = smoothstep(L.pictureR, L.pictureR * 1.24, dist);
@@ -705,6 +915,7 @@ export function motePoseV3(
   out.insideDisc = insideDisc;
   out.occluded = occluded;
   out.overFace = overFace;
+  out.blur = blur;
   return out;
 }
 
@@ -716,8 +927,9 @@ export function evaluatePosesV3(
   clock: IndicatorClock,
   corona: number,
   morphWeights: StateWeights = clock.weights,
+  ringPhase: number = steadyRingPhase(clock, morphWeights),
 ): void {
   for (let i = 0; i < dust.length; i++) {
-    motePoseV3(dust[i], layout, clock, corona, morphWeights, poses[i]);
+    motePoseV3(dust[i], layout, clock, corona, morphWeights, poses[i], ringPhase);
   }
 }

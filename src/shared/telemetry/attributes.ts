@@ -594,7 +594,7 @@ export const ATTR = {
     'message_remote_dispatcher', 'send_file_to_remote_dispatcher', 'sleep_remote_agent', 'preview_remote_agent_provider', 'change_remote_agent_provider', 'offer_handoff_to_remote_dispatcher',
     'fetch_annex_peer_report', 'get_annex_peer_report_cached',
     'get_annex_status', 'list_annex_peers', 'get_annex_peer', 'list_annex_links', 'get_annex_link_health', 'get_annex_versions', 'list_annex_discovered',
-    'cancel_delivery', 'get_delivery', 'get_annex_network_settings', 'update_annex_network_settings', 'set_theme',
+    'cancel_delivery', 'get_delivery', 'get_annex_network_settings', 'update_annex_network_settings', 'set_theme', 'get_voice_settings', 'update_voice_settings',
     // Dispatcher controls: helper settings and links between agents (#2661, #3248)
     'set_orchestrator_helpers', 'connect_orchestrators', 'disconnect_orchestrators', 'list_orchestrator_controls', 'list_other_dispatchers', 'set_connection_tools',
     // orchestration: connection tools (#2230)
@@ -1088,6 +1088,13 @@ export const ATTR = {
     'PUT /api/v1/mobile/voice/session/:id/offer',
     'GET /api/v1/mobile/voice/session/:id/summary',
     'GET /api/v1/mobile/voice/session/:id/transcript',
+    'POST /api/v1/mobile/voice/session/:id/group/delegation',
+    'POST /api/v1/mobile/voice/session/:id/group/relay',
+    'GET /api/v1/mobile/voice/group/hosts',
+    'POST /api/v1/mobile/voice/group/prepare-add',
+    'POST /api/v1/mobile/voice/group/add',
+    'GET /api/v1/mobile/voice/group/:id/snapshot',
+    'POST /api/v1/mobile/voice/group/:id/control',
     'GET /api/v1/mobile/voice/catalog',
     'POST /api/v1/network/agent-call',
     'GET /api/v1/network/agent-call-receipt',

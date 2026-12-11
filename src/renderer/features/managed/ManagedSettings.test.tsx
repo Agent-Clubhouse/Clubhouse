@@ -139,6 +139,58 @@ describe('Agent parts library page', () => {
     fireEvent.click(within(dialog).getByTestId('managed-delete-confirm'));
     await waitFor(() => expect(del).toHaveBeenLastCalledWith('coding', 3, 'remove'));
   });
+
+  /** The library with one part open, and main's "something changed" listener to reload it with. */
+  const openLibrary = async () => {
+    let changed: () => void = () => {};
+    vi.spyOn(m(), 'onChanged').mockImplementation((cb) => { changed = cb; return () => {}; });
+    const list = vi.spyOn(m(), 'listParts').mockResolvedValue({ ok: true, value: parts });
+    vi.spyOn(m(), 'getPart').mockResolvedValue({ ok: true, value: { ...parts[0], content: { kind: 'block', content: 'x' } } });
+    render(<PartLibraryView kind="block" />);
+    const [row] = await screen.findAllByTestId('managed-library-row');
+    fireEvent.click(within(row).getByRole('button', { expanded: false }));
+    return { list, reload: (value: ManagedPartSummary[]) => { list.mockResolvedValue({ ok: true, value }); changed(); } };
+  };
+  const failure = (message?: string) => ({ ok: false, code: 'failed', message }) as never;
+
+  it('names the copy a failed fork left, so it is checked before forking again (#5393)', async () => {
+    const { reload } = await openLibrary();
+    const fork = vi.spyOn(m(), 'forkPart').mockResolvedValue(failure());
+    fireEvent.click(screen.getByRole('button', { name: 'Fork Coding standards' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Something went wrong. Try again.');
+    reload([...parts, part('left', { name: 'Coding standards copy' })]);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('The copy didn\'t finish, but Coding standards copy is in the library. Check it before you copy again.'));
+    expect(fork).toHaveBeenCalledTimes(1);
+  });
+
+  it('doesn\'t call a copy that was there before the fork its leftover (#5393)', async () => {
+    const { reload } = await openLibrary();
+    const earlier = part('earlier', { name: 'Coding standards copy' });
+    reload([...parts, earlier]);
+    await screen.findByText('Coding standards copy');
+    vi.spyOn(m(), 'forkPart').mockResolvedValue(failure());
+    fireEvent.click(screen.getByRole('button', { name: 'Fork Coding standards' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Something went wrong. Try again.');
+    reload([...parts, earlier, part('left', { name: 'Coding standards copy 2' })]);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Coding standards copy 2 is in the library'));
+  });
+
+  it('keeps what a part-way delete said, and offers no second delete once the part is gone (#5393)', async () => {
+    const { reload } = await openLibrary();
+    const message = 'Coding standards was deleted from the library, but the cleanup didn\'t finish.';
+    const del = vi.spyOn(m(), 'deletePart').mockResolvedValue(failure(message));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Coding standards' }));
+    const dialog = screen.getByTestId('managed-delete-dialog');
+    fireEvent.click(within(dialog).getByTestId('managed-delete-confirm'));
+    expect((await within(dialog).findByRole('alert')).textContent).toBe(message);
+    reload(parts.slice(1));
+    await waitFor(() => expect(within(dialog).queryByTestId('managed-delete-confirm')).toBeNull());
+    expect(within(dialog).getByRole('alert').textContent).toBe(message);
+    // The footer's button; the title bar's X is named Close too.
+    fireEvent.click(within(dialog).getByText('Close'));
+    await waitFor(() => expect(screen.queryByTestId('managed-delete-dialog')).toBeNull());
+    expect(del).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Templates page', () => {

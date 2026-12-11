@@ -56,12 +56,13 @@ import { applyManagedSettings, convertToManaged, createManagedAgent, prepareMana
 import { withSwitchLock } from './managed-agents/auto-migrate';
 import projectManagerText from './managed-agents/legacy-persona-text/project-manager.md';
 import { previewSwitchToPlain, switchToPlain, type PlainDeps } from './managed-agents/plain';
-import { createManagedAgentsService, ManagedError, type ManagedAgentsService } from './managed-agents/service';
+import { createManagedAgentsService, ManagedError, ManagedPartCreationError, type ManagedAgentsService } from './managed-agents/service';
 import { createManagedStateStore } from './managed-agents/state-store';
 import { withSettingsSurface } from './settings-audit';
 import {
   createAnnexManagedWritesHost,
   MANAGED_PARITY_COMMITTED_ERROR,
+  mapManagedWriteError,
   sanitizeManagedErrorMessage,
 } from './annex-managed-writes';
 import {
@@ -224,6 +225,35 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
     expect(copyId).toBeTruthy();
     expect(copyId).not.toBe(created.id);
     await expect(service.getPart(created.id)).rejects.toThrow();
+  });
+
+  it('tells a remote caller what a part-way delete left, in the words a local one gets (#5393)', async () => {
+    const part = await asRemoteHuman(() => service.createPart({ name: 'Rules', content: { kind: 'block', content: 'text' } }));
+    // Listed under another key, so the setup write finds no such agent and fails.
+    agents.set('listed-only', makeAgent('agent-1', 'Ada', projectPath, { version: 1, blocks: [part.id], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }));
+    const dispatch: ManagedWritesTransport = async (_fp, _method, urlPath, body) => {
+      const id = urlPath.slice('/api/v1/app/managed-library/parts/'.length, -'/delete'.length);
+      const reply = await asRemoteHuman(() => host.deletePart(id, body, () => true));
+      expect(reply).toMatchObject({ status: 500, body: { error: 'failed' } });
+      return { status: reply.status, body: Buffer.from(JSON.stringify(reply.body)) };
+    };
+
+    await expect(deleteRemoteManagedPart(dispatch, 'fp-1', part.id, { expectedRevision: part.revision, mode: 'remove' }))
+      .rejects.toThrow(new Error('Rules was deleted from the library, but the cleanup didn\'t finish. Not updated: Ada. It\'s skipped when they start.'));
+  });
+
+  it('maps a ManagedError and its subclasses whatever the build names the classes (#5393)', () => {
+    const subclass = new ManagedPartCreationError({ partId: 'asset-1', revision: 1, catalog: 'committed', metadata: 'not_saved', unfinishedStage: 'metadata', recovery: 'Read it by id.' });
+    expect(mapManagedWriteError(subclass)).toEqual({ status: 500, body: { error: 'failed', message: subclass.message } });
+
+    const name = Object.getOwnPropertyDescriptor(ManagedError, 'name')!;
+    Object.defineProperty(ManagedError, 'name', { value: 'a', configurable: true });
+    try {
+      expect(mapManagedWriteError(new ManagedError('stale'))).toEqual({ status: 409, body: { error: 'stale' } });
+    } finally {
+      Object.defineProperty(ManagedError, 'name', name);
+    }
+    expect(mapManagedWriteError(Object.assign(new Error('disk full'), { code: 'failed' }))).toBeNull();
   });
 
   it('creates a template from a managed agent and deletes custom templates while refusing built-ins and non-managed agents', async () => {

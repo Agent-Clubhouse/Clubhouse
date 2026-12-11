@@ -42,6 +42,8 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
   const [repairTarget, setRepairTarget] = useState<RepairTarget | undefined>(undefined);
   const [linkCopied, setLinkCopied] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetFailed, setResetFailed] = useState(false);
   const [settingsLoadFailed, setSettingsLoadFailed] = useState(false);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [debugStatus, setDebugStatus] = useState(false);
@@ -87,6 +89,21 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
       // telemetry-exempt: the link stays on screen to select and copy by hand.
     }
   }
+
+  // The confirmation stays up until the reset finishes, so a failure never looks like success.
+  const confirmAnnexReset = async (): Promise<void> => {
+    setResetting(true);
+    setResetFailed(false);
+    try {
+      await purgeServerConfig();
+      setConfirmReset(false);
+    } catch {
+      // telemetry-exempt: shown on the page.
+      setResetFailed(true);
+    } finally {
+      setResetting(false);
+    }
+  };
 
   // Built on what main has saved, so a click before the settings load (or after a reset) keeps the names.
   const saveCurrentSettings = async (changes: Partial<AnnexSettings>): Promise<void> => {
@@ -320,13 +337,14 @@ export function AnnexNetworkSettingsView({ statusPort = diagnosticPort }: { stat
         >
           {confirmReset ? (
             <>
-              <Button onClick={() => setConfirmReset(false)} kind="ghost">Cancel</Button>
-              <Button onClick={() => { purgeServerConfig(); setConfirmReset(false); }} kind="danger">Confirm reset</Button>
+              <Button onClick={() => { setConfirmReset(false); setResetFailed(false); }} disabled={resetting} kind="ghost">Cancel</Button>
+              <Button onClick={() => { void confirmAnnexReset(); }} disabled={resetting} kind="danger">Confirm reset</Button>
             </>
           ) : (
             <Button onClick={() => setConfirmReset(true)} kind="danger">Reset</Button>
           )}
         </SettingsField>
+        {resetFailed && <p className={settingsError} role="alert">Reset didn&apos;t finish. Try again.</p>}
       </SettingsSection>
     </SettingsPage>
   );

@@ -30,11 +30,22 @@ import {
   VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_END_REASONS, VOICE_BROKER_REFUSAL_CODES, VOICE_BROKER_UNAVAILABLE_REASONS,
   type VoiceBrokerAvailability, type VoiceBrokerEndReason, type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer,
   type VoiceBrokerStartAnswer, type VoiceBrokerStartRequest, type VoiceBrokerUnavailableReason,
+  VOICE_BROKER_GROUP_REASONS, type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
 } from './voice-broker';
 
 export type { VoiceBrokerAvailability, VoiceBrokerUnavailableReason };
 
 export const REMOTE_VOICE_SESSION_PATH = '/api/v1/mobile/voice/session';
+
+/** POST: the hosting computer's verdict on a group leg's delegation (VoiceBrokerGroupDelegationVerdict). */
+export function remoteVoiceGroupDelegationPath(sessionId: string): string {
+  return `${remoteVoiceSessionPath(sessionId)}/group/delegation`;
+}
+
+/** POST: the other Dispatcher's finished words for a group leg (VoiceBrokerGroupRelay, #5640 phase 3). */
+export function remoteVoiceGroupRelayPath(sessionId: string): string {
+  return `${remoteVoiceSessionPath(sessionId)}/group/relay`;
+}
 
 export function remoteVoiceSessionPath(sessionId: string): string {
   return `${REMOTE_VOICE_SESSION_PATH}/${encodeURIComponent(sessionId)}`;
@@ -63,7 +74,7 @@ export function isRemoteVoiceStartRequest(value: unknown): value is RemoteVoiceS
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   const keys = Object.keys(v);
-  const allowed = ['offerSdp', 'clientSessionId', 'disclosureVersion', 'resumeOf'];
+  const allowed = ['offerSdp', 'clientSessionId', 'disclosureVersion', 'resumeOf', 'capabilities', 'group'];
   return keys.every((k) => allowed.includes(k))
     && isOfferSdp(v.offerSdp) && typeof v.clientSessionId === 'string' && VOICE_BROKER_CLIENT_SESSION_ID.test(v.clientSessionId)
     && typeof v.disclosureVersion === 'number' && Number.isSafeInteger(v.disclosureVersion) && v.disclosureVersion > 0
@@ -116,9 +127,12 @@ export type RemoteVoiceEvent =
   | { type: 'voice.ending'; sessionId: string }
   | { type: 'voice.ended'; sessionId: string; reason: RemoteVoiceEndReason }
   /** Something waits on the person on the host, or cleared when resolved/cancelled/stopped (#5270). */
-  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string };
+  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string }
+  /** A group leg's Dispatcher was asked to act: this computer (hosting the group call) answers whether it may. */
+  /** `heardChars`: the length of the words that leg's bridge judged; absent from an older computer (then a no). */
+  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string; heardChars?: number };
 
-export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention'] as const;
+export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention', 'voice.group.delegation'] as const;
 export type RemoteVoiceEventType = (typeof REMOTE_VOICE_EVENT_TYPES)[number];
 
 export function isRemoteVoiceEventType(value: unknown): value is RemoteVoiceEventType {
@@ -152,6 +166,13 @@ export function parseRemoteVoiceEvent(type: unknown, payload: unknown): RemoteVo
       return (p.kind === 'approval' || p.kind === 'cleared') && isSafeRemoteVoiceId(p.agentId)
         ? { type, sessionId, kind: p.kind, agentId: p.agentId }
         : null;
+    case 'voice.group.delegation':
+      if (!isSafeRemoteVoiceId(p.delegationId)) return null;
+      // Kept only as a whole count in range; anything else is left out, and a delegation without one is a no here.
+      return {
+        type, sessionId, delegationId: p.delegationId,
+        ...(typeof p.heardChars === 'number' && Number.isInteger(p.heardChars) && p.heardChars >= 0 && p.heardChars <= 10_000_000 && { heardChars: p.heardChars }),
+      };
   }
   return null;
 }
@@ -211,7 +232,9 @@ export function remoteVoiceErrorMessage(code: RemoteVoiceErrorCode, peer: Remote
     case 'session_gone': return `The call with ${name} has already ended. Call again.`;
     case 'resume_refused': return `${name} couldn't pick the call back up. Call again.`;
     case 'renegotiate_unsupported': return `The call with ${name} lost its connection.`;
-    case 'off': return 'Voice is turned off in Experimental settings.';
+    case 'provider_unsupported_for_paired_calls': return `${computer}'s voice provider can't take calls from paired devices.`;
+    case 'group_calls_off': return `Group calls are turned off on ${computer}. Turn them on in that computer's Experimental settings.`;
+    case 'off': return 'Voice is turned off in Dispatcher settings.';
     case 'disclosure': return 'Read and accept how voice works before calling.';
     case 'unreachable': return `${computer} isn't connected right now. Check that it's on and paired, then call again.`;
     case 'bad_answer': return `${computer} answered in a way this computer doesn't understand. Update Clubhouse on both computers.`;
@@ -225,7 +248,8 @@ export function remoteVoiceEndedMessage(reason: RemoteVoiceEndReason, peer: Remo
   const { name, computer } = peer;
   switch (reason) {
     case 'hangup': return `${name} ended the call.`;
-    case 'lifetime_cap': return 'The call reached its time limit.';
+    // No limit on a call's length (voice-broker-v1 Delta 1): a quiet call, or the provider's own session time.
+    case 'lifetime_cap': return 'The call ended after a quiet stretch, or the voice provider ended the session.';
     case 'revoked': return `${computer} stopped allowing calls from this computer.`;
     case 'provider_error': return `${VOICE_BACKEND.provider} ended the call on ${computer}.`;
     case 'replaced': return 'This call was replaced by a newer one.';
@@ -268,8 +292,39 @@ export function availabilityFromCatalog(body: unknown): VoiceBrokerAvailability 
   };
 }
 
+/** What a Dispatcher's agent id in a group block may be (#5639). */
+const GROUP_AGENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * The catalog's `availability.group` block (voice-group-v1 §4), rebuilt with
+ * only its known fields; unknown reasons are dropped. Null when the host sent
+ * none (it doesn't know group calls) or it isn't well formed.
+ */
+export function groupAvailabilityFromCatalog(body: unknown): VoiceBrokerGroupAvailability | null {
+  const availability = body && typeof body === 'object' && !Array.isArray(body) ? (body as { availability?: unknown }).availability : undefined;
+  const raw = availability && typeof availability === 'object' && !Array.isArray(availability) ? (availability as { group?: unknown }).group : undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const g = raw as Record<string, unknown>;
+  const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
+  if (typeof g.version !== 'number' || !Number.isSafeInteger(g.version) || g.version < 1) return null;
+  if (typeof g.enabled !== 'boolean' || typeof g.requiresDataChannel !== 'boolean') return null;
+  if (!Array.isArray(g.reasons) || g.reasons.length > 16 || !g.reasons.every((r) => typeof r === 'string' && r.length <= 64)) return null;
+  if (!text(g.label, 128) || !text(g.providerId, 100) || !text(g.providerLabel, 100) || !text(g.audioRecipient, 200)
+    || !text(g.voice, 100) || !text(g.voiceLabel, 100)) return null;
+  if (g.activePerMin !== null && (typeof g.activePerMin !== 'number' || !Number.isFinite(g.activePerMin) || g.activePerMin < 0)) return null;
+  return {
+    version: g.version,
+    enabled: g.enabled,
+    reasons: g.reasons.filter((r): r is VoiceBrokerGroupReason => (VOICE_BROKER_GROUP_REASONS as readonly string[]).includes(r)),
+    label: g.label, providerId: g.providerId, providerLabel: g.providerLabel, audioRecipient: g.audioRecipient,
+    voice: g.voice, voiceLabel: g.voiceLabel, activePerMin: g.activePerMin as number | null, requiresDataChannel: g.requiresDataChannel,
+    // #5639: optional; one that isn't a plain id is dropped, never a refusal.
+    ...(typeof g.agentId === 'string' && GROUP_AGENT_ID.test(g.agentId) && { agentId: g.agentId }),
+  };
+}
+
 export type RemoteVoiceAvailabilityResult =
-  | { ok: true; availability: VoiceBrokerAvailability }
+  | { ok: true; availability: VoiceBrokerAvailability; group?: VoiceBrokerGroupAvailability }
   | { ok: false; code: RemoteVoiceErrorCode };
 
 /**
@@ -281,12 +336,13 @@ export function remoteVoiceWhyNot(availability: VoiceBrokerAvailability, peer: R
   const { name, computer } = peer;
   const lines = availability.voice.reasons.map((reason) => {
     switch (reason) {
-      case 'voice_off': return `Voice is off on ${computer}. Turn it on in that computer's Experimental settings.`;
+      case 'voice_off': return `Voice is off on ${computer}. Turn it on in that computer's Dispatcher settings.`;
       case 'calls_from_devices_off':
         if (availability.voice.allowPairedCalls && !availability.voice.providerAvailable) {
           return `${computer}'s voice provider can't take calls from paired devices.`;
         }
         return remoteVoiceErrorMessage('voice_off', peer);
+      case 'provider_unsupported_for_paired_calls': return `${computer}'s voice provider can't take calls from paired devices.`;
       case 'key_missing': return remoteVoiceErrorMessage('key_missing', peer);
       case 'dispatcher_off': return remoteVoiceErrorMessage('dispatcher_off', peer);
       case 'not_allowed': return remoteVoiceErrorMessage('not_allowed', peer);

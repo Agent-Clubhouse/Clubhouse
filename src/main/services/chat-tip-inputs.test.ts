@@ -68,7 +68,7 @@ it('keeps accepted agent read uncertainty through cache recovery until a new pro
   expect(recovered.isChatTipAgentReadUncertain()).toBe(true);
   expect(fs.readFileSync(path.join(dir, 'agents.json'), 'utf8')).toBe('{bad');
   recovered.clearAgentConfigCache();
-}, 15000);
+});
 
 it('retains a runtime settings read failure until a new process', async () => {
   fixture.home = fs.mkdtempSync(path.join(os.tmpdir(), 'tip-runtime-'));

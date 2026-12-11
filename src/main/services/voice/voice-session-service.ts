@@ -17,6 +17,7 @@ import {
   AZURE_VOICE_LIVE_PROVIDER_ID,
   VOICE_STANDBY_END_MINUTES,
   resolveVoicePricingMode,
+  spokenApprovalsFor,
   type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceSessionEnding, type VoiceUsageToday,
 } from '../../../shared/voice';
 import { appLog } from '../log-service';
@@ -26,17 +27,21 @@ import { disclosureContextForBackend, selectedVoice, selectedVoiceBackend } from
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { ConsentArbiter } from './consent-arbiter';
+import { getSettings as getExperimentalSettings } from '../experimental-settings';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
+import { VoiceQuietActivity } from './quiet-activity';
 import { isVoiceDisclosureAccepted, sameVoiceDisclosureContext, type VoiceDisclosureContext } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
 import { reserveVoiceCall } from './voice-reservation';
-import { followCall } from './voice-call-log';
+import { followCall, liveTranscriptTurns } from './voice-call-log';
 import { VoiceEndCall } from './voice-end-call';
 import { requestVoiceCallContext } from './voice-call-context';
 import { isOtherVoiceBusy, setDesktopVoiceBusy } from './voice-busy';
+import { notifyVoiceSessionHandedOver, registerVoiceHandover, type VoiceSessionHandover } from './voice-handover';
 export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
 export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
 import { voiceInstructions } from './voice-instructions';
+import { triggerCallGreeting } from './voice-greeting';
 
 const NS = 'voice:bridge';
 
@@ -66,6 +71,8 @@ export class VoiceServiceError extends Error {
 
 interface Active {
   providerId: string;
+  /** The Dispatcher's call background this call was started with ('' when none). A group call that adopts it keeps it. */
+  background: string;
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
   endCall: VoiceEndCall;
@@ -145,7 +152,7 @@ export function getVoiceUsageToday(): VoiceUsageToday {
   return readVoiceUsageToday(usageDeps);
 }
 
-function ended(current: Active, reason: VoiceEndReason): void {
+function ended(current: Active, reason: VoiceEndReason | 'group', options: { silent?: boolean } = {}): void {
   if (current.ended) return;
   current.ended = true;
   current.callLog.setUnspokenUpdates(current.bridge.pendingUpdates);
@@ -156,8 +163,14 @@ function ended(current: Active, reason: VoiceEndReason): void {
   current.callLog.onEnded(reason);
   if (active === current) active = null;
   if (!current.stopping && !starting) current.release();
+  // Handed over to a group call: the session goes on there, so nobody is told it ended.
+  if (options.silent || reason === 'group') return;
+  tellEnded(current.session.id, reason);
+}
+
+function tellEnded(sessionId: string, reason: VoiceEndReason): void {
   for (const listener of endedListeners) {
-    try { listener({ sessionId: current.session.id, reason }); } catch (err) {
+    try { listener({ sessionId, reason }); } catch (err) {
       // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
       appLog(NS, 'warn', 'Voice ended listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     }
@@ -188,7 +201,7 @@ function providerFlagEnabled(providerId: string): boolean {
  */
 function assertConsentStillValid(frozenBackend: VoiceBackend, frozenContext: VoiceDisclosureContext | undefined): void {
   if (!backendOverride && !providerFlagEnabled(frozenBackend.info.id)) {
-    throw new VoiceServiceError('off', 'Voice is turned off in Experimental settings.');
+    throw new VoiceServiceError('off', 'Voice is turned off in Dispatcher settings.');
   }
   if (!isVoiceDisclosureAccepted(frozenContext)) {
     throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
@@ -241,26 +254,29 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
       assertConsentStillValid(backend, frozenContext);
     }
+    // Spoken approvals: off unless turned on separately, and only on a backend that supports them.
+    // Read once, so the call's instructions and its consent arbiter agree; the gate checks again on every answer.
+    const spokenApprovals = spokenApprovalsFor(backend.info, getExperimentalSettings());
     // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
     const session = await backend.create(media as VoiceMediaOffer, {
-      instructions: voiceInstructions(backend.info, port.displayName()) + background,
+      instructions: voiceInstructions(backend.info, port.displayName(), { spokenApprovals }) + background,
       idleTimeoutS: backend.info.standbyAfterS,
       voice: selectedVoice(backend.info),
     });
     const pricingMode = resolveVoicePricingMode(backend.info);
-    // Backends without provider standby (standbyAfterS <= 0, e.g. Azure Voice Live) use a
-    // Clubhouse-side inactivity end reusing VOICE_STANDBY_END_MINUTES as a cost guard.
-    const inactivityEndMinutes = backend.info.standbyAfterS <= 0 ? VOICE_STANDBY_END_MINUTES : undefined;
-    const meterDeps: VoiceUsageDeps = (!backendOverride || backend.info.id === AZURE_VOICE_LIVE_PROVIDER_ID || pricingMode !== 'per-minute' || inactivityEndMinutes !== undefined)
+    // Every backend ends a call after VOICE_STANDBY_END_MINUTES with no real activity (VoiceQuietActivity), so
+    // steady noise can't hold it open. Provider standby (GPT-Live) is a second, separate quiet end.
+    const quietEnd = { inactivityEndMinutes: usageDeps.inactivityEndMinutes ?? VOICE_STANDBY_END_MINUTES };
+    const meterDeps: VoiceUsageDeps = (!backendOverride || backend.info.id === AZURE_VOICE_LIVE_PROVIDER_ID || pricingMode !== 'per-minute' || backend.info.standbyAfterS <= 0)
       ? {
         ...usageDeps,
         providerId: backend.info.id,
         pricingMode,
         activePerMin: backend.info.activePerMin,
         standbyPerMin: backend.info.standbyPerMin,
-        ...(inactivityEndMinutes !== undefined ? { inactivityEndMinutes } : {}),
+        ...quietEnd,
       }
-      : usageDeps;
+      : { ...usageDeps, ...quietEnd };
     // Billing starts when the session is created, so the meter does too. A call
     // left in standby ends the way Stop does, with its own reason.
     const meter = new VoiceUsageMeter(() => { void stopVoiceSession('idle', session.id); }, meterDeps);
@@ -291,23 +307,23 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
         }
       },
     });
-    // Spoken approvals are fail-closed per backend: only enabled when supportsVoiceApprovals === true (off for Azure).
-    const consent = backend.info.supportsVoiceApprovals === true ? new ConsentArbiter(session) : undefined;
+    // Spoken approvals are fail-closed: an arbiter only when Spoken approvals is on and the backend supports them (never Azure).
+    const consent = spokenApprovals ? new ConsentArbiter(session) : undefined;
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
-      endCall: (id: string, request: string): boolean => endCall.delegated(id, request),
+      endCall: (id: string, request: string): boolean | string => endCall.delegated(id, request),
       call: { callId: session.id, startedAt: callLog.startedAt },
       ...(consent ? { consent, consentDelivery: consent } : {}),
       onPendingUpdates: callLog.setUnspokenUpdates,
     });
-    const current: Active = { providerId: backend.info.id, session, bridge, endCall, consent, meter, callLog, ended: false, release };
+    const current: Active = { providerId: backend.info.id, background, session, bridge, endCall, consent, meter, callLog, ended: false, release };
     active = current;
     session.onEvent(current.callLog.onEvent);
+    // A missing pending list reads as no request out.
+    const quiet = new VoiceQuietActivity(() => meter.noteActivity(), () => (bridge.pending?.length ?? 0) > 0);
     session.onEvent((event) => {
-      if (event.type === 'speech_started' || event.type === 'transcript' || event.type === 'delegation') {
-        meter.noteActivity();
-      }
+      quiet.heard(event);
       if (event.type !== 'mode') return;
       meter.setMode(event.mode);
       // The owner window hears the mode for its overlay; never once the session has ended.
@@ -326,6 +342,8 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       await session.close();
       throw new VoiceServiceError('cancelled', 'Voice ended while it started.');
     }
+    // Fire the one-shot opening greeting once right after attach on a fresh live call.
+    triggerCallGreeting(session, backend.info);
     return { sessionId: session.id, answerSdp: session.answerSdp };
   } finally {
     cancelContext?.();
@@ -360,6 +378,47 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
     current.release();
   }
 }
+
+/** The live 1:1 call's session id, when one could be handed over now. */
+export function handoverableVoiceSessionId(): string | null {
+  const current = active;
+  return current && !current.ended && !current.stopping && !current.endCall.isEnding && !current.session.isClosed ? current.session.id : null;
+}
+
+/**
+ * Turn the live 1:1 call over to a group call (#5189), without hanging up: the
+ * backend session, its media and the voice slot stay up and pass to the
+ * caller. Here the call ends quietly: its bridge, spoken approvals, spoken
+ * hang-up and meter stop, its call log closes with what was said so far, and
+ * no ended event goes out (the renderer keeps its peer connection). Null when
+ * there is no such call, or it is ending.
+ */
+export async function handOverVoiceSession(sessionId: string): Promise<VoiceSessionHandover | null> {
+  const current = active;
+  if (!current || current.session.id !== sessionId || handoverableVoiceSessionId() !== sessionId) return null;
+  const turns = liveTranscriptTurns(sessionId);
+  // Held, not released: the slot goes with the session.
+  current.stopping = true;
+  ended(current, 'group', { silent: true });
+  await current.bridge.stop();
+  if (current.session.isClosed) {
+    // It ended while its bridge stopped: nothing is handed over, the slot is free again, and its
+    // window hears of the end as of any other (the quiet end above told it nothing).
+    current.release();
+    tellEnded(sessionId, 'connection_lost');
+    return null;
+  }
+  notifyVoiceSessionHandedOver(sessionId);
+  return { session: current.session, providerId: current.providerId, turns, background: current.background, release: current.release };
+}
+
+// The group call service reaches the handover through voice-handover.ts, so it never imports this module.
+registerVoiceHandover({
+  handoverableId: handoverableVoiceSessionId,
+  turns: (id) => liveTranscriptTurns(id),
+  providerId: (id) => (active && active.session.id === id ? active.providerId : null),
+  handOver: handOverVoiceSession,
+});
 
 /** After settings are saved: voice ends if its flag, its provider's flag, or the Dispatcher was turned off. */
 export async function onVoiceSettingsChanged(): Promise<void> {

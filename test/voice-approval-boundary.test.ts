@@ -34,10 +34,16 @@ const forbiddenName = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_P
 const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/chat',
   'src/shared/voice',
+  // Group calls (#5189): the flag name, limits and the renderer's snapshot shapes. Constants and types only.
+  'src/shared/voice-group',
   // The phone broker's wire contract (types, limits and fixed refusals).
   'src/shared/voice-broker',
+  // Group calls' remote legs (#5189): the paired-call caller's result and event types. Types only.
+  'src/shared/voice-remote',
   // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.
   'src/shared/voice-call-log',
+  // Voice left Experimental for v1.0 (on unless saved false): one pure function over the saved flags.
+  'src/shared/graduated-flags',
   'src/main/services/log-service',
   'src/main/services/experimental-settings',
   'src/main/util/shell',
@@ -51,6 +57,8 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/main/services/dispatcher/dispatcher-service',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
+  // Read-only lines and card ids for what waits on the person (#5206, #5207).
+  'src/main/services/person-asks',
   // callLogPage only: the memory page a call's log is kept on, named in the transcript header.
   'src/main/services/dispatcher/dispatcher-memory-calls',
 ]);
@@ -58,6 +66,7 @@ const PORT_ONLY = new Set([
   'src/main/services/dispatcher/dispatcher-memory-calls',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
+  'src/main/services/person-asks',
   'src/main/services/agent-runtime',
   'src/main/services/agent-runtime/chat-event-bus',
   'src/main/services/dispatcher/dispatcher-service',
@@ -76,13 +85,20 @@ const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: str
     imports: ['crypto', './dispatcher-port', './voice-call-log'],
     forbiddenNames: ['ConsentArbiter', 'onEvent', 'addVoiceNote'],
   },
+  // A paired call's spoken notices: words from the port, and no ears or answers.
+  [`${VOICE_DIR}/tap-notices.ts`]: {
+    imports: ['./backend', './dispatcher-port'],
+    forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'onEvent', 'classifyConsent'],
+  },
   [VOICE_CONSENT_ARBITER]: {
     imports: ['../log-service', './backend', '../voice-approval-gate'],
     forbiddenNames: ['writeVoiceCallContext', 'requestVoiceCallContext', 'voiceContextBlock'],
   },
   [`${VOICE_DIR}/voice-end-call.ts`]: {
     // '../log-service': constant outcome/reason metadata only, never transcript words.
-    imports: ['../log-service', './backend'],
+    // './voice-delegation': re-exports END_CALL_INSTRUCTION, text only (#5375); it imports nothing
+    // (scanned in azure-voice-backend-boundary.test.ts).
+    imports: ['../log-service', './backend', './voice-delegation'],
     forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'getAgentRuntime'],
   },
 };
@@ -186,7 +202,8 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
     'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'COMPANION_PHRASES', 'PURE_NO_MAX_WORDS', 'isPureNo',
     'AFFIRMATIVE_PHRASES', 'FILLER_WORDS', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
-  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
+  'src/main/services/person-asks.ts': ['CLAUDE_EDIT_TOOLS', 'PersonAsk', 'SPOKEN_DETAIL_MAX', 'agentLabel', 'agentRoots', 'listPersonAsks', 'onPersonAsksChanged', 'spokenDetail'],
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'PersonWaitingItem', 'PersonWaitingOptions', 'PersonWaitingSnapshot', 'personWaitingCount'],
   // Start, renegotiate, hang up and the ends: no export answers anything.
   [BROKER]: [
@@ -197,11 +214,19 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
 
 /** Every member of the broker's API, the whole surface the Annex server wires. */
 const BROKER_MEMBERS = [
-  'availability', 'dispose', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+  // groupDelegation (#5189 ruling 6): the hosting computer's yes/no on one of this group leg's own delegations.
+  // It only gates whether that delegation goes on to this computer's Dispatcher; it answers no approval and no
+  // Needs-you item.
+  // groupRelay (#5640 phase 3): the hosting computer hands this group leg the other Dispatcher's finished words as
+  // fenced background. It answers nothing and can't approve anything.
+  // groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl (voice-group-v1 §6): the owner phone's own
+  // group call (list hosts, ask to add one, add it, read it, and mute/address/end its legs). None answers an
+  // approval, a permission or a Needs-you item.
+  'availability', 'dispose', 'groupAdd', 'groupControl', 'groupDelegation', 'groupHosts', 'groupPrepareAdd', 'groupRelay', 'groupSnapshot', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
+const PORT_MEMBERS = ['addVoiceNote', 'available', 'chatAgentId', 'displayName', 'listAsks', 'onAsksChanged', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },

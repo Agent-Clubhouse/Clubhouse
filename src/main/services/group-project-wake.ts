@@ -11,12 +11,24 @@ import { getAgentRuntime } from './agent-runtime';
 import { releaseWake, reserveWake, wakeBudgetAvailable } from './group-project-notification-store';
 import { appLog } from './log-service';
 import type { GroupProject } from '../../shared/group-project-types';
-import type { RoutedMessagePart } from '../../shared/chat';
+import { isChatNonAdmissionError, type RoutedMessagePart } from '../../shared/chat';
 
 /** Why a group wake held its notice: safe to log, never message content. */
 export type GroupWakeHold =
   | 'group_missing' | 'grant_off' | 'policy_hold' | 'not_member' | 'group_changed' | 'check_failed'
   | 'runtime_running' | 'another_start' | 'no_resumable_session' | 'wake_budget' | 'not_delivered';
+
+/** Classified wake result so the delivery ledger distinguishes pre-write refusal from ambiguous failure. */
+export interface GroupWakeOutcome {
+  delivered: boolean;
+  outcome: 'delivered' | 'pre_write_refused' | 'ambiguous';
+  reason?: GroupWakeHold;
+}
+
+export interface GroupWakeOptions {
+  attemptId?: string;
+  allPostIds?: string[];
+}
 
 const WAKE_REFUSED = 'The group project wake was refused before the agent could be woken: its membership, wake or deliver grant, or wake policy changed, or another start is running. The notice stays unread.';
 const INPUT_REFUSED = 'The group project wake was refused before its first input: its membership, wake or deliver grant, or wake policy changed, or another start is running. The notice stays unread.';
@@ -38,11 +50,38 @@ const INPUT_REFUSED = 'The group project wake was refused before its first input
  * nothing here retries: only a later direct post tries again.
  */
 export async function wakeForGroupPost(group: string, agent: string, name: string, text: string, routed: RoutedMessagePart[], senders: Array<string | undefined>, messageIds: string[] = []): Promise<boolean> {
+  return (await wakeForGroupPostWithOutcome(group, agent, name, text, routed, senders, messageIds)).delivered;
+}
+
+export async function wakeForGroupPostWithOutcome(
+  group: string,
+  agent: string,
+  name: string,
+  text: string,
+  routed: RoutedMessagePart[],
+  senders: Array<string | undefined>,
+  messageIds: string[] = [],
+  options?: GroupWakeOptions,
+): Promise<GroupWakeOutcome> {
   // Correlation for the stages below: ids only, never the notice text.
-  const trace = { groupProjectId: group, agentId: agent, wakeId: `gpw_${randomUUID().slice(0, 8)}`, postIds: messageIds.slice(0, 20) };
+  const traceIds = options?.allPostIds?.length ? options.allPostIds : messageIds;
+  const trace = {
+    groupProjectId: group,
+    agentId: agent,
+    wakeId: `gpw_${randomUUID().slice(0, 8)}`,
+    ...(options?.attemptId ? { attemptId: options.attemptId } : {}),
+    postIds: traceIds.slice(0, 20),
+  };
   const stage = (step: string, extra: Record<string, unknown> = {}) =>
     appLog('core:group-project', 'info', `Group wake: ${step}`, { meta: { ...trace, stage: step, ...extra } });
-  const held = (reason: GroupWakeHold, extra: Record<string, unknown> = {}) => { stage('held', { reason, ...extra }); return false; };
+  const held = (
+    reason: GroupWakeHold,
+    outcome: 'pre_write_refused' | 'ambiguous',
+    extra: Record<string, unknown> = {},
+  ): GroupWakeOutcome => {
+    stage('held', { reason, ...extra });
+    return { delivered: false, outcome, reason };
+  };
 
   const policyRefusal = (gp: GroupProject): GroupWakeHold | undefined =>
     !groupProjectMay(gp, 'deliver') || !groupProjectMay(gp, 'wake') ? 'grant_off'
@@ -87,17 +126,20 @@ export async function wakeForGroupPost(group: string, agent: string, name: strin
   try {
     stage('post_accepted');
     const before = (await recheck()) ?? admitNow();
-    if (before) return held(before);
+    if (before) return held(before, 'pre_write_refused');
     const durable = await findDurableAgentConfig(agent);
     // A missing session must not turn a direct notice into a fresh task.
-    if (!durable?.agentConfig.lastSessionId) return held('no_resumable_session');
+    if (!durable?.agentConfig.lastSessionId) return held('no_resumable_session', 'pre_write_refused');
     const reservedAt = Date.now();
-    if (!(await reserveWake(agent, reservedAt))) return held('wake_budget');
+    if (!(await reserveWake(agent, reservedAt))) return held('wake_budget', 'pre_write_refused');
     stage('wake_admitted');
 
-    let refusedAt: { reason: GroupWakeHold; stage: string } | undefined;
-    let inputChecked = false;
-    const refuse = (reason: GroupWakeHold, at: string) => { refusedAt ??= { reason, stage: at }; };
+    let refusedAt: { reason: GroupWakeHold; stage: string; beforeFirstInput: boolean } | undefined;
+    let inputChecks = 0;
+    let nonAdmissionError = false;
+    const refuse = (reason: GroupWakeHold, at: string, beforeFirstInput: boolean) => {
+      refusedAt ??= { reason, stage: at, beforeFirstInput };
+    };
     let delivered = false;
     try {
       const result = await wakeWiredAgent({
@@ -108,18 +150,21 @@ export async function wakeForGroupPost(group: string, agent: string, name: strin
         },
         // Synchronous admission closes the race with an independently started turn.
         admission: (_location, context) => {
-          if (context?.stage === 'input' && !inputChecked) {
-            inputChecked = true;
-            const runtime = getAgentRuntime(agent);
-            if (runtime?.isRunning() && context.ownsRuntime(runtime)) stage('provider_opened');
+          if (context?.stage === 'input') {
+            inputChecks++;
+            if (inputChecks === 1) {
+              const runtime = getAgentRuntime(agent);
+              if (runtime?.isRunning() && context.ownsRuntime(runtime)) stage('provider_opened');
+            }
           }
           const reason = admitNow(context);
-          if (reason) refuse(reason, context?.stage ?? 'wake');
+          const beforeFirstInput = context?.stage !== 'input' || inputChecks <= 1;
+          if (reason) refuse(reason, context?.stage ?? 'wake', beforeFirstInput);
           return !reason;
         },
         authorize: async () => {
           const reason = (await recheck()) ?? admitNow();
-          if (reason) { refuse(reason, 'authorize'); throw new Error('Group project wake permission or membership changed.'); }
+          if (reason) { refuse(reason, 'authorize', true); throw new Error('Group project wake permission or membership changed.'); }
         },
         refusal: { wake: WAKE_REFUSED, input: INPUT_REFUSED },
       });
@@ -129,17 +174,26 @@ export async function wakeForGroupPost(group: string, agent: string, name: strin
           return false;
         }
       })());
-    } catch {
+    } catch (err) {
       // telemetry-exempt: a thrown refusal holds the notice like a returned one; the hold is logged below.
+      if (isChatNonAdmissionError(err, options?.attemptId)) nonAdmissionError = true;
       delivered = false;
     }
-    if (delivered) { stage('first_input_accepted'); return true; }
+    if (delivered) { stage('first_input_accepted'); return { delivered: true, outcome: 'delivered' }; }
     if (refusedAt) {
       // Refused by its own admission before any input reached the agent: the attempt did not use the wake.
-      const refunded = await releaseWake(agent, reservedAt).catch(() => false);
-      return held(refusedAt.reason, { refusedAt: refusedAt.stage, refunded });
+      const refunded = refusedAt.beforeFirstInput ? await releaseWake(agent, reservedAt).catch(() => false) : false;
+      return held(
+        refusedAt.reason,
+        refusedAt.beforeFirstInput ? 'pre_write_refused' : 'ambiguous',
+        { refusedAt: refusedAt.stage, refunded },
+      );
     }
-    return held('not_delivered', { refunded: false });
+    if (nonAdmissionError) {
+      const refunded = await releaseWake(agent, reservedAt).catch(() => false);
+      return held('not_delivered', 'pre_write_refused', { refunded });
+    }
+    return held('not_delivered', 'ambiguous', { refunded: false });
   } finally {
     offChange();
   }

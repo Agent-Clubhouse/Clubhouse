@@ -1,11 +1,11 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { copyGitFixture, prepareGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 import { randomUUID } from 'crypto';
-import { transitionHandoff } from '../../shared/handoffs';
+import { transitionHandoff, type HandoffManifestSummary } from '../../shared/handoffs';
 import { setOrchestrationEnabled, _resetOrchestrationGateForTesting } from './clubhouse-mcp/orchestration-gate';
 const state = vi.hoisted(() => ({
   dir: '', sender: '', receiver: '', asleep: true, wake: vi.fn(), onLocate: () => {}, targetMode: 'allow', wakeMode: 'allow', messageMode: 'allow', dispatcherConnected: true, disabledTools: [] as string[], enabledTools: ['wake_agent'] as string[] | undefined, savedDirection: true, bindingEnabled: ['wake_agent'] as string[] | undefined, bindingDisabled: [] as string[], grantEpoch: 0, configGeneration: 0, policyRevision: 0, onGrants: (_id: string) => {}, machine: Array(16).fill('ab').join(':'), peer: Array(16).fill('cd').join(':'),
@@ -54,7 +54,37 @@ import { prepareCallerHandoff, _resetHandoffPreparationsForTesting } from './han
 // a remote. A local shared commit identifies the destination even without one. The seed is built once per file.
 const seed = { files: { 'work.txt': 'base', '.gitignore': '.clubhouse/\n' }, message: 'Base' };
 const TEMPLATE_BUILD_BUDGET_MS = 60_000;
-beforeAll(async () => { await prepareGitFixture(seed); }, TEMPLATE_BUILD_BUDGET_MS);
+// Preparing the standard sender (a snapshot and a bundle, about forty Git processes) takes about four seconds on
+// hosted Windows and nearly every case below starts from the same bytes, so the real preparation runs once here and
+// each case that only needs a prepared handoff gets its own copy of the result (standardPrepared). Two cases keep
+// preparing for themselves: the one named for it, and the one whose sender differs.
+type PreparedTemplate = { dir: string; entries: string[]; summary: HandoffManifestSummary };
+let preparedTemplate: PreparedTemplate | undefined;
+beforeAll(async () => {
+  await prepareGitFixture(seed);
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-live-host-template-')));
+  try {
+    state.dir = dir; state.sender = path.join(dir, 'source'); state.receiver = path.join(dir, 'destination');
+    const config = path.join(dir, 'empty-config'); fs.writeFileSync(config, ''); vi.stubEnv('GIT_CONFIG_GLOBAL', config); vi.stubEnv('GIT_CONFIG_SYSTEM', config); vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
+    await copyGitFixture(state.sender, seed);
+    fs.writeFileSync(path.join(state.sender, 'work.txt'), 'final bytes');
+    const built = await prepareCallerHandoff('sender', 'worktree');
+    // Everything the preparation wrote outside the two repositories: its catalog and the prepared snapshot.
+    preparedTemplate = { dir, entries: fs.readdirSync(dir).filter((name) => !['source', 'destination', 'empty-config'].includes(name)), summary: built.summary };
+  } catch (error) { removeTestTempDirSync(dir); throw error; } finally { vi.unstubAllEnvs(); _resetHandoffPreparationsForTesting(); }
+}, TEMPLATE_BUILD_BUDGET_MS);
+afterAll(() => { if (preparedTemplate) removeTestTempDirSync(preparedTemplate.dir); preparedTemplate = undefined; });
+/**
+ * The result of prepareCallerHandoff('sender', 'worktree') for this case's standard sender, from its own copy of the template's files.
+ * A preparation expires 15 minutes after it was made; the whole file runs in a fraction of that.
+ */
+function standardPrepared(): { summary: HandoffManifestSummary } {
+  const template = preparedTemplate!;
+  expect(template.entries).toContain('handoff-data');
+  for (const name of template.entries) fs.cpSync(path.join(template.dir, name), path.join(state.dir, name), { recursive: true, force: false, errorOnExist: true });
+  _resetHandoffPreparationsForTesting(); // the catalog is read from this case's copy
+  return { summary: template.summary };
+}
 beforeEach(async () => {
   state.dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-live-host-'))); state.sender = path.join(state.dir, 'source'); state.receiver = path.join(state.dir, 'destination'); state.asleep = true;
   const config = path.join(state.dir, 'empty-config'); fs.writeFileSync(config, ''); vi.stubEnv('GIT_CONFIG_GLOBAL', config); vi.stubEnv('GIT_CONFIG_SYSTEM', config); vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
@@ -88,14 +118,14 @@ it('binds a real preparation, accepts locally and automatically wakes the sleepi
   }, { timeout: 15_000 }); // Cleanup of the prepared and received folders trails the apply; the default 1s missed it on Windows.
 }, 30_000);
 it('lets the addressed Dispatcher select the agent in a matching registered project', async () => {
-  const prepared = await prepareCallerHandoff('sender', 'worktree'); const host = handoffHost(); await host.ready;
+  const prepared = standardPrepared(); const host = handoffHost(); await host.ready;
   const offered = await host.coordinator.offer({ to: { machine: state.machine, via: 'dispatcher' }, task: { title: 'Continue', brief: 'Finish' }, mode: 'worktree', manifest: prepared.summary }, localHandoffAgent('sender'));
   expect(await defaultHandoffReceivingAgent('dispatcher', offered.id)).toEqual(localHandoffAgent('receiver'));
   expect(state.wake).not.toHaveBeenCalled();
 }, 30_000);
 
 async function dispatched() {
-  const prepared = await prepareCallerHandoff('sender', 'worktree'); const host = handoffHost(); await host.ready;
+  const prepared = standardPrepared(); const host = handoffHost(); await host.ready;
   const offered = await host.coordinator.offer({ to: { machine: state.machine, via: 'dispatcher' }, task: { title: 'Continue', brief: 'Private sender brief' }, mode: 'worktree', manifest: prepared.summary }, localHandoffAgent('sender'));
   return { host, offered, accept: () => host.coordinator.respond(offered.id, localHandoffAgent('dispatcher'), true, localHandoffAgent('receiver')) };
 }
@@ -179,7 +209,7 @@ it.each(['message-switch', 'wake-switch', 'target-grant'])('rejects %s revoked d
 // fixture is controlled. Revoke-and-restore must invalidate the old lease.
 it.each(['grant-generation', 'agent-policy-generation', 'orchestration-off', 'orchestration-off-restored', 'cross-project-off-restored', 'grant-revoked'])('P6 host %s changed during a real stat prevents descriptor read', async (reason) => {
   setOrchestrationEnabled('sender', true, { crossProject: true });
-  const prepared = await prepareCallerHandoff('sender', 'worktree');
+  const prepared = standardPrepared();
   const host = handoffHost(); await host.ready;
   const offered = await host.coordinator.offer({ to: { machine: state.peer, agentId: 'remote' }, task: { title: 'Continue', brief: 'Finish' }, mode: 'worktree', manifest: prepared.summary }, localHandoffAgent('sender'));
   const receiver = { machine: state.peer, agentId: 'remote' };
@@ -295,7 +325,7 @@ it('P6 accepted handoff synchronizes during a real manifest stat, transfers a se
 
 
 it.each(['unchanged', 'metadata', 'unrelated_agent', 'other_target', 'membership', 'permissions', 'membership_restored', 'permissions_restored', 'tool_grants', 'tool_grants_restored'] as const)('P6 binding authority %s during a real descriptor stat', async (change) => {
-  const prepared = await prepareCallerHandoff('sender', 'worktree');
+  const prepared = standardPrepared();
   const host = handoffHost(); await host.ready;
   const receiver = { machine: state.peer, agentId: 'remote' };
   const targetId = `remote@${state.peer}`;

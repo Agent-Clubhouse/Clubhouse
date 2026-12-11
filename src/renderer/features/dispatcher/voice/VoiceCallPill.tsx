@@ -5,7 +5,9 @@
  * colour, the call's status and time, mute, hang-up and expand.
  *
  * Waiting requests only show as a count ("1 waiting"): nothing here answers
- * one. Expand brings back the call screen, where the cards are.
+ * one. Expand brings back the call screen, where the cards are. The avatar
+ * has no ring for them (#5678): the call screen shows none, so the words
+ * carry that state in both places.
  *
  * The avatar sits in the compact cosmic call indicator (#5173), which shows
  * the muted mic at this size too and slows to its Reduce Motion cadence.
@@ -17,12 +19,12 @@ import { dispatcherAgentDisplayName, useDispatcherAgentId, useDispatcherStore } 
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from './useAudioLevel';
 import { CALL_STATUS_TEXT, VoiceCallTimer, useVoiceCallStatus } from './VoiceCallTimer';
 import { useRemoteVoiceCallStore } from '../voice-remote/remoteVoiceCallStore';
-import { callScreenShowing, useVoiceCallStore, voiceCall, type VoiceCallShellState } from './voiceCallStore';
+import { callScreenShowing, localCallOn, useVoiceCallStore, voiceCall, type VoiceCallShellState } from './voiceCallStore';
 import { CallIndicator } from './indicator/CallIndicator';
 
 /** The pill shows while a call is on (or just ended some other way) and its full screen doesn't. */
 export function pillShowing(s: VoiceCallShellState): boolean {
-  return !callScreenShowing(s) && (s.call.phase !== 'idle' || s.screen === 'ended');
+  return !callScreenShowing(s) && (localCallOn(s) || s.screen === 'ended');
 }
 
 interface Props {
@@ -50,7 +52,7 @@ const button = 'w-8 h-8 flex-shrink-0 rounded-full grid place-items-center focus
 
 export function VoiceCallPill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
   const showing = useVoiceCallStore(pillShowing);
-  const localEnded = useVoiceCallStore((s) => s.call.phase === 'idle' && s.screen === 'ended');
+  const localEnded = useVoiceCallStore((s) => !localCallOn(s) && s.screen === 'ended');
   const remoteLive = useRemoteVoiceCallStore((s) => s.call.phase !== 'idle');
   // Show at most one pill: a live remote call always wins over an ended local pill.
   if (!showing || (localEnded && remoteLive)) return null;
@@ -66,7 +68,9 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
   const agentId = useDispatcherAgentId();
   const agent = useAgentStore((s) => (agentId ? s.agents[agentId] : undefined)) ?? null;
   const dispatcher = useDispatcherStore((s) => s.state);
-  const name = agent ? dispatcherAgentDisplayName(agent.id, agent.name, dispatcher) : dispatcher?.config?.name || 'Dispatcher';
+  const grouped = useVoiceCallStore((s) => s.grouped);
+  const dispatcherName = agent ? dispatcherAgentDisplayName(agent.id, agent.name, dispatcher) : dispatcher?.config?.name || 'Dispatcher';
+  const name = grouped ? 'Group call' : dispatcherName;
   const color = getAgentColorHex(agent?.color);
 
   const systemReduce = usePrefersReducedMotion();
@@ -90,7 +94,7 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
   return (
     <div
       role="region"
-      aria-label={`Voice call with ${name}`}
+      aria-label={grouped ? name : `Voice call with ${name}`}
       className="fixed bottom-4 right-4 z-30 flex items-center gap-2.5 pl-2 pr-2 py-2 rounded-full border border-surface-1 bg-ctp-mantle shadow-md max-w-[min(420px,calc(100vw-2rem))]"
       data-testid="voice-call-pill"
       data-status={status}
@@ -105,7 +109,7 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
         // The pill already announces the call's status and the mute; the indicator's own region would say it twice.
         aria-hidden="true"
       >
-        <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && !ended} reducedMotion={reduce} approvalPending={!ended && pending > 0} getLevel={() => level.current} />
+        <CallIndicator agent={agent} name={dispatcherName} status={status} speaking={speaking} muted={muted && !ended} reducedMotion={reduce} getLevel={() => level.current} />
       </div>
 
       <div className="min-w-0 flex flex-col">

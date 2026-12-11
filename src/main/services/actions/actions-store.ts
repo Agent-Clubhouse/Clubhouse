@@ -74,9 +74,19 @@ export function sanitizeActions(raw: unknown): Action[] {
       ...(typeof item.runsUsed === 'number' && Number.isSafeInteger(item.runsUsed) && item.runsUsed >= 0 && { runsUsed: item.runsUsed }),
       ...(typeof item.offReason === 'string' && { offReason: item.offReason }),
       ...(typeof item.problem === 'string' && { problem: item.problem }),
+      ...(item.subscription === true && { subscription: true as const }),
       createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
       updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
     });
+  }
+  return out;
+}
+
+/** Start times per action id. */
+function sanitizeStarts(raw: Record<string, unknown>): Record<string, number[]> {
+  const out: Record<string, number[]> = {};
+  for (const [id, times] of Object.entries(raw)) {
+    if (Array.isArray(times)) out[id] = times.filter((at): at is number => typeof at === 'number' && Number.isFinite(at) && at >= 0);
   }
   return out;
 }
@@ -99,12 +109,8 @@ function sanitizeState(raw: unknown): EngineState {
   if (isObject(raw.nextAt)) {
     for (const [id, at] of Object.entries(raw.nextAt)) if (typeof at === 'number' && Number.isFinite(at)) state.nextAt[id] = at;
   }
-  if (isObject(raw.throttleStarts)) {
-    state.throttleStarts = {};
-    for (const [id, times] of Object.entries(raw.throttleStarts)) {
-      if (Array.isArray(times)) state.throttleStarts[id] = times.filter((at): at is number => typeof at === 'number' && Number.isFinite(at) && at >= 0);
-    }
-  }
+  if (isObject(raw.throttleStarts)) state.throttleStarts = sanitizeStarts(raw.throttleStarts);
+  if (isObject(raw.hourlyStarts)) state.hourlyStarts = sanitizeStarts(raw.hourlyStarts);
   if (Array.isArray(raw.waits)) {
     for (const w of raw.waits) {
       if (!isObject(w) || typeof w.actionId !== 'string' || typeof w.dueAt !== 'number' || typeof w.startedAt !== 'number') continue;
@@ -176,8 +182,8 @@ export async function purgeStoredGroupProjectActions(groupProjectId: string): Pr
   await actionsStore.update((file) => {
     const removed = new Set(file.actions.filter((action) => action.owner.kind === 'group_project' && action.owner.groupProjectId === groupProjectId).map((action) => action.id));
     if (!removed.size) return file;
-    const state = { ...file.state, nextAt: { ...file.state.nextAt }, waits: file.state.waits.filter((wait) => !removed.has(wait.actionId)), lastFiredDate: { ...file.state.lastFiredDate }, throttleStarts: { ...file.state.throttleStarts }, idleFiredAt: { ...file.state.idleFiredAt } };
-    for (const id of removed) { delete state.nextAt[id]; delete state.lastFiredDate[id]; delete state.throttleStarts[id]; delete state.idleFiredAt[id]; }
+    const state = { ...file.state, nextAt: { ...file.state.nextAt }, waits: file.state.waits.filter((wait) => !removed.has(wait.actionId)), lastFiredDate: { ...file.state.lastFiredDate }, throttleStarts: { ...file.state.throttleStarts }, hourlyStarts: { ...file.state.hourlyStarts }, idleFiredAt: { ...file.state.idleFiredAt } };
+    for (const id of removed) { delete state.nextAt[id]; delete state.lastFiredDate[id]; delete state.throttleStarts[id]; delete state.hourlyStarts[id]; delete state.idleFiredAt[id]; }
     return { ...file, actions: file.actions.filter((action) => !removed.has(action.id)), state };
   });
   await historyStore.update((file) => ({ ...file, runs: Object.fromEntries(Object.entries(file.runs).flatMap(([id, runs]) => {

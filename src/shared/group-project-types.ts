@@ -247,6 +247,8 @@ export interface GroupProjectChange {
   groupProjectId: string;
   seq: number;
   part: GroupProjectChangePart;
+  /** On `board` post commits: the posted message's canonical id, so delivery can look up by id rather than seq alone. */
+  messageId?: string;
   /** Confirmed explicit removals/new exclusions, never inferred from a missing roster row. */
   departed?: string[];
   /** True when a replica adopted a new board incarnation after the host cleared the board. */

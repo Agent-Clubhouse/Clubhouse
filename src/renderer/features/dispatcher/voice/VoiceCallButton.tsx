@@ -1,6 +1,6 @@
 import { useDispatcherAgentId } from '../dispatcherStore';
 import { useRemoteVoiceCallStore } from '../voice-remote/remoteVoiceCallStore';
-import { useVoiceAvailable, useVoiceCallStore, voiceCall } from './voiceCallStore';
+import { localCallOn, useVoiceAvailable, useVoiceCallStore, voiceCall } from './voiceCallStore';
 
 /** A phone receiver, on the chat icons' 24px grid. */
 function PhoneIcon() {
@@ -25,9 +25,10 @@ export function VoiceCallButton({ agentId }: { agentId: string }) {
   const available = useVoiceAvailable();
   const dispatcherAgentId = useDispatcherAgentId();
   const phase = useVoiceCallStore((s) => s.call.phase);
+  const on = useVoiceCallStore(localCallOn);
   const remoteLive = useRemoteVoiceCallStore((s) => s.call.phase !== 'idle');
   if (!available || !agentId || agentId !== dispatcherAgentId) return null;
-  const idle = phase === 'idle';
+  const idle = !on;
   const busyElsewhere = idle && remoteLive;
   const label = idle ? 'Start voice call' : 'Show voice call';
   return (

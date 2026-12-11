@@ -504,7 +504,14 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
   it('keeps Validate wired to unit-pool and every heavy Windows suite', () => {
     const unitJob = workflowJob('unit-and-component');
     expect(unitJob).toContain('--config vitest.windows-unit.config.ts --mode unit-pool');
-    expect(unitJob).toContain('--shard=${{ matrix.shard }}/2');
+    expect(unitJob).toContain("--shard=${{ matrix.shard }}/${{ matrix.os == 'ubuntu-latest' && 4 || 2 }}");
+    expect(unitJob).toContain('shard: [1, 2, 3, 4]');
+    for (const os of ['windows-latest', 'macos-latest']) {
+      for (const shard of [3, 4]) {
+        expect(unitJob).toContain(`- { os: ${os}, shard: ${shard} }`);
+      }
+    }
+    expect(unitJob).not.toContain('{ os: ubuntu-latest, shard:');
 
     const heavyJob = workflowJob('unit-heavy-windows');
     const matrix = /\n\s+suite: \[([^\]]*)\]/.exec(heavyJob)?.[1];

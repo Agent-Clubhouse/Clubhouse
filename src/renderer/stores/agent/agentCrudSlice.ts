@@ -69,8 +69,27 @@ export function replaceCreatingPlaceholder(state: AgentState, projectId: string,
 export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCrudSlice {
   /** Projects whose live agents this window has already read. */
   const reconciledProjects = new Set<string>();
-  return {
+  /** Projects whose rows this window has had: a reload of one isn't "loading". */
+  const listedProjects = new Set<string>();
+  const doneLoading = (s: Pick<AgentCrudSlice, 'loadingAgentLists'>, projectId: string) => {
+    const { [projectId]: _done, ...loadingAgentLists } = s.loadingAgentLists;
+    return { loadingAgentLists };
+  };
+  /** Each project's first load, for `whenDurableAgentsLoaded`. */
+  const firstLoads = new Map<string, { loaded: Promise<void>; settle: () => void }>();
+  const firstLoadOf = (projectId: string) => {
+    let entry = firstLoads.get(projectId);
+    if (!entry) {
+      let settle!: () => void;
+      const loaded = new Promise<void>((resolve) => { settle = resolve; });
+      entry = { loaded, settle };
+      firstLoads.set(projectId, entry);
+    }
+    return entry;
+  };
+  const slice: AgentCrudSlice = {
     agents: {},
+    loadingAgentLists: {},
     pendingRecovery: null,
 
     removeAgent: (id) => {
@@ -129,12 +148,25 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
       for (const config of allConfigs) {
         if (config.creation?.requestId) set((s) => replaceCreatingPlaceholder(s, projectId, config));
       }
+      const configs = allConfigs.filter((config) => !isDisposedAgent(config) && !config.controllerHelper);
+
+      // Durable agents load as 'sleeping' (below), but their PTY/headless/structured
+      // sessions outlive the renderer window. Ask main which are live before the
+      // rows appear, so a running agent never shows as asleep first (#4460).
+      let runningIds: string[] = [];
+      try {
+        // Spread here, so an answer that isn't a list fails inside the try.
+        runningIds = [...await window.clubhouse.agent.getRunningStatuses(configs.map((config) => config.id))];
+        reconciledProjects.add(projectId);
+      } catch {
+        // Non-fatal — status self-corrects on the next poll tick / hook event.
+      }
+
       const agents = { ...get().agents };
       // Disposed helpers (#2224) and isolated Dispatcher controller helpers (#4749) never appear in regular agent lists, canvas, or command palette.
       for (const config of allConfigs) {
         if ((isDisposedAgent(config) || config.controllerHelper) && agents[config.id]?.kind === 'durable') delete agents[config.id];
       }
-      const configs = allConfigs.filter((config) => !isDisposedAgent(config) && !config.controllerHelper);
 
       for (const config of configs) {
         if (!agents[config.id]) {
@@ -160,40 +192,21 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
         }
       }
 
-      set({ agents });
-
-      // Reconcile status against the main process's live sessions. Durable
-      // agents load as 'sleeping' (above), but their PTY/headless/structured
-      // sessions outlive the renderer window — on a window reopen the freshly
-      // loaded store would otherwise show genuinely-running agents as 'asleep'
-      // until the next poll tick or hook event. Upgrade 'sleeping' → 'running'
-      // for any loaded agent the main process reports as live (mirrors the
-      // remote-agent reconciliation in remoteProjectStore). Upgrade only —
-      // downgrades are left to the stale-status tick and hook events.
-      try {
-        const runningIds: string[] = await window.clubhouse.agent.getRunningStatuses(
-          configs.map((config) => config.id),
-        );
-        if (runningIds.length > 0) {
-          set((s) => {
-            let changed = false;
-            const next = { ...s.agents };
-            for (const id of runningIds) {
-              const agent = next[id];
-              if (agent && agent.status === 'sleeping') {
-                next[id] = { ...agent, status: 'running' };
-                // Running before this window first read the project: found, not started.
-                if (firstLoad) markFoundRunning(next[id]);
-                changed = true;
-              }
-            }
-            return changed ? { agents: next } : s;
-          });
+      // Upgrade 'sleeping' → 'running' for any agent main reports as live
+      // (mirrors the remote-agent reconciliation in remoteProjectStore). Upgrade
+      // only — downgrades are left to the stale-status tick and hook events.
+      for (const id of runningIds) {
+        const agent = agents[id];
+        if (agent && agent.status === 'sleeping') {
+          agents[id] = { ...agent, status: 'running' };
+          // Running before this window first read the project: found, not started.
+          if (firstLoad) markFoundRunning(agents[id]);
         }
-        reconciledProjects.add(projectId);
-      } catch {
-        // Non-fatal — status self-corrects on the next poll tick / hook event.
       }
+
+      // The rows and the end of "loading" arrive together.
+      listedProjects.add(projectId);
+      set((s) => ({ agents, ...doneLoading(s, projectId) }));
 
       // Load icons for agents that have them (in parallel)
       await Promise.all(
@@ -201,6 +214,8 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
           .filter((config) => config.icon && agents[config.id])
           .map((config) => get().loadAgentIcon(agents[config.id])),
       );
+      // What views draw is in; the recovery check below adds nothing to it.
+      firstLoadOf(projectId).settle();
 
       // Check if the backup has more agents — offer recovery if so
       try {
@@ -351,5 +366,22 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
     dismissRecovery: () => {
       set({ pendingRecovery: null });
     },
+
+    whenDurableAgentsLoaded: (projectId, projectPath) => {
+      // The caller that starts a load reports its failure; this one only joins it.
+      if (!firstLoads.has(projectId)) void get().loadDurableAgents(projectId, projectPath).catch(() => {});
+      return firstLoads.get(projectId)?.loaded ?? Promise.resolve();
+    },
   };
+  const load = slice.loadDurableAgents;
+  slice.loadDurableAgents = (projectId, projectPath) => {
+    const { settle } = firstLoadOf(projectId);
+    if (!listedProjects.has(projectId)) set((s) => ({ loadingAgentLists: { ...s.loadingAgentLists, [projectId]: true } }));
+    return load(projectId, projectPath).finally(() => {
+      settle();
+      // A load that failed before it had rows.
+      set((s) => (s.loadingAgentLists[projectId] ? doneLoading(s, projectId) : s));
+    });
+  };
+  return slice;
 }

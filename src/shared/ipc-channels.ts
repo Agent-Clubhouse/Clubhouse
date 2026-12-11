@@ -36,6 +36,7 @@ export const IPC = {
     PREVIEW_CONVERT: 'managed:preview-convert',
     APPLY_SETTINGS: 'managed:apply-settings',
     STATUS: 'managed:status',
+    STATUS_BATCH: 'managed:status-batch',
     IS_WORKING: 'managed:is-working',
     RESTART: 'managed:restart',
     SET_CLUBHOUSE_FEATURES: 'managed:set-clubhouse-features',
@@ -379,6 +380,8 @@ export const IPC = {
     IS_PREVIEW_ELIGIBLE: 'app:is-preview-eligible',
     /** The one-time notice that provider profiles were removed (#2749); null once shown or when there were none. */
     TAKE_REMOVED_PROFILES_NOTICE: 'app:take-removed-profiles-notice',
+    /** Renderer→main: true once after main reloaded this window because its renderer process died (#4507). */
+    TAKE_RENDERER_RECOVERY_NOTICE: 'app:take-renderer-recovery-notice',
     GET_ARCH_INFO: 'app:get-arch-info',
     GET_CLI_INSTALL_STATUS: 'app:get-cli-install-status',
     INSTALL_CLI: 'app:install-cli',
@@ -417,10 +420,6 @@ export const IPC = {
     READ_CLIPBOARD_IMAGE: 'app:read-clipboard-image',
     GET_SOUND_SETTINGS: 'app:get-sound-settings',
     SAVE_SOUND_SETTINGS: 'app:save-sound-settings',
-    LIST_SOUND_PACKS: 'app:list-sound-packs',
-    IMPORT_SOUND_PACK: 'app:import-sound-pack',
-    DELETE_SOUND_PACK: 'app:delete-sound-pack',
-    GET_SOUND_DATA: 'app:get-sound-data',
     GET_SESSION_SETTINGS: 'app:get-session-settings',
     SAVE_SESSION_SETTINGS: 'app:save-session-settings',
     RESTART: 'app:restart',
@@ -660,7 +659,6 @@ export const IPC = {
     RELATIONSHIP_ADMIT: 'annex-client:relationship-admit',
     RELATIONSHIP_SUBMIT: 'annex-client:relationship-submit',
     RELATIONSHIP_STATUS: 'annex-client:relationship-status',
-    SOUND_PACK_IMPORTS: 'annex-client:sound-pack-imports',
     PAIRING_RECOVERY: 'annex-client:pairing-recovery',
     TERMINAL_DROP_CAPTURE: 'annex-client:terminal-drop-capture',
     TERMINAL_DROP_BEGIN: 'annex-client:terminal-drop-begin',
@@ -721,8 +719,6 @@ export const IPC = {
     APP_SAVE_SESSION_SETTINGS: 'annex-client:app-save-session-settings',
     APP_GET_EXPERIMENTAL_SETTINGS: 'annex-client:app-get-experimental-settings',
     APP_GET_USAGE_SUMMARY: 'annex-client:app-get-usage-summary',
-    APP_LIST_SOUND_PACKS: 'annex-client:app-list-sound-packs',
-    APP_DELETE_SOUND_PACK: 'annex-client:app-delete-sound-pack',
     APP_GET_UPDATE_STATUS: 'annex-client:app-get-update-status',
     APP_GET_FEEDBACK_STATUS: 'annex-client:app-get-feedback-status',
     APP_CONNECT_FEEDBACK: 'annex-client:app-connect-feedback',
@@ -948,29 +944,11 @@ export const IPC = {
     AGENT_CARD_CHANGED: 'dispatcher:agent-card-changed',
     /** What its chat shows before the first message (#3048): the agents connected to it. */
     GET_TEACHING: 'dispatcher:get-teaching',
-    /** The network-wide lead (#3351). Resolves with a DispatcherLeadState. */
-    GET_LEAD: 'dispatcher:get-lead',
-    /** Choose the lead: a computer's machine id, or null for peers. A person's action only. Resolves with a DispatcherLeadState. */
-    SET_LEAD: 'dispatcher:set-lead',
-    /** Main → renderer: DispatcherLeadState after any change. */
-    LEAD_CHANGED: 'dispatcher:lead-changed',
     /** The Dispatchers on this person's other computers (#3349). Resolves with a DispatcherPresenceSnapshot. */
     GET_PRESENCE: 'dispatcher:get-presence',
     /** Main → renderer broadcast: DispatcherPresenceSnapshot after a real change. */
     PRESENCE_CHANGED: 'dispatcher:presence-changed',
-    /** Take back (#3353): this computer uses its own Dispatcher chat again. Resolves with a DispatcherLeadState. */
-    TAKE_BACK: 'dispatcher:take-back',
-    /** Follow the lead again after Take back. Resolves with a DispatcherLeadState. */
-    FOLLOW_AGAIN: 'dispatcher:follow-again',
-    /** A message for the lead's chat while its computer is offline (#3353). Resolves with `{ id }`. */
-    QUEUE_FOR_LEAD: 'dispatcher:queue-for-lead',
-    /** Clears the notices for waiting messages (expired, refused) and for news kept on this computer. Resolves with a DispatcherLeadState. */
-    DISMISS_LEAD_NOTICE: 'dispatcher:dismiss-lead-notice',
-    /** A person sends a message held because its computer was removed or paired again. Resolves with a DispatcherLeadState. */
-    SEND_HELD_LEAD_MESSAGE: 'dispatcher:send-held-lead-message',
-    /** A person discards a held message. Resolves with a DispatcherLeadState. */
-    DISCARD_HELD_LEAD_MESSAGE: 'dispatcher:discard-held-lead-message',
-    /** On the lead (#3354): a person's answer to an Ask-first request on another computer. Resolves when that computer took it. */
+    /** A person's answer to an Ask-first request on another computer (#3354). Resolves when that computer took it. */
     ANSWER_REMOTE_APPROVAL: 'dispatcher:answer-remote-approval',
     /** Dispatcher inspector (#3912), read-only and refused unless Dispatcher debug is on: each role's instructions file for every CLI. */
     INSPECT_INSTRUCTIONS: 'dispatcher:inspect-instructions',
@@ -1110,6 +1088,65 @@ export const IPC = {
     AVAILABILITY: 'voice-remote:availability',
     /** Main → the window that owns a call: a RemoteVoiceEventNotice. */
     EVENT: 'voice-remote:event',
+  },
+  /**
+   * Experimental group voice calls (#5189), behind voiceGroupCalls. Only the
+   * window that started a call controls it and hears its snapshots. No channel
+   * takes or returns a key; only media offers come from the renderer.
+   */
+  VOICE_GROUP: {
+    /** Renderer → main: the Dispatchers that can join. Answers GroupCallCandidate[] (empty while off). */
+    CANDIDATES: 'voice-group:candidates',
+    /** Renderer → main: (hostIds). Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>. */
+    PREPARE: 'voice-group:prepare',
+    /** Renderer → main: the person backed out of the confirmation. */
+    CANCEL_PREPARED: 'voice-group:cancel-prepared',
+    /**
+     * Renderer → main: (hostId), before making that host's offer (to start or rejoin). Grants this window's
+     * microphone token and, for a backend that needs one (Azure Voice Live), allocates its per-call data port.
+     * Answers GroupCallResult<GroupCallMediaPrep>.
+     */
+    PREPARE_MEDIA: 'voice-group:prepare-media',
+    /** Renderer → main: (consentId, { [hostId]: media offer }). Answers GroupCallResult<GroupCallStartedView>. */
+    START: 'voice-group:start',
+    /** Renderer → main: (legId, media offer). A fresh session for a paused leg. Answers GroupCallResult<string> (the media answer). */
+    REJOIN: 'voice-group:rejoin',
+    /** Renderer → main: (legId). That participant's playback finished. */
+    PLAYBACK_DRAINED: 'voice-group:playback-drained',
+    /** Renderer → main: stop whoever is speaking. */
+    INTERRUPT: 'voice-group:interrupt',
+    /**
+     * Renderer → main: (legId, keep?). Talk to that participant; it speaks
+     * next. With keep ("Keep asking", #5640 Q7) it answers every exchange
+     * until the person picks again or goes back to auto.
+     */
+    PICK: 'voice-group:pick',
+    /** Renderer → main: back to auto: who answers follows names and topics again (#5640 Q7). */
+    AUTO: 'voice-group:auto',
+    /** Renderer → main: (legId, muted). */
+    MUTE: 'voice-group:mute',
+    /** Renderer → main: (legId). End that participant only. */
+    END_LEG: 'voice-group:end-leg',
+    /** Renderer → main: end the call for everyone. */
+    END_ALL: 'voice-group:end-all',
+    /** Renderer → main: the current GroupCallSnapshot, or null. */
+    GET_SNAPSHOT: 'voice-group:get-snapshot',
+    /** Main → the window that started the call: a GroupCallSnapshot. */
+    SNAPSHOT: 'voice-group:snapshot',
+    /** Renderer → main: who can be added now, and who can't and why. Answers GroupCallHosts. */
+    HOSTS: 'voice-group:hosts',
+    /**
+     * Renderer → main: (hostId). Add one Dispatcher to the live 1:1 call with this computer's Dispatcher, or to the
+     * group call. Lists every destination to confirm. Answers GroupCallResult<GroupCallConsentRequest>.
+     */
+    PREPARE_ADD: 'voice-group:prepare-add',
+    /**
+     * Renderer → main: (consentId, media offer for the new leg). Answers GroupCallResult<GroupCallStartedView>.
+     * A 1:1 call is adopted in place as the `adopted` leg; on a refusal it goes on unchanged.
+     */
+    ADD: 'voice-group:add',
+    /** Renderer → main: (legId). That leg's peer connection failed: it pauses, then leaves after the grace. */
+    LEG_MEDIA_LOST: 'voice-group:leg-media-lost',
   },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',

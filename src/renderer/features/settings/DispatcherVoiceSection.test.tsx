@@ -1,8 +1,7 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { DispatcherVoiceSection, voiceUnavailable } from './DispatcherVoiceSection';
-import { GPT_LIVE_DESCRIPTOR, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
+import { GPT_LIVE_DESCRIPTOR, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, VOICE_SPOKEN_APPROVALS_FLAG, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
 import { browserSampleDeps, startVoiceSample, type VoiceSampleDeps } from './voice-sample';
-import { useUIStore } from '../../stores/uiStore';
 
 const SOURCE = { source: 'env' as const, name: 'OPENAI_API_KEY' };
 const MIC_OK: VoiceMicStatus = { clubhouse: 'none', system: 'granted', platform: 'darwin' };
@@ -50,13 +49,14 @@ function fakeSampleDeps() {
     createPeer: () => {
       calls.createPeer++;
       return {
-        addTransceiver: vi.fn(), close: vi.fn(), set ontrack(_v: unknown) { /* ignored */ },
+        addTrack: vi.fn(), close: vi.fn(), set ontrack(_v: unknown) { /* ignored */ },
         createOffer: async () => ({ type: 'offer', sdp: 'v=0\r\noffer' }),
         setLocalDescription: async () => undefined,
         localDescription: { sdp: 'v=0\r\noffer' },
         setRemoteDescription: async () => undefined,
       } as unknown as RTCPeerConnection;
     },
+    createSilence: () => ({ track: {} as MediaStreamTrack, stream: {} as MediaStream, close: () => undefined }),
     playSample: () => { calls.playSample++; return new Promise((r) => { resolvePlay = r as never; }) as never; },
     stopSample: async (id) => { calls.stopSample.push(id); },
     playRemote: () => undefined,
@@ -192,28 +192,76 @@ describe('DispatcherVoiceSection', () => {
     ]);
   });
 
-  it('when the flag is off, says so and opens Experimental settings', async () => {
-    getSettings.mockResolvedValue(ready({ enabled: false }));
+  /** The saved flags main returns, and what the switches save over them. */
+  function flags(saved: Record<string, boolean>) {
+    const w = window as unknown as { clubhouse: { app: Record<string, unknown> } };
+    const getExperimentalSettings = vi.fn(async () => ({ ...saved }));
+    const saveExperimentalSettings = vi.fn(async (next: Record<string, boolean>) => { Object.assign(saved, next); });
+    w.clubhouse.app = { ...w.clubhouse.app, getExperimentalSettings, saveExperimentalSettings };
+    return { saveExperimentalSettings };
+  }
+
+  it('when voice is off, shows only the Voice switch, and turning it on saves over the saved flags', async () => {
+    const { saveExperimentalSettings } = flags({ goobers: true, [VOICE_DISPATCHER_FLAG]: false });
+    getSettings.mockResolvedValueOnce(ready({ enabled: false })).mockResolvedValue(ready());
     render(<DispatcherVoiceSection name="Navi" />);
-    const why = await screen.findByTestId('voice-unavailable');
-    expect(why).toHaveAttribute('data-reason', 'off');
-    expect(screen.getByTestId('voice-provider-status-gpt-live')).toHaveTextContent('Turned off');
-    expect(why).toHaveTextContent('Turn on Voice with the Dispatcher in Settings > Experimental.');
-    fireEvent.click(within(why).getByRole('button', { name: 'Open' }));
-    expect(useUIStore.getState().settingsSubPage).toBe('experimental');
+    const voice = await screen.findByRole('switch', { name: 'Voice' });
+    expect(voice).not.toBeChecked();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByTestId('voice-list')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test this voice' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Allow calls from paired devices' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Spoken approvals' })).toBeNull();
+    fireEvent.click(voice);
+    await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ goobers: true, [VOICE_DISPATCHER_FLAG]: true }));
+    expect(await screen.findByRole('switch', { name: 'Voice' })).toBeChecked();
+    expect(screen.getByRole('radio')).toBeInTheDocument();
   });
 
-  it('when the flag is off, the provider and voice cannot be changed', async () => {
-    getSettings.mockResolvedValue(ready({ enabled: false }));
+  it('when voice is on, the Voice switch turns it off and nothing else is saved', async () => {
+    const { saveExperimentalSettings } = flags({});
     render(<DispatcherVoiceSection name="Navi" />);
-    await screen.findByTestId('voice-unavailable');
-    expect(screen.getByRole('radio')).toBeDisabled();
-    const pearl = screen.getByRole('option', { name: /^pearl/ });
-    expect(pearl).toHaveAttribute('aria-disabled', 'true');
-    saveChoice.mockClear();
-    fireEvent.click(pearl);
-    fireEvent.keyDown(pearl, { key: 'Enter' });
+    const voice = await screen.findByRole('switch', { name: 'Voice' });
+    expect(voice).toBeChecked();
+    getSettings.mockResolvedValue(ready({ enabled: false }));
+    fireEvent.click(voice);
+    await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ [VOICE_DISPATCHER_FLAG]: false }));
     expect(saveChoice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', {}, false],
+    ['saved false', { [VOICE_REMOTE_CALLS_FLAG]: false }, false],
+    ['saved true', { [VOICE_REMOTE_CALLS_FLAG]: true }, true],
+  ])('Allow calls from paired devices with its flag %s, and saves the change', async (_name, saved, on) => {
+    const { saveExperimentalSettings } = flags({ ...saved });
+    render(<DispatcherVoiceSection name="Navi" />);
+    const remote = await screen.findByRole('switch', { name: 'Allow calls from paired devices' });
+    await waitFor(() => expect(remote).toHaveAttribute('aria-checked', String(on)));
+    fireEvent.click(remote);
+    await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ ...saved, [VOICE_REMOTE_CALLS_FLAG]: !on }));
+  });
+
+  it.each([
+    ['missing (the default)', {}, false],
+    ['saved false', { [VOICE_SPOKEN_APPROVALS_FLAG]: false }, false],
+    ['saved true', { [VOICE_SPOKEN_APPROVALS_FLAG]: true }, true],
+  ])('Spoken approvals with its flag %s, off unless turned on separately, and saves the change', async (_name, saved, on) => {
+    const { saveExperimentalSettings } = flags({ ...saved });
+    render(<DispatcherVoiceSection name="Navi" />);
+    const spoken = await screen.findByRole('switch', { name: 'Spoken approvals' });
+    await waitFor(() => expect(spoken).toHaveAttribute('aria-checked', String(on)));
+    fireEvent.click(spoken);
+    await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ ...saved, [VOICE_SPOKEN_APPROVALS_FLAG]: !on }));
+  });
+
+  it('a switch that fails to save says so and reads back what is saved', async () => {
+    const { saveExperimentalSettings } = flags({});
+    saveExperimentalSettings.mockRejectedValueOnce(new Error('disk full'));
+    render(<DispatcherVoiceSection name="Navi" />);
+    fireEvent.click(await screen.findByRole('switch', { name: 'Allow calls from paired devices' }));
+    expect(await screen.findByTestId('voice-switch-error')).toHaveTextContent("Couldn't save that setting");
+    expect(screen.getByRole('switch', { name: 'Allow calls from paired devices' })).not.toBeChecked();
   });
 
   it('when the key is missing, gives the setup steps and Check again re-reads', async () => {
@@ -283,7 +331,6 @@ describe('DispatcherVoiceSection', () => {
   });
 
   it.each([
-    ['off', ready({ enabled: false })],
     ['no key', ready({}, { key: 'missing' })],
     ['no disclosure', ready({ disclosureAccepted: false })],
   ])('cannot be clicked while voice is unavailable (%s)', async (_n, state) => {
@@ -319,14 +366,15 @@ describe('DispatcherVoiceSection', () => {
     expect(screen.getByRole('button', { name: 'Test this voice' })).not.toBeDisabled();
   });
 
-  it('locks provider radios and voice options when Voice is off and saves nothing', async () => {
+  it('offers no provider or voice choice when Voice is off, only the switch, and saves nothing', async () => {
+    // Since v1.0 the section shows just the intro and the Voice switch while Voice is off,
+    // so there is nothing to choose: provider radios and voice options aren't rendered at all.
     getSettings.mockResolvedValue(ready({ enabled: false }));
     render(<DispatcherVoiceSection name="Navi" />);
-    const group = await screen.findByRole('radiogroup', { name: 'Voice provider' });
-    expect(within(group).getByRole('radio')).toBeDisabled();
-    const pearl = screen.getByRole('option', { name: /^pearl/ });
-    expect(pearl).toHaveAttribute('aria-disabled', 'true');
-    fireEvent.click(pearl);
+    expect(await screen.findByRole('switch', { name: 'Voice' })).not.toBeChecked();
+    expect(screen.queryByRole('radiogroup', { name: 'Voice provider' })).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
     expect(saveChoice).not.toHaveBeenCalled();
   });
 
@@ -382,7 +430,34 @@ describe('DispatcherVoiceSection', () => {
     // Valid custom-subdomain https endpoint saves through IPC.
     fireEvent.change(screen.getByLabelText('Foundry resource endpoint'), { target: { value: 'https://sample-res.cognitiveservices.azure.com' } });
     fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
-    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: 'https://sample-res.cognitiveservices.azure.com' }));
+    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: 'https://sample-res.cognitiveservices.azure.com', tenantId: '' }));
+  });
+
+  it('saves an optional Azure tenant ID, refuses a non-GUID, and names it in the sign-in command', async () => {
+    const tenant = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const azure: VoiceProviderStatus = {
+      id: 'azure-voice-live', label: 'Azure Voice Live', provider: 'Microsoft Azure', pricingMode: 'token', activePerMin: null,
+      keySource: { source: 'entra', command: 'az login' }, key: 'missing', voices: [{ id: 'en-US-AvaNeural' }],
+      defaultVoice: 'en-US-AvaNeural', voice: 'en-US-AvaNeural', azureEndpoint: 'https://sample-res.services.ai.azure.com',
+      azureAuthStatus: 'sign_in_required', needsConfig: false,
+    };
+    const state: VoiceSettingsState = { enabled: true, disclosureAccepted: true, provider: 'azure-voice-live', providers: [azure] };
+    getSettings.mockResolvedValue(state);
+    saveAzureConfig.mockResolvedValue({ ...state, providers: [{ ...azure, azureTenantId: tenant }] });
+    render(<DispatcherVoiceSection name="Navi" />);
+    const input = await screen.findByLabelText('Tenant ID (optional)');
+    expect(screen.getByTestId('voice-unavailable')).toHaveTextContent('Sign in to Azure with az login in your terminal');
+
+    fireEvent.change(input, { target: { value: 'contoso.onmicrosoft.com' } });
+    fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
+    expect(await screen.findByTestId('voice-azure-config-error')).toHaveTextContent(/tenant ID as a GUID/);
+    expect(saveAzureConfig).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: ` ${tenant.toUpperCase()} ` } });
+    fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
+    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: azure.azureEndpoint, tenantId: tenant }));
+    await waitFor(() => expect(screen.getByTestId('voice-unavailable')).toHaveTextContent(`az login --tenant ${tenant}`));
+    expect(input).toHaveValue(tenant);
   });
 
   it('shows distinct Azure CLI not found state vs sign in with az login', async () => {
@@ -470,7 +545,7 @@ it('explains unsupported previews before clicking and never opens a session', as
 
 it('reports refused audio playback and stops the sample', async () => {
   const peer = {
-    addTransceiver: vi.fn(), close: vi.fn(), ontrack: null as null | ((event: RTCTrackEvent) => void),
+    addTrack: vi.fn(), close: vi.fn(), ontrack: null as null | ((event: RTCTrackEvent) => void),
     createOffer: async () => ({ type: 'offer', sdp: 'offer' }),
     setLocalDescription: async () => undefined, localDescription: { sdp: 'offer' },
     setRemoteDescription: async () => undefined,
@@ -478,12 +553,15 @@ it('reports refused audio playback and stops the sample', async () => {
   const audio = document.createElement('audio');
   vi.spyOn(audio, 'play').mockRejectedValue(new Error('autoplay denied'));
   const stopSample = vi.fn(async () => undefined);
+  const silence = { track: {} as MediaStreamTrack, stream: {} as MediaStream, close: vi.fn() };
   const playing = await startVoiceSample({
-    ...browserSampleDeps(audio), createPeer: () => peer as unknown as RTCPeerConnection,
+    ...browserSampleDeps(audio), createPeer: () => peer as unknown as RTCPeerConnection, createSilence: () => silence,
     playSample: async () => ({ ok: true, sampleId: 'test', answerSdp: 'answer', maxMs: 5000 }), stopSample,
   });
   peer.ontrack?.({ streams: [{}] } as unknown as RTCTrackEvent);
   await expect(playing.done).rejects.toThrow("couldn't play audio");
   expect(peer.close).toHaveBeenCalled();
   expect(stopSample).toHaveBeenCalledWith('test');
+  expect(peer.addTrack).toHaveBeenCalledWith(silence.track, silence.stream);
+  expect(silence.close).toHaveBeenCalled();
 });

@@ -24,6 +24,9 @@ import { VOICE_TRANSCRIPT_MAX_TURNS, VOICE_TRANSCRIPT_MAX_TURN_CHARS, type Voice
 
 const NS = 'voice:bridge';
 
+/** Speech starts kept while their words are awaited, and how long one waits before it is taken for sound with no words. */
+const UTTERANCES_MAX = 64;
+
 /** The most transcript text one call keeps; beyond it the rest is noted as cut. */
 export const MAX_CALL_TRANSCRIPT_CHARS = 2_000_000;
 
@@ -178,14 +181,29 @@ export function watchLiveTranscript(callId: string, watcher: LiveTranscriptWatch
   return live.get(callId)?.watch(watcher) ?? (() => undefined);
 }
 
+/** A live call's latest turns now, redacted. Empty for a call that isn't live (or a log that is off). */
+export function liveTranscriptTurns(callId: string): VoiceTranscriptTurn[] {
+  return live.get(callId)?.currentTurns() ?? [];
+}
+
 /**
  * Follows one call's transcript. Feed it the session's events; end() returns
  * the call as text, or null when it was already ended.
  */
 export class CallTranscriptRecorder {
   private readonly turns: VoiceCallTurn[] = [];
-  /** The turn words are being added to. */
-  private last: VoiceCallTurn | null = null;
+  /** The latest turn each speaker's words went into, and the order turns were opened in. */
+  private lastPerson: VoiceCallTurn | null = null;
+  private lastVoice: VoiceCallTurn | null = null;
+  private readonly opened = new WeakMap<VoiceCallTurn, number>();
+  private openedCount = 0;
+  /**
+   * Utterances the backend names: when each began, and the turn its words went
+   * into. The person's words come from transcription after the sound, so they
+   * can land after the reply they prompted; the id places them by when the
+   * person started, and keeps one utterance's deltas in one turn.
+   */
+  private readonly utterances = new Map<string, { began: number; turn: VoiceCallTurn | null }>();
   private readonly startedAt: string;
   private chars = 0;
   private cut = false;
@@ -213,10 +231,14 @@ export class CallTranscriptRecorder {
     if (this.done) return;
     if (event.type === 'speech_started') {
       this.breakNext = true;
+      if (event.utterance !== undefined && !this.utterances.has(event.utterance)) {
+        if (this.utterances.size >= UTTERANCES_MAX) this.utterances.delete(this.utterances.keys().next().value as string);
+        this.utterances.set(event.utterance, { began: deps.now().getTime(), turn: null });
+      }
       return;
     }
     if (event.type !== 'transcript' || typeof event.delta !== 'string' || !event.delta) return;
-    this.add(event.speaker === 'voice' ? 'voice' : 'person', event.delta);
+    this.add(event.speaker === 'voice' ? 'voice' : 'person', event.delta, event.utterance);
     this.journalIfDue();
     this.tellSoon();
   }
@@ -248,6 +270,11 @@ export class CallTranscriptRecorder {
     }
   }
 
+  /** The latest turns, redacted, as a watcher would get them. */
+  currentTurns(): VoiceTranscriptTurn[] {
+    return this.done ? [] : this.latestTurns();
+  }
+
   private latestTurns(): VoiceTranscriptTurn[] {
     const from = Math.max(0, this.turns.length - VOICE_TRANSCRIPT_MAX_TURNS - LIVE_REDACTION_MARGIN);
     const heard = this.turns.slice(from);
@@ -276,7 +303,7 @@ export class CallTranscriptRecorder {
       ...(this.unspokenUpdates ? { unspokenUpdates: this.unspokenUpdates } : {}) };
   }
 
-  private add(speaker: VoiceCallTurn['speaker'], delta: string): void {
+  private add(speaker: VoiceCallTurn['speaker'], delta: string, utterance?: string): void {
     if (this.cut) return;
     if (this.chars + delta.length > MAX_CALL_TRANSCRIPT_CHARS) {
       this.cut = true;
@@ -284,14 +311,49 @@ export class CallTranscriptRecorder {
       return;
     }
     this.chars += delta.length;
-    const last = this.last;
-    const breakHere = this.breakNext && speaker === 'person';
-    if (last && last.speaker === speaker && !breakHere) last.text += delta;
-    else {
-      this.last = { speaker, at: deps.now().toISOString(), text: delta };
-      this.turns.push(this.last);
+    if (speaker === 'voice') {
+      // The voice's words go on in its turn unless the person began speaking after it did.
+      const last = this.lastVoice;
+      if (last && !(this.lastPerson && this.after(this.lastPerson, last))) last.text += delta;
+      else this.open('voice', delta, deps.now().getTime());
+      return;
     }
-    if (speaker === 'person') this.breakNext = false;
+    if (utterance !== undefined) {
+      let known = this.utterances.get(utterance);
+      if (!known) {
+        // No start was seen: it began when its words came.
+        if (this.utterances.size >= UTTERANCES_MAX) this.utterances.delete(this.utterances.keys().next().value as string);
+        known = { began: deps.now().getTime(), turn: null };
+        this.utterances.set(utterance, known);
+      }
+      if (known.turn) known.turn.text += delta;
+      else known.turn = this.open('person', delta, known.began);
+      this.breakNext = false;
+      return;
+    }
+    // A backend that doesn't name utterances: by arrival, a new turn at each start of speech or after a reply.
+    const last = this.lastPerson;
+    if (last && !this.breakNext && !(this.lastVoice && this.after(this.lastVoice, last))) last.text += delta;
+    else this.open('person', delta, deps.now().getTime());
+    this.breakNext = false;
+  }
+
+  /** Whether a began after b: later, or at the same time and opened later. */
+  private after(a: VoiceCallTurn, b: VoiceCallTurn): boolean {
+    return a.at > b.at || (a.at === b.at && (this.opened.get(a) ?? 0) > (this.opened.get(b) ?? 0));
+  }
+
+  /** A new turn, placed by when the utterance began. */
+  private open(speaker: VoiceCallTurn['speaker'], delta: string, began: number): VoiceCallTurn {
+    const turn: VoiceCallTurn = { speaker, at: new Date(began).toISOString(), text: delta };
+    this.opened.set(turn, ++this.openedCount);
+    let index = this.turns.length;
+    while (index > 0 && (this.turns.slice(index - 1, index)[0]?.at ?? '') > turn.at) index--;
+    this.turns.splice(index, 0, turn);
+    if (speaker === 'person') {
+      if (!this.lastPerson || this.after(turn, this.lastPerson)) this.lastPerson = turn;
+    } else this.lastVoice = turn;
+    return turn;
   }
 
   end(reason: string): VoiceCallLog | null {

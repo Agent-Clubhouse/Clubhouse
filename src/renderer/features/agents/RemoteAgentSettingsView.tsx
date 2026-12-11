@@ -126,7 +126,8 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const pendingLeave = useAgentSettingsPages((state) => state.pendingLeave);
   const setPendingLeave = useAgentSettingsPages((state) => state.setPendingLeave);
   useLayoutEffect(() => { setDirtyPages([...(dirty || providerDirty || managedDirty ? ['settings' as const] : []), ...(instructionsDirty ? ['instructions' as const] : []), ...(skillsDirty ? ['skills' as const] : []), ...(mcpDirty ? ['mcp' as const] : []), ...(permissionsDirty ? ['permissions' as const] : [])]); }, [dirty, providerDirty, instructionsDirty, skillsDirty, mcpDirty, permissionsDirty, managedDirty, setDirtyPages]);
-  useEffect(() => () => { setDirtyPages([]); setPendingLeave(null); }, [setDirtyPages, setPendingLeave]);
+  const releaseDirtyPages = useAgentSettingsPages((state) => state.releaseDirtyPages);
+  useEffect(() => () => releaseDirtyPages(), [releaseDirtyPages]);
   const readBack = async () => settingsFrom(await remoteRead<unknown>(satelliteId!, 'agent-settings', agentId!), agentId!, projectId);
   const save = async () => {
     if (!baseline || !satelliteId || !agentId || sharedBusy || !humanCurrent()) return;

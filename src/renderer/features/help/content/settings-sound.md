@@ -1,43 +1,16 @@
 # Sound & Audio
 
-Configure notification sounds with sound packs, per-event controls, and per-project overrides.
+Notifications use your operating system's sound. You can turn that sound off for each kind of event.
 
-## Sound Packs
+Open Settings with `⌘,`, pick **Notifications & alerts**, then scroll to **Sounds**.
 
-A sound pack is a set of audio files for notification events. Types:
+| Switch | The notification it covers |
+|--------|----------------------------|
+| **Agent Finished** | An agent goes idle |
+| **Error** | A tool call fails |
+| **Permission Request** | An agent needs permission |
+| **General Notification** | An agent asks for you |
 
-| Source | Description |
-|--------|-------------|
-| **OS Default** | System notification sounds |
-| **User-created** | Import a folder of audio files from `~/.clubhouse/sounds/` |
-| **Plugin-provided** | Packs contributed by plugins (cannot be deleted) |
+A switch changes only the sound. To stop the notification itself, use the event switches on the same page.
 
-Supported formats: `.mp3`, `.wav`, `.ogg`
-
-## Per-Event Controls
-
-Four sound events, each with independent settings:
-
-| Event | Triggers When |
-|-------|--------------|
-| **Agent Finished** | An agent finishes its task |
-| **Error** | An agent encounters a fatal error |
-| **Permission Request** | An agent is waiting for approval |
-| **General Notification** | Other notification events |
-
-For each event:
-- **Enable/disable** toggle
-- **Volume slider** (0–100%)
-- **Preview button** — plays the sound at current settings
-
-## Per-Project Overrides
-
-Each project can use a different sound pack: **Sound Pack Override** on the project's **Notifications & alerts** settings page.
-
-## Managing Packs
-
-- Import folders from `~/.clubhouse/sounds/`
-- Delete user-created packs from Settings
-- Plugin-provided packs show a "Plugin" badge and cannot be removed
-
-**Access:** **Settings > Notifications & alerts**, under **Sounds**
+Sound packs are no longer supported. Clubhouse leaves any files in `~/.clubhouse/sounds/` where they are.

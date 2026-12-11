@@ -107,14 +107,15 @@ export const useAnnexStore = create<AnnexStoreState>((set) => ({
   },
 
   purgeServerConfig: async () => {
+    // A reset that didn't finish rejects, so the caller can't take it for done.
+    await window.clubhouse.annex.purgeServerConfig();
+    set({ status: DEFAULT_STATUS, peers: [], devices: [] });
     try {
-      await window.clubhouse.annex.purgeServerConfig();
-      set({ status: DEFAULT_STATUS, peers: [], devices: [] });
       // Main keeps the names through a reset, so show what it saved rather than blank defaults.
       const settings = await window.clubhouse.annex.getSettings();
       set({ settings: settings ? { ...DEFAULT_SETTINGS, ...settings } : DEFAULT_SETTINGS });
     } catch {
-      // Error handled in main
+      // The reset itself finished; the next settings load shows what main saved.
     }
   },
 

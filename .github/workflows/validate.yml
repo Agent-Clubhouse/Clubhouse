@@ -102,6 +102,7 @@ jobs:
   #   windows      the Windows jobs run (not on ordinary PRs; see the header)
   #   chunk_guards_delegated  the Linux Copilot SDK chunk job runs the Claude SDK
   #                and telemetry chunk guards, so the Linux unit shards skip them
+  #                (wherever `Build app` runs, whose bundle that job checks)
   #   os_unit, os_build, os_lw   runner lists for the matrix jobs
   changes:
     needs: dependency-preflight
@@ -216,8 +217,8 @@ jobs:
           out "os_unit=[\"ubuntu-latest\"${WIN_UNIT}${MAC}]" "os_build=[\"ubuntu-latest\"${WIN_BUILD}${MAC}]" "os_lw=[\"ubuntu-latest\"${WIN_BUILD}]"
           # BEGIN chunk guard delegation (tested verbatim)
           # With E2E selected the chunk job runs, and os_build above always has
-          # Linux. The daily run keeps the guards in its instrumented shards.
-          if [ "$EVENT" != "schedule" ] && grep -x 'e2e=true' "$GITHUB_OUTPUT" > /dev/null; then
+          # Linux. It checks the bundle `Build app` made, the daily run included.
+          if grep -x 'e2e=true' "$GITHUB_OUTPUT" > /dev/null; then
             out chunk_guards_delegated=true
           else
             out chunk_guards_delegated=false
@@ -331,38 +332,42 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       - run: npm ci
-      # Pin TypeScript version explicitly in both incremental cache keys and
-      # restore-key prefixes (#5232).
+      # The TypeScript version, and a hash of every typecheck input: each file tsc
+      # can read (path, mode and content), this job's commands, and the Node, npm
+      # and TypeScript versions (scripts/ci/tsc-input-key.mjs, #5232, #5454).
       - id: tsc-meta
-        name: Read TypeScript version
-        run: echo "ts_version=$(node -p "require('typescript/package.json').version")" >> "$GITHUB_OUTPUT"
+        name: Read TypeScript version and typecheck input key
+        run: |
+          echo "ts_version=$(node -p "require('typescript/package.json').version")" >> "$GITHUB_OUTPUT"
+          node scripts/ci/tsc-input-key.mjs >> "$GITHUB_OUTPUT"
       # Separate incremental TypeScript build-info caches for root and test
-      # projects (#4714, #5232). Keys and restore-key prefixes pin the OS,
-      # TypeScript version, lockfile, and every tsconfig*.json. Restores are
-      # skipped on the daily schedule so main gets a cold run at least daily;
-      # fallback restore-key hits discard the restored build info below so only
-      # exact-SHA hits stay warm, preventing stale build-info chains. Saved only
-      # at the end of a successful push to main so untrusted PRs cannot pollute
-      # caches or churn the 10 GB repo cache budget.
+      # projects (#4714, #5232, #5454). Keys pin the OS, TypeScript version and
+      # the typecheck input key, with no fallback prefixes: build info is restored
+      # only onto inputs identical to those of the cold main run that saved it,
+      # so tsc has nothing to track and reports what a cold run reports. A change
+      # that touches no input (docs, styles, other jobs) reuses it. Restores are
+      # skipped on the daily schedule so main gets a cold run at least daily; any
+      # restore that isn't the exact key is discarded below. A tree whose inputs
+      # can't be shown complete (cacheable=false) runs cold with nothing restored
+      # or saved. Saved only at the end of a successful push to main, after a
+      # cold run, so untrusted PRs cannot pollute caches or churn the 10 GB repo
+      # cache budget.
       - id: tsc-root-cache
-        if: ${{ github.event_name != 'schedule' }}
+        if: ${{ github.event_name != 'schedule' && steps.tsc-meta.outputs.cacheable == 'true' }}
         uses: actions/cache/restore@v6
         with:
           path: .cache/tsc/root.tsbuildinfo
-          key: tsc-root-v2-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ hashFiles('package-lock.json', '**/tsconfig*.json', '!**/node_modules/**') }}-${{ github.sha }}
-          restore-keys: |
-            tsc-root-v2-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ hashFiles('package-lock.json', '**/tsconfig*.json', '!**/node_modules/**') }}-
+          key: tsc-root-v3-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ steps.tsc-meta.outputs.input_key }}
       - id: tsc-tests-cache
-        if: ${{ github.event_name != 'schedule' }}
+        if: ${{ github.event_name != 'schedule' && steps.tsc-meta.outputs.cacheable == 'true' }}
         uses: actions/cache/restore@v6
         with:
           path: .cache/tsc/tests.tsbuildinfo
-          key: tsc-tests-v2-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ hashFiles('package-lock.json', '**/tsconfig*.json', '!**/node_modules/**') }}-${{ github.sha }}
-          restore-keys: |
-            tsc-tests-v2-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ hashFiles('package-lock.json', '**/tsconfig*.json', '!**/node_modules/**') }}-
+          key: tsc-tests-v3-${{ runner.os }}-ts${{ steps.tsc-meta.outputs.ts_version }}-${{ steps.tsc-meta.outputs.input_key }}
       - name: Discard fallback or scheduled tsbuildinfo so tsc runs cold
         env:
           EVENT_NAME: ${{ github.event_name }}
+          CACHEABLE: ${{ steps.tsc-meta.outputs.cacheable }}
           ROOT_HIT: ${{ steps.tsc-root-cache.outputs.cache-hit }}
           ROOT_MATCHED: ${{ steps.tsc-root-cache.outputs.cache-matched-key }}
           ROOT_PRIMARY: ${{ steps.tsc-root-cache.outputs.cache-primary-key }}
@@ -370,12 +375,14 @@ jobs:
           TESTS_MATCHED: ${{ steps.tsc-tests-cache.outputs.cache-matched-key }}
           TESTS_PRIMARY: ${{ steps.tsc-tests-cache.outputs.cache-primary-key }}
         run: |
-          if [ "$EVENT_NAME" = "schedule" ] || { [ -n "$ROOT_MATCHED" ] && { [ "$ROOT_HIT" != "true" ] || [ "$ROOT_MATCHED" != "$ROOT_PRIMARY" ]; }; }; then
-            echo "Running root tsc cold (event=$EVENT_NAME, cache-hit=$ROOT_HIT, matched=$ROOT_MATCHED)"
+          # Kept only for a verified exact hit of a cacheable tree outside the daily run.
+          if ! { [ "$EVENT_NAME" != "schedule" ] && [ "$CACHEABLE" = "true" ] && [ "$ROOT_HIT" = "true" ] && [ -n "$ROOT_PRIMARY" ] && [ "$ROOT_MATCHED" = "$ROOT_PRIMARY" ]; }; then
+            echo "Running root tsc cold (event=$EVENT_NAME, cacheable=$CACHEABLE, cache-hit=$ROOT_HIT, matched=$ROOT_MATCHED)"
             rm -f .cache/tsc/root.tsbuildinfo
           fi
-          if [ "$EVENT_NAME" = "schedule" ] || { [ -n "$TESTS_MATCHED" ] && { [ "$TESTS_HIT" != "true" ] || [ "$TESTS_MATCHED" != "$TESTS_PRIMARY" ]; }; }; then
-            echo "Running tests tsc cold (event=$EVENT_NAME, cache-hit=$TESTS_HIT, matched=$TESTS_MATCHED)"
+          # Kept only for a verified exact hit of a cacheable tree outside the daily run.
+          if ! { [ "$EVENT_NAME" != "schedule" ] && [ "$CACHEABLE" = "true" ] && [ "$TESTS_HIT" = "true" ] && [ -n "$TESTS_PRIMARY" ] && [ "$TESTS_MATCHED" = "$TESTS_PRIMARY" ]; }; then
+            echo "Running tests tsc cold (event=$EVENT_NAME, cacheable=$CACHEABLE, cache-hit=$TESTS_HIT, matched=$TESTS_MATCHED)"
             rm -f .cache/tsc/tests.tsbuildinfo
           fi
       # Includes the frozen v0.4 plugin-API snapshot.
@@ -394,14 +401,14 @@ jobs:
         if: github.event_name == 'pull_request' && needs.changes.outputs.plugin_types_changed == 'true'
         run: echo "::warning file=src/shared/plugin-types.ts::plugin-types.ts was modified — verify API backward compatibility"
       - name: Save root tsc incremental cache (main only)
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tsc-root-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tsc-root-cache.outputs.cache-hit != 'true' && steps.tsc-meta.outputs.cacheable == 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: .cache/tsc/root.tsbuildinfo
           key: ${{ steps.tsc-root-cache.outputs.cache-primary-key }}
       - name: Save tests tsc incremental cache (main only)
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tsc-tests-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tsc-tests-cache.outputs.cache-hit != 'true' && steps.tsc-meta.outputs.cacheable == 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -411,7 +418,7 @@ jobs:
   unit-and-component:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
-    name: Unit + Component Tests (${{ matrix.os }}, ${{ matrix.shard }}/2)
+    name: Unit + Component Tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.os == 'ubuntu-latest' && 4 || 2 }})
     runs-on: ${{ matrix.os }}
     env:
       # vitest aliases `electron` to a mock; the binary is never launched.
@@ -420,7 +427,13 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.changes.outputs.os_unit) }}
-        shard: [1, 2]
+        # Four Linux shards shorten the PR long pole; other OS budgets stay at two.
+        shard: [1, 2, 3, 4]
+        exclude:
+          - { os: windows-latest, shard: 3 }
+          - { os: windows-latest, shard: 4 }
+          - { os: macos-latest, shard: 3 }
+          - { os: macos-latest, shard: 4 }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -436,7 +449,7 @@ jobs:
           # '1' skips the two webpack chunk guards, which the Linux
           # copilot-sdk-chunk leg then runs (scripts/chunk-guard-enabled.ts, #4725).
           CLUBHOUSE_CHUNK_GUARDS_DELEGATED: ${{ runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' && '1' || '' }}
-        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
+        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/${{ matrix.os == 'ubuntu-latest' && 4 || 2 }} --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -453,7 +466,7 @@ jobs:
         if: ${{ (success() || failure()) && github.event_name == 'schedule' && runner.os == 'Linux' && steps.unit.outcome != 'skipped' }}
         with:
           name: coverage-blob-${{ matrix.os }}-${{ matrix.shard }}
-          path: .vitest/blob/blob-${{ matrix.shard }}-2.json
+          path: .vitest/blob/blob-${{ matrix.shard }}-${{ matrix.os == 'ubuntu-latest' && 4 || 2 }}.json
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: warn
@@ -545,6 +558,10 @@ jobs:
       - name: Build app
         if: runner.os != 'macOS'
         shell: bash
+        env:
+          # The chunk job checks this build's main bundle instead of building it
+          # again (#5453). Outside .webpack, so it is never packaged.
+          CLUBHOUSE_EMIT_MAIN_BUNDLE_FACTS: ${{ runner.temp }}/main-bundle-facts.json
         run: |
           log="$RUNNER_TEMP/forge-package.log"
           for attempt in 1 2; do
@@ -555,7 +572,13 @@ jobs:
           exit 1
       - name: Build unsigned isolated macOS test artifact
         if: runner.os == 'macOS'
+        env:
+          CLUBHOUSE_EMIT_MAIN_BUNDLE_FACTS: ${{ runner.temp }}/main-bundle-facts.json
         run: node scripts/ci/package-integration.mjs
+      - name: Verify ASCII-only production JavaScript
+        run: node scripts/check-ascii-bundles.mjs
+      - name: Verify production renderer chunks
+        run: npm run check:renderer-chunks
       - name: Verify actual packaged Linux runtime and native add-on
         if: runner.os == 'Linux'
         shell: bash
@@ -606,6 +629,12 @@ jobs:
           path: .webpack/
           retention-days: 3
           include-hidden-files: true
+      # A missing file fails the chunk job, not this one, so E2E isn't held up.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: main-bundle-facts-${{ matrix.os }}
+          path: ${{ runner.temp }}/main-bundle-facts.json
+          retention-days: 3
 
   e2e:
     needs: [changes, build]
@@ -947,14 +976,17 @@ jobs:
 
   # Static packaging guard for the Copilot SDK on the CI matrix. The real
   # runtime handshake requires separately authorized, sandboxed QA.
+  # It runs after `Build app` and checks that build's main bundle, so the bundle
+  # is built once (#5453). It is far shorter than the E2E jobs that wait on the
+  # same build. If a build leg failed, the guards still run, on their own build.
   copilot-sdk-chunk:
-    needs: changes
+    needs: [changes, build]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.e2e == 'true' }}
     name: Copilot SDK chunk (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
-      # --static-only builds and checks the chunk without launching Electron (#4714).
+      # --static-only checks the chunk without launching Electron (#4714).
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     strategy:
       fail-fast: false
@@ -978,13 +1010,26 @@ jobs:
           ls node_modules/@koromix
           node -e "require('koffi'); console.log('koffi loads')"
           if [ -n "$(find node_modules/koffi -type d -name build)" ]; then echo "::error::koffi was compiled from source"; exit 1; fi
+      # Even after a failed koffi check: the Claude and telemetry guards still run.
+      - name: Download the main bundle facts from Build app
+        id: facts
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.build.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: main-bundle-facts-${{ matrix.os }}
+          path: ${{ runner.temp }}/main-bundle-facts
       # Runtime handshake is separately authorized QA; CI checks the bundle statically.
       - run: node scripts/check-copilot-sdk-chunk.mjs --static-only
+        env:
+          # Set means required: a guard never falls back to building its own.
+          CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ steps.facts.outcome == 'success' && format('{0}/main-bundle-facts/main-bundle-facts.json', runner.temp) || '' }}
       # The Claude SDK and telemetry chunk guards, when the Plan moved them off
       # the Linux unit shards (#4725). They run even if a check above failed.
       - id: chunk-guards
         name: Claude SDK and telemetry chunk guards (Linux)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}
+        env:
+          CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ steps.facts.outcome == 'success' && format('{0}/main-bundle-facts/main-bundle-facts.json', runner.temp) || '' }}
         run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml
       # Named like a unit artifact, so the failure reporter reads it the same way.
       - uses: actions/upload-artifact@v7
@@ -1184,8 +1229,8 @@ jobs:
           pattern: coverage-blob-ubuntu-latest-*
           path: .vitest/blob
           merge-multiple: true
-      - name: Verify both Linux shard blobs are present
-        run: node scripts/ci/coverage-summary.mjs --verify-blobs .vitest/blob --expected-blobs blob-1-2.json,blob-2-2.json --step-summary
+      - name: Verify all four Linux shard blobs are present
+        run: node scripts/ci/coverage-summary.mjs --verify-blobs .vitest/blob --expected-blobs blob-1-4.json,blob-2-4.json,blob-3-4.json,blob-4-4.json --step-summary
       - name: Download Linux coverage shard summaries
         uses: actions/download-artifact@v8
         with:
@@ -1193,10 +1238,10 @@ jobs:
           path: coverage-shard-summaries
       # Evidence that each shard ran with active V8 instrumentation (not a
       # coverage quality floor or independent validation of serialized blobs).
-      - name: Verify both Linux shard summaries show active instrumentation
-        run: node scripts/ci/coverage-summary.mjs --verify-shard-summaries coverage-shard-summaries --expected-summaries coverage-shard-summary-ubuntu-latest-1,coverage-shard-summary-ubuntu-latest-2 --step-summary
+      - name: Verify all four Linux shard summaries show active instrumentation
+        run: node scripts/ci/coverage-summary.mjs --verify-shard-summaries coverage-shard-summaries --expected-summaries coverage-shard-summary-ubuntu-latest-1,coverage-shard-summary-ubuntu-latest-2,coverage-shard-summary-ubuntu-latest-3,coverage-shard-summary-ubuntu-latest-4 --step-summary
       # Built-in Vitest merge replays shard results (preserving non-zero exit if
-      # either Linux shard failed) and merges V8 coverage maps without rerunning tests.
+      # any Linux shard failed) and merges V8 coverage maps without rerunning tests.
       - name: Merge Linux coverage blobs with Vitest
         run: npx vitest run --merge-reports=.vitest/blob --reporter=default --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportsDirectory=coverage-merged
       - name: Publish merged coverage summary
@@ -1267,7 +1312,7 @@ jobs:
 
           def artifact_for_job(name, steps=()):
               patterns = [
-                  (r'Unit \+ Component Tests \(([a-z0-9-]+), ([12])/2\)', 'test-results'),
+                  (r'Unit \+ Component Tests \(([a-z0-9-]+), ([1-4])/[24]\)', 'test-results'),
                   (r'E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'playwright-traces'),
                   (r'Annex E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'annex-traces'),
                   (r'Chat E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'chat-e2e-traces'),

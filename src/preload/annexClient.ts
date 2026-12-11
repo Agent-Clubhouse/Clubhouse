@@ -27,7 +27,6 @@ import type { RemoteAgentChanges, RemoteChangesQuery } from '../shared/remote-ag
 import { IPC } from '../shared/ipc-channels';
 import type { ControllerChatQuery, ControllerChatPage, ControllerChatSessions, ControllerReadResult } from '../shared/controller-chat';
 import type { PermissionResolveOutcome } from '../shared/permission-types';
-import type { SoundPackImportAdmission, SoundPackImportCapabilities, SoundPackImportCatalog, SoundPackImportInput, SoundPackImportCommit, SoundPackImportReceipt } from '../shared/remote-sound-pack-import';
 import type { RemoteActionIntent, RemoteActionReceipt, RemoteActionsCatalog, RemoteActionHistory, RemoteActionAdmission } from '../shared/remote-actions';
 import type { RemoteHelperSettings, HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt } from '../shared/remote-helper-settings';
 import type { PairingRecoveryRequest, PairingRecoveryResult } from '../shared/annex-pairing-recovery';
@@ -46,7 +45,6 @@ import type { AgentGrantsView, GrantChange, GrantToolMap } from '../shared/agent
 import type {
   RemoteDefaultAccessRequest,
   RemoteDefaultAccessResponse,
-  RemoteDeleteSoundPackResponse,
   RemoteExperimentalSettingsResponse,
   RemoteHeadlessSettingsPatch,
   RemoteHeadlessSettingsResponse,
@@ -60,7 +58,6 @@ import type {
   RemoteOrchestratorSettingsResponse,
   RemoteSessionSettingsPatch,
   RemoteSessionSettingsResponse,
-  RemoteSoundPacksResponse,
   RemoteThemeResponse,
   RemoteThemeSaveRequest,
   RemoteUpdateStatusResponse,
@@ -250,8 +247,6 @@ export const annexClient = {
     options !== undefined
       ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, satelliteId, days, options)
       : ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, satelliteId, days),
-  appListSoundPacks: (satelliteId: string): Promise<RemoteSoundPacksResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_LIST_SOUND_PACKS, satelliteId),
   appGetUpdateStatus: (satelliteId: string): Promise<RemoteUpdateStatusResponse> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS, satelliteId),
   appSaveTheme: (satelliteId: string, input: RemoteThemeSaveRequest): Promise<RemoteThemeResponse> =>
@@ -270,8 +265,6 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS, satelliteId, patch),
   appSaveSessionSettings: (satelliteId: string, patch: RemoteSessionSettingsPatch): Promise<RemoteSessionSettingsResponse> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS, satelliteId, patch),
-  appDeleteSoundPack: (satelliteId: string, packId: string): Promise<RemoteDeleteSoundPackResponse> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, satelliteId, packId),
   appGetFeedbackStatus: (satelliteId: string): Promise<FeedbackStatus> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, satelliteId),
   appConnectFeedback: (satelliteId: string, invitation: string): Promise<FeedbackConnectResult> =>
@@ -415,11 +408,6 @@ export const annexClient = {
   relationshipAdmit: (host: string, selection: RelationshipSelection, readToken: string, action: RelationshipAction): Promise<RelationshipAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_ADMIT, host, selection, readToken, action),
   relationshipSubmit: (host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_SUBMIT, host, admission),
   relationshipStatus: (host: string, admission: RelationshipAdmission): Promise<RelationshipOutcome> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.RELATIONSHIP_STATUS, host, admission),
-  soundPackImportCapabilities: (host: string): Promise<SoundPackImportCapabilities> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'capabilities'),
-  soundPackImportCatalog: (host: string): Promise<SoundPackImportCatalog> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'catalog'),
-  soundPackImportReview: (host: string, input: SoundPackImportInput): Promise<SoundPackImportAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'review', input),
-  soundPackImportSubmit: (host: string, input: SoundPackImportCommit): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'submit', input),
-  soundPackImportOutcome: (host: string, operation: string): Promise<SoundPackImportReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, host, 'status', operation),
   agentHelperTemplateRead: (host: string, target: AgentHelperTemplateTarget): Promise<AgentHelperTemplateView> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'read', target),
   agentHelperTemplateAdmit: (host: string, change: AgentHelperTemplateChange): Promise<AgentHelperTemplateAdmission> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'admit', change),
   agentHelperTemplateSubmit: (host: string, target: AgentHelperTemplateTarget, admission: AgentHelperTemplateAdmission): Promise<AgentHelperTemplateReceipt> => ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_HELPER_TEMPLATE, host, 'submit', { target, ...admission }),

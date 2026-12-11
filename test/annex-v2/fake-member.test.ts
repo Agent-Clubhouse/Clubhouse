@@ -88,5 +88,5 @@ describe('the network E2E fake uses authenticated membership', () => {
       wss.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  }, 15_000);
+  });
 });

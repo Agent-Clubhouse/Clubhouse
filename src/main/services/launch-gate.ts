@@ -54,8 +54,17 @@ export function agentWorkOpen(): boolean {
   return !workClosed;
 }
 
+/** Thrown while a restart is preparing, so callers can tell it apart from a failure. */
+export class AgentWorkClosedError extends Error {
+  readonly code = 'host_restarting';
+  constructor() {
+    super('Clubhouse is restarting; not accepting new agent work.');
+    this.name = 'AgentWorkClosedError';
+  }
+}
+
 export function assertAgentWorkOpen(): void {
-  if (workClosed) throw new Error('Clubhouse is restarting; not accepting new agent work.');
+  if (workClosed) throw new AgentWorkClosedError();
 }
 
 export function whenAgentWorkOpen(): Promise<void> {

@@ -204,6 +204,12 @@ export function publishFromChatEvent(event: ChatEvent): void {
 /** Terminal agents whose turn is under way, as far as their hooks tell, and when they last reported. */
 const hookTurns = new Map<string, { lastAt: number; ended: boolean; turnId?: string }>();
 
+/** Terminal and headless agents whose hooks last said they wait on you. */
+const hookWaits = new Set<string>();
+
+/** When their hooks last showed a turn ending or a new prompt: what was asked before then needs no answer. */
+const movedOnAt = new Map<string, number>();
+
 /** Terminal agents whose CLI has sent a prompt hook, so their next prompt will be seen too. */
 const promptHookAgents = new Set<string>();
 
@@ -232,6 +238,7 @@ export function startHeadlessTurn(agentId: string): HeadlessTurn {
 export function finishHeadlessTurn(turn: HeadlessTurn, outcome: TurnOutcome, errorCategory?: string): void {
   if (turn.ended) return;
   turn.ended = true;
+  hookWaits.delete(turn.agentId);
   publishAppEvent({ type: 'turn.ended', agentId: turn.agentId, via: 'headless', outcome, chain: turn.chain });
   if (outcome === 'failed' && errorCategory) {
     publishAppEvent({ type: 'agent.error', agentId: turn.agentId, via: 'headless', message: errorCategory, chain: turn.chain });
@@ -269,6 +276,38 @@ function startHookTurn(agentId: string, at: number, turnId?: string, continuatio
 }
 
 /**
+ * Whether a hook leaves the agent waiting on you. Any tool running, the turn
+ * ending or a new prompt means it moved on; other hooks say nothing.
+ */
+function noteHookWait(agentId: string, { kind, rawName, toolName }: HookFacts, now: number): void {
+  const movedOn = (kind === 'stop' && (!rawName || TURN_END_HOOKS.has(rawName))) || (!!rawName && PROMPT_HOOKS.has(rawName));
+  if (movedOn) movedOnAt.set(agentId, now);
+  if (kind === 'permission_request' || (kind === 'pre_tool' && toolName && QUESTION_TOOLS.has(toolName))) {
+    hookWaits.add(agentId);
+  } else if (movedOn || kind === 'pre_tool' || kind === 'post_tool' || kind === 'tool_error' || kind === 'permission_resolved') {
+    hookWaits.delete(agentId);
+  }
+}
+
+/** Whether a terminal agent's hooks say it still waits on you. A chat agent's session knows for itself. */
+export function isHookWaiting(agentId: string): boolean {
+  return hookWaits.has(agentId);
+}
+
+/**
+ * A held request went to the CLI's own prompt: the agent waits on you again.
+ * Not if its turn ended, or a new prompt arrived, since it was asked (#5482).
+ */
+export function holdHookWait(agentId: string, askedAt: number): void {
+  if ((movedOnAt.get(agentId) ?? -1) < askedAt) hookWaits.add(agentId);
+}
+
+/** The request was answered from Clubhouse, which no hook reports. */
+export function clearHookWait(agentId: string): void {
+  hookWaits.delete(agentId);
+}
+
+/**
  * Turn a terminal CLI hook into bus events. Terminal coverage is what the
  * CLIs' hooks allow:
  * - a turn starts at a prompt hook, or at the first tool without one;
@@ -279,6 +318,7 @@ function startHookTurn(agentId: string, at: number, turnId?: string, continuatio
  */
 export function publishFromHookEvent(agentId: string, facts: HookFacts, now = Date.now()): void {
   const { kind, rawName, toolName, turnId } = facts;
+  noteHookWait(agentId, facts, now);
   const headless = headlessTurns.get(agentId);
   if (headless) {
     if (headless.ended) return;
@@ -351,6 +391,8 @@ export function forgetHookTurn(agentId: string): void {
   promptHookAgents.delete(agentId);
   completedCopilotHookTurns.delete(agentId);
   headlessTurns.delete(agentId);
+  hookWaits.delete(agentId);
+  movedOnAt.delete(agentId);
 }
 
 /** For tests. */
@@ -361,6 +403,8 @@ export function resetAppEventBus(): void {
   promptHookAgents.clear();
   completedCopilotHookTurns.clear();
   headlessTurns.clear();
+  hookWaits.clear();
+  movedOnAt.clear();
 }
 
 /**
@@ -375,6 +419,9 @@ export function hookTurnState(agentId: string, now = Date.now()): 'working' | 'i
   if (turn.ended) return promptHookAgents.has(agentId) ? 'idle' : 'unknown';
   return now - turn.lastAt < HOOK_TURN_STALE_MS ? 'working' : 'unknown';
 }
+
+/** Whether this agent's hooks have reported a submitted prompt since its process started. */
+export function reportsPromptHooks(agentId: string): boolean { return promptHookAgents.has(agentId); }
 
 /** Read-only hook liveness for input readiness; inactivity never discards causal ancestry. */
 export function hookTurnActivity(agentId: string): number | undefined { return hookTurns.get(agentId)?.lastAt; }

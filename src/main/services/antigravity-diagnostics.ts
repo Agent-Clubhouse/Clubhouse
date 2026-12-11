@@ -1,3 +1,4 @@
+// Not wired into the app yet: kept for #3800.
 /**
  * What Clubhouse can say locally about an Antigravity session's diagnostics (#3800).
  *

@@ -10,7 +10,6 @@ import type { ConnectableAgent, ForgetEverythingResult } from '../shared/dispatc
 import type { DispatcherTeaching } from '../shared/dispatcher-teaching';
 import type { CallLogRead } from '../shared/chat/events';
 import type { DispatcherUsageSplit } from '../shared/dispatcher-usage';
-import type { DispatcherLeadState } from '../shared/dispatcher-lead';
 import type { DispatcherPresenceSnapshot } from '../shared/dispatcher-presence';
 import type {
   InspectorFile, InspectorHelpersAndScribes, InspectorInstructions, InspectorMemoryAccess, InspectorMemoryIndex,
@@ -65,33 +64,9 @@ export const dispatcher = {
       ipcRenderer.invoke(IPC.DISPATCHER.SAVE_AGENT_CARD, agentId, fields),
     /** What its chat shows before the first message (#3048): the agents connected to it. */
     getTeaching: (): Promise<DispatcherTeaching> => ipcRenderer.invoke(IPC.DISPATCHER.GET_TEACHING),
-    /** The network-wide lead (#3351), as Settings shows it. */
-    getLead: (): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.GET_LEAD),
-    /** Choose the lead: a computer's machine id, or null for peers. Resolves with the state afterwards. */
-    setLead: (machine: string | null): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.SET_LEAD, machine),
-    /** Take back (#3353): use this computer's own Dispatcher chat again. */
-    takeBack: (): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.TAKE_BACK),
-    /** Follow the lead again after Take back. */
-    followAgain: (): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.FOLLOW_AGAIN),
-    /** Keep a message for the lead's chat until its computer is back (#3353). */
-    queueForLead: (text: string): Promise<{ id: string }> => ipcRenderer.invoke(IPC.DISPATCHER.QUEUE_FOR_LEAD, text),
-    /** On the lead (#3354): answer an Ask-first request waiting on another computer. Throws with the reason when refused there. */
+    /** Answer an Ask-first request waiting on another computer (#3354). Throws with the reason when refused there. */
     answerRemoteApproval: (machine: string, requestId: string, answer: 'allow_once' | 'allow_lasting' | 'decline', reviewedDigest?: string, updateMode?: import('../shared/app-update').AppUpdateMode): Promise<void> =>
       ipcRenderer.invoke(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL, machine, requestId, answer, reviewedDigest, updateMode),
-    /** Clear the notices the person was shown: about waiting messages, local news, or both. */
-    dismissLeadNotice: (shown: import('../shared/dispatcher-lead').LeadNoticeShown): Promise<DispatcherLeadState> =>
-      ipcRenderer.invoke(IPC.DISPATCHER.DISMISS_LEAD_NOTICE, shown),
-    /** Send a message held because its computer was removed or paired again. */
-    sendHeldLeadMessage: (id: string): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.SEND_HELD_LEAD_MESSAGE, id),
-    /** Discard a held message. */
-    discardHeldLeadMessage: (id: string): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.DISCARD_HELD_LEAD_MESSAGE, id),
-    onLeadChanged: (callback: (state: DispatcherLeadState) => void): (() => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, state: DispatcherLeadState) => callback(state);
-      ipcRenderer.on(IPC.DISPATCHER.LEAD_CHANGED, listener);
-      return () => {
-        ipcRenderer.removeListener(IPC.DISPATCHER.LEAD_CHANGED, listener);
-      };
-    },
     /** The Dispatchers on this person's other computers (#3349), read-only. */
     getPresence: (): Promise<DispatcherPresenceSnapshot> => ipcRenderer.invoke(IPC.DISPATCHER.GET_PRESENCE),
     onPresenceChanged: (callback: (snapshot: DispatcherPresenceSnapshot) => void): (() => void) => {

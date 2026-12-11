@@ -22,6 +22,16 @@ describe('pendingPermissionStore', () => {
     resolveSpy = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission');
   });
 
+  it('gives a deliberate reselection a fresh nonce even after the target was cleared', () => {
+    const target = { agentId: 'agent-1', requestId: 'req-b', source: 'queue' as const };
+    usePendingPermissionStore.getState().selectTarget(target);
+    const first = usePendingPermissionStore.getState().selectedTarget!.nonce;
+    usePendingPermissionStore.getState().selectTarget(null);
+    usePendingPermissionStore.getState().selectTarget(target);
+    expect(usePendingPermissionStore.getState().selectedTarget!.nonce).toBeGreaterThan(first);
+    usePendingPermissionStore.getState().selectTarget(null);
+  });
+
   it('hydrate replaces the queue wholesale', () => {
     usePendingPermissionStore.getState().addPending(makePermission({ requestId: 'stale' }));
 
@@ -129,5 +139,115 @@ describe('pendingPermissionStore', () => {
 
     // Still pending — nothing confirmed it was answered.
     expect(usePendingPermissionStore.getState().byRequestId['req-1']).toBeDefined();
+  });
+
+  it('refuses unreviewed truncated remote allow before IPC while allowing deny or reviewed digest (#5261)', async () => {
+    const remote = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });
+    const permission = makePermission({
+      agentId: 'remote||sat||agent',
+      requestId: 'remote||sat||trunc-1',
+      toolInput: { command: 'preview...' },
+      toolInputTruncated: { originalBytes: 2_000_000 },
+    });
+    usePendingPermissionStore.getState().hydrateRemote('sat', [permission]);
+
+    await expect(
+      usePendingPermissionStore.getState().resolve(permission.agentId, permission.requestId, 'allow'),
+    ).rejects.toThrow('only a preview');
+    await expect(
+      usePendingPermissionStore.getState().resolve(permission.agentId, permission.requestId, 'allow', '   '),
+    ).rejects.toThrow('only a preview');
+    expect(remote).not.toHaveBeenCalled();
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(usePendingPermissionStore.getState().byRequestId[permission.requestId]).toBeDefined();
+
+    // Exact reviewed digest is forwarded to Annex.
+    await expect(
+      usePendingPermissionStore.getState().resolve(permission.agentId, permission.requestId, 'allow', 'sha256:exact'),
+    ).resolves.toEqual({ status: 'resolved' });
+    expect(remote).toHaveBeenCalledWith('sat', 'agent', 'trunc-1', 'allow', 'sha256:exact');
+
+    // Deny without digest remains allowed on a truncated remote request.
+    const denyPerm = makePermission({
+      agentId: 'remote||sat||agent',
+      requestId: 'remote||sat||trunc-2',
+      toolInputTruncated: { originalBytes: 2_000_000 },
+    });
+    usePendingPermissionStore.getState().addPending(denyPerm);
+    await expect(
+      usePendingPermissionStore.getState().resolve(denyPerm.agentId, denyPerm.requestId, 'deny'),
+    ).resolves.toEqual({ status: 'resolved' });
+    expect(remote).toHaveBeenCalledWith('sat', 'agent', 'trunc-2', 'deny');
+  });
+
+  it('guards synchronously against same-tick duplicate resolve calls for the same request (#5261)', async () => {
+    let finish!: (v: { status: 'resolved' }) => void;
+    resolveSpy.mockImplementation(() => new Promise((r) => { finish = r; }));
+    usePendingPermissionStore.getState().addPending(makePermission());
+
+    const first = usePendingPermissionStore.getState().resolve('agent-1', 'req-1', 'allow');
+    const second = usePendingPermissionStore.getState().resolve('agent-1', 'req-1', 'allow');
+
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    await expect(second).resolves.toEqual({ status: 'rejected', reason: 'not_found' });
+    finish({ status: 'resolved' });
+    await expect(first).resolves.toEqual({ status: 'resolved' });
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves in-flight deduplication and accepted-reply cleanup across same-content snapshot refreshes with createdAt drift (#5261)', async () => {
+    let finish!: (v: { status: 'resolved' }) => void;
+    const remote = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockImplementation(
+      () => new Promise((r) => { finish = r; }),
+    );
+    const v1 = makePermission({
+      agentId: 'remote||sat||agent',
+      requestId: 'remote||sat||refresh-1',
+      toolName: 'Bash',
+      toolInput: { command: 'echo ok' },
+      createdAt: 1_000,
+    });
+    usePendingPermissionStore.getState().hydrateRemote('sat', [v1]);
+
+    const first = usePendingPermissionStore.getState().resolve(v1.agentId, v1.requestId, 'allow');
+    expect(remote).toHaveBeenCalledTimes(1);
+
+    // Snapshot refresh replaces JS object and drifts receiver-derived createdAt while IPC is pending.
+    usePendingPermissionStore.getState().hydrateRemote('sat', [{ ...v1, createdAt: 1_350 }]);
+
+    // Second surface tapping the refreshed equivalent request must still hit the in-flight guard.
+    const second = usePendingPermissionStore.getState().resolve(v1.agentId, v1.requestId, 'allow');
+    await expect(second).resolves.toEqual({ status: 'rejected', reason: 'not_found' });
+    expect(remote).toHaveBeenCalledTimes(1);
+
+    // Accepted reply still cleans up the refreshed equivalent entry.
+    finish({ status: 'resolved' });
+    await expect(first).resolves.toEqual({ status: 'resolved' });
+    expect(usePendingPermissionStore.getState().byRequestId[v1.requestId]).toBeUndefined();
+  });
+
+  it('does not delete a genuinely changed replacement when an older in-flight IPC completes (#5261)', async () => {
+    let finishOld!: (v: { status: 'resolved' }) => void;
+    resolveSpy.mockImplementationOnce(() => new Promise((r) => { finishOld = r; }));
+    resolveSpy.mockResolvedValueOnce({ status: 'resolved' });
+
+    const oldReq = makePermission({ requestId: 'req-replace', toolInput: { command: 'old-cmd' }, createdAt: 1_000 });
+    usePendingPermissionStore.getState().addPending(oldReq);
+
+    const oldCall = usePendingPermissionStore.getState().resolve('agent-1', 'req-replace', 'allow');
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+
+    // Genuinely changed replacement reuses req-replace while old IPC is still pending.
+    const replacement = makePermission({ requestId: 'req-replace', toolInput: { command: 'new-cmd' }, createdAt: 2_000 });
+    usePendingPermissionStore.getState().addPending(replacement);
+
+    finishOld({ status: 'resolved' });
+    await expect(oldCall).resolves.toEqual({ status: 'resolved' });
+
+    // Replacement survives old completion and can be resolved on its own.
+    expect(usePendingPermissionStore.getState().byRequestId['req-replace']).toEqual(replacement);
+    await expect(usePendingPermissionStore.getState().resolve('agent-1', 'req-replace', 'allow')).resolves.toEqual({ status: 'resolved' });
+    expect(resolveSpy).toHaveBeenCalledTimes(2);
+    expect(usePendingPermissionStore.getState().byRequestId['req-replace']).toBeUndefined();
   });
 });

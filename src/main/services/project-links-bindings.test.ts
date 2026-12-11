@@ -13,7 +13,8 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: Array(16).fill('AA').join(':') }) }));
 
 import { freshSavedPairing } from './annex-pairing-incarnation';
-import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
+import * as pairingBindings from './pairing-bindings';
+import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, EVERY_PAIRING, PairingNotCurrentError, retireAllPairings, retireEndedPairings } from './pairing-bindings';
 import {
   _resetProjectLinksStoreForTesting, changeProjectLinks, changeProjectLinksFromController, hydrateProjectLinks, inspectSharedHandoffProjectsLinked, projectLinksStore, sharedHandoffProjectsLinked,
 } from './project-links-store';
@@ -48,6 +49,7 @@ beforeEach(async () => {
   await hydrateProjectLinks();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   _resetPairingBindingsForTesting();
   removeTestTempDirSync(state.base);
 });
@@ -152,6 +154,19 @@ describe('when a pairing ends or is missing', () => {
     } finally { off(); }
   });
 
+  it('tells windows to read the links again when every pairing ended without names (Reset Annex)', async () => {
+    await asPerson(linkOp);
+    const saved = projectLinksStore().records();
+    const changes: unknown[] = [];
+    const off = projectLinksStore().onChange((change) => changes.push(change));
+    try {
+      retireAllPairings(); peers = [];
+      announceEndedPairings([EVERY_PAIRING]);
+      expect(changes).toEqual([{ recordsChanged: false }]);
+      expect(projectLinksStore().records()).toEqual(saved);
+    } finally { off(); }
+  });
+
   it('refuses Link again while the computer is not paired, and saves nothing', async () => {
     await asPerson(linkOp);
     setPeers([]);
@@ -162,6 +177,64 @@ describe('when a pairing ends or is missing', () => {
     _resetProjectLinksStoreForTesting();
     expect(projectLinksStore().records()).toEqual(saved);
     expect(fs.readFileSync(path.join(state.base, 'pairing-bindings.json'), 'utf8')).toBe(ledger);
+  });
+});
+
+describe('classifying a refused relink without reading its wording (#4524)', () => {
+  async function inactiveLink() {
+    await asPerson(linkOp);
+    pairAgain();
+    const store = projectLinksStore();
+    const records = store.records(), view = store.view();
+    const files = ['pairing-bindings.json', 'network-project-links.json'].map((name) => path.join(state.base, name));
+    const saved = files.map((file) => fs.readFileSync(file, 'utf8'));
+    const changed = vi.fn();
+    const off = store.onChange(changed);
+    return {
+      off,
+      expectUnchanged: () => {
+        expect(store.records()).toEqual(records);
+        expect(store.view()).toEqual(view);
+        expect(files.map((file) => fs.readFileSync(file, 'utf8'))).toEqual(saved);
+        expect(changed).not.toHaveBeenCalled();
+        expect(linkedHere()).toBe(false);
+        _resetProjectLinksStoreForTesting();
+        expect(projectLinksStore().records()).toEqual(records);
+      },
+    };
+  }
+
+  it.each(['ui', 'annex_desktop', 'mobile'] as const)('keeps the exact public refusal for a reworded typed outcome on %s', async (surface) => {
+    const f = await inactiveLink();
+    const refusal = new PairingNotCurrentError('A reworded synthetic pairing refusal.');
+    const rebind = vi.spyOn(pairingBindings, 'rebindRecord').mockImplementationOnce(() => { throw refusal; });
+    try {
+      const result = surface === 'ui' ? asPerson(linkOp)
+        : withSettingsSurface(surface, OTHER, () => changeProjectLinksFromController(linkOp, () => true));
+      await expect(result).rejects.toMatchObject({
+        name: 'Error',
+        message: 'A computer in this link isn’t paired now. Pair it again, then link these projects again.',
+      });
+      // The unchanged Annex reader maps this exact fixed message to 409 peer_not_paired.
+      expect(rebind).toHaveBeenCalledExactlyOnceWith('project-link', expect.any(String), [OTHER]);
+      f.expectUnchanged();
+    } finally { f.off(); }
+  });
+
+  it.each([
+    { label: 'ordinary same-text Error', error: new Error('pairing_not_current') },
+    { label: 'unrelated disk Error', error: new Error('disk failed') },
+    { label: 'forged Error name and code', error: Object.assign(new Error('pairing_not_current'), { name: 'PairingNotCurrentError', code: 'pairing_not_current' }) },
+    { label: 'non-Error object', error: { name: 'PairingNotCurrentError', code: 'pairing_not_current', message: 'pairing_not_current' } },
+    { label: 'non-Error string', error: 'pairing_not_current' },
+  ])('propagates $label by identity without changing anything', async ({ error }) => {
+    const f = await inactiveLink();
+    const rebind = vi.spyOn(pairingBindings, 'rebindRecord').mockImplementationOnce(() => { throw error; });
+    try {
+      await expect(asPerson(linkOp)).rejects.toBe(error);
+      expect(rebind).toHaveBeenCalledTimes(1);
+      f.expectUnchanged();
+    } finally { f.off(); }
   });
 });
 

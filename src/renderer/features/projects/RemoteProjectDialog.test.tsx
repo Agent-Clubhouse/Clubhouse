@@ -56,3 +56,88 @@ it.each(['name', 'CLI', 'color'] as const)('sends only the changed %s setting an
   await screen.findByText('Completed on Studio.');
   expect(window.clubhouse.annexClient.projectManagement).toHaveBeenLastCalledWith('host', 'update', { projectId: 'p', operationId: expect.any(String), ...expected });
 });
+
+const settingsHost = { status: 'completed' as const, computer: 'Studio', project: { id: 'p', name: 'Alpha', path: '/projects/alpha' } };
+const calls = () => vi.mocked(window.clubhouse.annexClient.projectManagement).mock.calls;
+it('holds Save after a lost reply until the host is checked, then sends the changed form under a new id', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce(settingsHost).mockRejectedValueOnce(new Error('socket closed'))
+    .mockResolvedValueOnce({ ...settingsHost, project: { ...settingsHost.project, displayName: 'Renamed' } }).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
+  render(<RemoteProjectDialog mode="settings" computers={computers} initialMachine="host" projectId="p" onDismiss={vi.fn()} />);
+  await screen.findByDisplayValue('Alpha');
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+  await screen.findByText(/No confirmed result from Studio/);
+  const lostId = calls()[1][2].operationId;
+  expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled();
+  expect(screen.getByLabelText('Name')).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+  expect(calls()).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Check Studio' }));
+  await waitFor(() => expect(screen.getByLabelText('Name')).not.toBeDisabled());
+  expect(calls()[2]).toEqual(['host', 'settings', { projectId: 'p' }]);
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Another' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+  await screen.findByText('Completed on Studio.');
+  expect(calls()[3][2]).toEqual({ projectId: 'p', operationId: expect.any(String), displayName: 'Another' });
+  expect(calls()[3][2].operationId).not.toBe(lostId);
+});
+it('keeps Save held when the check itself fails', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce(settingsHost).mockRejectedValueOnce(new Error('lost')).mockRejectedValueOnce(new Error('still down'));
+  render(<RemoteProjectDialog mode="settings" computers={computers} initialMachine="host" projectId="p" onDismiss={vi.fn()} />);
+  await screen.findByDisplayValue('Alpha');
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+  await screen.findByText(/No confirmed result from Studio/);
+  fireEvent.click(screen.getByRole('button', { name: 'Check Studio' }));
+  await screen.findByText(/Could not read projects on Studio/);
+  expect(screen.getByLabelText('Name')).toBeDisabled();
+  expect(screen.queryByLabelText('CLI')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Check Studio' })).toBeInTheDocument();
+});
+it('holds an unconfirmed add and sends the next one under a new id', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockRejectedValueOnce(new Error('lost')).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
+  render(<RemoteProjectDialog mode="add" computers={computers} onDismiss={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/one' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+  await screen.findByText(/No confirmed result from Studio/);
+  expect(screen.getByRole('button', { name: 'Add project' })).toBeDisabled();
+  expect(screen.getByLabelText('Absolute folder path')).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Start a new request' }));
+  fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/two' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+  await screen.findByText('Completed on Studio.');
+  expect(calls()[1][2].path).toBe('/two');
+  expect(calls()[1][2].operationId).not.toBe(calls()[0][2].operationId);
+});
+it('treats a host indeterminate answer like a lost reply', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce({ status: 'indeterminate', computer: 'Studio', message: 'Unknown.' });
+  render(<RemoteProjectDialog mode="add" computers={computers} onDismiss={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/one' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+  await screen.findByText('Unknown.');
+  expect(screen.getByRole('button', { name: 'Add project' })).toBeDisabled();
+});
+it('uses a new id for corrected input after a refusal', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce({ status: 'refused', computer: 'Studio', message: 'Not a folder.' }).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
+  render(<RemoteProjectDialog mode="add" computers={computers} onDismiss={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/one' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+  await screen.findByText('Not a folder.');
+  fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/two' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+  await screen.findByText('Completed on Studio.');
+  expect(calls()[1][2].path).toBe('/two');
+  expect(calls()[1][2].operationId).not.toBe(calls()[0][2].operationId);
+});
+it('retries the exact submitted bytes after approval', async () => {
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValueOnce({ status: 'needs_approval', computer: 'Studio', requestId: 'r' }).mockResolvedValueOnce({ status: 'completed', computer: 'Studio' });
+  render(<RemoteProjectDialog mode="add" computers={computers} onDismiss={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Absolute folder path'), { target: { value: '/one' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+  await screen.findByText(/Waiting for a human answer/);
+  expect(screen.getByLabelText('Absolute folder path')).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry after approval' }));
+  await screen.findByText('Completed on Studio.');
+  expect(JSON.stringify(calls()[1])).toBe(JSON.stringify(calls()[0]));
+});

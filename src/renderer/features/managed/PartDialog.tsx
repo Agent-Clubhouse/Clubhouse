@@ -7,10 +7,11 @@ import { Button } from '../../components/Button';
 import { inputClass, textareaClass } from '../agents/agentSettingsUi';
 import type { ManagedPart, ManagedPartConsumer, ManagedPartContent, ManagedPartKind, ManagedPartSummary, ManagedSkillContent } from '../../../shared/managed-agents-types';
 import { ImpactDialog, needsImpactDialog } from './ImpactDialog';
-import { errorText, isStale, managed, partKindLabel, unwrap } from './managedApi';
+import { errorText, isStale, ManagedUiError, managed, partKindLabel, unwrap } from './managedApi';
 import { WildcardBar } from './parts-ui';
 import { noteRunningLeftAlone, restartAfterSave } from './restart';
 import { StaleEditDialog } from './StaleEditDialog';
+import { copyFailureText, createFailureText, partialCopyText, saveFailureText, type PartVersion } from './partWriteOutcome';
 import { planSkillImport, SKILL_ENTRYPOINT, skillPathError } from '../../../shared/skill-paths';
 
 type SkillFile = ManagedSkillContent['files'][number];
@@ -125,8 +126,19 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
   const [renaming, setRenaming] = useState<{ from: string; to: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  // The library copy a Save as copy already made, so a retry after its update was rejected finishes that copy instead of forking another.
+  const madeCopy = useRef<{ source: string; copy: ManagedPartSummary } | null>(null);
+  // The part whose read has loaded (#5427): until it is the part being edited, no fields and no Save.
+  const [loadedId, setLoadedId] = useState<string | null>(null);
+  // Why that read failed, shown with Retry and Close; and a Retry's count, which reads it again.
+  const [readError, setReadError] = useState<string | null>(null);
+  const [readTry, setReadTry] = useState(0);
+  // What the dialog shows now, so an answer for an earlier part or a closed dialog is dropped.
+  const live = useRef({ open, editId });
+  live.current = { open, editId };
 
   useEffect(() => {
+    madeCopy.current = null;
     if (!open) return;
     setError(null);
     setImpact(false);
@@ -138,18 +150,21 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
       setInitialDraft(draftSnapshot('', '', blankContent(kind), '', ''));
       return;
     }
+    setLoadedId(null);
+    setReadError(null);
     let cancelled = false;
     void unwrap(managed().getPart(editId)).then((p) => {
       if (cancelled) return;
+      setLoadedId(editId);
       setName(p.name); setDescription(p.description); setContent(p.content); setOpened({ revision: p.revision, name: p.name, description: p.description }); setUsedBy(p.usedBy); setTemplates(p.templates);
       const args = p.content.kind === 'mcp' ? (p.content.args ?? []).join('\n') : '';
       const env = p.content.kind === 'mcp' ? (p.content.envVars ?? []).join(', ') : '';
       setArgsText(args);
       setEnvText(env);
       setInitialDraft(draftSnapshot(p.name, p.description, p.content, args, env));
-    }).catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setError(errorText(err)); });
+    }).catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setReadError(errorText(err)); });
     return () => { cancelled = true; };
-  }, [open, editId, kind]);
+  }, [open, editId, kind, readTry]);
 
   const addFiles = async (items: Array<{ file: File; path: string }>) => {
     if (content.kind !== 'skill') return;
@@ -220,12 +235,23 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
       }
     } catch (err) {
       // telemetry-exempt: a newer version is shown beside this one; anything else in the dialog.
+      const target = editId;
+      const stillHere = () => live.current.open && live.current.editId === target;
       if (editId && isStale(err)) {
         try {
-          setStale({ theirs: await unwrap(managed().getPart(editId)), restart });
-        } catch (readErr) { /* telemetry-exempt: shown in the dialog */ setError(errorText(readErr)); }
+          const theirs = await unwrap(managed().getPart(editId));
+          if (stillHere()) setStale({ theirs, restart });
+        } catch (readErr) { /* telemetry-exempt: shown in the dialog */ if (stillHere()) setError(`Not saved. The part changed since you opened it, and the newer version could not be read. ${errorText(readErr)}`); }
+      } else if (editId) {
+        // A read-only check of what is stored now. It never resubmits the save.
+        let now: PartVersion | null = null;
+        try {
+          const read = await unwrap(managed().getPart(editId));
+          now = { revision: read.revision, name: read.name, description: read.description };
+        } catch { /* telemetry-exempt: the dialog says the outcome could not be checked */ }
+        if (stillHere()) setError(saveFailureText(err, now, expected));
       } else {
-        setError(errorText(err));
+        setError(createFailureText(err));
       }
       setBusy(false);
       setImpact(false);
@@ -248,21 +274,52 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
     if (!editId) return;
     setBusy(true);
     setError(null);
+    const target = editId;
+    const stillHere = () => live.current.open && live.current.editId === target;
+    let copy = madeCopy.current?.source === editId ? madeCopy.current.copy : null;
+    if (copy) {
+      // Already made by an earlier try: take its current version and finish it. No second fork.
+      try {
+        const fresh = await unwrap(managed().getPart(copy.id));
+        copy = { ...copy, revision: fresh.revision, description: fresh.description };
+      } catch (err) {
+        // telemetry-exempt: shown in the dialog.
+        // The copy is gone from the library, so the next click makes a fresh one.
+        if (err instanceof ManagedUiError && err.code === 'not_found') {
+          madeCopy.current = null;
+          if (stillHere()) setError(`The copy "${copy.name}" is no longer in the library. Save as a copy again to make a new one.`);
+        } else if (stillHere()) setError(partialCopyText(copy.name, err));
+        setBusy(false);
+        return;
+      }
+    } else {
+      try {
+        copy = await unwrap(managed().forkPart(editId));
+        madeCopy.current = { source: editId, copy };
+      } catch (err) {
+        // telemetry-exempt: shown in the dialog.
+        if (stillHere()) setError(copyFailureText(err));
+        setBusy(false);
+        return;
+      }
+    }
     try {
-      const copy = await unwrap(managed().forkPart(editId));
       await unwrap(managed().updatePart({ id: copy.id, expectedRevision: copy.revision, expectedDescription: copy.description, description, content: toSave() }));
     } catch (err) {
       // telemetry-exempt: shown in the dialog.
-      setError(errorText(err));
+      if (stillHere()) setError(partialCopyText(copy.name, err));
       setBusy(false);
       return;
     }
+    madeCopy.current = null;
     setBusy(false);
     setStale(null);
     onClose();
   };
 
   const title = `${editId ? 'Edit' : 'New'} ${partKindLabel(kind).toLowerCase()}`.replace(/^./, (c) => c.toUpperCase());
+  // Editing: the form is the part's only once its read has loaded. A new part has nothing to read.
+  const ready = !editId || loadedId === editId;
   const valid = name.trim() && (content.kind !== 'skill' || content.skillName.trim()) && (content.kind !== 'mcp' || (content.serverKey.trim() && (content.transport === 'stdio' ? content.command?.trim() : content.url?.trim())));
 
   return (
@@ -271,11 +328,16 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
         open={open && !impact && !stale}
         onClose={onClose}
         busy={busy}
-        dirty={draftSnapshot(name, description, content, argsText, envText) !== initialDraft || (!!renaming && renaming.to !== renaming.from)}
+        dirty={ready && (draftSnapshot(name, description, content, argsText, envText) !== initialDraft || (!!renaming && renaming.to !== renaming.from))}
         title={title}
         width={kind === 'block' ? 'w-[1000px] max-w-[calc(100vw-32px)]' : 'w-[640px] max-w-[calc(100vw-32px)]'}
         testId="managed-part-dialog"
-        footer={(dismiss) => (
+        footer={(dismiss) => (!ready ? (
+          <div className="flex justify-end gap-2">
+            {readError && <Button onClick={() => setReadTry((n) => n + 1)}>Retry</Button>}
+            <Button onClick={dismiss}>Close</Button>
+          </div>
+        ) : (
           <div className="@container w-full">
             <div className="flex flex-col gap-2 @min-[480px]:flex-row @min-[480px]:items-center">
               <span className="text-xs text-ctp-overlay1 @min-[480px]:mr-auto">
@@ -289,8 +351,13 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
               </div>
             </div>
           </div>
-        )}
+        ))}
       >
+        {!ready ? (
+          readError
+            ? <p role="alert" className="text-[13px] text-ctp-error">This part could not be read. {readError}</p>
+            : <p className="text-[13px] text-ctp-subtext0">Loading the part…</p>
+        ) : (
         <div className="flex flex-col gap-3 text-[13px]" onDragOver={(e) => { if (content.kind === 'skill') e.preventDefault(); }} onDrop={(e) => void onDrop(e)}>
           {content.kind === 'skill' && !editId && (
             <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg border border-dashed border-surface-2 text-xs text-ctp-subtext0" title="Drop a skill folder here, or use Add files. Files are copied in, never linked.">
@@ -385,6 +452,7 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
 
           {error && <p role="alert" className="text-xs text-ctp-error">{error}</p>}
         </div>
+        )}
       </Modal>
       {impact && (
         <ImpactDialog open partName={name} consumers={usedBy} templates={templates} busy={busy} error={error} onCancel={() => setImpact(false)} onSave={(restart) => void commit(restart)} />

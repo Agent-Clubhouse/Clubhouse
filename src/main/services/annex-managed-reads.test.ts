@@ -241,6 +241,15 @@ describe('annex-managed-reads (PR 1: library & project inventory reads)', () => 
     expect((await host.getPart('..%2Fevil', () => true)).status).toBe(400);
   });
 
+  it('maps a ManagedError whose class name isn\'t ManagedError, as in the packaged build (#5393)', async () => {
+    const { host, service } = makeDeps();
+    class a extends ManagedError {}
+    vi.mocked(service.getPart).mockRejectedValueOnce(new a('not_found'));
+    expect(await host.getPart('missing-1', () => true)).toEqual({ status: 404, body: { error: 'not_found' } });
+    vi.mocked(service.getPart).mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'not_found' }));
+    await expect(host.getPart('missing-1', () => true)).rejects.toThrow('disk full');
+  });
+
   it('reads consumers without host paths and enforces partId validation', async () => {
     const { host } = makeDeps();
     const reply = await host.consumers('part-1', () => true);

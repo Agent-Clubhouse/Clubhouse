@@ -701,7 +701,7 @@ outcomes.
 
 ## Local directory
 
-The **Group Projects** entry in the sidebar's app row (beside Canvas and Review),
+The **Group Projects** entry in the sidebar's app row (beside Canvas),
 the command palette, a project's start page and Settings > Group Projects all
 open the same hub (#3544). The hub is a searchable list sectioned by project and
 app-wide, each row giving scope, reach and host in plain text. The start page's

@@ -48,6 +48,8 @@ vi.mock('../settings-store', () => ({
 }));
 vi.mock('../experimental-settings', () => ({
   getSettings: () => ({ ...h.flags }),
+  // Graduated for v1.0, as the real module reads it: on unless saved false.
+  isGraduatedFeatureOn: (key: string) => h.flags[key] !== false,
 }));
 vi.mock('../../util/shell', () => ({
   getShellEnvironment: () => ({ OPENAI_API_KEY: 'sk-test-openai-mock' }),
@@ -97,13 +99,17 @@ import {
   AZURE_VOICE_DISCLOSURE_VERSION,
   AZURE_VOICE_LIVE_PROVIDER_ID,
   AZURE_VOICE_LIVE_TOKEN_SCOPE,
+  SPOKEN_APPROVALS_ON_DISCLOSURE,
   VOICE_AZURE_FLAG,
   VOICE_DISCLOSURE_VERSION,
   VOICE_DISPATCHER_FLAG,
   formatVoiceProviderPricing,
   formatVoiceUsage,
+  isVoiceAzureConfigUpdate,
   isVoiceUsageToday,
+  normalizeAzureTenantId,
   normalizeAzureVoiceEndpoint,
+  spokenApprovalsFor,
 } from '../../../shared/voice';
 import {
   AZURE_CLI_TOKEN_ARGS,
@@ -111,6 +117,7 @@ import {
   _setAzureCliExecForTesting,
   _setAzureCliResolverForTesting,
   azureCliExtraPaths,
+  azureCliTokenArgs,
   fetchAzureCliAccessToken,
 } from '../../util/azure-cli-token';
 import { _resetVoiceSettingsForTesting, readVoiceChoices } from './voice-settings';
@@ -140,7 +147,7 @@ import {
   readAzureVoiceConfig,
   resolveAzureEntraCredential,
 } from './azure-voice-wiring';
-import { _resetVoiceDataPortsForTesting } from './voice-data-port';
+import { _resetVoiceDataPortsForTesting, claimVoiceDataPort, createVoiceDataPort } from './voice-data-port';
 import { VoiceUsageMeter, readVoiceUsageToday } from './usage';
 import {
   VoiceServiceError,
@@ -181,11 +188,10 @@ beforeEach(async () => {
   _resetVoiceDataPortsForTesting();
 });
 
-describe('1. Own experimental toggle gating (off means no surface and no writes)', () => {
+describe('1. Gating: Azure follows Voice only (off means no surface and no writes)', () => {
   it.each([
     ['both off', false, false],
-    ['voiceDispatcher on, voiceAzureLive off', true, false],
-    ['voiceDispatcher off, voiceAzureLive on', false, true],
+    ['voiceDispatcher off, old voiceAzureLive on', false, true],
   ])('hides Azure everywhere and refuses writes when %s', async (_label, voiceOn, azureOn) => {
     h.flags = { [VOICE_DISPATCHER_FLAG]: voiceOn, [VOICE_AZURE_FLAG]: azureOn };
     expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live']);
@@ -199,8 +205,90 @@ describe('1. Own experimental toggle gating (off means no surface and no writes)
     expect(h.disk.size).toBe(0);
   });
 
-  it('exposes Azure only when both voiceDispatcher and voiceAzureLive are on', () => {
+  it('SPEND GUARD (v1.0 graduation): with nothing saved, Azure is offered but GPT-Live stays the default provider, and nothing Azure runs or is saved', async () => {
+    h.flags = {};
+    const resolveSpy = vi.fn(() => '/opt/homebrew/bin/az');
+    const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_TOKEN }));
+    const credentialSpy = vi.fn(async () => null);
+    _setAzureCliResolverForTesting(resolveSpy);
+    _setAzureCliExecForTesting(execSpy);
+    _setAzureCredentialProviderForTesting(credentialSpy);
+
+    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+    expect(selectedVoiceBackend().info.id).toBe('gpt-live');
+    const state = voiceSettingsState();
+    expect(state.provider).toBe('gpt-live');
+    expect(currentVoiceDisclosureContext().provider).toBe('gpt-live');
+    // Choosing a GPT-Live voice keeps GPT-Live; Azure is only ever chosen by the person.
+    await saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'cedar' });
+    expect(readVoiceChoices().provider).toBe('gpt-live');
+    expect(selectedVoiceBackend().info.id).toBe('gpt-live');
+
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(execSpy).not.toHaveBeenCalled();
+    expect(credentialSpy).not.toHaveBeenCalled();
+    expect(h.resolveProcessLaunch).not.toHaveBeenCalled();
+    expect(JSON.stringify([...h.disk.values()])).not.toContain(AZURE_VOICE_LIVE_PROVIDER_ID);
+  });
+
+  it('SPEND GUARD (review of #5660): an Azure pick saved in preview on a host that turned the Azure switch off uses GPT-Live until Azure is picked again', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: false };
+    h.disk.set('voice-settings.json', { provider: AZURE_VOICE_LIVE_PROVIDER_ID, voices: { [AZURE_VOICE_LIVE_PROVIDER_ID]: 'en-US-AvaNeural' }, azureEndpoint: ENDPOINT_1 });
+    const resolveSpy = vi.fn(() => '/opt/homebrew/bin/az');
+    const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_TOKEN }));
+    const credentialSpy = vi.fn(async () => null);
+    _setAzureCliResolverForTesting(resolveSpy);
+    _setAzureCliExecForTesting(execSpy);
+    _setAzureCredentialProviderForTesting(credentialSpy);
+
+    // Azure is offered, but the old pick doesn't count: GPT-Live everywhere.
+    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+    expect(selectedVoiceBackend().info.id).toBe('gpt-live');
+    expect(voiceSettingsState().provider).toBe('gpt-live');
+    expect(currentVoiceDisclosureContext().provider).toBe('gpt-live');
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(execSpy).not.toHaveBeenCalled();
+    expect(credentialSpy).not.toHaveBeenCalled();
+    expect(h.resolveProcessLaunch).not.toHaveBeenCalled();
+    // Nothing is rewritten: not the saved provider, and not the old flag.
+    expect(readVoiceChoices().provider).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+    expect(readVoiceChoices().providerChoiceVersion).toBeUndefined();
+    expect(h.flags[VOICE_AZURE_FLAG]).toBe(false);
+
+    // A fresh pick of Azure records the marker and counts.
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    expect(readVoiceChoices()).toMatchObject({ provider: AZURE_VOICE_LIVE_PROVIDER_ID, providerChoiceVersion: 1 });
+    expect(selectedVoiceBackend().info.id).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+    expect(voiceSettingsState().provider).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+    expect(h.flags[VOICE_AZURE_FLAG]).toBe(false);
+    expect(execSpy).not.toHaveBeenCalled();
+  });
+
+  it('an Azure pick saved in preview still counts where the old Azure switch was never turned off', () => {
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    h.disk.set('voice-settings.json', { provider: AZURE_VOICE_LIVE_PROVIDER_ID, voices: {} });
+    expect(selectedVoiceBackend().info.id).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+  });
+
+  it('ignores a leftover voiceAzureLive false: Azure is still offered, never selected', () => {
+    h.flags = { [VOICE_AZURE_FLAG]: false };
+    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+    expect(voiceSettingsState().providers.map((p) => p.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+    expect(selectedVoiceBackend().info.id).toBe('gpt-live');
+    expect(voiceSettingsState().provider).toBe('gpt-live');
+  });
+
+  it('Spoken approvals never applies to Azure Voice Live, even when turned on', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, voiceSpokenApprovals: true };
+    expect(spokenApprovalsFor(azureVoiceLiveBackend.info, h.flags)).toBe(false);
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const bullets = currentVoiceDisclosureContext().bullets;
+    expect(bullets).toContain('Voice never answers approvals or permission requests. Spoken approvals are off for this provider; approvals wait for a tap in Clubhouse.');
+    expect(bullets).not.toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
+  });
+
+  it('exposes Azure whenever voiceDispatcher is on', () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true };
     expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
     const state = voiceSettingsState();
     expect(state.providers.map((p) => p.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
@@ -640,7 +728,7 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     }
   });
 
-  it('cancels an in-flight Azure start when voiceAzureLive turns off (startingProviderId), without cancelling GPT-Live', async () => {
+  it('cancels an in-flight Azure start when Voice turns off (startingProviderId); a leftover voiceAzureLive false cancels nothing', async () => {
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
     await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
     await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
@@ -660,8 +748,11 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     const azureStarting = startVoiceSession(OFFER_NO_PORT);
     await vi.waitFor(() => expect(releaseAzureCreate).toBeDefined());
 
-    // Turn off voiceAzureLive while voiceDispatcher remains ON, then notify settings changed.
+    // A saved voiceAzureLive false is ignored since v1.0, so it doesn't cancel the start.
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: false };
+    await onVoiceSettingsChanged();
+    // Turning Voice off does, then notify settings changed.
+    h.flags = { [VOICE_DISPATCHER_FLAG]: false };
     await onVoiceSettingsChanged();
     releaseAzureCreate(pendingAzure);
 
@@ -670,7 +761,7 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     expect((err as VoiceServiceError).code).toBe('cancelled');
     expect(pendingAzure.closeCalls).toBe(1);
 
-    // Conversely, turning off voiceAzureLive while a GPT-Live start is in flight does NOT cancel GPT-Live.
+    // A leftover voiceAzureLive false while a GPT-Live start is in flight does NOT cancel GPT-Live either.
     _setVoiceBackendForTesting(undefined);
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
     await saveVoiceSettingsChoice({ provider: 'gpt-live' });
@@ -695,5 +786,84 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     const started = await gptStarting;
     expect(started.sessionId).toBe('gpt_inflight_azure_off');
     await stopVoiceSession('stopped');
+  });
+});
+
+describe('9. Optional tenant ID (#5306)', () => {
+  const TENANT = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const savedTenant = () => voiceSettingsState().providers.find((p) => p.id === AZURE_VOICE_LIVE_PROVIDER_ID)?.azureTenantId;
+
+  beforeEach(() => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+  });
+
+  it('accepts only a GUID or nothing', () => {
+    expect(normalizeAzureTenantId(` ${TENANT.toUpperCase()} `)).toBe(TENANT);
+    expect(normalizeAzureTenantId('  ')).toBe('');
+    for (const bad of ['contoso.onmicrosoft.com', `${TENANT} --debug`, '$(whoami)', TENANT.slice(1), undefined]) {
+      expect(normalizeAzureTenantId(bad), String(bad)).toBeNull();
+    }
+    expect(isVoiceAzureConfigUpdate({ endpoint: ENDPOINT_1, tenantId: TENANT })).toBe(true);
+    expect(isVoiceAzureConfigUpdate({ endpoint: ENDPOINT_1, tenantId: 5 })).toBe(false);
+    expect(isVoiceAzureConfigUpdate({ endpoint: ENDPOINT_1, subscription: TENANT })).toBe(false);
+  });
+
+  it('adds --tenant only when one is set, and never puts anything else in argv', async () => {
+    expect(azureCliTokenArgs()).toEqual([...AZURE_CLI_TOKEN_ARGS]);
+    expect(azureCliTokenArgs('')).toEqual([...AZURE_CLI_TOKEN_ARGS]);
+    expect(azureCliTokenArgs(TENANT)).toEqual([...AZURE_CLI_TOKEN_ARGS, '--tenant', TENANT]);
+    const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_TOKEN }));
+    _setAzureCliExecForTesting(execSpy);
+    expect(await fetchAzureCliAccessToken(`${TENANT} --debug`)).toEqual({ ok: false, code: 'exec_failed' });
+    expect(execSpy).not.toHaveBeenCalled();
+  });
+
+  it('round-trips the tenant and requests the token for it, never running account set', async () => {
+    const calls: string[][] = [];
+    _setAzureCliExecForTesting(async (_file, args) => {
+      calls.push([...args]);
+      return JSON.stringify({ accessToken: FAKE_TOKEN });
+    });
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1, tenantId: TENANT.toUpperCase() });
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    // A save that doesn't mention the tenant leaves it alone.
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_2 });
+    _resetVoiceSettingsForTesting();
+    expect(readVoiceChoices()).toMatchObject({ azureEndpoint: ENDPOINT_2, azureTenantId: TENANT });
+    expect(savedTenant()).toBe(TENANT);
+    await resolveAzureEntraCredential();
+
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_2, tenantId: '' });
+    expect(readVoiceChoices().azureTenantId).toBeUndefined();
+    expect(savedTenant()).toBeUndefined();
+    await resolveAzureEntraCredential();
+
+    expect(calls).toEqual([[...AZURE_CLI_TOKEN_ARGS, '--tenant', TENANT], [...AZURE_CLI_TOKEN_ARGS]]);
+    expect(calls.some((args) => args.includes('set'))).toBe(false);
+    expect(JSON.stringify([...h.disk.values(), h.appLogCalls])).not.toContain('AZURETESTLEAKSENTINEL');
+  });
+
+  it('saves neither value when the tenant is not a GUID', async () => {
+    await expect(saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1, tenantId: 'contoso' })).rejects.toThrow(/GUID/);
+    expect(h.disk.size).toBe(0);
+  });
+
+  it('says to az login --tenant when that tenant has no session, and forgets that result for a new tenant', async () => {
+    _setAzureCliExecForTesting(async () => { throw new Error(`AADSTS ${FAKE_TOKEN}`); });
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1, tenantId: TENANT });
+    const { portId } = createVoiceDataPort({ senderId: 1, windowId: 1, isDestroyed: () => false, sendFrame: vi.fn(), sendClose: vi.fn() });
+    expect(claimVoiceDataPort(portId, { senderId: 1, windowId: 1 }, OFFER_NO_PORT.offerSdp)).toBe(true);
+    const refused = await azureVoiceLiveBackend
+      .create({ ...OFFER_NO_PORT, dataPortId: portId }, { instructions: 'x', voice: 'en-US-AvaNeural', idleTimeoutS: 60 })
+      .then(() => null, (err: unknown) => err as AzureVoiceLiveError);
+    expect(refused).toBeInstanceOf(AzureVoiceLiveError);
+    expect(refused?.code).toBe('no_key');
+    expect(refused?.message).toContain(`Run az login --tenant ${TENANT}`);
+    expect(refused?.message).not.toContain('AZURETESTLEAKSENTINEL');
+    expect(JSON.stringify(h.appLogCalls)).not.toContain('AZURETESTLEAKSENTINEL');
+
+    expect(await checkAzureVoiceSignInAgain()).toBe('sign_in_required');
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1, tenantId: '' });
+    expect(voiceSettingsState().providers.find((p) => p.id === AZURE_VOICE_LIVE_PROVIDER_ID)?.azureAuthStatus).toBe('ready');
   });
 });

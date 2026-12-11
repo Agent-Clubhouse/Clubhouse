@@ -12,8 +12,6 @@
  *   provider, model, effort and context; Behavior then sets only how often
  *   it checks in.
  * - Connected agents: one list across projects (DispatcherConnectedAgents).
- * - Lead (#3351): one computer's Dispatcher for the whole Annex Network, shown
- *   only in a network with another computer (DispatcherLeadSection).
  * - Reset, at the bottom: Forget everything, behind a confirmation. It clears
  *   memory only.
  *
@@ -72,7 +70,6 @@ import {
 } from '../../../shared/dispatcher-behavior';
 import { DEFAULT_DISPATCHER_MODELS_STATE, DISPATCHER_MODELS_APPLY_NOTE, DISPATCHER_ROLE_LABELS, type DispatcherModelsState, type DispatcherModelsUpdate, type DispatcherRoleModel } from '../../../shared/dispatcher-models';
 import { ConnectedAgentsSection } from './DispatcherConnectedAgents';
-import { LeadSection } from './DispatcherLeadSection';
 import { DispatcherVoiceSection } from './DispatcherVoiceSection';
 import { ScribeSettingsSection } from '../scribe/ScribeSettingsSection';
 import { OtherMachinesList } from '../dispatcher/OtherMachinesList';
@@ -816,8 +813,6 @@ export function DispatcherSettingsView() {
         </>
       )}
       <OtherMachinesSection />
-      {/* Shown with the Dispatcher off too: a computer can follow another's lead, and the choice is the network's. */}
-      <LeadSection />
       {/* Its memory is kept while it's off, so it can be forgotten then too. */}
       {config && <ResetSection state={state} />}
     </SettingsPage>

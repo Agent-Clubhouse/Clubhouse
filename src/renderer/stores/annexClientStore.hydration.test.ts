@@ -243,15 +243,29 @@ describe('satellite catalog reconciliation (#3695)', () => {
     start();
     send('permission:request', { ...permission, requestId: 'new', toolInput: { command: 'synthetic' } });
     send('permission:response', { requestId: 'request' });
-    send('agent:status', { agentId: 'agent', status: 'sleeping', detailedStatus: { state: 'idle', message: 'Synthetic', timestamp: 2 } });
+    send('agent:status', { agentId: 'agent', status: 'running', detailedStatus: { state: 'working', message: 'Synthetic', timestamp: 2 } });
     send('session:paused', {});
     pending.resolve(list(snapshot()));
     await tick();
-    expect(catalog().remoteAgents[agentId].status).toBe('sleeping');
-    expect(catalog().remoteAgentDetailedStatus[agentId]).toMatchObject({ state: 'idle', timestamp: 2 });
+    expect(catalog().remoteAgents[agentId].status).toBe('running');
+    expect(catalog().remoteAgentDetailedStatus[agentId]).toMatchObject({ state: 'working', timestamp: 2 });
     expect(usePendingPermissionStore.getState().byRequestId[requestId]).toBeUndefined();
     expect(usePendingPermissionStore.getState().byRequestId[namespacedAgentId(satellite.id, 'new')]).toMatchObject({ toolInput: { command: 'synthetic' } });
     expect(useAnnexClientStore.getState().satellitePaused[satellite.id]).toBe(true);
+  });
+
+  it.each(['sleeping', 'error'] as const)('startup agent:status %s clears permissions, drops stale detailedStatus, and invalidates cached permissions/details (#5261)', async (stoppedStatus) => {
+    const pending = deferred<SatelliteConnection[]>();
+    read.mockReturnValueOnce(pending.promise);
+    start();
+    send('permission:request', { ...permission, requestId: 'new', toolInput: { command: 'synthetic' } });
+    send('hook:event', { agentId: 'agent', event: {}, detailedStatus: { state: 'needs_permission', message: 'Wait', toolName: 'Bash', timestamp: 1 } });
+    send('agent:status', { agentId: 'agent', status: stoppedStatus, detailedStatus: { state: 'working', message: 'Stale', timestamp: 2 } });
+    pending.resolve(list(snapshot()));
+    await tick();
+    expect(catalog().remoteAgents[agentId].status).toBe(stoppedStatus);
+    expect(catalog().remoteAgentDetailedStatus[agentId]).toBeUndefined();
+    expect(usePendingPermissionStore.getState().byRequestId).toEqual({});
   });
 
   it('a later authoritative snapshot supersedes the journal, including same-seq changes', async () => {

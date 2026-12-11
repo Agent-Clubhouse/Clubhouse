@@ -35,13 +35,13 @@ import { useGroupProjectsNavStore } from '../features/group-projects/groupProjec
 import { useNetworkSidebarStore, _resetNetworkSidebarForTesting } from './sidebar/networkSidebarStore';
 import { useAgentSettingsPages } from '../features/agents/agentSettingsPages';
 import type { PluginManifest, PluginSource } from '../../shared/plugin-types';
-import type { Agent } from '../../shared/types';
+import type { Agent, AgentDetailedStatus } from '../../shared/types';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
 import { useChromeFlagStore } from './chromeFlag';
 import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
 import { useAgentDetailsStore } from '../features/agents/details/detailsStore';
-import { useLeadStore, _resetLeadStoreForTesting } from '../features/dispatcher/leadStore';
+import { _resetRemoteApprovalsForTesting } from '../features/dispatcher/remoteApprovalRows';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispatcherSelection';
 import { useDispatcherDebugStore } from '../features/dispatcher/dispatcherDebug';
@@ -193,11 +193,10 @@ describe('ChromeSidebar', () => {
     expect(useQuickAgentStore.getState().completedAgents.p1 ?? []).toEqual([]);
   });
 
-  it('shows Canvas and Review inline and other app items in the overflow menu', async () => {
+  it('shows Canvas inline and other app items in the overflow menu', async () => {
     registerAppPlugin('canvas', 'Canvas');
-    registerAppPlugin('review', 'Review');
     registerAppPlugin('goobers', 'Goobers');
-    act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'review', 'goobers'] }); });
+    act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'goobers'] }); });
     await renderSidebar(<ChromeSidebar />);
     await act(async () => { fireEvent.click(screen.getByTestId('app-row-canvas')); });
     expect(useUIStore.getState().explorerTab).toBe('plugin:app:canvas');
@@ -288,58 +287,55 @@ describe('ChromeSidebar', () => {
     expect(screen.getByTestId('needs-you-row-b1').getAttribute('data-agent-id')).toBe('b1');
   });
 
-  it('gives the Canvas, Review and Group Projects buttons the app-row test ids', async () => {
+  it('gives the Canvas and Group Projects buttons the app-row test ids', async () => {
     registerAppPlugin('canvas', 'Canvas');
-    registerAppPlugin('review', 'Review');
-    act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'review'] }); });
+    act(() => { usePluginStore.setState({ appEnabled: ['canvas'] }); });
     await renderSidebar(<ChromeSidebar />);
     expect(screen.getByTestId('app-row-canvas')).toBeTruthy();
-    expect(screen.getByTestId('app-row-review')).toBeTruthy();
     expect(screen.getByTestId('app-row-group-projects')).toBeTruthy();
   });
 
   describe('app row (#3544)', () => {
     const row = () => within(screen.getByRole('navigation', { name: 'App views' }));
-    const withCanvasAndReview = () => {
+    const withCanvas = () => {
       registerAppPlugin('canvas', 'Canvas');
-      registerAppPlugin('review', 'Review');
-      usePluginStore.setState({ appEnabled: ['canvas', 'review'] });
+      usePluginStore.setState({ appEnabled: ['canvas'] });
     };
-    const entries = () => ['canvas', 'review', 'group-projects'].map((id) => screen.getByTestId(`app-row-${id}`));
+    const entries = () => ['canvas', 'group-projects'].map((id) => screen.getByTestId(`app-row-${id}`));
 
-    it('puts Group Projects after Canvas and Review, with no plugin at all', async () => {
+    it('keeps Group Projects with no plugin at all', async () => {
       await renderSidebar(<ChromeSidebar />);
       expect(screen.getByTestId('app-row-group-projects')).toBeTruthy();
       expect(screen.queryByLabelText('More app views')).toBeNull();
     });
 
-    it('keeps Canvas, Review and Group Projects in that tab order, then More', async () => {
-      withCanvasAndReview();
+    it('keeps Canvas and Group Projects in that tab order, then More', async () => {
+      withCanvas();
       registerAppPlugin('goobers', 'Goobers');
-      act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'review', 'goobers'] }); });
+      act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'goobers'] }); });
       await renderSidebar(<ChromeSidebar />);
       const buttons = row().getAllByRole('button');
-      expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Canvas', 'Review', 'Group Projects', 'More app views']);
+      expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Canvas', 'Group Projects', 'More app views']);
     });
 
     it('never offers Group Projects in More app views', async () => {
-      withCanvasAndReview();
+      withCanvas();
       registerAppPlugin('goobers', 'Goobers');
-      act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'review', 'goobers'] }); });
+      act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'goobers'] }); });
       await renderSidebar(<ChromeSidebar />);
       await act(async () => { fireEvent.click(screen.getByLabelText('More app views')); });
       const items = screen.getAllByRole('menuitem').map((i) => i.textContent);
       expect(items).toEqual(['Goobers']);
     });
 
-    it('stays when Canvas and Review are off', async () => {
+    it('stays when Canvas is off', async () => {
       act(() => { usePluginStore.setState({ appEnabled: [] }); });
       await renderSidebar(<ChromeSidebar />);
       expect(row().getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Group Projects']);
     });
 
     describe('collapse rule', () => {
-      it('is tied to one constant: the sidebar minus its 17px of inset is the row, which needs 352px for all three labels', () => {
+      it('is tied to one constant: the sidebar minus its 17px of inset is the row, and every label shows from 352px of row', () => {
         expect(APP_ROW_SIDEBAR_INSET).toBe(17);
         expect(APP_ROW_LABELS_MIN_INNER).toBe(352);
         expect(APP_ROW_LABELS_MIN_SIDEBAR).toBe(369);
@@ -365,18 +361,16 @@ describe('ChromeSidebar', () => {
         const items = labels.length + (more ? 1 : 0);
         return entries + (more ? MORE : 0) + (items - 1) * GAP;
       };
-      const ROW = ['Canvas', 'Review', 'Group Projects'];
+      const ROW = ['Canvas', 'Group Projects'];
 
-      it('has room for all three labels and More at its threshold, with under 10px to spare', () => {
-        const need = ROW.reduce((sum, l) => sum + labelled(l), 0) + MORE + 3 * GAP;
+      it('has room for every label and More at its threshold', () => {
+        const need = ROW.reduce((sum, l) => sum + labelled(l), 0) + MORE + ROW.length * GAP;
         expect(need).toBeLessThanOrEqual(APP_ROW_LABELS_MIN_INNER);
-        expect(APP_ROW_LABELS_MIN_INNER - need).toBeLessThan(10);
       });
 
-      it('fits two icons, the selected label and More at the minimum width, for Canvas and Review', () => {
+      it('fits an icon, the selected Canvas label and More at the minimum width', () => {
         const inner = SIDEBAR_MIN - APP_ROW_SIDEBAR_INSET;
         expect(rowNeeds(ROW, 'Canvas', true)).toBeLessThanOrEqual(inner);
-        expect(rowNeeds(ROW, 'Review', true)).toBeLessThanOrEqual(inner);
       });
 
       it('fits Group Projects selected at the minimum width with no More, and cuts its label (with a tooltip) when More is there', () => {
@@ -391,9 +385,9 @@ describe('ChromeSidebar', () => {
       ['the minimum width', SIDEBAR_MIN],
       ['one pixel under the threshold', APP_ROW_LABELS_MIN_SIDEBAR - 1],
     ])('at %s (narrow: only the selected entry has its label)', (_name, width) => {
-      beforeEach(() => { useChromeStore.setState({ sidebarWidth: width }); withCanvasAndReview(); });
-      const LABELS = { canvas: 'Canvas', review: 'Review', 'group-projects': 'Group Projects' } as const;
-      const IDS = ['canvas', 'review', 'group-projects'] as const;
+      beforeEach(() => { useChromeStore.setState({ sidebarWidth: width }); withCanvas(); });
+      const LABELS = { canvas: 'Canvas', 'group-projects': 'Group Projects' } as const;
+      const IDS = ['canvas', 'group-projects'] as const;
 
       it('shows only icons when nothing in the row is selected, and every entry keeps its aria-label', async () => {
         await renderSidebar(<ChromeSidebar />);
@@ -433,11 +427,10 @@ describe('ChromeSidebar', () => {
       });
 
       it('keeps the icon-only entries at the shared icon width, and the selected one flexible', async () => {
-        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:review' }); });
+        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:canvas' }); });
         await renderSidebar(<ChromeSidebar />);
-        expect(screen.getByTestId('app-row-canvas').style.width).toBe(`${APP_ROW_ICON_BUTTON_PX}px`);
         expect(screen.getByTestId('app-row-group-projects').style.width).toBe(`${APP_ROW_ICON_BUTTON_PX}px`);
-        expect(screen.getByTestId('app-row-review').style.width).toBe('');
+        expect(screen.getByTestId('app-row-canvas').style.width).toBe('');
       });
 
       it('keeps a selection elsewhere (Settings, the tree) out of the row: all icons', async () => {
@@ -451,14 +444,14 @@ describe('ChromeSidebar', () => {
       ['the threshold', APP_ROW_LABELS_MIN_SIDEBAR],
       ['the maximum width', SIDEBAR_MAX],
     ])('at %s (wide: every entry has its label)', (_name, width) => {
-      beforeEach(() => { useChromeStore.setState({ sidebarWidth: width }); withCanvasAndReview(); });
+      beforeEach(() => { useChromeStore.setState({ sidebarWidth: width }); withCanvas(); });
 
       it('shows each label as text that matches its aria-label, selected or not', async () => {
         for (const explorerTab of ['agents', 'plugin:app:canvas', 'plugin:app:group-projects']) {
           act(() => { useUIStore.setState({ explorerTab }); });
           const { unmount } = await renderSidebar(<ChromeSidebar />);
           entries().forEach((button, i) => {
-            const label = ['Canvas', 'Review', 'Group Projects'][i];
+            const label = ['Canvas', 'Group Projects'][i];
             expect(button).toHaveAttribute('aria-label', label);
             expect(button.textContent).toBe(label);
             expect(button.style.width).toBe('');
@@ -475,9 +468,9 @@ describe('ChromeSidebar', () => {
       });
 
       it('marks the selected entry', async () => {
-        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:review' }); });
+        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:canvas' }); });
         await renderSidebar(<ChromeSidebar />);
-        expect(screen.getByTestId('app-row-review')).toHaveAttribute('aria-current', 'page');
+        expect(screen.getByTestId('app-row-canvas')).toHaveAttribute('aria-current', 'page');
         expect(screen.getByTestId('app-row-group-projects')).toHaveAttribute('data-active', 'false');
       });
     });
@@ -531,25 +524,46 @@ describe('ChromeSidebar', () => {
     });
   });
 
-  it('opens Review from Needs you with Needs you only for that visit, and plainly from the app row', async () => {
-    registerAppPlugin('review', 'Review');
-    act(() => { usePluginStore.setState({ appEnabled: ['review'] }); });
-    await renderSidebar(<ChromeSidebar />);
-    await act(async () => { fireEvent.click(within(screen.getByTestId('needs-you')).getByText('Review')); });
-    expect(useUIStore.getState().explorerTab).toBe('plugin:app:review');
-    expect(useChromeStore.getState().appLaunch).toMatchObject({ id: 'review', params: { needsYouOnly: true } });
-    await act(async () => { fireEvent.click(screen.getByTestId('app-row-review')); });
-    expect(useChromeStore.getState().appLaunch).toMatchObject({ id: 'review', params: {} });
+  describe('a profile saved with Review (#5495)', () => {
+    it('shows no Review entry, no Needs you button and no More menu for it', async () => {
+      act(() => { usePluginStore.setState({ appEnabled: ['review'] }); });
+      await renderSidebar(<ChromeSidebar />);
+      expect(screen.queryByTestId('app-row-review')).toBeNull();
+      expect(screen.queryByLabelText('More app views')).toBeNull();
+      const needs = within(screen.getByTestId('needs-you'));
+      expect(needs.queryByRole('button', { name: 'Review' })).toBeNull();
+      expect(needs.getByTestId('needs-you-row-b1')).toBeTruthy();
+    });
+
+    it('selects no tree row while an app view is open', async () => {
+      act(() => {
+        useAgentStore.setState({ activeAgentId: 'a1' });
+        useUIStore.setState({ explorerTab: 'plugin:app:canvas' });
+      });
+      await renderSidebar(<ChromeSidebar />);
+      expect(screen.getByTestId('agent-item-a1').getAttribute('data-active')).toBe('false');
+    });
   });
 
-  it('selects the agent Review is showing while Review is open', async () => {
-    registerAppPlugin('review', 'Review');
-    act(() => { usePluginStore.setState({ appEnabled: ['review'] }); });
-    act(() => { useUIStore.setState({ explorerTab: 'plugin:app:review' }); });
-    act(() => useChromeStore.getState().setAppViewAgent('a1'));
+  // What Needs you > Review used to step through, for agents with no owner: each is listed here.
+  it('lists every unowned agent the removed Review entry showed: waits, failed tools and errors (#5495)', async () => {
+    const agent = (id: string, status: Agent['status']) => ({ id, projectId: 'p1', name: id, kind: 'durable', status, color: 'indigo' } as Agent);
+    const detailed = (state: AgentDetailedStatus['state'], toolName?: string) => ({ state, toolName, message: state, timestamp: 1 } as AgentDetailedStatus);
+    act(() => {
+      useAgentStore.setState({
+        agents: {
+          perm: agent('perm', 'running'), input: agent('input', 'running'), toolfail: agent('toolfail', 'running'),
+          asleepfail: agent('asleepfail', 'sleeping'), crashed: agent('crashed', 'error'), calm: agent('calm', 'running'),
+        },
+        agentDetailedStatus: {
+          perm: detailed('needs_permission', 'Bash'), input: detailed('waiting_input'), toolfail: detailed('tool_error', 'Bash'),
+          asleepfail: detailed('tool_error', 'Bash'), calm: detailed('idle'),
+        },
+      });
+    });
     await renderSidebar(<ChromeSidebar />);
-    expect(screen.getByTestId('agent-item-a1').getAttribute('data-active')).toBe('true');
-    act(() => useChromeStore.getState().setAppViewAgent(null));
+    const listed = within(screen.getByTestId('needs-you')).getAllByTestId(/^needs-you-row-/).map((row) => row.getAttribute('data-agent-id'));
+    expect(listed.sort()).toEqual(['asleepfail', 'crashed', 'input', 'perm', 'toolfail']);
   });
 
   describe('filter and palette button', () => {
@@ -1312,7 +1326,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   };
   beforeEach(() => { useUIStore.setState({ dispatcherOpen: false }); useRemoteDispatcherSelection.getState().select(null); });
   afterEach(() => {
-      cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF); _resetLeadStoreForTesting(); });
+      cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF); _resetRemoteApprovalsForTesting(); });
 
   it('has no row while the Dispatcher is off', async () => {
     act(() => { useAgentStore.setState((s) => ({ agents: { ...s.agents, disp: dispatcher } })); });
@@ -1347,7 +1361,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
 
   const remotePresence = (over: Record<string, unknown> = {}) => ({ machineId: 'fp1', machineName: 'Mini', address: 'work@fp1', dispatcherName: 'Tael', label: 'Tael on Mini', state: 'online', link: { state: 'active' }, ...over });
   const satelliteFor = (chat: Agent | null, over: Record<string, unknown> = {}) => ({ id: 's1', alias: 'Mini', state: 'connected', fingerprint: 'fp1', icon: '', color: 'blue', host: 'h', mainPort: 1, pairingPort: 2, snapshot: chat ? { dispatcher: { agent: chat } } : null, lastError: null, ...over } as never);
-  const leadState = (machine: string, following: boolean) => ({ available: true, following, role: 'follower', lead: { machine, name: 'Mini', self: false, online: true }, choices: [], outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null }, localNews: { count: 0, needsUser: false } } as never);
   const levelOf = (row: HTMLElement) => ({ level: row.getAttribute('aria-level'), pad: row.style.paddingLeft });
 
   it.each([false, true])('opens the actual remote Dispatcher from Needs you with local enabled=%s', async (enabled) => {
@@ -1444,7 +1457,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
     turnOn();
     const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();
     const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence()] } as never);
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
     // This computer holds no connection to Mini: the row is still a target, and opens what is known.
     act(() => { useAnnexClientStore.setState({ satellites: [] }); });
     await renderSidebar(<><ChromeSidebar /><DispatcherView /></>);
@@ -1459,105 +1471,21 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
     await act(async () => useAnnexClientStore.setState({ satellites: [satelliteFor(chat)] }));
     expect(screen.queryByTestId('remote-dispatcher-details')).toBeNull();
     expect(target).toHaveAttribute('aria-current', 'true');
-    presence.mockRestore(); getLead.mockRestore(); wake.mockRestore();
+    presence.mockRestore(); wake.mockRestore();
   });
 
-  it('keeps a followed lead beside this computer’s Dispatcher, and selecting it shows the follower view', async () => {
-    turnOn();
-    const chat = agent('remote-chat', DISPATCHER_PROJECT_ID, { name: 'Tael' });
-    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(chat)] }); });
-    act(() => { useLeadStore.setState({ state: leadState('fp1', true) }); });
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
-    const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence()] } as never);
-    await renderSidebar(<><ChromeSidebar /><DispatcherView /></>);
-    const remote = await screen.findByTestId('remote-dispatcher-row');
-    expect(screen.getByTestId('dispatcher-row')).toHaveTextContent('Dispatcher');
-    expect(screen.getByTestId('dispatcher-group')).toContainElement(remote);
-    const local = within(screen.getByTestId('dispatcher-row')).getByTestId('agent-item-disp');
-    await act(async () => { fireEvent.click(remote); });
-    expect(remote).toHaveClass('bg-surface-0', 'text-ctp-text');
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    await act(async () => { fireEvent.click(screen.getByTestId('follower-earlier-toggle')); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('earlier chat');
-    expect(remote).not.toHaveAttribute('aria-current');
-    expect(local).toHaveAttribute('data-active', 'true');
-    await act(async () => { fireEvent.click(remote); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    expect(remote).toHaveAttribute('aria-current', 'true');
-    await act(async () => { fireEvent.click(local); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('earlier chat');
-    await act(async () => { fireEvent.click(screen.getByTestId('follower-earlier-toggle')); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    expect(remote).toHaveAttribute('aria-current', 'true');
-    await act(async () => { fireEvent.click(local); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('earlier chat');
-    expect(local).toHaveAttribute('data-active', 'true');
-    presence.mockRestore(); getLead.mockRestore();
-  });
-
-  it('goes back to this computer’s own Dispatcher on Take back, after the lead row was clicked directly', async () => {
-    turnOn();
-    const chat = agent('remote-chat', DISPATCHER_PROJECT_ID, { name: 'Tael' });
-    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(chat)] }); });
-    act(() => { useLeadStore.setState({ state: leadState('fp1', true) }); });
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
-    const takeBack = vi.spyOn(window.clubhouse.dispatcher, 'takeBack').mockImplementation(async () => { act(() => { useLeadStore.setState({ state: leadState('fp1', false) }); }); return undefined as never; });
-    const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();
-    const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence()] } as never);
-    await renderSidebar(<><ChromeSidebar /><DispatcherView /></>);
-    const remote = await screen.findByTestId('remote-dispatcher-row');
-    await act(async () => { fireEvent.click(remote); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    wake.mockClear();
-    await act(async () => { fireEvent.click(screen.getByTestId('follower-take-back')); });
-    await waitFor(() => expect(screen.queryByTestId('follower-dispatcher-view')).toBeNull());
-    expect(screen.queryByTestId('remote-dispatcher-details')).toBeNull();
-    expect(remote).not.toHaveAttribute('aria-current');
-    expect(within(screen.getByTestId('dispatcher-row')).getByTestId('agent-item-disp')).toHaveAttribute('data-active', 'true');
-    expect(useRemoteDispatcherSelection.getState().machine).toBeNull();
-    // Returning to the local surface is navigation, not an explicit runtime action.
-    expect(wake).not.toHaveBeenCalled();
-    presence.mockRestore(); getLead.mockRestore(); takeBack.mockRestore(); wake.mockRestore();
-  });
-
-  it('keeps the followed lead’s icon on its row', async () => {
+  it('keeps another computer’s Dispatcher icon on its row', async () => {
     turnOn();
     const chat = agent('remote-chat', DISPATCHER_PROJECT_ID, { name: 'Tael', icon: 'tael.png' });
     act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(chat)] }); });
     act(() => { useRemoteProjectStore.setState({ remoteAgentIcons: { [namespacedAgentId('s1', chat.id)]: 'data:image/png;base64,BBBB' } }); });
-    act(() => { useLeadStore.setState({ state: leadState('fp1', true) }); });
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
     const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence()] } as never);
     await renderSidebar(<ChromeSidebar />);
     const avatar = await screen.findByTestId('remote-dispatcher-avatar');
     expect(avatar.querySelector('img')).toHaveAttribute('src', 'data:image/png;base64,BBBB');
     expect(within(screen.getByTestId('remote-dispatcher-row')).queryByTestId('dispatcher-avatar-fallback')).toBeNull();
-    presence.mockRestore(); getLead.mockRestore();
+    presence.mockRestore();
     act(() => { useRemoteProjectStore.setState({ remoteAgentIcons: {} }); });
-  });
-
-  it('keeps the followed lead row selected when its snapshot clears offline', async () => {
-    turnOn();
-    const machine = 'fp-offline';
-    const chat = agent('remote-chat', DISPATCHER_PROJECT_ID, { name: 'Tael', executionMode: 'chat' });
-    const id = namespacedAgentId('s1', chat.id);
-    act(() => { useRemoteProjectStore.setState({ remoteAgents: { [id]: { ...chat, id, projectId: namespacedProjectId('s1', DISPATCHER_PROJECT_ID) } } }); });
-    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(chat, { fingerprint: machine })] }); });
-    act(() => { useLeadStore.setState({ state: leadState(machine, false) }); });
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
-    const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence({ machineId: machine, address: 'work@fp-offline' })] } as never);
-    await renderSidebar(<><ChromeSidebar /><DispatcherView /></>);
-    const row = await screen.findByTestId('remote-dispatcher-row');
-    await act(async () => { fireEvent.click(row); });
-    expect(useRemoteDispatcherSelection.getState().machine).toBe(machine);
-    act(() => useLeadStore.setState({ state: leadState(machine, true) }));
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    act(() => useAnnexClientStore.setState((state) => ({ satellites: state.satellites.map((sat) => ({ ...sat, state: 'disconnected' as const, snapshot: null })) })));
-    expect(screen.getByTestId('follower-offline-input')).toBeInTheDocument();
-    expect(row).toHaveAttribute('aria-current', 'true');
-    expect(row).toHaveClass('bg-surface-0', 'text-ctp-text');
-    expect(within(screen.getByTestId('dispatcher-row')).getByTestId('agent-item-disp')).toHaveAttribute('data-active', 'false');
-    presence.mockRestore(); getLead.mockRestore();
   });
 
   describe('debug view (#3188)', () => {
@@ -1721,6 +1649,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   it('lists the Dispatcher in Needs you despite its synthetic project id, and opens its view', async () => {
     turnOn();
     act(() => { useAgentStore.setState((s) => ({
+      agents: { ...s.agents, disp: { ...s.agents.disp, status: 'running' } },
       agentDetailedStatus: { ...s.agentDetailedStatus, disp: { state: 'needs_permission', message: 'Wants to run: gh pr list', timestamp: 2 } },
     })); });
     await renderSidebar(<ChromeSidebar />);
@@ -1738,12 +1667,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   it('puts an involved member’s remote request in Needs you, attributed to its origin (#3654)', async () => {
     turnOn();
     const machine = Array(16).fill('ab').join(':');
-    const state = { ...leadState('fp1', true) as object, role: 'follower', choices: [
-      { machine, name: 'Desk', self: true, online: true, dispatcherOn: true },
-      { machine: 'fp1', name: 'Mini', self: false, online: true, dispatcherOn: true },
-    ] };
-    act(() => { useLeadStore.setState({ state: state as never }); });
-    vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
     const request = { requestId: 'gr_connection', kind: 'call', agent: { agentId: 'd', name: 'Dispatcher B' }, actions: ['connection.manage'], toolName: 'connect_agents', arguments: JSON.stringify({ from: 'd', to: `a@${machine}` }), summary: 'Wants to connect agents.', requestedAt: '2026-11-17T10:00:00Z', answers: ['allow_once', 'decline'] };
     act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(null, { snapshot: { grantRequests: [request] } })] }); });
     await renderSidebar(<ChromeSidebar />);
@@ -1758,6 +1681,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   it('leaves the Dispatcher out of Needs you once it is off', async () => {
     turnOn();
     act(() => { useAgentStore.setState((s) => ({
+      agents: { ...s.agents, disp: { ...s.agents.disp, status: 'running' } },
       agentDetailedStatus: { ...s.agentDetailedStatus, disp: { state: 'needs_permission', message: 'Wants to run: gh pr list', timestamp: 2 } },
     })); });
     act(() => { useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir' }); });
@@ -1768,15 +1692,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   it('opens answer controls for remote grants even while this computer’s Dispatcher chat is sleeping', async () => {
     turnOn();
     act(() => { useGrantRequestStore.setState({ requests: {}, reviewing: null }); });
-    const state = {
-      ...leadState('fp1', false) as object, role: 'peer', lead: null,
-      choices: [
-        { machine: 'self', name: 'Desk', self: true, online: true, dispatcherOn: true },
-        { machine: 'fp1', name: 'Mini', self: false, online: true, dispatcherOn: true },
-      ],
-    };
-    act(() => { useLeadStore.setState({ state: state as never }); });
-    vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
     const request = {
       requestId: 'sleeping-remote-grant', kind: 'call', projectId: 'remote-project',
       agent: { agentId: 'remote-requester', name: 'Remote requester' },

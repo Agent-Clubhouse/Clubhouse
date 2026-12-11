@@ -1,0 +1,184 @@
+/**
+ * Recovery for a window whose renderer process died (#4507).
+ *
+ * Agents, terminals and chat sessions live in the main process, so a dead
+ * renderer leaves them running behind a blank window. On `render-process-gone`
+ * this writes an app-log line and a feedback breadcrumb (whatever the
+ * telemetry settings), then reloads the main and pop-out windows. Past
+ * `MAX_RELOADS` reloads of one window within `RELOAD_WINDOW_MS` it asks the
+ * person to Reload or Quit instead of looping. Webviews and other guests are
+ * logged but never reloaded: their owners retire them.
+ *
+ * After a recovery reload the main window's renderer pulls one notice with
+ * `takeRendererRecoveryNotice` so it can say what happened.
+ */
+import { app, BrowserWindow, dialog, type WebContents } from 'electron';
+import { appLog } from './services/log-service';
+import { recordBreadcrumb } from './services/breadcrumbs';
+import { windowKindFor } from './telemetry/renderer-bridge';
+
+export const MAX_RELOADS = 3;
+export const RELOAD_WINDOW_MS = 5 * 60_000;
+
+type GoneDetails = { reason: string; exitCode: number };
+type Kind = 'main' | 'popout' | 'guest';
+
+const reloadTimes = new Map<number, number[]>();
+const dialogOpen = new Set<number>();
+const pendingNotice = new Set<number>();
+/** The last `close` event per window id; a window is closing only while that close was not prevented. */
+const closeEvents = new Map<number, { defaultPrevented?: boolean }>();
+let quitting = false;
+let installed = false;
+
+function kindOf(wc: WebContents): Kind {
+  let type: string | undefined;
+  try { type = wc.getType(); } catch { /* treated as a guest below */ }
+  if (type !== 'window') return 'guest';
+  return windowKindFor(wc);
+}
+
+function forget(id: number): void {
+  reloadTimes.delete(id);
+  dialogOpen.delete(id);
+  pendingNotice.delete(id);
+  closeEvents.delete(id);
+}
+
+const trackedWindows = new WeakSet<BrowserWindow>();
+
+/**
+ * Note when a window is closing and drop its state once its webContents is
+ * destroyed. A close can be cancelled (an unsaved-work prompt calls
+ * `preventDefault` in a later handler), so the event is kept and read at crash
+ * time: only a close that was not prevented counts as closing.
+ */
+function track(win: BrowserWindow): void {
+  if (trackedWindows.has(win)) return;
+  trackedWindows.add(win);
+  const wc = win.webContents;
+  const id = wc.id;
+  win.on('close', (event: { defaultPrevented?: boolean }) => { closeEvents.set(id, event ?? {}); });
+  wc.once('destroyed', () => forget(id));
+}
+
+function isClosing(id: number): boolean {
+  const event = closeEvents.get(id);
+  return event !== undefined && !event.defaultPrevented;
+}
+
+/** The window that owns `wc`, or null once the app is quitting or that window is closing or gone. */
+function liveWindow(wc: WebContents, id: number): BrowserWindow | null {
+  if (quitting || isClosing(id) || wc.isDestroyed()) return null;
+  const win = BrowserWindow.fromWebContents(wc);
+  return win && !win.isDestroyed() ? win : null;
+}
+
+function reloadSafely(wc: WebContents, id: number): void {
+  if (wc.isDestroyed()) return;
+  try {
+    wc.reload();
+  } catch (error) {
+    appLog('core:process', 'error', 'Could not reload the window after its renderer process was gone', {
+      meta: { error: error instanceof Error ? error.message : String(error) },
+    });
+    pendingNotice.delete(id);
+  }
+}
+
+async function offerReloadOrQuit(wc: WebContents, id: number): Promise<void> {
+  if (dialogOpen.has(id)) return;
+  const parent = liveWindow(wc, id);
+  if (!parent) return;
+  dialogOpen.add(id);
+  try {
+    const { response } = await dialog.showMessageBox(parent, {
+      type: 'error',
+      buttons: ['Reload', 'Quit'],
+      defaultId: 0,
+      cancelId: 1,
+      title: 'Clubhouse window stopped',
+      message: 'This window keeps stopping unexpectedly.',
+      detail: 'Your agents are still running. Reload the window to try again, or quit Clubhouse (which stops them).',
+    });
+    // The answer may arrive after the window closed or the app began to quit: it no longer applies.
+    if (!liveWindow(wc, id)) return;
+    if (response === 0) {
+      reloadTimes.delete(id);
+      if (kindOf(wc) === 'main') pendingNotice.add(id);
+      reloadSafely(wc, id);
+    } else {
+      app.quit();
+    }
+  } catch (error) {
+    appLog('core:process', 'warn', 'Could not show the renderer recovery dialog', {
+      meta: { error: error instanceof Error ? error.message : String(error) },
+    });
+  } finally {
+    dialogOpen.delete(id);
+  }
+}
+
+/** Handle one `render-process-gone`: log it, record it, then reload or ask. */
+export function handleRendererGone(wc: WebContents, details: GoneDetails): void {
+  const kind = kindOf(wc);
+  const clean = details.reason === 'clean-exit';
+  let id: number;
+  try { id = wc.id; } catch { return; }
+  const meta = { reason: details.reason, exitCode: details.exitCode, windowKind: kind };
+  try {
+    appLog('core:process', clean ? 'info' : 'error', 'Renderer process gone', { meta });
+    if (!clean) recordBreadcrumb('error', `renderer.gone.${details.reason}`.slice(0, 60).toLowerCase(), details.exitCode);
+  } catch {
+    // Recovery must not depend on logging.
+  }
+  if (clean || kind === 'guest') return;
+  // Shutting down, or the window is closing or gone: nothing to recover.
+  if (!liveWindow(wc, id)) return;
+
+  const now = Date.now();
+  const recent = (reloadTimes.get(id) ?? []).filter((t) => now - t < RELOAD_WINDOW_MS);
+  if (recent.length >= MAX_RELOADS) {
+    reloadTimes.set(id, recent);
+    appLog('core:process', 'error', 'Renderer keeps crashing; asking whether to reload or quit', { meta: { ...meta, reloads: recent.length } });
+    void offerReloadOrQuit(wc, id);
+    return;
+  }
+  recent.push(now);
+  reloadTimes.set(id, recent);
+  if (kind === 'main') pendingNotice.add(id);
+  appLog('core:process', 'warn', 'Reloading the window after its renderer process was gone', { meta: { ...meta, reloads: recent.length } });
+  reloadSafely(wc, id);
+}
+
+/** True once after a recovery reload of this window; the renderer shows its notice then. */
+export function takeRendererRecoveryNotice(webContentsId: number): boolean {
+  return pendingNotice.delete(webContentsId);
+}
+
+/** Listen for dead renderers. Call once, beside `installCrashTelemetry`. */
+export function installRendererRecovery(): void {
+  if (installed) return;
+  installed = true;
+  app.on('browser-window-created', (_event, win) => track(win));
+  for (const win of BrowserWindow.getAllWindows()) track(win);
+  app.on('before-quit', () => { quitting = true; });
+  app.on('will-quit', () => { quitting = true; });
+  app.on('render-process-gone', (_event, wc, details) => {
+    try {
+      handleRendererGone(wc, details);
+    } catch (error) {
+      appLog('core:process', 'error', 'Renderer recovery failed', { meta: { error: error instanceof Error ? error.message : String(error) } });
+    }
+  });
+}
+
+/** Test-only reset. */
+export function _resetRendererRecoveryForTests(): void {
+  installed = false;
+  reloadTimes.clear();
+  dialogOpen.clear();
+  pendingNotice.clear();
+  closeEvents.clear();
+  quitting = false;
+}

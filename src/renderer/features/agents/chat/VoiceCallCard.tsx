@@ -32,7 +32,7 @@ export function VoiceCallCard({ card }: { card: VoiceCallCardData }) {
     try {
       setRead(await window.clubhouse.dispatcher.readCallLog(card.page));
     } catch (err) {
-      // telemetry-exempt: shown to the person in the card; main already logs a failed read
+      // telemetry-exempt: the read error is shown to the person in the card
       setError(ipcErrorMessage(err));
     } finally {
       setBusy(false);
