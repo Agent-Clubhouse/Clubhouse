@@ -233,9 +233,11 @@ own chat.
   `.unreadable` and temp copies beside them into a new folder under
   `retired-recovery/` in the app data folder, byte for byte and without
   parsing them. Each start that finds them gets its own folder, and nothing
-  there is overwritten or removed. The originals are removed only after every
-  copy reads back the same; otherwise all of them stay and the app log records
-  one fixed failure kind. Symlinks and folders with these names are left alone.
+  there is overwritten or removed. Only after every copy reads back the same
+  is each original moved into that folder as `<name>.moved` with a rename, so
+  anything written after the copy is kept beside it. Otherwise all of them stay,
+  and a move that fails leaves that original in place; the app log records one
+  fixed failure kind. Symlinks and folders with these names are left alone.
   Nothing is resent from the copies. Later starts with no originals do nothing.
 - **Older computers.** The connection exchange no longer sends `extra`, and an
   older computer's `extra.lead` is ignored and never stored. News an older

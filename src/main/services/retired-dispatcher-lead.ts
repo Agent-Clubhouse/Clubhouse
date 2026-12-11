@@ -14,11 +14,15 @@ import { appLog } from './log-service';
  * into a new folder under `retired-recovery/` in the app data folder. Each run
  * gets a folder of its own, files are created exclusively and nothing there is
  * ever overwritten or removed. Only when every copy has been read back and
- * matches does the run remove the originals; if any copy fails or differs, the
- * run removes nothing and logs one fixed failure kind. Symlinks and folders
- * with these names are left alone. Once the originals are gone later starts do
- * nothing; if an older build writes them again, the next start copies them
- * into a new folder. Any other name, such as `dispatcher-lead.json.bak`, was not
+ * matches, and the folders are flushed, does the run move each original into
+ * the same folder as `<name>.moved` with a rename, never an unlink. The rename
+ * is atomic on one volume, so bytes a writer adds after the copy (an older
+ * build sharing this app data folder) are in `.moved` beside the earlier copy,
+ * and both stay. If any copy fails or differs, nothing is moved; a rename that
+ * fails leaves that original where it was. Each case logs one fixed failure
+ * kind. Symlinks and folders with these names are left alone. Once the
+ * originals are gone later starts do nothing; if an older build writes them
+ * again, the next start copies them into a new folder. Any other name, such as `dispatcher-lead.json.bak`, was not
  * written by the app and stays.
  */
 export const RETIRED_DISPATCHER_LEAD_FILES = ['dispatcher-lead.json', 'dispatcher-lead-outbox.json'] as const;
@@ -32,19 +36,37 @@ const RETIRED_NAME = new RegExp(`^(?:(?:${FILES})(?:\\.unreadable(?:\\.[1-9]\\d*
 
 export const isRetiredDispatcherLeadName = (name: string): boolean => RETIRED_NAME.test(name);
 
-export type RetiredLeadFailure = 'list_failed' | 'archive_unavailable' | 'copy_failed' | 'copy_mismatch' | 'remove_failed';
+export type RetiredLeadFailure = 'list_failed' | 'archive_unavailable' | 'copy_failed' | 'copy_mismatch' | 'sync_failed' | 'remove_failed';
 
 export interface RetiredLeadResult {
   /** The run's folder under `retired-recovery/`, when anything was copied. */
   archive?: string;
   /** Names copied and verified. */
   archived: string[];
-  /** Names removed after every copy was verified. */
-  removed: string[];
+  /** Names moved into the archive as `<name>.moved` after every copy was verified. */
+  moved: string[];
+  /** Moved names whose `.moved` bytes differ from the copy: written after it was taken. Both are kept. */
+  changed: string[];
   failure?: RetiredLeadFailure;
 }
 
+/**
+ * Windows has no O_NOFOLLOW, so there only the lstat check before copying
+ * keeps a symlink from being followed. Swapping one in between needs write
+ * access to this user's app data folder, so it is limited to the same user.
+ */
 const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+
+/** Flush a folder's entries to disk. Not supported for folders on Windows, where it is skipped. */
+async function syncDir(dir: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  const handle = await fsp.open(dir, 'r');
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
 
 function fail(kind: RetiredLeadFailure): void {
   // telemetry-exempt: startup migration, logged to the app log with a fixed kind only
@@ -89,9 +111,9 @@ async function ensurePlainDir(dir: string): Promise<boolean> {
   }
 }
 
-/** Never throws. Copies, verifies, then removes; removes nothing unless every copy matched. */
+/** Never throws. Copies, verifies, flushes, then moves each original into the archive; moves nothing unless every copy matched. */
 export async function archiveSavedDispatcherLead(userDataDir: string): Promise<RetiredLeadResult> {
-  const result: RetiredLeadResult = { archived: [], removed: [] };
+  const result: RetiredLeadResult = { archived: [], moved: [], changed: [] };
   let names: string[];
   try {
     names = (await fsp.readdir(userDataDir)).filter(isRetiredDispatcherLeadName).sort();
@@ -151,19 +173,46 @@ export async function archiveSavedDispatcherLead(userDataDir: string): Promise<R
     }
   }
 
+  try {
+    await syncDir(archive);
+    await syncDir(root);
+  } catch {
+    // telemetry-exempt: startup migration; the caller logs one fixed failure kind
+    fail('sync_failed');
+    return { ...result, failure: 'sync_failed' };
+  }
+
   for (const name of plain) {
+    const moved = path.join(archive, `${name}.moved`);
     try {
-      await fsp.unlink(path.join(userDataDir, name));
-      result.removed.push(name);
+      // The run's own folder, so the name is free; checked so a rename never replaces anything.
+      if (await fsp.lstat(moved).then(() => true, () => false)) throw new Error('name taken');
+      await fsp.rename(path.join(userDataDir, name), moved);
     } catch {
       // telemetry-exempt: startup migration; the caller logs one fixed failure kind
-      // Its copy is already in the archive; the original stays and the next start copies it again.
+      // Across volumes (EXDEV) or a locked file: the original stays, its copy is archived, the next start copies it again.
       result.failure = 'remove_failed';
+      continue;
     }
+    result.moved.push(name);
+    try {
+      const copy = await readPlainFile(path.join(archive, name));
+      const now = await readPlainFile(moved);
+      if (!copy || !now || !copy.equals(now)) result.changed.push(name);
+    } catch {
+      // telemetry-exempt: startup migration; both files stay, so it is only counted as changed
+      result.changed.push(name);
+    }
+  }
+  try {
+    await syncDir(archive);
+    await syncDir(userDataDir);
+  } catch {
+    // telemetry-exempt: startup migration; the renames are done and both folders keep what they hold
   }
   if (result.failure) fail(result.failure);
   appLog('core:dispatcher', 'info', 'Moved retired Lead files to the recovery folder', {
-    meta: { archived: result.archived.length, removed: result.removed.length },
+    meta: { archived: result.archived.length, moved: result.moved.length, changed: result.changed.length },
   });
   return result;
 }
