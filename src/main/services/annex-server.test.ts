@@ -9485,7 +9485,7 @@ describe('annex-server', () => {
             expect(vi.mocked(ptyManagerModule.write).mock.calls.map(c => c[1]).join('')).toBe(frames.join(''));
             expect(sub.ws.close).not.toHaveBeenCalled();
           } finally { vi.useRealTimers(); }
-        }, 15_000);
+        }, 15_000); // pairs, then waits for the reverse subscription's snapshot and a shell spawn before the paced writes
 
         it('a client frame whose handler throws is answered and never escapes the subscription (#4409)', async () => {
           const sub = await ready();
