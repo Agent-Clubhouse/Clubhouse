@@ -1,9 +1,10 @@
 import React from 'react';
-import { act, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MainPanel } from './main';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MainPanel, SidebarPanel } from './main';
 import { gitStateFor } from './state';
 import { createMockAPI } from '../../testing';
+import type { GitCommitDetail, GitInfo, GitLogEntry } from '../../../../shared/types';
 
 const gitState = gitStateFor(JSON.stringify(['p1', undefined, '/proj', undefined]));
 
@@ -41,5 +42,40 @@ describe('git MainPanel: a commit whose files could not be read', () => {
     gitState.setSelectedCommitFiles([], true);
     gitState.reset();
     expect(gitState.selectedCommitUnreadable).toBe(false);
+  });
+
+  it.each([
+    ['fails', 'reject'],
+    ['comes back unreadable', 'unreadable'],
+    ['comes back with its files', 'files'],
+  ] as const)('drops a late reply for a commit that is no longer selected when it %s', async (_label, late) => {
+    const api = createMockAPI({ context: { mode: 'project', projectId: 'p1', projectPath: '/proj' } });
+    const info: GitInfo = { branch: 'main', branches: ['main'], status: [], log: [], hasGit: true, ahead: 0, behind: 0, remote: 'origin', stashCount: 0, hasConflicts: false };
+    const log: GitLogEntry[] = [
+      { hash: 'a'.repeat(40), shortHash: 'aaaaaaa', subject: 'Commit A', author: 'T', date: 'today' },
+      { hash: 'b'.repeat(40), shortHash: 'bbbbbbb', subject: 'Commit B', author: 'T', date: 'today' },
+    ];
+    const replies = new Map<string, { resolve(detail: GitCommitDetail): void; reject(err: Error): void }>();
+    vi.spyOn(window.clubhouse.git, 'info').mockResolvedValue(info);
+    vi.spyOn(window.clubhouse.git, 'log').mockResolvedValue(log);
+    vi.spyOn(window.clubhouse.git, 'showCommit').mockImplementation((_dir: string, hash: string) =>
+      new Promise<GitCommitDetail>((resolve, reject) => { replies.set(hash, { resolve, reject }); }));
+    render(<><SidebarPanel api={api} /><MainPanel api={api} /></>);
+
+    fireEvent.click(await screen.findByTestId('git-log-aaaaaaa'));
+    fireEvent.click(screen.getByTestId('git-log-bbbbbbb'));
+    await act(async () => { replies.get('b'.repeat(40))!.resolve({ hash: 'b'.repeat(40), files: [{ status: 'M', path: 'b.txt' }] }); });
+    await act(async () => {
+      const a = replies.get('a'.repeat(40))!;
+      if (late === 'reject') a.reject(new Error('slow failure'));
+      else if (late === 'unreadable') a.resolve({ hash: 'a'.repeat(40), files: [], unreadable: true });
+      else a.resolve({ hash: 'a'.repeat(40), files: [{ status: 'A', path: 'a.txt' }] });
+    });
+
+    expect(gitState.selectedCommit).toBe('b'.repeat(40));
+    expect(gitState.selectedCommitUnreadable).toBe(false);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('b.txt')).toBeInTheDocument();
+    expect(screen.queryByText('a.txt')).not.toBeInTheDocument();
   });
 });

@@ -211,11 +211,13 @@ function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: Plugi
     gitState.setSelectedFile(null);
     gitState.setSelectedCommit(hash);
     if (gitState.selectedCommitUnreadable) gitState.setSelectedCommitFiles([]);
+    // A late reply for a commit that is no longer selected, or from another repository, is dropped.
+    const stillSelected = () => currentGit.current === git && gitState.selectedCommit === hash;
     try {
       const detail = await git.showCommit(hash);
-      if (currentGit.current === git) gitState.setSelectedCommitFiles(detail.files, !!detail.unreadable);
+      if (stillSelected()) gitState.setSelectedCommitFiles(detail.files, !!detail.unreadable);
     } catch {
-      gitState.setSelectedCommitFiles([], true);
+      if (stillSelected()) gitState.setSelectedCommitFiles([], true);
     }
   }, [git]);
 
