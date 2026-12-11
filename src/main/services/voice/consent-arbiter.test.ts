@@ -72,14 +72,16 @@ afterEach(() => {
 });
 
 describe('classifyConsent', () => {
-  it.each([
-    'yes', 'Yeah.', 'yep', 'go ahead', 'do it', 'approve', 'allow it', 'run it', 'proceed', 'yeah that sounds good',
-    'yes please', 'sure, go ahead', 'okay, do it, thanks', "yep, that's fine", 'Yep, that\u2019s fine.',
-  ])('%s approves', (text) => { expect(classifyConsent(text)).toBe('yes'); });
+  // Whole-utterance match for exactly four phrases (case and punctuation aside): a deliberate, narrow policy.
+  it.each(['yes', 'Yes.', 'yeah', 'Yeah!', 'sounds good', 'Sounds good.', 'go ahead', 'Go ahead.'])('%s approves', (text) => {
+    expect(classifyConsent(text)).toBe('yes');
+  });
 
-  it.each(['ok', 'Okay!', 'sure', 'alright', 'fine', 'correct', 'sounds good', "that's fine", 'That\u2019s fine.', 'please do', 'absolutely', 'go for it'])(
-    '%s alone is not consent', (text) => { expect(classifyConsent(text)).toBe('other'); },
-  );
+  it.each([
+    'ok', 'Okay!', 'sure', 'alright', 'fine', 'correct', "that's fine", 'please do', 'absolutely', 'go for it', 'yep', 'yup',
+    'do it', 'approve', 'allow it', 'run it', 'proceed', 'yes please', 'sure, go ahead', 'okay, go ahead', 'yeah, sounds good',
+    'yeah that sounds good', 'go ahead please', 'yes yes',
+  ])('%s is not one of the four, so it is not consent', (text) => { expect(classifyConsent(text)).not.toBe('yes'); });
 
   it.each([['no', true], ['not yet', true], ['no thanks', true], ["don't", true], ['nope, not now', true],
     ['not now, but can you check the CI status?', false], ['no, run the linter instead', false], ['yes', false]] as const)(
@@ -89,9 +91,12 @@ describe('classifyConsent', () => {
   it.each([
     'no', 'not yet', "don't", 'do not do it', 'wait', 'hold on', 'stop', 'cancel', 'never mind', 'hmm', 'maybe', 'what', 'yes, wait',
     'yeah but not that one', "yes don't", 'okay, hold on', 'uh yes', "I don't think so", 'yes if it is safe', 'actually yes', 'nope',
+    // Mixed continuations: a veto anywhere refuses, even after one of the four.
+    'sounds good, but...', 'sounds good, but not yet', 'yeah, next', 'go ahead, next one', 'okay, next', "sure, whatever's next",
+    'yes, whatever', 'yeah, skip it', 'go ahead and move on', 'sounds good anyway',
   ])('%s is a no or a hedge', (text) => { expect(classifyConsent(text)).toBe('no'); });
 
-  it.each(['yes?', 'is it safe?', 'push to main', 'tell me about the weather', 'yes and also delete the repo', '', 'blue'])('%s does not approve', (text) => {
+  it.each(['yes?', 'Yeah?', 'sounds good?', 'go ahead?', 'is it safe?', 'push to main', 'tell me about the weather', 'yes and also delete the repo', '', 'blue'])('%s does not approve', (text) => {
     expect(classifyConsent(text)).not.toBe('yes');
   });
 
@@ -113,12 +118,13 @@ describe('ConsentArbiter', () => {
 
   it('a mic affirmative right after the question approves exactly that request, once', async () => {
     expect(askAndFinish()).toBe(`You can say yes to allow this once. ${item().question}`);
-    personSays('yeah, sounds good');
+    personSays('sounds good');
     await flush();
     expect(approve).toHaveBeenCalledTimes(1);
     const [, binding, evidence] = approve.mock.calls[0];
     expect(binding).toEqual({ agentId: 'agent-1', requestId: 'perm-1', fingerprint: 'fp-1' });
-    expect(evidence).toMatchObject({ utterance: 'yeah, sounds good' });
+    // The person's words are never passed on: the receipt records timing and the binding only.
+    expect(Object.keys(evidence).sort()).toEqual(['askedAt', 'questionSpokenEndAt']);
     expect(evidence.questionSpokenEndAt).toBeGreaterThanOrEqual(evidence.askedAt);
     // Said again: nothing more is allowed, and the question isn't asked again.
     personSays('yes');

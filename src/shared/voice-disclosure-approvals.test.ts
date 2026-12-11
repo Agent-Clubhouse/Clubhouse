@@ -28,11 +28,13 @@ describe('the disclosure says what Spoken approvals does, for each setting', () 
     expect(bullets).not.toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
   });
 
-  it('on: says plainly that spoken approvals are on and cover only what is read back', () => {
+  it('on: says plainly that a clear yes answers the waiting request after an exact read-back, and what can go wrong', () => {
     const bullets = buildVoiceDisclosureBullets(gpt(true));
     expect(bullets).toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
-    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toMatch(/^Spoken approvals are on for calls with your Dispatcher from this computer:/);
-    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('only for exactly what it read back');
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toMatch(/^Spoken approvals are on for one-to-one calls with your Dispatcher from this computer:/);
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('a clear yes on the call answers the waiting permission request, once, after it is read back to you exactly');
+    // The residual, named: misrecognition, another voice in the room, echo.
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('A misheard word, another voice in the room or echo from your speakers can count as a yes.');
     // The same context is checked for a group call, which has no arbiter: it says so.
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('Group calls and calls from paired devices never answer approvals.');
     expect(bullets.join(' ')).not.toContain('Voice never answers approvals');

@@ -431,7 +431,7 @@ export function isVoiceDisclosureBinding(value: unknown): value is VoiceDisclosu
  * from this computer (a group call checks the same acceptance), so it says where
  * spoken approvals apply: only a call with your Dispatcher from this computer.
  */
-export const SPOKEN_APPROVALS_ON_DISCLOSURE = 'Spoken approvals are on for calls with your Dispatcher from this computer: voice can allow a permission request only after reading it back to you and hearing your yes, and only for exactly what it read back. Group calls and calls from paired devices never answer approvals. Everything else waits for you in Clubhouse.';
+export const SPOKEN_APPROVALS_ON_DISCLOSURE = 'Spoken approvals are on for one-to-one calls with your Dispatcher from this computer: a clear yes on the call answers the waiting permission request, once, after it is read back to you exactly. A misheard word, another voice in the room or echo from your speakers can count as a yes. Group calls and calls from paired devices never answer approvals. Anything that can't be read back waits for a tap in Clubhouse.';
 
 /** Inputs needed to build deterministic provider-aware disclosure v3 bullets. */
 export interface VoiceDisclosureNoticeInput {
