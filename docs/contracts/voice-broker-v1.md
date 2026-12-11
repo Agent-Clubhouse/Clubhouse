@@ -624,8 +624,10 @@ a group call. Wire shapes don't change.
     standby also ends the call, as before.
   - Either reads `voice.ended {reason: 'lifetime_cap'}`.
   - A group leg has no quiet end of its own. The group call's quiet end
-    applies (voice-group-v1 Delta 3), and it counts the same real activity:
-    a speech start alone or blank words never reset it.
+    applies, under the rule stated in voice-group-v1 §12 (Delta 3): the
+    person's non-blank words and delegations count, and a speech start
+    alone or blank words never reset it. Unlike a 1:1 call, the
+    Dispatchers' answers don't count there.
 - The silence hang-up (§7) is unchanged.
 - `expiresAt` stays required. It reads 30 days (2,592,000 s) after each
   start (`VOICE_BROKER_NO_LIFETIME_S`). A phone works out the time left from

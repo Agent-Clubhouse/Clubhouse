@@ -52,6 +52,7 @@ import { FloorGatedSession, type GroupLegEvent, type GroupLegSource } from './gr
 import { GroupLegRefused, screensRemotely } from './group-remote-leg';
 import { VOICE_BROKER_GROUP_DELEGATION_WAIT_MS } from '../../../../shared/voice-broker';
 import { GroupTranscript } from './group-transcript';
+import { groupEchoVerdict } from './group-echo';
 
 const NS = 'voice:group';
 
@@ -385,6 +386,15 @@ export class GroupCallCoordinator {
   private floor = new GroupFloor(() => this.now());
   /** What the person has said in their current utterance, from the scribe leg. */
   private personText = '';
+  /**
+   * D3 (#5640): the scribe's speech start while a Dispatcher was heard, held
+   * until the person's words confirm it. A speech start alone (echo that got
+   * past echo cancellation, or noise) never cuts the voice that is speaking.
+   */
+  private pendingSpeech: { leg: Leg; utterance?: string; against: string; text: string; wordsLeg?: Leg } | null = null;
+  /** D3: an utterance whose words were the heard Dispatcher's own reply: its later words are dropped too. */
+  private echoUtterance: { utterance?: string } | null = null;
+  private settlingSpeech = false;
   private quietTimer: unknown;
   /** When the person was last heard (scribe), for settling who may delegate. */
   private personAt = 0;
@@ -602,6 +612,8 @@ export class GroupCallCoordinator {
     this.endReason = undefined;
     this.floor = new GroupFloor(() => this.now());
     this.personText = '';
+    this.pendingSpeech = null;
+    this.echoUtterance = null;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -755,6 +767,8 @@ export class GroupCallCoordinator {
     this.endReason = undefined;
     this.floor = new GroupFloor(() => this.now());
     this.personText = '';
+    this.pendingSpeech = null;
+    this.echoUtterance = null;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -886,6 +900,8 @@ export class GroupCallCoordinator {
     this.clearQuiet();
     this.clearAnswerWait();
     this.clearHandOff();
+    this.pendingSpeech = null;
+    this.echoUtterance = null;
     // N3: nothing of this call's decisions outlives it.
     this.endYes();
     for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
@@ -1255,40 +1271,38 @@ export class GroupCallCoordinator {
 
   private onLegEvent(leg: Leg, event: GroupLegEvent): void {
     if (this.state !== 'active' || leg.phase !== 'live') return;
-    // The call stays up while the person says words or a request goes to a Dispatcher. A speech start alone
-    // (background noise fires it), blank words and agents talking among themselves don't keep it up.
-    if (event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person' && event.delta.trim() !== '')) this.armQuiet();
     if (event.type === 'mode') leg.meter?.setMode(event.mode);
     // Every live leg hears the person; their words are kept from one of them only (the scribe).
     const scribe = this.scribe() === leg;
+    // The call stays up while the person says words or a request goes to a Dispatcher. A speech start alone, blank
+    // words, words dropped as echo (D3) and agents talking among themselves don't keep it up. The scribe's words
+    // count once they are kept (personWords); another leg's count as they come.
+    if (event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person' && !scribe && event.delta.trim() !== '')) this.armQuiet();
     switch (event.type) {
       case 'speech_started':
         // Only the scribe's speech start is the person taking the floor: another leg's (a paired
         // computer's late transcript makes one up) must not cut an answer or open a new exchange.
         if (!scribe) return;
-        this.apply(this.floor.personSpoke());
-        for (const l of this.legs) l.replyOpen = false;
-        this.transcript.personStarted(leg.id, event.utterance);
-        this.personText = '';
-        this.personAt = this.now();
-        this.armAnswerWait();
+        this.echoUtterance = null;
+        // An earlier start that words never confirmed is dropped: this one takes its place.
+        this.pendingSpeech = null;
+        // D3: while a Dispatcher is heard, a speech start waits for the person's words.
+        if (this.floor.audible !== null) {
+          this.pendingSpeech = { leg, utterance: event.utterance, against: this.floor.audible, text: '' };
+          return;
+        }
+        this.personStarted(leg, event.utterance);
         break;
       case 'transcript':
         if (event.speaker === 'person') {
           if (!scribe) return;
-          this.transcript.personWords(leg.id, event.delta, event.utterance);
-          this.personText = (this.personText + event.delta).slice(-PERSON_TEXT_MAX);
-          this.personAt = this.now();
-          // What the person says after a yes: words wholly within it can be a new request.
-          if (this.toldYes) this.toldYes.since = (this.toldYes.since + event.delta).slice(-PERSON_TEXT_MAX);
-          this.armAnswerWait();
-          const choice = this.chooseFor(this.personText);
-          if (this.holds.size > 0) {
-            // Muted and gone participants count here too: a request to one of them is acted on by nobody.
-            const named = firstNamed(this.personText, this.nameLabels());
-            if (named !== null) for (const hold of this.holds) hold.standing = named;
+          const echo = this.echoUtterance;
+          if (echo && (echo.utterance === undefined || event.utterance === undefined || echo.utterance === event.utterance)) return;
+          if (this.pendingSpeech) {
+            if (!this.confirmSpeech(leg, event.delta, event.utterance)) return;
+            break;
           }
-          this.apply(this.floor.address(choice?.id ?? null, choice?.named ?? false));
+          this.personWords(leg, event.delta, event.utterance);
         } else {
           const holder = this.floor.audible === leg.id;
           if (!this.floor.heard(leg.id)) {
@@ -1309,6 +1323,81 @@ export class GroupCallCoordinator {
         return;
     }
     this.emit();
+  }
+
+  /** The person took the floor (the scribe's speech start): whoever is heard stops, and a new exchange opens. */
+  private personStarted(leg: Leg, utterance: string | undefined): void {
+    this.apply(this.floor.personSpoke());
+    for (const l of this.legs) l.replyOpen = false;
+    this.transcript.personStarted(leg.id, utterance);
+    this.personText = '';
+    this.personAt = this.now();
+    this.armAnswerWait();
+  }
+
+  /** The person's words (scribe): kept, and they decide who answers. */
+  private personWords(leg: Leg, delta: string, utterance: string | undefined): void {
+    this.transcript.personWords(leg.id, delta, utterance);
+    if (delta.trim() !== '') this.armQuiet();
+    this.personText = (this.personText + delta).slice(-PERSON_TEXT_MAX);
+    this.personAt = this.now();
+    // What the person says after a yes: words wholly within it can be a new request.
+    if (this.toldYes) this.toldYes.since = (this.toldYes.since + delta).slice(-PERSON_TEXT_MAX);
+    this.armAnswerWait();
+    const choice = this.chooseFor(this.personText);
+    if (this.holds.size > 0) {
+      // Muted and gone participants count here too: a request to one of them is acted on by nobody.
+      const named = firstNamed(this.personText, this.nameLabels());
+      if (named !== null) for (const hold of this.holds) hold.standing = named;
+    }
+    this.apply(this.floor.address(choice?.id ?? null, choice?.named ?? false));
+  }
+
+  /**
+   * D3: words for a held speech start. Words that aren't the heard Dispatcher's
+   * own reply confirm it: the person barges in, and their words count. Words
+   * that are that reply read back are echo, dropped with the rest of the
+   * utterance and logged by kind only. Too few to tell wait for more. True
+   * when the barge-in went ahead.
+   */
+  private confirmSpeech(leg: Leg, delta: string, utterance: string | undefined): boolean {
+    const held = this.pendingSpeech!;
+    held.text = (held.text + delta).slice(-PERSON_TEXT_MAX);
+    // The words are kept from the leg they came on (the scribe now), even if the scribe changed since the start.
+    held.wordsLeg = leg;
+    held.utterance ??= utterance;
+    // Against whoever is heard now (after a hand-off, the new speaker's own echo), else the one heard at the start.
+    const reply = this.legs.find((l) => l.id === (this.floor.audible ?? held.against))?.reply ?? '';
+    const verdict = groupEchoVerdict(held.text, reply);
+    // Too few to tell, but no one is heard any more (playback drained before the words came): nothing is left to echo.
+    if (verdict === 'wait' && this.floor.audible !== null) return false;
+    this.pendingSpeech = null;
+    if (verdict === 'echo') {
+      this.echoUtterance = { utterance: held.utterance };
+      this.log(NS, 'info', 'group call: person words dropped as echo', { meta: { kind: 'echo' } });
+      return false;
+    }
+    this.personStarted(leg, held.utterance);
+    this.personWords(leg, held.text, held.utterance);
+    return true;
+  }
+
+  /**
+   * D3: a held speech start whose few words couldn't be told from echo, once
+   * no Dispatcher is heard: nothing is left to echo, so the person spoke.
+   */
+  private settleSpeech(): void {
+    const held = this.pendingSpeech;
+    if (!held || this.settlingSpeech || this.state !== 'active' || this.floor.audible !== null || held.text.trim() === '') return;
+    this.settlingSpeech = true;
+    try {
+      this.pendingSpeech = null;
+      const leg = held.wordsLeg ?? held.leg;
+      this.personStarted(leg, held.utterance);
+      this.personWords(leg, held.text, held.utterance);
+    } finally {
+      this.settlingSpeech = false;
+    }
   }
 
   /** The floor holder's turn ran past the exchange's time and was cut: stop it, and the next in line goes now. */
@@ -1534,6 +1623,8 @@ export class GroupCallCoordinator {
 
   /** Something changed: a new seq, then the snapshot goes out. */
   private emit(): void {
+    // D3: held words go ahead once no Dispatcher is heard.
+    this.settleSpeech();
     // Every change goes out through here: the hand-off timer follows the floor (#5647).
     this.syncHandOff();
     if (this.state !== 'idle' && this.callId !== null) this.seq++;
