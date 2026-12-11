@@ -13,6 +13,8 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 let root: string;
 let repo: string;
 let commit: string;
+let emptyCommit: string;
+let mergeCommit: string;
 // Git reads these; the developer's own config (hooks, signing, autocrlf) stays out of this repository.
 const ISOLATION_ENV = ['GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'HOME'] as const;
 const savedEnv: Partial<Record<(typeof ISOLATION_ENV)[number], string>> = {};
@@ -40,6 +42,18 @@ describe('showCommit (real git)', () => {
     git('add', '-A');
     git('commit', '-q', '-m', 'first');
     commit = git('rev-parse', 'HEAD');
+    git('commit', '-q', '--allow-empty', '-m', 'empty');
+    emptyCommit = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-b', 'side');
+    fs.writeFileSync(path.join(repo, 'side.txt'), 'side\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'side');
+    git('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(repo, 'main.txt'), 'main\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'main');
+    git('merge', '-q', '--no-ff', '--no-edit', 'side');
+    mergeCommit = git('rev-parse', 'HEAD');
   });
 
   afterAll(() => {
@@ -52,6 +66,16 @@ describe('showCommit (real git)', () => {
 
   it('lists the files of a commit it can read', async () => {
     expect(await showCommit(repo, commit)).toEqual({ hash: commit, files: [{ status: 'A', path: 'a.txt' }] });
+  });
+
+  // Controls: git reads these fine and lists no files, which is not a failure.
+  it('does not mark an empty commit unreadable', async () => {
+    expect(await showCommit(repo, emptyCommit)).toEqual({ hash: emptyCommit, files: [] });
+  });
+
+  it('does not mark a merge commit unreadable', async () => {
+    expect(git('rev-list', '--parents', '-1', mergeCommit).split(' ')).toHaveLength(3);
+    expect(await showCommit(repo, mergeCommit)).toEqual({ hash: mergeCommit, files: [] });
   });
 
   it('reports a commit git cannot read instead of an empty file list, without git\'s text', async () => {
