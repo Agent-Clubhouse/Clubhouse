@@ -23,6 +23,7 @@ import { deliverHelperUpdate } from './clubhouse-mcp/tools/helper-delivery';
 import { finishGrantAnswer, grantRequestKey, peekGrantRequest, type QueuedAnswer, queueAnswerFor, restoreGrantRequest, takeGrantRequest, takeQueuedAnswers } from './grant-requests';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { onAgentInputReady } from './agent-input-ready';
+import { getAgentRuntime } from './agent-runtime';
 import { isSubmitUnconfirmedError } from './agent-runtime/submit-unconfirmed';
 import { appLog } from './log-service';
 import { recordGrantRequest } from './grant-telemetry';
@@ -47,13 +48,17 @@ let deliversOnStart: (() => void) | null = null;
 
 /**
  * A handshake can come before a chat session exists (Antigravity's start waits
- * for it), so the end of the start is the other moment to try. Whichever comes
- * first with a session that takes it delivers; the other finds nothing kept.
+ * for it), so the end of a chat start is the other moment to try. Whichever
+ * comes first with a session that takes it delivers; the other finds nothing
+ * kept. A terminal's start ends before its CLI is up (the command waits for the
+ * shell), so a terminal agent gets it on the handshake only.
  */
 function deliverOnStart(): void {
   if (deliversOnStart) return;
   const offConnect = onAgentMcpConnected((agentId) => { deliverKeptAnswers(agentId); });
-  const offReady = onAgentInputReady((agentId) => { deliverKeptAnswers(agentId); });
+  const offReady = onAgentInputReady((agentId) => {
+    if (getAgentRuntime(agentId)?.kind === 'chat') deliverKeptAnswers(agentId);
+  });
   deliversOnStart = () => { offConnect(); offReady(); };
 }
 

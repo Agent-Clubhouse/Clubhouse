@@ -12,6 +12,7 @@ import { emitAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { publishAgentInputReady } from './agent-input-ready';
 import { _resetKeptAnswerDeliveryForTesting, answerGrantRequest } from './grant-request-answers';
 import { recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
+import { HELPER_UPDATE_WINDOW_MS } from './clubhouse-mcp/tools/helper-delivery';
 
 /** A chat runtime that is registered but has no session until `open()`. */
 function startingChat(agentId: string) {
@@ -34,7 +35,14 @@ beforeEach(() => {
   _resetKeptAnswerDeliveryForTesting();
   clearChatRuntimes();
 });
-afterEach(() => { clearChatRuntimes(); _resetKeptAnswerDeliveryForTesting(); });
+afterEach(() => { vi.useRealTimers(); clearChatRuntimes(); _resetKeptAnswerDeliveryForTesting(); });
+
+async function keptDecline(): Promise<void> {
+  const r = recordGrantRequest('g', { kind: 'grant', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['settings.app.write'], target: { kind: 'app' }, where: 'the app' });
+  if (!r.ok) throw new Error('not recorded');
+  expect(await answerGrantRequest(r.request.requestId, false)).toEqual({ ok: true });
+  await settle();
+}
 
 it('a handshake before the session exists keeps the answer, and the finished start delivers it once', async () => {
   const r = recordGrantRequest('g', { kind: 'grant', agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['settings.app.write'], target: { kind: 'app' }, where: 'the app' });
@@ -60,4 +68,21 @@ it('a handshake before the session exists keeps the answer, and the finished sta
   publishAgentInputReady('a1');
   await settle();
   expect(chat.sendMessage).toHaveBeenCalledOnce();
+});
+
+it('a terminal agent gets it on the handshake, not when its start ends before the CLI is up', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await keptDecline();
+  // A terminal runtime: the shell is up, so it counts as running, but the CLI command still waits.
+  const sendMessage = vi.fn(async (..._args: unknown[]) => ({}));
+  registerChatRuntime({ kind: 'pty', agentId: 'a1', isRunning: () => true, getState: () => 'running', onStateChange: () => () => {}, sendMessage } as never);
+
+  publishAgentInputReady('a1');
+  await vi.advanceTimersByTimeAsync(HELPER_UPDATE_WINDOW_MS * 2);
+  expect(sendMessage).not.toHaveBeenCalled();
+
+  emitAgentMcpConnected('a1');
+  await vi.advanceTimersByTimeAsync(HELPER_UPDATE_WINDOW_MS * 2);
+  expect(sendMessage).toHaveBeenCalledOnce();
+  expect(sendMessage.mock.calls[0][0]).toMatch(/^\[Clubhouse\] While you weren't running, .*The user declined/);
 });
