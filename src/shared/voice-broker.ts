@@ -17,7 +17,9 @@
  * only: never SDP, a key, a provider token or a provider's error text.
  */
 import { VOICE_OFFER_MAX_CHARS } from './voice';
-import { GROUP_PICK_SCOPES, type GroupCallErrorCode, type GroupCallSnapshot, type GroupPickScope } from './voice-group';
+import {
+  GROUP_CALL_RELAY_FROM_MAX_CHARS, GROUP_CALL_RELAY_MAX_CHARS, GROUP_PICK_SCOPES, type GroupCallErrorCode, type GroupCallSnapshot, type GroupPickScope,
+} from './voice-group';
 
 /** Longest offer SDP the phone may send. The same limit as the desktop window's. */
 export const VOICE_BROKER_OFFER_MAX_CHARS = VOICE_OFFER_MAX_CHARS;
@@ -283,11 +285,16 @@ export function parseVoiceBrokerGroupPrepareAdd(value: unknown): { sessionId: st
     ? { sessionId: v.sessionId, hostId: v.hostId } : null;
 }
 
-/** POST …/group/add: exactly { consentId, offerSdp }. */
-export function parseVoiceBrokerGroupAdd(value: unknown): { consentId: string; offerSdp: string } | null {
-  const v = exactKeys(value, ['consentId', 'offerSdp']);
-  return v && groupId(v.consentId) && typeof v.offerSdp === 'string' && v.offerSdp.startsWith('v=0') && v.offerSdp.length <= VOICE_OFFER_MAX_CHARS
-    ? { consentId: v.consentId, offerSdp: v.offerSdp } : null;
+/**
+ * POST …/group/add: { consentId, offerSdp, relayToken? }. relayToken echoes
+ * the confirmation's relay token (phase 3, voice-group-v1 §18); absent, no
+ * relay.
+ */
+export function parseVoiceBrokerGroupAdd(value: unknown): { consentId: string; offerSdp: string; relayToken?: string } | null {
+  const v = exactKeys(value, ['consentId', 'offerSdp'], ['relayToken']);
+  if (!v || !groupId(v.consentId) || typeof v.offerSdp !== 'string' || !v.offerSdp.startsWith('v=0') || v.offerSdp.length > VOICE_OFFER_MAX_CHARS) return null;
+  if (!('relayToken' in v)) return { consentId: v.consentId, offerSdp: v.offerSdp };
+  return groupId(v.relayToken) ? { consentId: v.consentId, offerSdp: v.offerSdp, relayToken: v.relayToken } : null;
 }
 
 /**
@@ -302,6 +309,32 @@ export function parseVoiceBrokerGroupControl(value: unknown): VoiceBrokerGroupCo
   if (!CONTROL_NEEDS_LEG.has(action)) return 'legId' in v ? null : { action };
   if (!groupId(v.legId)) return null;
   return 'scope' in v ? { action, legId: v.legId, scope: v.scope as GroupPickScope } : { action, legId: v.legId };
+}
+
+/**
+ * POST /api/v1/mobile/voice/session/{id}/group/relay body (#5640 phase 3,
+ * voice-group-v1 §18): the other Dispatcher's finished words, from the
+ * computer hosting the group call, for this leg's Dispatcher to hear as
+ * background. `callId` is the group call the leg was started for. All three
+ * are data: the receiving host redacts and fences them again.
+ */
+export interface VoiceBrokerGroupRelay {
+  callId: string;
+  from: string;
+  text: string;
+}
+
+/** POST …/group/relay answer: whether the words reached the leg's Dispatcher. */
+export interface VoiceBrokerGroupRelayAnswer {
+  applied: boolean;
+}
+
+/** The relay body, exactly { callId, from, text } within their bounds, or null. */
+export function parseVoiceBrokerGroupRelay(value: unknown): VoiceBrokerGroupRelay | null {
+  const v = exactKeys(value, ['callId', 'from', 'text']);
+  if (!v || !groupId(v.callId) || typeof v.from !== 'string' || typeof v.text !== 'string') return null;
+  if (!v.from.trim() || v.from.length > GROUP_CALL_RELAY_FROM_MAX_CHARS || !v.text.trim() || v.text.length > GROUP_CALL_RELAY_MAX_CHARS) return null;
+  return { callId: v.callId, from: v.from, text: v.text };
 }
 
 /** The verdict body, exactly these two keys, or null. */
@@ -496,6 +529,12 @@ export interface VoiceBrokerGroupAvailability {
   voiceLabel: string;
   activePerMin: number | null;
   requiresDataChannel: boolean;
+  /**
+   * Phase 3 (#5640): a group leg here can take the other Dispatcher's words
+   * (POST …/session/{id}/group/relay). Optional and additive: absent from
+   * older hosts, which never get a relay.
+   */
+  relay?: boolean;
   /**
    * This host's Dispatcher chat agent id: the id of its snapshot's
    * `dispatcher.agent` and its key in `agentIcons` and

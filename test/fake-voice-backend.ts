@@ -52,6 +52,15 @@ export class FakeVoiceSession implements VoiceBackendSession {
 
   cancelSpeech(): void { this.cancels++; }
 
+  /** Phase 3 (#5640): what was relayed to this session, as sent. */
+  readonly relayed: string[] = [];
+
+  relayContext(text: string): boolean {
+    if (this.isClosed) return false;
+    this.relayed.push(text);
+    return true;
+  }
+
   async close(): Promise<VoiceBackendClosed> {
     return this.end({ reason: 'requested' });
   }
