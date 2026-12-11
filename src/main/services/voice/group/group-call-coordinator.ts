@@ -42,7 +42,7 @@ import { VOICE_STANDBY_END_MINUTES, isVoiceMediaOffer, type VoiceMediaOffer, typ
 import {
   GROUP_CALL_CATCH_UP_MAX_CHARS, GROUP_CALL_NO_CAP_S, GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_MAX_PARTICIPANTS, GROUP_CALL_NOTICES_MAX,
   GROUP_CALL_SNAPSHOT_KEEPALIVE_MS, GROUP_LOCAL_HOST_ID, type GroupCallNotice,
-  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot,
+  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot, type GroupPickScope,
   type GroupParticipantStatus, type GroupParticipantView,
 } from '../../../../shared/voice-group';
 import { appLog } from '../../log-service';
@@ -848,12 +848,24 @@ export class GroupCallCoordinator {
     this.emit();
   }
 
-  /** The person picks who they talk to and who speaks next. */
-  pickNext(legId: string): void {
+  /**
+   * The person picks who they talk to and who speaks next. `'turn'` (a click
+   * on Answer next) is for one turn; `'sticky'` ("Keep asking", #5640 Q7)
+   * keeps that participant as who answers until the person picks again or
+   * returns to auto.
+   */
+  pickNext(legId: string, scope: GroupPickScope = 'turn'): void {
     if (this.state !== 'active') return;
     const leg = this.requireLeg(legId);
     if (leg.phase !== 'live') return;
-    this.apply(this.floor.pick(legId));
+    this.apply(this.floor.pick(legId, scope === 'sticky'));
+    this.emit();
+  }
+
+  /** Back to auto (Q7): who answers follows names and topics again. */
+  autoNext(): void {
+    if (this.state !== 'active') return;
+    this.apply(this.floor.auto());
     this.emit();
   }
 
@@ -983,6 +995,7 @@ export class GroupCallCoordinator {
         ...(leg.candidate.agentId && { agentId: leg.candidate.agentId }),
       })),
       addressedId: this.state === 'active' ? this.floor.addressed : null,
+      ...(this.state === 'active' && this.floor.pinned !== null && { pinnedId: this.floor.pinned }),
       audibleId: this.state === 'active' ? this.floor.audible : null,
       transcript: this.transcript.view(),
       notices: this.notices.map((n) => ({ ...n })),

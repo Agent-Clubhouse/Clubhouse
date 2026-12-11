@@ -213,6 +213,12 @@ export interface GroupCallSnapshot {
    * participant's `hearsMic`.
    */
   addressedId: string | null;
+  /**
+   * "Keep asking" (#5640 Q7): the participant the person keeps as who
+   * answers, every exchange, until they pick again, return to auto, or it is
+   * muted or leaves. Absent in auto and after a one-turn pick.
+   */
+  pinnedId?: string;
   /** The participant whose voice is heard now, if any. Only one at a time. */
   audibleId: string | null;
   transcript: GroupTranscriptEntryView[];
@@ -257,3 +263,11 @@ export interface GroupCallMediaPrep {
   /** Open a data channel with this label on the leg's peer connection, and send its portId with the offer. */
   dataChannel?: { portId: string; label: string };
 }
+
+/**
+ * How long a pick lasts (#5640 Q7): `'turn'` until that participant has had
+ * its turn, `'sticky'` ("Keep asking") until the person picks again or
+ * returns to auto.
+ */
+export type GroupPickScope = 'turn' | 'sticky';
+export const GROUP_PICK_SCOPES: readonly GroupPickScope[] = ['turn', 'sticky'];
