@@ -338,12 +338,14 @@ j. **What the phone sends and plays** (the phone side's answers, 2026-12-11).
      as, a leg starts speaking, and clear it promptly once the turn ends.
      The primary's own guard on what is heard stays authoritative.
      - Today it does this for answers and announcements: the floor is
-       taken, and the snapshot sent, before the text reaches the provider.
+       taken before the text reaches the provider, and the snapshot goes
+       out in the same step.
      - For a leg's direct reply to the person, it is taken on the reply's
        first transcript words, which can trail the audio, so the phone may
        miss the start of that reply. This is a known gap (#5720).
-     - It is cleared on `drained`, a cut, Interrupt or the person's words,
-       with the drain watchdog as the backstop.
+     - It is cleared on `drained`, a cut, Interrupt, the person's words,
+       mute, or the leg pausing or leaving (and at call end), with the
+       drain watchdog as the backstop.
    - After `GROUP_CALL_SNAPSHOT_STALE_MS` (10 s) without a snapshot, the
      phone shows "Reconnecting…" and keeps its last routing until a
      snapshot arrives. It still pulls, as in 9a.
