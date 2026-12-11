@@ -28,7 +28,7 @@ export interface VoiceHandoverSource {
   providerId(sessionId: string): string | null;
   /** Hand it over; null when it ended or is ending. */
   handOver(sessionId: string): Promise<VoiceSessionHandover | null>;
-  /** Seconds before its own time limit ends it (a phone call's 30 minutes); absent or null: none. */
+  /** Seconds before its own time limit ends it; absent or null: none (a phone call has none). */
   remainingS?(sessionId: string): number | null;
 }
 
