@@ -292,10 +292,16 @@ function stateOf(groupProjectId: string, agentId: string, name: string): MemberS
   return state;
 }
 
-function runtimeGenerationFor(state: MemberState, runtime: object): number {
+/** The session generation a runtime reports itself, when it reports a valid one. */
+function explicitRuntimeGeneration(runtime: object): number | undefined {
   const candidate = runtime as { getRuntimeGeneration?: () => number; runtimeGeneration?: number };
   const explicit = candidate.getRuntimeGeneration?.() ?? candidate.runtimeGeneration;
-  if (typeof explicit === 'number' && Number.isSafeInteger(explicit) && explicit >= 1) {
+  return typeof explicit === 'number' && Number.isSafeInteger(explicit) && explicit >= 1 ? explicit : undefined;
+}
+
+function runtimeGenerationFor(state: MemberState, runtime: object): number {
+  const explicit = explicitRuntimeGeneration(runtime);
+  if (explicit !== undefined) {
     state.runtimeRef = runtime;
     state.runtimeGeneration = explicit;
     return explicit;
@@ -883,11 +889,14 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   const reservedIds = new Set(reserved.postIds);
   const notice: Batch = { messages: candidate.messages.filter((m) => reservedIds.has(m.id)) };
   const liveRuntime = getAgentRuntime(state.agentId);
-  // Revalidate after the reservation write: a session opened meanwhile (a clear, a restart) gets
-  // nothing under this reservation. Its settlements would name the newer generation and be rejected
-  // as stale, leaving the attempt reserved for good. Released unsent, the notice waits as when stopped.
+  // Revalidate after the reservation write: the same runtime, reporting that it opened another
+  // session meanwhile (a clear), gets nothing under this reservation. Its settlements would name the
+  // newer generation and be rejected as stale, leaving the attempt reserved for good. Released
+  // unsent, the notice waits as when stopped. Only a reported generation counts: a lookup may return
+  // a new object for the same live runtime (a terminal agent's), and the fallback counter is left as it was.
   const running = !!liveRuntime?.isRunning();
-  if (!liveRuntime || !running || runtimeGenerationFor(state, liveRuntime) !== runtimeGen) {
+  const reported = running && liveRuntime === runtime ? explicitRuntimeGeneration(liveRuntime) : undefined;
+  if (!liveRuntime || !running || (reported !== undefined && reported !== runtimeGen)) {
     await settleDeliveryAttempt({
       attemptId: reserved.attemptId,
       expectedRuntimeGeneration: runtimeGen,
