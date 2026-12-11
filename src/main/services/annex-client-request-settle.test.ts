@@ -262,6 +262,19 @@ describe('requests made before a pairing settle (#4406)', () => {
     expect(await within(outcome, 500)).toMatchObject({ message: 'timeout' });
   });
 
+  it('a request that throws before it starts rejects, and leaves no deadline to fire later', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const uncaught = vi.fn();
+    process.on('uncaughtException', uncaught);
+    try {
+      const outcome = annexClient._requestOnceForTesting(() => { throw new RangeError('Port should be >= 0 and < 65536'); }, 10_000, 'timeout');
+      await expect(outcome).rejects.toThrow('Port should be');
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(uncaught).not.toHaveBeenCalled();
+    } finally { process.off('uncaughtException', uncaught); }
+  });
+
   it('a whole response resolves with its status and body', async () => {
     handle = (_req, res) => { res.writeHead(201); res.end('ok'); };
     expect(await within(get())).toEqual({ status: 201, body: 'ok' });

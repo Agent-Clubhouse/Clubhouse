@@ -1590,22 +1590,32 @@ function requestOnce(
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const settle = () => { if (settled) return false; settled = true; clearTimeout(deadline); return true; };
-    // Called only from the deadline and socket events, after `req` below is set.
-    const fail = (error: Error) => { if (settle()) { req.destroy(); reject(error); } };
-    const deadline = setTimeout(() => fail(new Error(timeoutMessage)), deadlineMs);
-    deadline.unref?.();
-    const req = start((res) => {
-      // Collect raw bytes and decode once — per-chunk string coercion corrupts
-      // multi-byte UTF-8 characters split across chunk boundaries.
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer | string) => { chunks.push(typeof c === 'string' ? Buffer.from(c) : c); });
-      res.on('end', () => { if (settle()) resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }); });
-      res.on('error', fail);
-      res.on('close', () => fail(new Error('Annex response closed before completion.')));
-    });
+    // Set once the request exists (below), so a start that throws leaves no timer behind.
+    const timer: { deadline?: ReturnType<typeof setTimeout> } = {};
+    let req: http.ClientRequest | undefined;
+    const settle = () => { if (settled) return false; settled = true; clearTimeout(timer.deadline); return true; };
+    const fail = (error: Error) => { if (settle()) { req?.destroy(); reject(error); } };
+    try {
+      req = start((res) => {
+        // Collect raw bytes and decode once — per-chunk string coercion corrupts
+        // multi-byte UTF-8 characters split across chunk boundaries.
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer | string) => { chunks.push(typeof c === 'string' ? Buffer.from(c) : c); });
+        res.on('end', () => { if (settle()) resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }); });
+        res.on('error', fail);
+        res.on('close', () => fail(new Error('Annex response closed before completion.')));
+      });
+    } catch (error) {
+      // telemetry-exempt: passed to the caller. An invalid address or option throws here, before any socket.
+      fail(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
     req.on('error', fail);
     req.on('close', () => fail(new Error('Annex request closed before a response.')));
+    // Armed once there is a request to end.
+    if (settled) return;
+    timer.deadline = setTimeout(() => fail(new Error(timeoutMessage)), deadlineMs);
+    timer.deadline.unref?.();
   });
 }
 
@@ -1793,7 +1803,8 @@ async function identifyService(service: RemoteService, signal: AbortSignal): Pro
 
   // V2 services have a pairingPort in TXT
   const pPort = txt.pairingPort ? parseInt(txt.pairingPort, 10) : service.port;
-  if (!pPort) return null;
+  // A port from the network: anything outside 1-65535 can't be dialed.
+  if (!Number.isInteger(pPort) || pPort < 1 || pPort > 65_535) return null;
 
   try {
     const res = await httpGet(host, pPort, '/api/v1/identity', signal);
@@ -7564,10 +7575,10 @@ export function stopClient(): void {
   flushPeerObservations();
 }
 
-/** For testing only: register a connected satellite without a socket. */
 /** Test helper: the settle-once reader pairing and discovery use. */
 export const _requestOnceForTesting = requestOnce;
 
+/** For testing only: register a connected satellite without a socket. */
 export function _addConnectedSatelliteForTesting(fingerprint: string, snapshot: SatelliteSnapshot | null = null): void {
   satellites.set(fingerprint, {
     id: fingerprint,

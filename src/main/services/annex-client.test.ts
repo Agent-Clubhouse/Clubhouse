@@ -2810,6 +2810,14 @@ describe('annex-client', () => {
       expect(annexClient.getSatellites()).toHaveLength(0);
     });
 
+    it.each(['99999', '-1', 'none'])('ignores a service whose pairing port %s is outside 1-65535, without dialing it (#4406)', async (pairingPort) => {
+      mockHttpGetIdentity({ fingerprint: 'XX:YY:ZZ:11', alias: 'Remote Mac', icon: 'laptop', color: 'blue', publicKey: 'remote-pub-key' });
+      annexClient.startClient();
+      await bonjourFindCallback!(makeService({ txt: { pairingPort } }));
+      expect(http.get).not.toHaveBeenCalled();
+      expect(annexClient.getDiscoveredServices()).toHaveLength(0);
+    });
+
     it('updates host/port for already-discovered services', async () => {
       mockHttpGetIdentity({
         fingerprint: 'XX:YY:ZZ:11',
