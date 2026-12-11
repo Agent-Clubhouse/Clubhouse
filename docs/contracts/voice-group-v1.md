@@ -468,10 +468,11 @@ GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | '
   from the person and no request to a Dispatcher, or after the primary's own
   leg stayed in provider standby that long. Clients show it like the 1:1
   call's idle end. An older client shows it as a generic end.
-- What keeps the call up (primary only): the person's speech on ANY leg
-  (speech start, or the person's transcribed words) and a delegation to a
-  Dispatcher. Agents' own words do not, so agents talking among themselves
-  can't keep a call alive.
+- What keeps the call up (primary only): the person's transcribed words
+  (non-empty) on ANY leg and a delegation to a Dispatcher. Agents' own words
+  do not, so agents talking among themselves can't keep a call alive.
+  Changed 2026-12-11 (voice-broker-v1 Delta 1): a speech start alone and
+  blank words no longer count, since background noise fires them.
 - Metering: the primary meters its own leg as it meters a 1:1 call (provider,
   pricing mode, rates). That leg's minutes count in "Voice used today". A
   paired computer meters the leg it runs, in its broker, as for a paired 1:1

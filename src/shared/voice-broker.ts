@@ -557,9 +557,10 @@ export const VOICE_BROKER_SILENCE_MS = 60_000;
 /**
  * There is no limit on a call's length: a quiet call ends instead. The start
  * answer's `expiresAt` stays on the wire for older phones and reads this far
- * ahead of each start (the same placeholder as GROUP_CALL_NO_CAP_S).
+ * ahead of each start: 30 days, so the time left a phone works out on its own
+ * clock always stays far above the 24 h (GROUP_CALL_NO_CAP_S) it hides at.
  */
-export const VOICE_BROKER_NO_LIFETIME_S = 24 * 60 * 60;
+export const VOICE_BROKER_NO_LIFETIME_S = 30 * 24 * 60 * 60;
 
 /** The largest heartbeat seq (2^31 - 1): ~1,000 years at one every 15 s. */
 export const VOICE_BROKER_HEARTBEAT_SEQ_MAX = 2_147_483_647;

@@ -1252,8 +1252,9 @@ export class GroupCallCoordinator {
 
   private onLegEvent(leg: Leg, event: GroupLegEvent): void {
     if (this.state !== 'active' || leg.phase !== 'live') return;
-    // The call stays up while the person speaks or a request goes to a Dispatcher; agents talking among themselves don't keep it up.
-    if (event.type === 'speech_started' || event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person')) this.armQuiet();
+    // The call stays up while the person says words or a request goes to a Dispatcher. A speech start alone
+    // (background noise fires it), blank words and agents talking among themselves don't keep it up.
+    if (event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person' && event.delta.trim() !== '')) this.armQuiet();
     if (event.type === 'mode') leg.meter?.setMode(event.mode);
     // Every live leg hears the person; their words are kept from one of them only (the scribe).
     const scribe = this.scribe() === leg;

@@ -249,7 +249,7 @@ On the wire each one is the paired event connection's envelope,
   **Resumes** have their own limit of 6 a minute and 30 an hour, and are
   not charged to the start limit.
 - **No time limit** ([Delta 1](#delta-1)). A quiet call ends instead.
-  `expiresAt` stays in the start answer and reads 24 hours after each start
+  `expiresAt` stays in the start answer and reads 30 days after each start
   (`VOICE_BROKER_NO_LIFETIME_S`).
 - **Replay**: a `clientSessionId` never starts a second session. Up to
   10,000 ids are remembered per device, for the host's run.
@@ -624,11 +624,13 @@ a group call. Wire shapes don't change.
     standby also ends the call, as before.
   - Either reads `voice.ended {reason: 'lifetime_cap'}`.
   - A group leg has no quiet end of its own. The group call's quiet end
-    applies (voice-group-v1 Delta 3).
+    applies (voice-group-v1 Delta 3), and it counts the same real activity:
+    a speech start alone or blank words never reset it.
 - The silence hang-up (§7) is unchanged.
-- `expiresAt` stays required. It reads 24 hours after each start
-  (`VOICE_BROKER_NO_LIFETIME_S`, the group call's `capS` placeholder). A
-  resume no longer inherits it.
+- `expiresAt` stays required. It reads 30 days (2,592,000 s) after each
+  start (`VOICE_BROKER_NO_LIFETIME_S`). A phone works out the time left from
+  its own clock, so this keeps it far above the 86400 it hides a limit at;
+  nothing on the host clamps it. A resume no longer inherits it.
 - `resumeOf` is refused only for the existing reasons. There is no chain
   cap, so `reason: 'expired'` now means only "past the resume window".
 - `lifetime_cap` stays in `VOICE_BROKER_END_REASONS`. The host still sends
