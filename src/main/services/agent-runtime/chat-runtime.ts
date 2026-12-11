@@ -2224,6 +2224,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     try {
       await redactChatMessage(redaction);
     } catch (err) {
+      // telemetry-exempt: logged locally without any text; the replacement is still saved and sent.
       appLog('core:chat', 'error', 'Transcript redaction failed', {
         meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) },
       });

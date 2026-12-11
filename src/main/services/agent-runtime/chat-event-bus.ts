@@ -50,7 +50,7 @@ export function publishChatRedaction(redaction: ChatRedaction): void {
     try {
       listener(redaction);
     } catch {
-      // A failing consumer must not break the runtime or other consumers.
+      // telemetry-exempt: a failing consumer must not break the runtime or other consumers.
     }
   }
 }
