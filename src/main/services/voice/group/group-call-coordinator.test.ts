@@ -1795,8 +1795,8 @@ describe('#5654: the person\'s goodbye ends the whole group call', () => {
     s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
     expect(t.last()).toMatchObject({ state: 'active', audibleId: s.a });
     t.call.playbackDrained(s.a);
-    await t.call.endAll();
-    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' });
+    // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
     expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
     expect(t.released).toHaveBeenCalledTimes(1);
   });
@@ -1808,8 +1808,8 @@ describe('#5654: the person\'s goodbye ends the whole group call', () => {
     const [cap] = goodbyeTimers(t);
     expect(cap).toBeDefined();
     cap.fn();
-    await t.call.endAll();
-    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' });
+    // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
     expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
   });
 
