@@ -23,7 +23,7 @@ vi.mock('./monaco-theme', () => {
       getModel: () => null,
       createModel: (initial: string) => {
         let value = initial;
-        return { getValue: () => value, setValue: (next: string) => { value = next; }, dispose: noop };
+        return { getValue: () => value, getEOL: () => '\n', setValue: (next: string) => { value = next; }, dispose: noop };
       },
       setModelLanguage: noop,
       create: (_element: unknown, options: { model: { getValue(): string; setValue(next: string): void } }) => {
@@ -111,7 +111,7 @@ it('keeps unsaved edits across switching away, a change on disk, and switching b
   await show('b.ts');
   disk['a.ts'] = 'CHANGED ON DISK';
   vi.mocked(api.files.readFile).mockClear();
-  // The watch reads the new content into the viewer's cache, which the tab is shown from.
+  // The watch reads the new content. However the viewer caches it, the draft must survive.
   await reportChange();
   expect(api.files.readFile).toHaveBeenCalledWith('a.ts');
   await show('a.ts');

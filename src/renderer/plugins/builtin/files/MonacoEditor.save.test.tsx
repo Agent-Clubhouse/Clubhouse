@@ -22,11 +22,23 @@ const fake = vi.hoisted(() => ({
   themeId: 'theme-a',
 }));
 
+// Like Monaco, a model drops the BOM and holds one line ending, the text's most common.
+function asHeld(text: string) {
+  const endings = text.match(/\r\n?|\n/g) ?? [];
+  const eol = endings.filter((ending) => ending !== '\n').length > endings.length / 2 ? '\r\n' : '\n';
+  return { text: text.replace(/^\uFEFF/, '').replace(/\r\n?|\n/g, eol), eol };
+}
+
 function createFakeMonaco() {
   const createModel = (value: string, language: string) => {
-    let v = value;
+    let held = asHeld(value);
     fake.createdModels.push({ value, language });
-    return { getValue: () => v, setValue: (nv: string) => { v = nv; }, dispose: vi.fn() };
+    return {
+      getValue: () => held.text,
+      getEOL: () => held.eol,
+      setValue: (next: string) => { held = asHeld(next); },
+      dispose: vi.fn(),
+    };
   };
   return {
     KeyMod,
@@ -196,6 +208,28 @@ describe('MonacoEditor remount', () => {
     expect(getModelContent('a.ts')).toBe('draft');
     expect(isModelDirty('a.ts')).toBe(true);
     expect(onDirtyChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it('measures kept edits against the new disk content', async () => {
+    const first = await renderEditor();
+    act(() => lastEditor().type('draft'));
+    await remount(first.unmount, 'from disk');
+
+    act(() => lastEditor().type('from disk'));
+    expect(isModelDirty('a.ts')).toBe(false);
+  });
+
+  it.each([
+    ['a BOM', '\uFEFFone\ntwo\n', '\uFEFFchanged\ntwo\n', 'changed\ntwo\n'],
+    ['mixed line endings', 'one\r\ntwo\nthree\r\n', 'changed\r\ntwo\nthree\r\n', 'changed\r\ntwo\r\nthree\r\n'],
+  ])('treats an untouched file with %s as unedited, and takes its disk changes', async (_name, opened, changed, held) => {
+    const first = await renderEditor({ value: opened });
+    expect(isModelDirty('a.ts')).toBe(false);
+    expect(first.onDirtyChange).not.toHaveBeenCalledWith(true);
+
+    await remount(first.unmount, changed);
+    expect(getModelContent('a.ts')).toBe(held);
+    expect(isModelDirty('a.ts')).toBe(false);
   });
 
   it('takes the disk content on a later switch once the edits are undone', async () => {
