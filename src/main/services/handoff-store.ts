@@ -1,7 +1,7 @@
 import { readHandoffMetadata } from './handoff-metadata-read';
 import { assertHandoffControlAuthority, handoffControlPrecondition } from './handoff-control-authority';
 import { isDeepStrictEqual } from 'util';
-import { HANDOFF_LIMITS, parseHandoff, type Handoff } from '../../shared/handoffs';
+import { HANDOFF_LIMITS, isTerminalHandoff, parseHandoff, type Handoff } from '../../shared/handoffs';
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
 import { createSettingsStore, type SettingsStore } from './settings-store';
 import { bindCreatedRecords, remotePeers } from './pairing-bindings';
@@ -9,11 +9,14 @@ import { bindCreatedRecords, remotePeers } from './pairing-bindings';
 interface HandoffFile {
   schemaVersion: 1;
   records: Handoff[];
+  /** Local receipt time, never part of the history exchanged with the peer. */
+  terminalAt?: Record<string, number>;
 }
 
 export interface HandoffStorage {
   get(id: string): Handoff | undefined;
   list(): Handoff[];
+  terminalAt?(id: string): number | undefined;
   prune?(ids: ReadonlySet<string>): Promise<void>;
   transact(id: string, change: (current: Handoff | undefined) => Promise<Handoff> | Handoff): Promise<Handoff>;
 }
@@ -30,10 +33,17 @@ function parseFile(raw: unknown): HandoffFile {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)
     || !('schemaVersion' in raw) || raw.schemaVersion !== 1 || !('records' in raw)
     || !Array.isArray(raw.records) || raw.records.length > HANDOFF_LIMITS.records
-    || Object.keys(raw).some((key) => key !== 'schemaVersion' && key !== 'records')) throw new Error('Invalid handoff store.');
+    || Object.keys(raw).some((key) => !['schemaVersion', 'records', 'terminalAt'].includes(key))) throw new Error('Invalid handoff store.');
   const records = raw.records.map(safeRecord);
   if (new Set(records.map((record) => record.id)).size !== records.length) throw new Error('Invalid handoff store.');
-  return { schemaVersion: 1, records };
+  if (!('terminalAt' in raw)) return { schemaVersion: 1, records };
+  const terminalAt = raw.terminalAt;
+  const finished = new Set(records.filter((record) => isTerminalHandoff(record.state)).map((record) => record.id));
+  if (!terminalAt || typeof terminalAt !== 'object' || Array.isArray(terminalAt)
+    || Object.entries(terminalAt).some(([id, at]) => !finished.has(id) || !Number.isSafeInteger(at) || at < 0)) {
+    throw new Error('Invalid handoff retention times.');
+  }
+  return { schemaVersion: 1, records, terminalAt: terminalAt as Record<string, number> };
 }
 
 /** Every newer copy must retain the entire offer and the common history prefix. */
@@ -107,12 +117,15 @@ export class HandoffStore implements HandoffStorage {
     return structuredClone(this.snapshot().records);
   }
 
+  terminalAt(id: string): number | undefined { return this.snapshot().terminalAt?.[id]; }
+
   prune(ids: ReadonlySet<string>): Promise<void> {
     const precondition = handoffControlPrecondition();
     const work = async () => {
       const current = this.snapshot();
-      const updated = { schemaVersion: 1 as const, records: current.records.filter((record) => !ids.has(record.id)) };
+      const updated: HandoffFile = { schemaVersion: 1, records: current.records.filter((record) => !ids.has(record.id)) };
       if (updated.records.length === current.records.length) return;
+      if (current.terminalAt) updated.terminalAt = Object.fromEntries(Object.entries(current.terminalAt).filter(([id]) => !ids.has(id)));
       await this.disk.save(updated, precondition); this.committed = updated;
     };
     const result = this.lock.then(work, work); this.lock = result; return result;
@@ -132,8 +145,11 @@ export class HandoffStore implements HandoffStorage {
       if (!current) bindCreatedRecords('handoff', [{ key: id, peers: handoffPeers(next) }]);
       if (current && isDeepStrictEqual(current, next)) return structuredClone(current);
       const updated: HandoffFile = {
-        schemaVersion: 1, records: [...file.records.filter((item) => item.id !== id), next],
+        ...file, records: [...file.records.filter((item) => item.id !== id), next],
       };
+      if (next.from.machine !== next.to.machine && isTerminalHandoff(next.state) && (!current || !isTerminalHandoff(current.state))) {
+        updated.terminalAt = { ...file.terminalAt, [id]: Date.now() };
+      }
       assertHandoffControlAuthority();
       await this.disk.save(updated, precondition);
       this.committed = updated;

@@ -92,6 +92,25 @@ describe('reverse sync actual history and command queue assembly', () => {
       retire: () => { live = false; } };
   }
 
+  it('keeps a late result for seven days from first local receipt across restart (#5573)', async () => {
+    const f = await queueFixture(true);
+    const day = 24 * 60 * 60_000;
+    const received = f.declined.updatedAt + 31 * day;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(received);
+    const snapshot = { op: 'snapshot', record: f.declined };
+    await f.coordinator.receive(receiver.machine, snapshot);
+    clock.mockReturnValue(received + 6 * day);
+    await f.coordinator.receive(receiver.machine, snapshot);
+    const store = new HandoffStore();
+    const service = new HandoffService({ machine: sender.machine, store, authorize: async () => true, isDispatcher: () => false });
+    const restarted = new HandoffCoordinator({ ...f.options, store, service, commands: new HandoffCommandStore(), now: Date.now });
+    await restarted.flush();
+    expect(store.get(f.offered.id)).toEqual(f.declined);
+    clock.mockReturnValue(received + 7 * day);
+    await restarted.flush();
+    expect(new HandoffStore().list()).toEqual([]);
+  });
+
   describe('native incoming coordinator admission', () => {
     it.each(['existing-offer', 'cancel-with-offer', 'cancel', 'newer-snapshot', 'older-snapshot'] as const)(
       'carries the original callback into the real %s queue', async (operation) => {
