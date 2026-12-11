@@ -299,7 +299,6 @@
   "src/renderer/features/settings/PluginDetailSettings.test.tsx": 2,
   "src/renderer/features/settings/PluginListSettings.test.tsx": 1,
   "src/renderer/features/settings/PluginMarketplaceDialog.test.tsx": 1,
-  "src/renderer/features/settings/RemoteAppSettingsPanel.test.tsx": 4,
   "src/renderer/features/settings/RemoteHandoffProjectSettings.test.tsx": 2,
   "src/renderer/features/settings/RemoteHelpersSettingsView.test.tsx": 1,
   "src/renderer/features/settings/TelemetrySettingsSection.test.tsx": 1,
