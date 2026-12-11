@@ -2038,13 +2038,14 @@ describe('Auto (#2671)', () => {
       W.quota.set('claude-code', claudeAt(85));
       W.quota.set('antigravity-cli', agy(pool('Gemini Models', 85), pool(PARTNER, 'untried')));
       expect((await decided()).routing.pool).toBe(PARTNER);
-      // Readings, list and clock all move on together, so only the trial window differs between the two starts.
+      // The clock and the readings move on together, so only the trial window differs between the two starts.
+      // The model list keeps its fetch time: the catalog remembers the newest list it saw across tests, so a
+      // later one here would make every following test's list read as stale.
       const at = (later: number) => {
         vi.spyOn(Date, 'now').mockReturnValue(later);
         const asOf = new Date(later).toISOString();
         W.quota.set('claude-code', { ...claudeAt(85), asOf });
         W.quota.set('antigravity-cli', { ...agy(pool('Gemini Models', 85), pool(PARTNER, 'untried')), asOf });
-        W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: later });
       };
       at(now + QUOTA_STALE_MS - 1000);
       const inside = await decided();

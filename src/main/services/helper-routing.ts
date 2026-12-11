@@ -124,13 +124,15 @@ async function checkCell(provider: string, cell: PresetCell): Promise<CellCheck>
 
 interface ResolvedCell {
   cell: PresetCell;
-  /** `auto`: a model Auto picked for a plan-limit pool the preset's model isn't in (#5689). */
-  source: 'custom_mapping' | 'builtin_mapping' | 'auto';
+  source: 'custom_mapping' | 'builtin_mapping';
   fallback: HelperRoutingFallback;
   warning?: string;
   /** A minimum or maximum that used its difficulty's cell instead of its own. */
   follows?: HelperDifficulty;
 }
+
+/** An Auto option's cell. `auto`: a model Auto picked for a plan-limit pool the preset's model isn't in, with no effort (#5689). A preset cell never has it. */
+type AutoCell = Omit<ResolvedCell, 'source'> & { source: ResolvedCell['source'] | 'auto' };
 
 /**
  * The cell a start uses: the saved one, else the built-in if the saved one is
@@ -299,7 +301,7 @@ export interface StartPlanRequest {
 /** One provider Auto could still use, with what it would run. */
 interface AutoOption {
   provider: AutoCandidateProvider;
-  cell: ResolvedCell;
+  cell: AutoCell;
   configuredCell: PresetCell;
   configuredGeneration?: string;
   quota: QuotaView;
