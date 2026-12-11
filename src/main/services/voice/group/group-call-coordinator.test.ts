@@ -10,6 +10,7 @@ import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
 import { GROUP_DELEGATION_DECLINED, localLegSource, type GroupLegSource } from './group-leg';
 import type { VoiceBackendSession } from '../backend';
+import { redactLiveText } from '../live-redaction';
 
 const log = vi.fn();
 
@@ -1628,7 +1629,7 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
 
   it('redacts and cuts before it leaves; a reply the person spoke over, or a muted listener, gets none', async () => {
     const { a, b, sa, sb, turn, say, t, gated } = await relayCall({ redact: (s) => s.replace(/sk-\w+/g, '[redacted]') });
-    // Longer than what is kept: the start is cut, mid-word (here mid-secret); that fragment is dropped, the rest redacted.
+    // The whole reply is redacted before its last 2,000 characters are taken: no secret, and no part of one, goes.
     turn(a, sa, `start sk-abcdefghij ${'y'.repeat(1_975)} key sk-secret1`);
     expect(sb.relayed[0]).toContain('key [redacted]');
     expect(sb.relayed[0]).not.toContain('sk-secret1');
@@ -1644,6 +1645,57 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
     t.call.setMuted(b, true);
     turn(a, sa, 'muted one hears nothing');
     expect(sb.relayed).toHaveLength(1);
+  });
+
+  describe('redact the whole reply, then cut (a cut never parts a secret from its prefix)', () => {
+    const real = { redact: (text: string) => redactLiveText(text) };
+
+    it('a cut landing inside "Authorization: Bearer <token>": the token is never relayed', async () => {
+      const { a, sa, sb, turn } = await relayCall(real);
+      const secret = 'Authorization: Bearer abcDEF123456tokenvalue\n';
+      // Sized so the last 2,000 characters start inside "Authorization: Bea|rer": the old cut's split.
+      const reply = `Some context. ${secret}${'z'.repeat(2_000 - (secret.length - 'Authorization: Bea'.length))}`;
+      expect(reply.slice(-2_000).startsWith('rer abcDEF')).toBe(true);
+      turn(a, sa, reply);
+      expect(sb.relayed).toHaveLength(1);
+      expect(sb.relayed[0]).not.toContain('abcDEF123456tokenvalue');
+      expect(sb.relayed[0]).not.toContain('DEF123456');
+      expect(sb.relayed[0]).toContain('zzzz');
+    });
+
+    it('a cut landing inside a PEM header: no part of the key is relayed', async () => {
+      const { a, sa, sb, turn } = await relayCall(real);
+      const header = '-----BEGIN PRIVATE KEY-----\n';
+      const pem = `${header}MIIEv${'A'.repeat(1_500)}QKEYTAIL\n-----END PRIVATE KEY-----\n`;
+      const reply = `Here is the key. ${pem}${'w'.repeat(2_000 - (pem.length - 10))}`;
+      expect(reply.slice(-2_000).startsWith(header.slice(10))).toBe(true);
+      turn(a, sa, reply);
+      expect(sb.relayed).toHaveLength(1);
+      expect(sb.relayed[0]).not.toContain('QKEYTAIL');
+      expect(sb.relayed[0]).not.toContain('AAAAAAAAAA');
+      expect(sb.relayed[0]).not.toContain('MIIEv');
+      expect(sb.relayed[0]).toContain('wwww');
+    });
+
+    it('the kept reply is bounded (16,000 characters), and what the bound cut is never relayed', async () => {
+      const seen: number[] = [];
+      const { a, sa, sb, gated, t } = await relayCall({ redact: (text: string) => { seen.push(text.length); return redactLiveText(text); } });
+      gated.desk.answer('long', 'long', 'final');
+      for (let i = 0; i < 50; i++) sa.emit({ type: 'transcript', speaker: 'voice', delta: `${'q'.repeat(999)} ` });
+      t.call.playbackDrained(a);
+      expect(Math.max(...seen)).toBeLessThanOrEqual(16_000);
+      expect(sb.relayed).toHaveLength(1);
+      expect(sb.relayed[0]).toContain('qqqq');
+
+      // Past the bound, the start is gone (here mid-way through a secret with its prefix lost) and the rest redacts
+      // down to little: nothing near that cut goes.
+      const secrets = Array.from({ length: 14 }, () => `password: ${'p'.repeat(1_000)}`).join('\n');
+      gated.desk.answer('dense', 'dense', 'final');
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: `${'D'.repeat(5_000)} ${secrets}\nend words` });
+      t.call.playbackDrained(a);
+      expect(sb.relayed.join('\n')).not.toContain('DDDD');
+      expect(sb.relayed.join('\n')).not.toContain('pppp');
+    });
   });
 
   it('a paused listener gets nothing; after it rejoins, its fresh session does', async () => {
