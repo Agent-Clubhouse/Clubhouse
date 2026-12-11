@@ -52,6 +52,12 @@ export class GroupFloor {
   /** The person picked who goes next: what they said doesn't override it until that participant has had its turn. */
   private picked = false;
   /**
+   * "Keep asking" (#5640 Q7): the person keeps this participant as who answers,
+   * every exchange, over names and topics, until they pick again, return to
+   * auto, or it is muted or leaves.
+   */
+  private pinnedId: string | null = null;
+  /**
    * Who is next was named by the person: it stands across pauses and new
    * sentences until it has answered, the person names someone else or picks.
    */
@@ -76,6 +82,7 @@ export class GroupFloor {
   get addressed(): string | null { return this.addressedId; }
   get lastSpoke(): string | null { return this.lastSpeaker; }
   get isPicked(): boolean { return this.picked; }
+  get pinned(): string | null { return this.pinnedId; }
   get isNamed(): boolean { return this.named; }
   /** A pick is waiting for the speaker's turn to end (#5647). */
   get handOffPending(): boolean { return this.handOffAt !== null; }
@@ -98,6 +105,7 @@ export class GroupFloor {
     if (idx >= 0) this.members.splice(idx, 1);
     this.dropWaiting(id);
     if (this.lastSpeaker === id) this.lastSpeaker = null;
+    if (this.pinnedId === id) this.pinnedId = null;
     if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; this.named = false; }
     if (this.audibleId !== id) { this.settleHandOff(); return {}; }
     this.free();
@@ -143,6 +151,8 @@ export class GroupFloor {
     this.turns = 0;
     this.firstTurnAt = null;
     this.awaiting = true;
+    // Kept (Q7): each new exchange goes to the kept participant.
+    if (this.pinnedId !== null) { this.addressedId = this.pinnedId; this.named = false; }
     return audible === null ? {} : { cancel: audible };
   }
 
@@ -152,7 +162,7 @@ export class GroupFloor {
    * participant has had its turn; words naming no one don't override it.
    */
   address(id: string | null, named = false): FloorEffects {
-    if (this.picked) return {};
+    if (this.picked || this.pinnedId !== null) return {};
     if (!named && this.named) return {};
     const valid = id !== null && this.members.includes(id) && !this.muted.has(id);
     const target = valid ? id : this.fallback();
@@ -195,8 +205,10 @@ export class GroupFloor {
    * it at once. A pick starts a new exchange. Only the person speaking,
    * Interrupt, mute or leaving cut a voice.
    */
-  pick(id: string): FloorEffects {
+  pick(id: string, keep = false): FloorEffects {
     if (!this.members.includes(id) || this.muted.has(id)) return {};
+    // Q7: a click is for one turn and ends any "Keep asking"; "Keep asking" keeps this one.
+    this.pinnedId = keep ? id : null;
     this.addressedId = id;
     this.picked = true;
     this.named = false;
@@ -218,6 +230,16 @@ export class GroupFloor {
     return waited ? { grant: id } : {};
   }
 
+  /**
+   * Back to auto (Q7): who answers follows names and topics again. Whoever is
+   * next now stays next for this exchange; nothing is cut.
+   */
+  auto(): FloorEffects {
+    this.pinnedId = null;
+    this.picked = false;
+    return {};
+  }
+
   setMuted(id: string, muted: boolean): FloorEffects {
     if (!this.members.includes(id)) return {};
     if (!muted) {
@@ -227,6 +249,7 @@ export class GroupFloor {
     }
     this.muted.add(id);
     this.dropWaiting(id);
+    if (this.pinnedId === id) this.pinnedId = null;
     if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; this.named = false; }
     if (this.audibleId !== id) { this.settleHandOff(); return {}; }
     this.free();
