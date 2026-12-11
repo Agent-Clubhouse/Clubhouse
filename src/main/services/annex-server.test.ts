@@ -9424,7 +9424,7 @@ describe('annex-server', () => {
           await vi.waitFor(() => expect(sub.frames().some(f => f.type === 'pty:spawn-shell:ack')).toBe(true));
           vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new AgentWorkClosedError(); });
           expect(() => sub.client({ type: 'pty:input', payload: { agentId: 'restart-shell', data: 'x' } })).not.toThrow();
-          expect(sub.frames()).toContainEqual({ type: 'error', payload: { message: 'host_restarting', op: 'pty:input', agentId: 'restart-shell' } });
+          expect(sub.frames()).toContainEqual({ type: 'error', payload: { message: 'host_restarting', op: 'pty:input', code: 'pty:input_refused', agentId: 'restart-shell' } });
           expect(sub.ws.close).not.toHaveBeenCalled();
         }, 15_000); // pairs, then waits for the reverse subscription's snapshot and a shell spawn
 
