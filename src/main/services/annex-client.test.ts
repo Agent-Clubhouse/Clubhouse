@@ -4615,18 +4615,15 @@ describe('annex-client', () => {
       vi.useRealTimers();
     }
 
+    /** The bulletin reads use the shared pinned request (#4406): its connection is refused. */
     function mockHttpsGetNetworkError() {
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, _cb: any) => {
-        const req = {
-          on: vi.fn().mockImplementation((event: string, cb: any) => {
-            if (event === 'error') cb(new Error('ECONNREFUSED'));
-            return req;
-          }),
-          setTimeout: vi.fn(),
-          destroy: vi.fn(),
-        };
-        return req as any;
-      });
+      vi.mocked(https.request).mockImplementation(((_url: any, _opts: any, _cb: any) => {
+        const req = Object.assign(new EventEmitter(), {
+          setTimeout: vi.fn(), destroy: vi.fn(), write: vi.fn(),
+          end: () => { queueMicrotask(() => req.emit('error', new Error('ECONNREFUSED'))); },
+        });
+        return req;
+      }) as any);
     }
 
     it('requestFileTree exposes failures instead of empty success', async () => {
@@ -4720,20 +4717,20 @@ describe('annex-client', () => {
     /** Capture the URL the client builds and answer with an empty digest. */
     function captureUrl(): { get: () => string } {
       let captured = '';
-      vi.mocked(https.get).mockImplementation((url: any, _opts: any, cb: any) => {
+      // The digest read uses the shared pinned request (#4406).
+      vi.mocked(https.request).mockImplementation(((url: any, _opts: any, cb: any) => {
         captured = String(url);
-        const res = {
-          statusCode: 200,
-          resume: vi.fn(),
-          on: vi.fn().mockImplementation((event: string, handler: any) => {
-            if (event === 'data') handler(Buffer.from('[]'));
-            if (event === 'end') handler();
-            return res;
-          }),
-        };
-        cb(res);
-        return { on: vi.fn().mockReturnThis(), setTimeout: vi.fn(), destroy: vi.fn() } as any;
-      });
+        const req = Object.assign(new EventEmitter(), {
+          setTimeout: vi.fn(), destroy: vi.fn(), write: vi.fn(),
+          end: () => {
+            const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, resume: vi.fn() });
+            cb(res);
+            res.emit('data', Buffer.from('[]'));
+            res.emit('end');
+          },
+        });
+        return req;
+      }) as any);
       return { get: () => captured };
     }
 
@@ -5845,7 +5842,8 @@ describe('annex-client', () => {
       expect(source).not.toMatch(/createTlsClientOptions/);
       const isComment = (index: number) => /^\s*(\*|\/\/)/.test(source.slice(source.lastIndexOf('\n', index) + 1, index));
       const calls = [...source.matchAll(/(https\.(get|request)|new WebSocket)\(/g)].filter((m) => !isComment(m.index!));
-      expect(calls.length).toBeGreaterThanOrEqual(8);
+      // Five since the bulletin reads moved onto the shared request (#4406); each one left is checked below.
+      expect(calls.length).toBeGreaterThanOrEqual(5);
       for (const call of calls) {
         expect(source.slice(Math.max(0, call.index! - 700), call.index! + 200)).toContain('...tlsOptions');
       }
