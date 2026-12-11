@@ -443,7 +443,7 @@ Capabilities advertise `agentState:{version:1,path:"/api/v1/mobile/agents/state"
 
 When a durable agent's process exits (stopped, idle-slept, crashed; terminal or chat), the desktop broadcasts `pty:exit` and then `{type:"agent:status",payload:{id,agentId,kind:"durable",status:"sleeping",detailedStatus:null,lastActivityAt},seq}`. Exiting drops the agent's earlier events from replay, so this frame is what a replaying phone sees.
 
-When a quick agent's process exits, the desktop broadcasts `pty:exit` and then `agent:completed {id, kind:"quick", status, exitCode, projectId, parentAgentId}`. `status` is `completed`, `failed` or `cancelled` (stopped by a person or interrupted), the same outcome the desktop gives Actions, and the agent's `quickAgents[].status` takes the same value.
+When a quick agent's process exits, the desktop broadcasts `pty:exit` and then `agent:completed {id, kind:"quick", status, exitCode, projectId, parentAgentId}`. `status` is `completed`, `failed` or `cancelled` (stopped by a person or an agent tool, or interrupted), the same outcome the desktop gives Actions, and the agent's `quickAgents[].status` takes the same value.
 
 ## Live events and replay
 

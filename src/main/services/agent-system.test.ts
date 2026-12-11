@@ -398,7 +398,7 @@ import { onAgentInputReady } from './agent-input-ready';
 import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { resolveProjectMcpServers } from './agent-mcp-servers';
 import { onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
-import { beginQuickAgentRun, clearQuickAgentRuns, knownQuickAgents, quickRuntimeDisplay, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
+import { beginQuickAgentRun, clearQuickAgentRuns, knownQuickAgents, noteQuickAgentTurn, quickAgentExitOutcome, quickRuntimeDisplay, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 
 /** Give a mock provider the SessionCapable surface, with the real CLIs' "resume <uuid>" pattern. */
 function sessionCapable(provider: Record<string, unknown>): void {
@@ -2039,13 +2039,17 @@ describe('agent-system', () => {
 
     // #4447: the exit sent after a terminal quick agent's finished turn isn't a person's stop.
     it.each([
-      ['a person\'s stop', {}, true],
-      ['the exit after a finished turn', { quickAutoExit: true }, false],
-    ] as const)('records %s on the quick run as stopped: %s', async (_name, opts, stopped) => {
+      ['a person\'s stop', {}, true, 'cancelled', 'cancelled'],
+      ['the exit after a finished turn', { quickAutoExit: true }, false, 'completed', 'failed'],
+    ] as const)('records %s on the quick run as stopped: %s', async (_name, opts, stopped, onZero, onNonZero) => {
       beginQuickAgentRun({ agentId: 'quick-auto', name: 'Quick', projectPath: '/project' });
       try {
+        noteQuickAgentTurn('quick-auto', 'completed');
         await killAgent('quick-auto', '/project', undefined, 'user', opts);
         expect(!!knownQuickAgents().get('quick-auto')?.stopped).toBe(stopped);
+        // What the phone's agent:completed and Actions then report for the exit.
+        expect(quickAgentExitOutcome('quick-auto', 0)).toBe(onZero);
+        expect(quickAgentExitOutcome('quick-auto', 137)).toBe(onNonZero);
       } finally {
         clearQuickAgentRuns();
       }
