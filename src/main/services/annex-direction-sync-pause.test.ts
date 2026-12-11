@@ -343,6 +343,13 @@ describe('membership turned off while a received direction waits for the store',
     expect(getConnectionDirection(there, receiver)).toBeUndefined();
   });
 
+  it('an unmarked answer without an epoch whose write is refused this way counts as failed', async () => {
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()], { epoch: false }) : delivered(body));
+    const outcome = await whileQueued(() => syncDirectionsOutcome(OTHER), () => { state.membership = false; });
+    expect(outcome).toBe('failed');
+    expect(getConnectionDirection(there, receiver)).toBeUndefined();
+  });
+
   it('any other failure of that write is passed on, not taken as a pause', async () => {
     const received = whileQueued(() => receiveDirections(OTHER, request(), Date.now(), captureControllerPublication(OTHER)), () => {
       state.onRead = () => { state.onRead = () => {}; throw new Error('membership unreadable'); };
@@ -355,5 +362,41 @@ describe('membership turned off while a received direction waits for the store',
     const result = await whileQueued(() => receiveDirections(OTHER, request(), Date.now(), captureControllerPublication(OTHER)), () => {});
     expect(result).toEqual({ applied: 1 });
     expect(getConnectionDirection(there, receiver)?.link).toBeTruthy();
+  });
+});
+
+describe('membership turned off while an answer\'s directions are being taken', () => {
+  const receiver = { agentId: 'receiver' };
+  async function queueOne() {
+    connected = false;
+    await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'later' });
+    connected = true;
+    posts = [];
+  }
+
+  it('an unmarked answer without an epoch: failed, so what waited stays and a retry is scheduled', async () => {
+    await queueOne();
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()], { epoch: false }) : delivered(body));
+    // Turned off once the receiving agent is looked up, before its write.
+    describeHook = (id) => { if (id === 'receiver') state.membership = false; };
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    connectedListener!(OTHER);
+    await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms === 60_000)).toBe(true));
+    expect(posts.some((p) => p.path === AGENT_CALL)).toBe(false);
+    expect(waitingFor(OTHER)).toHaveLength(1);
+    expect(getConnectionDirection(there, receiver)).toBeUndefined();
+  });
+
+  it.each([
+    ['this pairing\'s epoch', { epoch: true }],
+    ['the paused marker', { epoch: false, marker: true }],
+  ])('an answer with %s: paused, and what waited goes', async (_name, options) => {
+    await queueOne();
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()], options) : delivered(body));
+    describeHook = (id) => { if (id === 'receiver') state.membership = false; };
+    connectedListener!(OTHER);
+    await vi.waitFor(() => expect(posts.some((p) => p.path === AGENT_CALL)).toBe(true));
+    await vi.waitFor(() => expect(waitingFor(OTHER)).toHaveLength(0));
+    expect(getConnectionDirection(there, receiver)).toBeUndefined();
   });
 });
