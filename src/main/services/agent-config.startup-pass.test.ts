@@ -109,17 +109,36 @@ describe('start-up initialization behind the window (#4460)', () => {
     expect(appLog).toHaveBeenCalledWith('core:agent-config', 'warn', 'A project is slow to initialize; starting the next one', { meta: { projectPath: hung } });
   });
 
-  it('gives a shared agent ID to the project listed first, however slow it reads', async () => {
+  it('gives a shared agent ID to the project listed first when it reads within the 2 s limit', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const original = project([record]);
     const copy = project([record]);
     const release = stall(original);
 
     const pass = initializeDurableProjects([{ path: original }, { path: copy }]);
     await settleIo();
+    await vi.advanceTimersByTimeAsync(1_999);
+    await settleIo();
     release();
     await pass;
 
     expect((await listDurable(original))[0].id).toBe(record.id);
     expect((await listDurable(copy))[0].id).not.toBe(record.id);
+  });
+
+  it('leaves a shared agent ID with the later copy when the first takes over 2 s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const original = project([record]);
+    const copy = project([record]);
+    const release = stall(original);
+
+    const pass = initializeDurableProjects([{ path: original }, { path: copy }]);
+    await settleIo();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await listDurable(copy))[0].id).toBe(record.id);
+    release();
+    await pass;
+
+    expect((await listDurable(original))[0].id).not.toBe(record.id);
   });
 });
