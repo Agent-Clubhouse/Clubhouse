@@ -111,6 +111,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import * as annexSettings from './annex-settings';
 import { ControlRequestError } from './annex-control';
+import { GROUP_PROJECT_WRITE_PATH } from '../../shared/group-project-network';
 
 const LOCAL_IDENTITY = { publicKey: 'local-pub-key', privateKey: 'local-priv-key', fingerprint: 'aa:bb:cc:dd', createdAt: '2026-01-01T00:00:00.000Z' };
 const SAT_FP = 'dd:04:dd:04';
@@ -220,6 +221,56 @@ describe('a direct request settles with the control route\'s typed errors (#4406
   });
 });
 
+describe('a direct group write tells "not sent" from "may have run" (#4406)', () => {
+  // postToMachine is what the group project network's sendWrites posts through; group-project-host
+  // queues a write again only for `error instanceof ControlRequestError && !error.indeterminate`.
+  const post = () => annexClient.postToMachine(SAT_FP, GROUP_PROJECT_WRITE_PATH, { v: 1, writes: [] });
+
+  it('a refused connection was not sent', async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const error = await failure(post());
+    expect(error instanceof ControlRequestError && !error.indeterminate).toBe(true);
+    server = http.createServer(() => {});
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  });
+
+  it.each([['after the headers', resetAfterHeaders], ['mid-body', resetMidBody]])('a write sent and then lost %s may have run', async (_when, reset) => {
+    handle = reset;
+    const error = await failure(post());
+    expect(error).toBeInstanceOf(ControlRequestError);
+    expect(error instanceof ControlRequestError && !error.indeterminate).toBe(false);
+  });
+});
+
+describe('a direct response has an absolute cap (#4406)', () => {
+  it('a large body that keeps trickling is cut at its cap, though each piece extends the deadline', async () => {
+    let trickle: ReturnType<typeof setInterval> | undefined;
+    handle = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      res.write(Buffer.alloc(70 * 1024));
+      trickle = setInterval(() => res.write('.'), 2);
+      res.on('close', () => clearInterval(trickle));
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const outcome = annexClient.requestGroupProjectGet(SAT_FP, 'gp-1').then(() => 'resolved', (error: unknown) => error);
+    await arrived;
+    let settled: unknown = 'pending';
+    void outcome.then((value) => { settled = value; });
+    // setInterval isn't faked here, so this waits real time for the trickle to send a byte.
+    const realWait = (ms: number) => new Promise<void>((resolve) => { const t = setInterval(() => { clearInterval(t); resolve(); }, ms); });
+    // 30 s timeout: steps of 10 s, with real time between for a byte to arrive and refresh the deadline.
+    for (let elapsed = 0; elapsed < 30_000 * (annexClient.DIRECT_RESPONSE_CAP_FACTOR + 1) && settled === 'pending'; elapsed += 10_000) {
+      await realWait(5);
+      await vi.advanceTimersByTimeAsync(10_000);
+      if (elapsed === 60_000) expect(settled).toBe('pending'); // past the 30 s deadline: progress kept it alive
+    }
+    vi.useRealTimers();
+    clearInterval(trickle);
+    expect(await within(outcome, 500)).toMatchObject({ code: 'timeout', message: 'Timeout' });
+  });
+});
+
 describe('bulletin reads go through the shared request (#4406)', () => {
   it.each([
     ['digest', () => annexClient.requestBulletinDigest(SAT_FP, 'g')],
@@ -273,6 +324,24 @@ describe('requests made before a pairing settle (#4406)', () => {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(uncaught).not.toHaveBeenCalled();
     } finally { process.off('uncaughtException', uncaught); }
+  });
+
+  it('writes the body only after its listeners are attached, and a write that throws rejects with no deadline left', async () => {
+    let listening = -1;
+    const posted = annexClient._requestOnceForTesting(
+      (onResponse) => http.request(`http://127.0.0.1:${real.port}/x`, { method: 'POST' }, onResponse), 10_000, 'timeout',
+      (req) => { listening = req.listenerCount('error'); req.end('{}'); },
+    );
+    expect(await within(posted)).toEqual({ status: 200, body: '[]' });
+    expect(listening).toBeGreaterThan(0);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const thrown = annexClient._requestOnceForTesting(
+      (onResponse) => http.request(`http://127.0.0.1:${real.port}/x`, { method: 'POST' }, onResponse), 10_000, 'timeout',
+      () => { throw new TypeError('bad body'); },
+    );
+    await expect(thrown).rejects.toThrow('bad body');
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('a whole response resolves with its status and body', async () => {
