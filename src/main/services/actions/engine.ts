@@ -1208,14 +1208,17 @@ export class ActionsEngine {
 
   /**
    * Whether a delayed trigger's condition still holds when its wait ends. Every
-   * event kind is listed: a state is checked again; a moment already happened.
-   * A quiet board needs no check: a new post restarts its wait.
+   * event kind is listed, so a new one has to choose. The rest fire on what
+   * happened. Of those, group membership, project add or remove and branch
+   * switch also leave a state that can be undone, and are not checked again yet
+   * (#5482). A quiet board needs no check: a new post restarts its wait.
    */
   private conditionHolds(action: Action, wait: PersistedWait): boolean {
     if (action.trigger.kind !== 'event') return false;
     const f = this.deps.facts;
     const agentId = wait.agentId;
-    switch (action.trigger.event) {
+    const kind = action.trigger.event;
+    switch (kind) {
       case 'device.online': return !!wait.device && f.deviceOnline?.(wait.device.id) === true;
       case 'device.offline': return !!wait.device && f.deviceOnline?.(wait.device.id) === false;
       case 'agent.slept': return !!agentId && !f.isRunning(agentId);
@@ -1243,6 +1246,9 @@ export class ActionsEngine {
       case 'project.removed':
         return true;
     }
+    // Without strictNullChecks a missing case would fall through unnoticed; this makes it a type error.
+    const unhandled: never = kind;
+    return unhandled;
   }
 
   private finishWait(wait: PersistedWait, atLaunch = false): void {

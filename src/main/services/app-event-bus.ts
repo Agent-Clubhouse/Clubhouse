@@ -290,6 +290,11 @@ export function isHookWaiting(agentId: string): boolean {
   return hookWaits.has(agentId);
 }
 
+/** A held request went to the CLI's own prompt: the agent waits on you again. */
+export function holdHookWait(agentId: string): void {
+  hookWaits.add(agentId);
+}
+
 /** The request was answered from Clubhouse, which no hook reports. */
 export function clearHookWait(agentId: string): void {
   hookWaits.delete(agentId);
