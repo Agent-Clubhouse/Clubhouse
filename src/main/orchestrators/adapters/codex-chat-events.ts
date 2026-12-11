@@ -81,12 +81,34 @@ function decisionOutcome(decision: CommandExecutionApprovalDecision | FileChange
   return decision === 'decline' ? 'deny' : decision === 'cancel' ? 'cancelled' : 'allow';
 }
 
+/** The text shown in place of an answer Codex says to hide or block (#3905). */
+const WITHHELD_MESSAGE = 'Codex withheld this message.';
+
+/** What a moderated answer asked for, for logs: never its text. */
+export interface CodexModerationInfo {
+  mode: string;
+  kind?: string;
+  textLength: number;
+}
+
+/** Whether Codex says this answer's text must not be shown. Older CLIs send no `moderation`. */
+function isWithheld(item: Item<'agentMessage'>): boolean {
+  const mode = item.moderation?.display?.mode;
+  return mode === 'hide' || mode === 'block';
+}
+
 export class CodexChatEventMapper {
   /**
    * @param onUnhandled told once per name about a notification or item type with no chat mapping,
    *   so schema drift after a Codex bump is visible in debug logs rather than silent.
+   * @param onModerated told about each completed answer Codex gave a moderation display.
    */
-  constructor(private readonly onUnhandled?: (kind: 'notification' | 'item', name: string) => void) {}
+  constructor(
+    private readonly onUnhandled?: (kind: 'notification' | 'item', name: string) => void,
+    private readonly onModerated?: (info: CodexModerationInfo) => void,
+  ) {}
+  /** Answers marked hide or block as they started: their deltas are dropped. */
+  private readonly withheldItems = new Set<string>();
   private readonly unhandledSeen = new Set<string>();
   private unhandled(kind: 'notification' | 'item', name: string): void {
     const key = `${kind}:${name}`;
@@ -144,6 +166,7 @@ export class CodexChatEventMapper {
         return this.mapItemCompleted(notification.params.item);
       case 'item/agentMessage/delta': {
         const { itemId, delta } = notification.params;
+        if (this.withheldItems.has(itemId)) return [];
         return [{ type: 'agent_message_chunk', data: { messageId: itemId, text: delta } }];
       }
       case 'item/reasoning/summaryTextDelta':
@@ -494,8 +517,28 @@ export class CodexChatEventMapper {
     return Object.keys(usage).length > 0 ? usage : undefined;
   }
 
+  /** A finished answer, as Codex's moderation says to present it (#3905). */
+  private mapAgentMessage(item: Item<'agentMessage'>): ChatEventDraft[] {
+    this.withheldItems.delete(item.id);
+    const display = item.moderation?.display;
+    if (display) {
+      const kind = display.mode === 'block' ? display.reason?.kind
+        : display.mode === 'hide' ? display.replacement?.kind
+          : display.annotation?.kind;
+      this.onModerated?.({ mode: display.mode, ...(kind && { kind }), textLength: item.text.length });
+    }
+    const message: ChatEventDraft = { type: 'agent_message', data: { messageId: item.id, text: isWithheld(item) ? WITHHELD_MESSAGE : item.text } };
+    if (display?.mode !== 'show' || display.annotation?.kind !== 'wellbeingHelpline') return [message];
+    // Codex sends no wording for the annotation, only what it is about.
+    const about = display.annotation.subject === 'prompt' ? 'about your message' : 'to this answer';
+    return [message, { type: 'notice', data: { level: 'info', code: 'codex_wellbeing_note', message: `Codex added a wellbeing helpline note ${about}.` } }];
+  }
+
   private mapItemStarted(item: ThreadItem): ChatEventDraft[] {
     switch (item.type) {
+      case 'agentMessage':
+        if (isWithheld(item)) this.withheldItems.add(item.id);
+        return [];
       case 'commandExecution':
         return [{ type: 'tool_call', data: commandToolCall(item, 'in_progress') }];
       case 'fileChange':
@@ -566,7 +609,7 @@ export class CodexChatEventMapper {
       case 'userMessage':
         return [];
       case 'agentMessage':
-        return [{ type: 'agent_message', data: { messageId: item.id, text: item.text } }];
+        return this.mapAgentMessage(item);
       case 'reasoning': {
         const text = (item.summary.length > 0 ? item.summary : item.content).join('\n\n');
         return text ? [{ type: 'agent_thought', data: { messageId: item.id, text } }] : [];
