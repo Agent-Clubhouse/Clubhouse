@@ -21,7 +21,7 @@ vi.mock('fs', async () => {
 
 import * as fs from 'fs';
 import { execFile } from 'child_process';
-import { invalidateGitQueryCache, getGitInfo, isInsideGitRepo, checkout, commit, push, pull, getFileDiff, stage, unstage, stageAll, unstageAll, discardFile, stash, stashPop, listWorktrees, getLog, showCommit, getCommitFileDiff, getHeadSha, getDiffNumstat, parseNumstatZ, countUntrackedLines } from './git-service';
+import { getGitInfo, isInsideGitRepo, checkout, commit, push, pull, getFileDiff, stage, unstage, stageAll, unstageAll, discardFile, stash, stashPop, listWorktrees, getLog, showCommit, getCommitFileDiff, getHeadSha, getDiffNumstat, parseNumstatZ, countUntrackedLines } from './git-service';
 
 // No longer need to mock pathExists — git repo detection uses git rev-parse via execFile
 
@@ -1392,6 +1392,3 @@ describe('getDiffNumstat', () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 });
-
-// Each mock scenario represents a fresh repository snapshot.
-beforeEach(() => { invalidateGitQueryCache(); });

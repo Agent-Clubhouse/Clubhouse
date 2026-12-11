@@ -108,6 +108,7 @@ function unquotePorcelainPath(rawPath: string): string {
   return Buffer.from(bytes).toString('utf8');
 }
 
+// Local read handlers opt in explicitly; all other service reads stay uncached.
 // Cache raw output only: parsing (including porcelain whitespace and CRLF) stays
 // with each caller. Options belong in the key so limits/timeouts never leak
 // between callers. Unknown commands conservatively count as mutations.
@@ -115,7 +116,7 @@ const GIT_QUERY_TTL_MS = 2000;
 const MAX_GIT_QUERIES = 256;
 const MAX_CACHED_QUERY_BYTES = 64 * 1024;
 interface GitQueryEntry {
-  promise: Promise<string | Buffer>;
+  promise: Promise<string>;
   expires: number;
   pending: boolean;
 }
@@ -154,9 +155,9 @@ function isReadOnlyGitQuery(args: string[]): boolean {
   }
 }
 
-function cachedGitQuery<T extends string | Buffer>(
-  args: string[], cwd: string, options: unknown[], execute: () => Promise<T>,
-): Promise<T> {
+function cachedGitQuery(
+  args: string[], cwd: string, options: unknown[], cacheQueries: boolean, execute: () => Promise<string>,
+): Promise<string> {
   if (!isReadOnlyGitQuery(args)) {
     invalidateGitQueryCache();
     gitMutations++;
@@ -165,12 +166,13 @@ function cachedGitQuery<T extends string | Buffer>(
       invalidateGitQueryCache();
     });
   }
-  // A read during a write may see either state; never share or retain it.
-  if (gitMutations) return execute();
+  // Reads are uncached by default, including remote/fence and effect preparation.
+  // An explicit local read opt-in cannot flow into nested or unrelated APIs.
+  if (!cacheQueries || gitMutations) return execute();
   const key = JSON.stringify([cwd, args, options]);
   const hit = gitQueries.get(key);
   if (hit && (hit.pending || hit.expires > Date.now())) {
-    return hit.promise.then(value => (Buffer.isBuffer(value) ? Buffer.from(value) : value) as T);
+    return hit.promise;
   }
   if (hit) gitQueries.delete(key);
   const generation = gitQueryGeneration;
@@ -188,7 +190,7 @@ function cachedGitQuery<T extends string | Buffer>(
   // Bound retention without timers or watchers; eviction cannot cancel a caller.
   if (gitQueries.size >= MAX_GIT_QUERIES) gitQueries.delete(gitQueries.keys().next().value!);
   gitQueries.set(key, entry);
-  return entry.promise.then(value => (Buffer.isBuffer(value) ? Buffer.from(value) : value) as T);
+  return entry.promise;
 }
 
 function gitExecBuffer(
@@ -200,7 +202,7 @@ function gitExecBuffer(
   literalPathspecs = false,
 ): Promise<Buffer> {
   const startMs = Date.now();
-  return cachedGitQuery(args, cwd, [timeout, maxBuffer, literalPathspecs, 'buffer'], () => new Promise<Buffer>((resolve, reject) => {
+  return new Promise<Buffer>((resolve, reject) => {
     const opts = {
       cwd,
       encoding: 'buffer' as const,
@@ -217,7 +219,7 @@ function gitExecBuffer(
         resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
       }
     });
-  }));
+  });
 }
 
 async function resolveRepoTopRoot(dirPath: string, op: GitOp): Promise<string> {
@@ -395,9 +397,10 @@ function gitExec(
   op: GitOp = 'other',
   maxBuffer?: number,
   literalPathspecs = false,
+  cacheQueries = false,
 ): Promise<string> {
   const startMs = Date.now();
-  return cachedGitQuery(args, cwd, [timeout, maxBuffer, literalPathspecs, 'utf-8'], () => new Promise<string>((resolve, reject) => {
+  return cachedGitQuery(args, cwd, [timeout, maxBuffer, literalPathspecs, 'utf-8'], cacheQueries, () => new Promise<string>((resolve, reject) => {
     const opts = {
       cwd,
       encoding: 'utf-8' as const,
@@ -442,9 +445,10 @@ async function runResultDetailed(
   preserveWhitespace = false,
   maxBuffer?: number,
   literalPathspecs = false,
+  cacheQueries = false,
 ): Promise<Attempt<GitOpResult>> {
   try {
-    const output = await gitExec(args, cwd, timeout, op, maxBuffer, literalPathspecs);
+    const output = await gitExec(args, cwd, timeout, op, maxBuffer, literalPathspecs, cacheQueries);
     return { value: { ok: true, message: preserveWhitespace ? output : output.trim() } };
   } catch (err: unknown) {
     const msg = extractGitError(err);
@@ -455,8 +459,8 @@ async function runResultDetailed(
   }
 }
 
-async function run(args: string[], cwd: string, op: GitOp = 'other', literalPathspecs = false): Promise<string> {
-  const { value } = await runResultDetailed(args, cwd, undefined, op, false, undefined, literalPathspecs);
+async function run(args: string[], cwd: string, op: GitOp = 'other', literalPathspecs = false, cacheQueries = false): Promise<string> {
+  const { value } = await runResultDetailed(args, cwd, undefined, op, false, undefined, literalPathspecs, cacheQueries);
   return value.ok ? value.message : '';
 }
 
@@ -523,9 +527,9 @@ export async function isInsideGitRepo(dirPath: string): Promise<boolean> {
 }
 
 /** Status reads must distinguish a missing repository from an unavailable probe. */
-async function probeGitRepo(dirPath: string): Promise<{ inside: boolean } | { error: GitFailure }> {
+async function probeGitRepo(dirPath: string, cacheQueries = false): Promise<{ inside: boolean } | { error: GitFailure }> {
   try {
-    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath);
+    const out = await gitExec(['rev-parse', '--is-inside-work-tree'], dirPath, undefined, 'other', undefined, false, cacheQueries);
     return { inside: out.trim() === 'true' };
   } catch (error) {
     const failure = classifyGitFailure(error);
@@ -618,10 +622,10 @@ export function stripUrlCredentials(url: string): string {
  * duration histogram bucketed by changed-file count, a poll counter, and a
  * Detailed-level exemplar span only when one poll takes over 2 s.
  */
-export async function getGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInfo> {
-  if (!isTelemetryActive()) return readGitInfo(dirPath, pathPrefix);
+export async function getGitInfo(dirPath: string, pathPrefix?: string, cacheQueries = false): Promise<GitInfo> {
+  if (!isTelemetryActive()) return readGitInfo(dirPath, pathPrefix, cacheQueries);
   const startMs = Date.now();
-  const info = await readGitInfo(dirPath, pathPrefix);
+  const info = await readGitInfo(dirPath, pathPrefix, cacheQueries);
   const endMs = Date.now();
   const files = [ATTR.gitStatusFileCount(countBucket(info.status.length))];
   tel.count('clubhouse.git.status.polls');
@@ -640,9 +644,9 @@ function statusReadError(failure?: GitFailure): NonNullable<GitInfo['statusError
 
 const emptyGitInfo = (hasGit: boolean): GitInfo => ({ branch: '', branches: [], status: [], log: [], hasGit, ahead: 0, behind: 0, remote: '', stashCount: 0, hasConflicts: false });
 
-async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInfo> {
+async function readGitInfo(dirPath: string, pathPrefix?: string, cacheQueries = false): Promise<GitInfo> {
   if (pathPrefix) validatePathPrefix(pathPrefix);
-  const probe = await probeGitRepo(dirPath);
+  const probe = await probeGitRepo(dirPath, cacheQueries);
   if ('error' in probe) {
     return { ...emptyGitInfo(true), statusError: statusReadError(probe.error) };
   }
@@ -656,12 +660,12 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
 
   // Run independent git commands in parallel
   const [branchRead, branchesRaw, statusRead, logRaw, remoteRaw, stashRaw] = await Promise.all([
-    runResultDetailed(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status'),
-    run(['branch', '--no-color'], dirPath, 'status'),
-    runResultDetailed(['status', '--porcelain', '-uall', ...scopeArgs], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER, literal),
-    run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20', ...scopeArgs], dirPath, 'status', literal),
-    run(['remote'], dirPath, 'status'),
-    run(['stash', 'list'], dirPath, 'status'),
+    runResultDetailed(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status', false, undefined, false, cacheQueries),
+    run(['branch', '--no-color'], dirPath, 'status', false, cacheQueries),
+    runResultDetailed(['status', '--porcelain', '-uall', ...scopeArgs], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER, literal, cacheQueries),
+    run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20', ...scopeArgs], dirPath, 'status', literal, cacheQueries),
+    run(['remote'], dirPath, 'status', false, cacheQueries),
+    run(['stash', 'list'], dirPath, 'status', false, cacheQueries),
   ]);
 
   const branch = branchRead.value.ok ? branchRead.value.message : '';
@@ -743,7 +747,7 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
   let ahead = 0;
   let behind = 0;
   if (remote && branch) {
-    const abRaw = await run(['rev-list', '--left-right', '--count', `${remote}/${branch}...HEAD`], dirPath, 'status');
+    const abRaw = await run(['rev-list', '--left-right', '--count', `${remote}/${branch}...HEAD`], dirPath, 'status', false, cacheQueries);
     if (abRaw) {
       const parts = abRaw.split(/\s+/);
       behind = parseInt(parts[0], 10) || 0;
@@ -818,12 +822,12 @@ export async function pushUpstream(dirPath: string, beforeEffect?: () => Promise
  * origin, else the only remote. Null when there's none, or several and none
  * of them is origin.
  */
-export async function resolvePushRemote(dirPath: string, branch?: string): Promise<string | null> {
-  const remotes = ((await tryGitExec(['remote'], dirPath, 'pr_info')) ?? '').split('\n').map((r) => r.trim()).filter(Boolean);
+export async function resolvePushRemote(dirPath: string, branch?: string, cacheQueries = false): Promise<string | null> {
+  const remotes = ((await tryGitExec(['remote'], dirPath, 'pr_info', false, cacheQueries)) ?? '').split('\n').map((r) => r.trim()).filter(Boolean);
   if (remotes.length === 0) return null;
   let pick: string | undefined;
   if (branch && !branch.startsWith('-')) {
-    const upstream = await tryGitExec(['config', '--get', `branch.${branch}.remote`], dirPath, 'pr_info');
+    const upstream = await tryGitExec(['config', '--get', `branch.${branch}.remote`], dirPath, 'pr_info', false, cacheQueries);
     if (upstream && remotes.includes(upstream)) pick = upstream;
   }
   pick ??= remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : undefined;
@@ -1432,20 +1436,20 @@ async function untrackedEntry(root: string, rootReal: string, relPath: string, b
  * with every line an addition. Paths are relative to the repository root.
  * Returns [] when `dirPath` is not a repository or git fails.
  */
-export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?: string): Promise<GitNumstatEntry[]> {
+export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?: string, cacheQueries = false): Promise<GitNumstatEntry[]> {
   const ref = base || 'HEAD';
   if (ref.startsWith('-') || ref.includes('\0')) return [];
   if (pathPrefix) validatePathPrefix(pathPrefix);
   try {
     // Run from the top level so ls-files and diff both report root-relative paths.
-    const root = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'diff_numstat')).trim();
+    const root = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'diff_numstat', undefined, false, cacheQueries)).trim();
     if (!root) return [];
     const diffArgs = ['diff', '--numstat', '-z', '--no-renames', ref, '--', ...(pathPrefix ? [pathPrefix] : [])];
     const untrackedArgs = ['ls-files', '--others', '--exclude-standard', '-z', ...(pathPrefix ? ['--', pathPrefix] : [])];
     const literal = !!pathPrefix;
     const [diffRaw, untrackedRaw] = await Promise.all([
-      gitExec(diffArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal),
-      gitExec(untrackedArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal),
+      gitExec(diffArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal, cacheQueries),
+      gitExec(untrackedArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal, cacheQueries),
     ]);
     const parsed = parseNumstatZ(diffRaw);
     const rawEntries = pathPrefix ? parsed.filter((e) => matchesPathPrefix(e.path, pathPrefix)) : parsed;
@@ -1506,9 +1510,9 @@ function validateBaseRef(ref: string): void {
   }
 }
 
-async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspecs = false): Promise<string | null> {
+async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspecs = false, cacheQueries = false): Promise<string | null> {
   try {
-    return (await gitExec(args, cwd, undefined, op, undefined, literalPathspecs)).trim();
+    return (await gitExec(args, cwd, undefined, op, undefined, literalPathspecs, cacheQueries)).trim();
   } catch {
     // telemetry-exempt: a probe (a ref, a merge base); failing just means it isn't there.
     return null;
@@ -1522,24 +1526,24 @@ async function tryGitExec(args: string[], cwd: string, op: GitOp, literalPathspe
  * the newer one wins, so origin's later commits never count as the agent's
  * work. origin's default branch (origin/HEAD) names the line when known.
  */
-export async function resolveMergeBase(root: string, base?: string): Promise<{ name: string; sha: string } | null> {
+export async function resolveMergeBase(root: string, base?: string, cacheQueries = false): Promise<{ name: string; sha: string } | null> {
   const op: GitOp = 'branch_changes';
   let names: string[];
   if (base) {
     validateBaseRef(base);
     names = [base.replace(/^origin\//, '')];
   } else {
-    const originHead = await tryGitExec(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root, op);
+    const originHead = await tryGitExec(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], root, op, false, cacheQueries);
     names = originHead ? [originHead.replace(/^origin\//, '')] : ['main', 'master'];
   }
   for (const name of names) {
     const refs = [`refs/remotes/origin/${name}`, `refs/heads/${name}`];
-    const bases = (await Promise.all(refs.map((r) => tryGitExec(['merge-base', 'HEAD', r], root, op)))).filter((s): s is string => !!s);
+    const bases = (await Promise.all(refs.map((r) => tryGitExec(['merge-base', 'HEAD', r], root, op, false, cacheQueries)))).filter((s): s is string => !!s);
     if (bases.length === 0) continue;
     let sha = bases[0];
     if (bases.length === 2 && bases[0] !== bases[1]) {
       // The descendant of the two is the newer point on the main line.
-      const firstIsOlder = (await tryGitExec(['merge-base', '--is-ancestor', bases[0], bases[1]], root, op)) !== null;
+      const firstIsOlder = (await tryGitExec(['merge-base', '--is-ancestor', bases[0], bases[1]], root, op, false, cacheQueries)) !== null;
       sha = firstIsOlder ? bases[1] : bases[0];
     }
     return { name, sha };
@@ -1573,11 +1577,11 @@ function parseNameStatusZ(raw: string): Map<string, BranchFileStatus> {
  * uncommitted and untracked, with line counts from getDiffNumstat (which
  * caps and budgets untracked reads). Paths are relative to the repo root.
  */
-export function getBranchChanges(dirPath: string, base?: string, counts = false, pathPrefix?: string): Promise<BranchChanges> {
-  const key = `${dirPath}\0${base ?? ''}\0${counts ? 1 : 0}\0${pathPrefix ?? ''}`;
+export function getBranchChanges(dirPath: string, base?: string, counts = false, pathPrefix?: string, cacheQueries = false): Promise<BranchChanges> {
+  const key = `${dirPath}\0${base ?? ''}\0${counts ? 1 : 0}\0${pathPrefix ?? ''}\0${cacheQueries ? 1 : 0}`;
   const running = branchInFlight.get(key);
   if (running) return running;
-  const run = readBranchChanges(dirPath, base, counts, pathPrefix).finally(() => {
+  const run = readBranchChanges(dirPath, base, counts, pathPrefix, cacheQueries).finally(() => {
     if (branchInFlight.get(key) === run) branchInFlight.delete(key);
   });
   branchInFlight.set(key, run);
@@ -1585,21 +1589,21 @@ export function getBranchChanges(dirPath: string, base?: string, counts = false,
 }
 
 /** `counts` also reads how many commits the branch has and how many files are uncommitted (the review and project page). */
-async function readBranchChanges(dirPath: string, base: string | undefined, counts: boolean, pathPrefix?: string): Promise<BranchChanges> {
+async function readBranchChanges(dirPath: string, base: string | undefined, counts: boolean, pathPrefix: string | undefined, cacheQueries: boolean): Promise<BranchChanges> {
   if (pathPrefix) validatePathPrefix(pathPrefix);
   const op: GitOp = 'branch_changes';
-  const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
+  const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op, false, cacheQueries);
   if (!root) return { available: false, files: [] };
-  const head = await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], root, op);
+  const head = await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], root, op, false, cacheQueries);
   // A detached HEAD shows as its short sha.
-  const branch = head && head !== 'HEAD' ? head : (await tryGitExec(['rev-parse', '--short', 'HEAD'], root, op)) ?? undefined;
-  const resolved = await resolveMergeBase(root, base);
+  const branch = head && head !== 'HEAD' ? head : (await tryGitExec(['rev-parse', '--short', 'HEAD'], root, op, false, cacheQueries)) ?? undefined;
+  const resolved = await resolveMergeBase(root, base, cacheQueries);
   if (!resolved) return { available: true, branch, files: [], noBase: true };
   const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
   const literal = !!pathPrefix;
   const [numstat, nameStatus] = await Promise.all([
-    getDiffNumstat(root, resolved.sha, pathPrefix),
-    gitExec(['diff', '--no-renames', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--', ...(pathPrefix ? [pathPrefix] : [])], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
+    getDiffNumstat(root, resolved.sha, pathPrefix, cacheQueries),
+    gitExec(['diff', '--no-renames', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--', ...(pathPrefix ? [pathPrefix] : [])], root, undefined, op, NUMSTAT_MAX_BUFFER, literal, cacheQueries).catch(() => ''),
   ]);
   const statuses = parseNameStatusZ(nameStatus);
   const files: ChangedFile[] = numstat
@@ -1609,8 +1613,8 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
   const out: BranchChanges = { available: true, branch, base: resolved.name, mergeBase: resolved.sha, files };
   if (counts) {
     const [ahead, dirty] = await Promise.all([
-      tryGitExec(['rev-list', '--count', `${resolved.sha}..HEAD`, ...scopeArgs], root, op, literal),
-      gitExec(['status', '--porcelain', '-z', '--untracked-files=all', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
+      tryGitExec(['rev-list', '--count', `${resolved.sha}..HEAD`, ...scopeArgs], root, op, literal, cacheQueries),
+      gitExec(['status', '--porcelain', '-z', '--untracked-files=all', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER, literal, cacheQueries).catch(() => ''),
     ]);
     out.ahead = Number(ahead) || 0;
     const parts = dirty.split('\0');
@@ -1667,9 +1671,9 @@ export function githubRepoOf(remoteUrl: string): string | null {
  * The "owner/repo" of the GitHub remote of the repo at `dirPath` (origin, else
  * the only remote), or null when it has none on github.com (#2351).
  */
-export async function getGithubRepo(dirPath: string): Promise<string | null> {
-  const remote = await resolvePushRemote(dirPath).catch((): null => null);
-  const remoteUrl = remote ? await tryGitExec(['remote', 'get-url', '--', remote], dirPath, 'pr_info') : null;
+export async function getGithubRepo(dirPath: string, cacheQueries = false): Promise<string | null> {
+  const remote = await resolvePushRemote(dirPath, undefined, cacheQueries).catch((): null => null);
+  const remoteUrl = remote ? await tryGitExec(['remote', 'get-url', '--', remote], dirPath, 'pr_info', false, cacheQueries) : null;
   return remoteUrl ? githubRepoOf(remoteUrl) : null;
 }
 
