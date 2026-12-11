@@ -1124,6 +1124,36 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(drafts.of('plan_document').map((d) => d.data)).toEqual([{ planId: 't3', markdown: '# Plan\n1. Fix', status: 'ready', toolCallId: 't3' }]);
   });
 
+  it('keeps nothing for finished tool calls, however long the session runs (#4486)', async () => {
+    const { session, transport, drafts } = await scripted();
+    const kept = session as unknown as Record<'tools' | 'runningTools' | 'finishedTools', Map<string, unknown> | Set<string>>;
+    for (let turn = 0; turn < 5; turn++) {
+      await session.send([{ type: 'text', text: 'run' }], 'prompt');
+      for (let call = 0; call < 200; call++) {
+        const toolCallId = `t${turn}-${call}`;
+        transport.emit({ kind: 'tool_call', toolCallId, name: 'Write', input: { file_path: '/work/a.txt', content: 'x'.repeat(100) } });
+        transport.emit({ kind: 'tool_progress', toolCallId, toolName: 'Write', elapsedSeconds: 1, heartbeat: false });
+        transport.emit({ kind: 'tool_call_update', toolCallId, name: 'Write', status: 'completed', content: 'ok' });
+      }
+      transport.emit(result({}));
+    }
+    await settle();
+    expect(drafts.of('turn_ended')).toHaveLength(5);
+    expect(drafts.of('tool_call_update').filter((d) => d.data.status === 'completed')).toHaveLength(1000);
+    expect([kept.tools.size, kept.runningTools.size, kept.finishedTools.size]).toEqual([0, 0, 0]);
+  });
+
+  it('keeps an open call across a turn end, for its title, subagent and plan (#4486)', async () => {
+    const { session, transport, drafts } = await scripted();
+    await session.send([{ type: 'text', text: 'run' }], 'prompt');
+    transport.emit({ kind: 'tool_call', toolCallId: 'bg', name: 'Bash', input: { command: 'npm test' }, parentToolCallId: 'task' });
+    transport.emit(result({}));
+    transport.emit({ kind: 'permission_request', requestId: 'p1', toolName: 'Bash', toolCallId: 'bg', input: { command: 'npm test' }, suggestions: [] });
+    const request = await drafts.waitFor('permission_request');
+    expect(request.data.subagentId).toBe('task');
+    expect(request.data.title).toContain('npm test');
+  });
+
   it('marks a tool running on its first progress report, once, and never after it finished (#2109)', async () => {
     const { session, transport, drafts } = await scripted();
     await session.send([{ type: 'text', text: 'run' }], 'prompt');
