@@ -17,6 +17,6 @@ class DiffLoadBoundary extends React.Component<{ children: React.ReactNode }, { 
 }
 
 /** A chunk failure stays inside its panel or canvas widget. */
-export function LazyMonacoDiffEditor(props: React.ComponentProps<typeof Editor>) {
-  return <DiffLoadBoundary><Suspense fallback={<div role="status" className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">Loading editor…</div>}><Editor {...props} /></Suspense></DiffLoadBoundary>;
+export function LazyMonacoDiffEditor({ fallback = <div role="status" className="flex items-center justify-center h-full text-ctp-subtext0 text-xs">Loading diff...</div>, ...props }: React.ComponentProps<typeof Editor> & { fallback?: React.ReactNode }) {
+  return <DiffLoadBoundary><Suspense fallback={fallback}><Editor {...props} /></Suspense></DiffLoadBoundary>;
 }
