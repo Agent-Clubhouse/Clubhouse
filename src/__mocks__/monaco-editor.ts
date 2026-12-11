@@ -4,6 +4,7 @@
 const mockModel = {
   dispose: () => {},
   getValue: () => '',
+  getEOL: () => '\n',
   setValue: () => {},
   onDidChangeModelContent: () => ({ dispose: () => {} }),
 };
