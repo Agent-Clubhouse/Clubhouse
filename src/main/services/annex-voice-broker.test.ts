@@ -172,8 +172,9 @@ function setup(over: Partial<AnnexVoiceBrokerDeps> = {}, realBridge = false): En
     newSessionId: () => `vb_${(++ids).toString(16).padStart(32, '0')}`,
     callLog: callLog.log,
     ...over,
-    // The silence timeout is off unless a test sets it, so time can pass in the other tests without pings.
-    limits: { silenceMs: Number.MAX_SAFE_INTEGER, ...over.limits },
+    // The silence timeout and the quiet end are off unless a test sets them, so time can pass in the other
+    // tests without pings or words.
+    limits: { silenceMs: Number.MAX_SAFE_INTEGER, quietEndMs: Number.MAX_SAFE_INTEGER, ...over.limits },
   });
   return { broker, sessions, events, create, flags, auth, port, busy, bridges, callLog, reservation };
 }
@@ -560,13 +561,19 @@ describe('rate limits', () => {
 });
 
 describe('no time limit, and a quiet call ends', () => {
-  it('lets a call go on past the old 30 minutes, for hours', async () => {
-    const env = setup();
-    await okStart(env);
-    await advance(3 * 60 * 60_000);
-    expect(ended(env)).toEqual([]);
-    expect(env.sessions[0].closeCalls).toBe(0);
-    expect(env.busy.check?.()).toBe(true);
+  const QUIET = 5 * 60_000;
+  const quietEnv = (info: Partial<typeof FAKE_VOICE_INFO> = {}) => {
+    const sessions: FakeVoiceSession[] = [];
+    const backend = fakeVoiceBackend(async () => {
+      const s = new FakeVoiceSession(`quiet_${sessions.length + 1}`, 'v=0\r\nquiet');
+      sessions.push(s);
+      return s;
+    });
+    return { env: setup({ backend: { ...backend, info: { ...FAKE_VOICE_INFO, ...info } }, limits: { quietEndMs: QUIET } }), sessions };
+  };
+
+  it('ends a 1:1 call after 5 minutes with no real activity by default', () => {
+    expect(VOICE_BROKER_LIMITS.quietEndMs).toBe(5 * 60_000);
   });
 
   it('ends a call left in standby too long with lifetime_cap', async () => {
@@ -577,59 +584,86 @@ describe('no time limit, and a quiet call ends', () => {
     expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
   });
 
-  describe('on a backend with no standby of its own', () => {
-    const quietEnv = () => {
-      const sessions: FakeVoiceSession[] = [];
-      const backend = fakeVoiceBackend(async () => {
-        const s = new FakeVoiceSession(`quiet_${sessions.length + 1}`, 'v=0\r\nquiet');
-        sessions.push(s);
-        return s;
-      });
-      return { env: setup({ backend: { ...backend, info: { ...FAKE_VOICE_INFO, standbyAfterS: 0 } } }), sessions };
-    };
-
-    it('ends after 5 minutes with no speech, as lifetime_cap', async () => {
-      const { env } = quietEnv();
+  describe.each([
+    ['a backend with standby (GPT-Live)', {}],
+    ['a backend with no standby', { standbyAfterS: 0 }],
+  ])('on %s', (_label, info) => {
+    it('lets a talking call go on for hours, past the old 30 minutes', async () => {
+      const { env, sessions } = quietEnv(info);
       const { sessionId } = await okStart(env);
-      await advance(5 * 60_000 - 1_000);
+      for (let i = 0; i < 45; i++) {
+        await advance(4 * 60_000);
+        sessions[0].hear(`still here ${i}`);
+      }
+      expect(ended(env)).toEqual([]);
+      expect(env.busy.check?.()).toBe(true);
+      await advance(QUIET + 1_000);
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+    });
+
+    it('ends after 5 minutes of noise only: speech starts with no words never reset it', async () => {
+      const { env, sessions } = quietEnv(info);
+      const { sessionId } = await okStart(env);
+      for (let i = 0; i < 4; i++) {
+        await advance(60_000);
+        sessions[0].speechStarted();
+        sessions[0].hear('  ');
+        sessions[0].emit({ type: 'usage', seconds: 60 });
+        sessions[0].mode('active');
+      }
+      await advance(QUIET - 4 * 60_000 - 1_000);
       expect(ended(env)).toEqual([]);
       await advance(2_000);
       expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
     });
 
-    it('counts the 5 minutes from the last speech, so a talking call never ends', async () => {
-      const { env, sessions } = quietEnv();
+    it('counts the 5 minutes from the person\'s last words', async () => {
+      const { env, sessions } = quietEnv(info);
       const { sessionId } = await okStart(env);
-      for (let i = 0; i < 24; i++) {
-        await advance(4 * 60_000);
-        sessions[0].hear(`still here ${i}`);
-      }
+      await advance(4 * 60_000);
+      sessions[0].speechStarted();
+      sessions[0].hear('what is running?');
+      await advance(QUIET - 1_000);
       expect(ended(env)).toEqual([]);
-      await advance(5 * 60_000 + 1_000);
+      await advance(2_000);
       expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
     });
 
-    it.each([
-      ['speech starting', (s: FakeVoiceSession) => s.speechStarted()],
-      ['a delegation', (s: FakeVoiceSession) => s.delegate('d1')],
-    ])('counts %s as activity', async (_label, act) => {
-      const { env, sessions } = quietEnv();
+    it('counts a delegation, and the Dispatcher\'s answer to it', async () => {
+      const { env, sessions } = quietEnv(info);
       await okStart(env);
       await advance(4 * 60_000);
-      act(sessions[0]);
+      sessions[0].delegate('d1');
+      await advance(4 * 60_000);
+      sessions[0].say('The build finished.');
       await advance(4 * 60_000);
       expect(ended(env)).toEqual([]);
     });
 
-    it.each([
-      ['usage reports', (s: FakeVoiceSession) => s.emit({ type: 'usage', seconds: 60 })],
-      ['the voice\'s own words', (s: FakeVoiceSession) => s.say('still talking')],
-    ])('does not count %s as activity', async (_label, act) => {
-      const { env, sessions } = quietEnv();
+    it('counts the Dispatcher\'s reply to the person\'s words, until the next speech start', async () => {
+      const { env, sessions } = quietEnv(info);
+      const { sessionId } = await okStart(env);
+      sessions[0].hear('read me the summary');
+      await advance(4 * 60_000);
+      sessions[0].say('Here it is.');
+      await advance(4 * 60_000);
+      expect(ended(env)).toEqual([]);
+      // Noise starts an utterance with no words: the reply is over, so more words from the voice don't count.
+      sessions[0].speechStarted();
+      for (let i = 0; i < 2; i++) {
+        await advance(30_000);
+        sessions[0].say('More news.');
+      }
+      await advance(60_000);
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+    });
+
+    it('does not count the Dispatcher\'s unprompted words', async () => {
+      const { env, sessions } = quietEnv(info);
       const { sessionId } = await okStart(env);
       for (let i = 0; i < 6; i++) {
         await advance(60_000);
-        act(sessions[0]);
+        sessions[0].say('An agent finished.');
       }
       expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
     });

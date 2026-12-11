@@ -42,8 +42,8 @@
  *   session_gone, and events go only to that device and pairing;
  * - one call on this Mac at a time (desktop or phone), so one per device;
  * - starts and resumes are rate-limited per device, separately;
- * - no limit on a call's length: a quiet call ends (standby, or no speech on
- *   a backend without standby), and so does a caller gone silent;
+ * - no limit on a call's length: a 1:1 call with no real activity (or in
+ *   provider standby) for 5 minutes ends, and so does a caller gone silent;
  * - a clientSessionId never starts a second session;
  * - unpairing, revoking or re-pairing, the voice flag off, the key gone, the
  *   Dispatcher off, the Mac sleeping or quitting, and dispose end the call
@@ -85,7 +85,7 @@ import { isVoiceGroupCallsEnabled } from './voice/group/group-call-flag';
 import { GROUP_DELEGATION_DECLINED, groupLegInstructions } from './voice/group/group-instructions';
 import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import type { VoiceBackend, VoiceBackendSession } from './voice/backend';
+import type { VoiceBackend, VoiceBackendSession, VoiceEvent } from './voice/backend';
 import { selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
 import { createDispatcherPort, type PersonAsk, type VoiceDispatcherPort } from './voice/dispatcher-port';
@@ -126,6 +126,12 @@ export interface VoiceBrokerLimits {
   /** No ping from the caller and no media activity this long ends the call (hangup). */
   silenceMs: number;
   /**
+   * A 1:1 call with no real activity this long ends (lifetime_cap): the
+   * person's words, a delegation, or the Dispatcher's reply to them. Provider
+   * standby ends a quiet call too, on its own clock.
+   */
+  quietEndMs: number;
+  /**
    * The longest one cleanup step waits (the bridge's last notes, the
    * backend's close, dispose waiting on a start in flight). Past it the
    * step is logged as timed out and the ending goes on regardless.
@@ -143,6 +149,7 @@ export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
   recheckMs: 15_000,
   replayMemory: 10_000,
   silenceMs: VOICE_BROKER_SILENCE_MS,
+  quietEndMs: VOICE_STANDBY_END_MINUTES * 60_000,
   cleanupMs: 5_000,
 });
 
@@ -323,6 +330,8 @@ interface Call {
   lastMedia: number;
   /** Bring the caller's attention notices up to date, once live. */
   attend: (() => void) | null;
+  /** The person said words or handed over a request since their last speech start: the Dispatcher's words answer it. */
+  replyOpen: boolean;
   /** The highest heartbeat seq counted for this session (0 before the first). */
   lastSeq: number;
   /** The turn being said, not yet handed to the call log. */
@@ -833,6 +842,27 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   /** Words as they come: a change of speaker starts a new turn, and so does a full one. */
+  /**
+   * Real activity puts off a 1:1 call's quiet end: the person's words, a
+   * delegation, and the Dispatcher's words answering them. A speech start alone
+   * doesn't (background noise fires it) and closes the answer, unless a
+   * request is still out. Usage reports and mode changes never count, so steady
+   * noise can't keep a call up.
+   */
+  function noteActivity(call: Call, event: VoiceEvent): void {
+    if (event.type === 'transcript') {
+      if (!event.delta.trim()) return;
+      if (event.speaker === 'person') call.replyOpen = true;
+      else if (!call.replyOpen) return;
+      call.meter?.noteActivity();
+    } else if (event.type === 'delegation') {
+      call.replyOpen = true;
+      call.meter?.noteActivity();
+    } else if (event.type === 'speech_started' && !(call.bridge?.pending?.length)) {
+      call.replyOpen = false;
+    }
+  }
+
   function hear(call: Call, speaker: 'person' | 'voice', delta: string): void {
     if (call.group) return;
     if (call.turn && call.turn.speaker !== speaker) flushTurn(call);
@@ -939,6 +969,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       chainId: old ? old.chainId : id,
       lastPing: now(),
       lastMedia: now(),
+      replyOpen: false,
       lastSeq: 0,
       attend: null,
       turn: null,
@@ -1055,8 +1086,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       call.pendingSession = null;
       call.session = live;
       call.providerId = liveBackend.info.id;
-      // As on desktop: a backend with no standby of its own ends after the same quiet minutes, counted from the last speech.
-      const quietEnd = liveBackend.info.standbyAfterS <= 0 ? { inactivityEndMinutes: VOICE_STANDBY_END_MINUTES } : {};
+      // A 1:1 call with no real activity ends, on every backend; provider standby can end it sooner. A group leg's
+      // quiet end is the group call's (voice-group-v1 Delta 3): the person may be talking to the other Dispatcher.
+      const quietEnd = call.group ? {} : { inactivityEndMinutes: limits.quietEndMs / 60_000 };
       call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, { ...deps.usage, ...quietEnd });
       call.meter.start();
       // As on desktop: it can only end this call and speak on the delegation, never send or answer anything.
@@ -1084,9 +1116,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         if (call.state !== 'live') return;
         // Any word, mode change, usage report or delegation from the backend is media activity.
         call.lastMedia = now();
-        // The person's speech and a delegation put off the quiet end (as a group call counts it). The voice's own
-        // words, usage reports and mode changes don't, so nothing but the person keeps a quiet call up.
-        if ((event.type === 'transcript' && event.speaker !== 'voice') || event.type === 'speech_started' || event.type === 'delegation') call.meter?.noteActivity();
+        noteActivity(call, event);
         if (event.type === 'transcript') {
           const delta = cut(event.delta, VOICE_BROKER_DELTA_MAX_CHARS);
           const speaker = event.speaker === 'voice' ? 'voice' : 'person';

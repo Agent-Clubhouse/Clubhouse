@@ -225,9 +225,8 @@ On the wire each one is the paired event connection's envelope,
   - `hangup`: DELETE, the person hanging up by voice ([§9a](#drain)), or
     the caller went silent ([§7](#heartbeat)).
   - `lifetime_cap`: the backend's own session time, or a quiet call: 5
-    minutes in standby, or 5 minutes with no speech from the person on a
-    backend with no standby ([Delta 1](#delta-1)). The host sets no limit
-    on a call's length.
+    minutes with no real activity, or 5 minutes in provider standby
+    ([Delta 1](#delta-1)). The host sets no limit on a call's length.
   - `revoked`: the device was unpaired, re-paired or no longer accepted
     by the Annex authorizer; the
     flag or the host setting was turned off; the key is missing; the
@@ -612,14 +611,20 @@ GPT-Live has no turn-detection field: the create body carries `model`,
 The 30-minute lifetime cap is gone, for 1:1 calls and for a call upgraded to
 a group call. Wire shapes don't change.
 
-- A call ends when it is quiet, never because it is long:
-  - a backend with standby (GPT-Live): 5 minutes in standby
-    (`VOICE_STANDBY_END_MINUTES`), as before;
-  - a backend with no standby (Azure Voice Live): 5 minutes with no speech
-    from the person (speech start or the person's transcribed words) and no
-    delegation. The voice's own words and usage reports don't count. This
-    is the desktop call's rule, now on paired calls too.
+- A 1:1 call ends when it is quiet, never because it is long, on every
+  backend:
+  - 5 minutes with no real activity (`quietEndMs`,
+    `VOICE_STANDBY_END_MINUTES`). Real activity is the person's words (a
+    transcript with non-empty text), a delegation, and the Dispatcher's
+    words answering them. A speech start alone never counts, since
+    background noise fires it, and it closes the answer unless a request is
+    still out. Usage reports, mode changes and the Dispatcher's unprompted
+    words never count. So steady noise can't keep a call up.
+  - Provider standby (GPT-Live) is a second quiet signal: 5 minutes in
+    standby also ends the call, as before.
   - Either reads `voice.ended {reason: 'lifetime_cap'}`.
+  - A group leg has no quiet end of its own. The group call's quiet end
+    applies (voice-group-v1 Delta 3).
 - The silence hang-up (§7) is unchanged.
 - `expiresAt` stays required. It reads 24 hours after each start
   (`VOICE_BROKER_NO_LIFETIME_S`, the group call's `capS` placeholder). A

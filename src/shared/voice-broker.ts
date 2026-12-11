@@ -347,8 +347,8 @@ export function voiceBrokerRefusal(
  *
  * - hangup: the phone hung up;
  * - lifetime_cap: the backend's own session time, or a call left quiet too
- *   long (standby, or no speech on a backend without standby). The Mac sets
- *   no limit on a call's length;
+ *   long (no real activity, or provider standby). The Mac sets no limit on a
+ *   call's length;
  * - revoked: unpaired or re-paired, access withdrawn, the voice flag turned
  *   off, the key gone, the Dispatcher turned off, or the Mac sleeping or
  *   quitting;
