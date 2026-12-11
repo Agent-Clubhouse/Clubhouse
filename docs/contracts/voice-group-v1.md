@@ -1,8 +1,8 @@
 # Group voice calls, contract v1 (#5189)
 
 Status: AGREED v1 (2026-12-09; draft 1 plus clarifications §9, plus deltas 2 and 3 in §11 and §12). Owner of the shapes: `src/shared/voice-group.ts`.
-Experimental, behind `voiceGroupCalls` (and `voiceDispatcher`) on every computer
-that takes part.
+Experimental, behind `voiceGroupCalls` (and `voiceDispatcher`, which left
+Experimental for v1.0 and is on unless saved off) on every computer that takes part.
 
 ## 1. Model
 

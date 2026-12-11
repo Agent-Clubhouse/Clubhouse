@@ -40,6 +40,7 @@ vi.mock('../preview-eligible', () => ({ isPreviewEligible: () => true }));
 vi.mock('../experimental-settings', () => ({
   getSettings: () => h.flags,
   isExperimentalFlagEnabled: (key: string) => h.flags[key] === true,
+  isGraduatedFeatureOn: (key: string) => h.flags[key] !== false,
 }));
 vi.mock('../settings-store', () => ({
   createSettingsStore: <T>(file: string, defaults: T, migrate?: (raw: Record<string, unknown>) => T) => ({

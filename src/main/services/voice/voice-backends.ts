@@ -188,7 +188,7 @@ export async function saveVoiceSettingsChoice(update: VoiceChoiceUpdate): Promis
 /** Save nonsecret choices/configuration atomically, without reading credentials or checking sign-in. */
 export async function saveVoiceSettingsUpdate(update: VoiceChoicesUpdate): Promise<void> {
   // With Voice off nothing is written: the choice waits until the person turns it on.
-  if (!isVoiceEnabled()) throw new Error('Voice is turned off in Experimental settings.');
+  if (!isVoiceEnabled()) throw new Error('Voice is turned off in Dispatcher settings.');
   const previousProvider = selectedVoiceBackend().info.id;
   const provider = update.provider ?? previousProvider;
   const backend = availableVoiceBackends().find((b) => b.info.id === provider);
@@ -197,7 +197,7 @@ export async function saveVoiceSettingsUpdate(update: VoiceChoicesUpdate): Promi
     throw new Error(`${backend.info.label} has no voice with that name.`);
   }
   const configChanged = update.azureEndpoint !== undefined || update.azureTenantId !== undefined;
-  if (configChanged && !isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off in Experimental settings.');
+  if (configChanged && !isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off on this computer.');
   const previousTenant = readVoiceChoices().azureTenantId;
   const saved = await saveVoiceChoices({
     ...update,
@@ -215,7 +215,7 @@ export async function saveVoiceSettingsUpdate(update: VoiceChoicesUpdate): Promi
  * unless both voiceDispatcher and voiceAzureLive are enabled.
  */
 export async function saveAzureVoiceSettingsConfig(update: VoiceAzureConfigUpdate): Promise<VoiceSettingsState> {
-  if (!isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off in Experimental settings.');
+  if (!isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off on this computer.');
   await saveVoiceSettingsUpdate({ azureEndpoint: update.endpoint, azureTenantId: update.tenantId });
   return voiceSettingsState();
 }

@@ -32,6 +32,8 @@ import { getAgentRuntime, listChatRuntimes } from './agent-runtime';
 import { ChatAgentRuntime, type PendingPermissionRequest } from './agent-runtime/chat-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { getSettings as getExperimentalSettings } from './experimental-settings';
+import { isGraduatedFlagOn } from '../../shared/graduated-flags';
+import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
 import { appLog } from './log-service';
 import { redactLiveText } from './voice/live-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';
@@ -270,8 +272,9 @@ export function listVoiceTapNotices(): VoiceTapNotice[] {
     .map(({ key, line }) => ({ key, line }));
 }
 
+/** Voice graduated: on unless saved off. A call can't start while it is off (voice-credentials). */
 function voiceFlagOn(): boolean {
-  return getExperimentalSettings().voiceDispatcher === true;
+  return isGraduatedFlagOn(getExperimentalSettings(), VOICE_DISPATCHER_FLAG);
 }
 
 /** Calls that may approve by voice, by voice session id. Opened and closed only by the arbiter. */

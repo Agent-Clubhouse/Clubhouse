@@ -43,6 +43,6 @@ Usage is recorded while **Record locally** is on in **Settings > Logging**, with
 
 ## Experimental CLIs
 
-Antigravity CLI is experimental. Turn it on with **Antigravity CLI** in **Settings > Experimental**, then restart Clubhouse. Clubhouse never turns it on for you. When enabled and signed in, Antigravity can join Smart selection if its weekly usage is readable. See [Antigravity CLI](#help:agents-antigravity).
+Antigravity CLI is off until you turn it on in **Settings > Agents & CLIs**. Clubhouse never turns it on for you. When enabled and signed in, Antigravity can join Smart selection if its weekly usage is readable. See [Antigravity CLI](#help:agents-antigravity).
 
 See also [Agents and CLIs](#help:orchestrators), [Durable agents](#help:agents-durable)

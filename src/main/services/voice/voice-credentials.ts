@@ -1,5 +1,5 @@
 /**
- * The OpenAI key for experimental voice chat with the Dispatcher comes only
+ * The OpenAI key for voice chat with the Dispatcher comes only
  * from OPENAI_API_KEY in the user's login-shell environment. Clubhouse never
  * stores, asks for or signs in for a key.
  *
@@ -22,7 +22,8 @@
 import { inspect } from 'util';
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { appLog } from '../log-service';
-import { getSettings as getExperimentalSettings } from '../experimental-settings';
+import { getSettings as getExperimentalSettings, isGraduatedFeatureOn } from '../experimental-settings';
+import { isGraduatedFlagOn } from '../../../shared/graduated-flags';
 import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, VOICE_REMOTE_CALLS_FLAG, type VoiceKeyStatus } from '../../../shared/voice';
 
 const NS = 'voice:credentials';
@@ -46,22 +47,25 @@ const _FLAG_READ = 'voiceDispatcher' satisfies typeof VOICE_DISPATCHER_FLAG;
 const _AZURE_FLAG_READ = 'voiceAzureLive' satisfies typeof VOICE_AZURE_FLAG;
 const _KEY_READ = 'OPENAI_API_KEY' satisfies typeof VOICE_KEY_ENV_NAME;
 
+/** Voice (graduated): on unless saved off, in every build; off while the saved flags can't be read. */
 export function isVoiceEnabled(): boolean {
-  return getExperimentalSettings().voiceDispatcher === true;
+  return isGraduatedFeatureOn(VOICE_DISPATCHER_FLAG);
 }
 
-/** Azure Voice Live is enabled ONLY when both voiceDispatcher and voiceAzureLive are on. */
+/**
+ * Azure Voice Live is offered ONLY when voice is on and voiceAzureLive isn't saved off.
+ * Offered is not chosen: the default provider stays GPT-Live (voice-backends).
+ */
 export function isVoiceAzureEnabled(): boolean {
-  const flags = getExperimentalSettings();
-  return flags.voiceDispatcher === true && flags.voiceAzureLive === true;
+  return isVoiceEnabled() && isGraduatedFlagOn(getExperimentalSettings(), VOICE_AZURE_FLAG);
 }
 
 const _REMOTE_CALLS_READ = 'voiceRemoteCalls' satisfies typeof VOICE_REMOTE_CALLS_FLAG;
 
 /** "Allow calls from paired devices": on, and voice itself on. Off unless turned on. */
 export function isRemoteVoiceCallsAllowed(): boolean {
-  const saved = getExperimentalSettings();
-  return saved.voiceDispatcher === true && saved.voiceRemoteCalls === true;
+  // A permission: only a saved true counts, in every build.
+  return isVoiceEnabled() && getExperimentalSettings().voiceRemoteCalls === true;
 }
 
 function keyIn(env: Record<string, string>): VoiceApiKey | null {

@@ -34,9 +34,10 @@ Code: `src/main/services/annex-voice-broker.ts` (host service),
   caller is told (`voice.attention`), and a person taps the normal card
   through the existing remote-approval path, under the host's rules. A
   spoken yes is never taken on a paired-device call.
-- Host settings: the experimental voice flag, and **"Allow calls from
-  paired devices"** (`voiceRemoteCalls`, off by default, shown under voice
-  in Experimental settings). If either is off, starts are refused with
+- Host settings: the voice flag (`voiceDispatcher`, on unless saved off
+  since v1.0), and **"Allow calls from paired devices"**
+  (`voiceRemoteCalls`, off unless saved on, in every build). Both are in
+  Settings > Dispatcher > Voice. If either is off, starts are refused with
   `voice_off` and a call in progress ends with `revoked`.
 
 <a id="routes"></a>

@@ -92,8 +92,9 @@ afterEach(async () => {
   removeTestTempDirSync(h.dir);
 });
 
+/** Voice on; Azure Voice Live saved off unless asked for, so each test says which providers it offers. */
 async function voiceOn(extra: Record<string, boolean> = {}) {
-  await saveSettings({ voiceDispatcher: true, ...extra });
+  await saveSettings({ voiceDispatcher: true, voiceAzureLive: false, ...extra });
   vi.clearAllMocks();
 }
 
@@ -118,11 +119,22 @@ describe('get_voice_settings', () => {
     expect(settings.providers[0].voices.length).toBeGreaterThan(10);
   });
 
-  it('reads everything off by default, and a build without Preview as unavailable', async () => {
-    expect(body(await get())).toMatchObject({ enabled: false, flags: { voice: false, azure_voice_live: false, paired_calls: false }, paired_calls: { allowed: false } });
-    await voiceOn();
+  it.each([true, false])('with nothing saved reads voice and Azure on and paired calls off, Preview %s: voice left Experimental (v1.0)', async (eligible) => {
+    h.eligible = eligible;
+    const settings = body(await get());
+    expect(settings).toMatchObject({
+      enabled: true, available_in_this_build: true, provider: 'gpt-live',
+      flags: { voice: true, azure_voice_live: true, paired_calls: false }, paired_calls: { allowed: false },
+    });
+    // Offered is not chosen: GPT-Live stays the default provider.
+    expect(settings.providers.map((p) => p.id)).toEqual(['gpt-live', 'azure-voice-live']);
+    expect(settings.providers.find((p) => p.id === 'azure-voice-live')).toMatchObject({ selected: false });
+  });
+
+  it('reads a saved false as off in a build without Preview too', async () => {
+    await saveSettings({ voiceDispatcher: false, voiceAzureLive: false });
     h.eligible = false;
-    expect(body(await get())).toMatchObject({ available_in_this_build: false });
+    expect(body(await get())).toMatchObject({ enabled: false, available_in_this_build: true, flags: { voice: false, azure_voice_live: false, paired_calls: false } });
   });
 
   it('never returns a key, token or endpoint, and takes no arguments', async () => {
@@ -169,7 +181,7 @@ describe('update_voice_settings', () => {
     await allowWrite();
     expect(getScopedToolList('plain').map((tool) => tool.name)).toContain('update_voice_settings');
     // On, with Azure in the list.
-    await saveSettings({ voiceAzureLive: true });
+    await saveSettings({ voiceDispatcher: false, voiceAzureLive: true });
     let result = body(await update({ enabled: true }));
     expect(result).toMatchObject({ changed: ['enabled'], settings: { enabled: true } });
     expect(getSettings().voiceDispatcher).toBe(true);
@@ -202,6 +214,7 @@ describe('update_voice_settings', () => {
   });
 
   it('turns voice on and picks a provider and voice in the same call', async () => {
+    await saveSettings({ voiceDispatcher: false });
     await allowWrite();
     expect(body(await update({ enabled: true, voice: 'sage' }))).toMatchObject({ changed: ['enabled', 'voice'], settings: { enabled: true, voice: 'sage' } });
   });
@@ -225,6 +238,7 @@ describe('update_voice_settings', () => {
   });
 
   it('refuses unsupported combinations with what to do instead', async () => {
+    await saveSettings({ voiceDispatcher: false });
     await allowWrite();
     // Voice off: provider, voice and paired calls need it on.
     for (const args of [{ provider: 'gpt-live' }, { voice: 'ash' }, { paired_calls: true }]) {
@@ -248,13 +262,14 @@ describe('update_voice_settings', () => {
     expect(getSettings().voiceRemoteCalls).toBe(true);
   });
 
-  it('refuses every change in a build without Preview, writing nothing', async () => {
+  it('applies changes in a build without Preview too: voice left Experimental (v1.0)', async () => {
+    await saveSettings({ voiceDispatcher: false });
     await allowWrite();
     h.eligible = false;
-    const result = await update({ enabled: true });
-    expect(result.isError).toBe(true);
-    expect(message(result)).toContain('preview feature');
-    expect(getSettings().voiceDispatcher).toBeUndefined();
+    const result = await update({ enabled: true, paired_calls: true });
+    expect(result.isError).toBeFalsy();
+    expect(body(result).changed).toEqual(['enabled', 'paired_calls']);
+    expect(getSettings()).toMatchObject({ voiceDispatcher: true, voiceRemoteCalls: true });
   });
 
   it('refuses a change that was approved and then became invalid, and one whose grant was revoked', async () => {
@@ -373,7 +388,7 @@ describe('Azure nonsecret voice configuration', () => {
   });
 
   it('does not even enable Voice when a combined request contains invalid Azure configuration', async () => {
-    await saveSettings({ voiceAzureLive: true });
+    await saveSettings({ voiceDispatcher: false, voiceAzureLive: true });
     const before = getSettings();
     for (const invalid of [{ azure_endpoint: 'https://example.com' }, { azure_tenant_id: 'not-a-guid' }]) {
       expect((await update({ enabled: true, ...AZURE_UPDATE, ...invalid }, 'dispatcher')).isError).toBe(true);
@@ -405,15 +420,13 @@ describe('Azure nonsecret voice configuration', () => {
     });
   });
 
-  it('keeps Azure configuration behind the existing flags, build gate and write grant', async () => {
+  it('keeps Azure configuration behind the existing flags and write grant', async () => {
     await voiceOn();
     expect((await update({ azure_endpoint: ENDPOINT }, 'dispatcher')).isError).toBe(true);
     await saveSettings({ voiceDispatcher: false, voiceAzureLive: true });
     expect((await update({ azure_endpoint: ENDPOINT }, 'dispatcher')).isError).toBe(true);
     await voiceOn({ voiceAzureLive: true });
     expect((await update(AZURE_UPDATE)).isError).toBe(true);
-    h.eligible = false;
-    expect((await update(AZURE_UPDATE, 'dispatcher')).isError).toBe(true);
     expect(readVoiceChoices()).toEqual({ provider: '', voices: {} });
     expect(listGrantRequests()).toEqual([]);
   });

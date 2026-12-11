@@ -49,7 +49,8 @@ vi.mock('../../util/shell', () => ({
 }));
 vi.mock('../experimental-settings', () => ({
   getSettings: () => ({ voiceDispatcher: flags.voice }),
-  isGraduatedFeatureOn: () => false,
+  // Voice graduated (v1.0) and is read here; other graduated features stay off in this suite.
+  isGraduatedFeatureOn: (key: string) => (key === 'voiceDispatcher' ? flags.voice : false),
 }));
 // Settings files in memory: the disclosure and the usage counts.
 vi.mock('../settings-store', () => ({

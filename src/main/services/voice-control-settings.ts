@@ -8,13 +8,13 @@
  * microphone or answers an approval. Endpoint/tenant readback is status only.
  * Changes go through the same stores and follow-ups as Settings does.
  */
-import { AZURE_VOICE_LIVE_PROVIDER_ID, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, normalizeAzureTenantId, normalizeAzureVoiceEndpoint } from '../../shared/voice';
+import { AZURE_VOICE_LIVE_PROVIDER_ID, VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, normalizeAzureTenantId, normalizeAzureVoiceEndpoint } from '../../shared/voice';
 import { IPC } from '../../shared/ipc-channels';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { settingsChanged } from '../telemetry/feature-events';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import * as experimental from './experimental-settings';
-import { isPreviewEligible } from './preview-eligible';
+import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { withSettingsSurface } from './settings-audit';
 import { availableVoiceBackends, saveVoiceSettingsUpdate, selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { readVoiceChoices } from './voice/voice-settings';
@@ -48,8 +48,9 @@ export interface VoiceControlReadback {
   schema_version: typeof VOICE_CONTROL_SCHEMA_VERSION;
   /** Voice is on and this build honours it. */
   enabled: boolean;
-  /** Voice is a preview feature: a build that isn't eligible reads every flag as off and refuses changes. */
+  /** Kept for older readers. Voice left Experimental for v1.0, so every build has it: always true. */
   available_in_this_build: boolean;
+  /** As saved, read the way each is honoured: voice and Azure on unless saved off; paired calls only when saved on. */
   flags: { voice: boolean; azure_voice_live: boolean; paired_calls: boolean };
   dispatcher_enabled: boolean;
   provider: string;
@@ -73,8 +74,12 @@ export function readVoiceControlSettings(): VoiceControlReadback {
   return {
     schema_version: VOICE_CONTROL_SCHEMA_VERSION,
     enabled: isVoiceEnabled(),
-    available_in_this_build: isPreviewEligible(),
-    flags: { voice: flags[VOICE_DISPATCHER_FLAG] === true, azure_voice_live: flags.voiceAzureLive === true, paired_calls: flags[VOICE_REMOTE_CALLS_FLAG] === true },
+    available_in_this_build: true,
+    flags: {
+      voice: isGraduatedFlagOn(flags, VOICE_DISPATCHER_FLAG),
+      azure_voice_live: isGraduatedFlagOn(flags, VOICE_AZURE_FLAG),
+      paired_calls: flags[VOICE_REMOTE_CALLS_FLAG] === true,
+    },
     dispatcher_enabled: dispatcherEnablement().enabled,
     provider: selected.id,
     voice: selectedVoice(selected),
@@ -153,11 +158,8 @@ export function validateVoiceControlChange(args: Record<string, unknown>): Voice
     change.azure_tenant_id = tenant;
   }
 
-  if (!isPreviewEligible()) {
-    throw new VoiceControlError('Voice is a preview feature and isn\'t available in this build, so its settings can\'t be changed.');
-  }
   if (experimental.savedSettingsUnreadable()) {
-    throw new VoiceControlError('Experimental settings couldn\'t be read, so nothing was changed. Open Settings > Experimental to repair them first.');
+    throw new VoiceControlError('Voice settings couldn\'t be read, so nothing was changed.');
   }
 
   const state = readVoiceControlSettings();
@@ -166,7 +168,7 @@ export function validateVoiceControlChange(args: Record<string, unknown>): Voice
   const provider = state.providers.find((p) => p.id === providerId);
   if (change.azure_endpoint !== undefined || change.azure_tenant_id !== undefined) {
     if (!enabledAfter) throw new VoiceControlError(offMessage('Azure configuration', change.enabled));
-    if (!state.flags.azure_voice_live) throw new VoiceControlError('Azure Voice Live is turned off. Turn it on in Settings > Experimental before changing Azure configuration.');
+    if (!state.flags.azure_voice_live) throw new VoiceControlError('Azure Voice Live is turned off on this computer, so its configuration can\'t be changed.');
   }
   if (change.provider !== undefined || change.voice !== undefined) {
     if (!enabledAfter) throw new VoiceControlError(offMessage('the provider or voice', change.enabled));

@@ -10,10 +10,17 @@
  * told about the backend comes from its descriptor (VoiceBackendInfo).
  */
 
-/** The preview-only experimental flag. Off unless turned on. */
+/**
+ * Voice in Settings > Dispatcher (graduated for v1.0): kept in
+ * experimental-settings.json. A missing key means on; a saved false stays off.
+ */
 export const VOICE_DISPATCHER_FLAG = 'voiceDispatcher';
 
-/** Separate preview-only flag enabling Azure Voice Live as a voice provider (requires voiceDispatcher too). */
+/**
+ * Offers Azure Voice Live as a voice provider (requires voiceDispatcher too).
+ * Graduated the same way: missing means offered, a saved false hides it. Being
+ * offered never selects it: GPT-Live stays the default provider.
+ */
 export const VOICE_AZURE_FLAG = 'voiceAzureLive';
 
 /** Stable provider id of the Azure Voice Live backend. */
@@ -29,8 +36,8 @@ export const AZURE_VOICE_LIVE_DEFAULT_MODEL = 'gpt-realtime';
 export const AZURE_VOICE_LIVE_TOKEN_SCOPE = 'https://ai.azure.com/.default';
 
 /**
- * Host setting: "Allow calls from paired devices". Off unless turned on, and
- * only counts while VOICE_DISPATCHER_FLAG is on. When off, a paired phone or
+ * Host setting: "Allow calls from paired devices". A permission, so it is off
+ * unless saved true, in every build, and only counts while VOICE_DISPATCHER_FLAG is on. When off, a paired phone or
  * computer calling this one's Dispatcher is refused as voice_off and a call
  * in progress ends (voice.ended revoked).
  */

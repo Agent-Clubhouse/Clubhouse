@@ -9,7 +9,7 @@ Chat shows an agent's session as messages, with images, files and approvals inli
 | Claude Code | Yes |
 | Codex CLI | Yes, in beta |
 | Copilot CLI | Yes, in beta |
-| Antigravity CLI | Experimental, when you turn it on in **Settings > Experimental** |
+| Antigravity CLI | Beta, when you turn it on in **Settings > Agents & CLIs** |
 
 Every CLI opens in Chat unless you change it. Chat needs a recent enough version of the CLI. With an older one, agents open in Terminal until you update it.
 

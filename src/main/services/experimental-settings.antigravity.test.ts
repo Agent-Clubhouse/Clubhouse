@@ -24,32 +24,35 @@ vi.mock('fs', async () => {
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getSettings, getStoredSettings } from './experimental-settings';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../shared/providers/antigravity';
+import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 
 /**
- * The Antigravity provider registers only when this flag reads true from
- * getSettings() at startup (ipc/index.ts). The flag is preview-only.
+ * Antigravity CLI is listed when this reads on at startup (ipc/index.ts reads
+ * isGraduatedFlagOn(getSettings(), flag)). It graduated for v1.0: listed unless
+ * saved false, in every build. Listed is not on: the CLI stays off until the
+ * person turns it on in Agents & CLIs, and first-run detection never does.
  */
-describe('the Antigravity experimental flag', () => {
+const listed = () => isGraduatedFlagOn(getSettings(), ANTIGRAVITY_EXPERIMENTAL_FLAG);
+
+describe.each([true, false])('the graduated Antigravity CLI listing flag, preview-eligible %s', (eligible) => {
   beforeEach(() => {
     resetAllSettingsStoresForTests();
+    previewEligible.value = eligible;
   });
 
-  it('is off when never saved', () => {
+  it('is listed when never saved', () => {
     saved.text = '{}';
-    previewEligible.value = true;
-    expect(getSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBeUndefined();
+    expect(listed()).toBe(true);
   });
 
-  it('is on in a preview-eligible build when saved on', () => {
+  it('is listed when saved on', () => {
     saved.text = JSON.stringify({ [ANTIGRAVITY_EXPERIMENTAL_FLAG]: true });
-    previewEligible.value = true;
-    expect(getSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(true);
+    expect(listed()).toBe(true);
   });
 
-  it('reads as off in a stable build even when saved on, and the saved value is kept', () => {
-    saved.text = JSON.stringify({ [ANTIGRAVITY_EXPERIMENTAL_FLAG]: true });
-    previewEligible.value = false;
-    expect(getSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBeUndefined();
-    expect(getStoredSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(true);
+  it('stays hidden when saved off, and the saved value is kept', () => {
+    saved.text = JSON.stringify({ [ANTIGRAVITY_EXPERIMENTAL_FLAG]: false });
+    expect(listed()).toBe(false);
+    expect(getStoredSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(false);
   });
 });

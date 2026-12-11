@@ -48,6 +48,8 @@ vi.mock('../settings-store', () => ({
 }));
 vi.mock('../experimental-settings', () => ({
   getSettings: () => ({ ...h.flags }),
+  // Graduated for v1.0, as the real module reads it: on unless saved false.
+  isGraduatedFeatureOn: (key: string) => h.flags[key] !== false,
 }));
 vi.mock('../../util/shell', () => ({
   getShellEnvironment: () => ({ OPENAI_API_KEY: 'sk-test-openai-mock' }),
@@ -200,6 +202,38 @@ describe('1. Own experimental toggle gating (off means no surface and no writes)
     await expect(saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID })).rejects.toThrow();
     await expect(saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 })).rejects.toThrow();
     expect(h.disk.size).toBe(0);
+  });
+
+  it('SPEND GUARD (v1.0 graduation): with nothing saved, Azure is offered but GPT-Live stays the default provider, and nothing Azure runs or is saved', async () => {
+    h.flags = {};
+    const resolveSpy = vi.fn(() => '/opt/homebrew/bin/az');
+    const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_TOKEN }));
+    const credentialSpy = vi.fn(async () => null);
+    _setAzureCliResolverForTesting(resolveSpy);
+    _setAzureCliExecForTesting(execSpy);
+    _setAzureCredentialProviderForTesting(credentialSpy);
+
+    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+    expect(selectedVoiceBackend().info.id).toBe('gpt-live');
+    const state = voiceSettingsState();
+    expect(state.provider).toBe('gpt-live');
+    expect(currentVoiceDisclosureContext().provider).toBe('gpt-live');
+    // Choosing a GPT-Live voice keeps GPT-Live; Azure is only ever chosen by the person.
+    await saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'cedar' });
+    expect(readVoiceChoices().provider).toBe('gpt-live');
+    expect(selectedVoiceBackend().info.id).toBe('gpt-live');
+
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(execSpy).not.toHaveBeenCalled();
+    expect(credentialSpy).not.toHaveBeenCalled();
+    expect(h.resolveProcessLaunch).not.toHaveBeenCalled();
+    expect(JSON.stringify([...h.disk.values()])).not.toContain(AZURE_VOICE_LIVE_PROVIDER_ID);
+  });
+
+  it('keeps Azure hidden when voiceAzureLive is saved false, with voice on by default', () => {
+    h.flags = { [VOICE_AZURE_FLAG]: false };
+    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live']);
+    expect(voiceSettingsState().providers.map((p) => p.id)).toEqual(['gpt-live']);
   });
 
   it('exposes Azure only when both voiceDispatcher and voiceAzureLive are on', () => {

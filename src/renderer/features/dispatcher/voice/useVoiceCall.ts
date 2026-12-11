@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { VOICE_DISPATCHER_FLAG } from '../../../../shared/voice';
+import { isGraduatedFlagOn } from '../../../../shared/graduated-flags';
 import type { VoiceCallDeps } from './voice-call';
 
 /** The browser and preload pieces a call uses. */
@@ -64,7 +65,7 @@ export function useVoiceFlag(): boolean | null {
     }
     Promise.resolve()
       .then(() => window.clubhouse.app.getExperimentalSettings())
-      .then((s) => { if (live && !heard) setOn(s?.[VOICE_DISPATCHER_FLAG] === true); })
+      .then((s) => { if (live && !heard) setOn(isGraduatedFlagOn(s, VOICE_DISPATCHER_FLAG)); })
       .catch(() => { if (live && !heard) setOn(false); });
     return () => { live = false; off?.(); };
   }, []);

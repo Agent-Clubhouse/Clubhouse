@@ -198,7 +198,7 @@ function providerFlagEnabled(providerId: string): boolean {
  */
 function assertConsentStillValid(frozenBackend: VoiceBackend, frozenContext: VoiceDisclosureContext | undefined): void {
   if (!backendOverride && !providerFlagEnabled(frozenBackend.info.id)) {
-    throw new VoiceServiceError('off', 'Voice is turned off in Experimental settings.');
+    throw new VoiceServiceError('off', 'Voice is turned off in Dispatcher settings.');
   }
   if (!isVoiceDisclosureAccepted(frozenContext)) {
     throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');

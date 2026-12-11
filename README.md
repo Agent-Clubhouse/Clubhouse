@@ -1,6 +1,6 @@
 # Clubhouse
 
-A desktop app for running AI coding agents across your projects. Clubhouse wraps coding agent CLIs (Claude Code, OpenAI Codex CLI, GitHub Copilot CLI, and experimental Antigravity CLI) in a native Electron app with chat and terminal views, a cross-project Dispatcher, managed agent configurations, and peer-to-peer remote access through Annex Network and Clubhouse Go.
+A desktop app for running AI coding agents across your projects. Clubhouse wraps coding agent CLIs (Claude Code, OpenAI Codex CLI, GitHub Copilot CLI, and Antigravity CLI) in a native Electron app with chat and terminal views, a cross-project Dispatcher, managed agent configurations, and peer-to-peer remote access through Annex Network and Clubhouse Go.
 
 ## Philosophy
 
@@ -88,7 +88,7 @@ src/
 
 ### CLIs, chat, and terminal views
 
-The orchestrator layer abstracts CLI-specific logic behind an `OrchestratorProvider` interface, with static policy and capability descriptors in `src/shared/providers/descriptors.ts`. Built-in CLIs are Claude Code, Codex CLI, GitHub Copilot CLI, and Antigravity CLI (behind an experimental flag).
+The orchestrator layer abstracts CLI-specific logic behind an `OrchestratorProvider` interface, with static policy and capability descriptors in `src/shared/providers/descriptors.ts`. Built-in CLIs are Claude Code, Codex CLI, GitHub Copilot CLI, and Antigravity CLI (off until you turn it on).
 
 Agents can run in a structured chat view (streaming turns, tool calls, permission prompts, questions, images, and session resume) or in a terminal view backed by xterm.js and node-pty. Durable agents support Idle and Sleep/Wake lifecycles, and orchestrator agents can start short-lived helper agents in isolated worktrees. Smart routing can pick a helper's CLI and model preset based on task difficulty and available quota.
 
