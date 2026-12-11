@@ -265,6 +265,18 @@ export function getRunningAgentIds(agentIds: string[]): string[] {
 /** Spawns in progress; shutdown lets them settle before stopping runtimes (#2053). */
 const inflightSpawns = new Map<Promise<void>, string>();
 
+/** One start per agent (#3879): what a second start for it while this one runs shares. */
+const startsByAgent = new Map<string, Promise<void>>();
+
+/**
+ * A start that brings its own work or checks (a mission, a resume, a fence, a
+ * callback) needs a start of its own, so it can't share one already running.
+ */
+function needsOwnStart(params: SpawnAgentParams): boolean {
+  return !!(params.mission || params.strictResume || params.beforeCreate || params.beforeInput
+    || params.onRuntimeCreated || params.onOutcome || params.onLaunchAccess || params.groupWakeRegistration);
+}
+
 /** Includes launch preflights, before a runtime or registry entry exists. */
 export function isAgentStarting(agentId: string): boolean {
   return [...inflightSpawns.values()].includes(agentId);
@@ -372,6 +384,7 @@ function announceAwake(agentId: string): void {
 export const RESUME_BLOCKED_NOTICE = "That session kept failing every turn, so it isn't resumed. A new session started instead.";
 
 export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
+  const ownStart = needsOwnStart(params);
   const remote = captureRemoteManagementAuthority();
   if (remote) {
     remote();
@@ -381,12 +394,22 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
   assertGroupWakeRegistrationFence(params.groupWakeRegistration);
   // Quit and update close this before stopping runtimes (#2053).
   assertLaunchesOpen();
+  const underway = startsByAgent.get(params.agentId);
+  if (underway) {
+    if (ownStart) throw tagError(new Error('This agent is already starting. Try again once it is running.'), 'preflight_failed');
+    return underway;
+  }
   retireProviderAttempt(params.agentId);
   let quickRun: ReturnType<typeof beginQuickAgentRun> | undefined;
   // Register before calling preflight: even its synchronous callbacks may drain.
   let complete!: () => void; let fail!: (error: unknown) => void;
   const spawn = new Promise<void>((resolve, reject) => { complete = resolve; fail = reject; });
   inflightSpawns.set(spawn, params.agentId);
+  let shareOk!: () => void; let shareFail!: (error: unknown) => void;
+  const shared = new Promise<void>((resolve, reject) => { shareOk = resolve; shareFail = reject; });
+  shared.catch(() => {}); // telemetry-exempt: the leader's own await reports the error
+  startsByAgent.set(params.agentId, shared);
+  let failure: { error: unknown } | undefined;
   const launch = async () => {
     if (params.kind === 'durable' && !managedProviderPlatformCapability().supported) {
       let config: DurableAgentConfig | null;
@@ -412,12 +435,15 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
   try {
     await spawn;
   } catch (error) {
+    failure = { error };
     if (!isAgentRunning(params.agentId)) noteAgentWakeFailed(params.agentId, error);
     if (quickRun) finishQuickAgentRun(quickRun, 'failed');
     throw error;
   } finally {
     inflightSpawns.delete(spawn);
+    if (startsByAgent.get(params.agentId) === shared) startsByAgent.delete(params.agentId);
     if (isAgentRunning(params.agentId) && !isAgentStarting(params.agentId)) publishAgentInputReady(params.agentId);
+    if (failure) shareFail(failure.error); else shareOk();
   }
 }
 
