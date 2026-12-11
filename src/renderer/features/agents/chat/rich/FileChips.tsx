@@ -257,8 +257,9 @@ function PreviewBodyContent({ preview, target, showOpenHint = true, allowLocalFi
     // A PDF's bytes go to pdf.js, not a data: URL.
     if (!preview.data || !preview.mimeType || preview.kind === 'pdf') return;
     let cancelled = false;
+    // A failure also drops what an earlier load drew, so it isn't left up as if it were current.
     // telemetry-exempt: a preview that won't encode shows a fixed message; the error and the bytes go nowhere.
-    void dataUrlOf({ mimeType: preview.mimeType, data: preview.data }).then((v) => { if (!cancelled) setSrc(v); }, () => { if (!cancelled) setEncodeFailedFor(preview); });
+    void dataUrlOf({ mimeType: preview.mimeType, data: preview.data }).then((v) => { if (!cancelled) setSrc(v); }, () => { if (!cancelled) { setSrc(null); setEncodeFailedFor(preview); } });
     return () => { cancelled = true; };
   }, [preview]);
   if (preview.kind === 'zip') return <ZipListingPreview preview={preview} />;
