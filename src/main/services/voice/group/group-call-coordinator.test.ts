@@ -1711,13 +1711,13 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
 
     it('positive control: the same shape with plenty said after it still relays its redacted tail', async () => {
       const { a, sa, sb, gated, t } = await relayCall(real);
-      const { fragment, reply } = cutKey(2, `${'w'.repeat(9_000)} end words`);
+      const { fragment, reply } = cutKey(2, `${'word '.repeat(2_000)}end words`);
       expect(fragment).toBeGreaterThan(0);
       gated.desk.answer('pem', 'pem', 'final');
       sa.emit({ type: 'transcript', speaker: 'voice', delta: reply });
       t.call.playbackDrained(a);
       expect(sb.relayed).toHaveLength(1);
-      expect(sb.relayed[0]).toContain('wwww end words');
+      expect(sb.relayed[0]).toContain('word word end words');
       expect(sb.relayed[0]).not.toContain('KKKK');
       expect(sb.relayed[0]).not.toContain('pppp');
     });
