@@ -416,6 +416,8 @@ const wires = (agent: string) => ['send_message', 'read_output', 'get_status', '
 /** Clubhouse tools outside the core set. */
 const extras = (n: number) => Array.from({ length: n }, (_, i) => `extra_tool_${String(i).padStart(3, '0')}`);
 const CORE = [...DISPATCHER_CORE_TOOLS];
+/** The fake runtime answers at once, so a fit's RPCs settle within a few microtasks. */
+const settleFit = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
 
 describe('Copilot Dispatcher above the eager-tool ceiling (#3641)', () => {
   it('pins the Dispatcher\'s core tools and counts every connection tool as core', () => {
@@ -472,8 +474,7 @@ describe('Copilot Dispatcher above the eager-tool ceiling (#3641)', () => {
     const emit = async (type: string) => {
       fake.configs[0].events.onEvent({ type, data: {} });
       await vi.waitFor(() => expect(catalog.getCurrentMetadata).toHaveBeenCalled());
-      // Let the fit's RPCs settle.
-      for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+      await settleFit();
     };
     return { session, log, emit };
   };
@@ -545,7 +546,7 @@ describe('Copilot Dispatcher above the eager-tool ceiling (#3641)', () => {
     const other = await start(over, { loadAllTools: false });
     fake.configs[1].events.onEvent({ type: 'session.idle', data: {} });
     fake.configs[1].events.onEvent({ type: 'session.tools_updated', data: {} });
-    await new Promise((r) => setTimeout(r, 0));
+    await settleFit();
     expect(over.getCurrentMetadata).not.toHaveBeenCalled();
     expect(over.update).not.toHaveBeenCalled();
     await other.session.close();
