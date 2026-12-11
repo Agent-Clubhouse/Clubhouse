@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   known: new Map<string, { projectPath: string; name: string; parentAgentId?: string; scribe?: true }>(),
   dispatcherName: 'Rosie',
   allowDispatcherSelf: false,
+  chatState: undefined as string | undefined,
+  hookWaiting: new Set<string>(),
 }));
 
 vi.mock('electron', async () => {
@@ -41,11 +43,12 @@ vi.mock('../annex-device-presence', () => ({ devicePresenceOnline: () => undefin
 vi.mock('../annex-devices', () => ({ listDevices: () => [] }));
 vi.mock('../group-project-registry', () => ({ groupProjectRegistry: { getSync: () => null } }));
 vi.mock('../group-project-host', () => ({ groupProjectHost: { isThisMachine: () => true, list: async () => [], post: vi.fn() } }));
-vi.mock('../agent-runtime', () => ({ getAgentRuntime: () => undefined, isAgentStoppingError: () => false }));
+vi.mock('../agent-runtime', () => ({ getAgentRuntime: () => (h.chatState ? { kind: 'chat', getState: () => h.chatState } : undefined), isAgentStoppingError: () => false }));
 vi.mock('../app-event-bus', () => ({
   onAppEvent: (fn: (event: AppEvent) => void) => { h.events.add(fn); return () => { h.events.delete(fn); }; },
   publishAppEvent: vi.fn((event: AppEventInput) => { for (const fn of h.events) fn({ at: Date.now(), ...event } as AppEvent); }),
   setAgentChain: vi.fn(),
+  isHookWaiting: (id: string) => h.hookWaiting.has(id),
 }));
 vi.mock('../app-event-sources', () => ({ knownAgent: (id: string) => h.known.get(id), knownAgents: () => h.known }));
 vi.mock('../clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [] } }));
@@ -180,6 +183,8 @@ beforeEach(async () => {
   h.focused = true;
   h.idle = 0;
   h.sleepSeconds = 0;
+  h.chatState = undefined;
+  h.hookWaiting.clear();
   vi.mocked(powerMonitor.getSystemIdleTime).mockClear();
   vi.mocked(publishAppEvent).mockClear();
   await startActions();
@@ -518,3 +523,33 @@ async function triggerHidden(id: string): Promise<void> {
   await startActions();
   await flush();
 }
+
+describe('whether an agent still waits on you (#5482)', () => {
+  const waits = { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'worker' }, delayMinutes: 5 } as const;
+
+  async function afterDelay(set: () => void) {
+    h.known.set('worker', { projectPath: '/p', name: 'worker' });
+    const action = createAction({ trigger: waits, steps: [{ kind: 'notify', text: 'Still waiting' }] }, { kind: 'user' });
+    publishAppEvent({ type: 'agent.waiting', agentId: 'worker', via: 'chat', reason: 'question' });
+    set();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    return actionHistory(action.id).map((run) => (run as { outcome?: string }).outcome);
+  }
+
+  it.each(['waiting_permission', 'waiting_input'])('reads a chat agent in %s as waiting', async (state) => {
+    expect(await afterDelay(() => { h.chatState = state; })).not.toContain('cancelled');
+  });
+
+  it('reads a chat agent that moved on as not waiting, whatever its hooks last said', async () => {
+    h.hookWaiting.add('worker');
+    expect(await afterDelay(() => { h.chatState = 'running'; })).toEqual(['cancelled']);
+  });
+
+  it('reads a terminal agent from its hooks', async () => {
+    expect(await afterDelay(() => { h.hookWaiting.add('worker'); })).not.toContain('cancelled');
+  });
+
+  it('reads an answered terminal agent as not waiting', async () => {
+    expect(await afterDelay(() => {})).toEqual(['cancelled']);
+  });
+});

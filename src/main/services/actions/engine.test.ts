@@ -60,6 +60,8 @@ interface Setup {
   state?: EngineState;
   agents?: Record<string, { name: string; projectId: string; worktree?: string; quick?: boolean }>;
   running?: Set<string>;
+  /** Agents waiting on the person right now. */
+  waiting?: Set<string>;
   stepImpl?: (step: ActionStep, ctx: StepContext) => Promise<ActionStepResult>;
   refuse?: (step: ActionStep) => string | null;
   refuseSource?: (trigger: Action['trigger']) => string | null;
@@ -87,6 +89,7 @@ function setup(opts: Setup = {}) {
     deviceOnline: (id) => opts.devices?.get(id),
     agentExists: (id) => !!agents[id],
     isRunning: (id) => running.has(id),
+    isWaiting: (id) => opts.waiting?.has(id) ?? false,
     agentName: (id) => agents[id]?.name,
     agentProjectId: (id) => agents[id]?.projectId,
     isQuickAgent: (id) => agents[id]?.quick === true,
@@ -2783,5 +2786,44 @@ describe('remote message targets (local triggers)', () => {
     expect(h.history(action.id)[0].steps[0]).toMatchObject({ remoteDelivery: { state: 'delivered' }, detail: expect.stringContaining('accepted by the remote runtime') });
     current = { ...receipt, state: 'indeterminate', updatedAt: '3' };
     expect(h.history(action.id)[0]).toMatchObject({ outcome: 'failed', steps: [{ remoteDelivery: { state: 'indeterminate' } }] });
+  });
+});
+
+describe('a delayed "waits on you" (#5482)', () => {
+  const trigger = { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 5 } as const;
+  const asked = { type: 'agent.waiting', agentId: 'lead', via: 'chat', reason: 'question' } as const;
+
+  function armed() {
+    const waiting = new Set(['lead']);
+    const h = setup({ waiting });
+    h.engine.start();
+    const action = h.engine.create({ trigger, steps: [notify] }, { kind: 'user' });
+    h.event(asked);
+    return { ...h, action, waiting };
+  }
+
+  it('runs when the agent is still waiting at the end of the delay', async () => {
+    const h = armed();
+    await h.clock.advance(5 * MIN);
+    expect(h.stepCalls).toHaveLength(1);
+  });
+
+  it('does not run when the question was answered during the delay', async () => {
+    const h = armed();
+    await h.clock.advance(MIN);
+    h.waiting.delete('lead');
+    await h.clock.advance(5 * MIN);
+    expect(h.stepCalls).toHaveLength(0);
+    expect(h.history(h.action.id)).toMatchObject([{ outcome: 'cancelled' }]);
+  });
+
+  it.each([false, true])('checks a saved wait again after a restart (still waiting: %s)', async (still) => {
+    const before = armed();
+    before.engine.stop();
+    const after = setup({ start: START + 10 * MIN, actions: before.saved.actions, state: before.saved.state, waiting: new Set(still ? ['lead'] : []) });
+    after.engine.start();
+    await flush();
+    expect(after.stepCalls).toHaveLength(still ? 1 : 0);
+    expect(after.saved.state.waits).toEqual([]);
   });
 });
