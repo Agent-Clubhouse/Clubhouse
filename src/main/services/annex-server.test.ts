@@ -116,6 +116,7 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import { TEST_CONTROLLER, authHeaders, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
 import * as networkChannel from './annex-network-channel';
+import { EVERY_PAIRING, announceEndedPairings } from './pairing-bindings';
 import * as annexControl from './annex-control';
 import { canonical } from '../../shared/canonical';
 import { annexNetworkProfile } from './annex-network-profile';
@@ -10089,6 +10090,17 @@ describe('a saved pairing that ended', () => {
     annexServer.endConnectionsOfEndedPairing(FP, 'a'.repeat(32));
     expect(control.mock.calls).toEqual([[FP, 'in', true]]);
     expect(channel).not.toHaveBeenCalled();
+  });
+
+  it('told every pairing ended without names (Reset Annex, which stopped the server first), treats it as no computer', () => {
+    const control = spy(annexControl, 'closeFor');
+    const channel = spy(networkChannel, 'closeFor');
+    announceEndedPairings([EVERY_PAIRING]);
+    expect(control).not.toHaveBeenCalled();
+    expect(channel).not.toHaveBeenCalled();
+    // A named ending told the same way still reaches it.
+    announceEndedPairings([{ fingerprint: FP, incarnation: 'a'.repeat(32) }]);
+    expect(control).toHaveBeenCalledWith(FP, 'both', true);
   });
 
   it('a row that had no saved pairing gaining one ends nothing that was admitted', () => {
