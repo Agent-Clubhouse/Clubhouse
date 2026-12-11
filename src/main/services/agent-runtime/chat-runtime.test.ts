@@ -2675,6 +2675,7 @@ describe('ChatAgentRuntime stop during start (#2087)', () => {
 
     it('records the level in effect when the provider kept another one (#3885)', async () => {
       // Spawned at ask, so only a level the user chose could lift a later report above it.
+      agentRegistry.register('agent-1', { projectPath: '/repo', orchestrator: 'claude-code', runtime: 'chat' });
       agentRegistry.setLaunchCap('agent-1', { freeAgentMode: false, permissionMode: 'auto' });
       const driver = new FakeChatDriver();
       const { runtime } = makeRuntime(driver);
