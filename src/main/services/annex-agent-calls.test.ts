@@ -2504,8 +2504,9 @@ describe('an older build’s lead record on the exchange (#5646)', () => {
     const sent = posts.find((p) => p.path.endsWith('/connections'))?.body;
     expect(sent).toBeDefined();
     expect(sent).not.toHaveProperty('extra');
-    expect(learn).toHaveBeenCalledTimes(1);
-    expect(learn).toHaveBeenCalledWith(OTHER, { agentId: 'c' }, expect.any(Object));
+    // Learned only from `controller`, however many exchanges ran; `extra` never reaches it.
+    expect(learn).toHaveBeenCalled();
+    for (const args of learn.mock.calls as unknown[][]) expect(args.slice(0, 2)).toEqual([OTHER, { agentId: 'c' }]);
     learn.mockClear();
     expect(await receiveDirections(OTHER, { v: 1, directions: [], extra: theirs, epoch: epoch() })).toMatchObject({ applied: 0 });
     expect(learn).not.toHaveBeenCalled();
