@@ -28,13 +28,26 @@ beforeEach(async () => {
   vi.mocked(fs.readdir).mockImplementation(actual.readdir);
 });
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+/** At most this many fixture writes in flight: the same files, without waiting on each in turn. */
+const PREPARE_IN_FLIGHT = 8;
+/**
+ * The same names and contents as one at a time. A failure stops new writes, every write already
+ * issued settles before this returns or throws, and the first failure is thrown.
+ */
 async function many(directory: string, kind: 'entries' | 'directories') {
   await fs.mkdir(directory, { recursive: true });
   const count = kind === 'entries' ? limits.entries + 20 : limits.directories + 8;
-  for (let i = 0; i < count; i++) {
-    const file = path.join(directory, `not-a-session-${i}`);
-    if (kind === 'entries') await fs.writeFile(file, 'unrelated'); else await fs.mkdir(file);
-  }
+  let next = 0; let failed = false;
+  const worker = async () => {
+    while (!failed && next < count) {
+      const file = path.join(directory, `not-a-session-${next++}`);
+      try { if (kind === 'entries') await fs.writeFile(file, 'unrelated'); else await fs.mkdir(file); }
+      catch (error) { failed = true; throw error; }
+    }
+  };
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(PREPARE_IN_FLIGHT, count) }, worker));
+  const rejected = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (rejected) throw rejected.reason;
 }
 const raw = (cost: number) => JSON.stringify({ type: 'result', total_cost_usd: cost, duration_ms: 0 }) + '\n';
 
