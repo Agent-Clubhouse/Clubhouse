@@ -1475,6 +1475,28 @@ describe('no agent sets Access above its own (D126)', () => {
     expect(r.content[0].text).toMatch(/^You run at Auto, so you can't push a template that sets agents at Full access/);
   });
 
+  it('the level is checked at each write, not only at the preview (#5618)', async () => {
+    await runAt('auto');
+    const t = (await call('save_agent_template', { name: 'Lowered meanwhile', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'ask' } })).json;
+    managedAgent('a', { mcps: [CLUBHOUSE_MCP_PART_ID], templateId: t.id });
+    state.agents.get('a')!.orchestration = { connectToDispatcher: true };
+    const args = { id: t.id, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'auto' }, agents: ['a'] };
+    const first = await call('push_agent_template', args);
+    const { agentRegistry } = await import('../../agent-registry');
+    // The caller's own level drops after the call's first check, before anything is written.
+    const service = managedAgents();
+    const real = service.pushChangesFor.bind(service);
+    vi.spyOn(service, 'pushChangesFor').mockImplementationOnce(async (...input) => {
+      agentRegistry.reportLaunchAccess('dispatcher', { freeAgentMode: false, access: 'plan' });
+      return real(...input);
+    });
+    const pushed = await call('push_agent_template', { ...args, confirm: first.json.confirm });
+    expect(pushed.isError).toBe(true);
+    expect(pushed.content[0].text).toMatch(/^You run at Plan, so you can't push settings for a at Auto/);
+    expect(state.agents.get('a')!.access).toBeUndefined();
+    expect((await service.getTemplate(t.id)).settings.access).toBe('ask');
+  });
+
   it('a push that drops the level sends agents to the Default access, which is checked too', async () => {
     await runAt('auto');
     const t = (await call('save_agent_template', { name: 'Planned', blocks: [], mcps: [CLUBHOUSE_MCP_PART_ID], settings: { access: 'plan' } })).json;

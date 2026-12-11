@@ -290,6 +290,9 @@ type PinnedWriteTarget = { project: Project; config: DurableAgentConfig };
 
 /** Check the resulting consumer, rather than the template's potentially lower Access. */
 function checkConsumerExecutionPolicy(callerId: string, agent: DurableAgentConfig, settings: ManagedTemplateSettings, projectPath: string): void {
+  // The level this write itself sets, which a retry can do when the edit leaves Access alone (D126).
+  const above = accessCeilingRefusal(callerId, settings.access, `push settings for ${agent.name}`);
+  if (above) throw new ArgError(above);
   if (settings.sandbox === undefined && settings.approvalPolicy === undefined) return;
   validateStoredExecutionPolicy(agent);
   const after = { ...agent, ...(settings.access && { access: settings.access }) };

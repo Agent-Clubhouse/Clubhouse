@@ -38,7 +38,7 @@ async function expectCode(p: Promise<unknown>, code: string) {
   await p.catch((err) => expect((err as ManagedError).code).toBe(code));
 }
 
-function serviceAt(dir: string): ManagedAgentsService {
+function serviceAt(dir: string, reads: Partial<Pick<import('./service').ManagedAgentsDeps, 'listProjectsChecked' | 'listAgentsChecked'>> = {}): ManagedAgentsService {
   return createManagedAgentsService({
     catalog: createAssetCatalogStore({ dir: path.join(dir, 'catalog') }),
     state: createManagedStateStore(path.join(dir, 'managed')),
@@ -53,6 +53,7 @@ function serviceAt(dir: string): ManagedAgentsService {
       if (setup) a.managed = setup; else delete a.managed;
     },
     isRunning: (id) => running.has(id),
+    ...reads,
   });
 }
 
@@ -783,6 +784,35 @@ describe('what a push did not leave on an agent can be pushed again (#4434)', ()
     } finally {
       await updateAgentGrantChanges('a', () => undefined);
     }
+  });
+
+  it('forgets agents that are gone at the next push, and only on a list it could read (#5618)', async () => {
+    const t = await modelTemplate('stays', 'deleted', 'disposed', 'moved', 'plain');
+    const next = { setup: empty, settings: { model: 'sonnet' } };
+    await user(() => service.pushTemplate(t.id, next, [], { deferred: [...['stays', 'deleted', 'disposed', 'moved', 'plain'].map(at), { projectPath: '/removed', agentId: 'stays' }] }));
+    const kept = async () => ((await createManagedStateStore(path.join(root, 'managed')).read()).unapplied?.[t.id] ?? []).map((m) => `${m.projectPath} ${m.agentId}`);
+    const everyone = await kept();
+    expect(everyone).toHaveLength(6);
+    agents.delete('deleted');
+    agents.get('disposed')!.disposedAt = '2026-01-01T00:00:00.000Z';
+    agents.get('moved')!.managed!.templateId = 'template-other';
+    delete agents.get('plain')!.managed;
+
+    // The project list can't be read: nothing is known to be gone.
+    const noRegistry = serviceAt(root, { listProjectsChecked: async () => ({ projects: [], readable: false }) });
+    await noRegistry.ensureBuiltins();
+    await user(() => noRegistry.pushTemplate(t.id, next, []));
+    expect(await kept()).toEqual(everyone);
+    // Nor can the project's agents: only the removed project's entry goes.
+    const listAgentsChecked = vi.fn(async (_projectPath: string, _options?: { strict?: boolean }) => ({ agents: [], readable: false }));
+    const noAgents = serviceAt(root, { listAgentsChecked });
+    await noAgents.ensureBuiltins();
+    await user(() => noAgents.pushTemplate(t.id, next, []));
+    expect(await kept()).toEqual(everyone.filter((x) => x !== '/removed stays'));
+    expect(listAgentsChecked).toHaveBeenCalledWith('/p', { strict: true });
+    // An agent's push drops what no one can be given, whoever recorded it.
+    await asDispatcher(() => service.pushTemplate(t.id, next, []));
+    expect(await kept()).toEqual(['/p stays']);
   });
 });
 

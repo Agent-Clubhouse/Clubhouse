@@ -121,9 +121,9 @@ export interface ManagedAgentsDeps {
   /** Called after an agent stops being managed, to remove what Clubhouse added to its folder for itself. Never throws. */
   onUnmanaged?(projectPath: string, agent: DurableAgentConfig): Promise<void>;
   /** Like listProjects, saying whether the list could be read. Retired built-ins are removed only when it could (D99). */
-  listProjectsChecked?(): Promise<{ projects: Array<{ path: string; name: string }>; readable: boolean }>;
-  /** Like listAgents, saying whether the project's agents could be read (D99). */
-  listAgentsChecked?(projectPath: string): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean }>;
+  listProjectsChecked?(options?: { strict?: boolean }): Promise<{ projects: Array<{ path: string; name: string }>; readable: boolean }>;
+  /** Like listAgents, saying whether the project's agents could be read (D99). `strict` takes only the complete saved file. */
+  listAgentsChecked?(projectPath: string, options?: { strict?: boolean }): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean }>;
   /** Set an agent's own helper template, when a retired built-in template it names becomes a copy (D99). */
   setHelperTemplate?(projectPath: string, agentId: string, templateId: string): Promise<void>;
   /**
@@ -426,6 +426,35 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
     const missed = ((await state.read()).unapplied?.[id] ?? []).filter((m) => !byAgent || m.byAgent);
     const edit = { current, next, diff, changes, nameOf, label };
     return { changes, byAgent, forAgent: (agent: DurableAgentConfig, projectPath: string) => planAgentPush(edit, missed, agent, projectPath) };
+  }
+
+  /**
+   * Agents with something kept to retry that are no longer made from this
+   * template: deleted, disposed, moved to another one, or their project removed
+   * (#5618). A list that can't be read whole keeps what it might hold.
+   */
+  async function goneConsumers(id: string): Promise<PushedAgent[]> {
+    const gone: PushedAgent[] = [];
+    try {
+      const kept = (await state.read()).unapplied?.[id];
+      if (!kept || !deps.listProjectsChecked || !deps.listAgentsChecked) return gone;
+      const registered = await deps.listProjectsChecked({ strict: true });
+      if (!registered.readable) return gone;
+      const reads = new Map<string, { agents: readonly DurableAgentConfig[]; readable: boolean }>();
+      for (const { projectPath, agentId } of kept) {
+        if (registered.projects.some((p) => p.path === projectPath)) {
+          const read = reads.get(projectPath) ?? await deps.listAgentsChecked(projectPath, { strict: true });
+          reads.set(projectPath, read);
+          if (!read.readable || read.agents.some((a) => a.id === agentId && !a.disposedAt && a.managed?.templateId === id)) continue;
+        }
+        gone.push({ projectPath, agentId });
+      }
+    } catch (err) {
+      // telemetry-exempt: logged; nothing is dropped, and a later push looks again.
+      appLog('core:managed', 'warn', 'Could not tell which template push retries are for agents that are gone', { meta: { templateId: id, error: err instanceof Error ? err.message : String(err) } });
+      return [];
+    }
+    return gone;
   }
 
   async function allTemplates(): Promise<ManagedTemplate[]> {
@@ -1411,12 +1440,15 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       // A built-in is never saved over, so pushing it again still has the whole edit.
       if (!BUILTIN_TEMPLATES.has(id)) {
         const actor = actorOf();
+        const gone = await goneConsumers(id);
         await state.update((s) => {
           opts?.checkTemplateWrite?.();
           const t = s.templates[id];
           if (!t) return;
           const { updatedBy: _was, ...rest } = t;
           s.templates[id] = { ...rest, setup: { ...next.setup }, settings: templateSettingsToKeep(next.settings), updatedAt: new Date().toISOString(), ...(actor && { updatedBy: actor }) };
+          // Whoever pushes: there is no agent left for these to be applied to.
+          replaceMissed(s, id, gone, false);
           replaceMissed(s, id, reached, plan.byAgent, unapplied);
         }, opts?.templatePrecondition);
       }
