@@ -228,10 +228,15 @@ Lead, which let a person choose one computer's Dispatcher for the whole network
 (#3351-#3353), is retired. Every computer runs its own Dispatcher and keeps its
 own chat.
 
-- **Saved state.** At startup `retired-dispatcher-lead.ts` removes
+- **Saved state.** At startup `retired-dispatcher-lead.ts` copies
   `dispatcher-lead.json`, `dispatcher-lead-outbox.json` and the settings store's
-  `.unreadable` and temp copies beside them, without reading them. Absent files
-  do nothing, so later starts do nothing.
+  `.unreadable` and temp copies beside them into a new folder under
+  `retired-recovery/` in the app data folder, byte for byte and without
+  parsing them. Each start that finds them gets its own folder, and nothing
+  there is overwritten or removed. The originals are removed only after every
+  copy reads back the same; otherwise all of them stay and the app log records
+  one fixed failure kind. Symlinks and folders with these names are left alone.
+  Nothing is resent from the copies. Later starts with no originals do nothing.
 - **Older computers.** The connection exchange no longer sends `extra`, and an
   older computer's `extra.lead` is ignored and never stored. News an older
   follower sends (a `send_message` with a `news` field) is refused with

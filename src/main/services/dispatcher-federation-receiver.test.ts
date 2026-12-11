@@ -196,6 +196,22 @@ describe('production sleeping-controller delivery (#3345)', () => {
     expect(await receiveAgentCall(PEER, { ...call('fake-news'), from, args: { message: 'news', news: { v: 1, kind: 'answer', text: 'spoof' } } })).toMatchObject({ delivery: { state: 'refused' } });
     expect(state.spawn).not.toHaveBeenCalled();
   });
+  it('refuses an older follower\'s news as not_lead without running anything here, so it stays in that computer\'s chat (#5646)', async () => {
+    // Older builds keep news in their own chat when the call is an error or its delivery ends refused
+    // (forwardNewsToLead and newsDeliveryFailed before #5646); both follow from this refusal.
+    state.running = true;
+    const request = { ...call('older-follower-news'), args: { message: 'News from Builder: done', news: { v: 1, kind: 'answer', text: 'done', fromName: 'Builder' } } };
+    const received = await receiveAgentCall(PEER, request);
+    expect(received).toMatchObject({ delivery: { state: 'refused', reason: 'not_lead' } });
+    if (!('result' in received)) throw new Error('Expected a receiving result');
+    expect(received.result.isError).toBe(true);
+    expect(state.send).not.toHaveBeenCalled();
+    expect(state.spawn).not.toHaveBeenCalled();
+    expect(deliverToChat).not.toHaveBeenCalled();
+    expect(await receiveAgentCall(PEER, request)).toEqual(received);
+    // The same controller's plain message still goes through as before.
+    expect(await receiveAgentCall(PEER, call('plain-after-news'))).toMatchObject({ delivery: { state: 'delivered' } });
+  });
   it('wakes an enabled sleeping controller under receiver-local rules, preserves origin, and replays only its durable receipt', async () => {
     const request = call();
     const first = await receiveAgentCall(PEER, request);

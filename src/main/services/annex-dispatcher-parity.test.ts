@@ -448,6 +448,19 @@ describe('annex-dispatcher-parity host: retired Lead routes (#5646)', () => {
     expect(await host.queueForLeadForRemote({ text: 'hello' }, () => true)).toMatchObject({ status: 409, body: { error: 'not_following_lead' } });
   });
 
+  it('refuses queuing for a lead with 409 and no receipt, so the sender keeps its message (#5646)', async () => {
+    const deps = makeDeps();
+    const host = createAnnexDispatcherParityHost(deps);
+    // Older senders keep the draft unless a 200 with a queued id comes back; this reply has neither and nothing is stored.
+    const first = await host.queueForLeadForRemote({ text: 'Synthetic draft' }, () => true);
+    expect(first.status).toBe(409);
+    expect(first.body).not.toHaveProperty('id');
+    expect(first.body).toMatchObject({ error: 'not_following_lead' });
+    expect(JSON.stringify(first.body)).not.toContain('Synthetic draft');
+    for (const dep of Object.values(deps)) if (vi.isMockFunction(dep)) expect(dep).not.toHaveBeenCalled();
+    expect(await host.queueForLeadForRemote({ text: 'Synthetic draft' }, () => true)).toEqual(first);
+  });
+
   it('keeps input checks and refuses after authorization drops', async () => {
     const host = createAnnexDispatcherParityHost(makeDeps());
     expect((await host.setLeadForRemote({ machine: 'a@b' }, () => true)).status).toBe(400);
