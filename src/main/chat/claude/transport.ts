@@ -92,7 +92,8 @@ export interface ClaudeTransport {
   /** Answer a `permission_request`. Permissions are never answered without this call. */
   respondToPermission(requestId: string, decision: ClaudePermissionDecision): void;
   interrupt(): Promise<void>;
-  setPermissionMode(mode: ClaudePermissionMode): Promise<void>;
+  /** Resolves with the mode the CLI says is now in effect, which can differ; nothing when it names none. */
+  setPermissionMode(mode: ClaudePermissionMode): Promise<string | void>;
   /** Omit to restore the default model. */
   setModel(model?: string): Promise<void>;
   /** Change reasoning effort live (the flag-settings layer, as `--effort` sets it); null returns to the model's default. */
@@ -198,7 +199,7 @@ export abstract class ClaudeTransportBase implements ClaudeTransport {
   abstract start(): Promise<void>;
   abstract send(input: ClaudeUserInput): void;
   abstract interrupt(): Promise<void>;
-  abstract setPermissionMode(mode: ClaudePermissionMode): Promise<void>;
+  abstract setPermissionMode(mode: ClaudePermissionMode): Promise<string | void>;
   abstract setModel(model?: string): Promise<void>;
   abstract setEffort(effort: ClaudeEffort | null): Promise<void>;
   abstract appliedSettings(): Promise<ClaudeAppliedSettings>;

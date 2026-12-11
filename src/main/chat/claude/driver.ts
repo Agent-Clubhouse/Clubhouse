@@ -573,6 +573,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   /** The transport reported its session ended; set before the driver closes its own turn and requests. */
   private transportEnded = false;
   private level: PermissionLevel;
+  /** Permission mode requests made, and the newest one answered (#3885). */
+  private levelRequests = 0;
+  private levelAnswered = 0;
   private model: string | undefined;
   private effort: string | undefined;
   /**
@@ -901,12 +904,29 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.push({ type: 'question_resolved', data: { requestId, answers } }, true);
   }
 
-  async setLevel(level: PermissionLevel): Promise<void> {
+  async setLevel(level: PermissionLevel): Promise<PermissionLevel | void> {
     if (!this.capabilities.liveLevels.includes(level)) {
       throw new Error(`Claude can't switch to ${level} without restarting the session`);
     }
-    await this.transport.setPermissionMode(claudeModeFromLevel(level));
-    this.changeLevel(level, claudeModeFromLevel(level));
+    const request = ++this.levelRequests;
+    const asked = claudeModeFromLevel(level);
+    const reported = await this.transport.setPermissionMode(asked);
+    // An older request answered after a newer one says nothing about now.
+    if (request < this.levelAnswered) return this.level;
+    this.levelAnswered = request;
+    // No mode named: show what was asked for, with no native mode to vouch for it.
+    if (!reported) {
+      this.changeLevel(level);
+      return;
+    }
+    const inEffect = reported === asked ? level : levelFromClaudeMode(reported);
+    this.changeLevel(inEffect, reported);
+    if (inEffect === level) return;
+    this.push({
+      type: 'notice',
+      data: { level: 'info', code: 'level_not_applied', message: `Claude didn't switch to ${PERMISSION_LEVEL_LABELS[level]}. It's in ${PERMISSION_LEVEL_LABELS[inEffect]}.` },
+    });
+    return inEffect;
   }
 
   async setModel(modelId: string, effort?: string | null): Promise<void> {
@@ -1051,10 +1071,10 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.push({ type: 'turn_started', data: { trigger } }, true);
   }
 
-  private changeLevel(level: PermissionLevel, nativeMode: string): void {
+  private changeLevel(level: PermissionLevel, nativeMode?: string): void {
     if (level === this.level) return;
     this.level = level;
-    this.push({ type: 'mode_changed', data: { level, nativeMode } });
+    this.push({ type: 'mode_changed', data: { level, ...(nativeMode && { nativeMode }) } });
   }
 
   private async drain(): Promise<void> {
