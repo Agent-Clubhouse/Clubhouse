@@ -1,30 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { HostAvailability, HostAvailabilityTarget, HostAvailabilityChange } from '../../../shared/host-availability';
-import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
-import { SettingsField, SettingsSection, settingsInput } from './SettingsLayout';
-
-export function RemoteHostAvailabilityPanel() {
-  const satellites = useAnnexClientStore(s => s.satellites);
-  const [selection, select] = useState(''), [busy, setBusy] = useState(false);
-  const fingerprint = selection.startsWith('remote:') ? selection.slice(7) : undefined;
-  const peer = satellites.find(s => s.fingerprint === fingerprint);
-  const target = useMemo<HostAvailabilityTarget | null>(() => selection === 'local' ? { kind: 'local' }
-    : fingerprint ? { kind: 'remote', fingerprint } : null, [selection, fingerprint]);
-  const lifetime = selection === 'local' ? 'local' : JSON.stringify([peer?.id, peer?.state, peer?.connectionGeneration, peer?.needsPairing]);
-  return <SettingsSection title="Host availability">
-    <SettingsField label="Computer">
-      <select aria-label="Computer for host availability" className={settingsInput} value={selection} disabled={busy} onChange={event => select(event.target.value)}>
-        <option value="">Choose a computer</option><option value="local">This computer</option>
-        {satellites.map(s => <option key={s.fingerprint} value={'remote:' + s.fingerprint}>{s.alias} ({s.fingerprint.slice(-8)})</option>)}
-      </select>
-    </SettingsField>
-    {target && (target.kind === 'local' || peer?.state === 'connected' && !peer.needsPairing) && <SelectedAvailability
-      key={selection + ':' + lifetime} target={target} name={target.kind === 'local' ? 'This computer' : peer?.alias || 'Selected computer'} onBusy={setBusy} />}
-    {target?.kind === 'remote' && (!peer || peer.state !== 'connected' || peer.needsPairing) && <p role="status">Reconnect and pair the selected computer to read its availability.</p>}
-  </SettingsSection>;
-}
+import { SettingsField } from './SettingsLayout';
 
 export function SelectedAvailability({ target, name, onBusy = () => {} }: { target: HostAvailabilityTarget; name: string; onBusy?(busy: boolean): void }) {
   const [view, setView] = useState<HostAvailability | null>(null);

@@ -28,7 +28,7 @@ export interface RemoteAppSettingsController {
 
 /**
  * Shared state hook for reading and patching /api/v1/app/settings on a paired computer.
- * Preserves the exact non-retry readback invariant of RemoteAppSettingsPanel.
+ * Preserves the exact non-retry readback invariant of the former paired-computer settings panel.
  */
 export function useRemoteAppSettings(fingerprint: string, hostName: string, connected: boolean, generation = 0): RemoteAppSettingsController {
   const [settings, setSettings] = useState<RemoteAppSettings | null>(null);
