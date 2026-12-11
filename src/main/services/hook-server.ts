@@ -242,6 +242,10 @@ function handlePermissionRequest(
       decision: permissionDecision,
     });
 
+    // The run that asked has ended (or been replaced) while the request was held.
+    // A hook event now would read as the agent being awake again (#4448).
+    if (agentRegistry.get(agentId) !== registration) return;
+
     // Remove the hook card for every settlement.
     const terminalPrompt = handedToCli
       ? terminalPromptState.hookTimedOut(agentId).terminalPrompt : terminalPromptState.get(agentId)?.terminalPrompt;

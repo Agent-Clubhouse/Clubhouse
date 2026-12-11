@@ -21,13 +21,13 @@ const state = vi.hoisted(() => ({
   dispatcherListeners: new Set<() => void>(),
   unsubscribed: vi.fn(),
   bindings: [] as Array<{ targetKind: 'agent'; targetId: string; enabledTools: string[]; disabledTools: string[] }>,
-  send: vi.fn(async (_text: string, _options?: unknown) => ({})), create: vi.fn(), extraAgent: undefined as { id: string; name: string } | undefined, participant: (_id: string): boolean => false, post: vi.fn(),
+  send: vi.fn(async (_text: string, _options?: unknown) => ({})), create: vi.fn(), runWorker: vi.fn(), extraAgent: undefined as { id: string; name: string } | undefined, participant: (_id: string): boolean => false, post: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: (_area: string, work: () => Promise<void>) => work() } }));
 // These cases own lifecycle admission; real transfer/apply is exercised by the worker/fixture-repo tests.
 vi.mock('./handoff-worker', async (original) => ({ ...await original<typeof import('./handoff-worker')>(),
-  HandoffWorker: class { async run() {} async flush() {} stop() {} },
+  HandoffWorker: class { async run(id: string) { state.runWorker(id); } async flush() {} stop() {} },
 }));
 vi.mock('./handoff-transfer-transport', () => ({ readHandoffTransferManifest: async () => {
   if (!state.manifestAvailable) throw new Error('/private/snapshot');
@@ -365,6 +365,74 @@ it('retains query access after revocation and delivers each notice once across h
   expect(handoffHost().coordinator.service.get(record.id, localHandoffAgent('receiver')).id).toBe(record.id);
   await expect(handoffHost().coordinator.respond(record.id, localHandoffAgent('receiver'), true)).rejects.toThrow('not authorized');
   expect(state.send).toHaveBeenCalledTimes(1);
+});
+
+describe('a handoff notice that was not sent is sent later (#4429)', () => {
+  const claims = (): Array<{ state: string }> => JSON.parse(fs.readFileSync(path.join(state.dir, 'handoff-commands.json'), 'utf8')).notices;
+  /** One start-up sweep; stopping waits for it to finish. */
+  async function sweepOnce() { startHandoffs(); await handoffHost().ready; await stopHandoffs(); }
+
+  it('retries a failed send on a later sweep, then never repeats it', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    try {
+      state.send.mockRejectedValueOnce(new Error('runtime closing'));
+      startHandoffs();
+      await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+      expect(state.send).toHaveBeenCalledTimes(1);
+      await vi.waitFor(async () => { await vi.advanceTimersByTimeAsync(30_000); expect(state.send).toHaveBeenCalledTimes(2); });
+      await vi.waitFor(() => expect(claims()).toEqual([expect.objectContaining({ state: 'delivered' })]));
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await stopHandoffs();
+      expect(state.send).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('sends a notice that was claimed just before the app quit', async () => {
+    state.running = false;
+    const record = await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+    expect(await handoffHost().commands.claimNotice(`${record.id}:receiver`, record.version)).toBe(true);
+    await stopHandoffs();
+    state.running = true;
+    startHandoffs();
+    await vi.waitFor(() => expect(state.send).toHaveBeenCalledTimes(1));
+    expect(state.send.mock.calls[0][0]).toContain(record.id);
+  });
+
+  it('sends the other notices when one send fails', async () => {
+    state.running = false;
+    await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+    await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+    await stopHandoffs();
+    state.running = true;
+    state.send.mockRejectedValueOnce(new Error('runtime closing'));
+    await sweepOnce();
+    expect(state.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('claims nothing when a lookup fails, and still sends the other notices', async () => {
+    state.running = false;
+    state.extraAgent = { id: 'departed', name: 'Departed' };
+    const first = await handoffHost().coordinator.offer(offer(), localHandoffAgent('departed'));
+    const second = await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+    await stopHandoffs();
+    state.running = true;
+    state.extraAgent = undefined;
+    await sweepOnce();
+    expect(state.send).toHaveBeenCalledTimes(1);
+    expect(state.send.mock.calls[0][0]).toContain(second.id);
+    expect(claims()).toHaveLength(1);
+    state.extraAgent = { id: 'departed', name: 'Departed' };
+    await sweepOnce();
+    expect(state.send).toHaveBeenCalledTimes(2);
+    expect(state.send.mock.calls[1][0]).toContain(first.id);
+  });
+
+  it('starts the receiving worker even when the accepted notice cannot be sent', async () => {
+    const record = await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+    state.send.mockRejectedValueOnce(new Error('runtime closing'));
+    await handoffHost().coordinator.respond(record.id, localHandoffAgent('receiver'), true);
+    expect(state.runWorker).toHaveBeenCalledWith(record.id);
+  });
 });
 
 it('blocks new incoming work while disabled but still synchronizes retained decisions and cancellation', async () => {
@@ -727,4 +795,16 @@ it('review: a cold source manifest request does not recover an unrelated incomin
   if (transferRecovery?.type === 'return') await transferRecovery.value;
   expect(recovery).toHaveBeenCalledOnce();
   recovery.mockRestore();
+});
+
+it('admits a new offer when 512 old finished records were never acknowledged (#4430)', async () => {
+  const from = localHandoffAgent('sender'), to = { machine: state.peer, agentId: 'remote-receiver' };
+  const at = Date.now() - 31 * 24 * 60 * 60_000;
+  const records = Array.from({ length: 512 }, () => parseHandoff({ ...offer(), to, schemaVersion: 1, id: randomUUID(), from, createdAt: at, updatedAt: at, version: 2,
+    state: 'declined', history: [{ operationId: randomUUID(), at, by: { kind: 'agent', address: from }, state: 'offered' },
+      { operationId: randomUUID(), at, by: { kind: 'agent', address: to }, state: 'declined' }] }));
+  fs.writeFileSync(path.join(state.dir, 'handoffs.json'), JSON.stringify({ schemaVersion: 1, records }));
+  expect(handoffHost().store.list()).toHaveLength(512);
+  expect((await handoffHost().coordinator.offer(offer(), from)).state).toBe('offered');
+  expect(handoffHost().store.list()).toHaveLength(1);
 });

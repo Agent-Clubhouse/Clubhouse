@@ -811,6 +811,46 @@ describe('hook-server', () => {
       );
     });
 
+    // #4448: the agent can be stopped while its permission is still held. The
+    // release then settles after the exit, and a hook event would read as a wake.
+    it.each([
+      ['its registration was removed', () => realRegistry.untrack('agent-1')],
+      ['it was started again', () => realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' })],
+    ])('settles the prompt but sends no hook event once %s', async (_why, change) => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      let release!: (value: string) => void;
+      mockCreatePermission.mockReturnValue({
+        requestId: 'req-gone',
+        decision: new Promise<string>((resolve) => { release = resolve; }),
+      });
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })),
+        toolVerb: vi.fn(() => 'Running command'),
+      });
+      try {
+        const response = postToServerWithBody(port, '/hook/agent-1', {
+          hook_event_name: 'PermissionRequest',
+        }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+        await vi.waitFor(() => expect(mockCreatePermission).toHaveBeenCalled(), { interval: 1 });
+        mockSend.mockClear();
+        mockEmitHookEvent.mockClear();
+
+        change();
+        release('timeout');
+        expect(JSON.parse((await response).body).hookSpecificOutput.permissionDecision).toBe('ask');
+
+        expect(mockSend).toHaveBeenCalledWith(
+          'agent:permission-settled',
+          'agent-1',
+          { requestId: 'req-gone', agentId: 'agent-1', decision: 'ask' },
+        );
+        expect(mockSend).not.toHaveBeenCalledWith('agent:hook-event', expect.anything(), expect.anything());
+        expect(mockEmitHookEvent).not.toHaveBeenCalled();
+      } finally {
+        realRegistry.untrack('agent-1');
+      }
+    });
+
     it('broadcasts permission_resolved after allow decision', async () => {
       mockCreatePermission.mockReturnValue({
         requestId: 'req-resolved-allow',

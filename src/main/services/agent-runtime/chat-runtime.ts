@@ -1851,6 +1851,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     // false; isSwappingSession() keeps the agent counted as a chat agent, so a
     // view asking "which runtime?" mid-clear doesn't get "terminal" (#2218).
     this.swapping = true;
+    let oldClosed = false;
     try {
       this.settleAllPermissions();
       this.answeredHere.clear();
@@ -1869,6 +1870,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.inFlightTools.clear();
       this.toolCallTurns.clear();
       if (old) await old.close();
+      oldClosed = true;
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // Finish queued writes under the old id before starting its replacement.
@@ -1887,6 +1889,16 @@ export class ChatAgentRuntime implements AgentRuntime {
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       await this.openSession(undefined, check);
+    } catch (err) {
+      // The old session is closed and the clear failed: end, so the agent sleeps with a reason (#4414).
+      // A stop in flight ends the runtime itself, and a later clear owns its own replacement.
+      if (oldClosed && !this.ended && !this.stopping && this.contextReplacement === replacement) {
+        const unread = this.session; // opened, but failed before the runtime read it
+        this.session = undefined;
+        await unread?.close().catch((): void => undefined);
+        await this.end('error', 1, err instanceof Error ? err.message : String(err));
+      }
+      throw err;
     } finally {
       this.swapping = false;
     }

@@ -1,10 +1,10 @@
 // Written by scripts/generate-codex-app-server-types.mjs. Do not edit by hand.
 
 /** Codex CLI version the vendored app-server bindings in ./generated came from. */
-export const CODEX_APP_SERVER_SCHEMA_VERSION = '0.172.0';
+export const CODEX_APP_SERVER_SCHEMA_VERSION = '0.174.0';
 
 /** Command that produced ./generated (stable surface; no --experimental). */
-export const CODEX_APP_SERVER_GENERATE_COMMAND = 'npx -y @openai/codex@0.172.0 app-server generate-ts --out <dir>';
+export const CODEX_APP_SERVER_GENERATE_COMMAND = 'npx -y @openai/codex@0.174.0 app-server generate-ts --out <dir>';
 
 /** Runtime list of `ServerNotification` methods (the generated bindings are type-only). */
 export const CODEX_SERVER_NOTIFICATION_METHODS = [

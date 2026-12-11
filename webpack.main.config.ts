@@ -1,3 +1,4 @@
+import { createAsciiOptimization } from './webpack.optimization';
 import type { Configuration } from 'webpack';
 import CopyWebpackPlugin from 'copy-webpack-plugin';
 import { DefinePlugin } from 'webpack';
@@ -9,6 +10,7 @@ import { resolveBuildSha } from './scripts/build-sha';
 import { createBundleFactsPlugins } from './scripts/main-bundle-facts';
 
 export const mainConfig: Configuration = {
+  optimization: createAsciiOptimization(),
   entry: './src/main/index.ts',
   module: {
     rules,
