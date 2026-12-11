@@ -128,6 +128,8 @@ export interface EngineFacts {
   agentName(agentId: string): string | undefined;
   /** An agent's project, including quick agents. */
   agentProjectId(agentId: string): string | undefined;
+  /** The agents known in a project, for starting countdowns on a state that already holds (#5504). */
+  agentsInProject?(projectId: string): string[];
   isQuickAgent?(agentId: string): boolean;
   projectName(projectId: string): string | undefined;
   projectIdForPath(projectPath: string): string | undefined;
@@ -335,6 +337,8 @@ export class ActionsEngine {
   private running = new Map<string, QueuedRun[]>();
   /** When each agent last started a turn, for the idle re-check. */
   private lastTurnStart = new Map<string, number>();
+  /** When each agent's last turn ended in this session: with lastTurnStart, whether it is idle now (#5504). */
+  private lastTurnEnd = new Map<string, number>();
   /** Live-only fixed windows. Ordinary events are never replayed after relaunch. */
   private turnBatches = new Map<string, EventBatch>();
   private idleVersions = new Map<string, number>();
@@ -672,6 +676,7 @@ export class ActionsEngine {
     this.actions.set(action.id, action);
     if (action.enabled && action.trigger.kind === 'schedule') this.armSchedule(action);
     this.armBoardIdle(action);
+    this.armHeldState(action);
     this.persist();
     return action;
   }
@@ -800,6 +805,7 @@ export class ActionsEngine {
       this.armSchedule(next);
     }
     this.armBoardIdle(next);
+    if (enabled && !current.enabled) this.armHeldState(next);
     this.persist();
     return next;
   }
@@ -1053,6 +1059,7 @@ export class ActionsEngine {
   /** Feed an app event in. Returns nothing; runs start asynchronously. */
   handleEvent(event: AppEvent): void {
     if (!this.started) return;
+    if (event.type === 'turn.ended') this.lastTurnEnd.set(event.agentId, event.at);
     if (event.type === 'turn.started') {
       this.lastTurnStart.set(event.agentId, event.at);
       // A new turn cancels an idle wait quietly; the next turn end starts it again.
@@ -1406,6 +1413,45 @@ export class ActionsEngine {
     }
     this.observe(action, { type: 'wait', what: 'fired', ...(action.trigger.kind === 'event' && { event: action.trigger.event }) });
     this.fire(action, trigger, wait.chain);
+  }
+
+  /**
+   * A delayed Action watching an agent state that already holds starts its countdown when it is
+   * created or turned on, as if the state had just been reported (#5504). It goes through onMatch,
+   * so the same rights, lifetime and time checks apply. Not at app start: nothing records whether a
+   * countdown already ran for the current stretch, so arming then could run twice for one stretch.
+   * Only agent and project sources: any-agent sources group instead of waiting, and device presence
+   * details aren't known here.
+   */
+  private armHeldState(action: Action): void {
+    const trigger = action.trigger;
+    if (!action.enabled || trigger.kind !== 'event' || trigger.coalesceSeconds !== undefined) return;
+    if (!(trigger.delaySeconds || trigger.delayMinutes)) return;
+    const f = this.deps.facts;
+    const agentIds = trigger.source.kind === 'agent' ? [trigger.source.agentId]
+      : trigger.source.kind === 'project' ? f.agentsInProject?.(trigger.source.projectId) ?? [] : [];
+    for (const agentId of agentIds) {
+      if (!f.agentExists(agentId) || !this.agentStateHoldsNow(trigger.event, agentId)) continue;
+      this.onMatch(action, trigger, { kind: trigger.event, agentId, projectId: f.agentProjectId(agentId), subject: this.agentSubject(agentId) }, []);
+    }
+  }
+
+  /** Whether an agent is in the state an event kind reports, right now. False when it can't be told. */
+  private agentStateHoldsNow(kind: ActionEventKind, agentId: string): boolean {
+    const f = this.deps.facts;
+    switch (kind) {
+      case 'agent.slept': return !f.isRunning(agentId);
+      case 'agent.woke': return f.isRunning(agentId);
+      case 'agent.waiting': return f.isWaiting?.(agentId) === true;
+      case 'agent.idle': {
+        // #5506's idle: running, or asleep only because it went idle. And only if a turn ended in this
+        // session after the last one started, so an agent asleep since launch arms after its next turn.
+        const ended = this.lastTurnEnd.get(agentId);
+        return (f.isRunning(agentId) || f.sleepReason?.(agentId) === 'idle')
+          && ended !== undefined && ended >= (this.lastTurnStart.get(agentId) ?? 0);
+      }
+      default: return false;
+    }
   }
 
   private armBoardIdle(action: Action): void {

@@ -148,6 +148,7 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
     const a = knownAgent(id);
     return a ? projectIdForPath(a.projectPath) : undefined;
   },
+  agentsInProject: (projectId) => [...knownAgents().keys()].filter((id) => facts.agentProjectId(id) === projectId),
   projectName: (id) => {
     const p = projectById(id);
     return p ? projectLabel(p) : undefined;

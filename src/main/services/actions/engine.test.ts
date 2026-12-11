@@ -2576,7 +2576,8 @@ describe('observations (for telemetry)', () => {
   });
 
   it('reports a delayed event trigger, its wait and its cancellation with the event kind', async () => {
-    const { engine, event, clock, hooks, running } = setup();
+    // Running when created, so no countdown starts until the sleep is reported (#5504).
+    const { engine, event, clock, hooks, running } = setup({ running: new Set(['lead']) });
     engine.start();
     const a = engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
     event({ type: 'agent.asleep', agentId: 'lead' });
@@ -2816,6 +2817,96 @@ describe('remote message targets (local triggers)', () => {
     expect(h.history(action.id)[0].steps[0]).toMatchObject({ remoteDelivery: { state: 'delivered' }, detail: expect.stringContaining('accepted by the remote runtime') });
     current = { ...receipt, state: 'indeterminate', updatedAt: '3' };
     expect(h.history(action.id)[0]).toMatchObject({ outcome: 'failed', steps: [{ remoteDelivery: { state: 'indeterminate' } }] });
+  });
+});
+
+describe('a delayed Action on a state that already holds starts its countdown (#5504)', () => {
+  const waits = { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 5 } as const;
+  const inProject = { agentsInProject: (p: string) => (p === 'p1' ? ['lead', 'pm'] : ['other']) };
+
+  it('starts when created while the agent is already waiting on you', async () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: waits, steps: [notify] }, user);
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, agentId: 'lead', dueAt: START + 5 * MIN }]);
+    await h.clock.advance(5 * MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+    // Once for the stretch: nothing more without a new report.
+    await h.clock.advance(60 * MIN);
+    expect(h.history(a.id)).toHaveLength(1);
+  });
+
+  it('does nothing when created while the state does not hold', () => {
+    const h = setup();
+    h.engine.start();
+    h.engine.create({ trigger: waits, steps: [notify] }, user);
+    expect(h.saved.state.waits).toEqual([]);
+  });
+
+  it('starts when turned back on while the state holds, and not on other edits', () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: waits, steps: [notify], enabled: false }, user);
+    expect(h.saved.state.waits).toEqual([]);
+    h.engine.setEnabled(a.id, true);
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, agentId: 'lead' }]);
+    h.engine.setEnabled(a.id, true);
+    expect(h.saved.state.waits).toHaveLength(1);
+  });
+
+  it('starts "goes idle" only for a running agent whose last turn ended this session', async () => {
+    const h = setup({ running: new Set(['lead', 'pm']), facts: inProject });
+    h.engine.start();
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
+    h.event({ type: 'turn.ended', agentId: 'pm', via: 'chat', outcome: 'completed' });
+    await h.clock.advance(1000);
+    h.event({ type: 'turn.started', agentId: 'pm', via: 'chat' });
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'project', projectId: 'p1' }, delayMinutes: 30 }, steps: [notify] }, user);
+    expect(h.saved.state.waits.map((w) => [w.actionId, w.agentId])).toEqual([[a.id, 'lead']]);
+  });
+
+  it('starts "goes idle" for an agent asleep only because it went idle (#5506\u2019s rule), and runs at the deadline', async () => {
+    const reasons = new Map<string, AgentSleepInfo['reason']>([['lead', 'idle'], ['pm', 'user'], ['other', 'idle']]);
+    const h = setup({ running: new Set(['lead', 'pm', 'other']), facts: { sleepReason: (id) => reasons.get(id) } });
+    h.engine.start();
+    // lead and pm finish a turn this session, then sleep: lead because it went idle, pm because the person stopped it.
+    for (const id of ['lead', 'pm']) h.event({ type: 'turn.ended', agentId: id, via: 'chat', outcome: 'completed' });
+    for (const id of ['lead', 'pm', 'other']) { h.running.delete(id); h.event({ type: 'agent.asleep', agentId: id }); }
+    const idleOf = (agentId: string) => h.engine.create({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId }, delayMinutes: 30 }, steps: [notify] }, user);
+    const lead = idleOf('lead');
+    idleOf('pm');
+    // other has no turn ended this session (as if asleep since launch): it arms after its next turn.
+    idleOf('other');
+    expect(h.saved.state.waits.map((w) => [w.actionId, w.agentId])).toEqual([[lead.id, 'lead']]);
+    await h.clock.advance(30 * MIN);
+    expect(h.history(lead.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('starts one countdown per agent in the project that is in the state', () => {
+    const h = setup({ running: new Set(['pm']), facts: inProject });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'project', projectId: 'p1' }, delayMinutes: 30 }, steps: [notify] }, user);
+    expect(h.saved.state.waits.map((w) => [w.actionId, w.agentId])).toEqual([[a.id, 'lead']]);
+  });
+
+  it('does not start countdowns at app start', async () => {
+    const before = setup();
+    before.engine.start();
+    before.engine.create({ trigger: waits, steps: [notify] }, user);
+    before.engine.stop();
+    const after = setup({ start: START + MIN, actions: before.saved.actions, state: before.saved.state, waiting: new Set(['lead']) });
+    after.engine.start();
+    await flush();
+    expect(after.saved.state.waits).toEqual([]);
+  });
+
+  it('leaves undelayed and grouped Actions alone', () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    h.engine.create({ trigger: { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'lead' } }, steps: [notify] }, user);
+    h.engine.create({ trigger: { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'lead' }, coalesceSeconds: 30 }, steps: [notify] }, user);
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.stepCalls).toHaveLength(0);
   });
 });
 
