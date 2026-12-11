@@ -131,9 +131,9 @@ describe('FileViewer', () => {
     render(<FileViewer api={api} />); selectFile(tabPath);
     await waitFor(() => expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'AS OPENED'));
     let modifiedAt = 1;
-    const change = async (content: string, eventPath: string, onRead?: () => void) => {
+    const change = async (content: string, eventPath: string, onRead?: () => void, read?: () => Promise<string>) => {
       vi.mocked(api.files.stat).mockResolvedValue({ size: 5, isFile: true, isDirectory: false, modifiedAt: ++modifiedAt } as never);
-      vi.mocked(api.files.readFile).mockImplementation(async () => { onRead?.(); return content; });
+      vi.mocked(api.files.readFile).mockImplementation(async () => { onRead?.(); return read ? read() : content; });
       await act(async () => { callback([{ type: 'modified', path: eventPath }]); });
     };
     return { api, change };
@@ -160,6 +160,27 @@ describe('FileViewer', () => {
     } finally {
       vi.mocked(isModelDirty).mockReturnValue(false);
     }
+  });
+
+  it('does not restore a file dropped from the cache during the read', async () => {
+    const { change } = await openWatched('dir/hello.ts');
+    const { updateSavedContent } = await import('./MonacoEditor'); vi.mocked(updateSavedContent).mockClear();
+    await change('CHANGED ON DISK', '/project/dir/hello.ts', () => { clearFileCache(); });
+    expect(updateSavedContent).not.toHaveBeenCalled();
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'AS OPENED');
+  });
+
+  it('ends on the later content when two changes are read at once', async () => {
+    const { api, change } = await openWatched('dir/hello.ts');
+    const releases: Array<() => void> = [];
+    const read = (content: string) => new Promise<string>((resolve) => { releases.push(() => resolve(content)); });
+    await change('FIRST', '/project/dir/hello.ts', undefined, () => read('FIRST'));
+    await change('SECOND', '/project/dir/hello.ts', undefined, () => read('SECOND'));
+    expect(releases).toHaveLength(2);
+    await act(async () => { releases[0](); });
+    await act(async () => { releases[1](); });
+    expect(api.files.readFile).toHaveBeenLastCalledWith('dir/hello.ts');
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'SECOND');
   });
 
   it.each([
