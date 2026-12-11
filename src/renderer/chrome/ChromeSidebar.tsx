@@ -44,7 +44,7 @@ import { PopupMenu, type MenuItem } from '../components/PopupMenu';
 import { useClickOutside } from './sidebar/useClickOutside';
 import { hostOf, returnToThisMachine, switchHost } from './hosts';
 import { openNewAgentOrDialog } from './startPage';
-import { useChromeStore, appRowShowsLabels, APP_ROW_ICON_BUTTON_PX, type AppLaunchParams } from './chromeStore';
+import { useChromeStore, appRowShowsLabels, APP_ROW_ICON_BUTTON_PX } from './chromeStore';
 import { CORE_APP_ITEMS, GROUP_PROJECTS_VIEW_ID } from './coreAppItems';
 import { openGroupProjectsHub } from '../features/group-projects/groupProjectsNav';
 import { openAppView } from './openAppView';
@@ -74,7 +74,7 @@ import { remoteDispatcherChat, resolveRemoteDispatcherTarget } from '../features
 
 /**
  * Sidebar for the new chrome (docs/chrome-redesign-spec.md §2, §4.2): the host
- * switcher, Canvas and Review, search and New, “Needs you” across hosts, the
+ * switcher, Canvas and Group Projects, search and New, “Needs you” across hosts, the
  * active host's project tree (or a tab's list, or Settings), and a footer.
  *
  * Legacy test IDs are kept where the element means the same thing (§9):
@@ -89,7 +89,7 @@ const PLUGIN_FALLBACK_ICON = (
 );
 
 /** App-level items that get the inline buttons; every other top rail item goes in the overflow menu. */
-const INLINE_APP_ITEMS = ['canvas', 'review'];
+const INLINE_APP_ITEMS = ['canvas'];
 
 
 const railIcon = (entry: PluginRegistryEntry) => {
@@ -154,7 +154,7 @@ interface AppRowEntry {
 }
 
 /**
- * The app row: Canvas and Review (plugin rail items), Group Projects (a core
+ * The app row: Canvas (a plugin rail item), Group Projects (a core
  * entry, never in More), then More app views (#3544). Below
  * APP_ROW_LABELS_MIN_SIDEBAR (chromeStore.ts) only the selected entry shows its
  * label and the rest are icons. A button's aria-label is always its label; a
@@ -616,28 +616,17 @@ export function ChromeSidebar() {
     for (const list of Object.values(satelliteProjects)) for (const p of list) names[p.id] = p.displayName || p.name;
     return names;
   }, [projects, satelliteProjects]);
-  const reviewEnabled = inlineItems.some((e) => e.manifest.id === 'review');
 
-  // Every open goes through launchApp, so a plain open ends a visit that Needs you started.
   // Group Projects opens its hub (all groups); any open group closes. Every other entry is a plain app view.
-  const openAppItem = useCallback((id: string, params?: AppLaunchParams) => {
+  const openAppItem = useCallback((id: string) => {
     if (id === GROUP_PROJECTS_VIEW_ID) openGroupProjectsHub();
-    else openAppView(id, params);
+    else openAppView(id);
   }, []);
-  // Needs you > Review shows only the agents waiting on you, for this visit (#2021).
-  const openNeedsYouReview = useCallback(() => {
-    openAppItem('review', { needsYouOnly: true });
-    reportChromeFeature('needs_you_review');
-  }, [openAppItem]);
 
   const isProjectTab = explorerTab !== 'settings' && explorerTab !== 'help' && !explorerTab.startsWith('plugin:app:');
-  // In an app view that shows one agent at a time (Review), the selection follows that agent.
-  const appViewAgentIdRaw = useChromeStore((s) => s.appViewAgentId);
-  const appViewAgentId = explorerTab.startsWith('plugin:app:') ? appViewAgentIdRaw : null;
-  const appViewProjectId = appViewAgentId ? treeAgents[appViewAgentId]?.projectId ?? null : null;
   // While the Dispatcher's view is open, its row is the selection, not the tree's.
-  const treeActiveAgentId = dispatcherShown ? null : isProjectTab ? activeAgentId : appViewAgentId;
-  const treeActiveProjectId = dispatcherShown ? null : isProjectTab ? activeProjectId : appViewProjectId;
+  const treeActiveAgentId = dispatcherShown || !isProjectTab ? null : activeAgentId;
+  const treeActiveProjectId = dispatcherShown || !isProjectTab ? null : activeProjectId;
 
   // Selecting a project header makes the project root the scope (spec §4.5).
   // The project's remembered agent is cleared too, so the project-switch effect
@@ -1023,7 +1012,7 @@ export function ChromeSidebar() {
       {mode !== 'tree' && (
         <>
           <SidebarBreadcrumb current={breadcrumbLabel} onBack={backToAgents} />
-          <NeedsYouStrip items={needs} onSelectItem={selectNeedsYou} onReview={reviewEnabled ? openNeedsYouReview : undefined} />
+          <NeedsYouStrip items={needs} onSelectItem={selectNeedsYou} />
           {mode === 'settings' ? <SettingsNav />
             : mode === 'help' ? <HelpNav />
               : mode === 'agent-settings' ? <AgentSettingsNav />
@@ -1057,7 +1046,6 @@ export function ChromeSidebar() {
           projectNames={projectNames}
           activeAgentId={dispatcherShown ? (selectedDispatcherHelper ?? dispatcherAgentId) : activeAgentId}
           onSelectItem={selectNeedsYou}
-          onReview={reviewEnabled ? openNeedsYouReview : undefined}
         />
       )}
 

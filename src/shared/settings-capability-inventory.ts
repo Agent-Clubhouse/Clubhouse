@@ -320,7 +320,6 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/builtin/git/manifest.ts","sha256":"b2cd1895f065c60b33ad22649d0e969544a1709a08c27742adbca4aede3a2bd6"},
     {"file":"src/renderer/plugins/builtin/goobers/manifest.ts","sha256":"714c881c340cccaccb16d36a98c687317837267335edf7e5e1c11851c22f14be"},
     {"file":"src/renderer/plugins/builtin/group-project/manifest.ts","sha256":"50f7140994b864db127970a1af88260a50d3c4b18ad578c2fb365e233ec38a62"},
-    {"file":"src/renderer/plugins/builtin/review/manifest.ts","sha256":"9b9802c61b8d52c77e0ca8d529c4e95a37c75fdd1180e67101b3909d8ab921c1"},
     {"file":"src/renderer/plugins/builtin/sticky-note/manifest.ts","sha256":"359e659522b7138d3b844ca676a72ed91bf32ef941e870968143487f661d2e2c"},
     {"file":"src/renderer/plugins/builtin/terminal/manifest.ts","sha256":"95a869c2ffa5413a54ed8419b42092ba476fa24408d7fd1c9204b0cff81d6e14"},
     {"file":"src/renderer/plugins/plugin-api-settings.ts","sha256":"77835071c59a0068f787f65bf501be34d4d7e8701d8844dcff224db427aaa091"},

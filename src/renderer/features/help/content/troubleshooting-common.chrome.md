@@ -20,7 +20,7 @@ To be asked less, use headless mode for quick agents, or give the agent a higher
 
 1. **On for the app?** Check **Settings > Plugins**.
 2. **On for this project?** Open the project's settings, pick **Plugins**, and turn it on.
-3. **Where to look.** A project plugin shows up as a tab in the title bar. If the tabs don't fit, look in the **More** menu at the end. An app plugin shows up beside Canvas and Review, in that row's **More** menu, or as an icon in the sidebar footer.
+3. **Where to look.** A project plugin shows up as a tab in the title bar. If the tabs don't fit, look in the **More** menu at the end. An app plugin shows up beside Canvas, in that row's **More** menu, or as an icon in the sidebar footer.
 4. **Compatible?** Look for version errors in the `core:plugins` diagnostic lines.
 5. **External plugin?** **Allow external plugins** in **Settings > Plugins** has to be on.
 

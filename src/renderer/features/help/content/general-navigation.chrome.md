@@ -16,7 +16,7 @@ From top to bottom:
 
 - **Show**, once you've paired another computer with Annex Network. It narrows the sidebar to **All computers**, **This computer** or one of your other computers, and says whether each is connected.
 - **Filter projects and agents** narrows the tree as you type. Enter opens the first match, and Esc clears it. With no match, **Search everything** opens the command palette with what you typed. The button beside it opens the command palette, and **New** starts a durable or quick agent.
-- **Canvas**, **Review** and **Group Projects**, with other app-wide plugins under **More app views**.
+- **Canvas** and **Group Projects**, with other app-wide plugins under **More app views**.
 - The **Dispatcher**, above every project. With Annex Network, each of your other computers' Dispatchers has a row too.
 - **Needs you** lists what's waiting on you, across every connected computer. It hides when nothing is waiting.
 - **Projects** lists every project with its agents.

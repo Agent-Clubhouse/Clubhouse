@@ -65,7 +65,7 @@ describe('handleShortcutKeydown in text inputs (#2314)', () => {
   it('lets a global shortcut on a non-editing chord fire while typing', () => {
     setPlatform('win32');
     const handler = vi.fn();
-    pluginHotkeyRegistry.register('review', 'review-next', 'Next Agent', handler, 'Meta+Alt+ArrowRight', { global: true });
+    pluginHotkeyRegistry.register('sample', 'sample-next', 'Next Item', handler, 'Meta+Alt+ArrowRight', { global: true });
     expect(press('Ctrl+Alt+ArrowRight', textarea)).toBe(true);
     expect(handler).toHaveBeenCalledTimes(1);
   });
