@@ -1,4 +1,5 @@
-// Real git in scratch folders, seeded once: names git would quote (#4458) and the remote Push and Pull use (#4459).
+// Real git in scratch folders, seeded once: names git would quote (#4458), names that look like patterns,
+// and the remote Push and Pull use (#4459).
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -11,7 +12,9 @@ vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => 'test-user
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 let root: string;
-let ceiling: string | undefined;
+// Git reads these; the developer's own config (hooks, signing, autocrlf) stays out of these repositories.
+const ISOLATION_ENV = ['GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'HOME'] as const;
+const savedEnv: Partial<Record<(typeof ISOLATION_ENV)[number], string>> = {};
 const folder = (name: string) => path.join(root, name);
 const git = (dir: string, ...args: string[]) => execFileSync('git', [
   '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args,
@@ -25,6 +28,10 @@ const NON_ASCII = 'docs/日本.md';
 // A double quote and '>' aren't allowed in a Windows file name.
 const QUOTED = process.platform === 'win32' ? null : 'a"b.txt';
 const ARROW = process.platform === 'win32' ? null : 'x -> y.txt';
+// Names a pathspec would read as a pattern or magic. Windows allows only '[' of these.
+const LITERAL_NAMES = process.platform === 'win32' ? ['[ab].txt'] : ['[ab].txt', '*.md', 'a?.txt', ':colon.txt'];
+// What those patterns would match instead.
+const DECOYS = process.platform === 'win32' ? ['a.txt', 'b.txt'] : ['a.txt', 'b.txt', 'x.md', 'ab.txt', 'colon.txt'];
 
 /** A repository on `feature` with the given empty bare remotes. */
 function repoWithRemotes(name: string, remotes: string[]): string {
@@ -45,8 +52,25 @@ const branchesIn = (name: string, remote: string) => git(root, '--git-dir', fold
 describe('Git panel paths and remotes (real git)', () => {
   beforeAll(() => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'git-panel-')));
-    ceiling = process.env.GIT_CEILING_DIRECTORIES;
+    for (const key of ISOLATION_ENV) savedEnv[key] = process.env[key];
+    // The scratch folder may sit inside a repository; stop git looking above it.
     process.env.GIT_CEILING_DIRECTORIES = root;
+    const home = folder('home');
+    fs.mkdirSync(home);
+    fs.writeFileSync(path.join(home, 'empty.gitconfig'), '');
+    process.env.GIT_CONFIG_GLOBAL = path.join(home, 'empty.gitconfig');
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    process.env.HOME = home;
+
+    // Each pattern-like name sits beside the files it would match as a pattern.
+    const literal = folder('literal');
+    fs.mkdirSync(literal);
+    git(literal, 'init', '-q', '-b', 'main');
+    git(literal, 'config', 'core.autocrlf', 'false');
+    for (const file of [...LITERAL_NAMES, ...DECOYS]) write(literal, file, 'v1\n');
+    git(literal, 'add', '-A');
+    git(literal, 'commit', '-q', '-m', 'first');
+    for (const file of [...LITERAL_NAMES, ...DECOYS]) write(literal, file, 'v2\n');
 
     const names = folder('names');
     fs.mkdirSync(names);
@@ -72,9 +96,25 @@ describe('Git panel paths and remotes (real git)', () => {
   });
 
   afterAll(() => {
-    if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
-    else process.env.GIT_CEILING_DIRECTORIES = ceiling;
+    for (const key of ISOLATION_ENV) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
     removeTestTempDirSync(root);
+  });
+
+  it('stages, unstages and discards a name that looks like a pattern as that one file', async () => {
+    const dir = folder('literal');
+    const stagedNow = async () => (await getGitInfo(dir)).status.filter((f) => f.staged).map((f) => f.path);
+    for (const name of LITERAL_NAMES) {
+      expect(await stage(dir, name)).toMatchObject({ ok: true });
+      expect(await stagedNow()).toEqual([name]);
+      expect(await unstage(dir, name)).toMatchObject({ ok: true });
+      expect(await stagedNow()).toEqual([]);
+      expect(await discardFile(dir, name, false)).toMatchObject({ ok: true });
+      expect(fs.readFileSync(path.join(dir, name), 'utf-8')).toBe('v1\n');
+      for (const decoy of DECOYS) expect(fs.readFileSync(path.join(dir, decoy), 'utf-8')).toBe('v2\n');
+    }
   });
 
   it('lists every name exactly as it is on disk, and a rename with both names', async () => {
