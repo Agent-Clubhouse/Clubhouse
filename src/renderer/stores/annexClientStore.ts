@@ -24,6 +24,60 @@ const remoteChatListeners = new Set<(satelliteId: string, event: ChatEvent) => v
 
 const snapshotListeners = new Set<(satelliteId: string) => void>();
 
+/** Shown when a remote computer refuses a terminal size this desktop requested (#4409). */
+export const REMOTE_SIZE_REFUSED_MESSAGE = 'The remote computer refused this terminal size.';
+const SIZE_REFUSALS_MAX = 256;
+/**
+ * Refusals already shown, once per remote terminal (null: a refusal naming no valid agent,
+ * once per host). Forgotten when the host disconnects or the agent leaves its snapshot;
+ * past the bound the oldest goes first, which can only show a notice again.
+ */
+const sizeRefusals = new Map<string, { satelliteId: string; agentId: string | null }>();
+
+/**
+ * Whether an error event is a host refusing a requested terminal size. If so, its notice
+ * shows once for that terminal and nothing else happens: no retry, and the terminal's
+ * known size is left as it was.
+ */
+function routeSizeRefusal(satelliteId: string, payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  const p = payload as Record<string, unknown>;
+  if (p.op !== 'pty:resize' || (p.code !== undefined ? p.code : p.message) !== 'invalid_size') return false;
+  const agentId = typeof p.agentId === 'string' && p.agentId.length > 0 && p.agentId.length <= 256 ? p.agentId : null;
+  const key = JSON.stringify([satelliteId, agentId]);
+  if (sizeRefusals.has(key)) return true;
+  sizeRefusals.set(key, { satelliteId, agentId });
+  if (sizeRefusals.size > SIZE_REFUSALS_MAX) sizeRefusals.delete(sizeRefusals.keys().next().value!);
+  useToastStore.getState().addToast(REMOTE_SIZE_REFUSED_MESSAGE, 'error');
+  return true;
+}
+
+/** Forget a host's shown refusals: all of them, or those of agents not in `present`. */
+function forgetSizeRefusals(satelliteId: string, present?: ReadonlySet<string>): void {
+  for (const [key, entry] of sizeRefusals) {
+    if (entry.satelliteId !== satelliteId) continue;
+    if (!present || (entry.agentId !== null && !present.has(entry.agentId))) sizeRefusals.delete(key);
+  }
+}
+
+/** The agent ids a snapshot lists, or null when it doesn't list them. */
+function snapshotAgentIds(snapshot: SatelliteSnapshot): Set<string> | null {
+  if (!objectMap(snapshot.agents)) return null;
+  const ids = new Set<string>();
+  const add = (entry: unknown) => { if (objectMap(entry) && typeof entry.id === 'string') ids.add(entry.id); };
+  for (const list of Object.values(snapshot.agents)) if (Array.isArray(list)) list.forEach(add);
+  if (objectMap(snapshot.quickAgents)) for (const list of Object.values(snapshot.quickAgents)) if (Array.isArray(list)) list.forEach(add);
+  add(snapshot.dispatcher?.agent);
+  return ids;
+}
+
+/** For tests: forget every shown refusal; returns how many there were. */
+export function _resetSizeRefusalsForTests(): number {
+  const count = sizeRefusals.size;
+  sizeRefusals.clear();
+  return count;
+}
+
 /** Hears each snapshot from a connected satellite (it comes on every connect and reconnect), with its id. */
 export function onSatelliteSnapshot(listener: (satelliteId: string) => void): () => void {
   snapshotListeners.add(listener);
@@ -386,7 +440,8 @@ function startupJournal() {
         }
       } else if (type === 'canvas:mutation:error' || type === 'error') {
       const message = (payload as { message?: unknown })?.message;
-      if (typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
+      // A refused terminal size has its own notice, shown once (#4409); every other failure as before.
+      if (!routeSizeRefusal(satelliteId, payload) && typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
     } else if (type === 'permission:request') {
         const permission = remotePermission(satelliteId, payload);
         if (permission && validId(p.requestId) && validId(p.agentId)) {
@@ -463,6 +518,7 @@ function reconcileSatellites(satellites: SatelliteConnection[], journal?: Startu
   for (const sat of previous) {
     if (!satellites.some((next) => next.id === sat.id && next.state === 'connected')) {
       cancelThrottledHookUpdates(sat.id);
+      forgetSizeRefusals(sat.id);
       syncRemotePermissions(sat.id, []);
       useRemoteProjectStore.getState().clearRemotePermissionStatuses(sat.id);
       delete paused[sat.id];
@@ -952,6 +1008,8 @@ export function initAnnexClientListener(): () => void {
       const priorGroups = visibleDirectory(store.remoteGroupProjects[satelliteId]) ?? [];
       const input = projectionInput(snap);
       applySnapshot(satellite, input);
+      const present = snapshotAgentIds(snap);
+      if (present) forgetSizeRefusals(satelliteId, present);
       if (visibleDirectory(snap.projects) === null) useRemoteProjectStore.setState((state) => {
         const projects = { ...state.satelliteProjects };
         if (priorProjectRows) projects[satelliteId] = priorProjectRows;
@@ -973,7 +1031,8 @@ export function initAnnexClientListener(): () => void {
       }
     } else if (type === 'canvas:mutation:error' || type === 'error') {
       const message = (payload as { message?: unknown })?.message;
-      if (typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
+      // A refused terminal size has its own notice, shown once (#4409); every other failure as before.
+      if (!routeSizeRefusal(satelliteId, payload) && typeof message === 'string') useToastStore.getState().addToast(`Remote action failed: ${message}`, 'error');
     } else if (type === 'host:notice') {
       const p = payload as { channel?: string; args?: unknown[] };
       if (!Array.isArray(p?.args)) return;
