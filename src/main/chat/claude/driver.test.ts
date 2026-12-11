@@ -563,7 +563,7 @@ class ScriptedTransport implements ClaudeTransport {
   send(input: ClaudeUserInput, onBeforeWrite?: () => void): void { onBeforeWrite?.(); this.sent.push(input); }
   respondToPermission(requestId: string, decision: ClaudePermissionDecision): void { this.answers.push([requestId, decision]); }
   async interrupt(): Promise<void> {}
-  async setPermissionMode(): Promise<void> {}
+  async setPermissionMode(): Promise<string | void> {}
   readonly calls: string[] = [];
   async setModel(model?: string): Promise<void> { this.calls.push(`model:${model ?? 'default'}`); }
   async setEffort(effort: string): Promise<void> {
