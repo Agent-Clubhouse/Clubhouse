@@ -402,6 +402,7 @@ describe('restart-session-service', () => {
       expect(sessions).toEqual([expect.objectContaining({
         agentId: 'chat', agentName: 'Sage', projectPath: getDispatcherChatPath(), sessionId: 'chat-session', kind: 'durable', resumeStrategy: 'auto',
       })]);
+      vi.mocked(pathExists).mockResolvedValue(true);
       expect((await loadPendingResume())?.sessions.map((session) => session.agentId)).toEqual(['chat']);
     });
 
