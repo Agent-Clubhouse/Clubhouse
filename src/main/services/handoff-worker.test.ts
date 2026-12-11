@@ -50,6 +50,18 @@ it.each(['applied', 'failed'] as const)('keeps the %s outcome and reports it whe
   expect(f.current().state).toBe(outcome);
   expect(log).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'busy' } });
 });
+it('goes on to later terminal records when one staging folder cannot be removed (#5613)', async () => {
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  const stuck = fixture(); const later = fixture();
+  await stuck.worker.run(stuck.id); await later.worker.run(later.id);
+  for (const id of [stuck.id, later.id]) fs.mkdirSync(path.join(root, id));
+  const worker = new HandoffWorker({ ...stuck.options, records: () => [stuck.current(), later.current()] });
+  vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(Object.assign(new Error('private detail'), { code: 'EBUSY' }));
+  await expect(worker.flush()).resolves.toBeUndefined();
+  expect(fs.existsSync(path.join(root, stuck.id))).toBe(true);
+  expect(fs.existsSync(path.join(root, later.id))).toBe(false);
+  expect(log).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'busy' } });
+});
 it('does not apply or wake after a receiver-side hash or secret failure', async () => {
   const f = fixture(); vi.mocked(f.options.receive!).mockRejectedValue(new HandoffSnapshotError('secret_blocked', 'fixture.txt'));
   await f.worker.run(f.id);
