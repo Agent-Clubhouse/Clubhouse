@@ -5880,7 +5880,7 @@ describe('annex-client', () => {
       // Requests start only in the transport module (#4406; the lint rule bans http(s).get/request here):
       // no annex-client*.ts file imports http or https except for types.
       for (const name of fs.readdirSync(__dirname).filter((f) => /^annex-client.*\.ts$/.test(f) && !/\.test\.ts$/.test(f))) {
-        expect(fs.readFileSync(path.join(__dirname, name), 'utf8'), name).not.toMatch(/^import (?!type )[^;]*from 'https?';/m);
+        expect(fs.readFileSync(path.join(__dirname, name), 'utf8'), name).not.toMatch(/^import (?!type )[^;]*from ['"](node:)?https?['"]/m);
       }
       const calls = outboundCalls(source);
       // Only the socket is left (#4406): every request is made in annex-request.ts. It is checked below.
