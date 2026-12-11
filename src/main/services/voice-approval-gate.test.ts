@@ -149,7 +149,7 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
     ['a tool input too long to say', req('claude-code', 'WebFetch', { url: 'https://example.com', prompt: 'summarise '.repeat(10) })],
     ['a tool input with objects in a list', req('claude-code', 'mcp__x__y', { items: [{ a: 1 }] })],
     // A secret-named input is never said, at any depth, even where the secret patterns (which need : or =) would miss it.
-    ['a password input', req('claude-code', 'mcp__x__login', { password: 'hunter2' })],
+    ['a password input', req('claude-code', 'mcp__x__login', { password: 'fake-test-value' })],
     ['a token input', req('claude-code', 'mcp__x__login', { token: 'abc' })],
     ['an api key input', req('claude-code', 'mcp__x__login', { apiKey: 'k1' })],
     ['an authorization input', req('claude-code', 'mcp__x__login', { Authorization: 'x' })],

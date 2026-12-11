@@ -14,7 +14,7 @@
  * same answer-once path a tap uses. There is no judgement about what the
  * request does; voice is one more way to answer the prompt the CLI already
  * raised, and every gate after it (the CLI's own, the host's) still applies.
- * A prompt falls back to tap only when it can't be read back exactly
+ * A prompt falls back to tap only when it can't be read back in full
  * (voiceApprovalKind: too long, characters speech can't carry, a secret, no
  * single target), when its contract isn't supported (Codex stdin, another
  * environment, network prompts, file changes without a file list), or when it
@@ -28,7 +28,9 @@
  * it can't say sends the prompt to tap. Then a two-word code from the
  * request's fingerprint. "Exactly" is word for word: the arbiter compares
  * the voice's transcript with punctuation set aside. The code helps a listener tell two requests
- * apart; it can collide, so the full fingerprint is what binds the answer.
+ * apart; it can collide, so the full fingerprint is what binds the answer,
+ * including fields the read-back doesn't say. The secret screening below is
+ * best effort: it keeps known secret shapes out of speech, nothing more.
  *
  * approveByVoice checks everything again at the moment it answers: the voice
  * flag, an open call, the same request (same fingerprint) still pending and
@@ -333,7 +335,7 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
-/** What will happen, read back exactly: "run npm test", "edit src/index.ts", "use mcp clubhouse dispose helper". Only for an eligible request. */
+/** What will happen, as read back: "run npm test", "edit src/index.ts", "use mcp clubhouse dispose helper". Only for an eligible request. */
 function actionOf(r: PendingPermissionRequest, roots: readonly string[]): string {
   const shape = voiceApprovalKind(r, roots);
   if ('tapOnly' in shape) return 'do something';
