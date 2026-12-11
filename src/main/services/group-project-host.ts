@@ -2759,9 +2759,14 @@ class GroupProjectHostService {
     }
   }
 
-  /** Flush definitely unsent operations only. Interrupted claims remain unknown across reconnect and restart. */
-  flushOutbox(host: string): Promise<void> {
+  /**
+   * Flush definitely unsent operations only. Interrupted claims remain unknown across reconnect and restart.
+   * `onlyIfChanged`: the registry is announced only when the queue changed, for the periodic pass (#4435).
+   */
+  flushOutbox(host: string, options: { onlyIfChanged?: boolean } = {}): Promise<void> {
+    const queued = async () => (await this.loadOutbox()).filter((i) => i.host === host).map((i) => `${i.id}:${i.attempt !== undefined}`).join();
     return this.serial(this.hostChains, host, async () => {
+      const before = options.onlyIfChanged ? await queued() : undefined;
       // The flush acts only under the pairing it started under: each step checks it after its waits,
       // right before it records a status or changes the outbox. A flush that outlives it stops there.
       const pairing = capturePairing(host);
@@ -2769,8 +2774,30 @@ class GroupProjectHostService {
       try { await this.flushOutboxUnder(host, pairing, fence); } catch (err) {
         if (!(err instanceof StaleAnswerError)) throw err;
       }
-      groupProjectRegistry.touch();
+      if (before === undefined || before !== await queued()) groupProjectRegistry.touch();
     }).then(() => this.syncFrom(host));
+  }
+
+  /** Refuse what has waited more than a day for a host that is still away; a flush does this itself (#4435). */
+  expireOutbox(host: string): Promise<void> {
+    return this.serial(this.hostChains, host, async () => {
+      const pairing = capturePairing(host);
+      const fence = () => { if (!pairing()) throw new StaleAnswerError(); };
+      try {
+        if (await this.expireOutboxUnder(host, fence)) groupProjectRegistry.touch();
+      } catch (err) {
+        if (!(err instanceof StaleAnswerError)) throw err;
+      }
+    });
+  }
+
+  private async expireOutboxUnder(host: string, fence: () => void): Promise<boolean> {
+    // A write whose pairing ended never expires or goes: it stays for the person to handle.
+    const expired = (await this.loadOutbox()).filter(i => i.host === host && i.attempt === undefined && this.writeActive(i) && Date.now() - Date.parse(i.queuedAt) > OUTBOX_EXPIRY_MS);
+    for (const item of expired) { fence(); await this.recordRefusal(item, `It waited more than a day for ${this.link?.machineName(host) || 'its host'}.`, { assertCurrent: fence }); }
+    fence();
+    if (expired.length) await this.removeFromOutbox(new Set(expired.map(i => i.id)), fence);
+    return expired.length > 0;
   }
 
   private async flushOutboxUnder(host: string, pairing: () => boolean, fence: () => void): Promise<void> {
@@ -2782,11 +2809,7 @@ class GroupProjectHostService {
     fence();
     if (removable.length) await this.removeFromOutbox(new Set(removable.map(item => item.id)), this.whileActive(removable, fence));
     for (;;) {
-      // A write whose pairing ended never expires or goes: it stays for the person to handle.
-      const expired = (await this.loadOutbox()).filter(i => i.host === host && i.attempt === undefined && this.writeActive(i) && Date.now() - Date.parse(i.queuedAt) > OUTBOX_EXPIRY_MS);
-      for (const item of expired) { fence(); await this.recordRefusal(item, `It waited more than a day for ${this.link?.machineName(host) || 'its host'}.`, { assertCurrent: fence }); }
-      fence();
-      if (expired.length) await this.removeFromOutbox(new Set(expired.map(i => i.id)), fence);
+      await this.expireOutboxUnder(host, fence);
       const pending = await this.loadOutbox();
       // Unknown operations cannot silently become a new automatic attempt in their lane.
       // Neither can a write whose pairing ended: the writes after it in its lane wait behind it, in order.
