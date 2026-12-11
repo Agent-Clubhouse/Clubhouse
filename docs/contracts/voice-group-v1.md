@@ -341,7 +341,7 @@ j. **What the phone sends and plays** (the phone side's answers, 2026-12-11).
        taken, and the snapshot sent, before the text reaches the provider.
      - For a leg's direct reply to the person, it is taken on the reply's
        first transcript words, which can trail the audio, so the phone may
-       miss the start of that reply. This is a known gap.
+       miss the start of that reply. This is a known gap (#5720).
      - It is cleared on `drained`, a cut, Interrupt or the person's words,
        with the drain watchdog as the backstop.
    - After `GROUP_CALL_SNAPSHOT_STALE_MS` (10 s) without a snapshot, the
