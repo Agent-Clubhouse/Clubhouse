@@ -85,11 +85,12 @@ import { isVoiceGroupCallsEnabled } from './voice/group/group-call-flag';
 import { GROUP_DELEGATION_DECLINED, groupLegInstructions } from './voice/group/group-instructions';
 import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import type { VoiceBackend, VoiceBackendSession, VoiceEvent } from './voice/backend';
+import type { VoiceBackend, VoiceBackendSession } from './voice/backend';
 import { selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
 import { createDispatcherPort, type PersonAsk, type VoiceDispatcherPort } from './voice/dispatcher-port';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
+import { VoiceQuietActivity } from './voice/quiet-activity';
 import { TapNotices } from './voice/tap-notices';
 import { VoiceEndCall } from './voice/voice-end-call';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
@@ -330,8 +331,8 @@ interface Call {
   lastMedia: number;
   /** Bring the caller's attention notices up to date, once live. */
   attend: (() => void) | null;
-  /** The person said words or handed over a request since their last speech start: the Dispatcher's words answer it. */
-  replyOpen: boolean;
+  /** What counts as real activity for the quiet end (the same rule as a desktop call). */
+  quiet: VoiceQuietActivity;
   /** The highest heartbeat seq counted for this session (0 before the first). */
   lastSeq: number;
   /** The turn being said, not yet handed to the call log. */
@@ -842,27 +843,6 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   /** Words as they come: a change of speaker starts a new turn, and so does a full one. */
-  /**
-   * Real activity puts off a 1:1 call's quiet end: the person's words, a
-   * delegation, and the Dispatcher's words answering them. A speech start alone
-   * doesn't (background noise fires it) and closes the answer, unless a
-   * request is still out. Usage reports and mode changes never count, so steady
-   * noise can't keep a call up.
-   */
-  function noteActivity(call: Call, event: VoiceEvent): void {
-    if (event.type === 'transcript') {
-      if (!event.delta.trim()) return;
-      if (event.speaker === 'person') call.replyOpen = true;
-      else if (!call.replyOpen) return;
-      call.meter?.noteActivity();
-    } else if (event.type === 'delegation') {
-      call.replyOpen = true;
-      call.meter?.noteActivity();
-    } else if (event.type === 'speech_started' && !(call.bridge?.pending?.length)) {
-      call.replyOpen = false;
-    }
-  }
-
   function hear(call: Call, speaker: 'person' | 'voice', delta: string): void {
     if (call.group) return;
     if (call.turn && call.turn.speaker !== speaker) flushTurn(call);
@@ -969,7 +949,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       chainId: old ? old.chainId : id,
       lastPing: now(),
       lastMedia: now(),
-      replyOpen: false,
+      // Real activity puts off a 1:1 call's quiet end (quiet-activity.ts): the person's words, a delegation,
+      // and the Dispatcher's words answering them; a speech start alone closes the answer unless a request is out.
+      quiet: new VoiceQuietActivity(() => { call.meter?.noteActivity(); }, () => (call.bridge?.pending?.length ?? 0) > 0),
       lastSeq: 0,
       attend: null,
       turn: null,
@@ -1116,7 +1098,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         if (call.state !== 'live') return;
         // Any word, mode change, usage report or delegation from the backend is media activity.
         call.lastMedia = now();
-        noteActivity(call, event);
+        call.quiet.heard(event);
         if (event.type === 'transcript') {
           const delta = cut(event.delta, VOICE_BROKER_DELTA_MAX_CHARS);
           const speaker = event.speaker === 'voice' ? 'voice' : 'person';
