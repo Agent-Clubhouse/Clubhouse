@@ -19,7 +19,8 @@ const STOP_WORDS = new Set(['stop', 'wait', 'pause', 'cancel', 'enough', 'hold']
 function onlyStopWords(said: readonly string[]): boolean {
   const units: string[] = [];
   for (const word of said) {
-    if (word === 'on' && units.at(-1) === 'hold') units.splice(-1, 1, 'hold on');
+    const [previous] = units.slice(-1);
+    if (word === 'on' && previous === 'hold') units.splice(-1, 1, 'hold on');
     else units.push(word);
   }
   return units.length <= 2 && units.every((u) => u === 'hold on' || STOP_WORDS.has(u));
@@ -43,9 +44,8 @@ export function groupEchoVerdict(text: string, reply: string): 'real' | 'echo' |
   const last = said.length - 1;
   let inside = false;
   for (let start = 0; start + said.length <= heard.length && !inside; start++) {
-    const run = heard.slice(start, start + said.length);
     inside = said.every((w, i) => {
-      const h = run.at(i) ?? '';
+      const [h = ''] = heard.slice(start + i, start + i + 1);
       return i === last ? h.startsWith(w) : h === w;
     });
   }
