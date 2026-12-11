@@ -364,6 +364,8 @@ function apply(snapshot: GroupCallSnapshot): void {
   for (const n of snapshot.notices) {
     if (c.said.has(n.id)) continue;
     c.said.add(n.id);
+    // Hand-off notices (#5640) are for the phone's chip today; the desktop shows who speaks from the statuses.
+    if (n.kind === 'handoff') continue;
     if (!get().dropped.includes(n.participantId) && !snapshot.participants.some((p) => p.id === n.participantId)) say(n.kind === 'joined' ? joinedWords(n.label) : leftWords(n.label));
   }
   set({ snapshot });

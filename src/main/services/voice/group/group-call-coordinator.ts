@@ -1115,6 +1115,7 @@ export class GroupCallCoordinator {
       ...(this.state === 'active' && this.relayOn() && { relay: true as const }),
       ...(this.state === 'active' && (this.floor.pinned ?? this.keptPaused) !== null && { pinnedId: (this.floor.pinned ?? this.keptPaused) as string }),
       audibleId: this.state === 'active' ? this.floor.audible : null,
+      ...(this.state === 'active' && this.floor.plannedNext !== null && { nextId: this.floor.plannedNext as string }),
       transcript: this.transcript.view(),
       notices: this.notices.map((n) => ({ ...n })),
       remainingS: this.state !== 'active' ? 0 : this.capS === null ? GROUP_CALL_NO_CAP_S : Math.max(0, Math.ceil(this.capS - elapsed)),
@@ -1636,9 +1637,17 @@ export class GroupCallCoordinator {
     leg.grace = undefined;
   }
 
-  private notice(kind: GroupCallNotice['kind'], leg: Leg): void {
+  private notice(kind: 'joined' | 'left', leg: Leg): void {
     if (this.state !== 'active') return;
     this.notices.push({ id: `n${++this.noticeCount}`, kind, participantId: leg.id, label: leg.candidate.label, at: this.now() });
+    if (this.notices.length > GROUP_CALL_NOTICES_MAX) this.notices.splice(0, this.notices.length - GROUP_CALL_NOTICES_MAX);
+  }
+
+  /** #5640: the floor passed from one participant to another through a planned hand-off. */
+  private handOffNotice(from: string, to: string): void {
+    const leg = this.legs.find((l) => l.id === to);
+    if (this.state !== 'active' || !leg) return;
+    this.notices.push({ id: `n${++this.noticeCount}`, kind: 'handoff', participantId: to, label: leg.candidate.label, at: this.now(), from, to });
     if (this.notices.length > GROUP_CALL_NOTICES_MAX) this.notices.splice(0, this.notices.length - GROUP_CALL_NOTICES_MAX);
   }
 
@@ -1762,6 +1771,9 @@ export class GroupCallCoordinator {
    * leave, the speaker picked back) and when the call ends.
    */
   private syncHandOff(): void {
+    // A hand-off that just completed is said once (#5640).
+    const done = this.floor.takeHandOff();
+    if (done) this.handOffNotice(done.from, done.to);
     const deadline = this.state === 'active' ? this.floor.handOffDeadline : null;
     if (deadline === null) { this.clearHandOff(); return; }
     if (this.handOffTimer !== undefined) return;

@@ -250,6 +250,58 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(t.last().audibleId).toBe(b);
   });
 
+  it('#5640: nextId names the picked one while the speaker finishes, and a handoff notice says the floor passed', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[0].session.answer('d1', 'Atlas long answer', 'final');
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    expect(t.last()).toMatchObject({ audibleId: a, addressedId: b, nextId: b });
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(t.last().audibleId).toBe(b);
+    expect(t.last().nextId).toBeUndefined();
+    const handoffs = t.last().notices.filter((n) => n.kind === 'handoff');
+    expect(handoffs).toEqual([expect.objectContaining({ kind: 'handoff', from: a, to: b, participantId: b, label: 'Nova' })]);
+    // Said once: a later change adds no second one.
+    t.call.playbackDrained(b);
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toHaveLength(1);
+  });
+
+  it('#5640: a hand-off cut at the grace is a handoff too; one taken back clears nextId with no notice', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(t.last().nextId).toBeUndefined();
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([expect.objectContaining({ from: a, to: b })]);
+
+    const back = setup();
+    const two = await started(back);
+    back.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    back.call.pickNext(two.b);
+    expect(back.last().nextId).toBe(two.b);
+    back.call.pickNext(two.a);
+    expect(back.last().nextId).toBeUndefined();
+    back.call.playbackDrained(two.a);
+    expect(back.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+
+    const cut = setup();
+    const three = await started(cut);
+    cut.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    cut.call.pickNext(three.b);
+    cut.call.interrupt();
+    expect(cut.last().nextId).toBeUndefined();
+    expect(cut.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+  });
+
   it('#5640 Q7: Keep asking keeps the picked one answering over a name, until a one-turn pick or back to auto', async () => {
     const t = setup();
     const { a, b, sa, sb } = await started(t);
