@@ -267,3 +267,69 @@ it('refuses remote wake/sleep, user ownership and remote event sources explicitl
   expect(rights.checkStep(lead, { kind: 'sleep', agentId })).toMatch(/message steps/);
   expect(rights.checkSource(user, watchAgent(agentId))).toMatch(/Remote event sources/);
 });
+
+// #3672: a member agent or a bound Dispatcher may watch its own board, as the board read tools allow.
+describe('board sources for agent and Dispatcher owners (#3672)', () => {
+  type Mode = 'allow' | 'ask';
+  let members = new Set<string>();
+  let read: Record<string, Mode> = {};
+  let byId = new Set<string>();
+  let onHost = true;
+  const boardRights = createGrantRights({
+    agentName: (id) => id, parentOf: () => undefined, isConnected: () => false, agentProjectId: () => 'p1',
+    dispatcherAgentId: () => 'disp', canStartAgents: () => false, agentAccess: () => 'ask',
+    agentProjectPath: () => '/p1', projectPath: () => '/p1',
+    grantsOf: (id): Grant[] => [
+      ...(read[id] ? [{ action: 'group_project.read', target: { kind: 'group_project', role: 'member' }, mode: read[id] } as Grant] : []),
+      ...(byId.has(id) ? [{ action: 'group_project.read', target: { kind: 'group_project', id: 'gp1' }, mode: 'allow' } as Grant] : []),
+    ],
+    groupProject: (id) => (onHost && id === 'gp1' ? { members, actions: true, deliver: true, wake: false, projectIds: new Set(['p1']) } : undefined),
+  });
+  const board = (groupProjectId: string): ActionTrigger => ({ kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId } });
+  const a = { kind: 'agent', agentId: 'a' } as const;
+  const b = { kind: 'agent', agentId: 'b' } as const;
+  beforeEach(() => { members = new Set(['a']); read = { a: 'allow' }; byId = new Set(); onHost = true; });
+
+  it('allows a current member on the host holding read (control 1)', () => {
+    expect(boardRights.checkSource(a, board('gp1'))).toBeNull();
+  });
+  it('refuses Ask first and Off (controls 2, 3)', () => {
+    read.a = 'ask';
+    expect(boardRights.checkSource(a, board('gp1'))).toMatch(/Ask first.*nobody there to ask/);
+    delete read.a;
+    expect(boardRights.checkSource(a, board('gp1'))).toMatch(/group_project\.read/);
+  });
+  it('refuses a non-member, with a by-id grant or role read (controls 4, 5)', () => {
+    byId.add('b');
+    expect(boardRights.checkSource(b, board('gp1'))).toMatch(/can’t watch that group project’s board/);
+    byId.clear();
+    read.b = 'allow';
+    expect(boardRights.checkSource(b, board('gp1'))).toMatch(/can’t watch that group project’s board/);
+  });
+  it('reads the same for another group, an unknown one and off the host (controls 6, 7)', () => {
+    const other = boardRights.checkSource(a, board('gp2'));
+    expect(other).toMatch(/can’t watch that group project’s board/);
+    onHost = false;
+    expect(boardRights.checkSource(a, board('gp1'))).toBe(other);
+  });
+  it('lets a person watch a board hosted here, never Clubhouse (control 9)', () => {
+    expect(boardRights.checkSource({ kind: 'user' }, board('gp1'))).toBeNull();
+    // Another group, an unknown one, or one off this computer: as Settings sees it, not there.
+    expect(boardRights.checkSource({ kind: 'user' }, board('gp2'))).toBe('That group project isn\u2019t on this computer.');
+    expect(boardRights.checkSource({ kind: 'app' }, board('gp1'))).toBe('Only that group project can own an Action watching its board.');
+    onHost = false;
+    expect(boardRights.checkSource({ kind: 'user' }, board('gp1'))).toBe('That group project isn\u2019t on this computer.');
+    expect(boardRights.checkSource({ kind: 'app' }, board('gp1'))).toBe('Only that group project can own an Action watching its board.');
+  });
+  it('the Dispatcher: refused unbound even with a by-id grant, allowed bound with read', () => {
+    byId.add('disp');
+    expect(boardRights.checkSource({ kind: 'dispatcher' }, board('gp1'))).toMatch(/can’t watch that group project’s board/);
+    members.add('disp');
+    read.disp = 'allow';
+    byId.clear();
+    expect(boardRights.checkSource({ kind: 'dispatcher' }, board('gp1'))).toBeNull();
+  });
+  it('steps that act as the group stay the group’s (control 11)', () => {
+    expect(boardRights.checkStep(a, { kind: 'group_post', topic: 'general', text: 'x' })).toBe('Only a group project may run this step.');
+  });
+});

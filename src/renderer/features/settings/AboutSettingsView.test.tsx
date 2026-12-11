@@ -1,5 +1,3 @@
-vi.mock('./RemoteAppSettingsPanel', () => ({ RemoteAppSettingsPanel: () => null }));
-vi.mock('./RemoteStartupStatusPanel', () => ({ RemoteStartupStatusPanel: () => null }));
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AboutSettingsView } from './AboutSettingsView';
@@ -15,6 +13,7 @@ const mockGetArchInfo = vi.fn().mockResolvedValue({ arch: 'arm64', platform: 'da
 const mockGetCliStatus = vi.fn().mockResolvedValue({ supported: false, installed: false });
 const mockInstallCli = vi.fn();
 const mockUninstallCli = vi.fn();
+const mockHostAvailability = vi.fn().mockReturnValue(new Promise(() => {}));
 
 // Installed per test: the renderer setup replaces the bridge before each one.
 beforeEach(() => {
@@ -26,6 +25,7 @@ beforeEach(() => {
       installCli: mockInstallCli,
       uninstallCli: mockUninstallCli,
     },
+    annexClient: { hostAvailability: mockHostAvailability },
   };
 });
 
@@ -35,6 +35,16 @@ describe('AboutSettingsView', () => {
     mockGetVersion.mockResolvedValue('1.2.3');
     mockGetArchInfo.mockResolvedValue({ arch: 'arm64', platform: 'darwin', rosetta: false });
     mockGetCliStatus.mockResolvedValue({ supported: false, installed: false });
+    mockHostAvailability.mockReturnValue(new Promise(() => {}));
+  });
+
+  it('has no computer pickers of its own; host availability is for this computer', async () => {
+    render(<AboutSettingsView />);
+    await screen.findByText('Clubhouse v1.2.3');
+    expect(screen.queryAllByRole('combobox')).toHaveLength(0);
+    expect(screen.getByText('Host availability')).toBeInTheDocument();
+    expect(mockHostAvailability).toHaveBeenCalledTimes(1);
+    expect(mockHostAvailability).toHaveBeenCalledWith({ kind: 'local' });
   });
 
   it('renders version', async () => {

@@ -113,6 +113,7 @@ import {
   getAction,
   listActions,
   readActionDetailsForAgent,
+  readsActionBoard,
   readSelectedActionDetailsPageForAgent,
   listAppActions,
   observeActions,
@@ -193,6 +194,23 @@ beforeEach(async () => {
   vi.mocked(powerMonitor.getSystemIdleTime).mockClear();
   vi.mocked(publishAppEvent).mockClear();
   await startActions();
+});
+it('judges a board watcher\'s reader with the running engine\'s rights, failing closed (#3672)', async () => {
+  const board = { trigger: { kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId: 'gp1' } } } as const;
+  // Watching no board: nothing to withhold.
+  expect(readsActionBoard({ kind: 'agent', agentId: 'disp' }, { trigger: idle })).toBe(true);
+  // People read everything, as the engine's history does.
+  expect(readsActionBoard({ kind: 'user' }, board)).toBe(true);
+  // No group here, so no membership: neither an agent nor the Dispatcher, even holding its defaults.
+  expect(readsActionBoard({ kind: 'agent', agentId: 'disp' }, board)).toBe(false);
+  expect(readsActionBoard({ kind: 'dispatcher' }, board)).toBe(false);
+  h.allowDispatcherSelf = true;
+  expect(readsActionBoard({ kind: 'dispatcher' }, board)).toBe(false);
+  expect(readsActionBoard({ kind: 'agent', agentId: 'disp' }, { trigger: { ...board.trigger, source: { kind: 'group_project', groupProjectId: '' } } })).toBe(false);
+  // No engine, no answer: it never falls back to yes.
+  stopActions();
+  expect(() => readsActionBoard({ kind: 'agent', agentId: 'disp' }, board)).toThrow('Actions are still starting');
+  expect(() => readsActionBoard({ kind: 'dispatcher' }, board)).toThrow('Actions are still starting');
 });
 it('remote human management uses user ownership and rejects a stale saved definition', async () => {
   const input = { name: 'Host fixture', trigger: { kind: 'schedule', preset: 'daily', cron: '0 9 * * *', missed: 'skip' }, steps: [{ kind: 'notify', text: 'Mock notification' }] } as const;

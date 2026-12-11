@@ -4,8 +4,8 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { decodeImportState, encodeImportState, ImportStore, IMPORT_HISTORY_MAX, IMPORT_STATE_MAX_BYTES } from './store';
-import { IMPORT_EFFECTS, type ImportPlan, type ImportState } from './types';
+import { compactRetiredReceipts, decodeImportState, encodeImportState, ImportStore, IMPORT_HISTORY_MAX, IMPORT_STATE_MAX_BYTES } from './store';
+import { IMPORT_EFFECTS, type ImportPlan, type ImportReceipt, type ImportState } from './types';
 import { appLog } from '../log-service';
 
 vi.mock('fs', async (original) => ({ ...await original<typeof import('fs')>() }));
@@ -137,6 +137,65 @@ describe('bounded fail-closed import lifecycle history', () => {
       }
     })).rejects.toMatchObject({ reason: 'history_limit' });
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+
+  describe('finished imports are history, not capacity (#4523)', () => {
+    function receipt(kind: 'completed' | 'failed' | 'retired' | 'retired-with-project' | 'running', updatedAt = 1): ImportReceipt {
+      const p = plan();
+      p.parent = path.resolve('/', 'work', `parent-${randomUUID()}`);
+      p.destination = path.join(p.parent, 'repo');
+      const id = randomUUID();
+      const base: ImportReceipt = { id, plan: p, phase: 'completed', updatedAt, cloneCompleted: true, projectId: `proj_${id}`, agentCreated: false, agentStarted: false };
+      if (kind === 'completed') return base;
+      if (kind === 'running') return { ...base, phase: 'fetching', cloneCompleted: false, projectId: undefined };
+      const failed: ImportReceipt = { ...base, phase: 'failed', failedAt: 'reserved', reason: 'git_failed', cloneCompleted: false, projectId: undefined };
+      if (kind === 'failed') return failed;
+      return { ...failed, retirement: {
+        id: randomUUID(), importId: id, agentId: p.agentId, destination: p.destination,
+        ...(kind === 'retired-with-project' && { project: { id: 'proj_independent', path: p.destination } }),
+        outcome: { phase: 'failed', reason: 'git_failed', failedAt: 'reserved' }, reviewedAt: 1, phase: 'completed',
+      } };
+    }
+    const state = (receipts: ImportReceipt[]): ImportState => ({ version: 1, plans: [], receipts });
+
+    it('loads more than the cap of finished receipts, and still refuses more than the cap in flight', () => {
+      const finished = state(Array.from({ length: IMPORT_HISTORY_MAX + 8 }, (_, i) => receipt(i % 2 ? 'completed' : 'failed')));
+      expect(decodeImportState(encodeImportState(finished)).receipts).toHaveLength(IMPORT_HISTORY_MAX + 8);
+      const running = state(Array.from({ length: IMPORT_HISTORY_MAX + 1 }, () => receipt('running')));
+      expect(() => decodeImportState(JSON.stringify(running))).toThrow(/unsupported schema/);
+    });
+
+    it('makes room near the byte cap by removing the oldest completed retirements only', () => {
+      const completed = receipt('completed', 0);
+      const failed = receipt('failed', 0);
+      const adopted = receipt('retired-with-project', 0);
+      const retired = Array.from({ length: 80 }, (_, i) => receipt('retired', i + 1));
+      const s = state([completed, ...retired, failed, adopted]);
+      for (const r of s.receipts) s.plans.push(structuredClone(r.plan));
+      expect(Buffer.byteLength(`${JSON.stringify(s, null, 2)}\n`)).toBeGreaterThan(IMPORT_STATE_MAX_BYTES);
+      compactRetiredReceipts(s);
+      expect(() => encodeImportState(s)).not.toThrow();
+      // Kept: everything that isn't a completed retirement, and the newest retirements.
+      expect(s.receipts).toEqual(expect.arrayContaining([completed, failed, adopted]));
+      const kept = s.receipts.filter((r) => retired.includes(r));
+      expect(kept.length).toBeGreaterThan(0);
+      expect(kept.length).toBeLessThan(retired.length);
+      expect(kept).toEqual(retired.slice(retired.length - kept.length));
+      // A removed receipt's plan goes with it.
+      expect(s.plans.map((p) => p.id).sort()).toEqual(s.receipts.map((r) => r.plan.id).sort());
+    });
+
+    it('removes nothing below the byte cap, and nothing else when no retirement is left', () => {
+      const small = state([receipt('retired'), receipt('completed')]);
+      const before = structuredClone(small);
+      compactRetiredReceipts(small);
+      expect(small).toEqual(before);
+      const full = state(Array.from({ length: 120 }, () => receipt('completed')));
+      const count = full.receipts.length;
+      compactRetiredReceipts(full);
+      expect(full.receipts).toHaveLength(count);
+      expect(() => encodeImportState(full)).toThrow(/byte limit/);
+    });
   });
 
   it('rejects an oversized on-disk ledger with a bounded read', async () => {

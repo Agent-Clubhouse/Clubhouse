@@ -29,6 +29,7 @@ import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { ConsentArbiter } from './consent-arbiter';
 import { getSettings as getExperimentalSettings } from '../experimental-settings';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
+import { VoiceQuietActivity } from './quiet-activity';
 import { isVoiceDisclosureAccepted, sameVoiceDisclosureContext, type VoiceDisclosureContext } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
 import { reserveVoiceCall } from './voice-reservation';
@@ -263,19 +264,19 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       voice: selectedVoice(backend.info),
     });
     const pricingMode = resolveVoicePricingMode(backend.info);
-    // Backends without provider standby (standbyAfterS <= 0, e.g. Azure Voice Live) use a
-    // Clubhouse-side inactivity end reusing VOICE_STANDBY_END_MINUTES as a cost guard.
-    const inactivityEndMinutes = backend.info.standbyAfterS <= 0 ? VOICE_STANDBY_END_MINUTES : undefined;
-    const meterDeps: VoiceUsageDeps = (!backendOverride || backend.info.id === AZURE_VOICE_LIVE_PROVIDER_ID || pricingMode !== 'per-minute' || inactivityEndMinutes !== undefined)
+    // Every backend ends a call after VOICE_STANDBY_END_MINUTES with no real activity (VoiceQuietActivity), so
+    // steady noise can't hold it open. Provider standby (GPT-Live) is a second, separate quiet end.
+    const quietEnd = { inactivityEndMinutes: usageDeps.inactivityEndMinutes ?? VOICE_STANDBY_END_MINUTES };
+    const meterDeps: VoiceUsageDeps = (!backendOverride || backend.info.id === AZURE_VOICE_LIVE_PROVIDER_ID || pricingMode !== 'per-minute' || backend.info.standbyAfterS <= 0)
       ? {
         ...usageDeps,
         providerId: backend.info.id,
         pricingMode,
         activePerMin: backend.info.activePerMin,
         standbyPerMin: backend.info.standbyPerMin,
-        ...(inactivityEndMinutes !== undefined ? { inactivityEndMinutes } : {}),
+        ...quietEnd,
       }
-      : usageDeps;
+      : { ...usageDeps, ...quietEnd };
     // Billing starts when the session is created, so the meter does too. A call
     // left in standby ends the way Stop does, with its own reason.
     const meter = new VoiceUsageMeter(() => { void stopVoiceSession('idle', session.id); }, meterDeps);
@@ -319,10 +320,10 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     const current: Active = { providerId: backend.info.id, background, session, bridge, endCall, consent, meter, callLog, ended: false, release };
     active = current;
     session.onEvent(current.callLog.onEvent);
+    // A missing pending list reads as no request out.
+    const quiet = new VoiceQuietActivity(() => meter.noteActivity(), () => (bridge.pending?.length ?? 0) > 0);
     session.onEvent((event) => {
-      if (event.type === 'speech_started' || event.type === 'transcript' || event.type === 'delegation') {
-        meter.noteActivity();
-      }
+      quiet.heard(event);
       if (event.type !== 'mode') return;
       meter.setMode(event.mode);
       // The owner window hears the mode for its overlay; never once the session has ended.

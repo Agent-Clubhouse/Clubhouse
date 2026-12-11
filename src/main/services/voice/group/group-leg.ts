@@ -19,7 +19,9 @@ import type { GroupCallCandidate } from '../../../../shared/voice-group';
 import type {
   VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
 } from '../backend';
-import { groupLegInstructions } from './group-instructions';
+import { groupLegInstructions, groupRelayInstruction } from './group-instructions';
+import { relaysRemotely } from './group-remote-leg';
+import type { VoiceBrokerGroupRelay } from '../../../../shared/voice-broker';
 
 /**
  * A VoiceEvent, plus the per-leg utterance id a backend may name the person's
@@ -48,6 +50,12 @@ export interface GroupLegSource {
    * or create() refuses (fails closed).
    */
   readonly requiresDataChannel: boolean;
+  /**
+   * Phase 3 (#5640): this leg can take the other Dispatcher's words as
+   * background text. Absent or false: no relay is ever offered for a call
+   * with it.
+   */
+  readonly supportsRelay?: boolean;
   /** Make a fresh session for this leg. Each (re)join gets its own. */
   open(media: VoiceMediaOffer, options: GroupLegOpenOptions): Promise<VoiceBackendSession>;
   /** This host's group-leg instructions, for a session adopted from a 1:1 call (no catch-up: it was there). */
@@ -61,6 +69,8 @@ export interface LocalLegSettings {
   instructions: () => string;
   /** The voice this host has configured for the backend (already resolved). */
   voice: () => string;
+  /** This host's Dispatcher chat agent id, for its picture (#5639). */
+  agentId?: () => string | null;
 }
 
 /**
@@ -71,6 +81,7 @@ export interface LocalLegSettings {
 export function localLegSource(backend: VoiceBackend, settings: LocalLegSettings): GroupLegSource {
   const info: VoiceBackendInfo = backend.info;
   const voice = settings.voice();
+  const agentId = settings.agentId?.() ?? null;
   return {
     candidate: {
       hostId: settings.hostId,
@@ -83,9 +94,11 @@ export function localLegSource(backend: VoiceBackend, settings: LocalLegSettings
       activePerMin: info.activePerMin,
       requiresDataChannel: info.requiresDataChannel === true,
       phoneJoinable: info.requiresDataChannel !== true,
+      ...(agentId && { agentId }),
     },
     supportsCancelSpeech: info.supportsCancelSpeech === true,
     supportsAnnounce: info.supportsAnnounce,
+    supportsRelay: info.supportsRelay === true,
     requiresDataChannel: info.requiresDataChannel === true,
     groupInstructions: () => `${settings.instructions()}\n${groupLegInstructions()}`,
     open: (media, options) => {
@@ -175,6 +188,19 @@ export class FloorGatedSession implements VoiceBackendSession {
 
   get cancelSpeech(): (() => void) | undefined {
     return this.inner.cancelSpeech ? () => this.inner.cancelSpeech!() : undefined;
+  }
+
+  /**
+   * Phase 3 (#5640): the other Dispatcher's finished words, for this leg's
+   * Dispatcher to hear as background. A paired computer's leg gets them
+   * through its host, which redacts and fences them again; this computer's
+   * own leg gets them fenced here. False when they didn't go.
+   */
+  async relayWords(relay: VoiceBrokerGroupRelay): Promise<boolean> {
+    if (this.dropped || this.inner.isClosed) return false;
+    if (relaysRemotely(this.inner)) return this.inner.relayWords(relay);
+    if (typeof this.inner.relayContext !== 'function') return false;
+    return this.inner.relayContext(groupRelayInstruction(relay.from, relay.text));
   }
 
   /** The floor was granted: let what was held go, in order. */

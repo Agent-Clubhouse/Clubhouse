@@ -17,7 +17,7 @@ import { VoiceCallPill } from '../VoiceCallPill';
 import { resetVoiceCallStoreForTests, useVoiceCallStore } from '../voiceCallStore';
 import { FAKE_ANSWER, FakePeer, FakeStream } from '../__tests__/voice-fakes';
 import type { GroupCallCandidate, GroupCallHosts, GroupCallSnapshot, GroupParticipantStatus } from '../../../../../shared/voice-group';
-import { resetGroupCallStoreForTests } from './groupCallStore';
+import { resetGroupCallStoreForTests, useGroupCallStore } from './groupCallStore';
 
 const CHAT = 'disp_chat';
 const streams: FakeStream[] = [];
@@ -198,7 +198,7 @@ describe('Add on a live call', () => {
     expect(labels).toEqual(['Mute', 'Add', 'Hang up']);
   });
 
-  it('lists who can join, confirms every destination and the cap, and sends nothing before the confirm', async () => {
+  it('lists who can join, confirms every destination with no time limit (#5649), and sends nothing before the confirm', async () => {
     await call();
     await openConfirm();
     expect(bridge.prepareAdd).toHaveBeenCalledWith('peer:laptop');
@@ -207,7 +207,8 @@ describe('Add on a live call', () => {
     expect(rows[0]).toHaveTextContent('Your audio goes to Microsoft Azure. Price not known.');
     expect(rows[1]).toHaveTextContent('Nova · Laptop');
     expect(rows[1]).toHaveTextContent('GPT-Live, voice Marin. Your audio goes to OpenAI. About $0.12 a minute.');
-    expect(screen.getByTestId('group-call-confirm')).toHaveTextContent('ends after 20 minutes');
+    expect(screen.getByTestId('group-call-confirm')).not.toHaveTextContent('20 minutes');
+    expect(screen.getByTestId('group-call-confirm')).not.toHaveTextContent('ends after');
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(peers).toHaveLength(1);
     expect(bridge.prepareMedia).not.toHaveBeenCalled();
@@ -222,6 +223,23 @@ describe('Add on a live call', () => {
     expect(bridge.cancelPrepared).toHaveBeenCalled();
     expect(bridge.add).not.toHaveBeenCalled();
     expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active');
+  });
+
+  it('#5640 phase 3: a confirmation with a relay shows its line word for word, and confirming echoes its token', async () => {
+    const line = "Atlas and Nova hear each other: what one says is sent, as text, to the other's provider.";
+    bridge.prepareAdd.mockImplementation(async () => ({ ok: true, value: { id: 'k1', participants: [ATLAS, NOVA], capS: 1200, upgradeOf: 'live_1', relay: { token: 'rtok1', line } } }));
+    await call();
+    await openConfirm();
+    expect(screen.getByTestId('group-call-relay-line')).toHaveTextContent(line);
+    fireEvent.click(screen.getByTestId('group-call-start'));
+    await screen.findByTestId('group-call');
+    expect(bridge.add).toHaveBeenCalledWith('k1', expect.objectContaining({ transport: 'webrtc' }), 'rtok1');
+  });
+
+  it('#5640 phase 3: with no relay offered there is no line and no token', async () => {
+    await call();
+    await openConfirm();
+    expect(screen.queryByTestId('group-call-relay-line')).toBeNull();
   });
 
   it('confirming turns it into a group call without hanging up', async () => {
@@ -285,13 +303,58 @@ describe('in the group call', () => {
     expect(group()).toBeNull();
   });
 
-  it('a removed agent leaves the view with a notice, and Add comes back', async () => {
+  it('#5648: with the other agent removed, the call goes back to the normal call screen with one timer and Add', async () => {
     await upgrade();
+    expect(screen.getAllByTestId('voice-call-timer')).toHaveLength(1);
     push(snapshot(2, 'ended'));
+    // First the group screen says who left and why; the notice goes on its own after a while.
     expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
     expect(screen.getByTestId('group-call-notices')).toHaveTextContent('Nova left');
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
+    expect(group()).toBeNull();
+    expect(screen.queryByTestId('group-call-participant')).toBeNull();
+    expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('aria-label', 'Voice call with Atlas');
+    expect(screen.getAllByTestId('voice-call-timer')).toHaveLength(1);
+    expect(screen.queryByText(/\d+:\d\d left/)).toBeNull();
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('What is left?');
     expect(novaTrack().readyState).toBe('ended');
     expect(add()).toBeInTheDocument();
+    // The call is still the group call: Hang up ends it for everyone.
+    fireEvent.click(screen.getByTestId('voice-call-hang-up'));
+    expect(bridge.endAll).toHaveBeenCalled();
+  });
+
+  it('the one Dispatcher left says when the call\'s status stops updating', async () => {
+    await upgrade();
+    push(snapshot(2, 'ended'));
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-live-alert')).toBeNull();
+    act(() => { useGroupCallStore.setState({ stale: true }); });
+    expect(screen.getByTestId('voice-call-live-alert')).toHaveTextContent("The call's status isn't updating.");
+  });
+
+  it('the one Dispatcher left while paused keeps the group screen: never a Cancel in place of Hang up', async () => {
+    await upgrade();
+    const two = snapshot(2, 'ended');
+    push({ ...two, participants: [{ ...two.participants[0], status: 'paused', hearsMic: false }, two.participants[1]] });
+    // Even once "Nova left" has gone, a paused lone Dispatcher keeps the group screen.
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
+    expect(group()).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect(screen.getByTestId('group-call-end-all')).toHaveTextContent('Hang up');
+    // Back live: the normal call screen.
+    push(snapshot(3, 'ended'));
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-call-hang-up')).toHaveTextContent('Hang up');
+  });
+
+  it('a removed agent who is still leaving keeps the group screen until it is gone', async () => {
+    await upgrade();
+    push(snapshot(2, 'paused'));
+    expect(group()).toBeInTheDocument();
+    expect(screen.getAllByTestId('group-call-participant')).toHaveLength(2);
   });
 
   it('a dropped connection shows, then the agent leaves saying why', async () => {
@@ -433,8 +496,10 @@ describe('empty, refused and failed', () => {
     expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: /Answer next|Mute Nova|Remove Nova/ })).toBeNull();
     expect(add()).toBeNull();
+    // #5648: once main has ended it, one Dispatcher is left: the normal call screen, with no notice about Nova.
     push(snapshot(3, 'ended'));
-    expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
+    expect(group()).toBeNull();
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
     expect(screen.queryByText(/Nova (joined|left|couldn)/)).toBeNull();
     expect(add()).toBeInTheDocument();
   });
@@ -451,9 +516,12 @@ describe('empty, refused and failed', () => {
     await act(async () => { answer({ ok: true, value: { callId: 'live_1', legs: [{ id: 'leg-c', hostId: 'peer:laptop', answerSdp: FAKE_ANSWER }] } }); });
     expect(bridge.endLeg).toHaveBeenCalledWith('leg-c');
     expect(bridge.endAll).not.toHaveBeenCalled();
-    expect(group()).toBeInTheDocument();
     expect(ownTrack().readyState).toBe('live');
     expect(streams.at(-1)!.tracks[0].readyState).toBe('ended');
+    // One Dispatcher is left: once "Nova left" has gone (it expires on its own), the normal call screen (#5648).
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
+    expect(group()).toBeNull();
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
   });
 
   const refused = { ok: false as const, code: 'failed' as const, message: '' };

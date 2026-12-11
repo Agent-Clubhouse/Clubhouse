@@ -17,7 +17,9 @@
  * only: never SDP, a key, a provider token or a provider's error text.
  */
 import { VOICE_OFFER_MAX_CHARS } from './voice';
-import type { GroupCallErrorCode, GroupCallSnapshot } from './voice-group';
+import {
+  GROUP_CALL_RELAY_FROM_MAX_CHARS, GROUP_CALL_RELAY_MAX_CHARS, GROUP_PICK_SCOPES, type GroupCallErrorCode, type GroupCallSnapshot, type GroupPickScope,
+} from './voice-group';
 
 /** Longest offer SDP the phone may send. The same limit as the desktop window's. */
 export const VOICE_BROKER_OFFER_MAX_CHARS = VOICE_OFFER_MAX_CHARS;
@@ -227,12 +229,17 @@ export interface VoiceBrokerGroupDelegationAnswer {
 export const VOICE_BROKER_GROUP_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 /** What the phone can ask of its group call (POST …/group/{callId}/control). */
-export const VOICE_BROKER_GROUP_CONTROL_ACTIONS = ['address', 'mute', 'unmute', 'interrupt', 'drained', 'media_lost', 'end_leg', 'end_all'] as const;
+export const VOICE_BROKER_GROUP_CONTROL_ACTIONS = ['address', 'auto', 'mute', 'unmute', 'interrupt', 'drained', 'media_lost', 'end_leg', 'end_all'] as const;
 export type VoiceBrokerGroupControlAction = (typeof VOICE_BROKER_GROUP_CONTROL_ACTIONS)[number];
 /** The actions that name a participant. */
 const CONTROL_NEEDS_LEG: ReadonlySet<string> = new Set(['address', 'mute', 'unmute', 'drained', 'media_lost', 'end_leg']);
 
-export interface VoiceBrokerGroupControl { action: VoiceBrokerGroupControlAction; legId?: string }
+/**
+ * `scope` only with `address` (#5640 Q7): `'turn'` for one turn, `'sticky'`
+ * to keep asking that participant. A missing scope is `'turn'`. `auto`
+ * names no participant: who answers follows names and topics again.
+ */
+export interface VoiceBrokerGroupControl { action: VoiceBrokerGroupControlAction; legId?: string; scope?: GroupPickScope }
 
 /**
  * A group route's refusal from the group call itself (voice-group-v1 §6): a
@@ -278,20 +285,56 @@ export function parseVoiceBrokerGroupPrepareAdd(value: unknown): { sessionId: st
     ? { sessionId: v.sessionId, hostId: v.hostId } : null;
 }
 
-/** POST …/group/add: exactly { consentId, offerSdp }. */
-export function parseVoiceBrokerGroupAdd(value: unknown): { consentId: string; offerSdp: string } | null {
-  const v = exactKeys(value, ['consentId', 'offerSdp']);
-  return v && groupId(v.consentId) && typeof v.offerSdp === 'string' && v.offerSdp.startsWith('v=0') && v.offerSdp.length <= VOICE_OFFER_MAX_CHARS
-    ? { consentId: v.consentId, offerSdp: v.offerSdp } : null;
+/**
+ * POST …/group/add: { consentId, offerSdp, relayToken? }. relayToken echoes
+ * the confirmation's relay token (phase 3, voice-group-v1 §18); absent, no
+ * relay.
+ */
+export function parseVoiceBrokerGroupAdd(value: unknown): { consentId: string; offerSdp: string; relayToken?: string } | null {
+  const v = exactKeys(value, ['consentId', 'offerSdp'], ['relayToken']);
+  if (!v || !groupId(v.consentId) || typeof v.offerSdp !== 'string' || !v.offerSdp.startsWith('v=0') || v.offerSdp.length > VOICE_OFFER_MAX_CHARS) return null;
+  if (!('relayToken' in v)) return { consentId: v.consentId, offerSdp: v.offerSdp };
+  return groupId(v.relayToken) ? { consentId: v.consentId, offerSdp: v.offerSdp, relayToken: v.relayToken } : null;
 }
 
-/** POST …/group/{callId}/control: { action, legId? }, legId exactly when the action names a participant. */
+/**
+ * POST …/group/{callId}/control: { action, legId?, scope? }, legId exactly
+ * when the action names a participant, scope only with address.
+ */
 export function parseVoiceBrokerGroupControl(value: unknown): VoiceBrokerGroupControl | null {
-  const v = exactKeys(value, ['action'], ['legId']);
+  const v = exactKeys(value, ['action'], ['legId', 'scope']);
   if (!v || !(VOICE_BROKER_GROUP_CONTROL_ACTIONS as readonly unknown[]).includes(v.action)) return null;
   const action = v.action as VoiceBrokerGroupControlAction;
-  if (CONTROL_NEEDS_LEG.has(action)) return groupId(v.legId) ? { action, legId: v.legId } : null;
-  return 'legId' in v ? null : { action };
+  if ('scope' in v && (action !== 'address' || !(GROUP_PICK_SCOPES as readonly unknown[]).includes(v.scope))) return null;
+  if (!CONTROL_NEEDS_LEG.has(action)) return 'legId' in v ? null : { action };
+  if (!groupId(v.legId)) return null;
+  return 'scope' in v ? { action, legId: v.legId, scope: v.scope as GroupPickScope } : { action, legId: v.legId };
+}
+
+/**
+ * POST /api/v1/mobile/voice/session/{id}/group/relay body (#5640 phase 3,
+ * voice-group-v1 §18): the other Dispatcher's finished words, from the
+ * computer hosting the group call, for this leg's Dispatcher to hear as
+ * background. `callId` is the group call the leg was started for. All three
+ * are data: the receiving host redacts and fences them again.
+ */
+export interface VoiceBrokerGroupRelay {
+  callId: string;
+  from: string;
+  text: string;
+}
+
+/** POST …/group/relay answer: whether the words reached the leg's Dispatcher. */
+export interface VoiceBrokerGroupRelayAnswer {
+  applied: boolean;
+}
+
+/** The relay body, exactly { callId, from, text } within their bounds, or null. */
+export function parseVoiceBrokerGroupRelay(value: unknown): VoiceBrokerGroupRelay | null {
+  const v = exactKeys(value, ['callId', 'from', 'text']);
+  if (!v || !groupId(v.callId) || typeof v.from !== 'string' || typeof v.text !== 'string') return null;
+  if (!v.from.trim() || v.from.length > GROUP_CALL_RELAY_FROM_MAX_CHARS || !v.text.trim() || v.text.length > GROUP_CALL_RELAY_MAX_CHARS) return null;
+  return { callId: v.callId, from: v.from, text: v.text };
 }
 
 /** The verdict body, exactly these two keys, or null. */
@@ -346,8 +389,9 @@ export function voiceBrokerRefusal(
  * Why a brokered session ended, exactly the agreed set:
  *
  * - hangup: the phone hung up;
- * - lifetime_cap: the Mac's hard cap, the backend's own session time, or a
- *   call left in standby too long;
+ * - lifetime_cap: the backend's own session time, or a call left quiet too
+ *   long (no real activity, or provider standby). The Mac sets no limit on a
+ *   call's length;
  * - revoked: unpaired or re-paired, access withdrawn, the voice flag turned
  *   off, the key gone, the Dispatcher turned off, or the Mac sleeping or
  *   quitting;
@@ -485,6 +529,19 @@ export interface VoiceBrokerGroupAvailability {
   voiceLabel: string;
   activePerMin: number | null;
   requiresDataChannel: boolean;
+  /**
+   * Phase 3 (#5640): a group leg here can take the other Dispatcher's words
+   * (POST …/session/{id}/group/relay). Optional and additive: absent from
+   * older hosts, which never get a relay.
+   */
+  relay?: boolean;
+  /**
+   * This host's Dispatcher chat agent id: the id of its snapshot's
+   * `dispatcher.agent` and its key in `agentIcons` and
+   * `GET /api/v1/icons/agent/{agentId}`, so a caller can show its picture
+   * (#5639). Optional and additive: absent from older hosts.
+   */
+  agentId?: string;
 }
 
 /** A transcript delta longer than this is cut before it is sent. */
@@ -545,6 +602,14 @@ export const VOICE_BROKER_HEARTBEAT_MS = 15_000;
  * the resume window picks it up.
  */
 export const VOICE_BROKER_SILENCE_MS = 60_000;
+
+/**
+ * There is no limit on a call's length: a quiet call ends instead. The start
+ * answer's `expiresAt` stays on the wire for older phones and reads this far
+ * ahead of each start: 30 days, so the time left a phone works out on its own
+ * clock always stays far above the 24 h (GROUP_CALL_NO_CAP_S) it hides at.
+ */
+export const VOICE_BROKER_NO_LIFETIME_S = 30 * 24 * 60 * 60;
 
 /** The largest heartbeat seq (2^31 - 1): ~1,000 years at one every 15 s. */
 export const VOICE_BROKER_HEARTBEAT_SEQ_MAX = 2_147_483_647;

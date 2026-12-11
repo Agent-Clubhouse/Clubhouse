@@ -168,6 +168,12 @@ export interface VoiceBackendInfo {
    */
   supportsOpeningPrompt?: boolean;
   /**
+   * Phase 3 (#5640): the backend can take another Dispatcher's finished words
+   * mid-call as background (its sessions have relayContext()). Omitted or
+   * false: a group call with it never offers the relay.
+   */
+  supportsRelay?: boolean;
+  /**
    * Main can stop the voice mid-sentence when the person talks over it (its
    * sessions have cancelSpeech()). Without it, the bridge still holds back
    * its own lines, but what the backend already took is spoken.
@@ -263,6 +269,8 @@ export const GPT_LIVE_DESCRIPTOR: GptLiveDescriptor = Object.freeze({
   supportsAnnounce: false,
   // `session.instructions.append` with `delegation_id: null` (gpt-live-backend.ts).
   supportsOpeningPrompt: true,
+  // Phase 3: the same `session.instructions.append`, fenced as background (group-instructions.ts).
+  supportsRelay: true,
   // GPT-Live has no client event that stops speech in progress. Its docs put
   // playback control at the client ("control playback at the client or media
   // relay": voice-server-controls guide, read 2026-12-07), and here audio

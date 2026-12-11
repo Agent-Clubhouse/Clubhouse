@@ -16,8 +16,14 @@ export const VOICE_GROUP_CALLS_FLAG = 'voiceGroupCalls';
 /** First version: at most two Dispatchers in one call. */
 export const GROUP_CALL_MAX_PARTICIPANTS = 2;
 
-/** Default length cap for a whole group call. At the cap every leg ends. */
-export const GROUP_CALL_DEFAULT_CAP_S = 20 * 60;
+/**
+ * A group call has no length limit of its own (#5649); the silence hang-up and
+ * the usage meter stay. A phone call's 1:1 lifetime is gone too
+ * (voice-broker-v1 Delta 1), so nothing sets a limit today. With no limit, `capS` and `remainingS` carry this
+ * placeholder: a long time, never 0 (which could read as expired), and it
+ * never counts down. Clients don't show it. Contract §14.
+ */
+export const GROUP_CALL_NO_CAP_S = 24 * 60 * 60;
 
 /** Most transcript entries kept in memory for one call (oldest go first). */
 export const GROUP_CALL_TRANSCRIPT_MAX = 200;
@@ -75,7 +81,7 @@ export function groupPeerMachine(hostId: string): string | null {
  */
 export type GroupParticipantStatus = 'connecting' | 'listening' | 'waiting' | 'speaking' | 'muted' | 'paused' | 'left' | 'ended';
 
-/** Why a group call, or one of its legs, ended. */
+/** Why a group call, or one of its legs, ended. 'cap': the 1:1 call it upgraded reached its own time limit. */
 /** 'idle': nothing from the person (and no request) for VOICE_STANDBY_END_MINUTES, or this computer's leg stayed in standby that long. Contract delta 3. */
 export type GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | 'idle';
 
@@ -101,6 +107,12 @@ export interface GroupCallCandidate {
   phoneJoinable: boolean;
   /** The computer's name, for a paired computer's Dispatcher. Absent for this computer's own. */
   computerLabel?: string;
+  /**
+   * The Dispatcher's chat agent id on its own host (#5639), for its picture:
+   * that host's snapshot `agentIcons[agentId]` or its
+   * `GET /api/v1/icons/agent/{agentId}`. Optional: absent from older hosts.
+   */
+  agentId?: string;
 }
 
 /** Why a host can't be added now. Fixed codes; the renderer words them. */
@@ -131,10 +143,47 @@ export interface GroupCallConsentRequest {
   id: string;
   /** Every destination, including any already on the call. */
   participants: GroupCallCandidate[];
+  /** Seconds until the call's time limit; GROUP_CALL_NO_CAP_S when it has none (#5649). */
   capS: number;
   /** Adding to a live 1:1 call: that call's id, which the group call keeps. */
   upgradeOf?: string;
+  /**
+   * Phase 3 (#5640): the Dispatchers would hear each
+   * other. Present only when the call after this confirmation has two
+   * Dispatchers and both can take a relay. `line` is what the confirmation
+   * shows; the start or add echoes `token`, and only an exact echo turns the
+   * relay on for that call. No echo, a wrong one or a stale one: no relay.
+   */
+  relay?: GroupCallRelayOffer;
 }
+
+/** Phase 3 (#5640): what a confirmation says about the Dispatchers hearing each other, and the token to echo. */
+export interface GroupCallRelayOffer {
+  /** Opaque and single-use, new for every confirmation: [A-Za-z0-9._:-]{1,128}. */
+  token: string;
+  /** The confirmation's line, word for word. */
+  line: string;
+}
+
+/**
+ * The Add confirmation's line for phase 3 (#5640): host-built from fixed
+ * words and the two labels, each cut to GROUP_CALL_RELAY_FROM_MAX_CHARS, so
+ * the line stays within the contract's 300 characters.
+ */
+export function groupRelayLine(first: string, second: string): string {
+  const name = (label: string): string => label.slice(0, GROUP_CALL_RELAY_FROM_MAX_CHARS);
+  return `${name(first)} and ${name(second)} hear each other: what one says is sent, as text, to the other's provider.`;
+}
+
+/** Phase 3 (#5640): a relayed turn's text, at most, after redaction on both hosts. */
+export const GROUP_CALL_RELAY_MAX_CHARS = 2000;
+/** Phase 3: the sender label on a relayed turn, at most. */
+export const GROUP_CALL_RELAY_FROM_MAX_CHARS = 64;
+/** Phase 3: turns relayed in a row with no word from the person, both directions together. Then it waits for the person. */
+export const GROUP_CALL_RELAY_BUDGET = 4;
+
+/** A relay echo older than this, from its confirmation, turns no relay on (#5640 phase 3). */
+export const GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS = 10 * 60_000;
 
 /** A participant joined or left. The renderer shows "<label> joined" / "<label> left". */
 export interface GroupCallNotice {
@@ -164,6 +213,14 @@ export interface GroupParticipantView {
    * heard). False while connecting, paused, left or ended. Contract delta 2.
    */
   hearsMic: boolean;
+  /**
+   * The Dispatcher's chat agent id on its own host (`hostId`), for its
+   * picture (#5639): this computer's snapshot `dispatcher.agent.id` for
+   * 'this-computer'; for a 'peer:' host, the id in that computer's snapshot and
+   * icon route. Optional and additive: absent when the host didn't say. With
+   * none, or no picture there, the initials show.
+   */
+  agentId?: string;
 }
 
 export interface GroupTranscriptEntryView {
@@ -192,8 +249,16 @@ export interface GroupCallSnapshot {
    * participant's `hearsMic`.
    */
   addressedId: string | null;
+  /**
+   * "Keep asking" (#5640 Q7): the participant the person keeps as who
+   * answers, every exchange, until they pick again, return to auto, or it is
+   * muted or leaves. Absent in auto and after a one-turn pick.
+   */
+  pinnedId?: string;
   /** The participant whose voice is heard now, if any. Only one at a time. */
   audibleId: string | null;
+  /** Phase 3 (#5640): the Dispatchers hear each other on this call, as the person confirmed. */
+  relay?: true;
   transcript: GroupTranscriptEntryView[];
   /**
    * Phone pushes only (voice.group.snapshot, contract §9a): `transcript`
@@ -204,7 +269,7 @@ export interface GroupCallSnapshot {
   transcriptDelta?: true;
   /** Joined/left notices, newest last, at most GROUP_CALL_NOTICES_MAX. */
   notices: GroupCallNotice[];
-  /** Seconds left before the cap ends the call. */
+  /** Seconds left before the call's time limit ends it; GROUP_CALL_NO_CAP_S, unchanging, when it has none (#5649). */
   remainingS: number;
 }
 
@@ -236,3 +301,11 @@ export interface GroupCallMediaPrep {
   /** Open a data channel with this label on the leg's peer connection, and send its portId with the offer. */
   dataChannel?: { portId: string; label: string };
 }
+
+/**
+ * How long a pick lasts (#5640 Q7): `'turn'` until that participant has had
+ * its turn, `'sticky'` ("Keep asking") until the person picks again or
+ * returns to auto.
+ */
+export type GroupPickScope = 'turn' | 'sticky';
+export const GROUP_PICK_SCOPES: readonly GroupPickScope[] = ['turn', 'sticky'];

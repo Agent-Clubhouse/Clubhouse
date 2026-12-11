@@ -8,9 +8,10 @@
  * Approvals are not here. They stay on the host-backed cards (`approvals`),
  * answered only by a tap.
  */
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../../shared/types';
 import { Button } from '../../../../components/Button';
+import { PopupMenu, type MenuEntry } from '../../../../components/PopupMenu';
 import { MicIcon, MicOffIcon, PhoneHangUpIcon, PlusIcon } from '../../../agents/chat/icons';
 import { CallControlButton } from '../CallControlButton';
 import { CallIndicator } from '../indicator/CallIndicator';
@@ -18,7 +19,7 @@ import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from '../
 import { useCallScreenFocus } from '../useCallScreenFocus';
 import { VoiceCallTimer } from '../VoiceCallTimer';
 import type { GroupParticipantView, GroupCallSnapshot } from '../../../../../shared/voice-group';
-import { ANSWERS_NEXT, CALL_NOT_UPDATING, STATUS_WORDS } from './group-words';
+import { ANSWERS_EACH_TIME, ANSWERS_NEXT, BACK_TO_AUTO, CALL_NOT_UPDATING, HEAR_EACH_OTHER, KEEP_ASKING, STATUS_WORDS } from './group-words';
 
 export interface GroupCallViewProps {
   snapshot: GroupCallSnapshot;
@@ -33,6 +34,10 @@ export interface GroupCallViewProps {
   /** Back to the chat; the call goes on. */
   onHide: () => void;
   onTalkTo: (id: string) => void;
+  /** "Keep asking" (#5640 Q7), from a participant's context menu. No menu without it. */
+  onKeepAsking?: (id: string) => void;
+  /** Ends "Keep asking": who answers follows names and topics again. */
+  onAuto?: () => void;
   onMute: (id: string, muted: boolean) => void;
   onRemove: (id: string) => void;
   onInterrupt: () => void;
@@ -43,31 +48,63 @@ export interface GroupCallViewProps {
   approvals?: ReactNode;
   /** This computer's Dispatcher, for its picture. */
   primaryAgent?: Agent | null;
+  /** Each participant's agent by participant id, for its picture (#5639). Absent: only the primary's shows. */
+  participantAgents?: Readonly<Record<string, Agent | null>>;
   /** Each participant's voice, for its picture. */
   streams?: Readonly<Record<string, MediaStream>>;
   reducedMotion?: boolean;
   levelDeps?: LevelMeterDeps;
 }
 
-function clock(s: number): string {
-  const m = Math.floor(s / 60);
-  return `${m}:${String(s % 60).padStart(2, '0')}`;
-}
-
 function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; reducedMotion: boolean; props: GroupCallViewProps }) {
   const live = p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking' || p.status === 'muted';
   const muted = p.status === 'muted';
   const next = props.snapshot.addressedId === p.id && (p.status === 'listening' || p.status === 'waiting');
+  const kept = props.snapshot.pinnedId === p.id;
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const row = useRef<HTMLLIElement>(null);
+  // Back to auto removes the control that was used (the button, or More once the menu has nothing left):
+  // focus then goes to this participant, not the page.
+  const refocus = useRef(false);
+  const backToAuto = (): void => { refocus.current = true; props.onAuto?.(); };
+  useEffect(() => {
+    if (!refocus.current || kept) return;
+    refocus.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body) row.current?.focus();
+  }, [kept]);
+  const menuItems: MenuEntry[] = [
+    ...(props.onKeepAsking && live && !muted && !kept ? [{ id: 'keep', label: `${KEEP_ASKING} ${p.label}`, onSelect: () => props.onKeepAsking?.(p.id) }] : []),
+    ...(props.onAuto && props.snapshot.pinnedId !== undefined ? [{ id: 'auto', label: BACK_TO_AUTO, onSelect: backToAuto }] : []),
+  ];
   const level = useRef(0);
   useAudioLevel(props.streams?.[p.id] ?? null, (l) => { level.current = l; }, props.levelDeps);
   // Removing this computer's own Dispatcher ends the call, so it is asked about first.
   const [confirming, setConfirming] = useState(false);
   return (
-    <li className="flex flex-col items-center gap-1.5 w-52" data-testid="group-call-participant" data-status={p.status}>
-      {/* The status is said in words below; the picture's own region would say it twice. */}
-      <div className={`w-40 h-40 pointer-events-none select-none ${muted || !live ? 'opacity-50' : ''}`} aria-hidden="true">
+    <li
+      ref={row}
+      tabIndex={-1}
+      className="flex flex-col items-center gap-1.5 min-w-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ctp-accent"
+      data-testid="group-call-participant"
+      data-status={p.status}
+      onContextMenu={(e) => {
+        if (!menuItems.length) return;
+        e.preventDefault();
+        // From the keyboard (the menu key, Shift+F10) there is no pointer: open it at the participant.
+        const box = e.currentTarget.getBoundingClientRect();
+        setMenu(e.clientX === 0 && e.clientY === 0 ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : { x: e.clientX, y: e.clientY });
+      }}
+    >
+      {/* The status is said in words below; the picture's own region would say it twice.
+          As in a 1:1 call, the stage scales with the window: each takes its column's width and a share of the height. */}
+      <div
+        className={`w-full h-[clamp(10rem,34vh,22rem)] pointer-events-none select-none ${muted || !live ? 'opacity-50' : ''}`}
+        aria-hidden="true"
+        data-testid="group-call-avatar"
+      >
         <CallIndicator
-          agent={p.primary ? props.primaryAgent ?? null : null}
+          agent={props.participantAgents?.[p.id] ?? (p.primary ? props.primaryAgent ?? null : null)}
           name={p.label}
           status={p.status === 'connecting' ? 'connecting' : live ? 'active' : 'ended'}
           speaking={p.status === 'speaking'}
@@ -79,7 +116,7 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
       <span className="text-sm text-ctp-text font-medium text-center break-words">{p.label}</span>
       <span className="text-xs text-ctp-subtext0 text-center">{p.providerLabel}, voice {p.voiceLabel}</span>
       <span className="text-xs text-ctp-subtext1" role="status">
-        {STATUS_WORDS[p.status]}{next ? `, ${ANSWERS_NEXT}` : ''}{p.queued > 0 ? `, ${p.queued} ${p.queued === 1 ? 'reply' : 'replies'} waiting` : ''}
+        {STATUS_WORDS[p.status]}{kept ? `, ${ANSWERS_EACH_TIME}` : next ? `, ${ANSWERS_NEXT}` : ''}{p.queued > 0 ? `, ${p.queued} ${p.queued === 1 ? 'reply' : 'replies'} waiting` : ''}
       </span>
       {confirming ? (
         <div className="flex flex-col items-center gap-1" data-testid="group-call-remove-confirm">
@@ -90,13 +127,34 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
           </div>
         </div>
       ) : (
-        <div className="flex flex-wrap justify-center gap-1">
-          {live && !muted && props.snapshot.addressedId !== p.id && (
+        // One row under the name where it fits; on a narrow window the buttons wrap rather than clip.
+        <div className="flex flex-wrap items-center justify-center gap-1" data-testid="group-call-participant-controls">
+          {kept && props.onAuto ? (
+            <Button kind="ghost" onClick={backToAuto}>{BACK_TO_AUTO}</Button>
+          ) : live && !muted && props.snapshot.addressedId !== p.id && (
             <Button kind="ghost" onClick={() => props.onTalkTo(p.id)}>{p.queued > 0 ? 'Let speak' : 'Answer next'}</Button>
           )}
           {live && <Button kind="quiet" aria-label={`${muted ? 'Unmute' : 'Mute'} ${p.label}`} onClick={() => props.onMute(p.id, !muted)}>{muted ? 'Unmute' : 'Mute'}</Button>}
           <Button kind="danger" aria-label={`Remove ${p.label}`} onClick={() => (p.primary ? setConfirming(true) : props.onRemove(p.id))}>Remove</Button>
+          {menuItems.length > 0 && (
+            // The same menu as a right-click, for touch and screen readers.
+            <Button
+              kind="quiet"
+              aria-label={`More options for ${p.label}`}
+              aria-haspopup="menu"
+              aria-expanded={menu !== null}
+              onClick={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                setMenu({ x: box.left, y: box.bottom });
+              }}
+            >
+              More
+            </Button>
+          )}
         </div>
+      )}
+      {menu && (
+        <PopupMenu items={menuItems} position={menu} label={`${p.label} options`} testId="group-call-participant-menu" onClose={() => setMenu(null)} />
       )}
     </li>
   );
@@ -121,14 +179,15 @@ export function GroupCallView(props: GroupCallViewProps) {
       tabIndex={-1}
       onKeyDown={onKeyDown}
       role="region"
-      aria-label="Group call"
+      aria-label={snapshot.relay ? `Group call, ${HEAR_EACH_OTHER.toLowerCase()}` : 'Group call'}
       className="absolute inset-0 z-20 flex flex-col bg-ctp-base focus:outline-none"
       data-testid="group-call"
     >
       <div className="flex flex-shrink-0 items-center gap-2 px-7 py-2 border-b border-surface-0">
-        <span className="text-sm text-ctp-text font-medium">Group call</span>
+        <span className="text-sm text-ctp-text font-medium" data-testid="group-call-title">
+          Group call{snapshot.relay ? ` · ${HEAR_EACH_OTHER}` : ''}
+        </span>
         <VoiceCallTimer />
-        <span className="text-xs text-ctp-subtext0 tabular-nums">{clock(snapshot.remainingS)} left</span>
         <span className="flex items-center gap-1.5 text-xs text-ctp-text" role="status" data-testid="voice-call-mic-indicator">
           <span className="w-2 h-2 rounded-full bg-ctp-red" aria-hidden="true" />
           {muted ? 'Microphone on, muted' : 'Microphone on'}
@@ -140,7 +199,7 @@ export function GroupCallView(props: GroupCallViewProps) {
 
       <div className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto flex flex-col items-center gap-3 py-4">
         {!addPanel && (
-          <ul className="flex flex-wrap justify-center gap-8">
+          <ul className="w-full max-w-5xl px-7 grid grid-cols-[repeat(auto-fit,minmax(20rem,1fr))] gap-x-8 gap-y-6">
             {shown.map((p) => <Participant key={p.id} p={p} reducedMotion={reduce} props={props} />)}
           </ul>
         )}

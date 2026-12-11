@@ -42,6 +42,11 @@ export function remoteVoiceGroupDelegationPath(sessionId: string): string {
   return `${remoteVoiceSessionPath(sessionId)}/group/delegation`;
 }
 
+/** POST: the other Dispatcher's finished words for a group leg (VoiceBrokerGroupRelay, #5640 phase 3). */
+export function remoteVoiceGroupRelayPath(sessionId: string): string {
+  return `${remoteVoiceSessionPath(sessionId)}/group/relay`;
+}
+
 export function remoteVoiceSessionPath(sessionId: string): string {
   return `${REMOTE_VOICE_SESSION_PATH}/${encodeURIComponent(sessionId)}`;
 }
@@ -243,7 +248,8 @@ export function remoteVoiceEndedMessage(reason: RemoteVoiceEndReason, peer: Remo
   const { name, computer } = peer;
   switch (reason) {
     case 'hangup': return `${name} ended the call.`;
-    case 'lifetime_cap': return 'The call reached its time limit.';
+    // No limit on a call's length (voice-broker-v1 Delta 1): a quiet call, or the provider's own session time.
+    case 'lifetime_cap': return 'The call ended after a quiet stretch, or the voice provider ended the session.';
     case 'revoked': return `${computer} stopped allowing calls from this computer.`;
     case 'provider_error': return `${VOICE_BACKEND.provider} ended the call on ${computer}.`;
     case 'replaced': return 'This call was replaced by a newer one.';
@@ -286,6 +292,9 @@ export function availabilityFromCatalog(body: unknown): VoiceBrokerAvailability 
   };
 }
 
+/** What a Dispatcher's agent id in a group block may be (#5639). */
+const GROUP_AGENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
 /**
  * The catalog's `availability.group` block (voice-group-v1 §4), rebuilt with
  * only its known fields; unknown reasons are dropped. Null when the host sent
@@ -309,6 +318,8 @@ export function groupAvailabilityFromCatalog(body: unknown): VoiceBrokerGroupAva
     reasons: g.reasons.filter((r): r is VoiceBrokerGroupReason => (VOICE_BROKER_GROUP_REASONS as readonly string[]).includes(r)),
     label: g.label, providerId: g.providerId, providerLabel: g.providerLabel, audioRecipient: g.audioRecipient,
     voice: g.voice, voiceLabel: g.voiceLabel, activePerMin: g.activePerMin as number | null, requiresDataChannel: g.requiresDataChannel,
+    // #5639: optional; one that isn't a plain id is dropped, never a refusal.
+    ...(typeof g.agentId === 'string' && GROUP_AGENT_ID.test(g.agentId) && { agentId: g.agentId }),
   };
 }
 

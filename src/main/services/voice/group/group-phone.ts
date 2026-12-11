@@ -24,7 +24,8 @@ export interface GroupPhonePort {
   /** Step 1 of an Add (GroupCallCoordinator.prepareAdd). Throws GroupCallError. */
   prepareAdd(hostId: string): GroupCallConsentRequest;
   /** Step 2: the person confirmed on the phone. Throws GroupCallError. */
-  add(consentId: string, offerSdp: string): Promise<GroupCallStartedView>;
+  /** relayToken: the confirmation's relay token, echoed (phase 3). Absent: no relay. */
+  add(consentId: string, offerSdp: string, relayToken?: string): Promise<GroupCallStartedView>;
   /** The call as it is now (the whole transcript), or null when none is on. */
   snapshot(): GroupCallSnapshot | null;
   /** One control. Throws GroupCallError. */
@@ -35,7 +36,7 @@ export interface GroupPhonePort {
 }
 
 type Coordinator = Pick<GroupCallCoordinator,
-  'prepareAdd' | 'cancelPrepared' | 'add' | 'snapshot' | 'onSnapshot' | 'pickNext' | 'setMuted' | 'interrupt' | 'playbackDrained' | 'legMediaLost' | 'endLeg' | 'endAll'>;
+  'prepareAdd' | 'cancelPrepared' | 'add' | 'snapshot' | 'onSnapshot' | 'pickNext' | 'autoNext' | 'setMuted' | 'interrupt' | 'playbackDrained' | 'legMediaLost' | 'endLeg' | 'endAll'>;
 
 const DATA_CHANNEL_TEXT = 'That Dispatcher\'s voice needs a connection a phone can\'t make yet.';
 
@@ -59,16 +60,18 @@ export function groupPhonePort(coordinator: () => Coordinator, readHosts: () => 
       }
       return consent;
     },
-    add(consentId, offerSdp) {
+    add(consentId, offerSdp, relayToken) {
       const offer: VoiceMediaOffer = { transport: 'webrtc', offerSdp };
-      return coordinator().add(consentId, offer);
+      return relayToken === undefined ? coordinator().add(consentId, offer) : coordinator().add(consentId, offer, relayToken);
     },
     snapshot: () => coordinator().snapshot(),
-    async control({ action, legId }) {
+    async control({ action, legId, scope }) {
       const call = coordinator();
       const leg = legId ?? '';
       switch (action) {
-        case 'address': call.pickNext(leg); return;
+        // An older phone sends no scope: one turn, as before (#5640 Q7).
+        case 'address': call.pickNext(leg, scope ?? 'turn'); return;
+        case 'auto': call.autoNext(); return;
         case 'mute': call.setMuted(leg, true); return;
         case 'unmute': call.setMuted(leg, false); return;
         case 'interrupt': call.interrupt(); return;

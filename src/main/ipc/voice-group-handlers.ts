@@ -270,6 +270,7 @@ async function productionRemoteTransport(): Promise<import('../services/voice/gr
     availability: (machine, capabilities) => caller.availability(machine, capabilities),
     onEvent: (listener) => caller.onEvent(listener),
     answerDelegation: (owner, sessionId, delegationId, proceed) => caller.answerGroupDelegation(owner, sessionId, delegationId, proceed),
+    relay: (owner, sessionId, relay) => caller.relayToGroupLeg(owner, sessionId, relay),
     computers: () => annex.getSatellites().map((sat) => ({
       machine: sat.fingerprint.toLowerCase(),
       label: sat.alias || sat.host || 'Paired computer',
@@ -307,8 +308,8 @@ export function registerVoiceGroupHandlers(): void {
     IPC.VOICE_GROUP.PREPARE_ADD,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.ADD, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: ID_MAX }), offerArg()],
-    async (event, consentId, offer): Promise<GroupCallResult<GroupCallStartedView>> => {
+    [stringArg({ minLength: 1, maxLength: ID_MAX }), offerArg(), stringArg({ minLength: 1, maxLength: ID_MAX, optional: true })],
+    async (event, consentId, offer, relayToken): Promise<GroupCallResult<GroupCallStartedView>> => {
       const coordinator = (await groupService()).groupCallCoordinator();
       const upgrading = !coordinator.active;
       if (!upgrading && !isOwner(event.sender)) return NOT_OWNER;
@@ -332,7 +333,7 @@ export function registerVoiceGroupHandlers(): void {
       }
       closePreparedPorts('unused', event.sender.id);
       try {
-        const started = await coordinator.add(consentId, offer);
+        const started = await coordinator.add(consentId, offer, relayToken);
         // Snapshots go to this window only once the Add answered ok; an upgraded 1:1 call is this window's now.
         if (upgrading) claim(event.sender, coordinator);
         const added = started.legs.find((l) => l.hostId === hostId);
@@ -422,8 +423,8 @@ export function registerVoiceGroupHandlers(): void {
     IPC.VOICE_GROUP.PREPARE_MEDIA,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.START, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: ID_MAX }), offersArg()],
-    async (event, consentId, offers): Promise<GroupCallResult<GroupCallStartedView>> => {
+    [stringArg({ minLength: 1, maxLength: ID_MAX }), offersArg(), stringArg({ minLength: 1, maxLength: ID_MAX, optional: true })],
+    async (event, consentId, offers, relayToken): Promise<GroupCallResult<GroupCallStartedView>> => {
       const coordinator = (await groupService()).groupCallCoordinator();
       if (coordinator.active) return { ok: false, code: 'busy', message: 'A group call is already on.' };
       // Only this window's own confirmation starts a call. Another window's attempt leaves it untouched.
@@ -449,7 +450,7 @@ export function registerVoiceGroupHandlers(): void {
       // happens before the start's first await, so a page that leaves mid-start ends what it started.
       const admission: { page: { left: boolean } | null } = { page: null };
       try {
-        const started = await coordinator.start(consentId, offers, { onAdmitted: () => { admission.page = claim(event.sender, coordinator); } });
+        const started = await coordinator.start(consentId, offers, { onAdmitted: () => { admission.page = claim(event.sender, coordinator); }, relayToken });
         for (const leg of started.legs) {
           const portId = claimedPorts.get(leg.hostId);
           claimedPorts.delete(leg.hostId);
@@ -511,9 +512,14 @@ export function registerVoiceGroupHandlers(): void {
     IPC.VOICE_GROUP.INTERRUPT,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.PICK, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: ID_MAX })],
-    (event, legId) => control(event.sender, (svc) => svc.groupCallCoordinator().pickNext(legId)),
+    [stringArg({ minLength: 1, maxLength: ID_MAX }), booleanArg({ optional: true })],
+    (event, legId, keep) => control(event.sender, (svc) => svc.groupCallCoordinator().pickNext(legId, keep === true ? 'sticky' : 'turn')),
     IPC.VOICE_GROUP.PICK,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.AUTO, withHostValidatedArgs(
+    [],
+    (event) => control(event.sender, (svc) => svc.groupCallCoordinator().autoNext()),
+    IPC.VOICE_GROUP.AUTO,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.MUTE, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: ID_MAX }), booleanArg()],

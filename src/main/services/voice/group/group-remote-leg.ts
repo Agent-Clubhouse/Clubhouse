@@ -17,7 +17,7 @@
  *   the audible leg is played) and its words without the floor are not kept.
  */
 import type { VoiceMediaOffer } from '../../../../shared/voice';
-import type { VoiceBrokerGroupAvailability, VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
+import type { VoiceBrokerGroupAvailability, VoiceBrokerGroupRelay, VoiceBrokerGroupStart } from '../../../../shared/voice-broker';
 import {
   GROUP_CALL_CONTRACT_VERSION, groupPeerHostId,
   type GroupCallCandidate, type GroupCallErrorCode, type GroupCallUnavailableReason,
@@ -34,6 +34,17 @@ export interface RemoteLegPort {
   onEvent(listener: (machine: string, event: RemoteVoiceEvent) => void): () => void;
   /** Ruling 6: this computer's verdict on one of the leg's delegations. Never throws; no verdict is a no there. */
   answerDelegation(sessionId: string, delegationId: string, proceed: boolean): Promise<void>;
+  /**
+   * Phase 3 (#5640): the other Dispatcher's finished words for this leg
+   * (POST …/group/relay). True when that computer says they reached its
+   * Dispatcher. Never throws. Absent: no relay goes to paired computers.
+   */
+  relay?(sessionId: string, relay: VoiceBrokerGroupRelay): Promise<boolean>;
+}
+
+/** A session that takes relayed words through its host (a remote leg). */
+export function relaysRemotely(session: VoiceBackendSession): session is VoiceBackendSession & { relayWords(relay: VoiceBrokerGroupRelay): Promise<boolean> } {
+  return session instanceof RemoteLegSession;
 }
 
 /** Ruling 6 for a paired computer's leg: may this delegation, with the person's words it carries, go to that Dispatcher? */
@@ -93,16 +104,19 @@ export function remoteCandidate(machine: string, computerLabel: string, group: V
     requiresDataChannel: group.requiresDataChannel,
     phoneJoinable: !group.requiresDataChannel,
     ...(computerLabel && { computerLabel }),
+    ...(group.agentId && { agentId: group.agentId }),
   };
 }
 
 /** Most of the person's words kept for a remote leg's next delegation. */
 const HEARD_MAX = 4_000;
 
-export function remoteLegSource(machine: string, candidate: GroupCallCandidate, port: RemoteLegPort): GroupLegSource {
+export function remoteLegSource(machine: string, candidate: GroupCallCandidate, port: RemoteLegPort, relay = false): GroupLegSource {
   return {
     candidate,
     remote: true,
+    // Phase 3: that computer said it takes relayed words, and this one can send them.
+    supportsRelay: relay && typeof port.relay === 'function',
     // Spoken by the other computer's own bridge; nothing here speaks for it.
     supportsCancelSpeech: false,
     supportsAnnounce: false,
@@ -193,6 +207,12 @@ export class RemoteLegSession implements VoiceBackendSession {
 
   answer(): void {
     throw new Error('remote_leg_has_no_local_bridge');
+  }
+
+  /** Phase 3: the other Dispatcher's words, to the computer that runs this leg, which redacts and fences them again. */
+  async relayWords(relay: VoiceBrokerGroupRelay): Promise<boolean> {
+    if (this.closed || !this.sessionId || typeof this.port.relay !== 'function') return false;
+    return this.port.relay(this.sessionId, relay);
   }
 
   /** The coordinator's ruling-6 screen for this leg's delegations. Without one, none is answered (each is a no there). */
