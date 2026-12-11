@@ -145,6 +145,7 @@ import { appLog } from './log-service';
 import { ANNEX_FRAME_MAX_BYTES } from '../../shared/icon-limits';
 
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
+import { publishChatRedaction } from './agent-runtime/chat-event-bus';
 import { HostAvailabilityService } from './host-availability';
 import { recordStartupChoice, markStartupReady } from './startup-status';
 import * as relationshipSources from './connection-sources';
@@ -5027,6 +5028,35 @@ describe('annex-server', () => {
         const data = { status: 'in_progress', contentMode: 'append', content: [{ type: 'terminal', output: 'small' }], rawOutput: { a: 1 } };
         publishChatEvent(toolUpdate(data) as never);
         expect(chatFrames(ws).at(-1).payload.event.data).toEqual({ toolCallId: 't1', ...data });
+      });
+
+      // An answer Codex withdraws after streaming it (#3905).
+      const answerChunk = { v: 2, agentId: 'a', sessionId: 's', seq: 1, ts: 1, type: 'agent_message_chunk', data: { messageId: 'm1', text: 'the moderated answer' } };
+      const redaction = { agentId: 'a', sessionId: 's', messageId: 'm1', text: 'Codex withheld this message.' };
+
+      it('replays a withdrawn answer without its text', async () => {
+        const ws = await liveSocket();
+        const before = _eventReplay.getLastSeq();
+        publishChatEvent(answerChunk as never);
+        publishChatRedaction(redaction);
+
+        expect(JSON.stringify(_eventReplay.getEventsSince(before))).not.toContain('moderated');
+        ws.send.mockClear();
+        ws.emit('message', JSON.stringify({ type: 'replay', since: before }));
+        expect(chatFrames(ws).map((f) => [f.seq, f.payload.event.data.text])).toEqual([[before + 1, '']]);
+      });
+
+      it('drops the text from a frame still held for a socket', async () => {
+        const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: () => {}, close: vi.fn() });
+        annexServer._testing.wsAuthTypes.set(ws as never, 'mtls');
+        annexServer._testing.registerPeerSocket(ws as never, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint);
+        annexServer._testing.wss!.clients.add(ws as never);
+        annexServer._testing.wss!.emit('connection', ws);
+        publishChatEvent(answerChunk as never);
+        publishChatRedaction(redaction);
+
+        await vi.waitFor(() => expect(chatFrames(ws)).toHaveLength(1));
+        expect(JSON.stringify(ws.send.mock.calls)).not.toContain('moderated');
       });
 
       it('keeps seq, key order and trace context on an ordinary frame', async () => {

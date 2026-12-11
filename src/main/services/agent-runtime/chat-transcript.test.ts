@@ -14,7 +14,7 @@ vi.mock('fs/promises', async (importActual) => {
   return { ...actual, rename: vi.fn(actual.rename), readFile: vi.fn(actual.readFile), open: vi.fn(actual.open), stat: vi.fn(actual.stat), writeFile: vi.fn(actual.writeFile) };
 });
 
-import { appendChatEvent, chatTranscriptHead, flushAllTranscripts, readChatTranscript, lastSeqFor, transcriptPath, listChatSessions, resetTranscriptCache, flushTranscript, transcriptExists, cleanupTranscriptStaging } from './chat-transcript';
+import { appendChatEvent, chatTranscriptHead, flushAllTranscripts, readChatTranscript, lastSeqFor, transcriptPath, listChatSessions, resetTranscriptCache, flushTranscript, transcriptExists, cleanupTranscriptStaging, redactChatMessage } from './chat-transcript';
 
 function ev(seq: number, sessionId = 's1', agentId = 'agent-1'): ChatEvent {
   return { v: CHAT_CONTRACT_VERSION, agentId, sessionId, seq, ts: seq, type: 'session_state', data: { state: 'idle' } };
@@ -551,5 +551,35 @@ describe('transcript hardening (#2198)', () => {
     await appendChatEvent(ev(2));
     await flushAllTranscripts();
     expect(indexOnDisk().sessions).toEqual([expect.objectContaining({ sessionId: 's1', lastSeq: 2 })]);
+  });
+});
+
+describe('redacting a withdrawn answer (#3905)', () => {
+  const message = (seq: number, type: 'agent_message_chunk' | 'agent_message', messageId: string, text: string): ChatEvent =>
+    ({ v: CHAT_CONTRACT_VERSION, agentId: 'agent-1', sessionId: 's1', seq, ts: seq, type, data: { messageId, text } });
+  const redaction = { agentId: 'agent-1', sessionId: 's1', messageId: 'm1', text: 'Withheld.' };
+
+  it('empties its chunks and replaces its final text on disk, keeping every seq', async () => {
+    await appendChatEvent(message(1, 'agent_message_chunk', 'm1', 'secret '));
+    await appendChatEvent(message(2, 'agent_message_chunk', 'm2', 'another answer'));
+    await appendChatEvent(message(3, 'agent_message', 'm1', 'secret answer'));
+    await redactChatMessage(redaction);
+    await appendChatEvent(ev(4));
+
+    expect(fs.readFileSync(transcriptPath('agent-1', 's1'), 'utf-8')).not.toContain('secret');
+    const expected = [message(1, 'agent_message_chunk', 'm1', ''), message(2, 'agent_message_chunk', 'm2', 'another answer'), message(3, 'agent_message', 'm1', 'Withheld.'), ev(4)];
+    expect(await readChatTranscript('agent-1', { sessionId: 's1' })).toEqual(expected);
+    await flushTranscript('agent-1');
+    resetTranscriptCache();
+    expect(await readChatTranscript('agent-1', { sessionId: 's1' })).toEqual(expected);
+    expect(fs.readdirSync(path.dirname(transcriptPath('agent-1', 's1'))).sort()).toEqual(['index.json', 's1.jsonl']);
+  });
+
+  it('redacts events still in the legacy log', async () => {
+    const legacy = transcriptPath('agent-1');
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.writeFileSync(legacy, `${JSON.stringify(message(1, 'agent_message_chunk', 'm1', 'secret '))}\n`);
+    await redactChatMessage(redaction);
+    expect(fs.readFileSync(legacy, 'utf-8')).not.toContain('secret');
   });
 });
