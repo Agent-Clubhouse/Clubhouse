@@ -12,6 +12,7 @@ import { readOnlyWorktreeFile } from '../read-only-worktree-file';
 import { getBaseDirPath } from '../base-dir';
 import type { ManagedTemplate } from '../../../shared/managed-agents-types';
 import { readRestartReceipt, type ManagedRestartReceipt } from './activation-receipts';
+import { readMissedPushes, type MissedPushes } from './missed-pushes';
 
 export interface PartMeta {
   description?: string;
@@ -40,6 +41,8 @@ export interface ManagedState {
   retiredCopies?: Record<string, string>;
   /** A retired built-in's copy about to be made, with its name and when, so one made just before the app stopped is found again (D99). */
   retiredPending?: Record<string, { name: string; at: string }>;
+  /** What a template push did not leave on an agent, to offer again (#4434). */
+  unapplied?: MissedPushes;
   /** Latest bounded lifecycle history: ids/revisions and outcomes only, never provider content or errors. */
   restarts?: ManagedRestartReceipt[];
 }
@@ -102,6 +105,7 @@ export function createManagedStateStore(dir: string = managedStateDir()): Manage
       ...(isRecord(parsed.retiredPending)
         ? { retiredPending: Object.fromEntries(Object.entries(parsed.retiredPending).filter((e): e is [string, { name: string; at: string }] => isRecord(e[1]) && typeof e[1].name === 'string' && typeof e[1].at === 'string')) }
         : {}),
+      ...(Object.keys(readMissedPushes(parsed.unapplied)).length > 0 ? { unapplied: readMissedPushes(parsed.unapplied) } : {}),
       ...(Array.isArray(parsed.restarts)
         ? { restarts: parsed.restarts.slice(-100).map(readRestartReceipt).filter((r): r is ManagedRestartReceipt => r !== null) }
         : {}),
