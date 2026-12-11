@@ -395,13 +395,12 @@ import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, t
  * peer list. Manages per-satellite state machines and mTLS WebSocket connections.
  * Stores snapshots per satellite and forwards events to the renderer via IPC.
  */
-import * as https from 'https';
 import type { PermissionResolveOutcome } from '../../shared/permission-types';
 import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconState } from './remote-icon-fetch';
-import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
+import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
-import * as http from 'http';
-import { bracketHost, requestOnce, requestOverRoute } from './annex-request';
+import type * as http from 'http';
+import { bracketHost, pinnedPost, plainGet, requestOnce, requestOverRoute } from './annex-request';
 import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';
@@ -1227,7 +1226,9 @@ function fetchSatelliteLeftOutIcons(sat: SatelliteConnectionInternal): void {
 /** The agent's terminal buffer, by the client's one request (#4406): direct while connected, else the control link. */
 function fetchSatelliteBuffer(sat: SatelliteConnectionInternal, agentId: string): Promise<SatelliteBuffer | null> {
   return requestSatelliteRaw(sat.fingerprint, {
-    method: 'GET', path: `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`, timeoutMs: 5000,
+    // The host sends at most a frame's worth (annex-server's readBoundedPtyBuffer), so more is refused here.
+    // The limit also sets the cap: 8 MiB at the floor rate, about 128 s, rather than 20 × 5 s.
+    method: 'GET', path: `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`, timeoutMs: 5000, maxResponseBytes: ANNEX_FRAME_MAX_BYTES,
   }).then((response): SatelliteBuffer | null => {
     if (response.status === 503) return { data: '', unavailable: true };
     if (response.status !== 200) return null;
@@ -1506,7 +1507,7 @@ export function machineAlias(machine: string): string | undefined {
 // ---------------------------------------------------------------------------
 
 function httpGet(host: string, port: number, path: string, signal: AbortSignal): Promise<{ status: number; body: string }> {
-  return requestOnce((onResponse) => http.get(`http://${bracketHost(host)}:${port}${path}`, { signal }, onResponse), 10_000, 'timeout');
+  return plainGet(host, port, path, signal, 10_000, 'timeout');
 }
 
 /**
@@ -7232,13 +7233,8 @@ async function pairOverTls(target: {
 }
 
 function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions: tls.ConnectionOptions, data: unknown): Promise<{ status: number; body: string }> {
-  const json = JSON.stringify(data);
-  return requestOnce((onResponse) => https.request(`https://${bracketHost(host)}:${port}${urlPath}`, {
-    ...tlsOptions,
-    method: 'POST',
-    agent: false,
-    headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
-  }, onResponse), 10_000, 'Timed out pairing with that computer', (req) => { req.write(json); req.end(); });
+  return pinnedPost(host, port, urlPath, tlsOptions, JSON.stringify(data),
+    { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! }, 10_000, 'Timed out pairing with that computer');
 }
 
 /**
