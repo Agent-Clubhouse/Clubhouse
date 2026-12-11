@@ -63,6 +63,13 @@ export function fileKey(root: string, relativePath: string): string {
   return `${root.replace(/\\/g, '/').replace(/\/+$/, '')}/${relativePath}`;
 }
 
+/** Watch events name files by full path; tabs hold them relative to the project. */
+function projectRelative(filePath: string, projectPath: string | undefined): string {
+  if (!projectPath || !filePath.startsWith(projectPath)) return filePath;
+  const rest = filePath.slice(projectPath.length);
+  return /^[\\/]/.test(rest) ? rest.slice(1) : filePath;
+}
+
 // Module-level cache shared across component mounts; cleared on plugin deactivation.
 const _fileCache = new Map<string, LoadedFile>();
 
@@ -493,11 +500,13 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     let active = true;
     const disposable = api.files.watch('**/*', async (events) => {
       if (!active) return;
-      const changes = !isRemoteProjectId(api.context.projectId || '') ? events : events.some(event => event.path === api.context.projectPath)
+      // A remote watch that lost events names the project itself: recheck every open file.
+      const changes = isRemoteProjectId(api.context.projectId || '') && events.some(event => event.path === api.context.projectPath)
         ? fileState.getOrderedTabs().map(tab => ({ type: 'modified' as const, path: tab.filePath }))
-        : events.map(event => ({ ...event, path: api.context.projectPath && event.path.startsWith(`${api.context.projectPath}/`) ? event.path.slice(api.context.projectPath.length + 1) : event.path }));
+        : events.map(event => ({ ...event, path: projectRelative(event.path, api.context.projectPath) }));
       for (const evt of changes) {
-        if (evt.type !== 'modified') continue;
+        // 'created' too: saving by rename replaces an open file.
+        if (evt.type === 'deleted') continue;
         const tab = fileState.getTabByPath(evt.path);
         if (!tab) continue;
 
