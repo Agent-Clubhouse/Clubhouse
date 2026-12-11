@@ -4,6 +4,7 @@ import type { FitAddon } from '@xterm/addon-fit';
 import { claimSizeOwner, isSizeOwner, registerSizeOwner } from './pty-size-owner';
 import { resizeTerminal } from './inline-frame';
 import { onDevicePixelRatioChange } from './dpr-watch';
+import { capRemotePtySize, type PtySizeLimit } from '../../../shared/terminal-geometry';
 
 /** Delay (ms) after wake-from-sleep before re-fitting the terminal.
  *  Gives the browser layout engine time to recalculate dimensions and
@@ -72,6 +73,13 @@ export interface TerminalFitOptions {
    * size and whether this terminal drives the PTY size (render diagnostics).
    */
   onFitted?: (trigger: string, cols: number, rows: number, sent: boolean) => void;
+  /**
+   * The largest size this terminal may request (#4409), for a terminal on another
+   * computer. A fit beyond it is shown and requested at the capped size; whether the
+   * other computer applies it is up to that computer. Unset for local terminals,
+   * which fit exactly as before.
+   */
+  maxSize?: Readonly<PtySizeLimit>;
 }
 
 export interface TerminalFitControls {
@@ -120,6 +128,8 @@ export function useTerminalFit(
   // Read through a ref so a new callback identity doesn't re-run the effects.
   const onFittedRef = useRef(options.onFitted);
   onFittedRef.current = options.onFitted;
+  const maxSizeRef = useRef(options.maxSize);
+  maxSizeRef.current = options.maxSize;
   const tokenRef = useRef<symbol | null>(null);
   if (!tokenRef.current) tokenRef.current = Symbol('terminal-size-owner');
   const fitRef = useRef<((sendResize: boolean, trigger: string, after?: () => void) => void) | null>(null);
@@ -150,19 +160,27 @@ export function useTerminalFit(
         // was produced for; the owner just proposes its container's size.
         // Unknown PTY size (remote agents): fit right away, as before.
         const ptySize = ptySizeRef?.current;
+        const maxSize = maxSizeRef.current;
         let proposed: PtySize | undefined;
         if (drive && ptySize) {
           const dims = fitAddon.proposeDimensions?.();
-          if (dims && dims.cols > 0 && dims.rows > 0) proposed = { cols: dims.cols, rows: dims.rows };
+          if (dims && dims.cols > 0 && dims.rows > 0) {
+            proposed = maxSize ? capRemotePtySize({ cols: dims.cols, rows: dims.rows }, maxSize) ?? undefined : { cols: dims.cols, rows: dims.rows };
+          }
         }
         if (proposed) {
           // Already the PTY's size: main would skip it, so adopt it here.
           if (proposed.cols === ptySize!.cols && proposed.rows === ptySize!.rows) followPtySize(term, ptySize);
         } else if (drive || !followPtySize(term, ptySize)) {
           fitPreservingScroll(term, fitAddon);
+          // A remote terminal shows the size it will request, not more (#4409).
+          const capped = maxSize && capRemotePtySize({ cols: term.cols, rows: term.rows }, maxSize);
+          if (capped) resizeTerminal(term, capped.cols, capped.rows);
         }
-        if (drive) {
-          const size = proposed ?? { cols: term.cols, rows: term.rows };
+        // The requested size; null when there is no whole size to request, so nothing is sent.
+        const requested = proposed ?? { cols: term.cols, rows: term.rows };
+        const size = maxSize ? capRemotePtySize(requested, maxSize) : requested;
+        if (drive && size) {
           if (debounceTimer) clearTimeout(debounceTimer);
           debounceTimer = null;
           if (debounce) {
