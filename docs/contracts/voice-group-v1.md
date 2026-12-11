@@ -328,18 +328,25 @@ i. **One transcript after an upgrade.** For a phone call upgraded to a
    `voice.transcript` events after the upgrade, so nothing appears twice.
 j. **What the phone sends and plays** (the phone side's answers, 2026-12-11).
    - The phone never sends a user turn. The primary owns turn detection,
-     dedupe by `turnId`, and every response.
+     dedupe of the person's turns, and every response.
    - The phone sends only these `control` actions: `address` (with
      `scope`), `auto`, `mute`, `unmute`, `drained`, `media_lost`,
      `end_leg` and `end_all`. It doesn't send `interrupt`; the route still
      takes it.
    - The phone enables a leg's remote track only while that leg is the
-     snapshot's `audibleId`. So the primary sets `audibleId` before, or as,
-     a leg starts speaking, and clears it promptly once the turn ends. The
-     primary's own guard on what is heard stays authoritative.
+     snapshot's `audibleId`. So the primary must set `audibleId` before, or
+     as, a leg starts speaking, and clear it promptly once the turn ends.
+     The primary's own guard on what is heard stays authoritative.
+     - Today it does this for answers and announcements: the floor is
+       taken, and the snapshot sent, before the text reaches the provider.
+     - For a leg's direct reply to the person, it is taken on the reply's
+       first transcript words, which can trail the audio, so the phone may
+       miss the start of that reply. This is a known gap.
+     - It is cleared on `drained`, a cut, Interrupt or the person's words,
+       with the drain watchdog as the backstop.
    - After `GROUP_CALL_SNAPSHOT_STALE_MS` (10 s) without a snapshot, the
      phone shows "Reconnecting…" and keeps its last routing until a
-     snapshot arrives.
+     snapshot arrives. It still pulls, as in 9a.
 
 ## 10. Limits in v1
 
