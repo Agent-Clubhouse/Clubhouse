@@ -759,6 +759,12 @@ export function PluginListSettings() {
       if (result.failed?.length) {
         parts.push(`${result.failed.length} plugin${result.failed.length === 1 ? '' : 's'} couldn’t reload`);
       }
+      // A plugin waiting for approval isn't up to date: count it on its own.
+      const current = usePluginStore.getState().plugins;
+      const waiting = result.refreshed.filter((id) => current[id]?.status === 'pending-approval').length;
+      if (waiting > 0) {
+        parts.push(`${waiting} plugin${waiting === 1 ? '' : 's'} waiting for approval`);
+      }
       if (parts.length === 0) {
         const refreshCount = result.refreshed.length;
         setScanResult(refreshCount > 0 ? `${refreshCount} plugin(s) up to date.` : 'No plugins found.');
