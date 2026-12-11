@@ -12,8 +12,9 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 let root: string;
 let repo: string;
-// Git reads these; the developer's own config (hooks, signing, autocrlf) stays out of this repository.
-const ISOLATION_ENV = ['GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'HOME'] as const;
+// Git reads these; the developer's own config (hooks, signing, autocrlf) stays out of this repository,
+// and LC_ALL=C keeps git's messages in English so the checkout error can be recognised.
+const ISOLATION_ENV = ['GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'HOME', 'LC_ALL'] as const;
 const savedEnv: Partial<Record<(typeof ISOLATION_ENV)[number], string>> = {};
 const git = (...args: string[]) => execFileSync('git', [
   '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args,
@@ -31,6 +32,7 @@ describe('checkout (real git)', () => {
     process.env.GIT_CONFIG_GLOBAL = path.join(home, 'empty.gitconfig');
     process.env.GIT_CONFIG_NOSYSTEM = '1';
     process.env.HOME = home;
+    process.env.LC_ALL = 'C';
 
     repo = path.join(root, 'repo');
     fs.mkdirSync(repo);

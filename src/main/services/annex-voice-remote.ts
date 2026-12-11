@@ -23,13 +23,13 @@
 import { randomUUID } from 'crypto';
 import {
   REMOTE_VOICE_CATALOG_PATH, REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, availabilityFromCatalog, groupAvailabilityFromCatalog, isRemoteVoiceRefusalCode, isRemoteVoiceRestartResponse,
-  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceGroupDelegationPath, remoteVoiceOfferPath, remoteVoiceSessionPath,
+  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceGroupDelegationPath, remoteVoiceGroupRelayPath, remoteVoiceOfferPath, remoteVoiceSessionPath,
   type RemoteVoiceAvailabilityResult, type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceRestartResult, type RemoteVoiceStartRequest,
   type RemoteVoiceStartResult,
 } from '../../shared/voice-remote';
 import { VOICE_DISCLOSURE_VERSION, VOICE_OFFER_MAX_CHARS } from '../../shared/voice';
 import {
-  VOICE_BROKER_HEARTBEAT_MS, VOICE_BROKER_HEARTBEAT_SEQ_MAX, isVoiceBrokerHeartbeat, type VoiceBrokerGroupStart, type VoiceBrokerHeartbeat,
+  VOICE_BROKER_HEARTBEAT_MS, VOICE_BROKER_HEARTBEAT_SEQ_MAX, isVoiceBrokerHeartbeat, type VoiceBrokerGroupRelay, type VoiceBrokerGroupStart, type VoiceBrokerHeartbeat,
 } from '../../shared/voice-broker';
 
 export interface RemoteVoiceRequest {
@@ -220,6 +220,33 @@ export class RemoteVoiceCaller {
     } catch (err) {
       // telemetry-exempt: the host declines a delegation with no verdict; only the error's kind is logged.
       this.deps.log('info', 'Group delegation verdict not delivered', { machine: session.machine, kind: errorKind(err) });
+    }
+  }
+
+  /**
+   * Phase 3 (#5640): this computer hosts the group call; the other
+   * Dispatcher's finished words for one of its legs, POSTed to that leg's
+   * host. Only the owner's own live session. Never throws, and never logs the
+   * words: false when they didn't arrive.
+   */
+  async relayToGroupLeg(owner: RemoteVoiceOwner, sessionId: string, relay: VoiceBrokerGroupRelay): Promise<boolean> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.owner !== owner || session.ended) return false;
+    try {
+      const response = await this.deps.request(session.machine, {
+        method: 'POST', path: remoteVoiceGroupRelayPath(sessionId), body: JSON.stringify({ callId: relay.callId, from: relay.from, text: relay.text }),
+        headers: { 'content-type': 'application/json' }, timeoutMs: VERDICT_TIMEOUT_MS, maxResponseBytes: 4_096,
+      });
+      if (response.status < 200 || response.status >= 300) {
+        this.deps.log('info', 'Group relay refused by the host', { machine: session.machine, status: response.status });
+        return false;
+      }
+      const body = parseJson(response.body);
+      return !!body && typeof body === 'object' && (body as { applied?: unknown }).applied === true;
+    } catch (err) {
+      // telemetry-exempt: a relay that doesn't arrive is skipped; only the error's kind is logged.
+      this.deps.log('info', 'Group relay not delivered', { machine: session.machine, kind: errorKind(err) });
+      return false;
     }
   }
 

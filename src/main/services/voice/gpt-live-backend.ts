@@ -163,6 +163,23 @@ export class GptLiveVoiceSession implements VoiceBackendSession {
     else this.promptTimer = setTimeout(() => this.sendPendingPrompt(), OPENING_PROMPT_WAIT_MS);
   }
 
+  /**
+   * Phase 3 (#5640): another Dispatcher's finished words, as
+   * `session.instructions.append` with `delegation_id: null` (the same
+   * documented event as the opening prompt). The text comes fenced as
+   * background (groupRelayInstruction).
+   */
+  relayContext(text: string): boolean {
+    if (this.isClosed || !text) return false;
+    try {
+      this.live.appendInstructions(text, null);
+      return true;
+    } catch {
+      // telemetry-exempt: the socket is closing, which is logged where it ends; a relay never ends a call.
+      return false;
+    }
+  }
+
   private sendPendingPrompt(): void {
     const instruction = this.pendingPrompt;
     this.dropPendingPrompt();

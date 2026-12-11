@@ -217,7 +217,9 @@ async function confirmAdd(): Promise<void> {
   }
   const offer = media.offer;
   set({ add: { ...add, busy: true, sent: true } });
-  const started = await answer(() => bridge().add(consent.id, offer));
+  // The relay token goes back only with a confirmation that showed its line (GroupCallConfirm): that is the consent.
+  const relayToken = consent.relay?.token;
+  const started = await answer(() => (relayToken === undefined ? bridge().add(consent.id, offer) : bridge().add(consent.id, offer, relayToken)));
   if (abandoned() || (starting && !own.liveSessionId)) {
     offEarly?.();
     media.close();

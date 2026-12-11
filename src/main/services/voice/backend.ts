@@ -92,6 +92,12 @@ export interface VoiceBackendSession {
    * (GPT-Live's are fixed at create). False when it couldn't be sent.
    */
   updateInstructions?(instructions: string): boolean;
+  /**
+   * Phase 3 (#5640): another Dispatcher's finished words, already fenced as
+   * background (groupRelayInstruction). Present only on a backend whose info
+   * has supportsRelay. False when it couldn't be sent.
+   */
+  relayContext?(text: string): boolean;
   /** End the session. A second call waits for the same end. */
   close(): Promise<VoiceBackendClosed>;
 }

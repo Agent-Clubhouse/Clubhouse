@@ -24,7 +24,8 @@ export interface GroupPhonePort {
   /** Step 1 of an Add (GroupCallCoordinator.prepareAdd). Throws GroupCallError. */
   prepareAdd(hostId: string): GroupCallConsentRequest;
   /** Step 2: the person confirmed on the phone. Throws GroupCallError. */
-  add(consentId: string, offerSdp: string): Promise<GroupCallStartedView>;
+  /** relayToken: the confirmation's relay token, echoed (phase 3). Absent: no relay. */
+  add(consentId: string, offerSdp: string, relayToken?: string): Promise<GroupCallStartedView>;
   /** The call as it is now (the whole transcript), or null when none is on. */
   snapshot(): GroupCallSnapshot | null;
   /** One control. Throws GroupCallError. */
@@ -59,9 +60,9 @@ export function groupPhonePort(coordinator: () => Coordinator, readHosts: () => 
       }
       return consent;
     },
-    add(consentId, offerSdp) {
+    add(consentId, offerSdp, relayToken) {
       const offer: VoiceMediaOffer = { transport: 'webrtc', offerSdp };
-      return coordinator().add(consentId, offer);
+      return relayToken === undefined ? coordinator().add(consentId, offer) : coordinator().add(consentId, offer, relayToken);
     },
     snapshot: () => coordinator().snapshot(),
     async control({ action, legId, scope }) {
