@@ -896,6 +896,37 @@ describe('hook-server', () => {
       }
     });
 
+    it('keeps the wait when one request is allowed and another then falls back to the CLI prompt (#5482)', async () => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const answers: Array<(result: string) => void> = [];
+      mockCreatePermission.mockImplementation(() => ({
+        requestId: `req-two-${answers.length}`,
+        decision: new Promise<string>((resolve) => { answers.push(resolve); }),
+      }));
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })),
+        toolVerb: vi.fn(() => 'Running command'),
+      });
+      const request = () => postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PermissionRequest' }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      try {
+        const first = request();
+        await vi.waitFor(() => expect(answers).toHaveLength(1));
+        const second = request();
+        await vi.waitFor(() => expect(answers).toHaveLength(2));
+        answers[0]('allow');
+        await first;
+        now += 110_000;
+        answers[1]('timeout');
+        await second;
+        expect(isHookWaiting('agent-1')).toBe(true);
+      } finally {
+        realRegistry.untrack('agent-1');
+        clock.mockRestore();
+      }
+    });
+
     it('does not treat withdrawal before the deadline as a CLI prompt', async () => {
       realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
       mockCreatePermission.mockReturnValue({ requestId: 'withdrawn', decision: Promise.resolve('timeout') });
