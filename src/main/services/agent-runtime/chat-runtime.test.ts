@@ -4177,3 +4177,101 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
     }
   });
 });
+
+describe('ChatAgentRuntime permission prompt whose queue entry is lost (#4413)', () => {
+  const ALLOW_AND_DENY = [
+    { optionId: 'ok', kind: 'allow_once' as const, label: 'Allow' },
+    { optionId: 'no', kind: 'reject_once' as const, label: 'Deny' },
+  ];
+
+  async function waitingOnPermission(options: Array<{ optionId: string; kind: 'allow_once' | 'reject_once'; label: string }> = ALLOW_AND_DENY) {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'turn_started', turnId: 't1', data: {} });
+    driver.last.emit({ type: 'permission_request', data: { requestId: 'p1', title: 'Run tests', toolName: 'Bash', options } });
+    await flush();
+    const [mirrored] = permissionQueue.listPendingForAgent('agent-1');
+    expect(mirrored).toBeDefined();
+    expect(runtime.getState()).toBe('waiting_permission');
+    return { driver, runtime, queueRequestId: mirrored.requestId };
+  }
+
+  const dismissed = (queueRequestId: string) => broadcasts.calls.some(
+    (c) => c[0] === 'agent:permission-settled' && (c[2] as { requestId: string }).requestId === queueRequestId,
+  );
+
+  async function expectAnswerable(driver: FakeChatDriver, runtime: ChatAgentRuntime) {
+    expect(runtime.getPendingPermissionOptions('p1')).toBeDefined();
+    await runtime.respondPermission('p1', 'ok');
+    expect(driver.last.responses.at(-1)).toEqual({ requestId: 'p1', optionId: 'ok' });
+    expect(runtime.getPendingPermissionOptions('p1')).toBeUndefined();
+    expect(runtime.getState()).toBe('running');
+    await runtime.stop();
+  }
+
+  it('is answerable from chat after the queue is cleared, and drops the desktop prompt that can no longer answer', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    permissionQueue.clearForAgent('agent-1');
+    await flush();
+    expect(dismissed(queueRequestId)).toBe(true);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable when chat answers before the cleared entry is reported back', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    permissionQueue.clearForAgent('agent-1');
+    await expectAnswerable(driver, runtime);
+    expect(dismissed(queueRequestId)).toBe(true);
+  });
+
+  it('is answerable after the queue entry times out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    await flush();
+    expect(permissionQueue.listPendingForAgent('agent-1')).toEqual([]);
+    expect(dismissed(queueRequestId)).toBe(true);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable after a queued decision that no option matches', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission([ALLOW_AND_DENY[0]]);
+    expect(permissionQueue.resolvePermission(queueRequestId, 'deny', { expectedAgentId: 'agent-1' })).toBe(true);
+    await flush();
+    expect(driver.last.responses).toEqual([]);
+    expect(dismissed(queueRequestId)).toBe(true);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable again after a queued decision the driver fails to apply', async () => {
+    const { driver, runtime, queueRequestId } = await waitingOnPermission();
+    const send = driver.last.respondPermission.bind(driver.last);
+    vi.spyOn(driver.last, 'respondPermission').mockRejectedValueOnce(new Error('stdin closed')).mockImplementation(send);
+    expect(permissionQueue.resolvePermission(queueRequestId, 'deny', { expectedAgentId: 'agent-1' })).toBe(true);
+    await flush();
+    expect(driver.last.responses).toEqual([]);
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('is answerable again when the entry is cleared during a chat answer that fails', async () => {
+    const { driver, runtime } = await waitingOnPermission();
+    const send = driver.last.respondPermission.bind(driver.last);
+    vi.spyOn(driver.last, 'respondPermission').mockImplementationOnce(async () => {
+      permissionQueue.clearForAgent('agent-1');
+      throw new Error('stdin closed');
+    }).mockImplementation(send);
+    await expect(runtime.respondPermission('p1', 'ok')).rejects.toThrow('stdin closed');
+    await flush();
+    await expectAnswerable(driver, runtime);
+  });
+
+  it('still refuses a second chat answer while the first is in flight', async () => {
+    const { driver, runtime } = await waitingOnPermission();
+    const first = runtime.respondPermission('p1', 'ok');
+    await expect(runtime.respondPermission('p1', 'no')).rejects.toThrow('already answered');
+    await first;
+    expect(driver.last.responses).toEqual([{ requestId: 'p1', optionId: 'ok' }]);
+    await runtime.stop();
+  });
+});
