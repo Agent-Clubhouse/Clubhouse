@@ -231,7 +231,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   // Right side: the files in focus and how to load each one's diff.
   const [commitRead] = useAsync<{ files: ChangedFile[]; unreadable: boolean }>(async () => {
     if (focus.kind !== 'commit') return { files: [], unreadable: false };
-    const detail = await git.showCommit(focus.hash).catch(() => undefined);
+    const detail = await git.showCommit(focus.hash).catch((): undefined => undefined);
     if (!detail || detail.unreadable) return { files: [], unreadable: true };
     const files = (detail.files ?? []).map((f: { path: string; status: string; origPath?: string }) => ({
       path: f.path,
