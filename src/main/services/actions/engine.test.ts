@@ -806,10 +806,11 @@ describe('seconds debounce', () => {
   it('restarts on a matching event and survives restart using the persisted deadline', async () => {
     const h = setup();
     h.engine.start();
-    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delaySeconds: 30 }, steps: [notify] }, user);
-    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    // An event-like kind: each one restarts the wait (#5501 keeps state-like kinds' first deadline).
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId: 'lead' }, delaySeconds: 30 }, steps: [notify] }, user);
+    h.event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
     await h.clock.advance(20_000);
-    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    h.event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
     expect(h.saved.state.waits[0].dueAt).toBe(START + 50_000);
     h.engine.stop();
     const restored = setup({ actions: h.saved.actions, state: h.saved.state, start: START + 40_000 });
@@ -2180,13 +2181,13 @@ describe('waits and re-checks', () => {
     expect(history(a.id)).toMatchObject([{ outcome: 'cancelled' }]);
   });
 
-  it('restarts the wait on the next matching event', async () => {
+  it('restarts the wait on the next matching event of an event-like kind', async () => {
     const { engine, event, clock, history } = setup();
     engine.start();
-    const a = engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
-    event({ type: 'agent.asleep', agentId: 'lead' });
+    const a = engine.create({ trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
+    event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
     await clock.advance(20 * MIN);
-    event({ type: 'agent.asleep', agentId: 'lead' });
+    event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
     await clock.advance(20 * MIN);
     expect(history(a.id)).toHaveLength(0);
     await clock.advance(11 * MIN);
@@ -2814,6 +2815,66 @@ describe('remote message targets (local triggers)', () => {
     expect(h.history(action.id)[0].steps[0]).toMatchObject({ remoteDelivery: { state: 'delivered' }, detail: expect.stringContaining('accepted by the remote runtime') });
     current = { ...receipt, state: 'indeterminate', updatedAt: '3' };
     expect(h.history(action.id)[0]).toMatchObject({ outcome: 'failed', steps: [{ remoteDelivery: { state: 'indeterminate' } }] });
+  });
+});
+
+describe('repeated reports of one state keep the first deadline (#5501)', () => {
+  it('a repeated "waits on you" does not postpone the run while the agent keeps waiting', async () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 5 }, steps: [notify] }, user);
+    for (let i = 0; i < 4; i++) {
+      h.event({ type: 'agent.waiting', agentId: 'lead', via: 'chat', reason: 'question' });
+      await h.clock.advance(MIN);
+    }
+    expect(h.stepCalls).toHaveLength(0);
+    await h.clock.advance(MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done', trigger: { at: START } }]);
+  });
+
+  it('a repeated sleep report keeps the deadline; waking and sleeping again starts over', async () => {
+    const h = setup();
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await h.clock.advance(20 * MIN);
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await h.clock.advance(10 * MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done', trigger: { at: START } }]);
+
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await h.clock.advance(10 * MIN);
+    h.event({ type: 'agent.awake', agentId: 'lead' });
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await h.clock.advance(25 * MIN);
+    expect(h.history(a.id)).toHaveLength(1);
+    await h.clock.advance(5 * MIN);
+    expect(h.history(a.id)).toHaveLength(2);
+  });
+
+  it('a repeated online report keeps the device\u2019s deadline', async () => {
+    const devices = new Map<string, boolean | undefined>([['phone-1', true]]);
+    const h = setup({ devices });
+    h.engine.start();
+    const device = { id: 'phone-1', kind: 'phone', name: 'Phone' } as const;
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'device.online', source: { kind: 'device' }, delaySeconds: 120 }, steps: [notify] }, user);
+    h.event({ type: 'device.online', device });
+    await h.clock.advance(MIN);
+    h.event({ type: 'device.online', device });
+    await h.clock.advance(MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('after a relaunch the first report restarts a saved wait, as before', async () => {
+    const before = setup();
+    before.engine.start();
+    const a = before.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
+    before.event({ type: 'agent.asleep', agentId: 'lead' });
+    before.engine.stop();
+    const after = setup({ start: START + 10 * MIN, actions: before.saved.actions, state: before.saved.state });
+    after.engine.start();
+    after.event({ type: 'agent.asleep', agentId: 'lead' });
+    expect(after.saved.state.waits).toMatchObject([{ actionId: a.id, dueAt: START + 40 * MIN }]);
   });
 });
 
