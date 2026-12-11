@@ -82,6 +82,8 @@ export const KEEP_ASKING = 'Keep asking';
 export const ANSWERS_EACH_TIME = 'answers each time';
 /** Ends "Keep asking": who answers follows names and topics again. */
 export const BACK_TO_AUTO = 'Back to auto';
+/** Phase 3 (#5640): the Dispatchers hear each other on this call, as the person confirmed. Same words as the phone. */
+export const HEAR_EACH_OTHER = 'Hear each other';
 
 export const joinedWords = (name: string) => `${name} joined`;
 export const leftWords = (name: string) => `${name} left`;

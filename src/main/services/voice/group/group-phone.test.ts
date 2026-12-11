@@ -55,6 +55,12 @@ describe('groupPhonePort', () => {
     expect(c.add).toHaveBeenCalledWith('c1', { transport: 'webrtc', offerSdp: 'v=0\r\n' });
   });
 
+  it('#5640 phase 3: passes the echoed relay token on to the coordinator, which checks it', async () => {
+    const c = coordinator();
+    await groupPhonePort(() => c, async () => ({ eligible: [], unavailable: [] })).add('c1', 'v=0\r\n', 'rtok1');
+    expect(c.add).toHaveBeenCalledWith('c1', { transport: 'webrtc', offerSdp: 'v=0\r\n' }, 'rtok1');
+  });
+
   it('maps every control onto the coordinator', async () => {
     const c = coordinator();
     const port = groupPhonePort(() => c, async () => ({ eligible: [], unavailable: [] }));
