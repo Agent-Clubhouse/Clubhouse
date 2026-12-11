@@ -261,7 +261,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     const pricingMode = resolveVoicePricingMode(backend.info);
     // Every backend ends a call after VOICE_STANDBY_END_MINUTES with no real activity (VoiceQuietActivity), so
     // steady noise can't hold it open. Provider standby (GPT-Live) is a second, separate quiet end.
-    const quietEnd = { inactivityEndMinutes: VOICE_STANDBY_END_MINUTES };
+    const quietEnd = { inactivityEndMinutes: usageDeps.inactivityEndMinutes ?? VOICE_STANDBY_END_MINUTES };
     const meterDeps: VoiceUsageDeps = (!backendOverride || backend.info.id === AZURE_VOICE_LIVE_PROVIDER_ID || pricingMode !== 'per-minute' || backend.info.standbyAfterS <= 0)
       ? {
         ...usageDeps,

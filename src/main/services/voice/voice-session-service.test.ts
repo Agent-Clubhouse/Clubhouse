@@ -511,23 +511,33 @@ describe('disclosure and limits', () => {
 
   it('counts standby at its own rate and ends a call left in standby with idle', async () => {
     const standbyEndMs = VOICE_STANDBY_END_MINUTES * 60_000;
+    // The quiet end is pushed out to an hour here, so only standby's own end can come at 10:59.
+    _setVoiceUsageDepsForTesting({
+      now: () => clock.now,
+      elapsed: () => clock.now,
+      setTimer: (fn, ms) => { const t = { at: clock.now + ms, fn, live: true }; clock.timers.push(t); return t; },
+      clearTimer: (t) => { (t as { live: boolean }).live = false; },
+      store: { get: () => clock.saved ?? { day: '', activeSeconds: 0, standbySeconds: 0 }, save: (u) => { clock.saved = { ...u }; } },
+      inactivityEndMinutes: 60,
+    });
     const session = fakeSession();
     live.create.mockResolvedValue(session);
     await startVoiceSession(OFFER);
     const { ends, off } = collectEnds();
     advance(60_000);
-    // Words keep the 5-minute quiet end away, so this is standby's own end.
     session.hear('one moment');
     setMode('standby');
     advance(standbyEndMs - 1_000);
     setMode('active');
     session.hear('back again');
     setMode('standby');
-    // Talking again starts standby over.
+    // Talking again starts standby over: its end is at 5:59 + 5:00 = 10:59, the quiet end not until 65:59.
+    const quietDeadline = clock.now + 60 * 60_000;
     advance(standbyEndMs - 1_000);
     expect(ends).toEqual([]);
     advance(1_000);
     expect(ends).toEqual([{ sessionId: 'live_1', reason: 'idle' }]);
+    expect(clock.now).toBeLessThan(quietDeadline);
     expect(clock.saved?.activeSeconds).toBe(60);
     expect(clock.saved?.standbySeconds).toBe((standbyEndMs * 2 - 1_000) / 1000);
     off();
