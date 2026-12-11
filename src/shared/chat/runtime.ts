@@ -21,6 +21,7 @@ import type { ExecutionPolicy } from '../execution-policy';
 
 import type { ChatCapabilities, ChatDriverId, PermissionLevel } from './capabilities';
 import type { ProviderSessionReport } from './provider-inventory';
+import type { ChatSessionFold } from './session-folds';
 import type {
   AvailableCommand,
   ChatModelOption,
@@ -214,6 +215,34 @@ export interface RuntimeTranscriptSlice {
   lastSeq?: number;
 }
 
+/** A ranged read for a chat page (#4449); see `readChatTranscriptPage`. */
+export interface RuntimeTranscriptPageOptions {
+  /** Omitted means the most recently started or resumed session. */
+  sessionId?: string;
+  /** Only events with a smaller seq (after `shown`). Omitted means the newest. */
+  beforeSeq?: number;
+  /** The newest `limit + 1` eligible events are returned, so a caller can tell there are more. */
+  limit: number;
+  /** An event as the page shows it, or null when it isn't shown. Must depend on that event alone. */
+  shown?: (event: ChatEvent) => ChatEvent | null;
+  /** A live session's page: also fold the whole session, and return every older row sent as queued. */
+  whole?: boolean;
+}
+
+export interface RuntimeTranscriptPage {
+  /** The session read, or null when there is none. */
+  sessionId: string | null;
+  /** The seq of the session's last event, before `shown`; undefined when it has none. */
+  lastSeq: number | undefined;
+  /**
+   * In file order. With `whole`, every eligible row sent as queued that is
+   * older than the rest comes first; then the newest `limit + 1` eligible events.
+   */
+  events: ChatEvent[];
+  /** With `whole`: the whole session's pending requests, controls and slash commands. */
+  fold?: ChatSessionFold;
+}
+
 /** Bounded snapshot explaining why a chat runtime counts as having pending work (#4727). */
 export interface ChatPendingWorkDiagnostic {
   state: ChatSessionState;
@@ -354,6 +383,10 @@ export interface AgentRuntime {
 
   /** Read the transcript; `afterSeq` returns only newer chat events of the current session. */
   readTranscript(opts?: { tail?: number; afterSeq?: number; passive?: boolean }): Promise<RuntimeTranscriptSlice>;
+  /** Part of the current session for a chat page, without reading all of it (#4449). Chat runtimes only. */
+  readTranscriptPage?(opts: Omit<RuntimeTranscriptPageOptions, 'sessionId'>): Promise<RuntimeTranscriptPage>;
+  /** The first event with this seq, when `sessionId` is the current session's (#4449). Chat runtimes only. */
+  readTranscriptEvent?(sessionId: string, seq: number): Promise<ChatEvent | undefined>;
 
   /** The CLI's own session id, for resume (PTY runtimes read it from the terminal when the provider prints one). */
   getNativeSessionId(): string | undefined;
