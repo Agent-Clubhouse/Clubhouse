@@ -1914,6 +1914,8 @@ export interface KillAgentOptions {
   exitCommand?: string;
   /** For an agent_tool kill: the name of the agent that asked, shown as the sleep reason. */
   by?: string;
+  /** The exit sent to a terminal quick agent after its turn finished: the run ended, nobody stopped it (#4447). */
+  quickAutoExit?: boolean;
   /** Main-only, synchronous authorization fence before any stop and after asynchronous preparation. */
   beforeStop?: () => void;
 }
@@ -1932,7 +1934,8 @@ export async function killAgent(
   noteKillRequest(agentId, { trigger, ...(opts.by ? { by: opts.by } : {}) });
   // Headless finalization knows whether the process had already exited when
   // stop was requested. Do not turn a completed run with held pipes into a cancellation.
-  if (agentRegistry.get(agentId)?.runtime !== 'headless' && !headlessManager.isHeadless(agentId)) noteQuickAgentStop(agentId);
+  // Nor is the exit sent after a finished turn a person's stop (#4447).
+  if (!opts.quickAutoExit && agentRegistry.get(agentId)?.runtime !== 'headless' && !headlessManager.isHeadless(agentId)) noteQuickAgentStop(agentId);
   try {
     // A chat start in progress is cancelled (and its runtime stopped) here.
     if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure })) return;

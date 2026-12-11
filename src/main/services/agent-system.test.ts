@@ -2037,6 +2037,20 @@ describe('agent-system', () => {
       expect(mockPtyGracefulKill).not.toHaveBeenCalled();
     });
 
+    // #4447: the exit sent after a terminal quick agent's finished turn isn't a person's stop.
+    it.each([
+      ['a person\'s stop', {}, true],
+      ['the exit after a finished turn', { quickAutoExit: true }, false],
+    ] as const)('records %s on the quick run as stopped: %s', async (_name, opts, stopped) => {
+      beginQuickAgentRun({ agentId: 'quick-auto', name: 'Quick', projectPath: '/project' });
+      try {
+        await killAgent('quick-auto', '/project', undefined, 'user', opts);
+        expect(!!knownQuickAgents().get('quick-auto')?.stopped).toBe(stopped);
+      } finally {
+        clearQuickAgentRuns();
+      }
+    });
+
     it('refuses a strict stop at entry before cancelling a chat start', async () => {
       await expect(killAgent('agent-1', '/project', undefined, 'user', {
         throwOnFailure: true, beforeStop: () => { throw new Error('restart authority changed'); },

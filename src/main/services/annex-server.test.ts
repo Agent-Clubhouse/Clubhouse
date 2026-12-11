@@ -4428,6 +4428,26 @@ describe('annex-server', () => {
       }
     });
 
+    it.each([
+      [0, 'completed'],
+      [1, 'failed'],
+    ] as const)('a run whose turn finished and was then sent its exit (code %s) reads %s on the phone and in the snapshot', async (code, status) => {
+      const ptyExit = await spawnFromPhone();
+      beginQuickAgentRun({ agentId: QUICK_ID, name: 'Quick', projectPath: '/tmp/test' });
+      try {
+        noteQuickAgentTurn(QUICK_ID, 'completed');
+        // The exit after a finished turn doesn't mark the run stopped (agent-system's quickAutoExit).
+        const ws = await connect();
+        ws.send.mockClear();
+        ptyExit(QUICK_ID, code);
+        expect(frames(ws).find((f) => f.type === 'agent:completed')?.payload).toMatchObject({ status, exitCode: code });
+        const wire = JSON.parse(JSON.stringify(await annexServer._testing.buildSnapshot()));
+        expect(wire.quickAgents.proj_1[0]).toMatchObject({ id: QUICK_ID, status });
+      } finally {
+        clearQuickAgentRuns();
+      }
+    });
+
     it('reports a run main doesn\'t know by its exit code, as before', async () => {
       const ptyExit = await spawnFromPhone();
       clearQuickAgentRuns();

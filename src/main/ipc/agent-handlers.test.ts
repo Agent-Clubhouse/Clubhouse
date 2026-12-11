@@ -961,6 +961,14 @@ describe('agent-handlers', () => {
     expect(agentSystem.killAgent).toHaveBeenCalledWith('a1', '/project', undefined, 'user', { waitForExit: true });
   });
 
+  it('KILL_AGENT passes the quick auto-exit through, and only when set', async () => {
+    const handler = handlers.get(IPC.AGENT.KILL_AGENT)!;
+    await handler({}, 'q1', '/project', undefined, true);
+    expect(agentSystem.killAgent).toHaveBeenLastCalledWith('q1', '/project', undefined, 'user', { waitForExit: undefined, quickAutoExit: true });
+    await handler({}, 'q1', '/project', undefined, false);
+    expect(vi.mocked(agentSystem.killAgent).mock.lastCall![4]).not.toHaveProperty('quickAutoExit');
+  });
+
   it('READ_QUICK_SUMMARY delegates to readQuickSummary', async () => {
     const handler = handlers.get(IPC.AGENT.READ_QUICK_SUMMARY)!;
     const result = await handler({}, 'a1');
