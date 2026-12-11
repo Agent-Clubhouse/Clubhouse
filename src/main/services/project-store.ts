@@ -365,9 +365,8 @@ async function isRotatableStore(storePath: string): Promise<boolean> {
 let lastLoggedProjects: string | null = null;
 
 /**
- * Every list() reads the file, many times a second under Annex and agent
- * activity, and this line carries the whole project list. It's only news when
- * the list differs, and repeats of it used up the diag budget (#2662).
+ * list() runs many times a second under Annex and agent activity, and this
+ * line carries the whole project list. It's only news when the list differs, and repeats of it used up the diag budget (#2662).
  */
 function logLoadedIfChanged(storePath: string, store: ProjectStoreV1): void {
   const projects = store.projects.map((p) => ({ id: p.id, name: p.name }));
@@ -661,6 +660,7 @@ async function writeStoreInner(
       if (staged && !staged.bytes.equals(Buffer.from(body, 'utf8'))) throw new Error('Retirement registry staging changed.');
       await renameStore(tmpPath, storePath, beforeCommit && (() => { staged?.check(); beforeCommit(); }));
       lastGood = { storePath, text: body };
+      listed = null;
     } catch (err) {
       // telemetry-exempt: best-effort cleanup of staged temp file before rethrowing the commit failure
       try { await fsp.unlink(tmpPath); } catch { /* telemetry-exempt: staged temp file may already be gone */ }
@@ -674,11 +674,42 @@ async function writeStoreInner(
 }
 
 /**
- * The projects, for a read. A healthy file is answered at once; one that needs
- * work waits its turn in the mutation queue. When the file can't be read for
- * the moment, the last good list is served and nothing on disk changes (#4474).
+ * What list() last made of projects.json, and which version of the file that
+ * was. While the file is still that version, list() answers from here instead
+ * of reading, migrating or rewriting it again (#4474).
+ */
+let listed: { storePath: string; version: string; projects: Project[] } | null = null;
+
+/** Tells one version of a file from another: a replace, an edit or a permission change. Null when stat can't. */
+async function fileVersion(file: string): Promise<string | null> {
+  try {
+    const s = await fsp.stat(file, { bigint: true });
+    if (typeof s?.mtimeNs !== 'bigint') return null;
+    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+  } catch {
+    // telemetry-exempt: the read that follows reports a file that can't be reached
+    return null;
+  }
+}
+
+/** Keeps its own copy: callers are free to change what list() gave them. */
+function rememberListed(storePath: string, version: string | null, projects: Project[]): void {
+  if (version) listed = { storePath, version, projects: structuredClone(projects) };
+}
+
+/**
+ * The projects, for a read. A file already parsed is answered from memory, and a
+ * healthy one is answered at once; one that needs work waits its turn in the
+ * mutation queue. When the file can't be read for the moment, the last good list
+ * is served and nothing on disk changes (#4474).
  */
 async function readProjects(): Promise<Project[]> {
+  const file = path.join(getBaseDirPath(), 'projects.json');
+  const version = await fileVersion(file);
+  if (version && listed?.storePath === file && listed.version === version) {
+    assertRemoteManagementAuthority();
+    return structuredClone(listed.projects);
+  }
   const storePath = await getStorePath();
   try {
     const before = projectRegistryMutationState();
@@ -686,9 +717,18 @@ async function readProjects(): Promise<Project[]> {
     if (primary.state === 'loaded' && !needsRewrite(primary)) {
       // A read that a change overlapped may hold the older list; it must not become the last good one.
       const after = projectRegistryMutationState();
-      return acceptPrimary(storePath, primary, !before.pending && after.generation === before.generation).projects;
+      const quiet = !before.pending && after.generation === before.generation;
+      const { projects } = acceptPrimary(storePath, primary, quiet);
+      if (quiet) rememberListed(storePath, version, projects);
+      return projects;
     }
-    return (await inRegistryQueue(() => loadStore(false))).projects;
+    const { projects } = await inRegistryQueue(() => loadStore(false));
+    // A rewrite that failed leaves the same file behind. It isn't tried again on
+    // every call: the next change to the list, or to the file, rewrites it.
+    if (primary.state === 'loaded' && version && await fileVersion(storePath) === version) {
+      rememberListed(storePath, version, projects);
+    }
+    return projects;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (!code) throw err;
