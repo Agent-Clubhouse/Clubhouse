@@ -165,9 +165,14 @@ export interface GroupCallRelayOffer {
   line: string;
 }
 
-/** The Add confirmation's line for phase 3 (#5640): host-built from fixed words and the two labels. */
+/**
+ * The Add confirmation's line for phase 3 (#5640): host-built from fixed
+ * words and the two labels, each cut to GROUP_CALL_RELAY_FROM_MAX_CHARS, so
+ * the line stays within the contract's 300 characters.
+ */
 export function groupRelayLine(first: string, second: string): string {
-  return `${first} and ${second} hear each other: what one says is sent, as text, to the other's provider.`;
+  const name = (label: string): string => label.slice(0, GROUP_CALL_RELAY_FROM_MAX_CHARS);
+  return `${name(first)} and ${name(second)} hear each other: what one says is sent, as text, to the other's provider.`;
 }
 
 /** Phase 3 (#5640): a relayed turn's text, at most, after redaction on both hosts. */

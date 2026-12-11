@@ -655,7 +655,8 @@ voiceGroup.add(consentId, offer, relayToken?)
 - **The offer.** A confirmation carries `relay` only when the call after
   it has exactly two Dispatchers and both can take a relay. Otherwise it
   has no `relay` field and the line is never shown. `line` is built by the
-  host from fixed words and the two labels:
+  host from fixed words and the two labels, each cut to 64 characters, so
+  it stays within 300:
   "Atlas and Nova hear each other: what one says is sent, as text, to the
   other's provider." Clients show it word for word, as plain text (not
   Markdown), with the destination list.
@@ -722,7 +723,10 @@ voiceGroup.add(consentId, offer, relayToken?)
     primary host.
   - A leg that has been relayed a reply since the person last spoke may
     not act: its delegation is a no until the person speaks again. This
-    applies on this computer and on a paired one.
+    applies on this computer and on a paired one. "Speaks again" means
+    non-blank words of the person's, as the scribe heard them. An echo
+    tail that D3 accepts as the person's words counts too, and the leg is
+    then still screened as usual.
   - The `from` label is only a name. It grants nothing.
 - **Logs.** Relayed words, and the name they came from, are never logged
   on either host. Only a refusal's status or a failure's kind is logged.

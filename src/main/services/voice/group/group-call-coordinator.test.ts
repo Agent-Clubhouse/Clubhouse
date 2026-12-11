@@ -1431,6 +1431,21 @@ describe('#5640 phase 3: the relay is consented per confirmation, with a single-
     expect(relaySetup().call.prepare(['desk']).relay).toBeUndefined();
   });
 
+  it('the line stays within 300 characters with two longest labels (each cut to 64)', () => {
+    const long = (c: string): string => c.repeat(200);
+    const azure = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
+    const gpt = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
+    const t = relaySetup({
+      sources: () => [
+        { ...localLegSource(azure, { hostId: 'peer:one', label: long('A'), instructions: () => '', voice: () => 'gpt-live-voice-a' }), supportsRelay: true },
+        { ...localLegSource(gpt, { hostId: 'peer:two', label: long('B'), instructions: () => '', voice: () => 'gpt-live-voice-a' }), supportsRelay: true },
+      ],
+    });
+    const line = t.call.prepare(['peer:one', 'peer:two']).relay!.line;
+    expect(line.length).toBeLessThanOrEqual(300);
+    expect(line).toBe(`${'A'.repeat(64)} and ${'B'.repeat(64)} hear each other: what one says is sent, as text, to the other's provider.`);
+  });
+
   it('the exact echo turns it on for the call; the snapshot says so', async () => {
     const t = relaySetup();
     const consent = t.call.prepare(['desk', 'laptop']);
