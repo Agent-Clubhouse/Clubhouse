@@ -115,6 +115,8 @@ export interface EngineFacts {
   deviceOnline?(deviceId: string): boolean | undefined;
   agentExists(agentId: string): boolean;
   isRunning(agentId: string): boolean;
+  /** The agent has asked you something, or for permission, and is still waiting. */
+  isWaiting?(agentId: string): boolean;
   agentName(agentId: string): string | undefined;
   /** An agent's project, including quick agents. */
   agentProjectId(agentId: string): string | undefined;
@@ -1204,7 +1206,10 @@ export class ActionsEngine {
     }, chain);
   }
 
-  /** Whether a delayed trigger's condition still holds when its wait ends. */
+  /**
+   * Whether a delayed trigger's condition still holds when its wait ends. Every
+   * event kind is listed: a state is checked again; a moment already happened.
+   */
   private conditionHolds(action: Action, wait: PersistedWait): boolean {
     if (action.trigger.kind !== 'event') return false;
     const f = this.deps.facts;
@@ -1217,7 +1222,26 @@ export class ActionsEngine {
       case 'agent.idle': return !!agentId && (this.lastTurnStart.get(agentId) ?? 0) <= wait.startedAt;
       case 'agent.created': return !!agentId && f.agentExists(agentId);
       case 'agent.deleted': return !!agentId && !f.agentExists(agentId);
-      default: return true;
+      case 'agent.waiting': return !!agentId && f.isWaiting?.(agentId) === true;
+      case 'agent.turn_ended':
+      case 'agent.turn_failed':
+      case 'agent.error':
+      case 'agent.compacted':
+      case 'agent.quick_finished':
+      case 'helper.finished':
+      case 'group_project.message_posted':
+      case 'group_project.member_joined':
+      case 'group_project.member_left':
+      // A new post restarts this wait, so one that ends was quiet throughout.
+      case 'group_project.board_idle':
+      case 'git.commit':
+      case 'git.branch_switched':
+      case 'git.remote_updated':
+      case 'app.started':
+      case 'app.returned':
+      case 'project.added':
+      case 'project.removed':
+        return true;
     }
   }
 

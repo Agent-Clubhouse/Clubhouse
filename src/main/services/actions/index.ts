@@ -37,7 +37,8 @@ import type { Project } from '../../../shared/types';
 import type { MessageDelivery } from '../../../shared/chat';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { isAgentRunning } from '../agent-system';
-import { onAppEvent, publishAppEvent } from '../app-event-bus';
+import { isHookWaiting, onAppEvent, publishAppEvent } from '../app-event-bus';
+import { getAgentRuntime } from '../agent-runtime';
 import { knownAgent, knownAgents } from '../app-event-sources';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
 import { parseAgentAddress } from '../../../shared/agent-address';
@@ -129,6 +130,13 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   // The Dispatcher counts as an agent here, so its subscriptions can message it (#3042).
   agentExists: (id) => !!knownAgent(id) || isDispatcherAgentId(id),
   isRunning: (id) => isAgentRunning(id),
+  isWaiting: (id) => {
+    const runtime = getAgentRuntime(id);
+    // A question routed to a parent agent leaves the turn running: it isn't waiting on you.
+    if (runtime?.kind !== 'chat') return isHookWaiting(id);
+    const state = runtime.getState();
+    return state === 'waiting_permission' || state === 'waiting_input';
+  },
   agentName: (id) => parseAgentAddress(id).machine ? remoteActionAgent(id)?.name : isDispatcherAgentId(id) ? dispatcherDisplayName() : knownAgent(id)?.name,
   isQuickAgent: (id) => knownAgent(id)?.quick === true,
   agentProjectId: (id) => {

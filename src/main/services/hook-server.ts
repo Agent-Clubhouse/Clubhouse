@@ -10,7 +10,7 @@ import { CLI_ROUTE_PREFIX, handleCliRequest } from './cli-endpoint';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { nonceMatches } from '../util/nonce-match';
 import * as annexEventBus from './annex-event-bus';
-import { publishFromHookEvent } from './app-event-bus';
+import { clearHookWait, publishFromHookEvent } from './app-event-bus';
 import { noteAgentToolCall } from './git-command-log';
 import * as permissionQueue from './annex-permission-queue';
 import { recordHookEvent, recordPermission } from '../telemetry/agent-signals';
@@ -202,6 +202,8 @@ function handlePermissionRequest(
     const responseBody = JSON.stringify({
       hookSpecificOutput: { permissionDecision },
     });
+    // On 'ask' the CLI puts the question to the person itself, so the wait goes on.
+    if (permissionDecision !== 'ask') clearHookWait(agentId);
     const elapsedMs = Date.now() - startedAt;
     try {
       res.writeHead(200, {
