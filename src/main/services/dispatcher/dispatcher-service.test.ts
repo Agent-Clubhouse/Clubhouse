@@ -1310,7 +1310,8 @@ describe('personality and first-run setup (#3047)', () => {
     expect(state.personality).toEqual({ preset: 'custom', text });
     expect(chatFile()).toContain(text);
     expect(workFile()).not.toContain(text);
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
+    // Turning it on starts nothing either: the controller waits for real demand (#5687).
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 
   it('a rename reaches the chat\'s instructions', async () => {
@@ -1329,7 +1330,8 @@ describe('personality and first-run setup (#3047)', () => {
     expect(state.behavior.level).toBe('standard');
     expect(state.personality).toEqual(DEFAULT_DISPATCHER_PERSONALITY);
     expect(getSettings().behavior).toBeUndefined();
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
+    // Turning it on starts nothing either: the controller waits for real demand (#5687).
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 
   it('finishing setup saves name, look, provider, Behavior and personality on both agents, and starts nothing', async () => {
@@ -1355,7 +1357,8 @@ describe('personality and first-run setup (#3047)', () => {
     const chatAgents = fs.readFileSync(path.join(chatDir(), 'AGENTS.md'), 'utf-8');
     expect(chatAgents).toContain('Your name is Rosie.');
     expect(chatAgents).toContain(PERSONALITY_PRESET_TEXT.friendly);
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
+    // Turning it on starts nothing either: the controller waits for real demand (#5687).
+    expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
   });
 
   it('publishes setup done only after its chosen settings are saved', async () => {
@@ -1589,7 +1592,8 @@ describe('Choose models yourself (#3191)', () => {
     // Each start names its own provider.
     expect(await svc.prepareDispatcherSessionStart(chatDir(), 'durable_2')).toMatchObject({ orchestrator: 'codex-cli', model: 'terra' });
     expect(await svc.prepareDispatcherSessionStart(dispatcherDir(), 'durable_1')).toMatchObject({ orchestrator: 'claude-code' });
-    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(2);
+    // Only the chat's start wakes the controller; turning it on doesn't (#5687).
+    expect(agentSystem.spawnAgent).toHaveBeenCalledTimes(1);
   });
 
   it('turning it off brings the chat back to the provider Settings shows, and Behavior gives the models again', async () => {
