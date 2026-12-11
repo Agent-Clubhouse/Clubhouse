@@ -802,7 +802,6 @@ describe('annex-server', () => {
         ['one column past the cell limit', 501, 500],
         ['fractional columns', 80.5, 24],
         ['fractional rows', 80, 24.5],
-        ['NaN', Number.NaN, 24],
       ])('refuses %s with invalid_size and keeps the current size', async (_label, cols, rows) => {
         const ws = await ownShell();
         resize(ws, 120, 40);
@@ -811,8 +810,9 @@ describe('annex-server', () => {
         expect(vi.mocked(ptyManagerModule.resize).mock.calls).toEqual([['s1', 120, 40]]);
       });
 
-      it('ignores an infinite size, which JSON carries as null, as before', async () => {
+      it('ignores NaN and infinite sizes, which JSON carries as null, as before', async () => {
         const ws = await ownShell();
+        resize(ws, Number.NaN, 24);
         resize(ws, Infinity, 24);
         expect(ptyManagerModule.resize).not.toHaveBeenCalled();
         expect(sent(ws)).toEqual([]);
