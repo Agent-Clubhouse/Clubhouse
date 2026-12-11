@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { getBridgeScriptPath } from '../../services/clubhouse-mcp/injection';
@@ -571,6 +571,70 @@ describe('CodexChatEventMapper', () => {
     ]);
     expect(mapper.mapUnrecognized({ kind: 'request', id: 1, method: 'x/y', params: {} })[0].data).toMatchObject({ kind: 'request', name: 'x/y' });
     expect(mapper.mapUnrecognized({ kind: 'other', message: {} })[0].data).toMatchObject({ kind: 'field' });
+  });
+});
+
+describe('Codex answer moderation (#3905)', () => {
+  type Item = Extract<ServerNotification, { method: 'item/completed' }>['params']['item'];
+  type Moderation = Extract<Item, { type: 'agentMessage' }>['moderation'];
+
+  const WITHHELD = 'Codex withheld this message.';
+  const TEXT = 'the moderated answer';
+  const hide: Moderation = { moderated: true, display: { mode: 'hide', version: 1, replacement: { kind: 'wellbeingPromptHelpline' } } };
+  const block: Moderation = { moderated: true, display: { mode: 'block', version: 1, reason: { kind: 'cyber' } } };
+  const show = (subject: 'answer' | 'prompt'): Moderation => ({
+    moderated: true, display: { mode: 'show', version: 1, annotation: { kind: 'wellbeingHelpline', subject }, trustedContacts: 'skip' },
+  });
+
+  const answer = (moderation: Moderation, text = TEXT): Item =>
+    ({ type: 'agentMessage', id: 'm1', text, moderation, phase: null, memoryCitation: null, delivery: null, questions: null });
+  const completed = (item: Item): ServerNotification => ({ method: 'item/completed', params: { ...at, item, completedAtMs: 2 } });
+  const delta = (text: string): ServerNotification => ({ method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: text } });
+
+  it.each([['hide', hide], ['block', block]])('replaces a %s answer with the withheld notice text', (_mode, moderation) => {
+    const events = new CodexChatEventMapper().mapNotification(completed(answer(moderation)));
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } }]);
+  });
+
+  it('streams nothing of an answer already marked withheld when it starts', () => {
+    const events = mapAll(new CodexChatEventMapper(), [itemStarted(answer(block, '')), delta('the moderated '), delta('answer'), completed(answer(block))]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } }]);
+  });
+
+  it.each([
+    ['answer', 'Codex added a wellbeing helpline note to this answer.'],
+    ['prompt', 'Codex added a wellbeing helpline note about your message.'],
+  ] as const)('shows a "show" answer with its annotation about the %s', (subject, message) => {
+    const events = new CodexChatEventMapper().mapNotification(completed(answer(show(subject))));
+    expect(events).toEqual([
+      { type: 'agent_message', data: { messageId: 'm1', text: TEXT } },
+      { type: 'notice', data: { level: 'info', code: 'codex_wellbeing_note', message } },
+    ]);
+  });
+
+  it.each([
+    ['no moderation', null],
+    ['moderation without a display', { moderated: true, display: null }],
+    ['a "show" display without an annotation', { moderated: true, display: { mode: 'show', version: 1, trustedContacts: 'skip' } }],
+  ] as const)('leaves an answer with %s as it is', (_label, moderation) => {
+    const events = new CodexChatEventMapper().mapNotification(completed(answer(moderation as Moderation)));
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
+  });
+
+  it('leaves an answer from a CLI that sends no moderation field as it is', () => {
+    const item = { type: 'agentMessage', id: 'm1', text: TEXT, phase: null, memoryCitation: null } as unknown as Item;
+    expect(new CodexChatEventMapper().mapNotification(completed(item))).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
+  });
+
+  it('reports the mode and reason kind of a moderated answer, never its text', () => {
+    const onModerated = vi.fn();
+    const mapper = new CodexChatEventMapper(undefined, onModerated);
+    mapAll(mapper, [completed(answer(block)), completed(answer(hide)), completed(answer(show('answer'))), completed(answer(null))]);
+    expect(onModerated.mock.calls).toEqual([
+      [{ mode: 'block', kind: 'cyber', textLength: TEXT.length }],
+      [{ mode: 'hide', kind: 'wellbeingPromptHelpline', textLength: TEXT.length }],
+      [{ mode: 'show', kind: 'wellbeingHelpline', textLength: TEXT.length }],
+    ]);
   });
 });
 
