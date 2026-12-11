@@ -2545,6 +2545,23 @@ describe('a read that fails is not a damaged file (#4474)', () => {
     await expect(store.list()).resolves.toEqual([{ ...one, displayName: 'Renamed' }, two]);
   });
 
+  it('does not let a read that began before a change put the older list back', async () => {
+    const store = await freshStore();
+    files.set(STORE_PATH, registry(one, two));
+    const older = registry(one, two);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(fsp.readFile).mockImplementationOnce(async () => { await held; return older; });
+    const slow = store.list();
+    await store.update(one.id, { displayName: 'Renamed' });
+    release();
+    await slow;
+
+    failing.set(STORE_PATH, 'EBUSY');
+
+    await expect(store.list()).resolves.toEqual([{ ...one, displayName: 'Renamed' }, two]);
+  });
+
   it('never builds a change on the last good list', async () => {
     const store = await freshStore();
     files.set(STORE_PATH, registry(one, two));
