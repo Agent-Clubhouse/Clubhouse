@@ -76,6 +76,12 @@ export const STATUS_WORDS: Record<GroupParticipantStatus, string> = {
 
 /** Shown beside whoever main would have answer next (the snapshot's addressedId). */
 export const ANSWERS_NEXT = 'answers next';
+/** "Keep asking" (#5640 Q7): the person keeps this Dispatcher as who answers, every exchange. */
+export const KEEP_ASKING = 'Keep asking';
+/** Said with a kept Dispatcher's status. */
+export const ANSWERS_EACH_TIME = 'answers each time';
+/** Ends "Keep asking": who answers follows names and topics again. */
+export const BACK_TO_AUTO = 'Back to auto';
 
 export const joinedWords = (name: string) => `${name} joined`;
 export const leftWords = (name: string) => `${name} left`;

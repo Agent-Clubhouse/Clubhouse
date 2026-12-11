@@ -227,9 +227,11 @@ decision above, that decision now reads as follows.
   - a `handoff` notice kind ("Atlas hands over to Nova").
 - **Override scope.** `group/address { participantId, scope: 'turn' |
   'sticky' }`.
-  - A missing `scope` (older phones) is treated as `'sticky'`, today's
-    behavior.
-  - `participantId: null` returns the call to auto.
+  - A missing `scope` (older phones) is treated as `'turn'`: as built, the
+    host's pick today lasts one turn, and an older phone has no way to
+    send auto (voice-group-v1 §17).
+  - Auto is `control { action: 'auto' }` on the existing control route,
+    in place of `participantId: null`.
   - The desktop matches (Q7): a click on Answer next is `'turn'`; "Keep
     asking" in the chip's context menu is `'sticky'`.
 - **Echo** (D3): confirmed. B never hears A's audio, and A's words reach B
@@ -307,4 +309,5 @@ voice-group-v1 (and voice-broker-v1 where the broker carries them).
     control is dropped.
 - Q7. ANSWERED (2026-12-11): a click on Answer next is one turn
   (`scope: 'turn'`). "Keep asking" (sticky) is in the chip's context menu,
-  matching the phone's long press.
+  matching the phone's long press. As built: voice-group-v1 §17 (a
+  missing scope is `'turn'`; auto is `action: 'auto'`).
