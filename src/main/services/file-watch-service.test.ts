@@ -2,6 +2,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { execFile } from 'child_process';
+import { resolvePushRemote } from './git-service';
+
+vi.mock('child_process', async importOriginal => ({
+  ...await importOriginal<typeof import('child_process')>(), execFile: vi.fn(),
+}));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 interface FakeWatcher {
   listener: (eventType: string, filename: string) => Promise<void>;
@@ -106,6 +113,26 @@ describe('file-watch-service', () => {
     stopAllWatches();
     vi.useRealTimers();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('gives a watcher-triggered git refresh a fresh answer after reads during debounce', async () => {
+    const sender = makeSender();
+    let remote = 'old';
+    vi.mocked(execFile).mockImplementation(((_file: string, _args: string[], _opts: unknown, cb: (err: null, out: string, stderr: string) => void) => {
+      cb(null, `${remote}\r\n`, '');
+      return {};
+    }) as never);
+    startWatch('git-cache', path.join(tmpDir, '*'), sender as unknown as Electron.WebContents);
+    expect(await resolvePushRemote(tmpDir, undefined, true)).toBe('old');
+    await fireEvent('change', 'a.txt');
+    remote = 'during-debounce';
+    expect(await resolvePushRemote(tmpDir, undefined, true)).toBe('during-debounce');
+    remote = 'fresh';
+    let refresh: Promise<string | null> | undefined;
+    sender.send.mockImplementation(() => { refresh = resolvePushRemote(tmpDir, undefined, true); });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await refresh).toBe('fresh');
+    expect(execFile).toHaveBeenCalledTimes(3);
   });
 
   it('notifies synchronously on receipt and before forwarding, isolates failures, and unsubscribes', async () => {
