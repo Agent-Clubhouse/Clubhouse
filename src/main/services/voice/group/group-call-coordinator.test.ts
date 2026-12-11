@@ -4,7 +4,7 @@
  * network, audio or paid session: every event is scripted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GROUP_CALL_NO_CAP_S, type GroupCallSnapshot } from '../../../../shared/voice-group';
+import { GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_NO_CAP_S, type GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
 import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
@@ -550,6 +550,44 @@ describe('disconnects and ending', () => {
     await t.call.rejoin(b, fakeOffer('third'));
     expect(t.last().pinnedId).toBeUndefined();
     expect(t.last().addressedId).toBe(a);
+  });
+
+  it('#5640 Q7 review: back to auto during a pause ends Keep asking; the rejoin brings no pin back', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    t.call.pickNext(b, 'sticky');
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    expect(t.last().pinnedId).toBe(b);
+    t.call.autoNext();
+    expect(t.last().pinnedId).toBeUndefined();
+    await t.call.rejoin(b, fakeOffer('again'));
+    expect(t.last().pinnedId).toBeUndefined();
+    expect(t.last().addressedId).toBe(a);
+  });
+
+  it('#5640 Q7 review: a kept participant that leaves after the grace, or is removed while paused, is kept no more', async () => {
+    const t = setup();
+    const { b, sb } = await started(t);
+    t.call.pickNext(b, 'sticky');
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_CALL_LEAVE_GRACE_MS);
+    expect(grace).toHaveLength(1);
+    grace[0].fn();
+    await Promise.resolve();
+    expect(status(t).Nova).toBe('left');
+    expect(t.last().state).toBe('active');
+    expect(t.last().pinnedId).toBeUndefined();
+
+    const t2 = setup();
+    const two = await started(t2);
+    t2.call.pickNext(two.b, 'sticky');
+    two.sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    await t2.call.endLeg(two.b);
+    expect(t2.last().state).toBe('active');
+    expect(t2.last().pinnedId).toBeUndefined();
   });
 
   it('a rejoin is refused when the host\'s voice settings changed since consent', async () => {

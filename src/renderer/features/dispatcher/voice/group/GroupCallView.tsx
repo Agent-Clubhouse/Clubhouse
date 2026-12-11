@@ -8,7 +8,7 @@
  * Approvals are not here. They stay on the host-backed cards (`approvals`),
  * answered only by a tap.
  */
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../../shared/types';
 import { Button } from '../../../../components/Button';
 import { PopupMenu, type MenuEntry } from '../../../../components/PopupMenu';
@@ -62,9 +62,20 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
   const next = props.snapshot.addressedId === p.id && (p.status === 'listening' || p.status === 'waiting');
   const kept = props.snapshot.pinnedId === p.id;
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const row = useRef<HTMLLIElement>(null);
+  // Back to auto removes the control that was used (the button, or More once the menu has nothing left):
+  // focus then goes to this participant, not the page.
+  const refocus = useRef(false);
+  const backToAuto = (): void => { refocus.current = true; props.onAuto?.(); };
+  useEffect(() => {
+    if (!refocus.current || kept) return;
+    refocus.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body) row.current?.focus();
+  }, [kept]);
   const menuItems: MenuEntry[] = [
     ...(props.onKeepAsking && live && !muted && !kept ? [{ id: 'keep', label: `${KEEP_ASKING} ${p.label}`, onSelect: () => props.onKeepAsking?.(p.id) }] : []),
-    ...(props.onAuto && props.snapshot.pinnedId !== undefined ? [{ id: 'auto', label: BACK_TO_AUTO, onSelect: () => props.onAuto?.() }] : []),
+    ...(props.onAuto && props.snapshot.pinnedId !== undefined ? [{ id: 'auto', label: BACK_TO_AUTO, onSelect: backToAuto }] : []),
   ];
   const level = useRef(0);
   useAudioLevel(props.streams?.[p.id] ?? null, (l) => { level.current = l; }, props.levelDeps);
@@ -72,7 +83,9 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
   const [confirming, setConfirming] = useState(false);
   return (
     <li
-      className="flex flex-col items-center gap-1.5 min-w-0"
+      ref={row}
+      tabIndex={-1}
+      className="flex flex-col items-center gap-1.5 min-w-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ctp-accent"
       data-testid="group-call-participant"
       data-status={p.status}
       onContextMenu={(e) => {
@@ -114,10 +127,10 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
           </div>
         </div>
       ) : (
-        // One row under the name, never wrapping: the column (20rem at least) is wide enough for all four.
-        <div className="flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap" data-testid="group-call-participant-controls">
+        // One row under the name where it fits; on a narrow window the buttons wrap rather than clip.
+        <div className="flex flex-wrap items-center justify-center gap-1" data-testid="group-call-participant-controls">
           {kept && props.onAuto ? (
-            <Button kind="ghost" onClick={props.onAuto}>{BACK_TO_AUTO}</Button>
+            <Button kind="ghost" onClick={backToAuto}>{BACK_TO_AUTO}</Button>
           ) : live && !muted && props.snapshot.addressedId !== p.id && (
             <Button kind="ghost" onClick={() => props.onTalkTo(p.id)}>{p.queued > 0 ? 'Let speak' : 'Answer next'}</Button>
           )}

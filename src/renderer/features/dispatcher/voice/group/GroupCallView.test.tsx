@@ -114,6 +114,22 @@ describe('GroupCallView', () => {
     expect(items).toEqual(['Keep asking Atlas', 'Back to auto']);
   });
 
+  it('#5640 Q7 review: Back to auto removes its button, and focus goes to that participant, not the page', () => {
+    const idle = SNAP.participants.map((x) => ({ ...x, status: 'waiting' as const, queued: 0 }));
+    const kept = { ...SNAP, participants: idle, addressedId: 'b', audibleId: null, pinnedId: 'b' };
+    const props = renderProps({ snapshot: kept, onKeepAsking: vi.fn(), onAuto: vi.fn() });
+    const { rerender } = render(<GroupCallView {...props} />);
+    const nova = screen.getAllByTestId('group-call-participant')[1];
+    const back = within(nova).getByRole('button', { name: 'Back to auto' });
+    back.focus();
+    fireEvent.click(back);
+    expect(props.onAuto).toHaveBeenCalledTimes(1);
+    // Main answers with a snapshot that has no pin: the button goes.
+    rerender(<GroupCallView {...props} snapshot={{ ...kept, pinnedId: undefined }} />);
+    expect(within(nova).queryByRole('button', { name: 'Back to auto' })).toBeNull();
+    expect(document.activeElement).toBe(nova);
+  });
+
   it('#5640 Q7: no context menu or More options without the Keep asking control', () => {
     renderView();
     fireEvent.contextMenu(screen.getAllByTestId('group-call-participant')[1], { clientX: 40, clientY: 40 });
