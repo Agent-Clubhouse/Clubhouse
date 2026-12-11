@@ -4,7 +4,7 @@ import * as path from 'path';
 import { app } from 'electron';
 import type { AnnexPeer, AnnexPeerStoreProblem } from '../../shared/types';
 import { annexEphemeralSession } from './annex-network-profile';
-import { backupUnreadableFile, replaceFileSync } from './settings-store';
+import { backupUnreadableFile, countLeftoverTempFiles, replaceFileSync } from './settings-store';
 import { appLog } from './log-service';
 import { devicesChanged } from './annex-device-signal';
 import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
@@ -18,6 +18,7 @@ const trustSignature = (rows: AnnexPeer[]) => JSON.stringify(rows.map((peer) => 
 })));
 let current: AnnexPeerStore | undefined;
 let quitHooksInstalled = false;
+let leftoverTempFilesCounted = false;
 
 function parseMainPeers(raw: string): AnnexPeer[] {
   const rows: unknown = JSON.parse(raw);
@@ -133,6 +134,8 @@ export class AnnexPeerStore {
   private preserveCorruptMain = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private notice: AnnexPeerStoreProblem | undefined;
+  private loading = false;
+  private recovered = false;
   constructor(private readonly file: string | null) {}
 
   get problem(): AnnexPeerStoreProblem | undefined { return this.notice && { ...this.notice }; }
@@ -145,6 +148,10 @@ export class AnnexPeerStore {
   }
 
   load(): AnnexPeer[] {
+    this.loading = true;
+    try { return this.loadFiles(); } finally { this.loading = false; }
+  }
+  private loadFiles(): AnnexPeer[] {
     this.loaded = true;
     if (this.file === null) { this.committed = '[]'; this.committedTrust = trustSignature([]); return []; }
     const main = read(this.file, parseMainPeers);
@@ -162,6 +169,7 @@ export class AnnexPeerStore {
       this.committed = encodeSavedPairings(backup.rows);
       this.committedTrust = trustSignature(backup.rows);
       this.needsMainRestore = true;
+      this.recovered = true;
       this.preserveCorruptMain = main.state === 'corrupt';
       try {
         if (this.preserveCorruptMain) { backupUnreadableFile(this.file, PRIVATE_MODE); this.preserveCorruptMain = false; }
@@ -243,6 +251,16 @@ export class AnnexPeerStore {
       } });
     } catch (error) { this.report(this.blocked ? 'unreadable' : 'write-failed'); throw error; }
     this.refreshBackup();
+    if (!explicitReset) this.countLeftoverTempFiles();
+  }
+
+  /** Once per process, after a normal commit whose backup refresh succeeded: count only, never remove. */
+  private countLeftoverTempFiles(): void {
+    if (leftoverTempFilesCounted || this.file === null || this.loading || this.recovered || this.blocked
+      || this.notice || this.backupPending !== undefined || this.needsMainRestore) return;
+    leftoverTempFilesCounted = true;
+    const count = countLeftoverTempFiles(this.file);
+    if (count > 0) appLog('core:annex', 'info', 'Found leftover Annex pairing temp files', { meta: { count } });
   }
 
   hasCommitted(rows: AnnexPeer[]): boolean { return !this.blocked && this.committed === encodeSavedPairings(rows); }
@@ -286,4 +304,4 @@ export function annexPeerStore(): AnnexPeerStore {
 export function peerStoreIsReadOnly(): boolean { return current?.readOnly === true; }
 export function peekPeerStoreProblem(): AnnexPeerStoreProblem | undefined { return current?.problem; }
 export function flushPeerObservations(): void { current?.flush(); }
-export function resetPeerPersistenceForTests(): void { current?.dispose(); current = undefined; }
+export function resetPeerPersistenceForTests(): void { current?.dispose(); current = undefined; leftoverTempFilesCounted = false; }
