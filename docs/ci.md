@@ -58,6 +58,10 @@ whose Plan leaves Windows off starts neither kind of Windows unit job. When
 Windows runs, `runner.os == 'Windows'` selects the pooled wrapper config;
 Linux and macOS keep the standard config.
 
+Linux unit tests use four shards to shorten PR wall time; Windows and optional
+macOS keep two shards, preserving their runner budgets. Scheduled Linux coverage
+merges all four instrumented shard reports.
+
 The two Windows unit shards use Vitest's `unit-pool` mode. Eighteen heavy
 suites (expanded from the original five in #4795) run in two separate Windows
 jobs, nine per job, each capped at two workers:

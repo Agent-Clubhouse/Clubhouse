@@ -418,7 +418,7 @@ jobs:
   unit-and-component:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
-    name: Unit + Component Tests (${{ matrix.os }}, ${{ matrix.shard }}/2)
+    name: Unit + Component Tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.os == 'ubuntu-latest' && 4 || 2 }})
     runs-on: ${{ matrix.os }}
     env:
       # vitest aliases `electron` to a mock; the binary is never launched.
@@ -427,7 +427,13 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.changes.outputs.os_unit) }}
-        shard: [1, 2]
+        # Four Linux shards shorten the PR long pole; other OS budgets stay at two.
+        shard: [1, 2, 3, 4]
+        exclude:
+          - { os: windows-latest, shard: 3 }
+          - { os: windows-latest, shard: 4 }
+          - { os: macos-latest, shard: 3 }
+          - { os: macos-latest, shard: 4 }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -443,7 +449,7 @@ jobs:
           # '1' skips the two webpack chunk guards, which the Linux
           # copilot-sdk-chunk leg then runs (scripts/chunk-guard-enabled.ts, #4725).
           CLUBHOUSE_CHUNK_GUARDS_DELEGATED: ${{ runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' && '1' || '' }}
-        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
+        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/${{ matrix.os == 'ubuntu-latest' && 4 || 2 }} --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -460,7 +466,7 @@ jobs:
         if: ${{ (success() || failure()) && github.event_name == 'schedule' && runner.os == 'Linux' && steps.unit.outcome != 'skipped' }}
         with:
           name: coverage-blob-${{ matrix.os }}-${{ matrix.shard }}
-          path: .vitest/blob/blob-${{ matrix.shard }}-2.json
+          path: .vitest/blob/blob-${{ matrix.shard }}-${{ matrix.os == 'ubuntu-latest' && 4 || 2 }}.json
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: warn
@@ -1219,8 +1225,8 @@ jobs:
           pattern: coverage-blob-ubuntu-latest-*
           path: .vitest/blob
           merge-multiple: true
-      - name: Verify both Linux shard blobs are present
-        run: node scripts/ci/coverage-summary.mjs --verify-blobs .vitest/blob --expected-blobs blob-1-2.json,blob-2-2.json --step-summary
+      - name: Verify all four Linux shard blobs are present
+        run: node scripts/ci/coverage-summary.mjs --verify-blobs .vitest/blob --expected-blobs blob-1-4.json,blob-2-4.json,blob-3-4.json,blob-4-4.json --step-summary
       - name: Download Linux coverage shard summaries
         uses: actions/download-artifact@v8
         with:
@@ -1228,10 +1234,10 @@ jobs:
           path: coverage-shard-summaries
       # Evidence that each shard ran with active V8 instrumentation (not a
       # coverage quality floor or independent validation of serialized blobs).
-      - name: Verify both Linux shard summaries show active instrumentation
-        run: node scripts/ci/coverage-summary.mjs --verify-shard-summaries coverage-shard-summaries --expected-summaries coverage-shard-summary-ubuntu-latest-1,coverage-shard-summary-ubuntu-latest-2 --step-summary
+      - name: Verify all four Linux shard summaries show active instrumentation
+        run: node scripts/ci/coverage-summary.mjs --verify-shard-summaries coverage-shard-summaries --expected-summaries coverage-shard-summary-ubuntu-latest-1,coverage-shard-summary-ubuntu-latest-2,coverage-shard-summary-ubuntu-latest-3,coverage-shard-summary-ubuntu-latest-4 --step-summary
       # Built-in Vitest merge replays shard results (preserving non-zero exit if
-      # either Linux shard failed) and merges V8 coverage maps without rerunning tests.
+      # any Linux shard failed) and merges V8 coverage maps without rerunning tests.
       - name: Merge Linux coverage blobs with Vitest
         run: npx vitest run --merge-reports=.vitest/blob --reporter=default --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportsDirectory=coverage-merged
       - name: Publish merged coverage summary
@@ -1302,7 +1308,7 @@ jobs:
 
           def artifact_for_job(name, steps=()):
               patterns = [
-                  (r'Unit \+ Component Tests \(([a-z0-9-]+), ([12])/2\)', 'test-results'),
+                  (r'Unit \+ Component Tests \(([a-z0-9-]+), ([1-4])/[24]\)', 'test-results'),
                   (r'E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'playwright-traces'),
                   (r'Annex E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'annex-traces'),
                   (r'Chat E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'chat-e2e-traces'),
