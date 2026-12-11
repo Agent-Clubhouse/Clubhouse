@@ -28,6 +28,17 @@ describe('groupEchoVerdict (#5640 D3)', () => {
     expect(groupEchoVerdict('the build is grey', REPLY)).toBe('real');
   });
 
+  it('reads a curly apostrophe as a straight one', () => {
+    expect(groupEchoVerdict('it\u2019s green now', "It's green now, and done.")).toBe('echo');
+  });
+
+  it('always reads one or two stop words as the person, even when the reply has them', () => {
+    const reply = 'Please wait, or stop me and hold on to cancel.';
+    for (const said of ['wait', 'Stop.', 'hold on', 'stop, stop', 'wait, cancel', 'enough', 'pause']) expect(groupEchoVerdict(said, reply)).toBe('real');
+    // Three words that are in the reply are echo, stop words or not.
+    expect(groupEchoVerdict('or stop me', reply)).toBe('echo');
+  });
+
   it('waits on fewer words that are in the reply', () => {
     expect(groupEchoVerdict('the tests', REPLY)).toBe('wait');
     expect(groupEchoVerdict('green', REPLY)).toBe('wait');

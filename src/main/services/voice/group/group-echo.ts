@@ -9,13 +9,27 @@
 export const GROUP_ECHO_MIN_WORDS = 3;
 
 function words(text: string): string[] {
-  return text.toLowerCase().replace(/[^\p{L}\p{N}'\s]+/gu, ' ').split(/\s+/).filter((w) => w.length > 0);
+  return text.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[^\p{L}\p{N}'\s]+/gu, ' ').split(/\s+/).filter((w) => w.length > 0);
+}
+
+/** Words the person says to stop a voice: alone (or two of them), they always barge in, even when the reply has them. */
+const STOP_WORDS = new Set(['stop', 'wait', 'pause', 'cancel', 'enough', 'hold']);
+
+/** One or two stop words ("stop", "wait", "hold on", "stop, stop"). */
+function onlyStopWords(said: readonly string[]): boolean {
+  const units: string[] = [];
+  for (let i = 0; i < said.length; i++) {
+    if (said[i] === 'hold' && said[i + 1] === 'on') { units.push('hold on'); i++; } else units.push(said[i]);
+  }
+  return units.length <= 2 && units.every((u) => u === 'hold on' || STOP_WORDS.has(u));
 }
 
 /**
  * The person's words so far in one utterance, against the heard Dispatcher's
  * current reply:
- * - 'real': words that aren't in the reply, so the person is talking;
+ * - 'real': words that aren't in the reply, so the person is talking, or
+ *   only one or two stop words ("stop", "wait", "hold on", "pause",
+ *   "cancel", "enough"), which always barge in;
  * - 'echo': at least GROUP_ECHO_MIN_WORDS words that run, in order, inside the
  *   reply (the last may be cut short mid-word, as deltas stream);
  * - 'wait': no words yet, or too few to tell.
@@ -23,6 +37,7 @@ function words(text: string): string[] {
 export function groupEchoVerdict(text: string, reply: string): 'real' | 'echo' | 'wait' {
   const said = words(text);
   if (said.length === 0) return 'wait';
+  if (onlyStopWords(said)) return 'real';
   const heard = words(reply);
   const last = said.length - 1;
   let inside = false;
