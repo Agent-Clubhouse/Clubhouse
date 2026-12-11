@@ -14,7 +14,7 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
 import { appLog } from '../log-service';
 import { publishFromHookEvent, resetAppEventBus } from '../app-event-bus';
-import { submitAfterPaste, SubmitUnconfirmedError } from './pty-input';
+import { injectPtyText, submitAfterPaste, SubmitUnconfirmedError, withoutSubmitConfirmation } from './pty-input';
 import type { PasteSubmitTiming } from '../../orchestrators';
 
 const AGENT = 'copilot-agent';
@@ -93,6 +93,25 @@ describe('unchanged submission where no confirmation is available', () => {
     promptHook();
     expect(await submit()).toBe('submitted');
     expect(enters()).toBe(1);
+  });
+
+  it('keeps buffer-growth success with exactly one Enter when a live turn has been silent past the stale window', async () => {
+    // A long tool, a permission or a question: the turn started, then no hook for over five minutes.
+    promptHook();
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1000);
+    expect(await submit()).toBe('submitted');
+    expect(enters()).toBe(1);
+    expect(outcomeLogs()).toHaveLength(0);
+  });
+
+  it('never confirms a pasted command or shell escape', async () => {
+    const result = injectPtyText(AGENT, '/compact\nkeep the plan', timing).then(() => 'submitted');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await result).toBe('submitted');
+    expect(enters()).toBe(1);
+    expect(outcomeLogs()).toHaveLength(0);
+    expect(withoutSubmitConfirmation(timing, '!ls')).not.toHaveProperty('confirmSubmit');
+    expect(withoutSubmitConfirmation(timing, 'plain')).toBe(timing);
   });
 
   it('keeps buffer-growth success for a CLI without submit confirmation', async () => {

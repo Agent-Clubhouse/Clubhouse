@@ -9,14 +9,9 @@ import type { PasteSubmitTiming } from '../../orchestrators';
 import { AgentStoppingError } from './agent-stopping';
 import { hookTurnState, onAppEvent, reportsPromptHooks } from '../app-event-bus';
 import { appLog } from '../log-service';
+import { SubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
 
-/** The CLI did not report the pasted input as submitted; it may still be in its input box. */
-export class SubmitUnconfirmedError extends Error {
-  constructor(readonly agentId: string) {
-    super('The agent did not confirm it received the message. It may still be in its input box; check the agent before sending again.');
-    this.name = 'SubmitUnconfirmedError';
-  }
-}
+export { SubmitUnconfirmedError, isSubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
 
 /** Resolves true once this agent reports a submitted prompt, or false after `ms`. */
 function watchPromptSubmitted(agentId: string): { wait(ms: number): Promise<boolean>; stop(): void } {
@@ -157,8 +152,9 @@ export async function submitAfterPaste(
   timing: PasteSubmitTiming,
   beforeInput?: () => void,
 ): Promise<void> {
-  // Mid-turn input queues until the turn ends, so its report comes later: keep the buffer check there.
-  const confirm = timing.confirmSubmit && reportsPromptHooks(agentId) && hookTurnState(agentId) !== 'working' ? timing.confirmSubmit : undefined;
+  // Only a turn known to have ended confirms: mid-turn input queues and reports later, and a turn
+  // silent for a long tool, a permission or a question reads as unknown, where a second Enter could answer it.
+  const confirm = timing.confirmSubmit && reportsPromptHooks(agentId) && hookTurnState(agentId) === 'idle' ? timing.confirmSubmit : undefined;
   const watch = confirm && watchPromptSubmitted(agentId);
   try {
     await submitAfterPasteSteps(agentId, timing, beforeInput, watch && confirm ? { watch, ...confirm } : undefined);
@@ -244,6 +240,7 @@ export async function injectPtyText(
   beforeInput?: () => void,
 ): Promise<void> {
   if (ptyManager.isStopping(agentId)) throw new AgentStoppingError(agentId);
+  timing = withoutSubmitConfirmation(timing, text);
   if (text.includes('\n')) {
     if (beforeInput) {
       await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs, DEFAULT_POST_END_MARKER_DELAY_MS, beforeInput);
