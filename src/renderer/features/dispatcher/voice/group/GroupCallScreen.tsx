@@ -4,6 +4,8 @@ import { useAgentStore } from '../../../../stores/agentStore';
 import { GROUP_CALL_MAX_PARTICIPANTS } from '../../../../../shared/voice-group';
 import { useDispatcherAgentId } from '../../dispatcherStore';
 import type { LevelMeterDeps } from '../useAudioLevel';
+import { VoiceCallOverlay } from '../VoiceCallOverlay';
+import { TRANSCRIPT_MAX_LINES, type TranscriptLine } from '../voice-transcript';
 import { useVoiceCallStore, voiceCall } from '../voiceCallStore';
 import { GroupCallConfirm } from './GroupCallConfirm';
 import { GroupCallView } from './GroupCallView';
@@ -36,11 +38,40 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
   const streams = useGroupCallStore((s) => s.streams);
   const dropped = useGroupCallStore((s) => s.dropped);
   const muted = useVoiceCallStore((s) => s.call.muted);
+  const micLive = useVoiceCallStore((s) => s.call.micLive);
   const agentId = useDispatcherAgentId();
   const agent = useAgentStore((s) => (agentId ? s.agents[agentId] : undefined)) ?? null;
   const addPanel = useGroupAddPanel(addOn);
   if (!snapshot) return null;
   const room = snapshot.participants.filter(present).length < GROUP_CALL_MAX_PARTICIPANTS;
+  const onAdd = addOn && room ? () => { void groupCall.toggleAdd(); } : undefined;
+  // One Dispatcher left (#5648): the normal call screen, with its one timer and Add, until another joins.
+  const left = snapshot.participants.filter((p) => present(p) && !dropped.includes(p.id));
+  if (snapshot.state === 'active' && left.length === 1) {
+    const only = left[0];
+    const transcript: TranscriptLine[] = snapshot.transcript.slice(-TRANSCRIPT_MAX_LINES)
+      .map((line) => ({ id: line.id, speaker: line.participantId === null ? 'person' : 'voice', text: line.text }));
+    return (
+      <VoiceCallOverlay
+        status={only.status === 'connecting' || only.status === 'paused' ? 'connecting' : 'active'}
+        agent={only.primary ? agent : null}
+        name={only.label}
+        remote={streams[only.id] ?? null}
+        transcript={transcript}
+        approvals={approvals}
+        micLive={micLive}
+        muted={muted}
+        onToggleMute={() => voiceCall.setMuted(!muted)}
+        onAdd={onAdd}
+        addPanel={addPanel}
+        onHangUp={voiceCall.hangUp}
+        onHide={voiceCall.hide}
+        onClose={voiceCall.close}
+        levelDeps={levelDeps}
+        reducedMotion={reducedMotion}
+      />
+    );
+  }
   return (
     <GroupCallView
       snapshot={{ ...snapshot, participants: snapshot.participants.filter((p) => !dropped.includes(p.id)) }}
@@ -54,7 +85,7 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
       onMute={(id, next) => { void groupCall.mute(id, next); }}
       onRemove={(id) => { void groupCall.remove(id); }}
       onInterrupt={() => { void groupCall.interrupt(); }}
-      onAdd={addOn && room ? () => { void groupCall.toggleAdd(); } : undefined}
+      onAdd={onAdd}
       addPanel={addPanel}
       approvals={approvals}
       primaryAgent={agent}

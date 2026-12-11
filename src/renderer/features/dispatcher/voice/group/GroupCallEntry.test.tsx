@@ -198,7 +198,7 @@ describe('Add on a live call', () => {
     expect(labels).toEqual(['Mute', 'Add', 'Hang up']);
   });
 
-  it('lists who can join, confirms every destination and the cap, and sends nothing before the confirm', async () => {
+  it('lists who can join, confirms every destination with no time limit (#5649), and sends nothing before the confirm', async () => {
     await call();
     await openConfirm();
     expect(bridge.prepareAdd).toHaveBeenCalledWith('peer:laptop');
@@ -207,7 +207,8 @@ describe('Add on a live call', () => {
     expect(rows[0]).toHaveTextContent('Your audio goes to Microsoft Azure. Price not known.');
     expect(rows[1]).toHaveTextContent('Nova · Laptop');
     expect(rows[1]).toHaveTextContent('GPT-Live, voice Marin. Your audio goes to OpenAI. About $0.12 a minute.');
-    expect(screen.getByTestId('group-call-confirm')).toHaveTextContent('ends after 20 minutes');
+    expect(screen.getByTestId('group-call-confirm')).not.toHaveTextContent('20 minutes');
+    expect(screen.getByTestId('group-call-confirm')).not.toHaveTextContent('ends after');
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(peers).toHaveLength(1);
     expect(bridge.prepareMedia).not.toHaveBeenCalled();
@@ -285,13 +286,28 @@ describe('in the group call', () => {
     expect(group()).toBeNull();
   });
 
-  it('a removed agent leaves the view with a notice, and Add comes back', async () => {
+  it('#5648: with the other agent removed, the call goes back to the normal call screen with one timer and Add', async () => {
     await upgrade();
+    expect(screen.getAllByTestId('voice-call-timer')).toHaveLength(1);
     push(snapshot(2, 'ended'));
-    expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
-    expect(screen.getByTestId('group-call-notices')).toHaveTextContent('Nova left');
+    expect(group()).toBeNull();
+    expect(screen.queryByTestId('group-call-participant')).toBeNull();
+    expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('aria-label', 'Voice call with Atlas');
+    expect(screen.getAllByTestId('voice-call-timer')).toHaveLength(1);
+    expect(screen.queryByText(/\d+:\d\d left/)).toBeNull();
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('What is left?');
     expect(novaTrack().readyState).toBe('ended');
     expect(add()).toBeInTheDocument();
+    // The call is still the group call: Hang up ends it for everyone.
+    fireEvent.click(screen.getByTestId('voice-call-hang-up'));
+    expect(bridge.endAll).toHaveBeenCalled();
+  });
+
+  it('a removed agent who is still leaving keeps the group screen until it is gone', async () => {
+    await upgrade();
+    push(snapshot(2, 'paused'));
+    expect(group()).toBeInTheDocument();
+    expect(screen.getAllByTestId('group-call-participant')).toHaveLength(2);
   });
 
   it('a dropped connection shows, then the agent leaves saying why', async () => {
