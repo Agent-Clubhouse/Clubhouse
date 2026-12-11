@@ -137,7 +137,7 @@ export function compactRetiredReceipts(state: ImportState): void {
 export function encodeImportState(state: ImportState): string {
   const body = `${JSON.stringify(state, null, 2)}\n`;
   if (Buffer.byteLength(body, 'utf8') > IMPORT_STATE_MAX_BYTES) {
-    throw new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started.');
+    throw new ImportError('history_limit', 'Import history reached its byte limit. Existing imports are preserved; no new filesystem operation was started. Retiring stopped imports in Repository imports frees room; completed imports are kept.');
   }
   return body;
 }

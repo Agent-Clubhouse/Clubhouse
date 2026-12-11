@@ -123,6 +123,20 @@ interface Dependencies {
   reserveMembership: typeof projectStore.reserveRepositoryImport;
 }
 
+/** A stopped (or interrupted) attempt that never got past initialization, with no project or agent outcome. */
+function retirementEligible(r: ImportReceipt): boolean {
+  return !r.cloneCompleted && !r.projectId && !r.agentCreation
+    && (['reserved', 'initializing'].includes(r.phase)
+      || (['failed', 'cancelled', 'interrupted'].includes(r.phase) && ['reserved', 'initializing'].includes(r.failedAt ?? '')));
+}
+
+/** How the registry may keep an import's provenance (#4523): only a finished one can leave projects.json. */
+function importOutcome(r: ImportReceipt): projectStore.RepositoryImportOutcome {
+  if (r.retirement?.phase === 'completed') return 'finished';
+  if (r.retirement || retirementEligible(r)) return 'retirable';
+  return isLiveReceipt(r) ? 'live' : 'finished';
+}
+
 function inside(child: string, parent: string): boolean {
   const rel = path.relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -286,8 +300,9 @@ export class ProjectImportService {
         current.receipts.push(receipt);
         compactRetiredReceipts(current);
       });
-      const liveIds = new Set(reserved.receipts.filter(isLiveReceipt).map((r) => r.id));
-      await this.deps.reserveMembership(destination, receipt.id, agentId, (importId) => liveIds.has(importId));
+      const outcomes = new Map(reserved.receipts.map((r) => [r.id, importOutcome(r)]));
+      // An import the ledger doesn't know stays in projects.json, like a live one.
+      await this.deps.reserveMembership(destination, receipt.id, agentId, (importId) => outcomes.get(importId) ?? 'live');
       const controller = new AbortController();
       this.running.set(receipt.id, { controller, receipt });
       const assertCurrent = async () => { await this.assertPlanCurrent(plan); await decision.assertCurrent(); };
@@ -614,10 +629,7 @@ export class ProjectImportService {
     const receipt = (await this.deps.store.get()).receipts.find((r) => r.id === importId && r.plan.agentId === agentId);
     if (!receipt || receipt.plan.destination !== destination) throw new ImportError('plan_mismatch', 'Retirement requires the exact caller, import id and canonical destination.');
     const observed = this.terminal.get(importId) ?? receipt;
-    const eligible = (r: ImportReceipt) => !r.cloneCompleted && !r.projectId && !r.agentCreation
-      && (['reserved', 'initializing'].includes(r.phase)
-        || (['failed', 'cancelled', 'interrupted'].includes(r.phase) && ['reserved', 'initializing'].includes(r.failedAt ?? '')));
-    if (!eligible(receipt) || !eligible(observed)) throw new ImportError('retirement_ineligible', 'Only a stopped pre-clone attempt without any project or agent outcome can be retired. Existing import outcomes were preserved.');
+    if (!retirementEligible(receipt) || !retirementEligible(observed)) throw new ImportError('retirement_ineligible', 'Only a stopped pre-clone attempt without any project or agent outcome can be retired. Existing import outcomes were preserved.');
     return receipt;
   }
 

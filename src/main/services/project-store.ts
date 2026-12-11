@@ -184,10 +184,23 @@ async function restorePreservedIcon(project: Project, selected?: string): Promis
 /** Thrown when a parsed registry does not have a shape we can safely accept. */
 class InvalidStoreError extends Error { readonly telemetryName = 'InvalidStoreError'; }
 
-/** In-flight repository imports reserved at once. Finished imports keep their provenance and don't count (#4523). */
-const REPOSITORY_IMPORT_LIVE_MAX = 32;
-/** A bound on the provenance kept for every import ever started, far above any real use. */
-const REPOSITORY_IMPORT_MEMBERSHIP_MAX = 4096;
+/**
+ * Import entries kept in projects.json. Every build, older ones included, refuses a registry
+ * with more, so this never grows (#4523). Older finished imports move to the provenance file.
+ */
+const REPOSITORY_IMPORT_MAX = 32;
+/** Finished imports' provenance, beside projects.json. Only this build reads it (#4523). */
+const IMPORT_PROVENANCE_FILE = 'project-import-provenance.json';
+const IMPORT_PROVENANCE_MAX = 4096;
+
+function validImportMembership(entry: unknown): entry is RepositoryImportMembership {
+  if (!entry || typeof entry !== 'object') return false;
+  const value = entry as Record<string, unknown>;
+  return typeof value.destination === 'string' && path.isAbsolute(value.destination) && value.destination.length <= 4096
+    && typeof value.importId === 'string' && /^[a-f0-9-]{36}$/.test(value.importId)
+    && typeof value.agentId === 'string' && value.agentId.length > 0 && value.agentId.length <= 200
+    && (value.retiredBy === undefined || (typeof value.retiredBy === 'string' && /^[a-f0-9-]{36}$/.test(value.retiredBy)));
+}
 
 function isValidProject(entry: unknown): entry is Project {
   if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return false;
@@ -335,15 +348,8 @@ function migrate(raw: unknown): MigrateResult {
   const source = !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   if (source.ordinaryProjectIds !== undefined && (!Array.isArray(source.ordinaryProjectIds)
     || !source.ordinaryProjectIds.every((id) => typeof id === 'string'))) throw new InvalidStoreError('Invalid project registration membership');
-  if (source.repositoryImports !== undefined && (!Array.isArray(source.repositoryImports) || source.repositoryImports.length > REPOSITORY_IMPORT_MEMBERSHIP_MAX
-    || !source.repositoryImports.every((entry: unknown) => {
-      if (!entry || typeof entry !== 'object') return false;
-      const value = entry as Record<string, unknown>;
-      return typeof value.destination === 'string' && path.isAbsolute(value.destination) && value.destination.length <= 4096
-        && typeof value.importId === 'string' && /^[a-f0-9-]{36}$/.test(value.importId)
-        && typeof value.agentId === 'string' && value.agentId.length > 0 && value.agentId.length <= 200
-        && (value.retiredBy === undefined || (typeof value.retiredBy === 'string' && /^[a-f0-9-]{36}$/.test(value.retiredBy)));
-    }))) throw new InvalidStoreError('Invalid repository import membership');
+  if (source.repositoryImports !== undefined && (!Array.isArray(source.repositoryImports) || source.repositoryImports.length > REPOSITORY_IMPORT_MAX
+    || !source.repositoryImports.every(validImportMembership))) throw new InvalidStoreError('Invalid repository import membership');
   return {
     store: {
       version: CURRENT_VERSION, projects,
@@ -807,10 +813,12 @@ async function updateProjects(
     // The same list back means nothing changed (an add of a folder already registered).
     if (updated === projects) return updated;
     const ordinary = new Set(state.ordinaryProjectIds ?? []);
+    let imports: RepositoryImportMembership[] | undefined;
     for (const project of updated) {
       if (projects.some((p) => p.id === project.id)) continue;
+      imports ??= allImportMemberships(state.repositoryImports, (await readImportProvenance()).entries);
       const canonical = projectPathKey(await canonicalProjectPath(project.path));
-      if (!state.repositoryImports?.some((entry) => !entry.retiredBy && projectPathKey(entry.destination) === canonical)) ordinary.add(project.id);
+      if (!imports.some((entry) => !entry.retiredBy && projectPathKey(entry.destination) === canonical)) ordinary.add(project.id);
     }
     const nextState: ProjectStoreV1 = {
       ...state,
@@ -845,7 +853,8 @@ export async function projectImportMembership(project: Project): Promise<'ordina
     throw new Error('Project registration membership changed. Resolve the registered project again before creating an agent.');
   }
   const canonical = projectPathKey(await canonicalProjectPath(project.path));
-  const imported = parsed.store.repositoryImports?.find((entry) => projectPathKey(entry.destination) === canonical);
+  const imported = allImportMemberships(parsed.store.repositoryImports, (await readImportProvenance()).entries)
+    .find((entry) => projectPathKey(entry.destination) === canonical);
   if (imported && !imported.retiredBy) return imported;
   if (imported?.retiredBy && !parsed.store.ordinaryProjectIds?.includes(project.id)) {
     throw new Error('Retired import membership has no deliberate ordinary project identity. Inspect app storage.');
@@ -853,27 +862,92 @@ export async function projectImportMembership(project: Project): Promise<'ordina
   return parsed.store.ordinaryProjectIds?.includes(project.id) ? 'ordinary' : undefined;
 }
 
-/** Reserve provenance before checkout effects, including partial destinations registered later through Add project. */
+/**
+ * How the import ledger sees an import with registry provenance. Only a `finished` one (and any
+ * retired one) may leave projects.json: a live import and one that can still be retired stay,
+ * because retirement reads projects.json alone.
+ */
+export type RepositoryImportOutcome = 'live' | 'retirable' | 'finished';
+
+/** Finished imports' provenance. Missing is empty; unreadable is empty for readers, and never overwritten. */
+async function readImportProvenance(): Promise<{ entries: RepositoryImportMembership[]; readable: boolean }> {
+  let raw: string;
+  try {
+    raw = await fsp.readFile(path.join(getBaseDirPath(), IMPORT_PROVENANCE_FILE), 'utf8');
+  } catch (error) {
+    // telemetry-exempt: a missing file is empty provenance; any other failure is logged without its path.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { entries: [], readable: true };
+    appLog('core:project-store', 'warn', 'Repository import provenance could not be read; finished imports in it are treated as unknown');
+    return { entries: [], readable: false };
+  }
+  try {
+    const value = JSON.parse(raw) as { version?: unknown; repositoryImports?: unknown };
+    if (value && value.version === 1 && Array.isArray(value.repositoryImports) && value.repositoryImports.length <= IMPORT_PROVENANCE_MAX
+      && value.repositoryImports.every(validImportMembership)) return { entries: value.repositoryImports, readable: true };
+  } catch { /* telemetry-exempt: reported below as unreadable */ }
+  appLog('core:project-store', 'warn', 'Repository import provenance is invalid; finished imports in it are treated as unknown');
+  return { entries: [], readable: false };
+}
+
+async function writeImportProvenance(entries: RepositoryImportMembership[]): Promise<void> {
+  const file = path.join(getBaseDirPath(), IMPORT_PROVENANCE_FILE);
+  const temp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
+  await fsp.writeFile(temp, JSON.stringify({ version: 1, repositoryImports: entries }, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  try {
+    await renameStore(temp, file);
+  } catch (error) {
+    // telemetry-exempt: best-effort cleanup of the staged file before rethrowing
+    try { await fsp.unlink(temp); } catch { /* telemetry-exempt: may already be gone */ }
+    throw error;
+  }
+}
+
+/** projects.json's entries, then provenance entries it doesn't hold. A copy in both (a crash between the two writes) reads as projects.json's. */
+function allImportMemberships(main: RepositoryImportMembership[] | undefined, moved: RepositoryImportMembership[]): RepositoryImportMembership[] {
+  const entries = main ?? [];
+  const ids = new Set(entries.map((entry) => entry.importId));
+  const destinations = new Set(entries.map((entry) => projectPathKey(entry.destination)));
+  return [...entries, ...moved.filter((entry) => !ids.has(entry.importId) && !destinations.has(projectPathKey(entry.destination)))];
+}
+
+/**
+ * Reserve provenance before checkout effects, including partial destinations registered later
+ * through Add project. projects.json keeps at most 32 import entries; when it is full, the oldest
+ * retired, then finished, entries move to the provenance file first, then projects.json drops them.
+ */
 export async function reserveRepositoryImport(
   destination: string, importId: string, agentId: string,
-  /** Whether an import is still in flight, from the import ledger. Without it, every unretired entry counts. */
-  isLive: (importId: string) => boolean = () => true,
+  outcome: (importId: string) => RepositoryImportOutcome,
 ): Promise<void> {
   await registryMutation(() => {
     const run = async () => {
       const state = await loadStore(true);
       const entries = state.repositoryImports ?? [];
-      const existing = entries.find((entry) => projectPathKey(entry.destination) === projectPathKey(destination));
+      const provenance = await readImportProvenance();
+      const existing = allImportMemberships(entries, provenance.entries)
+        .find((entry) => projectPathKey(entry.destination) === projectPathKey(destination));
       if (existing) {
         if (existing.retiredBy) throw new Error('This destination retains retired import history. Use a separate new location.');
         if (existing.importId === importId && existing.agentId === agentId) return;
         throw new Error('This destination already belongs to a repository import. Inspect its existing outcome.');
       }
-      if (entries.length >= REPOSITORY_IMPORT_MEMBERSHIP_MAX
-        || entries.filter((entry) => !entry.retiredBy && isLive(entry.importId)).length >= REPOSITORY_IMPORT_LIVE_MAX) {
-        throw new Error('Repository import membership is full. Existing import outcomes were preserved.');
+      let kept = entries;
+      const excess = entries.length + 1 - REPOSITORY_IMPORT_MAX;
+      if (excess > 0) {
+        const move = [
+          ...entries.filter((entry) => entry.retiredBy),
+          ...entries.filter((entry) => !entry.retiredBy && outcome(entry.importId) === 'finished'),
+        ].slice(0, excess);
+        const stored = provenance.entries.filter((entry) => !move.some((m) => m.importId === entry.importId));
+        if (move.length < excess || !provenance.readable || stored.length + move.length > IMPORT_PROVENANCE_MAX) {
+          throw new Error('Repository import membership is full. Wait for running imports to finish, or retire stopped imports in Repository imports. Existing import outcomes were preserved.');
+        }
+        // The provenance file first: a crash before projects.json is written leaves a copy in both, never none.
+        assertRemoteManagementAuthority();
+        await writeImportProvenance([...stored, ...move]);
+        kept = entries.filter((entry) => !move.includes(entry));
       }
-      await writeStore({ ...state, repositoryImports: [...entries, { destination, importId, agentId }] });
+      await writeStore({ ...state, repositoryImports: [...kept, { destination, importId, agentId }] });
     };
     return inRegistryQueue(run);
   });
