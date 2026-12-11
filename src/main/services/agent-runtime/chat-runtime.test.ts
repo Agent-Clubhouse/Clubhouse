@@ -3364,6 +3364,31 @@ describe('held message diagnostics (#3297)', () => {
     expect(statusesOf(queued.messageId)).not.toContain('failed');
   });
 
+  it.each([
+    ['names no message', (_id: string) => [] as string[]],
+    ['names another message', (_id: string) => ['synthetic-other-message']],
+    ['names an extra message', (id: string) => [id, 'synthetic-other-message']],
+  ])('never upgrades the row on a commit that %s, and still warns once after it (#5187)', async (_name, commitIds) => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    deliveryUnknown.persist = async (input) => ({ durable: true, messageIds: commitIds(input.messageIds[0]) });
+    const queued = await runtime.sendMessage('synthetic scheduled input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: vi.fn() } });
+    const send = old.send.bind(old);
+    Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return new Promise<never>(() => {}); } });
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    await runtime.stop();
+    await flush();
+    expect(deliveryUnknown.calls).toHaveLength(1);
+    // Not a commit for exactly this message: the provisional row stands.
+    expect(unknownRows().map((e) => e.data)).toEqual([
+      expect.objectContaining({ transition: { messageIds: [queued.messageId], status: 'delivery_unknown', durable: false } }),
+    ]);
+    expect(warnings()).toHaveLength(1);
+    expect(transcript.indexOf(unknownRows()[0])).toBeLessThan(transcript.indexOf(warnings()[0]));
+    expect(logs('Delivery-unknown record not saved')).toEqual([expect.objectContaining({ messageId: queued.messageId, result: 'failed' })]);
+  });
+
   it('stops waiting on a save that does not finish in time, and a late commit publishes nothing (#5187)', async () => {
     const { runtime, driver } = await running();
     const old = driver.last;
