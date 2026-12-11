@@ -1886,7 +1886,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
       else annexPeers.noteReached(sat.fingerprint, sat.host, sat.mainPort);
       sat.candidateIndex = 0;
       // The membership channel (#3060), to the same address and certificate.
-      networkChannel.connectTo(sat.fingerprint, sat.host, sat.mainPort, pinnedTlsOptionsFor(sat.fingerprint));
+      networkChannel.connectTo(sat.fingerprint, sat.host, sat.mainPort, pinnedTlsOptionsFor(sat.fingerprint), { keep: true });
       // The control connection (#3613 P3), so it can send requests back over this route. Only to an
       // active desktop member, only while this machine serves; an older Clubhouse refuses it and nothing changes.
       annexControl.connectTo(sat.fingerprint, sat.host, sat.mainPort, pinnedTlsOptionsFor(sat.fingerprint), annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint);
