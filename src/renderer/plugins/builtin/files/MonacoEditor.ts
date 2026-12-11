@@ -361,7 +361,10 @@ export function MonacoEditor({
   // Only recreate editor on mount/unmount — model swapping handles file changes
   }, []);
 
-  // Swap model when filePath changes (tab switch)
+  // Swap model when filePath changes (tab switch). Not on a new value or scroll
+  // state: this saves the scroll state and reports dirtiness, which hands the
+  // editor a new scroll state, so running on those would never stop. The sync
+  // effect below applies a new value.
   useEffect(() => {
     if (!editorRef.current || !monacoRef.current) return;
 
@@ -370,6 +373,7 @@ export function MonacoEditor({
 
     filePathRef.current = filePath;
     const m = monacoRef.current;
+    const { value, initialScrollState } = latestPropsRef.current;
     const cached = getOrCreateModel(m, filePath, value, language);
 
     // Swap the model
@@ -397,7 +401,7 @@ export function MonacoEditor({
 
     // Check initial dirty state
     checkDirty();
-  }, [filePath, value, language, initialScrollState, checkDirty, saveScrollState]);
+  }, [filePath, language, checkDirty, saveScrollState]);
 
   // React to theme changes
   useEffect(() => {
