@@ -889,13 +889,14 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   const reservedIds = new Set(reserved.postIds);
   const notice: Batch = { messages: candidate.messages.filter((m) => reservedIds.has(m.id)) };
   const liveRuntime = getAgentRuntime(state.agentId);
-  // Revalidate after the reservation write: the same runtime, reporting that it opened another
-  // session meanwhile (a clear), gets nothing under this reservation. Its settlements would name the
-  // newer generation and be rejected as stale, leaving the attempt reserved for good. Released
-  // unsent, the notice waits as when stopped. Only a reported generation counts: a lookup may return
-  // a new object for the same live runtime (a terminal agent's), and the fallback counter is left as it was.
+  // Revalidate after the reservation write: a live runtime reporting another generation than the
+  // reserved one (a clear on the same runtime, or a replacement) gets nothing under this reservation.
+  // Its settlements would name that generation and be rejected as stale, leaving the attempt reserved
+  // for good. Released unsent, the notice waits as when stopped. Only a reported generation counts,
+  // whatever the object: a lookup may return a new generation-less object for the same live runtime
+  // (a terminal agent's), which sends as before, and the fallback counter is left as it was.
   const running = !!liveRuntime?.isRunning();
-  const reported = running && liveRuntime === runtime ? explicitRuntimeGeneration(liveRuntime) : undefined;
+  const reported = running && liveRuntime ? explicitRuntimeGeneration(liveRuntime) : undefined;
   if (!liveRuntime || !running || (reported !== undefined && reported !== runtimeGen)) {
     await settleDeliveryAttempt({
       attemptId: reserved.attemptId,

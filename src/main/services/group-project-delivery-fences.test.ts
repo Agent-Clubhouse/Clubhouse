@@ -507,6 +507,85 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     }
   }), TEST_TIMEOUT_MS);
 
+  /**
+   * Posts one notice and holds its first reservation write while `during` runs (the runtime is
+   * replaced), then releases it and waits until the notice reached a provider or its attempt
+   * settled. The write is released on any failure too, so teardown can drain.
+   */
+  async function deliverAcrossPausedReservation(gp: GroupProject, during: () => void, sent: () => boolean) {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    let releaseWrite!: () => void;
+    const writeReleased = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    let reserving = false;
+    _setDeliveryLedgerWriteHookForTesting(async (_file, data) => {
+      const attempts = (data as { attempts?: DeliveryAttemptRecord[] }).attempts ?? [];
+      if (reserving || !attempts.some((a) => a.state === 'reserved')) return;
+      reserving = true;
+      await writeReleased;
+    });
+    try {
+      const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+      const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'reserved before the runtime changed');
+      await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      await settled(() => expect(reserving).toBe(true));
+      during();
+      releaseWrite();
+      const firstAttempt = async () => (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p1.id));
+      await settled(async () => {
+        expect(sent() || (await firstAttempt())?.state !== 'reserved').toBe(true);
+      });
+      return { p1, firstAttempt };
+    } finally {
+      releaseWrite();
+      _setDeliveryLedgerWriteHookForTesting(null);
+    }
+  }
+
+  it('sends nothing to a replacement runtime that reports another generation than the reservation', tracked(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+    const original = makeRuntime('dev', 'idle', 1);
+    let replacement: MockRuntime | undefined;
+    const { p1, firstAttempt } = await deliverAcrossPausedReservation(
+      gp,
+      () => { replacement = makeRuntime('dev', 'idle', 2); },
+      () => original.sendMessage.mock.calls.length + (replacement?.sendMessage.mock.calls.length ?? 0) > 0,
+    );
+    // Another object, so only the generation it reports can show the change.
+    expect(original.sendMessage).not.toHaveBeenCalled();
+    expect(replacement!.sendMessage).not.toHaveBeenCalled();
+    expect(await firstAttempt()).toMatchObject({ state: 'replaced_unsent', runtimeGeneration: 1, reason: 'runtime_generation_changed_before_send' });
+    expect(await lastNotified(gp.id, 'dev')).toBeLessThan(p1.seq!);
+  }), TEST_TIMEOUT_MS);
+
+  it('still sends through a fresh runtime object that reports no generation, as before', tracked(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+    // A lookup that builds a new wrapper each time, as getAgentRuntime does for a terminal agent.
+    const wrapper = () => {
+      const r = { kind: 'chat' as const, isRunning: () => true, getState: () => 'idle', sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const, messageId: 'qm-wrapper' })) };
+      fx.runtimes.set('dev', r as unknown as AgentRuntime);
+      fx.alive.add('dev');
+      return r;
+    };
+    const first = wrapper();
+    let second: ReturnType<typeof wrapper> | undefined;
+    const { p1, firstAttempt } = await deliverAcrossPausedReservation(
+      gp,
+      () => { second = wrapper(); },
+      () => first.sendMessage.mock.calls.length + (second?.sendMessage.mock.calls.length ?? 0) > 0,
+    );
+    expect(first.sendMessage).not.toHaveBeenCalled();
+    expect(second!.sendMessage).toHaveBeenCalledOnce();
+    await settled(async () => expect((await firstAttempt())?.state).toBe('confirmed'));
+    expect(await lastNotified(gp.id, 'dev')).toBe(p1.seq);
+  }), TEST_TIMEOUT_MS);
+
   it('settles in-flight reserved attempt as uncertain on restart, never replays fenced posts, and never hides unfenced lower-seq posts', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
