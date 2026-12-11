@@ -110,6 +110,13 @@ describe('classifyConsent', () => {
   it('a long ramble does not approve', () => {
     expect(classifyConsent('yes '.repeat(20))).toBe('other');
   });
+
+  it('a yes is at most six words: six approve, seven do not', () => {
+    expect(classifyConsent('okay, yes yes, please go ahead')).toBe('yes');
+    expect(classifyConsent('okay, yes yes, please go ahead please')).toBe('other');
+    expect(classifyConsent('yes yes yes yes yes yes')).toBe('yes');
+    expect(classifyConsent('yes yes yes yes yes yes yes')).toBe('other');
+  });
 });
 
 describe('ConsentArbiter', () => {

@@ -27,8 +27,8 @@
  * - The classifier (classifyConsent) is local and deterministic: the whole
  *   utterance must be made only of "yes", "yeah", "sounds good" and "go
  *   ahead", optionally with "okay" and "please", with at least one of the
- *   four, and no negation, hedge, "next" or question. Anything else leaves
- *   the request pending.
+ *   four, in at most six words, and no negation, hedge, "next" or
+ *   question. Anything else leaves the request pending.
  * - A no or a hedge says LEAVE_LINE and the request stays waiting for a tap.
  *   Voice never denies.
  * - The decision is bound to the request id and its fingerprint; the gate
@@ -67,14 +67,16 @@ export type ConsentVerdict = 'yes' | 'no' | 'other';
 /**
  * The whole utterance must be made only of these (punctuation and case
  * aside), at least one of them, optionally with "okay" and "please" in any
- * order, to be a yes: a deliberate, narrow policy. "Yeah, sounds good" and
- * "okay, go ahead please" are a yes; "sure", "yep", "okay" alone and
+ * order, in at most six words, to be a yes: a deliberate, narrow policy.
+ * "Yeah, sounds good" and "okay, go ahead please" are a yes; "sure", "yep", "okay" alone and
  * "please" alone are not; nor is anything with another word, a veto below
  * or a question mark.
  */
 export const AFFIRMATIVE_PHRASES: readonly string[] = ['yes', 'yeah', 'sounds good', 'go ahead'];
 /** Words allowed beside an affirmative phrase, never a yes on their own. */
 const AFFIRMATIVE_COMPANIONS: readonly string[] = ['okay', 'ok', 'please'];
+/** A yes is short: more words than this, however agreeable, is not one ("yes yes yes ..."). */
+const YES_MAX_WORDS = 6;
 /** Any of these, anywhere, means no approval: negation, hesitation, a question word. */
 export const NEGATION_OR_HEDGE: readonly string[] = [
   'no', 'nope', 'nah', 'not', "don't", 'dont', 'do not', 'never', 'wait', 'hold on', 'hang on', 'stop', 'cancel', 'never mind',
@@ -105,8 +107,9 @@ function matchAt(ws: string[], i: number, phrase: string[]): boolean {
   return phrase.every((w, k) => wordAt(ws, i + k) === w);
 }
 
-/** Every word is an affirmative phrase or a companion, and at least one is an affirmative phrase. */
+/** At most YES_MAX_WORDS words, every one an affirmative phrase or a companion, and at least one an affirmative phrase. */
 function onlyAffirmatives(ws: string[]): boolean {
+  if (ws.length > YES_MAX_WORDS) return false;
   let affirmed = false;
   for (let i = 0; i < ws.length;) {
     const phrase = AFFIRM.find((p) => matchAt(ws, i, p));
