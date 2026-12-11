@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import type { InspectorControllerHelper, InspectorScribeSummary } from '../../../shared/dispatcher-inspector';
 import { AgentRow } from './AgentRow';
 import { agentDot } from './treeModel';
+import { dedupeDispatcherHelpers, dispatcherHelperIdentityKey, reconcileDispatcherSidebarHelpers } from './dispatcherHelperModel';
 import { StatusDot, dispatcherDot, dispatcherWorkingText, type AgentDot } from '../../features/agents/agent-status';
 import { useChatStore } from '../../stores/chatStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
@@ -14,6 +15,30 @@ import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../sh
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { helperStatusLine, type DispatcherHelperSummary, type HelperOwnershipState } from '../../../shared/helper-ownership';
+
+/** True while local Dispatcher owner, controller, and nested helper/scribe rows share one ARIA tree (#5246). */
+const DispatcherTreeContext = createContext(false);
+
+/**
+ * Single ARIA tree container for this computer's Dispatcher owner, optional debug
+ * controller, and nested helper/scribe rows (#5246). Holds outer padding and `gap-px`
+ * row spacing so there is no intermediate `pb-1` seam between a parent row and its
+ * helper guide rail. Remote Dispatcher peers remain outside in their own trees.
+ */
+export function DispatcherLocalTree({ children }: { children: ReactNode }) {
+  return (
+    <DispatcherTreeContext.Provider value={true}>
+      <div
+        role="tree"
+        aria-label="Dispatcher"
+        data-testid="dispatcher-local-tree"
+        className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-px"
+      >
+        {children}
+      </div>
+    </DispatcherTreeContext.Provider>
+  );
+}
 
 /**
  * The Dispatcher's pinned row (#2538), above every project and shown with
@@ -42,15 +67,19 @@ export function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, p
   loadError?: string | null;
   onSelect: () => void;
 }) {
+  const inSharedTree = useContext(DispatcherTreeContext);
   const ref = useRef<HTMLDivElement>(null);
   // AgentRow leaves the tab stop to its tree, as ProjectTree sets it.
   useLayoutEffect(() => {
     const item = ref.current?.querySelector<HTMLElement>('[role="treeitem"]');
     if (item) item.tabIndex = 0;
   });
+  const treeProps = inSharedTree
+    ? { className: 'flex-shrink-0' }
+    : { role: 'tree' as const, 'aria-label': 'Dispatcher', className: 'flex-shrink-0 px-1.5 pb-1' };
   if (!agent) {
     return (
-      <div ref={ref} role="tree" aria-label="Dispatcher" data-testid="dispatcher-row" className="flex-shrink-0 px-1.5 pb-1">
+      <div ref={ref} {...treeProps} data-testid="dispatcher-row">
         <PendingRow failed={!!loadError} active={active} onSelect={onSelect} />
       </div>
     );
@@ -62,7 +91,7 @@ export function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, p
     ? { ...detailed, state: 'working' as const, message: dispatcherWorkingText(requestsUnderWay) }
     : detailed;
   return (
-    <div ref={ref} role="tree" aria-label="Dispatcher" data-testid="dispatcher-row" className="flex-shrink-0 px-1.5 pb-1">
+    <div ref={ref} {...treeProps} data-testid="dispatcher-row">
       <AgentRow
         agent={agent}
         dot={dot}
@@ -187,6 +216,7 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   active: boolean;
   onSelect: () => void;
 }) {
+  const inSharedTree = useContext(DispatcherTreeContext);
   // The failing dot reads the active run's last turn from the items, so the row holds them (#4463).
   useHoldChatItems(agentId);
   const inTurn = useChatStore((s) => !!s.agents[agentId]?.turnStartedAt);
@@ -194,7 +224,11 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   const failing = useChatStore((s) => activeRunFailing(s.agents[agentId]));
   const dot: AgentDot = !running ? 'sleeping' : inTurn ? 'working' : failing ? 'error' : 'idle';
   return (
-    <div role="tree" aria-label={`${DISPATCHER_CONTROLLER_NAME} (debug)`} data-testid="dispatcher-work-row" className="flex-shrink-0 px-1.5 pb-1">
+    <div
+      {...(inSharedTree ? {} : { role: 'tree', 'aria-label': `${DISPATCHER_CONTROLLER_NAME} (debug)` })}
+      data-testid="dispatcher-work-row"
+      className={inSharedTree ? 'flex-shrink-0' : 'flex-shrink-0 px-1.5 pb-1'}
+    >
       <GroupRow
         label={DISPATCHER_CONTROLLER_NAME}
         name={DISPATCHER_CONTROLLER_NAME}
@@ -210,8 +244,10 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
 }
 
 /** Shared nested row layout for controller generic helpers and scribes in Dispatcher debug mode (#4757). */
-function DebugChildRow({ testId, kind, kindLabel, avatarLetter, name, dot, statusText, modelBadge, expiryText, dimmed, active, onSelect }: {
+function DebugChildRow({ testId, agentId, parentId, kind, kindLabel, avatarLetter, name, dot, statusText, modelBadge, expiryText, dimmed, active, onSelect }: {
   testId: string;
+  agentId?: string;
+  parentId?: string;
   kind: 'helper' | 'scribe';
   kindLabel: 'Helper' | 'Scribe';
   avatarLetter: string;
@@ -227,6 +263,8 @@ function DebugChildRow({ testId, kind, kindLabel, avatarLetter, name, dot, statu
   return (
     <div
       data-testid={testId}
+      data-agent-id={agentId}
+      data-parent-id={parentId}
       data-kind={kind}
       data-active={active}
       aria-current={active ? 'true' : undefined}
@@ -254,7 +292,7 @@ function DebugChildRow({ testId, kind, kindLabel, avatarLetter, name, dot, statu
           <span className="ml-auto flex-shrink-0 text-[11px] text-ctp-overlay1" data-testid="debug-row-kind">{kindLabel}</span>
         </div>
         <div className="pl-[30px] flex items-center flex-wrap gap-x-1.5 gap-y-0.5 min-w-0 text-[11px] text-ctp-overlay1">
-          <span className="flex-shrink-0">{statusText}</span>
+          <span className="flex-shrink-0" data-testid="debug-row-status">{statusText}</span>
           {modelBadge && (
             <span className="truncate max-w-full bg-surface-0 px-1.5 rounded text-ctp-subtext0" data-testid="debug-row-model-badge">
               {modelBadge}
@@ -269,8 +307,35 @@ function DebugChildRow({ testId, kind, kindLabel, avatarLetter, name, dot, statu
   );
 }
 
-function ControllerHelperRow({ helper, active, providerName, onSelect }: {
+/** Half a standard 30px row: where the guide rail's tick meets a nested helper row (matches ProjectGroup). */
+const HELPER_ROW_MID = 15;
+
+/**
+ * The vertical guide rail and tick beside a nested controller helper/scribe,
+ * matching ProjectGroup's helper rail (#2231, #5246).
+ */
+function HelperGuideLine({ x, first, last }: { x: number; first: boolean; last: boolean }) {
+  const top = first ? -(HELPER_ROW_MID - 4) : -1;
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        data-testid="helper-guide-line"
+        className="absolute w-px bg-surface-2 pointer-events-none"
+        style={{ left: x, top, ...(last ? { height: HELPER_ROW_MID - top } : { bottom: 0 }) }}
+      />
+      <span
+        aria-hidden="true"
+        className="absolute h-px w-2.5 bg-surface-2 pointer-events-none"
+        style={{ left: x, top: HELPER_ROW_MID }}
+      />
+    </>
+  );
+}
+
+function ControllerHelperRow({ helper, parentId, active, providerName, onSelect }: {
   helper: InspectorControllerHelper;
+  parentId?: string;
   active: boolean;
   providerName: (id: string | null) => string;
   onSelect: () => void;
@@ -281,16 +346,22 @@ function ControllerHelperRow({ helper, active, providerName, onSelect }: {
   const dot: AgentDot = helper.status !== 'running'
     ? 'sleeping'
     : inTurn ? 'working' : failing ? 'error' : 'idle';
+  // Keep status copy aligned with activity dot so a running process between turns does not say "Running" (#5246).
+  const statusText = helper.status !== 'running'
+    ? formatHelperStatus(helper.status)
+    : inTurn ? 'Working' : failing ? 'Error' : 'Idle';
   const modelBadge = formatModelBadge(helper.provider, helper.model, helper.effort, providerName);
   return (
     <DebugChildRow
       testId={`dispatcher-debug-helper-${helper.agentId}`}
+      agentId={helper.agentId}
+      parentId={parentId}
       kind="helper"
       kindLabel="Helper"
       avatarLetter="H"
       name={helper.name}
       dot={dot}
-      statusText={formatHelperStatus(helper.status)}
+      statusText={statusText}
       modelBadge={modelBadge}
       expiryText={null}
       dimmed={helper.status === 'disposed'}
@@ -300,8 +371,9 @@ function ControllerHelperRow({ helper, active, providerName, onSelect }: {
   );
 }
 
-function ScribeDebugRow({ scribe, active, nowMs, providerName, onSelect }: {
+function ScribeDebugRow({ scribe, parentId, active, nowMs, providerName, onSelect }: {
   scribe: InspectorScribeSummary;
+  parentId?: string;
   active: boolean;
   nowMs: number;
   providerName: (id: string | null) => string;
@@ -321,6 +393,7 @@ function ScribeDebugRow({ scribe, active, nowMs, providerName, onSelect }: {
   return (
     <DebugChildRow
       testId={`dispatcher-debug-scribe-${scribe.scribeId}`}
+      parentId={parentId}
       kind="scribe"
       kindLabel="Scribe"
       avatarLetter="S"
@@ -336,59 +409,102 @@ function ScribeDebugRow({ scribe, active, nowMs, providerName, onSelect }: {
   );
 }
 
+const EMPTY_OWNED_HELPERS: readonly DispatcherHelperSummary[] = [];
+
 /**
- * Nested sidebar rows for controller generic helpers and scribes (#4757).
- * Rendered only under DispatcherWorkRow when Dispatcher debug is on.
+ * Nested sidebar rows directly below DispatcherWorkRow when Dispatcher debug is on (#4757, #5246).
+ * Renders reconciled local ownership helpers (with ownership status and normal permission-handling
+ * selection), distinct debug-only helpers, and scribes on one continuous controller->child rail.
  */
-export function DispatcherDebugChildRows({ helpers, scribes, activeTarget, onSelect }: {
+export function DispatcherDebugChildRows({
+  helpers,
+  scribes,
+  ownedHelpers = EMPTY_OWNED_HELPERS,
+  activeOwnedId = null,
+  onSelectOwnedHelper,
+  activeTarget,
+  parentId,
+  onSelect,
+}: {
   helpers: InspectorControllerHelper[];
   scribes: InspectorScribeSummary[];
+  ownedHelpers?: readonly DispatcherHelperSummary[];
+  activeOwnedId?: string | null;
+  onSelectOwnedHelper?: (agentId: string) => void;
   activeTarget: DispatcherDebugTarget | null;
+  parentId?: string;
   onSelect: (target: DispatcherDebugTarget) => void;
 }) {
+  const inSharedTree = useContext(DispatcherTreeContext);
   const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
   const providerName = useCallback(
     (id: string | null) => (id ? allOrchestrators.find((o) => o.id === id)?.displayName ?? id : ''),
     [allOrchestrators],
   );
-  const hasExpiry = scribes.some((s) => !!s.expiresAt);
+  const { ownedHelpers: dedupedOwned, debugOnlyHelpers: liveHelpers } = reconcileDispatcherSidebarHelpers(ownedHelpers, helpers);
+  const renderedOwnedCount = onSelectOwnedHelper ? dedupedOwned.length : 0;
+  const needsClock = renderedOwnedCount > 0 || scribes.some((s) => !!s.expiresAt);
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!hasExpiry) return;
+    if (!needsClock) return;
     setNowMs(Date.now());
     const timer = setInterval(() => setNowMs(Date.now()), 30_000);
     return () => clearInterval(timer);
-  }, [hasExpiry]);
+  }, [needsClock]);
 
-  const liveHelpers = helpers.filter((helper) => !helper.disposedAt && helper.status !== 'disposed');
-  if (liveHelpers.length === 0 && scribes.length === 0) return null;
+  const totalChildren = renderedOwnedCount + liveHelpers.length + scribes.length;
+  if (totalChildren === 0) return null;
 
   return (
     <div
-      role="tree"
-      aria-label="Controller helpers and scribes"
+      {...(inSharedTree ? {} : { role: 'tree', 'aria-label': 'Controller helpers and scribes' })}
       data-testid="dispatcher-debug-children"
-      className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5"
+      className={inSharedTree ? 'flex-shrink-0 flex flex-col gap-px' : 'flex-shrink-0 px-1.5 pb-1 flex flex-col gap-px'}
     >
-      {liveHelpers.map((helper) => (
-        <ControllerHelperRow
-          key={helper.agentId}
-          helper={helper}
-          active={activeTarget?.kind === 'helper' && activeTarget.agentId === helper.agentId}
-          providerName={providerName}
-          onSelect={() => onSelect({ kind: 'helper', agentId: helper.agentId })}
-        />
+      {onSelectOwnedHelper && dedupedOwned.map((helper, index) => (
+        <div key={dispatcherHelperIdentityKey(helper.agentId)} className="relative flex flex-col gap-px">
+          <HelperGuideLine x={CONTROLLER_LEVEL.indent + 4} first={index === 0} last={index === totalChildren - 1} />
+          <HelperOwnershipRow
+            helper={helper}
+            now={nowMs}
+            level={CONTROLLER_CHILD_LEVEL}
+            parentId={parentId}
+            active={activeOwnedId === helper.agentId}
+            onSelect={() => onSelectOwnedHelper(helper.agentId)}
+          />
+        </div>
       ))}
-      {scribes.map((scribe) => (
-        <ScribeDebugRow
-          key={scribe.scribeId}
-          scribe={scribe}
-          active={activeTarget?.kind === 'scribe' && activeTarget.scribeId === scribe.scribeId}
-          nowMs={nowMs}
-          providerName={providerName}
-          onSelect={() => onSelect({ kind: 'scribe', scribeId: scribe.scribeId, agentId: scribe.latestHelperAgentId })}
-        />
-      ))}
+      {liveHelpers.map((helper, index) => {
+        const position = renderedOwnedCount + index;
+        return (
+          <div key={dispatcherHelperIdentityKey(helper.agentId)} className="relative flex flex-col gap-px">
+            <HelperGuideLine x={CONTROLLER_LEVEL.indent + 4} first={position === 0} last={position === totalChildren - 1} />
+            <ControllerHelperRow
+              helper={helper}
+              parentId={parentId}
+              active={activeTarget?.kind === 'helper' && activeTarget.agentId === helper.agentId}
+              providerName={providerName}
+              onSelect={() => onSelect({ kind: 'helper', agentId: helper.agentId })}
+            />
+          </div>
+        );
+      })}
+      {scribes.map((scribe, index) => {
+        const position = renderedOwnedCount + liveHelpers.length + index;
+        return (
+          <div key={scribe.scribeId} className="relative flex flex-col gap-px">
+            <HelperGuideLine x={CONTROLLER_LEVEL.indent + 4} first={position === 0} last={position === totalChildren - 1} />
+            <ScribeDebugRow
+              scribe={scribe}
+              parentId={parentId}
+              active={activeTarget?.kind === 'scribe' && activeTarget.scribeId === scribe.scribeId}
+              nowMs={nowMs}
+              providerName={providerName}
+              onSelect={() => onSelect({ kind: 'scribe', scribeId: scribe.scribeId, agentId: scribe.latestHelperAgentId })}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -402,9 +518,11 @@ const HELPER_DOT: Record<HelperOwnershipState, AgentDot> = {
   asleep: 'sleeping',
 };
 
-function HelperOwnershipRow({ helper, now, active, onSelect }: {
+function HelperOwnershipRow({ helper, now, level, parentId, active, onSelect }: {
   helper: DispatcherHelperSummary;
   now: number;
+  level: { level: number; indent: number };
+  parentId?: string;
   active: boolean;
   onSelect: () => void;
 }) {
@@ -412,6 +530,8 @@ function HelperOwnershipRow({ helper, now, active, onSelect }: {
   return (
     <div
       data-testid={`dispatcher-helper-${helper.agentId}`}
+      data-agent-id={helper.agentId}
+      data-parent-id={parentId}
       data-state={helper.status.state}
       data-active={active}
       aria-current={active ? 'true' : undefined}
@@ -423,13 +543,13 @@ function HelperOwnershipRow({ helper, now, active, onSelect }: {
       <div
         role="treeitem"
         tabIndex={0}
-        aria-level={CONTROLLER_CHILD_LEVEL.level}
+        aria-level={level.level}
         aria-selected={active}
         aria-label={`${helper.name}, ${status}`}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
         }}
-        style={{ paddingLeft: CONTROLLER_CHILD_LEVEL.indent }}
+        style={{ paddingLeft: level.indent }}
         className="relative min-w-0 flex-1 pr-1.5 rounded-md flex flex-col gap-0.5 text-left focus-ring"
       >
         <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
@@ -447,18 +567,22 @@ function HelperOwnershipRow({ helper, now, active, onSelect }: {
 }
 
 /**
- * The Dispatcher's controller helpers in the normal sidebar (helper
- * ownership): a Helpers row under the Dispatcher's, then each helper with its
- * task, state and time in it, and taps waiting for the Dispatcher. Picking one
- * opens its view, where a person can answer its permission prompt.
+ * The Dispatcher's controller helpers in the normal sidebar when the debug
+ * controller row is not shown (helper ownership): each helper nests directly
+ * under the Dispatcher row on the helper guide rail with its task, state, time
+ * in it, and taps waiting for the Dispatcher. Picking one opens its view, where
+ * a person can answer its permission prompt.
  */
-export function DispatcherHelpersRows({ helpers, activeId, onSelect }: {
+export function DispatcherHelpersRows({ helpers, activeId, parentId, onSelect }: {
   helpers: DispatcherHelperSummary[];
   activeId: string | null;
+  parentId?: string;
   onSelect: (agentId: string) => void;
 }) {
+  const inSharedTree = useContext(DispatcherTreeContext);
   const [now, setNow] = useState(() => Date.now());
-  const shown = helpers.length > 0;
+  const { items: deduped } = dedupeDispatcherHelpers(helpers);
+  const shown = deduped.length > 0;
   useEffect(() => {
     if (!shown) return;
     setNow(Date.now());
@@ -466,27 +590,24 @@ export function DispatcherHelpersRows({ helpers, activeId, onSelect }: {
     return () => clearInterval(timer);
   }, [shown]);
   if (!shown) return null;
-  const needs = helpers.filter((h) => HELPER_DOT[h.status.state] === 'needs').length;
-  const working = helpers.some((h) => h.status.state === 'working');
   return (
-    <div role="tree" aria-label="Dispatcher helpers" data-testid="dispatcher-helpers" className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5">
-      <GroupRow
-        testId="dispatcher-helpers-row"
-        label={`Helpers, ${helpers.length}${needs ? `, ${needs} waiting` : ''}`}
-        name="Helpers"
-        level={CONTROLLER_LEVEL}
-        dot={needs ? 'needs' : working ? 'working' : 'idle'}
-        avatar={<FallbackAvatar name="Helpers" />}
-        note={String(helpers.length)}
-      />
-      {helpers.map((helper) => (
-        <HelperOwnershipRow
-          key={helper.agentId}
-          helper={helper}
-          now={now}
-          active={activeId === helper.agentId}
-          onSelect={() => onSelect(helper.agentId)}
-        />
+    <div
+      {...(inSharedTree ? {} : { role: 'tree', 'aria-label': 'Dispatcher helpers' })}
+      data-testid="dispatcher-helpers"
+      className={inSharedTree ? 'flex-shrink-0 flex flex-col gap-px' : 'flex-shrink-0 px-1.5 pb-1 flex flex-col gap-px'}
+    >
+      {deduped.map((helper, index) => (
+        <div key={dispatcherHelperIdentityKey(helper.agentId)} className="relative flex flex-col gap-px">
+          <HelperGuideLine x={OWNER_LEVEL.indent + 4} first={index === 0} last={index === deduped.length - 1} />
+          <HelperOwnershipRow
+            helper={helper}
+            now={now}
+            level={CONTROLLER_LEVEL}
+            parentId={parentId}
+            active={activeId === helper.agentId}
+            onSelect={() => onSelect(helper.agentId)}
+          />
+        </div>
       ))}
     </div>
   );

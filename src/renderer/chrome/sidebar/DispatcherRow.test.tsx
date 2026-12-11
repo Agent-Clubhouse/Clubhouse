@@ -151,8 +151,11 @@ describe('the Helpers row (helper ownership)', () => {
       activeId="b"
       onSelect={onSelect}
     />);
-    expect(within(screen.getByTestId('dispatcher-helpers-row')).getByRole('treeitem')).toHaveAttribute('aria-label', 'Helpers, 3, 2 waiting');
+    expect(screen.queryByTestId('dispatcher-helpers-row')).toBeNull();
+    expect(screen.getAllByTestId('helper-guide-line')).toHaveLength(3);
     const a = screen.getByTestId('dispatcher-helper-a');
+    expect(within(a).getByRole('treeitem')).toHaveAttribute('aria-level', '2');
+    expect(within(a).getByRole('treeitem').style.paddingLeft).toBe('28px');
     expect(within(a).getByTestId('dispatcher-helper-status')).toHaveTextContent('Waiting on a permission for 12 min, 1 tap waiting');
     expect(within(a).getByTestId('dispatcher-helper-task')).toHaveTextContent('Fix the flaky test');
     expect(within(screen.getByTestId('dispatcher-helper-b')).getByTestId('dispatcher-helper-status')).toHaveTextContent('Stuck for 3 h');

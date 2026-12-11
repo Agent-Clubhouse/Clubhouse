@@ -53,7 +53,8 @@ import { FeedbackButton } from '../features/feedback/FeedbackButton';
 import { AppNotices } from '../features/app/AppNotices';
 import { TruncatedLabel } from '../components/TruncatedLabel';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
-import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './sidebar/DispatcherRow';
+import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherLocalTree, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './sidebar/DispatcherRow';
+import { dispatcherHelperIdentityKey, reconcileDispatcherSidebarHelpers } from './sidebar/dispatcherHelperModel';
 import { useDispatcherHelpers, useDispatcherHelpersSync, useSelectedDispatcherHelper } from '../features/dispatcher/dispatcherHelpers';
 import { useFollowedLead } from '../features/dispatcher/leadStore';
 import {
@@ -452,6 +453,15 @@ export function ChromeSidebar() {
   useDispatcherHelpersSync(!!dispatcherAgentId);
   const dispatcherHelpers = useDispatcherHelpers();
   const selectedDispatcherHelper = useSelectedDispatcherHelper();
+  const reconciledDispatcherHelpers = useMemo(
+    () => reconcileDispatcherSidebarHelpers(dispatcherHelpers, debugHelpers),
+    [dispatcherHelpers, debugHelpers],
+  );
+  const activeDispatcherHelperId = selectedDispatcherHelper
+    ?? (dispatcherDebugTarget?.kind === 'helper'
+      && reconciledDispatcherHelpers.ownedKeys.has(dispatcherHelperIdentityKey(dispatcherDebugTarget.agentId))
+      ? dispatcherDebugTarget.agentId
+      : null);
   // The controller's own running state: `running` is true while either of its agents runs.
   const dispatcherWorkRunning = useDispatcherStore((s) => !!s.state?.workRunning);
   const dispatcherRequestsUnderWay = useDispatcherStore((s) => s.state?.requestsUnderWay ?? 0);
@@ -951,38 +961,44 @@ export function ChromeSidebar() {
 
       <div data-testid="dispatcher-group">
       {dispatcherAgentId && (
-        <DispatcherRow
-          agent={dispatcherAgent}
-          detailed={detailed[dispatcherAgentId]}
-          requestsUnderWay={dispatcherRequestsUnderWay}
-          active={dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !selectedDispatcherHelper && !selectedRemoteMachine && (!followedLead || localDispatcherSelected)}
-          projectPath={dispatcherPath}
-          loadError={dispatcherLoadError}
-          onSelect={openDispatcherRow}
-        />
-      )}
-      {dispatcherAgentId && (
-        <DispatcherHelpersRows
-          helpers={dispatcherHelpers}
-          activeId={dispatcherShown && !selectedRemoteMachine ? selectedDispatcherHelper : null}
-          onSelect={openDispatcherHelper}
-        />
-      )}
-      {dispatcherAgentId && dispatcherDebug && dispatcherWorkId && (
-        <>
-          <DispatcherWorkRow
-            agentId={dispatcherWorkId}
-            running={dispatcherWorkRunning}
-            active={dispatcherShown && dispatcherWorkOpen && !selectedRemoteMachine}
-            onSelect={openDispatcherWorkRow}
+        <DispatcherLocalTree>
+          <DispatcherRow
+            agent={dispatcherAgent}
+            detailed={detailed[dispatcherAgentId]}
+            requestsUnderWay={dispatcherRequestsUnderWay}
+            active={dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !selectedDispatcherHelper && !selectedRemoteMachine && (!followedLead || localDispatcherSelected)}
+            projectPath={dispatcherPath}
+            loadError={dispatcherLoadError}
+            onSelect={openDispatcherRow}
           />
-          <DispatcherDebugChildRows
-            helpers={debugHelpers}
-            scribes={debugScribes}
-            activeTarget={dispatcherShown && !selectedRemoteMachine ? dispatcherDebugTarget : null}
-            onSelect={openDispatcherDebugTarget}
-          />
-        </>
+          {dispatcherDebug && dispatcherWorkId ? (
+            <>
+              <DispatcherWorkRow
+                agentId={dispatcherWorkId}
+                running={dispatcherWorkRunning}
+                active={dispatcherShown && dispatcherWorkOpen && !selectedRemoteMachine}
+                onSelect={openDispatcherWorkRow}
+              />
+              <DispatcherDebugChildRows
+                ownedHelpers={reconciledDispatcherHelpers.ownedHelpers}
+                activeOwnedId={dispatcherShown && !selectedRemoteMachine ? activeDispatcherHelperId : null}
+                onSelectOwnedHelper={openDispatcherHelper}
+                helpers={reconciledDispatcherHelpers.debugOnlyHelpers}
+                scribes={debugScribes}
+                activeTarget={dispatcherShown && !selectedRemoteMachine ? dispatcherDebugTarget : null}
+                parentId={dispatcherWorkId}
+                onSelect={openDispatcherDebugTarget}
+              />
+            </>
+          ) : (
+            <DispatcherHelpersRows
+              helpers={reconciledDispatcherHelpers.ownedHelpers}
+              activeId={dispatcherShown && !selectedRemoteMachine ? activeDispatcherHelperId : null}
+              parentId={dispatcherAgentId}
+              onSelect={openDispatcherHelper}
+            />
+          )}
+        </DispatcherLocalTree>
       )}
 
 
