@@ -162,13 +162,20 @@ describe('GroupFloor', () => {
     f.pick('b');
     expect(f.personSpoke()).toEqual({ cancel: 'a' });
     expect(f.handOffPending).toBe(false);
-    const g = floor();
+    let now = 0;
+    const g = floor(() => now);
     g.request('a');
     g.pick('b');
     expect(g.interrupt()).toEqual({ cancel: 'a' });
-    // Once over, the ceiling is no longer pending for a later turn of the same leg.
-    g.request('a');
-    expect(g.heard('a')).toBe(true);
+    // Once over, no hand-off is pending, so no later turn is cut by its ceiling.
+    expect(g.handOffPending).toBe(false);
+    expect(g.handOffDeadline).toBeNull();
+    // The pick still stands: a's new reply waits for b, who goes and keeps the floor past the old grace.
+    expect(g.request('a')).toBe('hold');
+    expect(g.request('b')).toBe('go');
+    now = GROUP_FLOOR_HANDOFF_GRACE_MS * 2;
+    expect(g.handOffExpired()).toBeNull();
+    expect(g.heard('b')).toBe(true);
   });
 
   it('muting takes the floor and the mic away and skips the muted leg in line', () => {
