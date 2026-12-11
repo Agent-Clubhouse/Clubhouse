@@ -1,3 +1,6 @@
+import dispatcherInstructions from './dispatcher-instructions.md';
+import { DISPATCHER_SKILLS } from './dispatcher-skills';
+
 /**
  * The Clubhouse MCP tools that join the Dispatcher's two agents (#3036). No
  * chat shows a call to them, on any provider, desktop or phone
@@ -104,3 +107,16 @@ const WIRE_TOOL_NAME = /^(?:clubhouse|browser|terminal|group)__[a-zA-Z0-9_]+__[a
 export function isDispatcherCoreTool(name: string): boolean {
   return DISPATCHER_CORE_TOOLS.has(name) || WIRE_TOOL_NAME.test(name);
 }
+
+/**
+ * Every word of the Dispatcher's instructions and skills that could be a tool
+ * name (#3641): `list_remote_requests`, and one-word tools such as
+ * `subscribe`. Over the Copilot ceiling, a hidden tool the text sends the
+ * Dispatcher to would be a dead end, so tools it mentions are hidden last.
+ * Derived from the shipped text, so a new mention needs no second list; words
+ * that aren't tools match no tool.
+ */
+export const DISPATCHER_MENTIONED_TOOLS: ReadonlySet<string> = new Set(
+  [dispatcherInstructions, ...DISPATCHER_SKILLS.map((skill) => skill.text)]
+    .flatMap((text) => text.match(/\b[a-z][a-z0-9_]*\b/g) ?? []),
+);
