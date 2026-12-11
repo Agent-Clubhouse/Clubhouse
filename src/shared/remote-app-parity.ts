@@ -33,17 +33,12 @@ export const APP_ORCHESTRATION_SETTINGS_PATH = '/api/v1/app/orchestration-settin
 export const APP_SESSION_SETTINGS_PATH = '/api/v1/app/session-settings';
 export const APP_EXPERIMENTAL_SETTINGS_PATH = '/api/v1/app/experimental-settings';
 export const APP_USAGE_SUMMARY_PATH = '/api/v1/app/usage-summary';
-export const APP_SOUND_PACKS_PATH = '/api/v1/app/sound-packs';
 export const APP_UPDATE_STATUS_PATH = '/api/v1/app/update-status';
 export const APP_FEEDBACK_STATUS_PATH = '/api/v1/app/feedback/status';
 export const APP_FEEDBACK_CONNECT_PATH = '/api/v1/app/feedback/connect';
 export const APP_FEEDBACK_DISCONNECT_PATH = '/api/v1/app/feedback/disconnect';
 export const APP_FEEDBACK_HELD_RELEASE_PATH = '/api/v1/app/feedback/held/release';
 export const APP_FEEDBACK_HELD_CLEAR_PATH = '/api/v1/app/feedback/held/clear';
-
-export function appSoundPackDeletePath(packId: string): string {
-  return `${APP_SOUND_PACKS_PATH}/${encodeURIComponent(packId)}`;
-}
 
 export function appUsageSummaryPath(days: UsageSummaryDays, options?: { refreshQuota?: boolean }): string {
   const qs = new URLSearchParams({ days: String(days) });

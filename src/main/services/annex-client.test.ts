@@ -817,7 +817,6 @@ describe('annex-client', () => {
       let releaseReply: unknown = { released: 1, remaining: 0, failed: 0, status: sampleStatus };
       let clearReply: unknown = { cleared: 1, remaining: 0, failed: 0, status: sampleStatus };
       let namespacesReply: unknown = { namespaces: ['core:ipc'], truncated: true };
-      let soundPacksReply: unknown = { packs: [], truncated: true };
       let themeReply: unknown = { settings: { themeId: 'catppuccin-mocha' }, availableThemes: [], revision: 'a'.repeat(64), truncated: true };
 
       await host((route) => {
@@ -827,7 +826,6 @@ describe('annex-client', () => {
         if (route === '/api/v1/app/feedback/held/release') return releaseReply;
         if (route === '/api/v1/app/feedback/held/clear') return clearReply;
         if (route === '/api/v1/app/logging/namespaces') return namespacesReply;
-        if (route === '/api/v1/app/sound-packs') return soundPacksReply;
         if (route === '/api/v1/app/theme') return themeReply;
         return {};
       }, async (asked) => {
@@ -837,7 +835,6 @@ describe('annex-client', () => {
         await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, 'r'.repeat(64))).resolves.toEqual({ released: 1, remaining: 0, failed: 0, status: sampleStatus });
         await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'c'.repeat(64))).resolves.toEqual({ cleared: 1, remaining: 0, failed: 0, status: sampleStatus });
         await expect(annexClient.requestAppLoggingNamespaces(fingerprint)).resolves.toEqual({ namespaces: ['core:ipc'], truncated: true });
-        await expect(annexClient.requestAppSoundPacks(fingerprint)).resolves.toEqual({ packs: [], truncated: true });
         await expect(annexClient.requestAppTheme(fingerprint)).resolves.toEqual({
           settings: { themeId: 'catppuccin-mocha' },
           availableThemes: [],
@@ -851,7 +848,6 @@ describe('annex-client', () => {
           '/api/v1/app/feedback/held/release',
           '/api/v1/app/feedback/held/clear',
           '/api/v1/app/logging/namespaces',
-          '/api/v1/app/sound-packs',
           '/api/v1/app/theme',
         ]);
 
@@ -862,7 +858,7 @@ describe('annex-client', () => {
         await expect(annexClient.requestConnectAppFeedback(fingerprint, 'x'.repeat(257))).rejects.toThrow('Invalid invitation');
         await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, '')).rejects.toThrow('Invalid releaseToken');
         await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'tok\n')).rejects.toThrow('Invalid clearToken');
-        expect(asked).toHaveLength(8);
+        expect(asked).toHaveLength(7);
 
         // Reject malformed host replies
         statusReply = { started: 'yes' };
@@ -877,8 +873,6 @@ describe('annex-client', () => {
         await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'c'.repeat(64))).rejects.toThrow('Invalid feedback clear-held response');
         namespacesReply = { namespaces: ['ok'], truncated: 'yes' };
         await expect(annexClient.requestAppLoggingNamespaces(fingerprint)).rejects.toThrow('Invalid logging namespaces response');
-        soundPacksReply = { packs: 'not-array' };
-        await expect(annexClient.requestAppSoundPacks(fingerprint)).rejects.toThrow('Invalid sound packs response');
         themeReply = { settings: { themeId: 123 }, availableThemes: [], revision: 'a'.repeat(64) };
         await expect(annexClient.requestAppTheme(fingerprint)).rejects.toThrow('Invalid theme response');
       });
@@ -6539,54 +6533,6 @@ describe('annex-client', () => {
         return req;
       }) as any);
       annexClient._addConnectedSatelliteForTesting(FP);
-    });
-
-    describe('HOST15 selected-host sound import transport', () => {
-      const input = { packId: 'Human pack', metadata: { name: 'Human pack' }, mode: 'create' as const, expectedRevision: null,
-        files: [{ event: 'notification' as const, extension: '.wav' as const, data: 'aQ==' }] };
-      const admission = () => ({ operation: crypto.randomUUID(), admission: 'a'.repeat(64), expiresAt: Date.now() + 300_000,
-        summary: { ...input, files: [{ event: 'notification', extension: '.wav', bytes: 1 }], bytes: 1, digest: 'b'.repeat(64) } });
-      beforeEach(() => { vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'pin' } as never); });
-      it('uses fixed pinned routes and only GET recovery after one admitted submission', async () => {
-        const ticket = admission(), receipt = { operation: ticket.operation, packId: input.packId, state: 'pending' };
-        answers.push({ status: 200, body: { packs: [] } }, { status: 200, body: ticket }, { status: 202, body: receipt }, { status: 200, body: { ...receipt, state: 'completed' } });
-        expect(await annexClient.requestSoundPackImportCatalog(FP)).toEqual({ packs: [] });
-        expect(await annexClient.reviewSoundPackImport(FP, input)).toEqual(ticket);
-        expect(await annexClient.submitSoundPackImport(FP, ticket)).toEqual(receipt);
-        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
-        expect(await annexClient.requestSoundPackImportOutcome(FP, ticket.operation)).toMatchObject({ state: 'completed' });
-        expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
-          ['GET', '/api/v1/sound-pack-imports'], ['POST', '/api/v1/sound-pack-imports/reviews'],
-          ['POST', '/api/v1/sound-pack-imports/operations'], ['GET', `/api/v1/sound-pack-imports/operations/${ticket.operation}`],
-        ]);
-      });
-      it('refuses an old-host route without a fallback or admission', async () => {
-        answers.push({ status: 404, body: { private: '/host/private/body' } });
-        await expect(annexClient.reviewSoundPackImport(FP, input)).rejects.toThrow('sound_pack_not_supported_or_outcome_unknown');
-        expect(requests).toHaveLength(1);
-      });
-      it('rejects an invalid status body instead of reporting success or posting again', async () => {
-        const ticket = admission(); answers.push({ status: 200, body: { operation: 'other', packId: input.packId, state: 'completed' } });
-        await expect(annexClient.requestSoundPackImportOutcome(FP, ticket.operation)).rejects.toThrow('sound_pack_invalid_response');
-        expect(requests).toHaveLength(1); expect(requests[0].method).toBe('GET');
-      });
-      it('a replacement connection retires an admitted review before any POST without a renderer refresh', async () => {
-        const ticket = admission(); answers.push({ status: 200, body: ticket });
-        await annexClient.reviewSoundPackImport(FP, input);
-        annexClient._addConnectedSatelliteForTesting(FP);
-        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
-        expect(requests).toHaveLength(1);
-      });
-      it('does not retain a deferred admission after the original pin changes', async () => {
-        let release!: () => void; const ticket = admission();
-        answers.push({ status: 200, body: ticket, hold: done => { release = done; } });
-        const response = annexClient.reviewSoundPackImport(FP, input);
-        const assertion = expect(response).rejects.toThrow();
-        vi.mocked(annexPeers.getPeer).mockReturnValue({ fingerprint: FP, role: 'satellite', kind: 'desktop', tlsCertificateFingerprint: 'replacement' } as never);
-        release(); await assertion;
-        await expect(annexClient.submitSoundPackImport(FP, ticket)).rejects.toThrow('sound_pack_transport_retired');
-        expect(requests).toHaveLength(1);
-      });
     });
 
     describe('DESK16 selected remote session transport', () => {

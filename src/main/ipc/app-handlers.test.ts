@@ -102,10 +102,6 @@ vi.mock('../services/auto-update-service', () => ({
 vi.mock('../services/sound-service', () => ({
   getSettings: vi.fn(() => ({ packId: 'default', enabled: true })),
   saveSettings: vi.fn(),
-  getAllSoundPacks: vi.fn(() => [{ id: 'default', name: 'Default' }]),
-  importSoundPack: vi.fn(async () => ({ id: 'custom', name: 'Custom' })),
-  deleteSoundPack: vi.fn(),
-  getSoundData: vi.fn(() => 'base64-audio'),
 }));
 
 const readHelperRouting = vi.hoisted(() => vi.fn(async () => ({ revision: 'r0.0' })));
@@ -1072,7 +1068,7 @@ describe('app-handlers', () => {
     expect(result).toEqual([]);
   });
 
-  // --- Sound Packs ---
+  // --- Notification sound switches ---
 
   it('GET_SOUND_SETTINGS delegates to soundService', async () => {
     const handler = handleHandlers.get(IPC.APP.GET_SOUND_SETTINGS)!;
@@ -1085,33 +1081,6 @@ describe('app-handlers', () => {
     const handler = handleHandlers.get(IPC.APP.SAVE_SOUND_SETTINGS)!;
     await handler({}, { packId: 'custom', enabled: false });
     expect(soundService.saveSettings).toHaveBeenCalledWith({ packId: 'custom', enabled: false });
-  });
-
-  it('LIST_SOUND_PACKS delegates to soundService.getAllSoundPacks', async () => {
-    const handler = handleHandlers.get(IPC.APP.LIST_SOUND_PACKS)!;
-    const result = await handler({});
-    expect(soundService.getAllSoundPacks).toHaveBeenCalled();
-    expect(result).toEqual([{ id: 'default', name: 'Default' }]);
-  });
-
-  it('IMPORT_SOUND_PACK delegates to soundService.importSoundPack', async () => {
-    const handler = handleHandlers.get(IPC.APP.IMPORT_SOUND_PACK)!;
-    const result = await handler({});
-    expect(soundService.importSoundPack).toHaveBeenCalled();
-    expect(result).toEqual({ id: 'custom', name: 'Custom' });
-  });
-
-  it('DELETE_SOUND_PACK delegates to soundService.deleteSoundPack', async () => {
-    const handler = handleHandlers.get(IPC.APP.DELETE_SOUND_PACK)!;
-    await handler({}, 'custom');
-    expect(soundService.deleteSoundPack).toHaveBeenCalledWith('custom');
-  });
-
-  it('GET_SOUND_DATA delegates to soundService.getSoundData', async () => {
-    const handler = handleHandlers.get(IPC.APP.GET_SOUND_DATA)!;
-    const result = await handler({}, 'default', 'agent-complete');
-    expect(soundService.getSoundData).toHaveBeenCalledWith('default', 'agent-complete');
-    expect(result).toBe('base64-audio');
   });
 
   // --- Logging ---
@@ -1173,11 +1142,6 @@ describe('app-handlers', () => {
   it('rejects non-object for SAVE_UPDATE_SETTINGS', () => {
     const handler = handleHandlers.get(IPC.APP.SAVE_UPDATE_SETTINGS)!;
     expect(() => handler({}, 'not-object')).toThrow('must be an object');
-  });
-
-  it('rejects non-string for DELETE_SOUND_PACK', () => {
-    const handler = handleHandlers.get(IPC.APP.DELETE_SOUND_PACK)!;
-    expect(() => handler({}, null)).toThrow('must be a string');
   });
 
   describe('GET_HELPER_ROUTING (#2786)', () => {

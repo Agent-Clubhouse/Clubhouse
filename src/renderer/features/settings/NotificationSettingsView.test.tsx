@@ -14,18 +14,21 @@ vi.mock('../../stores/badgeStore', () => ({
   }),
 }));
 
-vi.mock('./sound-components', () => ({
-  SoundEventRow: () => null,
-  SoundPackCard: () => null,
-  ProjectSoundOverrideSection: () => null,
-}));
-
 const mockLoadSettings = vi.fn();
 const mockSaveSettings = vi.fn();
 const mockLoadBadgeSettings = vi.fn();
 const mockSaveAppSettings = vi.fn();
 const mockSetProjectOverride = vi.fn();
 const mockClearProjectOverride = vi.fn();
+const mockSaveSoundSettings = vi.fn();
+
+/** What a profile that used sound packs has saved. */
+const SAVED_PACK_SETTINGS = {
+  activePack: 'legacy-pack',
+  slotAssignments: { 'agent-done': { packId: 'retro' }, 'agent-wake': { packId: 'plugin:chime' } },
+  eventSettings: { 'agent-done': { enabled: true, volume: 30 }, error: { enabled: false, volume: 80 } },
+  projectOverrides: { 'proj-1': { slotAssignments: { error: { packId: 'retro' } } } },
+} as any;
 
 function resetStores(opts: { projectOverrides?: Record<string, any> } = {}) {
   useNotificationStore.setState({
@@ -53,14 +56,8 @@ function resetStores(opts: { projectOverrides?: Record<string, any> } = {}) {
   });
   useSoundStore.setState({
     settings: { eventSettings: {}, slotAssignments: {} } as any,
-    packs: [],
     loadSettings: vi.fn().mockResolvedValue(undefined),
-    loadPacks: vi.fn().mockResolvedValue(undefined),
-    saveSettings: vi.fn().mockResolvedValue(undefined),
-    importPack: vi.fn().mockResolvedValue(undefined),
-    deletePack: vi.fn().mockResolvedValue(undefined),
-    applyAllFromPack: vi.fn(),
-    previewSound: vi.fn(),
+    saveSettings: mockSaveSoundSettings,
   });
 }
 
@@ -78,7 +75,7 @@ describe('NotificationSettingsView', () => {
   it('renders loading state when settings are null', () => {
     useNotificationStore.setState({ settings: null, loadSettings: mockLoadSettings });
     useBadgeSettingsStore.setState({ loadSettings: mockLoadBadgeSettings });
-    useSoundStore.setState({ loadSettings: vi.fn().mockResolvedValue(undefined), loadPacks: vi.fn().mockResolvedValue(undefined), packs: [] });
+    useSoundStore.setState({ loadSettings: vi.fn().mockResolvedValue(undefined) });
     render(<NotificationSettingsView />);
     expect(screen.getByText(/Loading/)).toBeInTheDocument();
   });
@@ -102,6 +99,35 @@ describe('NotificationSettingsView', () => {
     expect(idle).toBeChecked();
     fireEvent.click(idle);
     expect(mockSaveSettings).toHaveBeenCalledWith({ agentIdle: false, agentStopped: false });
+  });
+
+  it('loads saved sound-pack settings cleanly: on/off switches only, and a save keeps the rest', () => {
+    resetStores();
+    useSoundStore.setState({ settings: SAVED_PACK_SETTINGS });
+    render(<NotificationSettingsView />);
+
+    expect(screen.getByLabelText('Agent Finished sound')).toBeChecked();
+    expect(screen.getByLabelText('Error sound')).not.toBeChecked();
+    expect(screen.getByLabelText('Permission Request sound')).toBeChecked();
+    expect(screen.getByLabelText('General Notification sound')).toBeChecked();
+    // Events with no system notification have nothing to switch.
+    expect(screen.queryByLabelText('Agent Wake sound')).toBeNull();
+    expect(screen.queryByText(/sound pack/i)).toBeNull();
+    expect(screen.queryByRole('slider')).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('Agent Finished sound'));
+    expect(mockSaveSoundSettings).toHaveBeenCalledWith({
+      eventSettings: { ...SAVED_PACK_SETTINGS.eventSettings, 'agent-done': { enabled: false, volume: 30 } },
+    });
+  });
+
+  it('offers no sound choice on a project that has a saved override', () => {
+    resetStores();
+    useSoundStore.setState({ settings: SAVED_PACK_SETTINGS });
+    render(<NotificationSettingsView projectId="proj-1" />);
+    expect(screen.getByText('Badges')).toBeInTheDocument();
+    expect(screen.queryByText(/sound/i)).toBeNull();
   });
 
   it('shows project rail badges only in the classic layout', () => {

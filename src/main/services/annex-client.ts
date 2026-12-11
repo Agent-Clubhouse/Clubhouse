@@ -38,7 +38,6 @@ import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-she
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
 import type { RemoteActionsCatalog, RemoteActionHistory, RemoteActionIntent, RemoteActionReceipt, RemoteActionAdmission } from '../../shared/remote-actions';
 import type { HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt, RemoteHelperSettings } from '../../shared/remote-helper-settings';
-import { isSoundPackImportAdmission, isSoundPackImportCapabilities, isSoundPackImportCatalog, isSoundPackImportReceipt, type SoundPackImportInput, type SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatFile, uploadRemoteChatImage } from './annex-chat-images';
@@ -80,18 +79,14 @@ import {
   APP_ORCHESTRATORS_HOOK_SERVER_PATH,
   APP_ORCHESTRATORS_PATH,
   APP_SESSION_SETTINGS_PATH,
-  APP_SOUND_PACKS_PATH,
   APP_THEME_PATH,
   APP_UPDATE_STATUS_PATH,
-  appSoundPackDeletePath,
   appUsageSummaryPath,
   isValidAppParityRevision,
   isValidFeedbackHeldToken,
   isValidFeedbackInvitation,
-  isValidSoundPackId,
   type RemoteDefaultAccessRequest,
   type RemoteDefaultAccessResponse,
-  type RemoteDeleteSoundPackResponse,
   type RemoteExperimentalSettingsResponse,
   type RemoteHeadlessSettingsPatch,
   type RemoteHeadlessSettingsResponse,
@@ -105,7 +100,6 @@ import {
   type RemoteOrchestratorSettingsResponse,
   type RemoteSessionSettingsPatch,
   type RemoteSessionSettingsResponse,
-  type RemoteSoundPacksResponse,
   type RemoteThemeResponse,
   type RemoteThemeSaveRequest,
   type RemoteUpdateStatusResponse,
@@ -6022,20 +6016,6 @@ export async function requestAppUsageSummary(
   return res as unknown as UsageSummary;
 }
 
-export async function requestAppSoundPacks(fingerprint: string): Promise<RemoteSoundPacksResponse> {
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_SOUND_PACKS_PATH);
-  if (
-    !isPlainRecordValue(res)
-    || !Array.isArray(res.packs)
-    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
-  ) {
-    throw new Error('Invalid sound packs response');
-  }
-  return res.truncated === true
-    ? { packs: res.packs as RemoteSoundPacksResponse['packs'], truncated: true }
-    : { packs: res.packs as RemoteSoundPacksResponse['packs'] };
-}
-
 export async function requestAppUpdateStatus(fingerprint: string): Promise<RemoteUpdateStatusResponse> {
   const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_UPDATE_STATUS_PATH);
   if (!isPlainRecordValue(res) || typeof res.state !== 'string' || typeof res.currentVersion !== 'string') {
@@ -6145,18 +6125,6 @@ export async function requestSaveAppSessionSettings(
     patch as unknown as Record<string, unknown>,
   );
   return assertValidSessionSettingsResponse(res);
-}
-
-export async function requestDeleteAppSoundPack(
-  fingerprint: string,
-  packId: string,
-): Promise<RemoteDeleteSoundPackResponse> {
-  if (!isValidSoundPackId(packId) || packId.startsWith('plugin:')) throw new Error('Invalid packId');
-  const res = await satelliteHttpsRequest(fingerprint, 'DELETE', appSoundPackDeletePath(packId));
-  if (!isPlainRecordValue(res) || res.deleted !== true || typeof res.packId !== 'string') {
-    throw new Error('Invalid sound pack delete response');
-  }
-  return { deleted: true, packId: res.packId };
 }
 
 export async function requestAppFeedbackStatus(fingerprint: string): Promise<FeedbackStatus> {
@@ -7746,62 +7714,6 @@ export async function submitAgentHelperTemplate(host: string, target: AgentHelpe
 export async function requestAgentHelperTemplateOutcome(host: string, target: AgentHelperTemplateTarget, operation: string) {
   const result = await agentHelperTemplateRequest(host, `agent-helper-template/operations/${encodeURIComponent(operation)}`);
   if (!isAgentHelperTemplateReceipt(result, target, operation)) throw new Error('agent_helper_template_invalid_response'); return result;
-}
-
-/** Each call uses one original authenticated transport lease; never retries a mutation or returns a dial. */
-async function soundPackImportRequest(host: string, route: string, body?: unknown): Promise<unknown> {
-  const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/sound-pack-imports${route}`,
-    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30_000, maxResponseBytes: 128 * 1024 });
-  if (response.status !== 200 && response.status !== 202) {
-    let code = response.status === 404 ? 'sound_pack_not_supported_or_outcome_unknown' : 'sound_pack_request_refused';
-    try { const raw: unknown = JSON.parse(response.body.toString('utf8')); if (raw && typeof raw === 'object' && 'error' in raw
-      && typeof raw.error === 'string' && /^sound_pack_[a-z_]{1,80}$/.test(raw.error)) code = raw.error; }
-    catch { /* telemetry-exempt: arbitrary host errors are never shown. */ }
-    throw new Error(code);
-  }
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
-  catch { throw new Error('sound_pack_invalid_response'); }
-}
-export async function requestSoundPackImportCapabilities(host: string) {
-  const result = await soundPackImportRequest(host, '/capabilities');
-  if (!isSoundPackImportCapabilities(result)) throw new Error('sound_pack_invalid_response');
-  return result;
-}
-export async function requestSoundPackImportCatalog(host: string) {
-  const result = await soundPackImportRequest(host, '');
-  if (!isSoundPackImportCatalog(result)) throw new Error('sound_pack_invalid_response');
-  return result;
-}
-const soundPackReviewLeases = new Map<string, { host: string; token: string; current: () => boolean; expires: number; used: boolean }>();
-export async function reviewSoundPackImport(host: string, input: SoundPackImportInput) {
-  for (const [id, entry] of soundPackReviewLeases) if (entry.expires <= performance.now()) soundPackReviewLeases.delete(id);
-  if (soundPackReviewLeases.size >= 128) throw new Error('sound_pack_import_busy');
-  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
-  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
-  if (!via) throw new Error('sound_pack_transport_retired');
-  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0,
-    linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
-  const expires = performance.now() + 5 * 60_000;
-
-  const result = await soundPackImportRequest(host, '/reviews', input);
-  if (!isSoundPackImportAdmission(result, input)) throw new Error('sound_pack_invalid_response');
-  if (!satelliteRequestCurrent(lease)) throw new Error('sound_pack_transport_retired');
-  soundPackReviewLeases.set(result.operation, { host: fingerprint, token: result.admission, current: () => satelliteRequestCurrent(lease), expires, used: false });
-  return result;
-}
-export async function submitSoundPackImport(host: string, input: SoundPackImportCommit) {
-  const lease = soundPackReviewLeases.get(input.operation);
-  if (!lease || lease.host !== host.toLowerCase() || lease.token !== input.admission || lease.used || lease.expires <= performance.now() || !lease.current()) throw new Error('sound_pack_transport_retired');
-  lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
-  const result = await soundPackImportRequest(host, '/operations', { operation: input.operation, admission: input.admission });
-  if (!isSoundPackImportReceipt(result, input.operation)) throw new Error('sound_pack_invalid_response');
-  return result;
-}
-export async function requestSoundPackImportOutcome(host: string, operation: string) {
-  const result = await soundPackImportRequest(host, `/operations/${encodeURIComponent(operation)}`);
-  if (!isSoundPackImportReceipt(result, operation)) throw new Error('sound_pack_invalid_response');
-  return result;
 }
 
 /** Explicit human request only. A lost reply is uncertain; never retry a POST. */

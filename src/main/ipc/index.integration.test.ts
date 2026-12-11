@@ -164,10 +164,6 @@ vi.mock('../services/auto-update-service', () => ({
 vi.mock('../services/sound-service', () => ({
   getSettings: vi.fn(() => ({ packId: 'default', enabled: true })),
   saveSettings: vi.fn(),
-  getAllSoundPacks: vi.fn(() => []),
-  importSoundPack: vi.fn(async () => null),
-  deleteSoundPack: vi.fn(),
-  getSoundData: vi.fn(() => null),
 }));
 
 vi.mock('../services/session-settings', () => ({

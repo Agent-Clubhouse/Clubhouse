@@ -6,7 +6,7 @@ Open a project's settings from its menu in the sidebar (**Project settings**), o
 |------|--------------|
 | **General** | Name, icon, color, launch wrapper, and closing or resetting the project |
 | **Agents & CLIs** | The project's default CLI, its agent environment and its legacy defaults |
-| **Notifications & alerts** | Badge and sound overrides for this project |
+| **Notifications & alerts** | Badge overrides for this project |
 | **Plugins** | Which plugins are on in this project |
 
 ## General

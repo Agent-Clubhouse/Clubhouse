@@ -28,7 +28,7 @@ import * as logSettings from '../services/log-settings';
 import { isPreviewEligible } from '../services/preview-eligible';
 import { takeRemovedProfilesNotice } from '../services/provider-profiles-removed';
 import { takeRendererRecoveryNotice } from '../renderer-recovery';
-import { ExperimentalSettings, SoundEvent, SoundSettings } from '../../shared/types';
+import { ExperimentalSettings, SoundSettings } from '../../shared/types';
 import * as annexServer from '../services/annex-server';
 import * as experimentalSettings from '../services/experimental-settings';
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
@@ -454,7 +454,7 @@ export function registerAppHandlers(): void {
     return dir;
   }, IPC.LOG.GET_LOG_PATH));
 
-  // --- Sound Packs ---
+  // --- Notification sound switches ---
   ipcMain.handle(IPC.APP.GET_SOUND_SETTINGS, withHostSender(() => {
     return soundService.getSettings();
   }, IPC.APP.GET_SOUND_SETTINGS));
@@ -465,28 +465,6 @@ export function registerAppHandlers(): void {
       await soundService.saveSettings(settings);
       settingsChanged('sound');
     }, IPC.APP.SAVE_SOUND_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.APP.LIST_SOUND_PACKS, withHostSender(() => {
-    return soundService.getAllSoundPacks();
-  }, IPC.APP.LIST_SOUND_PACKS));
-
-  ipcMain.handle(IPC.APP.IMPORT_SOUND_PACK, withHostSender(() => {
-    return soundService.importSoundPack();
-  }, IPC.APP.IMPORT_SOUND_PACK));
-
-  ipcMain.handle(IPC.APP.DELETE_SOUND_PACK, withHostValidatedArgs(
-    [stringArg()],
-    (_event, packId) => {
-      return soundService.deleteSoundPack(packId);
-    }, IPC.APP.DELETE_SOUND_PACK,
-  ));
-
-  ipcMain.handle(IPC.APP.GET_SOUND_DATA, withHostValidatedArgs(
-    [stringArg(), stringArg()],
-    (_event, packId, event) => {
-      return soundService.getSoundData(packId, event as SoundEvent);
-    }, IPC.APP.GET_SOUND_DATA,
   ));
 
   // --- Session Settings ---
