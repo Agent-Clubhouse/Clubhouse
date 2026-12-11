@@ -245,8 +245,8 @@ function baseReadBack(r: PendingPermissionRequest, roots: readonly string[]): Vo
  * Never said, at any depth: a secret-named key (isSecretKey: token, secret,
  * password, api key, authorization, cookie, credential, private key, auth,
  * ...), a value the secret patterns would redact as that key's value, a
- * well-known token format, or a value with a comma (it would blur where one
- * pair ends). Any of those sends the prompt to tap.
+ * well-known token format, or a key or value with a comma (it would blur
+ * where one pair ends). Any of those sends the prompt to tap.
  */
 function spokenInput(raw: unknown): string | null {
   if (raw === undefined || raw === null) return '';
@@ -272,7 +272,8 @@ function spokenInput(raw: unknown): string | null {
     }
     if (typeof value === 'object') {
       return Object.entries(value as Record<string, unknown>).every(([k, v]) => {
-        if (isSecretKey(k)) return false;
+        // A secret-named key is never said; a key with a comma would blur where one pair ends.
+        if (isSecretKey(k) || k.includes(',')) return false;
         // Field names are said as words: file_path is "file path", fileSystem is "file System".
         const word = k.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
         return !!word && walk(v, key ? `${key} ${word}` : word, k);

@@ -160,6 +160,7 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
     // A comma inside a value would blur where one pair ends.
     ['a tool input value with a comma', req('claude-code', 'mcp__x__y', { name: 'a, b' })],
     ['a list item with a comma', req('claude-code', 'mcp__x__y', { names: ['a', 'b, c'] })],
+    ['a tool input key with a comma', req('claude-code', 'mcp__x__y', { 'a, b': 'x' })],
     // A background flag that isn't a plain boolean can't be said as on or off.
     ['Bash with a background flag that is a string', req('claude-code', 'Bash', { command: 'npm test', run_in_background: 'true' })],
     // Unsupported contracts: the request doesn't say what is being asked in a form the read-back can carry.
