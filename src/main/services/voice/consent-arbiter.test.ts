@@ -18,7 +18,7 @@ import { FakeVoiceSession } from './__tests__/fake-voice-backend';
 import { requestVoiceCallContext, writeVoiceCallContext } from './voice-call-context';
 
 const item = (requestId = 'perm-1', fingerprint = 'fp-1'): VoiceApprovalItem => ({
-  agentId: 'agent-1', requestId, toolName: 'Bash', question: `Navi's helper wants to run "npm test" in Clubhouse. Should I allow it?`, fingerprint, createdAt: 1,
+  agentId: 'agent-1', requestId, toolName: 'Bash', question: `Navi's helper wants to run "npm test" in Clubhouse. Should I allow it?`, fingerprint, code: 'amber birch', createdAt: 1,
 });
 
 let items: VoiceApprovalItem[];
