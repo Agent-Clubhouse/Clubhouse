@@ -62,6 +62,22 @@ it('goes on to later terminal records when one staging folder cannot be removed 
   expect(fs.existsSync(path.join(root, later.id))).toBe(false);
   expect(log).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'busy' } });
 });
+it('retries staging cleanup on each sweep but warns once per failure class (#5626)', async () => {
+  const f = fixture();
+  await f.worker.run(f.id);
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  const remove = vi.spyOn(fs.promises, 'rm')
+    .mockRejectedValueOnce({ code: 'EBUSY' })
+    .mockRejectedValueOnce({ code: 'EBUSY' })
+    .mockRejectedValueOnce({ code: 'EPERM' });
+  for (let i = 0; i < 4; i++) await f.worker.flush();
+  expect(remove).toHaveBeenCalledTimes(4);
+  expect(remove).toHaveBeenCalledWith(path.join(root, f.id), {
+    recursive: true, force: true, maxRetries: 2, retryDelay: 100,
+  });
+  expect(log).toHaveBeenCalledTimes(2);
+  expect(log).toHaveBeenLastCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'permission' } });
+});
 it('does not apply or wake after a receiver-side hash or secret failure', async () => {
   const f = fixture(); vi.mocked(f.options.receive!).mockRejectedValue(new HandoffSnapshotError('secret_blocked', 'fixture.txt'));
   await f.worker.run(f.id);
