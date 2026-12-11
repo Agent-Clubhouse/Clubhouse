@@ -5,7 +5,7 @@ import { agentRegistry as realRegistry } from './agent-registry';
 import { accessLevelOf } from '../../shared/orchestration-policy';
 import { recentGitCommands, resetGitCommandLog } from './git-command-log';
 import { CopilotCliProvider } from '../orchestrators/copilot-cli-provider';
-import { forgetHookTurn, onAppEvent, type AppEvent } from './app-event-bus';
+import { forgetHookTurn, isHookWaiting, onAppEvent, type AppEvent } from './app-event-bus';
 
 // Track what gets sent to BrowserWindow
 const mockSend = vi.fn();
@@ -671,6 +671,8 @@ describe('hook-server', () => {
 
       const body = JSON.parse(response.body);
       expect(body.hookSpecificOutput.permissionDecision).toBe('deny');
+      // Answered from Clubhouse: the agent no longer waits on the person (#5482).
+      expect(isHookWaiting('agent-1')).toBe(false);
     });
 
     it('returns "ask" fallback when permission times out', async () => {
@@ -694,6 +696,8 @@ describe('hook-server', () => {
 
       const body = JSON.parse(response.body);
       expect(body.hookSpecificOutput.permissionDecision).toBe('ask');
+      // The CLI now asks in its own terminal, so the wait goes on.
+      expect(isHookWaiting('agent-1')).toBe(true);
     });
 
     it('uses "unknown" as tool name when normalized event has no toolName', async () => {
@@ -926,6 +930,37 @@ describe('hook-server', () => {
           kind: 'permission_resolved', message: 'ask', terminalPrompt: { state: 'waiting_input', kind: 'permission', label: 'Permission required in terminal' },
         }));
         expect(mockEmitHookEvent).toHaveBeenCalledWith('agent-1', expect.objectContaining({ terminalPrompt: expect.objectContaining({ kind: 'permission' }) }));
+      } finally {
+        realRegistry.untrack('agent-1');
+        clock.mockRestore();
+      }
+    });
+
+    it('keeps the wait when one request is allowed and another then falls back to the CLI prompt (#5482)', async () => {
+      realRegistry.register('agent-1', { projectPath: '/my/project', orchestrator: 'claude-code', runtime: 'pty' });
+      let now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const answers: Array<(result: string) => void> = [];
+      mockCreatePermission.mockImplementation(() => ({
+        requestId: `req-two-${answers.length}`,
+        decision: new Promise<string>((resolve) => { answers.push(resolve); }),
+      }));
+      mockResolveOrchestrator.mockResolvedValue({
+        parseHookEvent: vi.fn(() => ({ kind: 'permission_request', toolName: 'Bash' })),
+        toolVerb: vi.fn(() => 'Running command'),
+      });
+      const request = () => postToServerWithBody(port, '/hook/agent-1', { hook_event_name: 'PermissionRequest' }, { 'X-Clubhouse-Nonce': VALID_NONCE });
+      try {
+        const first = request();
+        await vi.waitFor(() => expect(answers).toHaveLength(1));
+        const second = request();
+        await vi.waitFor(() => expect(answers).toHaveLength(2));
+        answers[0]('allow');
+        await first;
+        now += 110_000;
+        answers[1]('timeout');
+        await second;
+        expect(isHookWaiting('agent-1')).toBe(true);
       } finally {
         realRegistry.untrack('agent-1');
         clock.mockRestore();

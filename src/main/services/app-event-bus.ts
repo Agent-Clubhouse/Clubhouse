@@ -204,6 +204,9 @@ export function publishFromChatEvent(event: ChatEvent): void {
 /** Terminal agents whose turn is under way, as far as their hooks tell, and when they last reported. */
 const hookTurns = new Map<string, { lastAt: number; ended: boolean; turnId?: string }>();
 
+/** Terminal and headless agents whose hooks last said they wait on you. */
+const hookWaits = new Set<string>();
+
 /** Terminal agents whose CLI has sent a prompt hook, so their next prompt will be seen too. */
 const promptHookAgents = new Set<string>();
 
@@ -232,6 +235,7 @@ export function startHeadlessTurn(agentId: string): HeadlessTurn {
 export function finishHeadlessTurn(turn: HeadlessTurn, outcome: TurnOutcome, errorCategory?: string): void {
   if (turn.ended) return;
   turn.ended = true;
+  hookWaits.delete(turn.agentId);
   publishAppEvent({ type: 'turn.ended', agentId: turn.agentId, via: 'headless', outcome, chain: turn.chain });
   if (outcome === 'failed' && errorCategory) {
     publishAppEvent({ type: 'agent.error', agentId: turn.agentId, via: 'headless', message: errorCategory, chain: turn.chain });
@@ -269,6 +273,34 @@ function startHookTurn(agentId: string, at: number, turnId?: string, continuatio
 }
 
 /**
+ * Whether a hook leaves the agent waiting on you. Any tool running, the turn
+ * ending or a new prompt means it moved on; other hooks say nothing.
+ */
+function noteHookWait(agentId: string, { kind, rawName, toolName }: HookFacts): void {
+  if (kind === 'permission_request' || (kind === 'pre_tool' && toolName && QUESTION_TOOLS.has(toolName))) {
+    hookWaits.add(agentId);
+  } else if (kind === 'pre_tool' || kind === 'post_tool' || kind === 'tool_error' || kind === 'permission_resolved'
+    || (kind === 'stop' && (!rawName || TURN_END_HOOKS.has(rawName))) || (rawName && PROMPT_HOOKS.has(rawName))) {
+    hookWaits.delete(agentId);
+  }
+}
+
+/** Whether a terminal agent's hooks say it still waits on you. A chat agent's session knows for itself. */
+export function isHookWaiting(agentId: string): boolean {
+  return hookWaits.has(agentId);
+}
+
+/** A held request went to the CLI's own prompt: the agent waits on you again. */
+export function holdHookWait(agentId: string): void {
+  hookWaits.add(agentId);
+}
+
+/** The request was answered from Clubhouse, which no hook reports. */
+export function clearHookWait(agentId: string): void {
+  hookWaits.delete(agentId);
+}
+
+/**
  * Turn a terminal CLI hook into bus events. Terminal coverage is what the
  * CLIs' hooks allow:
  * - a turn starts at a prompt hook, or at the first tool without one;
@@ -279,6 +311,7 @@ function startHookTurn(agentId: string, at: number, turnId?: string, continuatio
  */
 export function publishFromHookEvent(agentId: string, facts: HookFacts, now = Date.now()): void {
   const { kind, rawName, toolName, turnId } = facts;
+  noteHookWait(agentId, facts);
   const headless = headlessTurns.get(agentId);
   if (headless) {
     if (headless.ended) return;
@@ -351,6 +384,7 @@ export function forgetHookTurn(agentId: string): void {
   promptHookAgents.delete(agentId);
   completedCopilotHookTurns.delete(agentId);
   headlessTurns.delete(agentId);
+  hookWaits.delete(agentId);
 }
 
 /** For tests. */
@@ -361,6 +395,7 @@ export function resetAppEventBus(): void {
   promptHookAgents.clear();
   completedCopilotHookTurns.clear();
   headlessTurns.clear();
+  hookWaits.clear();
 }
 
 /**
