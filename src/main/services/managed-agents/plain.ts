@@ -161,7 +161,7 @@ async function readState(deps: PlainDeps, projectPath: string, agentId: string):
   // ── Instructions ──
   let instrNow: string | null = null;
   try { instrNow = await provider.readInstructions(worktree); } catch { /* telemetry-exempt: no instructions file */ }
-  const written = [await renderManagedInstructions(projectPath, agent, resolved)];
+  const written = [await renderManagedInstructions(projectPath, agent, resolved, provider.id)];
   const delivered = deps.deliveredInstructions(agent.id);
   if (delivered !== undefined && delivered !== written[0]) written.push(delivered);
   const base = path.basename(conv.legacyInstructionsFile || 'instructions.md');
