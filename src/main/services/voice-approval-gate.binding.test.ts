@@ -167,6 +167,20 @@ describe('the call', () => {
 });
 
 describe('settlement races', () => {
+  it('the final recheck and the runtime claim run in one synchronous step: no await sits between them', () => {
+    const call = openVoiceApprovalCall('call-1');
+    const [item] = listVoiceApprovals();
+    let pendingAtClaim: string[] | null = null;
+    state.respond.mockImplementation(async () => { pendingAtClaim = state.requests.map((r) => r.requestId); });
+    // Not awaited: if anything in approveByVoice awaited before the claim, respond would not have run yet.
+    const answer = approveByVoice(call, item, evidence);
+    expect(state.respond).toHaveBeenCalledTimes(1);
+    expect(pendingAtClaim).toEqual(['r1']);
+    // A change made right after (in the next microtask) is too late to matter, and too late to be checked against.
+    state.requests = [request({ rawInput: { command: 'rm -rf build' } })];
+    return expect(answer).resolves.toBe('approved');
+  });
+
   it('a tap that answered first makes the voice answer fail, and the receipt says failed', async () => {
     state.respond.mockRejectedValueOnce(Object.assign(new Error('already answered'), { name: 'PendingChatRequestError' }));
     const call = openVoiceApprovalCall('call-1');

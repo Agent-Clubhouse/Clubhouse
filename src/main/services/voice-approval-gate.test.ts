@@ -86,23 +86,30 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
     ['a network call', req('claude-code', 'Bash', { command: 'curl https://example.com' }), 'command', 'curl https://example.com'],
     ['a whole-directory argument', req('claude-code', 'Bash', { command: 'git add .' }), 'command', 'git add .'],
     ['a parent-directory argument', req('claude-code', 'Bash', { command: 'ls ../other' }), 'command', 'ls ../other'],
-    ['Bash outside the sandbox', req('claude-code', 'Bash', { command: 'npm test', dangerouslyDisableSandbox: true }), 'command', 'npm test'],
-    ['a check kept in full access', req('claude-code', 'Bash', { command: 'npm test' }, { reason: { summary: 's', keptInFullAccess: true } }), 'command', 'npm test'],
+    // Everything that changes what is agreed to is said: outside the sandbox, in the background, and why the CLI asked.
+    ['Bash outside the sandbox', req('claude-code', 'Bash', { command: 'npm test', dangerouslyDisableSandbox: true }), 'command', 'npm test outside the sandbox'],
+    ['a sandbox override reason', req('claude-code', 'Bash', { command: 'npm test' }, { reason: { summary: 'needs the network', type: 'sandboxOverride' } }), 'command', 'npm test outside the sandbox, reason: needs the network'],
+    ['a check kept in full access', req('claude-code', 'Bash', { command: 'npm test' }, { reason: { summary: 'kept in full access', keptInFullAccess: true } }), 'command', 'npm test, reason: kept in full access'],
+    ['a reason with its detail', req('claude-code', 'Bash', { command: 'npm test' }, { reason: { summary: 'writes outside', detail: 'to /tmp/out' } }), 'command', 'npm test, reason: writes outside, to /tmp/out'],
+    ['Bash in the background, with its own note and timeout', req('claude-code', 'Bash', { command: 'npm test', run_in_background: true, description: 'Run the tests', timeout: 1000 }), 'command', 'npm test in the background'],
+    ['a Codex command with its reason', req('codex-cli', 'commandExecution', { command: 'npm test', kind: 'command', reason: 'needs to write the cache', threadId: 't', turnId: 'u', itemId: 'i', startedAtMs: 1 }), 'command', 'npm test, reason: needs to write the cache'],
     ['a Codex command', req('codex-cli', 'commandExecution', { command: 'git diff', kind: 'command', cwd: '/repo', environmentId: null }), 'command', 'git diff'],
     ['a Claude edit', req('claude-code', 'Edit', { file_path: '/repo/src/index.ts', old_string: 'a', new_string: 'b' }), 'edit', 'src/index.ts'],
     ['a Claude write by a relative path', req('claude-code', 'Write', { file_path: 'src/app.ts' }), 'edit', 'src/app.ts'],
     ['a dotfile edit', req('claude-code', 'Write', { file_path: '/repo/.env' }), 'edit', '.env'],
     ['an edit in .git', req('claude-code', 'Edit', { file_path: '/repo/.git/config' }), 'edit', '.git/config'],
     ['a MultiEdit on one file', req('claude-code', 'MultiEdit', { file_path: '/repo/a.ts', edits: [{ old_string: 'a', new_string: 'b' }] }), 'edit', 'a.ts'],
-    ['a Clubhouse MCP tool', req('claude-code', 'mcp__clubhouse__dispose_helper', { helper: 'h' }), 'tool', 'mcp clubhouse dispose helper'],
-    ['a web fetch with its title', req('claude-code', 'WebFetch', { url: 'https://example.com' }, { title: 'Fetch https://example.com' }), 'tool', 'WebFetch: Fetch https://example.com'],
-    ['a plan approval', req('claude-code', 'ExitPlanMode', { plan: 'x' }), 'tool', 'ExitPlanMode'],
-    ['Codex permissions, with its own allow-once option', req('codex-cli', 'permissions', { network: { enabled: true } }, {
+    // Any other tool: its name, its title, and every input it was given, said as key and value.
+    ['a Clubhouse MCP tool', req('claude-code', 'mcp__clubhouse__dispose_helper', { helper: 'h' }), 'tool', 'mcp clubhouse dispose helper, with helper h'],
+    ['a tool with no input', req('claude-code', 'mcp__clubhouse__list_agents', {}), 'tool', 'mcp clubhouse list agents'],
+    ['a web fetch with its title', req('claude-code', 'WebFetch', { url: 'https://example.com' }, { title: 'Fetch https://example.com' }), 'tool', 'WebFetch: Fetch https://example.com, with url https://example.com'],
+    ['a plan approval', req('claude-code', 'ExitPlanMode', { plan: 'x' }), 'tool', 'ExitPlanMode, with plan x'],
+    ['Codex permissions, with its own allow-once option', req('codex-cli', 'permissions', { network: { enabled: true }, fileSystem: { write: ['/'] }, cwd: '/repo', environmentId: null }, {
       title: 'Allow network access', options: [{ optionId: 'grantForTurn', kind: 'allow_once', label: 'Allow for this turn' }, DENY],
-    }), 'tool', 'permissions: Allow network access'],
-    ['a Codex MCP tool', req('codex-cli', 'mcpToolCall', { server: 'clubhouse', tool: 'dispose_helper' }, { title: 'clubhouse: dispose helper' }), 'tool', 'mcpToolCall: clubhouse: dispose helper'],
-    ['a Copilot shell', req('copilot-cli', 'shell', { command: 'npm test' }, { title: 'Run npm test' }), 'tool', 'shell: Run npm test'],
-    ['an ACP execute', req('gemini', 'execute', { command: 'npm test' }, { title: 'npm test' }), 'tool', 'execute: npm test'],
+    }), 'tool', 'permissions: Allow network access, with network enabled true, file System write /, cwd /repo'],
+    ['a Codex MCP tool', req('codex-cli', 'mcpToolCall', { server: 'clubhouse', tool: 'dispose-helper' }, { title: 'clubhouse: dispose helper' }), 'tool', 'mcpToolCall: clubhouse: dispose helper, with server clubhouse, tool dispose-helper'],
+    ['a Copilot shell', req('copilot-cli', 'shell', { command: 'npm test' }, { title: 'Run npm test' }), 'tool', 'shell: Run npm test, with command npm test'],
+    ['an ACP execute', req('gemini', 'execute', { command: 'npm test' }, { title: 'npm test' }), 'tool', 'execute: npm test, with command npm test'],
   ])('%s is voice-answerable', (_name, r, kind, spoken) => {
     expect(voiceApprovalKind(r)).toEqual({ kind, spoken });
     expect(voiceIneligibility(true, r)).toBeNull();
@@ -110,10 +117,10 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
 
   it.each([
     // Read-back limits: what can't be said exactly falls back to tap.
-    ['a command with a Cyrillic homoglyph', req('claude-code', 'Bash', { command: 'npm tеst' })],
-    ['a command with a zero-width space', req('claude-code', 'Bash', { command: 'npm​test' })],
-    ['a command with a bidi override', req('claude-code', 'Bash', { command: 'npm test ‮gnp.x' })],
-    ['a command with a no-break space', req('claude-code', 'Bash', { command: 'npm test' })],
+    ['a command with a Cyrillic homoglyph', req('claude-code', 'Bash', { command: 'npm t\u0435st' })],
+    ['a command with a zero-width space', req('claude-code', 'Bash', { command: 'npm\u200Btest' })],
+    ['a command with a bidi override', req('claude-code', 'Bash', { command: 'npm test \u202Egnp.x' })],
+    ['a command with a no-break space', req('claude-code', 'Bash', { command: 'npm\u00A0test' })],
     ['a command with a tilde', req('claude-code', 'Bash', { command: 'ls ~' })],
     ['a command with substitution', req('claude-code', 'Bash', { command: 'echo $(whoami)' })],
     ['a command over 80 characters', req('claude-code', 'Bash', { command: `echo ${'x'.repeat(90)}` })],
@@ -130,7 +137,16 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
     ['an edit naming no file', req('claude-code', 'Edit', {})],
     ['a tool whose title carries characters speech drops', req('claude-code', 'WebFetch', {}, { title: 'Fetch `x` <y>' })],
     ['a tool whose title is too long', req('claude-code', 'WebFetch', {}, { title: `Fetch ${'x'.repeat(90)}` })],
-    ['a tool whose name is not speakable', req('claude-code', 'Tеst', {})],
+    ['a tool whose name is not speakable', req('claude-code', 'T\u0435st', {})],
+    // Nothing the request carries goes unsaid: an input, reason or detail that can't be said is tap.
+    ['Bash with an input the read-back does not cover', req('claude-code', 'Bash', { command: 'npm test', additionalPermissions: { network: true } })],
+    ['a Codex command with an input the read-back does not cover', req('codex-cli', 'commandExecution', { command: 'npm test', kind: 'command', additionalPermissions: { network: { enabled: true } } })],
+    ['a Codex command with a reason that cannot be said', req('codex-cli', 'commandExecution', { command: 'npm test', kind: 'command', reason: 'needs `sudo`' })],
+    ['a reason that cannot be said', req('claude-code', 'Bash', { command: 'npm test' }, { reason: { summary: 'writes ~/.ssh' } })],
+    ['a reason detail that cannot be said', req('claude-code', 'Edit', { file_path: '/repo/a.ts' }, { reason: { summary: 'outside', detail: 'x'.repeat(90) } })],
+    ['a tool input that cannot be said (underscore)', req('claude-code', 'mcp__clubhouse__dispose_helper', { helper: 'durable_123' })],
+    ['a tool input too long to say', req('claude-code', 'WebFetch', { url: 'https://example.com', prompt: 'summarise '.repeat(10) })],
+    ['a tool input with objects in a list', req('claude-code', 'mcp__x__y', { items: [{ a: 1 }] })],
     // Unsupported contracts: the request doesn't say what is being asked in a form the read-back can carry.
     ['Codex stdin to a terminal', req('codex-cli', 'commandExecution', { command: 'y', kind: 'writeStdin' })],
     ['a Codex command in another environment', req('codex-cli', 'commandExecution', { command: 'npm test', kind: 'command', environmentId: 'remote-1' })],
@@ -182,7 +198,8 @@ describe('the question', () => {
 
   it('reads back the exact operation and target, whatever it does', () => {
     expect(question('chat', req('claude-code', 'Bash', { command: 'git push origin main' }))).toBe('I want to run git push origin main. Should I allow it?');
-    expect(question('chat', req('claude-code', 'mcp__clubhouse__dispose_helper', { helper: 'h' }))).toBe('I want to use mcp clubhouse dispose helper. Should I allow it?');
+    expect(question('chat', req('claude-code', 'mcp__clubhouse__dispose_helper', { helper: 'h' }))).toBe('I want to use mcp clubhouse dispose helper, with helper h. Should I allow it?');
+    expect(question('chat', req('claude-code', 'Bash', { command: 'npm test', dangerouslyDisableSandbox: true }))).toBe('I want to run npm test outside the sandbox. Should I allow it?');
     expect(question('chat', req('claude-code', 'WebFetch', {}, { title: 'Fetch https://example.com' }))).toBe('I want to use WebFetch: Fetch https://example.com. Should I allow it?');
   });
 

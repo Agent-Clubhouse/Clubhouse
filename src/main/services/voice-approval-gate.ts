@@ -22,8 +22,12 @@
  * (grant, start and dispose requests), approvals owned by another computer,
  * and PTY hook prompts.
  *
- * The read-back names the operation and its target, then a two-word code from
- * the request's fingerprint. The code helps a listener tell two requests
+ * The read-back names the operation and its target, and everything else the
+ * request carries that changes what is agreed to (outside the sandbox, in the
+ * background, the CLI's reason, a tool's inputs as key and value); an input
+ * it can't say sends the prompt to tap. Then a two-word code from the
+ * request's fingerprint. "Exactly" is word for word: the arbiter compares
+ * the voice's transcript with punctuation set aside. The code helps a listener tell two requests
  * apart; it can collide, so the full fingerprint is what binds the answer.
  *
  * approveByVoice checks everything again at the moment it answers: the voice
@@ -142,12 +146,43 @@ export type VoiceApprovalShape = { kind: VoiceApprovalKind; spoken: string } | {
 export function voiceApprovalKind(r: PendingPermissionRequest, roots: readonly string[] = []): VoiceApprovalShape {
   // Voice answers only with the prompt's own allow-once option; it never makes one up.
   if (!allowOnce(r.options)) return { tapOnly: 'no allow-once option' };
+  const shape = baseReadBack(r, roots);
+  if ('tapOnly' in shape) return shape;
+  // Why the CLI asked is part of what is agreed to: said, or tap.
+  const why = spokenReason(r);
+  if (why === null) return { tapOnly: 'read-back: the reason is too long or not speakable' };
+  return why ? { kind: shape.kind, spoken: `${shape.spoken}, ${why}` } : shape;
+}
+
+/** Claude Bash input keys the read-back accounts for (description is the model's own note, bound by the fingerprint). */
+const CLAUDE_BASH_KEYS: ReadonlySet<string> = new Set(['command', 'description', 'timeout', 'run_in_background', 'dangerouslyDisableSandbox']);
+/** Codex commandExecution keys the read-back accounts for: ids and timing, what runs and where, and the allow-always proposals the allow-once answer doesn't take. */
+const CODEX_COMMAND_KEYS: ReadonlySet<string> = new Set([
+  'kind', 'threadId', 'turnId', 'itemId', 'startedAtMs', 'approvalId', 'environmentId', 'reason', 'networkApprovalContext',
+  'command', 'cwd', 'commandActions', 'proposedExecpolicyAmendment', 'proposedNetworkPolicyAmendments',
+]);
+
+/** "reason: <summary>[, <detail>]", '' when there is none, null when it can't be said. */
+function spokenReason(r: PendingPermissionRequest): string | null {
+  if (!r.reason) return '';
+  const summary = speakable(r.reason.summary);
+  if (!summary) return null;
+  if (r.reason.detail === undefined || r.reason.detail.trim() === '' || r.reason.detail.trim() === summary) return `reason: ${summary}`;
+  const detail = speakable(r.reason.detail);
+  return detail ? `reason: ${summary}, ${detail}` : null;
+}
+
+function baseReadBack(r: PendingPermissionRequest, roots: readonly string[]): VoiceApprovalShape {
   const input = inputOf(r);
   const tool = r.toolName ?? '';
   const allRoots = [...(r.cwd ? [r.cwd] : []), ...roots];
   if (r.provider === 'claude-code' && tool === 'Bash') {
+    if (Object.keys(input).some((k) => !CLAUDE_BASH_KEYS.has(k))) return { tapOnly: 'read-back: an input it cannot say' };
     const command = speakable(input.command);
-    return command ? { kind: 'command', spoken: command } : { tapOnly: 'read-back: the command is too long or not speakable' };
+    if (!command) return { tapOnly: 'read-back: the command is too long or not speakable' };
+    const outside = (input.dangerouslyDisableSandbox !== undefined && input.dangerouslyDisableSandbox !== false) || r.reason?.type === 'sandboxOverride';
+    const background = input.run_in_background === true;
+    return { kind: 'command', spoken: `${command}${outside ? ' outside the sandbox' : ''}${background ? ' in the background' : ''}` };
   }
   if (r.provider === 'claude-code' && CLAUDE_EDIT_TOOLS.has(tool)) {
     const file = str(input.file_path) ?? str(input.notebook_path);
@@ -161,24 +196,71 @@ export function voiceApprovalKind(r: PendingPermissionRequest, roots: readonly s
     if (input.kind !== undefined && input.kind !== 'command') return { tapOnly: 'unsupported: not a command run' };
     if (input.environmentId !== undefined && input.environmentId !== null) return { tapOnly: 'unsupported: runs in another environment' };
     if (input.networkApprovalContext !== undefined && input.networkApprovalContext !== null) return { tapOnly: 'unsupported: a network access prompt' };
+    if (Object.keys(input).some((k) => !CODEX_COMMAND_KEYS.has(k))) return { tapOnly: 'read-back: an input it cannot say' };
     const command = speakable(input.command);
     if (!command) return { tapOnly: 'read-back: the command is too long or not speakable' };
+    // Codex's own reason for asking (also its description).
+    let reason = '';
+    if (input.reason !== undefined && input.reason !== null) {
+      const said = speakable(input.reason);
+      if (!said) return { tapOnly: 'read-back: the reason is too long or not speakable' };
+      reason = `, reason: ${said}`;
+    }
     const commandCwd = str(input.cwd);
-    if (!commandCwd || (r.cwd !== undefined && path.resolve(r.cwd, commandCwd) === path.resolve(r.cwd))) return { kind: 'command', spoken: command };
+    if (!commandCwd || (r.cwd !== undefined && path.resolve(r.cwd, commandCwd) === path.resolve(r.cwd))) return { kind: 'command', spoken: `${command}${reason}` };
     // Where it runs is part of what is asked.
     const where = spokenPath(commandCwd, r.cwd, allRoots);
-    return where ? { kind: 'command', spoken: `${command} in folder ${where}` } : { tapOnly: 'read-back: the folder is too long or not speakable' };
+    return where ? { kind: 'command', spoken: `${command} in folder ${where}${reason}` } : { tapOnly: 'read-back: the folder is too long or not speakable' };
   }
   // Its request names no files, so the read-back would have no target.
   if (r.provider === 'codex-cli' && tool === 'fileChange') return { tapOnly: 'unsupported: a file change without a file list' };
-  // Any other tool: its name, and the CLI's own title for the call when that says more.
+  // Any other tool: its name, the CLI's own title when that says more, and every input it was given.
   const name = spokenToolName(tool);
   if (!name) return { tapOnly: 'read-back: the tool name is not speakable' };
-  // A title that only repeats the tool name adds nothing to say.
-  if (r.title.trim() === tool || r.title.trim() === name) return { kind: 'tool', spoken: name };
-  const title = speakable(r.title);
-  if (!title) return { tapOnly: 'read-back: the title is too long or not speakable' };
-  return { kind: 'tool', spoken: `${name}: ${title}` };
+  let spoken = name;
+  const title = r.title.trim();
+  if (title !== tool && title !== name) {
+    const said = speakable(title);
+    if (!said) return { tapOnly: 'read-back: the title is too long or not speakable' };
+    spoken = `${name}: ${said}`;
+  }
+  const args = spokenInput(r.rawInput);
+  if (args === null) return { tapOnly: 'read-back: the input is too long or not speakable' };
+  return { kind: 'tool', spoken: args ? `${spoken}, with ${args}` : spoken };
+}
+
+/**
+ * A tool's input as "key value" pairs ("helper h", "network enabled true,
+ * file System write /"), '' when it has none, null when it can't be said in
+ * full: the same limits as any spoken text (speakable), so nothing is cut.
+ */
+function spokenInput(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return '';
+  const parts: string[] = [];
+  const walk = (value: unknown, key: string): boolean => {
+    if (value === undefined || value === null) return true;
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      parts.push(key ? `${key} ${String(value)}` : String(value));
+      return true;
+    }
+    if (Array.isArray(value)) {
+      if (value.length === 0) return true;
+      if (!value.every((v) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) return false;
+      parts.push(`${key ? `${key} ` : ''}${value.map(String).join(' and ')}`);
+      return true;
+    }
+    if (typeof value === 'object') {
+      return Object.entries(value as Record<string, unknown>).every(([k, v]) => {
+        // Field names are said as words: file_path is "file path", fileSystem is "file System".
+        const word = k.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
+        return !!word && walk(v, key ? `${key} ${word}` : word);
+      });
+    }
+    return false;
+  };
+  if (!walk(raw, '')) return null;
+  if (parts.length === 0) return '';
+  return speakable(parts.join(', '));
 }
 
 /** Whether an edit's input names a file other than `file` (both path keys, or MultiEdit entries with their own). */
