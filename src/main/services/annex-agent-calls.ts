@@ -2747,7 +2747,8 @@ async function exchangeShare(machine: string): Promise<DirectionSyncOutcome> {
     }
     if (!publication.current()) return 'failed';
     // An older machine's answer has no marker; its directions are taken as before, unless paused here.
-    if (pausedHere || directionSyncPaused()) return 'paused';
+    // Paused here, an answer counts as a finished exchange only when it says it paused too or carries this pairing's epoch.
+    if (pausedHere || directionSyncPaused()) return answer?.directionsPaused === true || publicationEpochMatches(answer?.epoch, publication.epoch) ? 'paused' : 'failed';
     const theirs = (response.body as { directions?: unknown } | null)?.directions;
     if (Array.isArray(theirs) && theirs.length > 0) {
       const taken = await receiveDirections(machine, { v: AGENT_CALL_VERSION, directions: theirs });

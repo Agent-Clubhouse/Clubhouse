@@ -41,6 +41,15 @@ let connectedListener: ((machine: string) => void) | null = null;
 let respond: (urlPath: string, body: Record<string, unknown>) => { status: number; body: unknown };
 let describeHook: (id: string) => void = () => {};
 const ran: Array<{ tool: string; targetId: string }> = [];
+/** What federation learned from the other computer: the controller and the lead. */
+const learned: Array<{ kind: 'controller' | 'lead'; machine: string; raw: unknown }> = [];
+const federation = {
+  local: () => ({ controller: 'self-controller' }),
+  learn: async (machine: string, raw: unknown) => { learned.push({ kind: 'controller', machine, raw }); },
+  extra: { local: () => ({ lead: 'self-lead' }), learn: async (machine: string, raw: unknown) => { learned.push({ kind: 'lead', machine, raw }); } },
+};
+const THEIR_CONTROLLER = { controller: 'their-controller' };
+const THEIR_LEAD = { lead: 'their-lead' };
 
 const transport: AgentCallTransport = {
   connected: () => connected,
@@ -53,8 +62,8 @@ const transport: AgentCallTransport = {
 };
 
 /** The receiver's answer as the route sends it; `marker` false is an older build's answer. */
-function answer(directions: unknown[], { marker = false, epoch = true } = {}) {
-  return { status: 200, body: { applied: 0, ...(marker && { directionsPaused: true }), directions, ...(epoch && { epoch: { sender: 'peer-epoch', receiver: 'self-epoch' } }) } };
+function answer(directions: unknown[], { marker = false, epoch = true, federated = false } = {}) {
+  return { status: 200, body: { applied: 0, ...(marker && { directionsPaused: true }), directions, ...(federated && { controller: THEIR_CONTROLLER, extra: THEIR_LEAD }), ...(epoch && { epoch: { sender: 'peer-epoch', receiver: 'self-epoch' } }) } };
 }
 const delivered = (body: Record<string, unknown>) => ({ status: 200, body: { result: ok('done there'), delivery: { callId: body.callId, state: 'delivered', receiptAt: new Date().toISOString() } } });
 
@@ -84,6 +93,7 @@ beforeEach(async () => {
     authorizeQueuedCall: async () => ({ allowed: true }),
     runTool: async (tool, targetId) => { ran.push({ tool, targetId }); void currentRemoteCaller(); return ok('ran here'); },
     describeLocalAgent: async (id) => { describeHook(id); return id === 'receiver' ? { name: 'Builder' } : id === 'here' ? { name: 'Helper', projectName: 'Atlas' } : undefined; },
+    federation,
   });
   // A saved direction from here to the other computer.
   await setConnectionLink(here, there, true);
@@ -92,6 +102,7 @@ beforeEach(async () => {
   // Joins the sync that saving started, so each test begins with none under way.
   await syncDirectionsOutcome(OTHER);
   posts = [];
+  learned.length = 0;
 });
 afterEach(() => { stop(); vi.restoreAllMocks(); });
 
@@ -119,6 +130,29 @@ describe('membership off', () => {
     expect(request.body).toMatchObject({ v: AGENT_CALL_VERSION, directions: [] });
     expect(getConnectionDirection(there, { agentId: 'receiver' })).toBeUndefined();
     expect(getConnectionDirection(here, there)).toEqual(before);
+  });
+
+  it('still publishes and learns the controller and lead on its own exchange', async () => {
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()], { federated: true }) : delivered(body));
+    expect(await syncDirectionsOutcome(OTHER)).toBe('paused');
+    const request = posts.find((p) => p.path === CONNECTIONS)!;
+    expect(request.body).toMatchObject({ directions: [], controller: { controller: 'self-controller' }, extra: { lead: 'self-lead' }, epoch: expect.objectContaining({ sender: 'self-epoch' }) });
+    expect(learned).toEqual([{ kind: 'controller', machine: OTHER, raw: THEIR_CONTROLLER }, { kind: 'lead', machine: OTHER, raw: THEIR_LEAD }]);
+    expect(getConnectionDirection(there, { agentId: 'receiver' })).toBeUndefined();
+  });
+
+  it('still learns the controller and lead from a request it receives', async () => {
+    const publication = captureControllerPublication(OTHER);
+    const result = await receiveDirections(OTHER, { v: AGENT_CALL_VERSION, directions: [theirDirection()], controller: THEIR_CONTROLLER, extra: THEIR_LEAD, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' } }, Date.now(), publication);
+    expect(result).toEqual({ applied: 0, directionsPaused: true });
+    expect(learned).toEqual([{ kind: 'controller', machine: OTHER, raw: THEIR_CONTROLLER }, { kind: 'lead', machine: OTHER, raw: THEIR_LEAD }]);
+    expect(getConnectionDirection(there, { agentId: 'receiver' })).toBeUndefined();
+  });
+
+  it('learns nothing from an answer under another pairing and counts it as failed', async () => {
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? { status: 200, body: { ...answer([], { federated: true }).body, epoch: { sender: 'other', receiver: 'self-epoch' } } } : delivered(body));
+    expect(await syncDirectionsOutcome(OTHER)).toBe('failed');
+    expect(learned).toEqual([]);
   });
 
   it('receives a request without applying its directions, and answers with none', async () => {
@@ -151,6 +185,10 @@ describe('membership off', () => {
   it.each([
     ['a server error', () => ({ status: 503, body: {} })],
     ['a mismatched epoch', () => ({ status: 200, body: { directionsPaused: true, directions: [], epoch: { sender: 'other', receiver: 'self-epoch' } } })],
+    ['an unmarked mismatched epoch', () => ({ status: 200, body: { directions: [], epoch: { sender: 'other', receiver: 'self-epoch' } } })],
+    ['an unmarked answer without an epoch', () => ({ status: 200, body: { applied: 0, directions: [] } })],
+    ['a malformed answer', () => ({ status: 200, body: 'not an answer' })],
+    ['an empty answer', () => ({ status: 200, body: null })],
   ])('keeps today\'s failure handling for %s: nothing waited is sent', async (_name, fail) => {
     connected = false;
     await forwardAgentCall('here', `there@${OTHER}`, 'Far agent', 'send_message', { message: 'later' });
