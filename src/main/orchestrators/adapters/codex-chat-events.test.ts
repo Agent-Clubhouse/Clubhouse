@@ -32,9 +32,7 @@ describe('CodexChatEventMapper', () => {
       'turn_started',
       // userMessage started/completed: recorded by the runtime, not re-emitted
       'agent_thought_chunk',
-      'agent_message_chunk',
-      'agent_message_chunk',
-      'agent_message',
+      'agent_message',        // held until it completes: Codex moderates answers only then
       'plan',
       'tool_call',            // npm test
       'tool_call_update',     // output delta
@@ -59,11 +57,7 @@ describe('CodexChatEventMapper', () => {
 
   it('carries message ids and leaves turn ids to the runtime', () => {
     const events = mapAll(mapper, fx.completedTurnNotifications);
-    const chunks = events.filter((e) => e.type === 'agent_message_chunk');
-    expect(chunks.map((e) => e.data)).toEqual([
-      { messageId: 'item-agent-1', text: 'Running ' },
-      { messageId: 'item-agent-1', text: 'the tests.' },
-    ]);
+    expect(events.filter((e) => e.type === 'agent_message_chunk')).toEqual([]);
     expect(events.every((e) => e.turnId === undefined)).toBe(true);
     expect(events.find((e) => e.type === 'turn_started')?.data).toEqual({ trigger: 'prompt', nativeTurnId: fx.TURN_ID });
     expect(events.find((e) => e.type === 'agent_message')?.data).toEqual({ messageId: 'item-agent-1', text: 'Running the tests.' });
@@ -624,6 +618,48 @@ describe('Codex answer moderation (#3905)', () => {
   it('leaves an answer from a CLI that sends no moderation field as it is', () => {
     const item = { type: 'agentMessage', id: 'm1', text: TEXT, phase: null, memoryCitation: null } as unknown as Item;
     expect(new CodexChatEventMapper().mapNotification(completed(item))).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
+  });
+
+  // Codex (0.174.0) attaches moderation only when an answer completes, after its deltas.
+  const started = (phase: 'commentary' | 'partial_answer' | 'final_answer' | null) =>
+    itemStarted({ ...answer(null, ''), phase } as Item);
+  const turnCompleted = (status: 'completed' | 'interrupted'): ServerNotification =>
+    ({ method: 'turn/completed', params: { threadId: fx.THREAD_ID, turn: { ...fx.turnStartResult.turn, id: fx.TURN_ID, status } } });
+  const marker = (display: NonNullable<Moderation>['display']): ServerNotification => ({
+    method: 'turn/moderationMetadata',
+    params: { ...at, metadata: { final_answer_moderation: { item_id: 'm1', moderated: true, display } } },
+  });
+
+  it.each([null, 'final_answer', 'partial_answer'] as const)('sends no delta of an answer (phase %s) blocked only when it completes', (phase) => {
+    const events = mapAll(new CodexChatEventMapper(), [started(phase), delta('the moderated '), delta('answer'), completed(answer(block))]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } }]);
+  });
+
+  it('delivers an unmoderated answer whole when it completes', () => {
+    const events = mapAll(new CodexChatEventMapper(), [started('final_answer'), delta('the moderated '), delta('answer'), completed(answer(null))]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
+  });
+
+  it('still streams commentary, which Codex does not moderate', () => {
+    const events = mapAll(new CodexChatEventMapper(), [started('commentary'), delta('Looking '), delta('now.')]);
+    expect(events).toEqual([
+      { type: 'agent_message_chunk', data: { messageId: 'm1', text: 'Looking ' } },
+      { type: 'agent_message_chunk', data: { messageId: 'm1', text: 'now.' } },
+    ]);
+  });
+
+  it('releases the held text of an answer its turn ended without completing', () => {
+    const events = mapAll(new CodexChatEventMapper(), [started('final_answer'), delta('half an '), delta('answer'), turnCompleted('interrupted')]);
+    expect(events.map((e) => e.type)).toEqual(['agent_message', 'turn_ended']);
+    expect(events[0].data).toEqual({ messageId: 'm1', text: 'half an answer' });
+  });
+
+  it('withholds an unfinished answer the turn already marked as blocked', () => {
+    const events = mapAll(new CodexChatEventMapper(), [
+      started('final_answer'), delta(TEXT), marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), turnCompleted('interrupted'),
+    ]);
+    expect(events.map((e) => e.type)).toEqual(['agent_message', 'turn_ended']);
+    expect(events[0].data).toEqual({ messageId: 'm1', text: WITHHELD });
   });
 
   it('reports the mode and reason kind of a moderated answer, never its text', () => {
