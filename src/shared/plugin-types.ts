@@ -924,6 +924,8 @@ export interface FilesAPI {
   /**
    * Watch files matching a glob pattern for changes (v0.7+, requires files.watch permission).
    * Callback receives batched file events. Returns a Disposable to stop watching.
+   * Changes inside node_modules, .git, .webpack, dist, .next and __pycache__ are
+   * left out unless the glob names the folder.
    */
   watch(glob: string, callback: (events: FileEvent[]) => void): Disposable;
   /**
