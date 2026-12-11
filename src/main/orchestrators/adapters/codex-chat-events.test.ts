@@ -32,9 +32,7 @@ describe('CodexChatEventMapper', () => {
       'turn_started',
       // userMessage started/completed: recorded by the runtime, not re-emitted
       'agent_thought_chunk',
-      'agent_message_chunk',
-      'agent_message_chunk',
-      'agent_message',
+      'agent_message',        // held until it completes: Codex moderates answers only then
       'plan',
       'tool_call',            // npm test
       'tool_call_update',     // output delta
@@ -59,11 +57,7 @@ describe('CodexChatEventMapper', () => {
 
   it('carries message ids and leaves turn ids to the runtime', () => {
     const events = mapAll(mapper, fx.completedTurnNotifications);
-    const chunks = events.filter((e) => e.type === 'agent_message_chunk');
-    expect(chunks.map((e) => e.data)).toEqual([
-      { messageId: 'item-agent-1', text: 'Running ' },
-      { messageId: 'item-agent-1', text: 'the tests.' },
-    ]);
+    expect(events.filter((e) => e.type === 'agent_message_chunk')).toEqual([]);
     expect(events.every((e) => e.turnId === undefined)).toBe(true);
     expect(events.find((e) => e.type === 'turn_started')?.data).toEqual({ trigger: 'prompt', nativeTurnId: fx.TURN_ID });
     expect(events.find((e) => e.type === 'agent_message')?.data).toEqual({ messageId: 'item-agent-1', text: 'Running the tests.' });
@@ -591,12 +585,14 @@ describe('Codex answer moderation (#3905)', () => {
   const completed = (item: Item): ServerNotification => ({ method: 'item/completed', params: { ...at, item, completedAtMs: 2 } });
   const delta = (text: string): ServerNotification => ({ method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: text } });
 
-  const swap = { type: 'agent_message', data: { messageId: 'm1', text: WITHHELD }, redactsStreamed: true };
-  const chunk = (text: string) => ({ type: 'agent_message_chunk', data: { messageId: 'm1', text } });
-
   it.each([['hide', hide], ['block', block]])('replaces a %s answer with the withheld notice text', (_mode, moderation) => {
     const events = new CodexChatEventMapper().mapNotification(completed(answer(moderation)));
-    expect(events).toEqual([swap]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } }]);
+  });
+
+  it('streams nothing of an answer already marked withheld when it starts', () => {
+    const events = mapAll(new CodexChatEventMapper(), [itemStarted(answer(block, '')), delta('the moderated '), delta('answer'), completed(answer(block))]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } }]);
   });
 
   it.each([
@@ -633,52 +629,55 @@ describe('Codex answer moderation (#3905)', () => {
     method: 'turn/moderationMetadata',
     params: { ...at, metadata: { final_answer_moderation: { item_id: 'm1', moderated: true, display } } },
   });
-  const blocked = { mode: 'block', version: 1, reason: { kind: 'cyber' } } as const;
 
-  it.each([null, 'commentary', 'partial_answer', 'final_answer'] as const)('streams the deltas of an answer (phase %s)', (phase) => {
-    const events = mapAll(new CodexChatEventMapper(), [started(phase), delta('the moderated '), delta('answer')]);
-    expect(events).toEqual([chunk('the moderated '), chunk('answer')]);
+  it.each([null, 'final_answer', 'partial_answer'] as const)('sends no delta of an answer (phase %s) blocked only when it completes', (phase) => {
+    const events = mapAll(new CodexChatEventMapper(), [started(phase), delta('the moderated '), delta('answer'), completed(answer(block))]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } }]);
   });
 
-  it('swaps a streamed answer blocked when it completes', () => {
-    const events = mapAll(new CodexChatEventMapper(), [started('final_answer'), delta(TEXT), completed(answer(block))]);
-    expect(events).toEqual([chunk(TEXT), swap]);
+  it('delivers an unmoderated answer whole when it completes', () => {
+    const events = mapAll(new CodexChatEventMapper(), [started('final_answer'), delta('the moderated '), delta('answer'), completed(answer(null))]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
   });
 
-  it('completes a "show" or unmoderated answer as it streamed', () => {
-    const events = mapAll(new CodexChatEventMapper(), [started('final_answer'), delta(TEXT), completed(answer(null))]);
-    expect(events).toEqual([chunk(TEXT), { type: 'agent_message', data: { messageId: 'm1', text: TEXT } }]);
+  it('still streams commentary, which Codex does not moderate', () => {
+    const events = mapAll(new CodexChatEventMapper(), [started('commentary'), delta('Looking '), delta('now.')]);
+    expect(events).toEqual([
+      { type: 'agent_message_chunk', data: { messageId: 'm1', text: 'Looking ' } },
+      { type: 'agent_message_chunk', data: { messageId: 'm1', text: 'now.' } },
+    ]);
   });
 
-  it('swaps as soon as the turn marks the answer, and sends no more of it', () => {
-    const events = mapAll(new CodexChatEventMapper(), [started('final_answer'), delta(TEXT), marker(blocked), delta(' and more')]);
-    expect(events).toEqual([chunk(TEXT), swap]);
+  it('releases the held text of an answer its turn ended without completing', () => {
+    const events = mapAll(new CodexChatEventMapper(), [started('final_answer'), delta('half an '), delta('answer'), turnCompleted('interrupted')]);
+    expect(events.map((e) => e.type)).toEqual(['agent_message', 'turn_ended']);
+    expect(events[0].data).toEqual({ messageId: 'm1', text: 'half an answer' });
   });
 
-  it('keeps a marked answer withheld when its completed item carries no display', () => {
-    const events = mapAll(new CodexChatEventMapper(), [started('final_answer'), delta(TEXT), marker(blocked), completed(answer(moderated(null)))]);
-    expect(events).toEqual([chunk(TEXT), swap, swap]);
+  it('withholds an unfinished answer the turn already marked as blocked', () => {
+    const events = mapAll(new CodexChatEventMapper(), [
+      started('final_answer'), delta(TEXT), marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), turnCompleted('interrupted'),
+    ]);
+    expect(events.map((e) => e.type)).toEqual(['agent_message', 'turn_ended']);
+    expect(events[0].data).toEqual({ messageId: 'm1', text: WITHHELD });
   });
 
-  it('swaps an answer the turn marks only after it completed', () => {
-    const events = mapAll(new CodexChatEventMapper(), [completed(answer(null)), marker(blocked)]);
-    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: TEXT } }, swap]);
-  });
-
-  it('leaves an interrupted answer with unknown moderation as it streamed', () => {
-    const events = mapAll(new CodexChatEventMapper(), [started('final_answer'), delta(TEXT), turnCompleted('interrupted')]);
-    expect(events.map((e) => e.type)).toEqual(['agent_message_chunk', 'turn_ended']);
+  it('withholds a completed answer the turn marked as blocked, even if the item carries no display', () => {
+    const events = mapAll(new CodexChatEventMapper(), [
+      started('final_answer'), delta(TEXT), marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), completed(answer(moderated(null))),
+    ]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } }]);
+    expect(JSON.stringify(events)).not.toContain(TEXT);
   });
 
   it('reports the mode and reason kind of a moderated answer, never its text', () => {
     const onModerated = vi.fn();
     const mapper = new CodexChatEventMapper(undefined, onModerated);
-    mapAll(mapper, [completed(answer(block)), completed(answer(hide)), completed(answer(show('answer'))), completed(answer(null)), marker(blocked)]);
+    mapAll(mapper, [completed(answer(block)), completed(answer(hide)), completed(answer(show('answer'))), completed(answer(null))]);
     expect(onModerated.mock.calls).toEqual([
       [{ mode: 'block', kind: 'cyber', textLength: TEXT.length }],
       [{ mode: 'hide', kind: 'wellbeingPromptHelpline', textLength: TEXT.length }],
       [{ mode: 'show', kind: 'wellbeingHelpline', textLength: TEXT.length }],
-      [{ mode: 'block', kind: 'cyber' }],
     ]);
   });
 });

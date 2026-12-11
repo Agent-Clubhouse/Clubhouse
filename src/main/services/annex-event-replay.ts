@@ -17,7 +17,6 @@
  */
 
 import { validatedTraceparent } from '../telemetry/trace-context';
-import type { ChatEvent } from '../../shared/chat';
 
 export interface BufferedEvent {
   /** Original causal context, retained unchanged across reconnect/replay. */
@@ -202,21 +201,6 @@ export function clearForAgent(agentId: string): void {
     if (!keep) bufferedBytes -= e.bytes;
     return keep;
   });
-}
-
-/** Replaces buffered chat events in place, keeping their seqs (#3905). `redact` returns undefined to keep one. */
-export function redactChatEvents(redact: (event: ChatEvent) => ChatEvent | undefined): void {
-  for (let i = 0; i < buffer.size; i++) {
-    const entry = buffer.at(i)!;
-    if (entry.type !== 'chat:event') continue;
-    const payload = entry.payload as { event: ChatEvent };
-    const event = redact(payload.event);
-    if (!event) continue;
-    entry.payload = { ...payload, event };
-    const bytes = Buffer.byteLength(JSON.stringify(entry.payload));
-    bufferedBytes += bytes - entry.bytes;
-    entry.bytes = bytes;
-  }
 }
 
 /** Reset the entire buffer. Used during shutdown. */
