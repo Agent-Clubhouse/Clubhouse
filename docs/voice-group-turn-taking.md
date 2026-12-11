@@ -1,6 +1,7 @@
 # Group calls: talk to both Dispatchers, with turn-taking (#5640)
 
-Status: DESIGN, for review. No implementation in this PR.
+Status: APPROVED (2026-12-11). Built in phases (see Build order). This
+PR is the design record only.
 Builds on voice-group-v1 (docs/contracts/voice-group-v1.md), mainly
 delta 2 (§11). Related: #5189, #5639, #5647, #5648.
 
@@ -54,8 +55,8 @@ hands-on test hit are listed below with the decision for each.
   followed by the provider cancel. It is never a hard mute in the middle
   of a word.
 - Grace cap: if the current turn hasn't ended 8 s after a hand-off, it is
-  faded out, so a long monologue can't hold the floor. This is an open
-  question for tuning (Q1).
+  faded out, so a long monologue can't hold the floor (Q1: 8 s, built in
+  #5658).
 
 ### D2. Routing a question to one Dispatcher
 
@@ -90,8 +91,9 @@ hands-on test hit are listed below with the decision for each.
   (desktop) and the matching participant action (phone).
   - It sets who answers the person's NEXT utterance.
   - Under D1 it doesn't cut the current speaker.
-  - It lasts for one exchange, as `pick` does today.
-  - No persistent "talking to X" toggle.
+  - A click lasts for one exchange.
+  - "Keep asking" in the chip's context menu (phone: long press) keeps
+    that Dispatcher until the person picks again or returns to auto (Q7).
 
 ### D3. Echo
 
@@ -128,9 +130,10 @@ hands-on test hit are listed below with the decision for each.
 - D2 sends the same audio to the same destinations, so it needs no new
   consent.
 - Phase 3 (agents talk to each other) sends one Dispatcher's words to the
-  other's provider. That is a new flow, so the confirmation gains one line:
-  "The Dispatchers hear each other's replies." Shown only when both
-  computers have it on (Q4).
+  other's provider. That is a new flow, so the confirmation gains one
+  accurate line, for example: "The Dispatchers hear each other: what one
+  says is sent to the other's provider." There is no separate switch
+  (Q4).
 - Consent stays per call. Any change to a destination needs a fresh
   confirmation (`consent_changed`, as today).
 
@@ -141,8 +144,8 @@ hands-on test hit are listed below with the decision for each.
   change ships with #5648/#5649.
 - The silence hang-up and the usage meter stay as they are.
 - Cost: two live sessions bill input audio on both legs. D2 removes the
-  hidden answer's output. Moving a not-chosen leg to text-only input is
-  out of scope here (Q3).
+  hidden answer's output. The not-chosen leg keeps full audio input (Q3:
+  experience before cost).
 - Mixed providers: each leg keeps its own provider and voice. Azure Voice
   Live still can only be the primary (v1 §10). D2's respond control needs
   `create_response: false` support on both backends. Both OpenAI Realtime
@@ -153,7 +156,7 @@ hands-on test hit are listed below with the decision for each.
 | Case | Behavior |
 |---|---|
 | Chosen leg doesn't start answering within 4 s of "respond now" | Floor released. The other leg is asked once, unless the person named the first. A notice line in the transcript area ("Nova didn't answer"). |
-| Named Dispatcher is muted or has left | Nobody answers or acts (ruling 6, unchanged). New: a fixed line says why, "Nova is muted" (spoken or text only: Q5). |
+| Named Dispatcher is muted or has left | Nobody answers or acts (ruling 6, unchanged). New: a fixed line says why, "Nova is muted" (text only: Q5). |
 | Paired computer drops mid-turn | Existing pause/grace/left. The floor returns to the primary's leg. A held hand-off to it is dropped. |
 | Old B without the respond control | Auto-response on B, gated at playback (today's behavior). Double generation is possible there, but never double audio. |
 | Client still routing the mic by `addressedId` | Out of contract since delta 2: every client routes by `hearsMic`. Nothing new here. |
@@ -212,7 +215,8 @@ decision above, that decision now reads as follows.
   - A missing `scope` (older phones) is treated as `'sticky'`, today's
     behavior.
   - `participantId: null` returns the call to auto.
-  - See Q7 for the desktop.
+  - The desktop matches (Q7): a click on Answer next is `'turn'`; "Keep
+    asking" in the chip's context menu is `'sticky'`.
 - **Echo** (D3): confirmed. B never hears A's audio, and A's words reach B
   only as text through the primary (catch-up, or a per-turn relay in
   phase 3). Never mix A's audio into B's uplink.
@@ -241,39 +245,44 @@ decision above, that decision now reads as follows.
 
 ## Build order
 
-1. #5647: finished turns plus fade (D1). Primary-only, no wire change.
+1. #5647: finished turns plus fade (D1). Primary-only, no wire change
+   (#5658).
 2. D2 respond control: on the primary's local leg first, then a broker
    delta for B. Then `offer_floor`.
 3. D3 barge-in word check.
-4. Phase 3, behind its own switch, after consent wording is agreed (Q4).
+4. Q7: "Keep asking" (sticky) in the chip's context menu.
+5. Phase 3: text relay between Dispatchers, the 4-turn cap, and the Add
+   confirmation line (Q4).
+
+Each step is its own PR. Wire changes go in as contract deltas in
+voice-group-v1 (and voice-broker-v1 where the broker carries them).
 
 ## Open questions
 
-- Q1. Grace before fading a long turn after a hand-off: 8 s, or "end of
-  current sentence" from the transcript?
+- Q1. ANSWERED (2026-12-11): an 8 s ceiling after a hand-off, then fade.
+  Built in #5658.
 - Q2. ANSWERED (Go, 2026-12-11): yes. The phone keeps one shared WebRTC
   audio device module for every leg, so the echo reference is everything
   it plays, on both legs. Still to verify on a device for each audio route,
   with speaker as the hard case. The phone must never make a per-leg audio
   unit. See "Phone side" below.
-- Q3. Cost: run the not-chosen leg on transcription-only input (text into
-  its session) to stop double input-audio billing? It trades away
-  voice-native context.
-- Q4. Phase 3 consent: one line in the Add confirmation, or a per-call
-  choice there? Is it on by default when both computers allow it? The
-  orchestrator's proposed default and Go's note differ:
-  - orchestrator default: one line in Add, on when both computers allow it;
-  - Go: a bump of the group disclosure version (re-consent through
-    `consent_changed`) and a separate switch under Group calls, off by
-    default.
-  Needs the user's call.
-- Q5. Should the "didn't answer" and "is muted" lines be spoken by the
-  primary's leg, or shown in text only?
-- Q6. GPT-Live `create_response: false` support: verify before building
-  D2 on that backend.
-- Q7. Override scope on the desktop. The phone proposes "Ask X" for the
-  next answer only (`scope: "turn"`) and a long press for "Keep asking X"
-  (`scope: "sticky"`). Should the desktop's Answer next stay turn-only
-  (D2), or also get a sticky form for parity? Proposed: turn-only on
-  click, plus a sticky choice in the chip's context menu, so the two
-  clients match.
+- Q3. ANSWERED (2026-12-11): keep full audio input on the not-chosen
+  leg. Get the experience right before cost.
+- Q4. ANSWERED (2026-12-11): no separate switch and no per-call choice.
+  The Add confirmation gains one clear, accurate line saying that what one
+  Dispatcher says is sent to the other's provider.
+  - No disclosure version bump. Group consent is already taken fresh on
+    every Add (`consentId` from the prepare step), so the new line is
+    consented to on the call it applies to, and stored 1:1 consent is
+    unaffected.
+  - The phone draws the confirmation from structured fields, so an older
+    phone wouldn't show the line. The Add consent view gains a field for
+    the relay, and the add request echoes it. If the client that confirmed
+    didn't echo it, that call gets no Dispatcher-to-Dispatcher relay.
+    This is a contract delta in voice-group-v1, shipped with phase 3.
+- Q5. ANSWERED (2026-12-11): text only.
+- Q6. Default stands: verify GPT-Live `create_response: false` support
+  before building D2 on that backend.
+- Q7. ANSWERED (2026-12-11): a click on Answer next is one turn
+  (`scope: 'turn'`). "Keep asking" (sticky) is in the chip's context menu,
+  matching the phone's long press.
