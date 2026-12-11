@@ -348,7 +348,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/clubhouse-mcp/tools/register-all.ts","sha256":"a8486d537b56d140b14789fa16223592c4355f91e52ed15fbdd9c4a4949e16a7"},
     {"file":"src/shared/settings-definitions.ts","sha256":"8bc6b19b670b2f042e0c7e5477f7f1881abe7af5597c2be77e4c7eaebd2480e9"},
     {"file":"src/shared/project-settings-ownership.ts","sha256":"10129f79698f3173f734f59c4351a59bcca1b68485f24d385d019638902e749a"},
-    {"file":"src/shared/plugin-types.ts","sha256":"5b3354477e77fb552b2c4c11d7f33601cd36046f0ac3d79cf7fd5adcf36c18f8"},
+    {"file":"src/shared/plugin-types.ts","sha256":"33707039a78c1dcd7e94335c9abe8578a453b96fbdbeaa97b9a364a4bdd970f4"},
     {"file":"src/shared/telemetry/settings-types.ts","sha256":"6b0cbc5dd298be4dfacfd761c176e00c240bb54bd720bb8f5ec07e1b9ae22571"},
     {"file":"src/shared/types.ts","sha256":"9d7c0ec3b26596ba3529cbbb62f00f293f80612c6840f5a6f43ac6a39ebdc7ea"},
     {"file":"src/shared/managed-agents-types.ts","sha256":"21725b4324d3f3c063c89e5f01b9001e881cad2cad128c47e572a7f16b2404f7"},
