@@ -367,6 +367,8 @@ vi.mock('../orchestrators', () => ({
 const mockIsHookServerEnabled = vi.fn((..._args: unknown[]) => true);
 vi.mock('./orchestrator-settings', () => ({
   isHookServerEnabled: (...args: unknown[]) => mockIsHookServerEnabled(...(args as [])),
+  // No preview opt-out here: Antigravity launches proceed.
+  isAntigravityHeldOff: () => false,
 }));
 
 // The project's free-agent permission mode: skip-all, the shipped default.

@@ -29,8 +29,13 @@ vi.mock('./voice-backends', async () => {
     disclosureContextForBackend: undefined,
   };
 });
-const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
+const flags = vi.hoisted(() => ({ voice: true, disclosure: true, spokenApprovals: false }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice, isVoiceAzureEnabled: () => false }));
+// Spoken approvals: its own opt-in, off by default as on a fresh profile. Tests about approvals turn it on.
+vi.mock('../experimental-settings', async (original) => ({
+  ...await original<typeof import('../experimental-settings')>(),
+  getSettings: () => ({ voiceSpokenApprovals: flags.spokenApprovals }),
+}));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure, sameVoiceDisclosureContext: () => true }));
 // Voice approvals have their own suites (consent-arbiter, voice-full-stack); here only that a call gets one.
 vi.mock('./consent-arbiter', () => ({
@@ -109,6 +114,7 @@ beforeEach(async () => {
   for (const id of Object.keys(savedVoices)) delete savedVoices[id];
   flags.voice = true;
   flags.disclosure = true;
+  flags.spokenApprovals = false;
   live.create.mockReset();
   gptLive.create.mockReset();
   sessions.length = 0;
@@ -163,9 +169,23 @@ describe('startVoiceSession', () => {
     expect(live.create.mock.calls[0]).toHaveLength(2);
   });
 
-  it("tells the voice model Clubhouse's rules in the backend's own delegation wording, and uses its standby time", async () => {
+  it('with Spoken approvals off (the default), no consent arbiter is made and the voice is told approvals need a tap', async () => {
+    flags.spokenApprovals = false;
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
+    const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
+    expect(instructions).toContain('Every approval, including a tool or command permission, needs a tap on the call screen\'s approval card or in Needs you. A spoken yes never answers one, so never invite one.');
+    expect(instructions).not.toContain('Should I allow it?');
+    expect(instructions).not.toContain('spoken yes works');
+    expect(bridges[0].options).not.toHaveProperty('consent');
+    expect(bridges[0].options).not.toHaveProperty('consentDelivery');
+  });
+
+  it("with Spoken approvals on: a consent arbiter, the read-back approval rules in the backend's own delegation wording, and its standby time", async () => {
+    flags.spokenApprovals = true;
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(bridges[0].options).toMatchObject({ consent: expect.objectContaining({ takeLine: expect.any(Function) }), consentDelivery: expect.any(Object) });
     const { instructions, idleTimeoutS } = live.create.mock.calls[0][1] as { instructions: string; idleTimeoutS: number };
     expect(instructions).toContain(FAKE_VOICE_INFO.delegationInstruction);
     expect(instructions).not.toContain(GPT_LIVE_DESCRIPTOR.delegationInstruction);
@@ -175,7 +195,7 @@ describe('startVoiceSession', () => {
     expect(instructions).toContain('That overrides the first-person rule and the rule against reading out code or paths');
     expect(idleTimeoutS).toBe(FAKE_VOICE_INFO.standbyAfterS);
     // The rules are the same for every backend: only the delegation wording differs.
-    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper').replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
+    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper', { spokenApprovals: true }).replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
       .toBe(instructions.replace(FAKE_VOICE_INFO.delegationInstruction, ''));
   });
 
@@ -198,9 +218,8 @@ describe('startVoiceSession', () => {
       'While it runs, say only "Checking." or "Hold on."',
       'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
       'You cannot approve anything yourself. Clubhouse permissions, connections, deleting agents, access changes and other tap-only requests need a tap on the call screen\'s approval card or in Needs you. Never invite a spoken yes for those.',
-      'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never answer for them. Say an approval succeeded only when Clubhouse confirms it.',
-      'When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given, then stop and wait. That overrides the first-person rule and the rule against reading out code or paths: keep its names, command and file path exactly as written.',
-      'Only when Clubhouse explicitly says a spoken yes works may you say so. Its microphone approval gate handles that answer; never claim you approved it unless Clubhouse confirms it.',
+      // Spoken approvals off (the default): approvals are tap-only.
+      'Every approval, including a tool or command permission, needs a tap on the call screen\'s approval card or in Needs you. A spoken yes never answers one, so never invite one. Say an approval succeeded only when Clubhouse confirms it.',
       'Read waiting questions, approval notices and updates supplied by Clubhouse before continuing. If updates must wait for a delegation, say honestly that they are waiting for the next turn; never claim an update was spoken just because it appeared in chat.',
       'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
       'Never pass on a slash command; those are typed.',
@@ -248,8 +267,7 @@ describe('startVoiceSession', () => {
       supportsAnnounce, supportsCancelSpeech,
       call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) },
       endCall: expect.any(Function),
-      consent: expect.objectContaining({ takeLine: expect.any(Function) }),
-      consentDelivery: expect.any(Object),
+      // Spoken approvals off (the default): no consent arbiter.
       onPendingUpdates: expect.any(Function),
     });
   });

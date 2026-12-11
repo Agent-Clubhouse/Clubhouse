@@ -260,7 +260,7 @@ function AppAgentSettings() {
       <SettingsSection title="Access">
         <SettingsField
           label="Default access"
-          help={`The level new agents and quick agents start at. A CLI without it starts at the nearest lower level. ${ACCESS_DESCRIPTIONS[defaultAccess]}`}
+          help={`Where new agents start. ${ACCESS_DESCRIPTIONS[defaultAccess]}`}
           htmlFor={`${idBase}-default-access`}
         >
           <select
@@ -296,14 +296,14 @@ function AppAgentSettings() {
       <SettingsSection title="Durable agents">
         <SettingsField
           label="Prompt for session name when an agent sleeps"
-          help="Ask to name the session when a durable agent goes to sleep. Projects can override this."
+          help="Projects can override this."
         >
           <Toggle aria-label="Prompt for session name when an agent sleeps" checked={promptForName} onChange={setPromptForName} />
         </SettingsField>
         {chatEnabled && (
           <SettingsField
             label="Sleep idle chat agents after"
-            help="A chat agent with no turn for this long goes to sleep. An agent can set its own with the Auto-sleep row in its Settings card. Agents in a group project with polling on stay awake."
+            help="A chat agent with no turn for this long goes to sleep."
             htmlFor={`${idBase}-chat-idle`}
           >
             <select
@@ -325,14 +325,14 @@ function AppAgentSettings() {
         <SettingsSection title="Chat">
           <SettingsField
             label="Chat view"
-            help="Agents open in a native chat view. Turn this off to show every agent in Terminal view, whatever its CLI or its own setting says. Agents already running stay as they are until they sleep."
+            help="Off shows every agent in Terminal view."
             testId="chat-view-row"
           >
             <Toggle aria-label="Chat view" checked={chatEnabled} disabled={flagSaving} onChange={(on) => { void setChatFlag(on); }} />
           </SettingsField>
           <SettingsField
             label="Rich chat content"
-            help="Show images agents return inline in chat, links as links, file chips with previews, and GitHub pull requests, issues and commits as references with a hover card. Images from the web load only when you click them, and GitHub details load through the gh CLI only when you hover one. While this is on, paired phones (Clubhouse Go) can also read any file your user account can read on this computer, up to a size limit. Chats opened after a change use the new setting."
+            help="Images, links, file previews and GitHub references. While on, paired phones can read any file you can."
             testId="rich-chat-content-row"
           >
             <Toggle aria-label="Rich chat content" checked={richChatEnabled} disabled={flagSaving} onChange={(on) => { void setRichChatFlag(on); }} />
@@ -411,7 +411,7 @@ function AppAgentSettings() {
                     >
                       <SettingsField
                         label="View"
-                        help="Agents on this CLI open in Chat. Choose Terminal to see the CLI's own screen. Chat needs a supported CLI version; until then agents open in Terminal."
+                        help="Chat or Terminal for this CLI's agents."
                       >
                         <RuntimeModeControl
                           value={runtimeMode}
@@ -426,8 +426,8 @@ function AppAgentSettings() {
                   {hookCapable && (
                     <SettingsField
                       label="Hook server"
-                      help={'Receives terminal hook callbacks, like permission requests and tool events. Chat uses its runtime protocol for status and approvals. Running agents need a restart for the change to take full effect.'
-                        + (o.id === 'codex-cli' ? ' Codex asks you to approve these hooks once with /hooks in a Codex agent. The approval holds across launches and agents.' : '')}
+                      help={'Permission requests and tool events from Terminal agents. Restart running agents to apply.'
+                        + (o.id === 'codex-cli' ? ' Approve once with /hooks in a Codex agent.' : '')}
                     >
                       <Toggle
                         aria-label={`Hook server for ${o.displayName}`}

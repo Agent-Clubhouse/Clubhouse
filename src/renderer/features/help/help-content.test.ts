@@ -196,7 +196,8 @@ describe('Antigravity CLI help (#3801)', () => {
     expect(content).not.toContain('\u2014');
     expect(content).not.toMatch(/[A-Z]{4,} [A-Z]{4,}/);
     expect(content).toContain('**Settings > Agents & CLIs**');
-    expect(content).toContain('**Antigravity CLI** in **Settings > Experimental**');
+    // Graduated for v1.0: turned on in Agents & CLIs only, never from Experimental.
+    expect(content).not.toContain('Settings > Experimental');
     expect(content).not.toContain('antigravityProvider');
     expect(content).not.toMatch(/\b(orchestrator|persona)\b/i);
   });

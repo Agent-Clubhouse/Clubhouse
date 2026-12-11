@@ -2,7 +2,7 @@
  * MBP-owned enablement wiring for the Azure Voice Live backend (#5194).
  *
  * Keeps the Mini's azure-voice-live-backend.ts untouched while enforcing:
- * - Gating: config returns null unless both voiceDispatcher and voiceAzureLive are on.
+ * - Gating: config returns null unless voiceDispatcher is on.
  * - Voices: exposes ONLY the default AvaNeural and MAI Harper (MAI-Voice-2-Flash),
  *   verbatim from AZURE_VOICE_LIVE_VOICES.
  * - Auth: injected Entra credential only via Azure CLI v2

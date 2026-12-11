@@ -349,8 +349,10 @@ vi.mock('../orchestrators', () => ({
 // Per-orchestrator hook server gating. Defaults to enabled so existing
 // injection assertions hold; individual tests override it to exercise the gate.
 const mockIsHookServerEnabled = vi.fn(() => true);
+const mockAntigravityHeldOff = vi.fn(() => false);
 vi.mock('./orchestrator-settings', () => ({
   isHookServerEnabled: (...args: unknown[]) => mockIsHookServerEnabled(...(args as [])),
+  isAntigravityHeldOff: () => mockAntigravityHeldOff(),
 }));
 
 // The project's free-agent permission mode: skip-all, the shipped default.
@@ -1343,6 +1345,21 @@ describe('agent-system', () => {
           kind: 'durable',
         })
       ).rejects.toThrowError('OPENAI_API_KEY is not set');
+    });
+
+    it('never starts Antigravity CLI while a preview opt-out holds it off (v1.0)', async () => {
+      const { id } = mockProvider;
+      Object.assign(mockProvider, { id: 'antigravity-cli' });
+      mockAntigravityHeldOff.mockReturnValue(true);
+      try {
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' }))
+          .rejects.toThrowError('Antigravity CLI is off. Turn it on in Settings > Agents & CLIs to start this agent.');
+        expect(mockProvider.checkAvailability).not.toHaveBeenCalled();
+        expect(mockProvider.buildSpawnCommand).not.toHaveBeenCalled();
+      } finally {
+        mockAntigravityHeldOff.mockReturnValue(false);
+        Object.assign(mockProvider, { id });
+      }
     });
 
     it('counts a failed pre-flight as a spawn with error.type preflight_failed', async () => {

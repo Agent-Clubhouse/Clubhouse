@@ -113,6 +113,8 @@ import * as annexSettings from './annex-settings';
 import { ControlRequestError } from './annex-control';
 import { GROUP_PROJECT_WRITE_PATH } from '../../shared/group-project-network';
 import { ANNEX_FILE_LIMITS } from '../../shared/annex-files';
+import { ANNEX_CLIENT_HEADER } from '../../shared/annex-client-info';
+import { ANNEX_FRAME_MAX_BYTES } from '../../shared/icon-limits';
 
 const LOCAL_IDENTITY = { publicKey: 'local-pub-key', privateKey: 'local-priv-key', fingerprint: 'aa:bb:cc:dd', createdAt: '2026-01-01T00:00:00.000Z' };
 const SAT_FP = 'dd:04:dd:04';
@@ -247,18 +249,19 @@ describe('a direct group write tells "not sent" from "may have run" (#4406)', ()
 /**
  * Starts a direct request whose large body keeps trickling, steps fake time in `stepMs` with real
  * time between for bytes to arrive and refresh the deadline, and returns how it ended and when.
+ * A head under DIRECT_BULK_BYTES leaves the deadline unrefreshed.
  */
-async function trickleUntilCut(start: () => Promise<unknown>, stepMs: number, limitMs: number) {
+async function trickleUntilCut(start: () => Promise<unknown>, stepMs: number, limitMs: number, headBytes = 70 * 1024) {
   let trickle: ReturnType<typeof setInterval> | undefined;
   let sent = 0;
   handle = (_req, res) => {
     res.writeHead(200, { 'content-type': 'application/octet-stream' });
-    res.write(Buffer.alloc(70 * 1024));
+    res.write(Buffer.alloc(headBytes));
     trickle = setInterval(() => { res.write('.'); sent += 1; }, 2);
     res.on('close', () => clearInterval(trickle));
   };
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  const outcome = start().then(() => 'resolved', (error: unknown) => error);
+  const outcome = start().then((value: unknown) => ({ resolved: value }), (error: unknown) => error);
   await arrived;
   let settled: unknown = 'pending';
   void outcome.then((value) => { settled = value; });
@@ -303,6 +306,39 @@ describe('a direct response has an absolute cap (#4406)', () => {
     expect(elapsed).toBeGreaterThanOrEqual(cap);
     expect(elapsed).toBeLessThanOrEqual(cap + step);
   }, 30_000); // ~200 steps, each waiting real time for trickled bytes; slow on a loaded machine
+});
+
+describe('the icon and buffer reads go through the shared request (#4406)', () => {
+  it('a buffer read that trickles forever ends at its deadline and seeds nothing', async () => {
+    // Before, the socket's idle timeout restarted on every byte, so this never ended.
+    const { error, elapsed } = await trickleUntilCut(() => annexClient.requestPtyBufferSnapshot(SAT_FP, 'agent-trickle'), 1_000, 60_000, 16);
+    expect(error).toMatchObject({ resolved: { data: '' } });
+    expect(elapsed).toBeGreaterThanOrEqual(5_000); // the buffer read's 5 s deadline, within a step
+    expect(elapsed).toBeLessThanOrEqual(6_000);
+  });
+
+  it('a buffer larger than a frame is refused and seeds nothing', async () => {
+    handle = (_req, res) => { res.writeHead(200); res.end(Buffer.alloc(ANNEX_FRAME_MAX_BYTES + 1, 'a')); };
+    expect((await annexClient.requestPtyBufferSnapshot(SAT_FP, 'agent-oversize')).data).toBe('');
+  });
+
+  it('a large buffer on a slow link gets its byte limit\'s cap, not 20 × its timeout', async () => {
+    const cap = annexClient.directResponseCapMs(5_000, ANNEX_FRAME_MAX_BYTES);
+    expect(cap).toBe(128_000); // 8 MiB at 64 KiB/s
+    const step = 4_000; // under the 5 s deadline, so the trickle past 64 KiB keeps feeding it
+    const { error, elapsed } = await trickleUntilCut(() => annexClient.requestPtyBufferSnapshot(SAT_FP, 'agent-slow'), step, cap * 2);
+    expect(error).toMatchObject({ resolved: { data: '' } });
+    expect(elapsed).toBeGreaterThan(5_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    expect(elapsed).toBeGreaterThanOrEqual(cap);
+    expect(elapsed).toBeLessThanOrEqual(cap + step);
+  });
+
+  it('a buffer read sends the client header, as every request does', async () => {
+    let header: string | string[] | undefined;
+    handle = (req, res) => { header = req.headers[ANNEX_CLIENT_HEADER]; res.writeHead(200); res.end('screen'); };
+    expect((await annexClient.requestPtyBufferSnapshot(SAT_FP, 'agent-header')).data).toContain('screen');
+    expect(header).toBeDefined();
+  });
 });
 
 describe('a direct response cap leaves room for its byte limit on a slow link (#4406)', () => {

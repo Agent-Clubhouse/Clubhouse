@@ -497,7 +497,8 @@ describe('app-handlers', () => {
     expect(dispatcher.onExperimentalSettingsChanged).toHaveBeenCalled();
     expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
     expect(group.onGroupCallSettingsChanged).toHaveBeenCalled();
-    expect(orchestrationBroadcast).toHaveBeenCalledWith(IPC.VOICE.FLAG_CHANGED, false);
+    // Voice graduated: with nothing saved it reads on.
+    expect(orchestrationBroadcast).toHaveBeenCalledWith(IPC.VOICE.FLAG_CHANGED, true);
     expect(logService.appLog).toHaveBeenCalledWith('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
       meta: { followUp: failing, errorType: 'TypeError' },
     });

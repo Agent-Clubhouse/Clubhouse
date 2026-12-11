@@ -281,6 +281,9 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
     'experimental.goobers',
     'experimental.dispatcherDebug',
     'experimental.antigravityProvider',
+    'experimental.voiceDispatcher',
+    'experimental.voiceRemoteCalls',
+    'experimental.voiceGroupCalls',
   ]) {
     expect(REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === key)?.kind, key).toBe('boolean');
   }

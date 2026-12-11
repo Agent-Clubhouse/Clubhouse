@@ -326,7 +326,7 @@ presence list, is not part of it.
   the `dispatcher.setEnabled`, `dispatcher.update` (name, color, emoji,
   Behavior, personality), `dispatcher.setModels` and
   `dispatcher.forgetEverything` commands.
-- Voice (experimental, `DispatcherVoiceSection.tsx`) saves its on/off and
+- Voice (`DispatcherVoiceSection.tsx`, out of Experimental since v1.0) saves its on/off and
   paired-call switches as the `voiceDispatcher` and `voiceRemoteCalls` flags in
   `experimental-settings.json`, and its provider and voice in
   `voice-settings.json`. The Dispatcher can read them with
@@ -341,12 +341,21 @@ presence list, is not part of it.
   and `azure_tenant_id` (GUID). Omitted fields preserve saved values; `""` clears
   only that field. Endpoint, tenant, provider and voice save together in one
   audited store write; endpoint/tenant audit values are omitted. Azure config
-  requires both Voice and Azure Voice Live enabled. Ask first retains the exact
+  requires Voice on. Ask first retains the exact
   nonsecret arguments and authorization is rechecked in the write queue.
   A change never authenticates, manages Azure resources, tests or starts
   a call, opens the microphone or answers an approval. Provider, voice and
-  paired calls need Voice on; paired calls need a provider that can take them;
-  a build without Preview refuses every change. `voice-control-settings.ts`
+  paired calls need Voice on; paired calls need a provider that can take them.
+  Every build honours them: Voice is on unless saved false, Azure Voice Live
+  is offered whenever Voice is on (a saved `voiceAzureLive` is ignored since
+  v1.0; it is never selected for you), and paired calls are off unless saved
+  true. Spoken approvals (`voiceSpokenApprovals`, Settings > Dispatcher > Voice)
+  is its own opt-in, off unless saved true: while off, a call gets no consent
+  arbiter, the approval gate refuses, and the disclosure keeps "Voice never
+  answers approvals". It is host-only and has no paired-computer row. A paired computer sees
+  Voice (writable), Allow calls from paired devices (read-only, a permission
+  changed only on the host) and Group voice calls (preview-only) through
+  `/api/v1/app/settings` (#5643). `voice-control-settings.ts`
   and `voice-settings-tools.ts` are pinned.
 - MCP can read `dispatcher_enabled` through `read_settings`. The Dispatcher
   can change its own color, emoji or image with `update_agent`, but can't

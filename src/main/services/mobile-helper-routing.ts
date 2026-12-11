@@ -82,11 +82,16 @@ async function agentUse(agentId: string, info: AgentLookup): Promise<HelperRouti
 
 /**
  * The settings as a phone may see them: a local cooldown's reset is never sent as
- * the provider's `resetsAt`. Every response that carries settings goes through here.
+ * the provider's `resetsAt`, for the provider's reading or any pool's. Every response that carries settings goes through here.
  */
 function forPhone(settings: HelperRoutingSettings): HelperRoutingSettings {
   const providers = Object.fromEntries(
-    Object.entries(settings.providers).map(([providerId, entry]) => [providerId, { ...entry, quota: maskSyntheticQuotaView(providerId, entry.quota) }]),
+    Object.entries(settings.providers).map(([providerId, entry]) => [providerId, {
+      ...entry,
+      quota: maskSyntheticQuotaView(providerId, entry.quota),
+      // Each pool's reading too, or a cooldown estimate inside one would reach the phone as a reset (#5689).
+      ...('pools' in entry && entry.pools && { pools: entry.pools.map((pool) => ({ ...pool, quota: maskSyntheticQuotaView(providerId, pool.quota) })) }),
+    }]),
   );
   return { ...settings, providers };
 }

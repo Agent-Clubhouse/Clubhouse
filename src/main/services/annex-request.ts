@@ -1,17 +1,19 @@
 /**
- * The Annex client's transport (#4406): the one place it makes an HTTP request.
+ * The Annex client's transport (#4406): the one place it makes an HTTP request. A lint rule
+ * (eslint.config.mjs) keeps raw http/https requests out of annex-client*.ts.
  *
  * - `requestOverRoute` sends a request to a paired computer over the route the
  *   client chose: a direct pinned HTTPS request, or the reverse control link.
  *   Both fail with the same `ControlRequestError`, whose `indeterminate` says
  *   whether the request may have run there. Both settle, with a deadline.
- * - `requestOnce` is for the requests made before a pairing exists (discovery's
- *   identity probe, the pairing post), which have no route or lease.
+ * - `plainGet` and `pinnedPost` are the requests made before a pairing exists
+ *   (discovery's identity probe, the pairing post), which have no route or
+ *   lease. `requestOnce` settles each of them.
  *
  * Choosing the route and binding a request to its connection stay with the
  * client, which owns that state.
  */
-import type * as http from 'http';
+import * as http from 'http';
 import * as https from 'https';
 import * as net from 'net';
 import type * as tls from 'tls';
@@ -49,8 +51,8 @@ export interface AnnexRequestOptions {
    * route or its authority went): reported instead of `cancelled`.
    */
   retirement: () => ControlErrorCode | null;
-  /** Headers the client adds on a direct request (who it is). */
-  clientHeaders: Record<string, string>;
+  /** Headers that identify this client, built only for the direct route; the control link carries its own. */
+  clientHeaders: () => Record<string, string>;
 }
 
 /** A direct response this large is a bulk transfer: progress on it extends the deadline, as on the control route. */
@@ -130,7 +132,7 @@ function directRequest(route: Extract<AnnexRoute, { via: 'direct' }>, input: Ann
     try {
       const req = request = https.request(`https://${bracketHost(route.host)}:${route.port}${input.path}`, {
         ...route.tlsOptions, method: input.method, timeout: input.timeoutMs, signal,
-        headers: { ...input.headers, ...options.clientHeaders, ...(input.body !== undefined && { 'Content-Length': Buffer.byteLength(input.body) }) },
+        headers: { ...input.headers, ...options.clientHeaders(), ...(input.body !== undefined && { 'Content-Length': Buffer.byteLength(input.body) }) },
       }, (res) => {
         flushed = true;
         awaitAnswer();
@@ -222,3 +224,20 @@ export function requestOnce(
   });
 }
 
+/** A plain HTTP GET made before a pairing exists: discovery's identity probe. */
+export function plainGet(host: string, port: number, path: string, signal: AbortSignal, deadlineMs: number, timeoutMessage: string): Promise<{ status: number; body: string }> {
+  return requestOnce((onResponse) => http.get(`http://${bracketHost(host)}:${port}${path}`, { signal }, onResponse), deadlineMs, timeoutMessage);
+}
+
+/** A pinned JSON POST made before a pairing exists: the pairing request. Its body is written once every listener is attached. */
+export function pinnedPost(
+  host: string, port: number, urlPath: string, tlsOptions: tls.ConnectionOptions, json: string,
+  headers: Record<string, string>, deadlineMs: number, timeoutMessage: string,
+): Promise<{ status: number; body: string }> {
+  return requestOnce((onResponse) => https.request(`https://${bracketHost(host)}:${port}${urlPath}`, {
+    ...tlsOptions,
+    method: 'POST',
+    agent: false,
+    headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), ...headers },
+  }, onResponse), deadlineMs, timeoutMessage, (req) => { req.write(json); req.end(); });
+}

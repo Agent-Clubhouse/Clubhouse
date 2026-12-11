@@ -14,12 +14,14 @@ import {
   AUTO_LEVEL_FOLLOWS,
   AUTO_LEVELS,
   isAutoBoundLevel,
+  poolLabel,
   quotaRefetchDelaySeconds,
   type AutoLevel,
   type HelperRoutingSettings,
   type HelperRoutingUpdate,
   type PresetCellView,
   type ProviderRoutingView,
+  type QuotaPoolView,
   type QuotaView,
 } from '../../../shared/helper-routing';
 import { defaultAutoBudgetPolicy, isAutoReserveProvider } from '../../../shared/helper-auto-budget';
@@ -76,6 +78,11 @@ function quotaLine(quota: QuotaView, settings: HelperRoutingSettings): string {
   const used = limit?.usedPercent != null ? ` ${limit.usedPercent}% used.` : '';
   const reset = quota.resetsAt ? ` Resets ${when(quota.resetsAt)}.` : '';
   return `${labels.quota[quota.state]}.${' '}${which}${used ? `:${used}` : '.'}${reset}${checked}`;
+}
+
+/** One plan-limit pool's line (#5689). A pool not used yet says so: its 0% is never worded as room. */
+function poolLine(pool: QuotaPoolView, settings: HelperRoutingSettings): string {
+  return `${poolLabel(pool.id)}: ${pool.untried ? 'Not used yet, so its room is unknown.' : quotaLine(pool.quota, settings)}`;
 }
 
 /** A sentence for a cell that isn't plainly fine. */
@@ -313,6 +320,11 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
               <p className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-quota`}>
                 {quotaLine(view.quota, settings!)} Limits for one model aren’t included.
               </p>
+              {view.pools?.map((pool) => (
+                <p key={pool.id} className="mt-0.5 text-xs text-ctp-overlay1" data-testid={`helper-presets-${provider}-pool`}>
+                  {poolLine(pool, settings!)}
+                </p>
+              ))}
               {settings?.autoBudget?.policy?.enabled && isAutoReserveProvider(provider) && (
                 <label className="mt-1 flex items-center gap-2.5 text-[13px] text-ctp-text">
                   <span>Keep for me (%)</span>

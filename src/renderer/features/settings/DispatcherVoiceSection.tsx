@@ -1,6 +1,7 @@
 /**
- * Dispatcher settings > Voice (experimental): whether voice can run and, if
- * not, the one thing to fix first; the voice provider; its voice; and Test
+ * Dispatcher settings > Voice: the Voice switch and "Allow calls from paired
+ * devices" (graduated from Experimental for v1.0), whether voice can run and,
+ * if not, the one thing to fix first; the voice provider; its voice; and Test
  * this voice. Main owns every value: the flag, the disclosure, whether each
  * provider's auth was found (never the key or token), the voices and the saved
  * choices. A new voice applies from the next call, since a call's voice is
@@ -9,6 +10,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AZURE_VOICE_LIVE_PROVIDER_ID,
+  VOICE_DISPATCHER_FLAG,
+  VOICE_REMOTE_CALLS_FLAG,
+  VOICE_SPOKEN_APPROVALS_FLAG,
   VOICE_SAMPLE_MAX_MS,
   formatVoiceProviderPricing,
   formatVoiceUsage,
@@ -23,9 +27,9 @@ import {
   type VoiceUsageToday,
 } from '../../../shared/voice';
 import { Button } from '../../components/Button';
-import { useUIStore } from '../../stores/uiStore';
+import { Toggle } from '../../components/Toggle';
 import { VoiceDisclosure } from '../dispatcher/voice/VoiceDisclosure';
-import { SettingsField, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
+import { SETTING_NOT_SAVED_TEXT, SettingsField, SettingsSection, settingsError, settingsHelp, settingsInput } from './SettingsLayout';
 import { SetupSteps } from './VoiceKeySection';
 import { browserSampleDeps, startVoiceSample, type PlayingSample, type VoiceSampleDeps } from './voice-sample';
 
@@ -53,6 +57,13 @@ function statusLabelFor(reason: VoiceUnavailable, provider: VoiceProviderStatus 
   }
 }
 
+export const VOICE_SWITCH_LABEL = 'Voice';
+export const VOICE_SWITCH_HELP = 'The microphone is used only during a call.';
+export const REMOTE_CALLS_LABEL = 'Allow calls from paired devices';
+export const REMOTE_CALLS_HELP = 'A paired phone or computer can call this Dispatcher. Calls use this computer\'s key. Off by default.';
+export const SPOKEN_APPROVALS_LABEL = 'Spoken approvals';
+export const SPOKEN_APPROVALS_HELP = 'Off by default. When on, you can say yes to a permission request on a call from this computer, after it is read back to you. Not for group calls, paired devices or Azure Voice Live.';
+
 function micPath(platform: VoiceMicStatus['platform'] | undefined): string {
   return platform === 'win32' ? 'Settings > Privacy & security > Microphone' : 'System Settings > Privacy & Security > Microphone';
 }
@@ -78,6 +89,11 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [usage, setUsage] = useState<VoiceUsageToday | null>(null);
   const [startingShown, setStartingShown] = useState(false);
+  const [remoteCalls, setRemoteCalls] = useState(false);
+  const [spokenApprovals, setSpokenApprovals] = useState(false);
+  const [flagSaving, setFlagSaving] = useState(false);
+  const [flagSaveFailed, setFlagSaveFailed] = useState(false);
+  const flagSavePending = useRef(false);
   const starting = useRef(false);
   const audio = useRef<HTMLAudioElement | null>(null);
   const live = useRef(true);
@@ -95,9 +111,17 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
 
   const reload = async () => {
     try {
-      const [next, micStatus] = await Promise.all([window.clubhouse.voice.getSettings(), window.clubhouse.voice.micStatus()]);
+      const [next, micStatus, flags] = await Promise.all([
+        window.clubhouse.voice.getSettings(),
+        window.clubhouse.voice.micStatus(),
+        window.clubhouse.app.getExperimentalSettings(),
+      ]);
       if (!live.current) return;
       setState(next);
+      // A permission: only a saved true counts.
+      setRemoteCalls(flags?.[VOICE_REMOTE_CALLS_FLAG] === true);
+      // Its own opt-in: only a saved true counts.
+      setSpokenApprovals(flags?.[VOICE_SPOKEN_APPROVALS_FLAG] === true);
       syncAzureDraft(next);
       setMic(micStatus);
     } catch {
@@ -141,6 +165,47 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   if (!state || !provider) return null;
 
   const controlsLocked = busy || !state.enabled;
+
+  /** Save one switch over the flags as saved now, as Settings does elsewhere; main ends or shows calls and tells every window. */
+  const saveFlag = async (key: string, on: boolean) => {
+    if (flagSavePending.current) return;
+    flagSavePending.current = true;
+    setFlagSaving(true);
+    setFlagSaveFailed(false);
+    try {
+      const current = await window.clubhouse.app.getExperimentalSettings();
+      await window.clubhouse.app.saveExperimentalSettings({ ...current, [key]: on });
+    } catch {
+      // telemetry-exempt: shown to the person; the switch reads back what's saved.
+      if (live.current) setFlagSaveFailed(true);
+    } finally {
+      flagSavePending.current = false;
+      await reload();
+      if (live.current) setFlagSaving(false);
+    }
+  };
+
+  const voiceSwitch = (
+    <SettingsField label={VOICE_SWITCH_LABEL} help={VOICE_SWITCH_HELP}>
+      <Toggle
+        aria-label={VOICE_SWITCH_LABEL}
+        checked={state.enabled}
+        disabled={flagSaving}
+        onChange={(on) => void saveFlag(VOICE_DISPATCHER_FLAG, on)}
+      />
+    </SettingsField>
+  );
+  const flagError = flagSaveFailed && <p className={`${settingsError} mt-1.5`} role="alert" data-testid="voice-switch-error">{SETTING_NOT_SAVED_TEXT}</p>;
+
+  if (!state.enabled) {
+    return (
+      <SettingsSection title="Voice">
+        <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice.</p>
+        {voiceSwitch}
+        {flagError}
+      </SettingsSection>
+    );
+  }
 
   const save = async (update: { provider: string; voice?: string }) => {
     if (!state.enabled) return;
@@ -261,7 +326,9 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const sampleSupported = provider.supportsPreview !== false && provider.supportsSample !== false;
   return (
     <SettingsSection title="Voice">
-      <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Calls start from the mic button in the Dispatcher. You can also ask {name} to change the provider, voice or paired-device calls; changes follow your approval settings.</p>
+      <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Calls start from the mic button.</p>
+      {voiceSwitch}
+      {flagError}
       <SettingsField label="Voice provider">
         <div role="radiogroup" aria-label="Voice provider" className="flex flex-col gap-2" data-testid="voice-providers">
           {state.providers.map((p) => {
@@ -321,7 +388,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
               Custom-subdomain https endpoint only. Auth uses your existing Azure CLI sign-in ({keyName}) with no API keys stored in Clubhouse.
             </p>
             <p className={settingsHelp} data-testid="voice-azure-phone-note">
-              Paired-device (phone) calls are not available for Azure Voice Live in this preview.
+              Paired-device (phone) calls are not available for Azure Voice Live.
             </p>
             {azureConfigError && <p className={settingsError} role="alert" data-testid="voice-azure-config-error">{azureConfigError}</p>}
           </div>
@@ -330,12 +397,6 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
 
       {reason && (
         <div className="mt-2 flex flex-col gap-2" data-testid="voice-unavailable" data-reason={reason} aria-live="polite">
-          {reason === 'off' && (
-            <div className="flex items-center gap-3">
-              <p className={settingsHelp}>Turn on Voice with the Dispatcher in Settings &gt; Experimental.</p>
-              <Button kind="ghost" onClick={() => useUIStore.getState().setSettingsSubPage('experimental')}>Open</Button>
-            </div>
-          )}
           {reason === 'no_config' && (
             <p className={settingsHelp}>Set your https Azure resource endpoint above before using Azure Voice Live.</p>
           )}
@@ -428,6 +489,22 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           {sampleError && <p className={settingsError} role="alert">{sampleError}</p>}
           <audio ref={audio} hidden />
         </div>
+      </SettingsField>
+      <SettingsField label={REMOTE_CALLS_LABEL} help={REMOTE_CALLS_HELP}>
+        <Toggle
+          aria-label={REMOTE_CALLS_LABEL}
+          checked={remoteCalls}
+          disabled={flagSaving}
+          onChange={(on) => void saveFlag(VOICE_REMOTE_CALLS_FLAG, on)}
+        />
+      </SettingsField>
+      <SettingsField label={SPOKEN_APPROVALS_LABEL} help={SPOKEN_APPROVALS_HELP}>
+        <Toggle
+          aria-label={SPOKEN_APPROVALS_LABEL}
+          checked={spokenApprovals}
+          disabled={flagSaving}
+          onChange={(on) => void saveFlag(VOICE_SPOKEN_APPROVALS_FLAG, on)}
+        />
       </SettingsField>
       {usage && (
         <SettingsField label="Usage today" help="Voice calls on this computer, at the provider's list prices. An estimate.">

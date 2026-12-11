@@ -4905,7 +4905,7 @@ describe('annex-client', () => {
       let timeoutCb: (() => void) | null = null;
       let errorCb: ((err: Error) => void) | null = null;
 
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, _cb: any) => {
+      vi.mocked(https.request).mockImplementation((_url: any, _opts: any, _cb: any) => {
         const req = {
           on: vi.fn().mockImplementation((event: string, cb: any) => {
             if (event === 'timeout') timeoutCb = cb;
@@ -4913,6 +4913,8 @@ describe('annex-client', () => {
             return req;
           }),
           destroy: vi.fn(),
+          write: vi.fn(),
+          end: vi.fn(),
         };
         return req as any;
       });
@@ -4936,7 +4938,7 @@ describe('annex-client', () => {
       let errorCb: ((err: Error) => void) | null = null;
       let timeoutCb: (() => void) | null = null;
 
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, _cb: any) => {
+      vi.mocked(https.request).mockImplementation((_url: any, _opts: any, _cb: any) => {
         const req = {
           on: vi.fn().mockImplementation((event: string, cb: any) => {
             if (event === 'error') errorCb = cb;
@@ -4944,6 +4946,8 @@ describe('annex-client', () => {
             return req;
           }),
           destroy: vi.fn(),
+          write: vi.fn(),
+          end: vi.fn(),
         };
         return req as any;
       });
@@ -5789,6 +5793,23 @@ describe('annex-client', () => {
       expect(annexClient.getSatellite(FP)).toMatchObject({ needsPairing: true, lastError: expect.stringMatching(/no longer paired/) });
     });
 
+    it('notes a 401 refusal on a direct buffer read through the shared request (#4406)', async () => {
+      await discover();
+      sockets[0].handlers.open();
+      vi.mocked(https.request).mockImplementationOnce(((_url: string, _options: unknown, cb: any) => {
+        const req = Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(), write: vi.fn(), end: () => {
+          const res = Object.assign(new EventEmitter(), { statusCode: 401, headers: {} });
+          cb(res);
+          res.emit('data', Buffer.from(JSON.stringify({ error: 'needs_pairing', message: 'x' })));
+          res.emit('end');
+        } });
+        return req;
+      }) as any);
+      await annexClient.requestPtyBufferSnapshot(FP, 'agent-401');
+      expect(https.get).not.toHaveBeenCalled();
+      expect(annexClient.getSatellite(FP)).toMatchObject({ needsPairing: true });
+    });
+
     it('never moves a connected satellite to an address discovery announces', async () => {
       await discover('192.168.1.50');
       sockets[0].handlers.open();
@@ -5820,17 +5841,33 @@ describe('annex-client', () => {
         expect(text).not.toMatch(/rejectUnauthorized:\s*false/);
         expect(text).not.toMatch(/createTlsClientOptions/);
       }
+      // Requests start only in the transport module (#4406; the lint rule bans http(s).get/request here):
+      // no annex-client*.ts file imports http or https except for types.
+      for (const name of fs.readdirSync(__dirname).filter((f) => /^annex-client.*\.ts$/.test(f) && !/\.test\.ts$/.test(f))) {
+        expect(fs.readFileSync(path.join(__dirname, name), 'utf8'), name).not.toMatch(/^import (?!type )[^;]*from ['"](node:)?https?['"]/m);
+      }
       const calls = outboundCalls(source);
-      // Four since the direct request moved into annex-request.ts (#4406); each one left is checked below.
-      expect(calls.length).toBeGreaterThanOrEqual(4);
+      // Only the socket is left (#4406): every request is made in annex-request.ts. It is checked below.
+      expect(calls.length).toBeGreaterThanOrEqual(1);
       for (const call of calls) {
         expect(source.slice(Math.max(0, call.index! - 700), call.index! + 200)).toContain('...tlsOptions');
       }
       const transportCalls = outboundCalls(transport);
-      expect(transportCalls.length).toBeGreaterThanOrEqual(1);
+      expect(transportCalls.length).toBeGreaterThanOrEqual(2); // the routed request and the pairing post
       for (const call of transportCalls) {
-        expect(transport.slice(call.index!, call.index! + 200)).toContain('...route.tlsOptions');
+        expect(transport.slice(call.index!, call.index! + 200)).toMatch(/\.\.\.(route\.)?tlsOptions,/);
       }
+      // The pins handed to requestOverRoute and pinnedPost are checked in annex-client.ts only. A new caller elsewhere needs this check extended to its file.
+      const callers: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const file = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(file);
+          else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && /\b(requestOverRoute|pinnedPost)\(/.test(fs.readFileSync(file, 'utf8'))) callers.push(path.relative(__dirname, file));
+        }
+      };
+      walk(path.join(__dirname, '..'));
+      expect(callers.sort()).toEqual(['annex-client.ts', 'annex-request.ts']);
       const directRoutes = [...source.matchAll(/via: 'direct', host: [^}]*tlsOptions: ([^,}]+)/g)].map((m) => m[1].trim());
       expect(directRoutes.length).toBeGreaterThan(0);
       for (const value of directRoutes) expect(value).toMatch(/^(tlsOptions|pinnedTlsOptionsFor\()/);

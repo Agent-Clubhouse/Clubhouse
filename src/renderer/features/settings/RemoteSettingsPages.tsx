@@ -1512,7 +1512,7 @@ export function RemoteExperimentalSettingsView({ fingerprint, hostName, connecte
       <div className="mt-[22px]">
         <RemoteCatalogField settingKey="experimental.goobers" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="experimental.dispatcherDebug" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="experimental.antigravityProvider" hostName={hostName} controller={controller} connected={connected} />
+        <RemoteCatalogField settingKey="experimental.voiceGroupCalls" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="app.restart" hostName={hostName} controller={controller} connected={connected} />
       </div>
     </SettingsPage>
