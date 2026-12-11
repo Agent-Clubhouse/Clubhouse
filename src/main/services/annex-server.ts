@@ -970,10 +970,9 @@ const CLIPBOARD_IMAGE_CLEANUP_MS = 30 * 60 * 1000; // 30 minutes
 
 /**
  * Save a pasted image and paste its path into the agent's terminal. Returns
- * the error to send back when the terminal is shutting down (nothing is
- * written then), else undefined.
+ * the error to send back when the paste is refused or fails, else undefined.
  */
-export function handleClipboardImage(agentId: string, base64: string, _mimeType: string): { code: string; message: string } | undefined {
+export function handleClipboardImage(agentId: string, base64: string, _mimeType: string): { code: string; message: string; op?: string; agentId?: string } | undefined {
   if (typeof base64 !== 'string' || base64.length > CLIPBOARD_IMAGE_MAX_BASE64) {
     return { code: 'too_large', message: 'clipboard:image data exceeds 10MB limit' };
   }
@@ -1021,6 +1020,9 @@ export function handleClipboardImage(agentId: string, base64: string, _mimeType:
     appLog('core:annex-server', 'error', 'clipboard:image — failed to write temp file', {
       meta: { agentId, error: err instanceof Error ? err.message : String(err) },
     });
+    // The sender gets a fixed code (#5602), never the error text or anything of the image.
+    const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
+    return { code, message: code, op: 'clipboard:image', agentId };
   }
 }
 

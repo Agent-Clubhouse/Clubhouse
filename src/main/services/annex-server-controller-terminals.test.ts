@@ -859,6 +859,27 @@ describe('annex-server', () => {
       });
     });
 
+    describe('an image paste that fails (#5602)', () => {
+      const failures = [
+        ['the image cannot be saved', () => { vi.mocked(fs.writeFileSync).mockImplementationOnce(() => { throw new Error('ENOSPC: /private/path'); }); }, 'internal_error'],
+        ['the terminal write fails', () => { vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new Error('write failed at /private/path'); }); }, 'internal_error'],
+        ['a restart is preparing', () => { vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new AgentWorkClosedError(); }); }, 'host_restarting'],
+      ] as const;
+
+      it.each(failures)('is answered with a fixed code when %s', async (_label, fail, code) => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        const writeFile = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+        try {
+          fail();
+          ws.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
+          // Exactly these fields: no error text, no path and nothing of the image.
+          expect(sent(ws)).toEqual([{ type: 'error', payload: { message: code, code, op: 'clipboard:image', agentId: 's1' } }]);
+        } finally { writeFile.mockRestore(); }
+      });
+    });
+
     describe('the /ws socket error listener (#4409)', () => {
       /** Sends an upgrade to /ws and returns the socket the server accepted (the `ws` stub writes no 101). */
       async function upgrade(port: number, query: string, onAccept?: (ws: import('events').EventEmitter & { close: (...args: unknown[]) => void }) => void) {
