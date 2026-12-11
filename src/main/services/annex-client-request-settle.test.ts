@@ -111,6 +111,8 @@ import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import * as annexSettings from './annex-settings';
 import { ControlRequestError } from './annex-control';
+import { GROUP_PROJECT_WRITE_PATH } from '../../shared/group-project-network';
+import { ANNEX_FILE_LIMITS } from '../../shared/annex-files';
 
 const LOCAL_IDENTITY = { publicKey: 'local-pub-key', privateKey: 'local-priv-key', fingerprint: 'aa:bb:cc:dd', createdAt: '2026-01-01T00:00:00.000Z' };
 const SAT_FP = 'dd:04:dd:04';
@@ -220,6 +222,104 @@ describe('a direct request settles with the control route\'s typed errors (#4406
   });
 });
 
+describe('a direct group write tells "not sent" from "may have run" (#4406)', () => {
+  // postToMachine is what the group project network's sendWrites posts through; group-project-host
+  // queues a write again only for `error instanceof ControlRequestError && !error.indeterminate`.
+  const post = () => annexClient.postToMachine(SAT_FP, GROUP_PROJECT_WRITE_PATH, { v: 1, writes: [] });
+
+  it('a refused connection was not sent', async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const error = await failure(post());
+    expect(error instanceof ControlRequestError && !error.indeterminate).toBe(true);
+    server = http.createServer(() => {});
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  });
+
+  it.each([['after the headers', resetAfterHeaders], ['mid-body', resetMidBody]])('a write sent and then lost %s may have run', async (_when, reset) => {
+    handle = reset;
+    const error = await failure(post());
+    expect(error).toBeInstanceOf(ControlRequestError);
+    expect(error instanceof ControlRequestError && !error.indeterminate).toBe(false);
+  });
+});
+
+/**
+ * Starts a direct request whose large body keeps trickling, steps fake time in `stepMs` with real
+ * time between for bytes to arrive and refresh the deadline, and returns how it ended and when.
+ */
+async function trickleUntilCut(start: () => Promise<unknown>, stepMs: number, limitMs: number) {
+  let trickle: ReturnType<typeof setInterval> | undefined;
+  let sent = 0;
+  handle = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/octet-stream' });
+    res.write(Buffer.alloc(70 * 1024));
+    trickle = setInterval(() => { res.write('.'); sent += 1; }, 2);
+    res.on('close', () => clearInterval(trickle));
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const outcome = start().then(() => 'resolved', (error: unknown) => error);
+  await arrived;
+  let settled: unknown = 'pending';
+  void outcome.then((value) => { settled = value; });
+  // setInterval isn't faked here, so this waits real time until the trickle has sent a few more
+  // bytes, however slow the machine, plus a moment for them to arrive.
+  const realWait = (ms: number) => new Promise<void>((resolve) => { const t = setInterval(() => { clearInterval(t); resolve(); }, ms); });
+  const awaitBytes = async () => {
+    const from = sent;
+    for (let tries = 0; sent < from + 3 && tries < 500; tries += 1) await realWait(2);
+    await realWait(5);
+  };
+  let elapsed = 0;
+  while (elapsed < limitMs && settled === 'pending') {
+    await awaitBytes();
+    await vi.advanceTimersByTimeAsync(stepMs);
+    elapsed += stepMs;
+  }
+  vi.useRealTimers();
+  clearInterval(trickle);
+  return { error: await within(outcome, 500), elapsed };
+}
+
+describe('a direct response has an absolute cap (#4406)', () => {
+  it('a large body that keeps trickling is cut at its cap, though each piece extends the deadline', async () => {
+    // 30 s timeout, small byte limit: steps of 10 s keep the deadline fed; the cap is 20 × 30 s.
+    const cap = 30_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR;
+    const { error, elapsed } = await trickleUntilCut(() => annexClient.requestGroupProjectGet(SAT_FP, 'gp-1'), 10_000, cap * 2);
+    expect(error).toMatchObject({ code: 'timeout', message: 'Timeout' });
+    expect(elapsed).toBeGreaterThan(30_000); // past the deadline: progress kept it alive
+    expect(elapsed).toBeGreaterThanOrEqual(cap); // cut at the cap, within a step
+    expect(elapsed).toBeLessThanOrEqual(cap + 10_000);
+  });
+
+  it('a file read with a large byte limit is not cut at 20 × its timeout on a slow link', async () => {
+    // 10 s timeout, 64 MiB limit: the cap is the limit at the floor rate, well past 200 s.
+    const cap = annexClient.directResponseCapMs(10_000, ANNEX_FILE_LIMITS.reviewBytes);
+    expect(cap).toBeGreaterThan(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    const step = 5_000; // under the 10 s deadline, so the trickle keeps feeding it
+    const { error, elapsed } = await trickleUntilCut(() => annexClient.requestFileRead(SAT_FP, 'p1', 'big.bin'), step, cap * 2);
+    expect(error).toMatchObject({ code: 'timeout', message: 'Timeout' });
+    expect(elapsed).toBeGreaterThan(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    expect(elapsed).toBeGreaterThanOrEqual(cap);
+    expect(elapsed).toBeLessThanOrEqual(cap + step);
+  }, 30_000); // ~200 steps, each waiting real time for trickled bytes; slow on a loaded machine
+});
+
+describe('a direct response cap leaves room for its byte limit on a slow link (#4406)', () => {
+  it('a small limit keeps the timeout-based cap', () => {
+    expect(annexClient.directResponseCapMs(10_000, 4096)).toBe(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    expect(annexClient.directResponseCapMs(10_000)).toBe(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+  });
+
+  it('a large limit gets the time to arrive at the floor rate', () => {
+    const limit = 64 * 1024 * 1024; // a full-size file read, with a 10 s timeout
+    const cap = annexClient.directResponseCapMs(10_000, limit);
+    expect(cap).toBe(1024 * 1000); // 64 MiB at 64 KiB/s
+    expect(cap).toBeGreaterThan(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    expect(limit / (cap / 1000)).toBe(annexClient.DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND);
+  });
+});
+
 describe('bulletin reads go through the shared request (#4406)', () => {
   it.each([
     ['digest', () => annexClient.requestBulletinDigest(SAT_FP, 'g')],
@@ -273,6 +373,24 @@ describe('requests made before a pairing settle (#4406)', () => {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(uncaught).not.toHaveBeenCalled();
     } finally { process.off('uncaughtException', uncaught); }
+  });
+
+  it('writes the body only after its listeners are attached, and a write that throws rejects with no deadline left', async () => {
+    let listening = -1;
+    const posted = annexClient._requestOnceForTesting(
+      (onResponse) => http.request(`http://127.0.0.1:${real.port}/x`, { method: 'POST' }, onResponse), 10_000, 'timeout',
+      (req) => { listening = req.listenerCount('error'); req.end('{}'); },
+    );
+    expect(await within(posted)).toEqual({ status: 200, body: '[]' });
+    expect(listening).toBeGreaterThan(0);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const thrown = annexClient._requestOnceForTesting(
+      (onResponse) => http.request(`http://127.0.0.1:${real.port}/x`, { method: 'POST' }, onResponse), 10_000, 'timeout',
+      () => { throw new TypeError('bad body'); },
+    );
+    await expect(thrown).rejects.toThrow('bad body');
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('a whole response resolves with its status and body', async () => {

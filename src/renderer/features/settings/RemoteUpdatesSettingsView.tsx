@@ -82,10 +82,9 @@ export function RemoteUpdatesSettingsView({
     const value = event.payload as AppUpdateStatus;
     if (value && typeof value.currentVersion === 'string' && typeof value.state === 'string') {
       setUpdate(value);
-      // A check that outlasted the host's wait settles here: its download started, or is ready.
-      if (value.state === 'downloading' || value.state === 'ready' || value.state === 'unsupported') {
-        setCheck((now) => (now === 'running' ? 'done' : now));
-      }
+      // A check that outlasted the host's wait settles on the host's next status, whatever it says
+      // (review of #5642): downloading, ready, available, up to date or unsupported.
+      setCheck((now) => (now === 'running' ? 'done' : now));
     }
   }), [satelliteId]);
 

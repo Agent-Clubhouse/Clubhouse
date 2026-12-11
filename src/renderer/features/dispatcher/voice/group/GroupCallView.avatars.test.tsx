@@ -58,12 +58,13 @@ describe('GroupCallView avatars (#5639)', () => {
     }
   });
 
-  it("keeps each Dispatcher's controls on one row that doesn't wrap", () => {
+  it("keeps each Dispatcher's controls in one row that wraps on a narrow window rather than clipping", () => {
     renderView({ primaryAgent: LOCAL });
     const nova = screen.getAllByTestId('group-call-participant')[1];
     const row = within(nova).getByTestId('group-call-participant-controls');
-    expect(row.className).toContain('flex-nowrap');
-    expect(row.className).not.toContain('flex-wrap ');
+    expect(row.className).toContain('flex-wrap');
+    expect(row.className).not.toContain('flex-nowrap');
+    expect(row.className).not.toContain('whitespace-nowrap');
     expect(within(row).getByRole('button', { name: 'Answer next' })).toBeInTheDocument();
     expect(within(row).getByRole('button', { name: 'Mute Nova' })).toBeInTheDocument();
     expect(within(row).getByRole('button', { name: 'Remove Nova' })).toBeInTheDocument();

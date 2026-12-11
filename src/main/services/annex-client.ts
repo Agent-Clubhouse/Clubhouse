@@ -1587,6 +1587,8 @@ function requestOnce(
   start: (onResponse: (res: http.IncomingMessage) => void) => http.ClientRequest,
   deadlineMs: number,
   timeoutMessage: string,
+  /** Writes and ends the request, once every listener is attached. */
+  send?: (req: http.ClientRequest) => void,
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -1612,6 +1614,13 @@ function requestOnce(
     }
     req.on('error', fail);
     req.on('close', () => fail(new Error('Annex request closed before a response.')));
+    try {
+      send?.(req);
+    } catch (error) {
+      // telemetry-exempt: passed to the caller. A write that throws ends the request here.
+      fail(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
     // Armed once there is a request to end.
     if (settled) return;
     timer.deadline = setTimeout(() => fail(new Error(timeoutMessage)), deadlineMs);
@@ -3688,6 +3697,24 @@ function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
 
 /** A direct response this large is a bulk transfer: progress on it extends the deadline, as on the control route. */
 const DIRECT_BULK_BYTES = 64 * 1024;
+/**
+ * However the answer progresses, a direct request ends this many times its timeout after it was
+ * sent (#4406), or later for a large byte limit (see directResponseCapMs): a large body that
+ * trickles in past DIRECT_BULK_BYTES can't keep it open for good.
+ */
+export const DIRECT_RESPONSE_CAP_FACTOR = 20;
+/**
+ * The slowest link a full-size direct response is still allowed to arrive over, in bytes a
+ * second. A request with a large byte limit gets at least that limit's time at this rate, so a
+ * 64 MiB file read on a slow link isn't cut at 20 × its 10 s timeout.
+ */
+export const DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND = 64 * 1024;
+
+/** A direct request's absolute cap: its timeout times the factor, or its byte limit at the floor rate, whichever is longer. */
+export function directResponseCapMs(timeoutMs: number, maxResponseBytes?: number): number {
+  const byLimit = maxResponseBytes === undefined ? 0 : Math.ceil((maxResponseBytes / DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND) * 1000);
+  return Math.max(timeoutMs * DIRECT_RESPONSE_CAP_FACTOR, byLimit);
+}
 
 async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest): Promise<SatelliteResponse> {
   if (input.signal?.aborted) throw Object.assign(new annexControl.ControlRequestError('cancelled', false, randomUUID()), { message: 'Annex request aborted.' });
@@ -3736,15 +3763,21 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
         // A deadline for the answer, as the control route has, refreshed only by progress on a large
         // body. The socket's idle timeout restarts on every byte, so alone a trickle never ended. It
         // starts once the request is sent: sending a large upload stays under the idle timeout.
+        // A fixed cap beside it, never refreshed, long enough for the byte limit on a slow link.
         let deadline: ReturnType<typeof setTimeout> | undefined;
+        let cap: ReturnType<typeof setTimeout> | undefined;
         let request: http.ClientRequest | undefined;
+        const stopTimers = () => { clearTimeout(deadline); clearTimeout(cap); };
         const awaitAnswer = () => {
           if (deadline || settled) return;
-          deadline = setTimeout(() => { fail(typed('timeout', 'Timeout')); request?.destroy(); }, input.timeoutMs);
+          const giveUp = () => { fail(typed('timeout', 'Timeout')); request?.destroy(); };
+          deadline = setTimeout(giveUp, input.timeoutMs);
           deadline.unref?.();
+          cap = setTimeout(giveUp, directResponseCapMs(input.timeoutMs, input.maxResponseBytes));
+          cap.unref?.();
         };
         const fail = (error: Error) => {
-          if (!settled) { settled = true; clearTimeout(deadline); signal.removeEventListener('abort', onAbort); reject(error); }
+          if (!settled) { settled = true; stopTimers(); signal.removeEventListener('abort', onAbort); reject(error); }
         };
         const tlsOptions = pinnedTlsOptionsFor(key);
         signal.addEventListener('abort', onAbort, { once: true });
@@ -3774,7 +3807,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
             res.on('end', () => {
               if (settled || signal.aborted) return;
               settled = true;
-              clearTimeout(deadline);
+              stopTimers();
               signal.removeEventListener('abort', onAbort);
               resolve({ status: res.statusCode ?? 0, headers: res.headers ?? {}, body: Buffer.concat(chunks) });
             });
@@ -3786,7 +3819,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
           if (input.body !== undefined) req.write(input.body);
           req.end();
         } catch (error) {
-          clearTimeout(deadline);
+          stopTimers();
           signal.removeEventListener('abort', onAbort);
           throw error;
         }
@@ -7426,17 +7459,12 @@ async function pairOverTls(target: {
 
 function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions: tls.ConnectionOptions, data: unknown): Promise<{ status: number; body: string }> {
   const json = JSON.stringify(data);
-  return requestOnce((onResponse) => {
-    const req = https.request(`https://${bracketHost(host)}:${port}${urlPath}`, {
-      ...tlsOptions,
-      method: 'POST',
-      agent: false,
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
-    }, onResponse);
-    req.write(json);
-    req.end();
-    return req;
-  }, 10_000, 'Timed out pairing with that computer');
+  return requestOnce((onResponse) => https.request(`https://${bracketHost(host)}:${port}${urlPath}`, {
+    ...tlsOptions,
+    method: 'POST',
+    agent: false,
+    headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
+  }, onResponse), 10_000, 'Timed out pairing with that computer', (req) => { req.write(json); req.end(); });
 }
 
 /**

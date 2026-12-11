@@ -4,7 +4,7 @@
  * network, audio or paid session: every event is scripted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GROUP_CALL_NO_CAP_S, GROUP_CALL_RELAY_BUDGET, GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS, type GroupCallSnapshot } from '../../../../shared/voice-group';
+import { GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_NO_CAP_S, GROUP_CALL_RELAY_BUDGET, GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS, type GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
 import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
@@ -289,6 +289,24 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(a).not.toBe(b);
   });
 
+  it('#5647: when the cut speaker no longer has a leg, the grace still passes the floor on to the picked one', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    expect(grace).toHaveLength(1);
+    // The floor still names Atlas as the speaker, but no leg holds it any more.
+    const legs = (t.call as unknown as { legs: Array<{ id: string }> }).legs;
+    legs.splice(legs.findIndex((l) => l.id === a), 1);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last().audibleId).toBe(b);
+  });
+
   it('#5647: the grace timer is cleared when the turn ends in time, when the person speaks, and when the call ends', async () => {
     const pending = (t: ReturnType<typeof setup>) => t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
     const drainedT = setup();
@@ -550,6 +568,44 @@ describe('disconnects and ending', () => {
     await t.call.rejoin(b, fakeOffer('third'));
     expect(t.last().pinnedId).toBeUndefined();
     expect(t.last().addressedId).toBe(a);
+  });
+
+  it('#5640 Q7 review: back to auto during a pause ends Keep asking; the rejoin brings no pin back', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    t.call.pickNext(b, 'sticky');
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    expect(t.last().pinnedId).toBe(b);
+    t.call.autoNext();
+    expect(t.last().pinnedId).toBeUndefined();
+    await t.call.rejoin(b, fakeOffer('again'));
+    expect(t.last().pinnedId).toBeUndefined();
+    expect(t.last().addressedId).toBe(a);
+  });
+
+  it('#5640 Q7 review: a kept participant that leaves after the grace, or is removed while paused, is kept no more', async () => {
+    const t = setup();
+    const { b, sb } = await started(t);
+    t.call.pickNext(b, 'sticky');
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_CALL_LEAVE_GRACE_MS);
+    expect(grace).toHaveLength(1);
+    grace[0].fn();
+    await Promise.resolve();
+    expect(status(t).Nova).toBe('left');
+    expect(t.last().state).toBe('active');
+    expect(t.last().pinnedId).toBeUndefined();
+
+    const t2 = setup();
+    const two = await started(t2);
+    t2.call.pickNext(two.b, 'sticky');
+    two.sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    await t2.call.endLeg(two.b);
+    expect(t2.last().state).toBe('active');
+    expect(t2.last().pinnedId).toBeUndefined();
   });
 
   it('a rejoin is refused when the host\'s voice settings changed since consent', async () => {

@@ -658,6 +658,22 @@ describe('no time limit, and a quiet call ends', () => {
       expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
     });
 
+    it('a request still out keeps the answer open across a speech start: its words still count', async () => {
+      const { env, sessions } = quietEnv(info);
+      const { sessionId } = await okStart(env);
+      sessions[0].delegate('d1');
+      // Not answered yet: the bridge still waits on it.
+      Object.assign(env.bridges[0], { pending: ['d1'] });
+      await advance(4 * 60_000);
+      sessions[0].speechStarted();
+      await advance(30_000);
+      sessions[0].say('Here is what the build said.');
+      await advance(QUIET - 1_000);
+      expect(ended(env)).toEqual([]);
+      await advance(2_000);
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+    });
+
     it('does not count the Dispatcher\'s unprompted words', async () => {
       const { env, sessions } = quietEnv(info);
       const { sessionId } = await okStart(env);
