@@ -572,6 +572,8 @@ export const ATTR = {
     'list_agents', 'inspect_helper',
     // the Dispatcher's two agents (#3036)
     'start_work', 'read_memory', 'write_memory', 'tell_user', 'voice_call_context',
+    // a Dispatcher offers the floor on a group voice call (#5640 D2 hand-off)
+    'voice_offer_floor',
     // what the Dispatcher can do, from its grants (#3048)
     'list_abilities',
     // search over the Dispatcher's memory and transcripts (#3039)
