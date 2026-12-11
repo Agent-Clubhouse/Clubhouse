@@ -41,6 +41,7 @@ vi.mock('./monaco-theme', () => {
           getModel: () => options.model,
           onDidChangeModelContent: (listener: () => void) => { listeners.push(listener); return { dispose: noop }; },
           onDidChangeCursorPosition: subscription,
+          getSelections: () => null,
           getPosition: () => ({ lineNumber: 1, column: 1 }),
           getScrollTop: () => 0,
           getScrollLeft: () => 0,

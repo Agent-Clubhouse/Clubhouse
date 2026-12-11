@@ -425,7 +425,12 @@ export function MonacoEditor({
         onDirtyChangeRef.current(differs(cached, value));
         return;
       }
+      // setValue resets the cursor. Restore all selections on the showing
+      // editor only. Monaco clamps both ends to the new model in setSelections.
+      const editor = editorRef.current;
+      const selections = editor?.getModel() === cached.model ? editor.getSelections() : null;
       cached.model.setValue(value);
+      if (selections?.length) editor.setSelections(selections);
       cached.savedContent = value;
       onDirtyChangeRef.current(false);
     }
