@@ -9,7 +9,8 @@ import { deleteReviewError } from '../../shared/delete-agents';
  * - A permission request: Allow adds the permission to the agent's saved
  *   permissions, through the same path as its permissions page.
  *
- * Either way the agent is told, if it is running.
+ * Either way the agent is told. An agent that isn't running gets the answer
+ * when it next connects to Clubhouse (#4442); it isn't woken for it.
  */
 
 import { answerBrowserEvaluateApproval } from './browser-evaluate-approval';
@@ -18,7 +19,8 @@ import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
 import type { GrantRequest, GrantRequestAnswer } from '../../shared/grant-requests';
 import { setAgentGrant } from './agent-grants-service';
 import { deliverHelperUpdate } from './clubhouse-mcp/tools/helper-delivery';
-import { finishGrantAnswer, grantRequestKey, peekGrantRequest, restoreGrantRequest, takeGrantRequest } from './grant-requests';
+import { finishGrantAnswer, grantRequestKey, peekGrantRequest, queueAnswerFor, restoreGrantRequest, takeGrantRequest, takeQueuedAnswers } from './grant-requests';
+import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
 import { appLog } from './log-service';
 import { recordGrantRequest } from './grant-telemetry';
 import { currentSettingsOrigin } from './settings-audit';
@@ -28,13 +30,54 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function tell(agentId: string, text: string): void {
-  deliverHelperUpdate(agentId, `[Clubhouse] ${text}`, { fromClubhouse: true, text }).then((delivery) => {
-    if (delivery !== 'delivered') appLog('core:mcp', 'info', 'Permission answer not delivered: the agent is not running', { meta: { agentId, delivery } });
+function send(agentId: string, text: string) {
+  return deliverHelperUpdate(agentId, `[Clubhouse] ${text}`, { fromClubhouse: true, text });
+}
+
+/** A clock time every reader sees the same. */
+function utcClock(time: number): string {
+  const d = new Date(time);
+  return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`;
+}
+
+let deliversOnConnect: (() => void) | null = null;
+
+/** Keep an answer for the agent's next start: its context may have moved on by then, so it says when. */
+function keepForLater(request: GrantRequest, text: string, answeredAt: number): void {
+  const late = `While you weren't running, the user answered the request you made at ${utcClock(Date.parse(request.createdAt))} (answered at ${utcClock(answeredAt)}). ${text}`;
+  queueAnswerFor(request.agentId, { text: late, until: Date.parse(request.expiresAt) });
+  deliversOnConnect ??= onAgentMcpConnected((agentId) => { deliverKeptAnswers(agentId); });
+  appLog('core:mcp', 'info', 'Permission answer kept for the agent\'s next start', { meta: { agentId: request.agentId } });
+}
+
+/** Give an agent the answers it missed, now that it is connected. One that still can't go is kept. */
+function deliverKeptAnswers(agentId: string): void {
+  for (const answer of takeQueuedAnswers(agentId)) {
+    send(agentId, answer.text).then((delivery) => {
+      if (delivery !== 'delivered') queueAnswerFor(agentId, answer);
+    }).catch((err: unknown) => {
+      // telemetry-exempt: logged; the answer stands whether or not the agent hears it
+      appLog('core:mcp', 'warn', 'Kept permission answer not delivered', { meta: { agentId, error: errorText(err) } });
+    });
+  }
+}
+
+/** Tell the agent now, or keep it for its next start when it isn't running. */
+function tell(request: GrantRequest, text: string): void {
+  const { agentId } = request;
+  const answeredAt = Date.now();
+  send(agentId, text).then((delivery) => {
+    if (delivery !== 'delivered') keepForLater(request, text, answeredAt);
   }).catch((err: unknown) => {
     // telemetry-exempt: logged; the answer stands whether or not the agent hears it
     appLog('core:mcp', 'warn', 'Permission answer not delivered', { meta: { agentId, error: errorText(err) } });
   });
+}
+
+/** For tests: forget the connection listener. */
+export function _resetKeptAnswerDeliveryForTesting(): void {
+  deliversOnConnect?.();
+  deliversOnConnect = null;
 }
 
 function what(request: GrantRequest): string {
@@ -94,8 +137,8 @@ export async function answerGrantRequest(requestId: string, allow: boolean, upda
   });
   // These app-owned operations consume the answer on retry; no agent made the call.
   if (request.remoteCreateReview || request.remoteProjectManagement || request.toolName?.startsWith('handoff.by_hand.')) return { ok: true };
-  if (!allow) tell(request.agentId, `The user declined ${what(request)}. Don't ask again for the same thing; carry on without it or ask them in your reply.`);
-  else if (request.kind === 'call') tell(request.agentId, `The user allowed ${what(request)}. Make the same call again, with the same arguments, to run it once.`);
-  else tell(request.agentId, `The user allowed ${what(request)}. You have it now.`);
+  if (!allow) tell(request, `The user declined ${what(request)}. Don't ask again for the same thing; carry on without it or ask them in your reply.`);
+  else if (request.kind === 'call') tell(request, `The user allowed ${what(request)}. Make the same call again, with the same arguments, to run it once.`);
+  else tell(request, `The user allowed ${what(request)}. You have it now.`);
   return { ok: true };
 }
