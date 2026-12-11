@@ -372,6 +372,23 @@ describe('in the group call', () => {
     expect(screen.getByTestId('group-call-notices')).toHaveTextContent('Nova left. The connection was lost.');
   });
 
+  it('#5640: says nothing for a hand-off notice, even for a participant no longer on the call', async () => {
+    await upgrade();
+    push(snapshot(2, 'speaking', {
+      audibleId: 'leg-b',
+      notices: [
+        { id: 'n10', kind: 'handoff', participantId: 'leg-b', label: 'Nova', at: 1, from: 'leg-a', to: 'leg-b' },
+        { id: 'n11', kind: 'handoff', participantId: 'leg-c', label: 'Vega', at: 2, from: 'leg-a', to: 'leg-c' },
+        // A real departure in the same snapshot is still said.
+        { id: 'n12', kind: 'left', participantId: 'leg-d', label: 'Orion', at: 3 },
+      ],
+    }));
+    const notices = screen.getByTestId('group-call-notices');
+    expect(notices).toHaveTextContent('Orion left');
+    expect(notices).not.toHaveTextContent('Vega');
+    expect(notices).not.toHaveTextContent(/hands over|Nova left/);
+  });
+
   it('tells main when a leg\'s connection fails here', async () => {
     await upgrade();
     act(() => { peers[1].fail(); });
