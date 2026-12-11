@@ -59,7 +59,6 @@ describe('ChromeTitleBar', () => {
       const view = render(<ChromeTitleBar />);
       reads.mockClear();
       for (let i = 0; i < 20; i++) view.rerender(<ChromeTitleBar />);
-      console.info(`titlebar layout reads over 20 unrelated renders: ${reads.mock.calls.length}`);
       expect(reads).not.toHaveBeenCalled();
 
       act(() => window.dispatchEvent(new Event('resize')));
@@ -83,6 +82,9 @@ describe('ChromeTitleBar', () => {
       act(() => useUIStore.setState({ explorerTab: 'settings' }));
       act(() => useUIStore.setState({ explorerTab: 'agents' }));
       expect(screen.getByTestId('explorer-tab-agents')).toBeTruthy();
+      expect(observers.some((observer) => [...observer.targets].some(
+        (target) => target.isConnected && target.hasAttribute('data-tab-id'),
+      ))).toBe(true);
       view.unmount();
       expect(observers.every((observer) => observer.targets.size === 0)).toBe(true);
     } finally {
