@@ -867,18 +867,24 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.permissionTools.delete(requestId);
     // e.g. a revised plan for ExitPlanMode
     const updatedInput = isObj(extras?.updatedInput) ? extras.updatedInput : undefined;
-    if (optionId === CLAUDE_OPTION_ALLOW) {
-      this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput });
-    } else if (optionId === CLAUDE_OPTION_ALLOW_ALWAYS) {
-      this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput, updatedPermissions: suggestions });
-    } else if (optionId === CLAUDE_OPTION_DENY) {
-      // A denial message tells Claude what to do instead.
-      this.transport.respondToPermission(requestId, { behavior: 'deny', message: extras?.message || 'The user denied this request.' });
-    } else {
+    // Nothing was answered: hold the request again, so a queued permission_cancelled is still recorded.
+    const reopen = (message: string): never => {
       this.pendingPermissions.set(requestId, suggestions);
       if (toolCallId) this.permissionTools.set(requestId, toolCallId);
-      throw new Error(`Unknown Claude permission option ${optionId}`);
+      throw new Error(message);
+    };
+    let sent: boolean;
+    if (optionId === CLAUDE_OPTION_ALLOW) {
+      sent = this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput });
+    } else if (optionId === CLAUDE_OPTION_ALLOW_ALWAYS) {
+      sent = this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput, updatedPermissions: suggestions });
+    } else if (optionId === CLAUDE_OPTION_DENY) {
+      // A denial message tells Claude what to do instead.
+      sent = this.transport.respondToPermission(requestId, { behavior: 'deny', message: extras?.message || 'The user denied this request.' });
+    } else {
+      return reopen(`Unknown Claude permission option ${optionId}`);
     }
+    if (!sent) reopen(`Claude permission request ${requestId} is no longer open`);
     // An approved, edited plan replaces the one shown for review, so the
     // transcript matches what Claude was told to implement.
     const tool = toolCallId ? this.tools.get(toolCallId) : undefined;
@@ -897,7 +903,10 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     const input = this.pendingQuestions.get(requestId);
     if (!input) throw new Error(`No pending Claude question ${requestId}`);
     this.pendingQuestions.delete(requestId);
-    this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput: claudeQuestionInput(input, answers) });
+    if (!this.transport.respondToPermission(requestId, { behavior: 'allow', updatedInput: claudeQuestionInput(input, answers) })) {
+      this.pendingQuestions.set(requestId, input);
+      throw new Error(`Claude question ${requestId} is no longer open`);
+    }
     this.push({ type: 'question_resolved', data: { requestId, answers } }, true);
   }
 
