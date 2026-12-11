@@ -166,15 +166,38 @@ function start(level: LocalTelemetryLevel, signals: boolean): void {
   void runRetention();
 }
 
-async function stop(): Promise<void> {
+/** Take the recorder out of use. Its sinks stay installed until the caller moves them. */
+function detach(): LocalRecorder | null {
   const r = recorder;
-  if (!r) return;
   recorder = null;
   if (retentionTimer) clearInterval(retentionTimer);
   retentionTimer = null;
+  return r;
+}
+
+/** Remove the recorder's sinks, where nothing has taken them over, and let it write out what it holds. */
+async function retire(r: LocalRecorder): Promise<void> {
   if (getLocalSink() === r) setLocalSink(null);
   if (getDiagSink() === r) setDiagSink(null);
   await r.stop().catch(() => {});
+}
+
+async function stop(): Promise<void> {
+  const r = detach();
+  if (r) await retire(r);
+}
+
+/**
+ * Swap in a new recorder with no moment without one, so no line is lost
+ * (#2407): the new one takes the sinks before the old one stops.
+ */
+async function replace(level: LocalTelemetryLevel, signals: boolean): Promise<void> {
+  const old = detach();
+  try {
+    start(level, signals);
+  } finally {
+    if (old) await retire(old);
+  }
 }
 
 /**
@@ -182,6 +205,11 @@ async function stop(): Promise<void> {
  * time, before `ready` included; never throws.
  */
 export async function syncLocalRecording(settings?: LoggingSettings): Promise<void> {
+  await apply(settings, false);
+}
+
+/** `fresh` replaces a running recorder even when the settings it was started with still hold. */
+async function apply(settings: LoggingSettings | undefined, fresh: boolean): Promise<void> {
   try {
     if (stopping) await stopping;
     const current = migrateLocalLevel(settings ?? logSettings.getSettings());
@@ -189,13 +217,14 @@ export async function syncLocalRecording(settings?: LoggingSettings): Promise<vo
     const signals = isLocalRecordingWanted(current);
     const level = localRecordingLevel(current);
     // Signals turning on or off, or a level change while recording them, starts a new recorder (and file).
-    if (recorder && (!wanted || recorder.signals !== signals || (signals && recorder.level !== level))) {
-      stopping = stop().finally(() => {
+    if (recorder && (fresh || !wanted || recorder.signals !== signals || (signals && recorder.level !== level))) {
+      stopping = (wanted ? replace(level, signals) : stop()).finally(() => {
         stopping = null;
       });
       await stopping;
+    } else if (wanted && !recorder) {
+      start(level, signals);
     }
-    if (wanted && !recorder) start(level, signals);
   } catch {
     // Local recording must never break startup or a settings save.
   }
@@ -209,11 +238,7 @@ export async function restartLocalRecording(): Promise<void> {
   try {
     if (stopping) await stopping;
     if (!recorder) return;
-    stopping = stop().finally(() => {
-      stopping = null;
-    });
-    await stopping;
-    await syncLocalRecording();
+    await apply(undefined, true);
   } catch {
     // Never break the settings action.
   }
