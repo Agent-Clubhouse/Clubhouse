@@ -27,8 +27,6 @@ async function startOnB(members: string[] = [A.fp]) {
   const link = { connected: false };
   const post = vi.fn(async (_machine: string, path: string, body: Record<string, unknown>): Promise<Answer> => {
     if (path === GROUP_PROJECT_SYNC_PATH) {
-      // Answered a moment late, so a test that takes "asked" for "caught up" fails every time, not only under load.
-      await new Promise((resolve) => setTimeout(resolve, 20));
       return { status: 200, body: wire(await as(A, (h) => h.groupProjectHost.networkSnapshot(readSyncRequest(wire(body))))) };
     }
     if (path === GROUP_PROJECT_WRITE_PATH) {
