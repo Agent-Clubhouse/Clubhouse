@@ -1025,7 +1025,7 @@ export class GroupCallCoordinator {
     this.relayHosts = null;
     // N3: nothing of this call's decisions outlives it.
     this.endYes();
-    for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
+    for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); leg.relayRaw = ''; }
     // Transient by default: the call's words go with the call, at once, not after teardown.
     this.transcript.clear();
     // The slot is held until the legs have stopped and every open still in flight has settled
@@ -1491,9 +1491,11 @@ export class GroupCallCoordinator {
             leg.gated?.cancelSpeech?.();
             return;
           }
-          if (!leg.replyOpen) { leg.reply = ''; leg.replyOpen = true; leg.replyRelayed = false; leg.relayRaw = ''; leg.relayRawCut = false; }
+          // A reply that opens with no relay on is kept, if the relay turns on mid-way, only from then: a cut start.
+          if (!leg.replyOpen) { leg.reply = ''; leg.replyOpen = true; leg.replyRelayed = false; leg.relayRaw = ''; leg.relayRawCut = this.relayHosts === null; }
           leg.reply = (leg.reply + event.delta).slice(-PERSON_TEXT_MAX);
           if (this.relayHosts !== null) this.keepForRelay(leg, event.delta);
+          else { leg.relayRaw = ''; leg.relayRawCut = true; }
           this.transcript.voiceWords(leg.id, leg.candidate.label, event.delta);
           this.armWatchdog(leg.id);
         }
@@ -1689,6 +1691,9 @@ export class GroupCallCoordinator {
     // A leg that was live (or paused) and is ended now has left the call. One that left already isn't told again.
     if (phase === 'ended' && leg.wasLive && (before === 'live' || before === 'paused' || before === 'connecting')) this.notice('left', leg);
     leg.phase = phase;
+    // Its reply's unredacted words are not held past its session.
+    leg.relayRaw = '';
+    leg.relayRawCut = false;
     if (phase === 'paused' && this.state === 'active') {
       leg.grace = (this.deps.setTimer ?? setTimeout)(() => { void this.leaveAfterGrace(leg); }, this.deps.leaveGraceMs ?? GROUP_CALL_LEAVE_GRACE_MS);
     }

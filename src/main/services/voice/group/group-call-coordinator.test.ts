@@ -1686,15 +1686,57 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
       expect(Math.max(...seen)).toBeLessThanOrEqual(16_000);
       expect(sb.relayed).toHaveLength(1);
       expect(sb.relayed[0]).toContain('qqqq');
+    });
 
-      // Past the bound, the start is gone (here mid-way through a secret with its prefix lost) and the rest redacts
-      // down to little: nothing near that cut goes.
-      const secrets = Array.from({ length: 14 }, () => `password: ${'p'.repeat(1_000)}`).join('\n');
-      gated.desk.answer('dense', 'dense', 'final');
-      sa.emit({ type: 'transcript', speaker: 'voice', delta: `${'D'.repeat(5_000)} ${secrets}\nend words` });
+    /** A private key whose header the 16,000 bound cut off: its body fragment, then `secrets`, then `tail`. */
+    const cutKey = (lines: number, tail: string) => {
+      const secrets = Array.from({ length: lines }, () => `password: ${'p'.repeat(1_000)}`).join('\n');
+      const after = `\n-----END PRIVATE KEY-----\n${secrets}\n${tail}`;
+      const fragment = 16_000 - after.length;
+      return { fragment, reply: `-----BEGIN PRIVATE KEY-----\n${'K'.repeat(fragment + 3_000)}${after}` };
+    };
+
+    it('the bound cuts inside a long key body (no prefix left): the 8,000 guard keeps that fragment out', async () => {
+      const { a, sa, sb, gated, t } = await relayCall(real);
+      const { fragment, reply } = cutKey(8, 'end words');
+      // Just under the guard: what is left of the body is up to 8,000 characters, and the rest redacts down to little.
+      expect(fragment).toBeGreaterThan(7_500);
+      expect(fragment).toBeLessThan(8_000);
+      gated.desk.answer('pem', 'pem', 'final');
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: reply });
       t.call.playbackDrained(a);
-      expect(sb.relayed.join('\n')).not.toContain('DDDD');
+      expect(sb.relayed.join('\n')).not.toContain('KKKK');
       expect(sb.relayed.join('\n')).not.toContain('pppp');
+    });
+
+    it('positive control: the same shape with plenty said after it still relays its redacted tail', async () => {
+      const { a, sa, sb, gated, t } = await relayCall(real);
+      const { fragment, reply } = cutKey(2, `${'w'.repeat(9_000)} end words`);
+      expect(fragment).toBeGreaterThan(0);
+      gated.desk.answer('pem', 'pem', 'final');
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: reply });
+      t.call.playbackDrained(a);
+      expect(sb.relayed).toHaveLength(1);
+      expect(sb.relayed[0]).toContain('wwww end words');
+      expect(sb.relayed[0]).not.toContain('KKKK');
+      expect(sb.relayed[0]).not.toContain('pppp');
+    });
+
+    it('a reply already open when the relay turns on is kept only from then: a cut start, guarded', async () => {
+      const { t, a, b, sa, gated } = await relayCall(real, false);
+      await t.call.endLeg(b);
+      gated.desk.answer('open', 'open', 'final');
+      // The secret's prefix is said before the relay is on...
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Context first. Authorization: Bearer ' });
+      const again = t.call.prepareAdd('laptop');
+      await t.call.add(again.id, fakeOffer('laptop2'), again.relay!.token);
+      expect(t.last().relay).toBe(true);
+      const fresh = t.gpt.last as FakeVoiceSession;
+      // ...and its value after: on its own, no redaction knows it.
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'abcDEF123456tokenvalue\nand the rest of the answer.' });
+      t.call.playbackDrained(a);
+      expect(fresh.relayed.join('\n')).not.toContain('DEF123456');
+      expect(fresh.relayed).toEqual([]);
     });
   });
 
