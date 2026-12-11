@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   chatState: undefined as string | undefined,
   hookWaiting: new Set<string>(),
   queued: new Set<string>(),
+  running: new Set<string>(),
 }));
 vi.mock('../annex-permission-queue', () => ({ listPendingForAgent: (id: string) => (h.queued.has(id) ? [{ agentId: id }] : []) }));
 
@@ -40,7 +41,7 @@ vi.mock('./remote-targets', () => ({
   currentRemoteReceipt: (_owner: unknown, _dispatcher: unknown, receipt: unknown) => receipt,
 }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
-vi.mock('../agent-system', () => ({ isAgentRunning: () => false }));
+vi.mock('../agent-system', () => ({ isAgentRunning: (id: string) => h.running.has(id) }));
 vi.mock('../annex-device-presence', () => ({ devicePresenceOnline: () => undefined }));
 vi.mock('../annex-devices', () => ({ listDevices: () => [] }));
 vi.mock('../group-project-registry', () => ({ groupProjectRegistry: { getSync: () => null } }));
@@ -188,6 +189,7 @@ beforeEach(async () => {
   h.chatState = undefined;
   h.hookWaiting.clear();
   h.queued.clear();
+  h.running.clear();
   vi.mocked(powerMonitor.getSystemIdleTime).mockClear();
   vi.mocked(publishAppEvent).mockClear();
   await startActions();
@@ -555,6 +557,7 @@ describe('whether an agent still waits on you (#5482)', () => {
     h.known.set('worker', { projectPath: '/p', name: 'worker' });
     const action = createAction({ trigger: waits, steps: [{ kind: 'notify', text: 'Still waiting' }] }, { kind: 'user' });
     publishAppEvent({ type: 'agent.waiting', agentId: 'worker', via: 'chat', reason: 'question' });
+    h.running.add('worker');
     set();
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     return actionHistory(action.id).map((run) => (run as { outcome?: string }).outcome);
@@ -579,5 +582,9 @@ describe('whether an agent still waits on you (#5482)', () => {
 
   it('reads an answered terminal agent as not waiting', async () => {
     expect(await afterDelay(() => {})).toEqual(['cancelled']);
+  });
+
+  it('reads an agent whose process ended as not waiting, whatever was left behind', async () => {
+    expect(await afterDelay(() => { h.hookWaiting.add('worker'); h.queued.add('worker'); h.running.delete('worker'); })).toEqual(['cancelled']);
   });
 });

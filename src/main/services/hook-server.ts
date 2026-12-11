@@ -209,7 +209,7 @@ function handlePermissionRequest(
     // On 'ask' the CLI puts the question to the person itself, so the wait goes on. A handoff
     // restores it, in case another request was answered from Clubhouse meanwhile.
     if (permissionDecision !== 'ask') clearHookWait(agentId);
-    else if (handedToCli) holdHookWait(agentId);
+    else if (handedToCli) holdHookWait(agentId, startedAt);
     try {
       res.writeHead(200, {
         'Content-Type': 'application/json',
