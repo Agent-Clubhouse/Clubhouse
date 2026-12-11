@@ -129,7 +129,7 @@ import * as annexPeers from './annex-peers';
 import * as annexEventBus from './annex-event-bus';
 import * as projectStore from './project-store';
 import * as baseDir from './base-dir';
-import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentRun, noteQuickAgentRuntime } from './quick-agent-events';
+import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentRun, noteQuickAgentRuntime, noteQuickAgentStop, noteQuickAgentTurn } from './quick-agent-events';
 import * as agentConfigModule from './agent-config';
 import { deleteAgent } from './agent-delete';
 import * as ptyManagerModule from './pty-manager';
@@ -4404,6 +4404,37 @@ describe('annex-server', () => {
       annexServer.broadcastSnapshotRefresh();
       await vi.waitFor(() => expect(frames(ws).some((f) => f.type === 'snapshot')).toBe(true));
       expect(frames(ws).find((f) => f.type === 'snapshot').payload.quickAgents.proj_1[0].status).toBe('completed');
+    });
+
+    // #4447: the phone's agent:completed status is the outcome main publishes, not the exit code alone.
+    it.each([
+      ['a run stopped by a person, killed with 137', 137, (id: string) => noteQuickAgentStop(id), 'cancelled'],
+      ['a run whose last turn was interrupted', 0, (id: string) => noteQuickAgentTurn(id, 'interrupted'), 'cancelled'],
+      ['a run whose last turn failed, exiting 0', 0, (id: string) => noteQuickAgentTurn(id, 'failed'), 'failed'],
+      ['a run that ended normally', 0, () => {}, 'completed'],
+      ['a run that exited 1', 1, () => {}, 'failed'],
+    ] as const)('reports %s as main does', async (_name, code, note, status) => {
+      const ptyExit = await spawnFromPhone();
+      beginQuickAgentRun({ agentId: QUICK_ID, name: 'Quick', projectPath: '/tmp/test' });
+      try {
+        note(QUICK_ID);
+        const ws = await connect();
+        ws.send.mockClear();
+        ptyExit(QUICK_ID, code);
+        expect(frames(ws).filter((f) => f.type === 'agent:completed').map((f) => f.payload)).toEqual([expect.objectContaining({ id: QUICK_ID, status, exitCode: code })]);
+        expect(annexServer._testing.trackedQuickAgents.get(QUICK_ID)?.status).toBe(status);
+      } finally {
+        clearQuickAgentRuns();
+      }
+    });
+
+    it('reports a run main doesn\'t know by its exit code, as before', async () => {
+      const ptyExit = await spawnFromPhone();
+      clearQuickAgentRuns();
+      const ws = await connect();
+      ws.send.mockClear();
+      ptyExit(QUICK_ID, 2);
+      expect(frames(ws).find((f) => f.type === 'agent:completed')?.payload).toMatchObject({ status: 'failed', exitCode: 2 });
     });
 
     // Real timers: a fake timer's handle serializes, so it would hide the circular Timeout.

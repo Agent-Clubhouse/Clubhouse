@@ -278,7 +278,7 @@ import { generateQuickName } from '../../shared/name-generator';
 import { generateQuickAgentId } from '../../shared/agent-id';
 import { HostAvailabilityError } from './host-availability';
 import { observeQuickAgents, startQuickAgent } from './quick-agent-service';
-import { knownQuickAgents, observeQuickAgentRuntimes, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
+import { knownQuickAgents, observeQuickAgentRuntimes, quickAgentExitOutcome, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 import { captureReadOnlyProjectWitness, captureReadOnlyAgentTargetWitness } from './read-only-agent-target-witness';
 import { resolveAgentConfigTarget } from './agent-config-reader';
 import { ANNEX_PROTOCOL_VERSION } from '../../shared/types';
@@ -12568,7 +12568,7 @@ function startServer(strict = false): Promise<void> {
 
     const tracked = trackedQuickAgents.get(agentId);
     if (tracked) {
-      tracked.status = exitCode === 0 ? 'completed' : 'failed';
+      tracked.status = quickAgentExitOutcome(agentId, exitCode);
       broadcastAndBuffer('agent:completed', {
         id: agentId,
         kind: 'quick',
