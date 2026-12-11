@@ -11726,8 +11726,9 @@ const ptyInputPacers = new WeakMap<WebSocket, PtyInputPacer>();
 /**
  * Writes one paced pty:input frame at its turn, making every check again
  * immediately before the write with no await in between (#4669, #3681): a frame
- * whose socket lost its pairing or control, or whose shell became another
- * controller's, while it waited is not written, and is never written later.
+ * whose socket lost its pairing or control, whose shell became another
+ * controller's, or whose terminal is now a different process, while it waited
+ * is not written, and is never written later.
  */
 function writePacedPtyInput(ws: WebSocket, frame: PtyInputFrame): void {
   try {
@@ -11742,6 +11743,10 @@ function writePacedPtyInput(ws: WebSocket, frame: PtyInputFrame): void {
       sendPtyError(ws, 'pty:input', 'session_not_found', { agentId: frame.agentId });
       return;
     }
+    // Pinned to the process it was typed for, as terminal drop pins its reads: input queued
+    // before the terminal restarted never reaches the new session. It is dropped quietly,
+    // as input to a terminal that has ended always was.
+    if (ptyManager.processIdentity(frame.agentId) !== frame.identity) return;
     if (frame.binary) ptyManager.writeBinary(frame.agentId, frame.data);
     else ptyManager.write(frame.agentId, frame.data);
   } catch (err) { // telemetry-exempt: logged by type and code, and answered to the peer, as runWsFrame does
@@ -11933,7 +11938,7 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
         break;
       }
       // Paced per socket (#3681): written now if within budget, else in order as it refills.
-      ptyInputPacerFor(ws).submit({ agentId, data: inputData, binary });
+      ptyInputPacerFor(ws).submit({ agentId, data: inputData, binary, identity: ptyManager.processIdentity(agentId) });
       break;
     }
 
