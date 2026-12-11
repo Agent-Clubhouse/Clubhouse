@@ -494,6 +494,29 @@ describe('ordinary agents with connection.manage (#3336)', () => {
     vi.restoreAllMocks();
   });
 
+  it('says why the sender\'s switches can\'t be checked: paused membership or an offline computer', async () => {
+    const self = Array(16).fill('aa').join(':');
+    const far = Array(16).fill('bb').join(':');
+    vi.spyOn(annexIdentity, 'getIdentity').mockReturnValue({ fingerprint: self } as ReturnType<typeof annexIdentity.getIdentity>);
+    vi.spyOn(annexCalls, 'isNetworkComputer').mockReturnValue(true);
+    try {
+      await grantConnections();
+      const ref = `remote@${far}`;
+      expect((await call('connect_agents', { from: 'lead', to: ref, twoWay: true, allow: ['send_message'] })).isError).toBe(false);
+      const outcome = vi.spyOn(annexCalls, 'syncDirectionsOutcome').mockResolvedValue('paused');
+      const paused = await call('set_connection_tools', { from: ref, to: 'lead', allow: ['send_file'] });
+      expect(paused.isError).toBe(true);
+      expect(paused.text).toContain('Connection sync is paused while Annex Network membership is off on one of the computers.');
+      outcome.mockResolvedValue('failed');
+      const offline = await call('set_connection_tools', { from: ref, to: 'lead', allow: ['send_file'] });
+      expect(offline.isError).toBe(true);
+      expect(offline.text).toContain('The sender computer must be online to check who owns its switches.');
+      expect(outcome).toHaveBeenCalledWith(far);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('refuses a direction whose endpoints are both on another computer', async () => {
     const far = Array(16).fill('bb').join(':');
     vi.spyOn(annexCalls, 'isNetworkComputer').mockReturnValue(true);

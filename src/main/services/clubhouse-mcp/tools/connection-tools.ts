@@ -62,7 +62,7 @@ import type { DurableAgentConfig } from '../../../../shared/types';
 import type { GroupProject } from '../../../../shared/group-project-types';
 import type { GrantCallTarget } from '../../../../shared/agent-grants';
 import * as annexIdentity from '../../annex-identity';
-import { isNetworkComputer, syncDirectionsWith } from '../../annex-agent-calls';
+import { isNetworkComputer, syncDirectionsOutcome } from '../../annex-agent-calls';
 
 /** Metadata key naming the agent that created a group project through these tools. */
 export const GROUP_PROJECT_CREATOR_KEY = 'createdByAgentId';
@@ -464,7 +464,9 @@ async function manageRemote(callerId: string, scope: CallerScope, args: Record<s
   }
   if (action === 'tools') {
     for (const machine of new Set(pairs.map((p) => p.from.machineId).filter((id): id is string => !!id))) {
-      if (!await syncDirectionsWith(machine)) throw new ConnectionScopeError('The sender computer must be online to check who owns its switches.');
+      const outcome = await syncDirectionsOutcome(machine);
+      if (outcome === 'paused') throw new ConnectionScopeError('Connection sync is paused while Annex Network membership is off on one of the computers.');
+      if (outcome !== 'synced') throw new ConnectionScopeError('The sender computer must be online to check who owns its switches.');
     }
     const { bySource, failed } = await collectSourcesByPair();
     if (failed.length) throw new ConnectionScopeError('Connection sources could not be checked. Try again.');
