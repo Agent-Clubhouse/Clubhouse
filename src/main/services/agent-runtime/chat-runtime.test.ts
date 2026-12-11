@@ -7,7 +7,7 @@ import type { FederatedRequest } from '../../../shared/dispatcher-federation-req
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll, onTestFinished } from 'vitest';
 import { chatControls } from '../mobile-control';
 import type { ChatEvent, ChatCapabilities, ChatSendReceipt, ChatDriverSendOptions, ContentBlock, MessageDelivery } from '../../../shared/chat';
-import { ChatNonAdmissionError } from '../../../shared/chat';
+import { ChatNonAdmissionError, DELIVERY_UNKNOWN_COMMIT_TIMEOUT_MS } from '../../../shared/chat';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat';
 
 const transcript: ChatEvent[] = [];
@@ -26,6 +26,18 @@ vi.mock('./chat-transcript', () => ({
 }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 const broadcasts = vi.hoisted(() => ({ calls: [] as unknown[][] }));
+type DeliveryUnknownInput = { agentId: string; sessionId: string; messageIds: readonly string[]; attemptId?: string };
+/** The delivery-unknown ledger's persist: every call recorded; commits by default, or as a test sets it. */
+const deliveryUnknown = vi.hoisted(() => ({
+  calls: [] as DeliveryUnknownInput[],
+  persist: undefined as ((input: DeliveryUnknownInput) => Promise<{ durable: true; messageIds: string[] }>) | undefined,
+}));
+vi.mock('./delivery-unknown-ledger', () => ({
+  persistDeliveryUnknown: async (input: DeliveryUnknownInput) => {
+    deliveryUnknown.calls.push(input);
+    return deliveryUnknown.persist ? deliveryUnknown.persist(input) : { durable: true, messageIds: [...input.messageIds] };
+  },
+}));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...args: unknown[]) => { broadcasts.calls.push(args); } }));
 
 import { readChatTranscript } from './chat-transcript';
@@ -2170,6 +2182,8 @@ describe('native submission ownership', () => {
 
 beforeEach(() => {
   broadcasts.calls.length = 0;
+  deliveryUnknown.calls.length = 0;
+  deliveryUnknown.persist = undefined;
   transcript.length = 0;
   removeAllChatEventListeners();
   permissionQueue.reset();
@@ -3258,6 +3272,104 @@ describe('held message diagnostics (#3297)', () => {
     expect(warnings()).toHaveLength(1);
     expect(transcript.indexOf(warnings()[0])).toBeLessThan(transcript.findIndex((e) => e.type === 'session_ended'));
     expect(settled).toHaveBeenCalledOnce();
+  });
+
+  /** queue_state delivery_unknown transitions, in transcript order. */
+  const unknownRows = () => transcript.filter((e) => e.type === 'queue_state' && e.data.transition.status === 'delivery_unknown');
+  const statusesOf = (messageId: string) => transcript.flatMap((e) => e.type === 'queue_state' && e.data.transition.messageIds.includes(messageId)
+    ? [e.data.transition.status] : []);
+
+  it('settles, saves, then shows the row as delivery_unknown before its warning, once per attempt, and a late outcome changes nothing (#5187)', async () => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    const order: string[] = [];
+    const settled = vi.fn(async (..._args: unknown[]) => { order.push('settled'); });
+    deliveryUnknown.persist = async (input) => { order.push('persist'); return { durable: true, messageIds: [...input.messageIds] }; };
+    const queued = await runtime.sendMessage('synthetic scheduled input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled } });
+    let rejectSend: ((error: Error) => void) | undefined;
+    const send = old.send.bind(old);
+    Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => {
+      await send(...args);
+      return new Promise<never>((_resolve, reject) => { rejectSend = reject; });
+    } });
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    const sessionId = runtime.getSessionId();
+    await runtime.stop();
+    await flush();
+    expect(settled.mock.calls).toEqual(uncertainOnce);
+    expect(order).toEqual(['settled', 'persist']);
+    expect(deliveryUnknown.calls).toEqual([{
+      agentId: 'agent-1', sessionId, messageIds: [queued.messageId], attemptId: (settled.mock.calls[0][1] as { attemptId: string }).attemptId,
+    }]);
+    // Unsaved at once, saved on the commit, then the warning, then the end.
+    const rows = unknownRows();
+    expect(rows.map((e) => e.data)).toEqual([
+      expect.objectContaining({ transition: { messageIds: [queued.messageId], status: 'delivery_unknown', durable: false } }),
+      expect.objectContaining({ transition: { messageIds: [queued.messageId], status: 'delivery_unknown' } }),
+    ]);
+    expect(warnings()).toHaveLength(1);
+    expect(transcript.indexOf(rows[0])).toBeLessThan(transcript.indexOf(rows[1]));
+    expect(transcript.indexOf(rows[1])).toBeLessThan(transcript.indexOf(warnings()[0]));
+    expect(transcript.indexOf(warnings()[0])).toBeLessThan(transcript.findIndex((e) => e.type === 'session_ended'));
+    // The send fails late: diagnostic only. No second settlement, record, row or warning, and never 'failed'.
+    expect(rejectSend).toBeTypeOf('function');
+    rejectSend!(new Error('late transport failure'));
+    await flush();
+    expect(settled).toHaveBeenCalledOnce();
+    expect(deliveryUnknown.calls).toHaveLength(1);
+    expect(unknownRows()).toHaveLength(2);
+    expect(warnings()).toHaveLength(1);
+    expect(statusesOf(queued.messageId)).toEqual(['queued', 'dispatching', 'delivery_unknown', 'delivery_unknown']);
+  });
+
+  it('leaves the row an unsaved unknown (durable: false) when its record cannot be saved, and still warns once (#5187)', async () => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    deliveryUnknown.persist = async () => { throw Object.assign(new Error('synthetic disk full'), { step: 'write' }); };
+    const queued = await runtime.sendMessage('synthetic scheduled input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: vi.fn() } });
+    const send = old.send.bind(old);
+    Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return new Promise<never>(() => {}); } });
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    await runtime.stop();
+    await flush();
+    expect(deliveryUnknown.calls).toHaveLength(1);
+    expect(unknownRows().map((e) => e.data)).toEqual([
+      expect.objectContaining({ transition: { messageIds: [queued.messageId], status: 'delivery_unknown', durable: false } }),
+    ]);
+    expect(warnings()).toHaveLength(1);
+    expect(transcript.indexOf(unknownRows()[0])).toBeLessThan(transcript.indexOf(warnings()[0]));
+    expect(logs('Delivery-unknown record not saved')).toEqual([expect.objectContaining({ messageId: queued.messageId, result: 'failed', step: 'write' })]);
+    expect(statusesOf(queued.messageId)).not.toContain('failed');
+  });
+
+  it('stops waiting on a save that does not finish in time, and a late commit publishes nothing (#5187)', async () => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    let commit!: () => void;
+    deliveryUnknown.persist = (input) => new Promise((resolve) => { commit = () => resolve({ durable: true, messageIds: [...input.messageIds] }); });
+    const queued = await runtime.sendMessage('synthetic scheduled input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: vi.fn() } });
+    const send = old.send.bind(old);
+    Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return new Promise<never>(() => {}); } });
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    const stopping = runtime.stop();
+    await flush();
+    // Shown unsaved at once; the warning and the end wait for the save, but only so long.
+    expect(unknownRows()).toHaveLength(1);
+    expect(warnings()).toEqual([]);
+    expect(transcript.some((e) => e.type === 'session_ended')).toBe(false);
+    await vi.advanceTimersByTimeAsync(DELIVERY_UNKNOWN_COMMIT_TIMEOUT_MS);
+    await stopping;
+    await flush();
+    expect(warnings()).toHaveLength(1);
+    expect(logs('Delivery-unknown record not saved')).toEqual([expect.objectContaining({ messageId: queued.messageId, result: 'not_awaited' })]);
+    commit();
+    await flush();
+    expect(unknownRows().map((e) => e.data)).toEqual([
+      expect.objectContaining({ transition: { messageIds: [queued.messageId], status: 'delivery_unknown', durable: false } }),
+    ]);
   });
 
   it('warns at the oldest-message threshold with only active tool ids and names, never titles or inputs', async () => {

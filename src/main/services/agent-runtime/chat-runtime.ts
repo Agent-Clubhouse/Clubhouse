@@ -62,11 +62,13 @@ import {
   type ActionQueueSettlementMeta,
   type ChatDriverSendOptions,
   isChatNonAdmissionError,
+  publishDeliveryUnknown,
   type RuntimeTranscriptSlice,
   type SessionEndReason,
 } from '../../../shared/chat';
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
 import { appendChatEvent, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage } from './chat-transcript';
+import { persistDeliveryUnknown } from './delivery-unknown-ledger';
 import { emitLocalQueueTransition } from '../scribe/queue-telemetry';
 import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
@@ -766,17 +768,22 @@ export class ChatAgentRuntime implements AgentRuntime {
       },
     });
     const meta: ActionQueueSettlementMeta = { ...(item.attemptId && { attemptId: item.attemptId }), runtimeGeneration: this.sessionGenerations.get(session) ?? 0 };
-    const publication = this.publishUncertain(item, meta);
+    // The conversation it was sent in: a clear changes the id only after this settles.
+    const publication = this.publishUncertain(item, meta, this.sessionId);
     this.uncertainPublications.set(item, publication);
     this.unfinishedSettlements.add(publication);
     void publication.finally(() => this.unfinishedSettlements.delete(publication));
   }
 
   /**
-   * The uncertain item's one terminal settlement, awaited so a consumer can
-   * persist it first, then the warning, once. A late outcome changes neither.
+   * The uncertain item's one terminal record, in order, each once. First its
+   * settlement, awaited so a consumer can persist it. Then its row:
+   * delivery_unknown, published unsaved at once and saved only on the
+   * ledger's commit for exactly this message (publishDeliveryUnknown). A
+   * failed or slow save leaves it unsaved: never delivered, never resent.
+   * Then the warning. A late outcome changes none of these.
    */
-  private async publishUncertain(item: QueuedMessage, meta: ActionQueueSettlementMeta): Promise<void> {
+  private async publishUncertain(item: QueuedMessage, meta: ActionQueueSettlementMeta, sessionId: string): Promise<void> {
     const callback = item.actionQueue?.onSettled;
     if (item.actionQueue) delete item.actionQueue.onSettled;
     if (callback) {
@@ -785,6 +792,19 @@ export class ChatAgentRuntime implements AgentRuntime {
         // telemetry-exempt: logged locally; the warning still goes out, but the receipt may not be durable.
         appLog('core:chat', 'error', 'Could not record an uncertain Action queue receipt', { meta: { agentId: this.agentId, messageId: item.messageId, error: err instanceof Error ? err.message : String(err) } });
       }
+    }
+    const messageIds = [item.messageId];
+    const saved = await publishDeliveryUnknown({
+      messageIds,
+      persist: () => persistDeliveryUnknown({ agentId: this.agentId, sessionId, messageIds, ...(item.attemptId && { attemptId: item.attemptId }) }),
+      publish: (durable) => this.emitQueueTransition({ messageIds, status: 'delivery_unknown', ...(!durable && { durable: false as const }) }),
+    }).catch((error: unknown) => ({ state: 'failed' as const, error }));
+    if (saved.state !== 'durable') {
+      const step = saved.state === 'failed' ? (saved.error as { step?: unknown } | null)?.step : undefined;
+      // telemetry-exempt: logged locally without message content; the row stays an unsaved unknown.
+      appLog('core:chat', 'warn', 'Delivery-unknown record not saved', {
+        meta: { agentId: this.agentId, messageId: item.messageId, result: saved.state, ...(typeof step === 'string' && { step }) },
+      });
     }
     await this.emit({
       type: 'notice',
@@ -1989,7 +2009,11 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private emitQueueState(messageIds: string[], status: ChatEventDataMap['queue_state']['transition']['status']): Promise<void> {
-    return this.emit({ type: 'queue_state', data: { queuedMessageIds: this.queued.map((item) => item.messageId), transition: { messageIds, status } } });
+    return this.emitQueueTransition({ messageIds, status });
+  }
+
+  private emitQueueTransition(transition: ChatEventDataMap['queue_state']['transition']): Promise<void> {
+    return this.emit({ type: 'queue_state', data: { queuedMessageIds: this.queued.map((item) => item.messageId), transition } });
   }
 
   private heldTurnContext() {
