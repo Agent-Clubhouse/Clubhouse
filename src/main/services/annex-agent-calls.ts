@@ -50,6 +50,7 @@ import {
 import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexDeliveryReceipt, AnnexDeliveryStatus, AuthenticatedAnnexOrigin } from '../../shared/annex-delivery';
 import {
   connectionAuthority, connectionDirectionActive, getConnectionDirection, listAllConnectionDirections, onConnectionGrantsChanged, putConnectionDirection,
+  type ConnectionCommitPrecondition,
 } from './connection-grants-store';
 import type { GroupCallAdmission, GroupCallReceiver } from './annex-group-agent-calls';
 import type { WakeGrantAdmission, WakeGrantReceiver } from './annex-agent-wake-grants';
@@ -2677,6 +2678,13 @@ export function directionSyncPaused(): boolean {
   return !networkEnabled();
 }
 
+/** Refuses a received direction's write if membership went off while it waited for the store. */
+class DirectionSyncPausedError extends Error {}
+const directionWriteWhileOn: ConnectionCommitPrecondition = {
+  prepare: async () => {},
+  check: () => { if (directionSyncPaused()) throw new DirectionSyncPausedError('Connection direction sync is paused.'); },
+};
+
 /** How a pass went: directions exchanged, the exchange went through with directions paused at either end, or it didn't get through. */
 export type DirectionSyncOutcome = 'synced' | 'paused' | 'failed';
 
@@ -2872,20 +2880,28 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
     if (!publication.current()) return { status: 403, error: 'pairing_changed', message: 'The network pairing changed during connection source inspection.' };
     const effectiveUserLink = protectUserTools || !legacyPair ? !!current?.link : userLink;
     const effectiveCardLink = protectUserTools ? !!current?.cardLink : cardLink;
-    // Checked again before each write: turned off meanwhile, what was written stays and nothing more is.
+    // Checked again before each write, and by the store once the write holds its lock and before it saves:
+    // turned off meanwhile, what was written stays and nothing more is.
     if (directionSyncPaused()) { await learnNames(learned); return { applied, directionsPaused: true }; }
-    const wrote = await putConnectionDirection({
-      from, to, disabledTools: protectUserTools ? current?.disabledTools ?? protectedLive?.disabledTools ?? [] : tools,
-      ...(!from.machineId && !to.machineId && (protectUserTools ? localWakeOn(current, protectedLive?.enabledTools) : !tools.includes(WAKE_TOOL)) && { enabledTools: [WAKE_TOOL] }),
-      ...(effectiveUserLink && { link: { createdAt: current?.link?.createdAt ?? updatedAt } }),
-      ...(effectiveCardLink && { cardLink: { createdAt: current?.cardLink?.createdAt ?? updatedAt } }),
-      ...((entry.removedByUser === true && !entry.setByAgent) || (current?.removedByUser && !explicitReconnect) ? { removedByUser: true } : {}),
-      ...(agentLinks.length && { agentLinks }),
-      ...(entry.from.machine.toLowerCase() === machine && typeof entry.toolsProtected === 'boolean' && { agentToolsProtected: entry.toolsProtected }),
-      ...(!protectUserTools && agentAuthored && typeof entry.setByAgent === 'string' && entry.setByAgent.length <= 200 && { setByAgent: entry.setByAgent }),
-      ...(protectUserTools && current?.setByAgent && { setByAgent: current.setByAgent }),
-      updatedAt: protectUserTools && current ? current.updatedAt : updatedAt,
-    }, { allowUserReconnect: true });
+    let wrote: boolean;
+    try {
+      wrote = await putConnectionDirection({
+        from, to, disabledTools: protectUserTools ? current?.disabledTools ?? protectedLive?.disabledTools ?? [] : tools,
+        ...(!from.machineId && !to.machineId && (protectUserTools ? localWakeOn(current, protectedLive?.enabledTools) : !tools.includes(WAKE_TOOL)) && { enabledTools: [WAKE_TOOL] }),
+        ...(effectiveUserLink && { link: { createdAt: current?.link?.createdAt ?? updatedAt } }),
+        ...(effectiveCardLink && { cardLink: { createdAt: current?.cardLink?.createdAt ?? updatedAt } }),
+        ...((entry.removedByUser === true && !entry.setByAgent) || (current?.removedByUser && !explicitReconnect) ? { removedByUser: true } : {}),
+        ...(agentLinks.length && { agentLinks }),
+        ...(entry.from.machine.toLowerCase() === machine && typeof entry.toolsProtected === 'boolean' && { agentToolsProtected: entry.toolsProtected }),
+        ...(!protectUserTools && agentAuthored && typeof entry.setByAgent === 'string' && entry.setByAgent.length <= 200 && { setByAgent: entry.setByAgent }),
+        ...(protectUserTools && current?.setByAgent && { setByAgent: current.setByAgent }),
+        updatedAt: protectUserTools && current ? current.updatedAt : updatedAt,
+      }, { allowUserReconnect: true, precondition: directionWriteWhileOn });
+    } catch (err) {
+      if (!(err instanceof DirectionSyncPausedError)) throw err;
+      await learnNames(learned);
+      return { applied, directionsPaused: true };
+    }
     if (!wrote) continue;
     applied++;
     if (active && !current?.link && !current?.cardLink && !activeAgentLinks(current).length) kept++;

@@ -9,14 +9,14 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ base: '', membership: true }));
+const state = vi.hoisted(() => ({ base: '', membership: true, onRead: () => {} }));
 const SELF = Array(16).fill('aa').join(':');
 const OTHER = Array(16).fill('bb').join(':');
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => state.base } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: SELF.toUpperCase() }) }));
 vi.mock('./annex-network-membership', () => ({ ownPairing: () => ({ id: 'self-epoch' }) }));
-vi.mock('./annex-settings', async (original) => ({ ...await original<typeof import('./annex-settings')>(), networkEnabled: () => state.membership }));
+vi.mock('./annex-settings', async (original) => ({ ...await original<typeof import('./annex-settings')>(), networkEnabled: () => { state.onRead(); return state.membership; } }));
 vi.mock('./annex-peers', () => ({
   trustOf: (peer: Record<string, unknown>) => ({ fingerprint: peer.fingerprint, publicKey: peer.publicKey, role: peer.role, tlsCertificateFingerprint: peer.tlsCertificateFingerprint, pairingId: peer.pairingId, pairedAt: peer.pairedAt, networkPending: peer.networkPending }),
   listPeers: () => [{ fingerprint: OTHER.toUpperCase(), alias: 'Studio', role: 'member', kind: 'desktop', pairingId: 'peer-epoch', tlsCertificateFingerprint: 'peer-pin', publicKey: 'peer-key' }],
@@ -29,6 +29,7 @@ import {
 } from './annex-agent-calls';
 import { createAnnexDeliveryStore } from './annex-delivery-store';
 import { getConnectionDirection, removeConnectionDirections, setConnectionLink, setConnectionTools } from './connection-grants-store';
+import { resetAllSettingsStoresForTests } from './settings-store';
 import type { McpToolResult } from './clubhouse-mcp/types';
 
 const CONNECTIONS = '/api/v1/network/connections';
@@ -82,6 +83,7 @@ beforeEach(async () => {
   for (const id of ['here', 'there', 'there-2', 'receiver', 'sender']) await removeConnectionDirections(id);
   await _clearOutboxForTesting();
   state.membership = true;
+  state.onRead = () => {};
   connected = true;
   posts = [];
   ran.length = 0;
@@ -293,5 +295,65 @@ describe('membership turned off while an exchange is under way', () => {
     expect(await syncDirectionsOutcome(OTHER)).toBe('synced');
     expect(sentDirections().at(-1)).toEqual(expect.arrayContaining([expect.objectContaining({ from: { agentId: 'here', machine: SELF, name: 'Helper' } })]));
     expect(getConnectionDirection(there, { agentId: 'receiver' })?.link).toBeTruthy();
+  });
+});
+
+describe('membership turned off while a received direction waits for the store', () => {
+  const receiver = { agentId: 'receiver' };
+  const request = () => ({ v: AGENT_CALL_VERSION, directions: [theirDirection()], controller: THEIR_CONTROLLER, extra: THEIR_LEAD, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' } });
+
+  /**
+   * Holds the store's lock with another write, starts `work`, and waits until
+   * its direction write has been asked for (the last membership read before
+   * it, once the receiving agent is looked up). Then `flip` runs and the lock goes.
+   */
+  async function whileQueued<T>(work: () => Promise<T>, flip: () => void): Promise<T> {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const blocker = setConnectionLink(here, receiver, true, [], { prepare: () => gate, check: () => {} });
+    let looked = false;
+    let queued = false;
+    describeHook = (id) => { if (id === 'receiver') looked = true; };
+    state.onRead = () => { if (looked) queued = true; };
+    const running = work();
+    await vi.waitFor(() => expect(queued).toBe(true));
+    state.onRead = () => {};
+    flip();
+    release();
+    await blocker;
+    return running;
+  }
+
+  it('a write asked for while on is not made once off; the controller and lead are still learned', async () => {
+    const result = await whileQueued(() => receiveDirections(OTHER, request(), Date.now(), captureControllerPublication(OTHER)), () => { state.membership = false; });
+    expect(result).toEqual({ applied: 0, directionsPaused: true });
+    expect(learned).toEqual([{ kind: 'controller', machine: OTHER, raw: THEIR_CONTROLLER }, { kind: 'lead', machine: OTHER, raw: THEIR_LEAD }]);
+    expect(getConnectionDirection(there, receiver)).toBeUndefined();
+    // Nothing of it was saved: read back from disk, only the write that held the lock is there.
+    resetAllSettingsStoresForTests();
+    expect(getConnectionDirection(there, receiver)).toBeUndefined();
+    expect(getConnectionDirection(here, receiver)?.link).toBeTruthy();
+  });
+
+  it('the same in an exchange this computer starts: it counts as paused', async () => {
+    respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()], { federated: true }) : delivered(body));
+    const outcome = await whileQueued(() => syncDirectionsOutcome(OTHER), () => { state.membership = false; });
+    expect(outcome).toBe('paused');
+    expect(learned.map((l) => l.kind)).toEqual(['controller', 'lead']);
+    expect(getConnectionDirection(there, receiver)).toBeUndefined();
+  });
+
+  it('any other failure of that write is passed on, not taken as a pause', async () => {
+    const received = whileQueued(() => receiveDirections(OTHER, request(), Date.now(), captureControllerPublication(OTHER)), () => {
+      state.onRead = () => { state.onRead = () => {}; throw new Error('membership unreadable'); };
+    });
+    await expect(received).rejects.toThrow('membership unreadable');
+    expect(getConnectionDirection(there, receiver)).toBeUndefined();
+  });
+
+  it('left on, the write is made as before', async () => {
+    const result = await whileQueued(() => receiveDirections(OTHER, request(), Date.now(), captureControllerPublication(OTHER)), () => {});
+    expect(result).toEqual({ applied: 1 });
+    expect(getConnectionDirection(there, receiver)?.link).toBeTruthy();
   });
 });
