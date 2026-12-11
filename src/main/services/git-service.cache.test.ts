@@ -44,6 +44,20 @@ describe('git query cache', () => {
     expect(await Promise.all([first, second])).toEqual(['origin', 'origin']);
   });
 
+  it('dedupes pending reads under retention pressure and bounds settled results', async () => {
+    const first = localRemote();
+    const others = Array.from({ length: 256 }, (_, i) => localRemote(`${DIR}/${i}`));
+    const duplicate = localRemote();
+    expect(execFile).toHaveBeenCalledTimes(257);
+    for (const { cb } of callbacks) cb(null, 'origin\n', '');
+    await Promise.all([first, duplicate, ...others]);
+    // The oldest settled result may be evicted; an active read must never be.
+    const next = localRemote();
+    expect(execFile).toHaveBeenCalledTimes(258);
+    callbacks[257].cb(null, 'origin\n', '');
+    expect(await next).toBe('origin');
+  });
+
   it('hits the cache, isolates exact directories and args, and expires after two seconds', async () => {
     vi.useFakeTimers();
     immediate();

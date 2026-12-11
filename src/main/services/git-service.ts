@@ -121,6 +121,8 @@ interface GitQueryEntry {
   pending: boolean;
 }
 const gitQueries = new Map<string, GitQueryEntry>();
+// Bound settled output retention without evicting active subprocesses from dedupe.
+const completedGitQueries = new Set<string>();
 const branchInFlight = new Map<string, Promise<BranchChanges>>();
 let gitQueryGeneration = 0;
 let gitMutations = 0;
@@ -129,6 +131,7 @@ let gitMutations = 0;
 export function invalidateGitQueryCache(): void {
   gitQueryGeneration++;
   gitQueries.clear();
+  completedGitQueries.clear();
   branchInFlight.clear();
 }
 
@@ -174,21 +177,30 @@ function cachedGitQuery(
   if (hit && (hit.pending || hit.expires > Date.now())) {
     return hit.promise;
   }
-  if (hit) gitQueries.delete(key);
+  if (hit) {
+    gitQueries.delete(key);
+    completedGitQueries.delete(key);
+  }
   const generation = gitQueryGeneration;
   const entry: GitQueryEntry = { promise: Promise.resolve(''), pending: true, expires: Date.now() + GIT_QUERY_TTL_MS };
   entry.promise = execute().then(value => {
     entry.pending = false;
-    if (generation !== gitQueryGeneration || Buffer.byteLength(value) > MAX_CACHED_QUERY_BYTES || entry.expires <= Date.now()) {
+    if (generation !== gitQueryGeneration || gitQueries.get(key) !== entry || Buffer.byteLength(value) > MAX_CACHED_QUERY_BYTES || entry.expires <= Date.now()) {
       if (gitQueries.get(key) === entry) gitQueries.delete(key);
+    } else {
+      completedGitQueries.add(key);
+      if (completedGitQueries.size > MAX_GIT_QUERIES) {
+        const oldest = completedGitQueries.values().next().value!;
+        completedGitQueries.delete(oldest);
+        gitQueries.delete(oldest);
+      }
     }
     return value;
   }, error => {
     if (gitQueries.get(key) === entry) gitQueries.delete(key);
     throw error;
   });
-  // Bound retention without timers or watchers; eviction cannot cancel a caller.
-  if (gitQueries.size >= MAX_GIT_QUERIES) gitQueries.delete(gitQueries.keys().next().value!);
+  // Pending entries live until their subprocess settles or a change fences them.
   gitQueries.set(key, entry);
   return entry.promise;
 }
