@@ -62,6 +62,19 @@ vi.mock('./agent-runtime/chat-transcript', () => ({
   readChatTranscript: vi.fn(async () => []),
 }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => fx.runtimes.get(id) }));
+/** The real store; a test may hold markNotified to fix where the cursor write falls relative to confirmation. */
+const notifiedWrites = vi.hoisted(() => ({ hold: null as Promise<void> | null, started: 0 }));
+vi.mock('./group-project-notification-store', async (original) => {
+  const actual = await original<typeof import('./group-project-notification-store')>();
+  return {
+    ...actual,
+    markNotified: async (...args: Parameters<typeof actual.markNotified>) => {
+      notifiedWrites.started += 1;
+      if (notifiedWrites.hold) await notifiedWrites.hold;
+      return actual.markNotified(...args);
+    },
+  };
+});
 vi.mock('./clubhouse-mcp/connection-events', () => ({
   onAgentMcpConnected: (fn: (agentId: string) => void) => { fx.connected.add(fn); return () => { fx.connected.delete(fn); }; },
 }));
@@ -585,6 +598,46 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     await settled(async () => expect((await firstAttempt())?.state).toBe('confirmed'));
     // The attempt is confirmed before the notified cursor is written (acknowledge awaits first), so wait for it too.
     await settled(async () => expect(await lastNotified(gp.id, 'dev')).toBe(p1.seq));
+  }), TEST_TIMEOUT_MS);
+
+  it('confirms the fresh-wrapper attempt before writing the notified cursor, and then writes it (ordering, not a lost write)', tracked(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+    const wrapper = () => {
+      const r = { kind: 'chat' as const, isRunning: () => true, getState: () => 'idle', sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const, messageId: 'qm-wrapper' })) };
+      fx.runtimes.set('dev', r as unknown as AgentRuntime);
+      fx.alive.add('dev');
+      return r;
+    };
+    // Every cursor write waits here until released, so the state between the two steps can be read.
+    let releaseNotified!: () => void;
+    notifiedWrites.hold = new Promise<void>((resolve) => { releaseNotified = resolve; });
+    notifiedWrites.started = 0;
+    try {
+      const first = wrapper();
+      let second: ReturnType<typeof wrapper> | undefined;
+      const { p1, firstAttempt } = await deliverAcrossPausedReservation(
+        gp,
+        () => { second = wrapper(); },
+        () => first.sendMessage.mock.calls.length + (second?.sendMessage.mock.calls.length ?? 0) > 0,
+      );
+      expect(first.sendMessage).not.toHaveBeenCalled();
+      expect(second!.sendMessage).toHaveBeenCalledOnce();
+      // Confirmed while the cursor write is still held: the window the bare read in the test above can hit.
+      await settled(async () => expect((await firstAttempt())?.state).toBe('confirmed'));
+      await settled(() => expect(notifiedWrites.started).toBe(1));
+      expect(await lastNotified(gp.id, 'dev')).toBe(gp.seq);
+      // Released, the cursor reaches the delivered post: it is written, just after confirmation.
+      releaseNotified();
+      await settled(async () => expect(await lastNotified(gp.id, 'dev')).toBe(p1.seq));
+      expect(second!.sendMessage).toHaveBeenCalledOnce();
+      expect((await firstAttempt())?.state).toBe('confirmed');
+    } finally {
+      releaseNotified();
+      notifiedWrites.hold = null;
+    }
   }), TEST_TIMEOUT_MS);
 
   it('settles in-flight reserved attempt as uncertain on restart, never replays fenced posts, and never hides unfenced lower-seq posts', tracked(async () => {
