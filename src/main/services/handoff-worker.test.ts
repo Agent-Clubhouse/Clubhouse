@@ -142,6 +142,44 @@ it('bounds shutdown of a stuck continuation and prevents another attempt after s
   await running;
   expect(f.options.apply).not.toHaveBeenCalled(); expect(f.options.wake).not.toHaveBeenCalled();
 });
+it('does not expire a resumable transfer after the shutdown deadline (#5729)', async () => {
+  vi.useFakeTimers(); const f = fixture();
+  vi.mocked(f.options.resolve).mockImplementationOnce(() => new Promise(() => {}));
+  const running = f.worker.run(f.id);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.options.resolve).toHaveBeenCalledOnce();
+  const stopping = f.worker.stop();
+  await vi.advanceTimersByTimeAsync(2_000); await stopping;
+  await vi.advanceTimersByTimeAsync(5 * 60_000); await running;
+  expect(f.options.advance).not.toHaveBeenCalled();
+  expect(f.current().state).toBe('accepted');
+});
+
+it('drains an expiry write even after the timed-out work settles (#5729)', async () => {
+  vi.useFakeTimers(); const f = fixture(); f.options.timeoutMs = 50;
+  let releaseResolver!: () => void;
+  const held = new Promise<void>((resolve) => { releaseResolver = resolve; });
+  vi.mocked(f.options.resolve).mockImplementationOnce(async () => {
+    await held;
+    return { projectId: 'registered', projectRoot: root, bounds: HANDOFF_TRANSFER_DEFAULTS };
+  });
+  let releaseWrite!: () => void;
+  const writing = new Promise<void>((resolve) => { releaseWrite = resolve; });
+  const advance = vi.mocked(f.options.advance).getMockImplementation()!;
+  vi.mocked(f.options.advance).mockImplementationOnce(async (...args) => { await writing; return advance(...args); });
+  const running = f.worker.run(f.id);
+  await vi.advanceTimersByTimeAsync(50); await running;
+  expect(f.options.advance).toHaveBeenCalledOnce();
+  releaseResolver(); await vi.advanceTimersByTimeAsync(0);
+  let stopped = false;
+  const stopping = f.worker.stop().then(() => { stopped = true; });
+  try {
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(stopped).toBe(false);
+  } finally { releaseWrite(); await stopping; }
+  expect(f.current().state).toBe('failed');
+  expect(f.options.advance).toHaveBeenCalledOnce();
+});
 it('awaits an in-flight staging cleanup when stopped', async () => {
   const f = fixture();
   let release!: () => void;
