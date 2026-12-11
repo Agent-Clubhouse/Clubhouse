@@ -443,6 +443,8 @@ Capabilities advertise `agentState:{version:1,path:"/api/v1/mobile/agents/state"
 
 When a durable agent's process exits (stopped, idle-slept, crashed; terminal or chat), the desktop broadcasts `pty:exit` and then `{type:"agent:status",payload:{id,agentId,kind:"durable",status:"sleeping",detailedStatus:null,lastActivityAt},seq}`. Exiting drops the agent's earlier events from replay, so this frame is what a replaying phone sees.
 
+When a quick agent's process exits, the desktop broadcasts `pty:exit` and then `agent:completed {id, kind:"quick", status, exitCode, projectId, parentAgentId}`. `status` is `completed`, `failed` or `cancelled` (stopped by a person or an agent tool, or interrupted), the same outcome the desktop gives Actions, and the agent's `quickAgents[].status` takes the same value.
+
 ## Live events and replay
 
 ### Order on connect
@@ -1318,6 +1320,7 @@ Gate on `helperRouting` in capabilities. It lists only what works now, so don't 
 - **levels** (#3044): `cells` has a row for each entry in the capability's `levels`, which adds `minimum` and `maximum` around the `difficulties`. Without `levels`, show only `difficulties`. An unset minimum or maximum shows the cell of the difficulty it uses, with `follows` (`easy` or `hard`) and `custom: null`. `follows` is also set on a stale saved one that falls back. `difficulties` stays what `start_helper` takes.
 - **autoEligible**: whether a provider has presets, so show its cells. A provider without them has `reason: "auto_not_supported"` and `cells: null`.
 - **autoCandidate** (#3085), and the capability's `presetProviders` and `autoCandidates`: whether `cli: "auto"` chooses between it and the others. Copilot is a candidate (#3279) but has no quota source, so it is in `lastResortCandidates` and Auto picks it only when no provider with readable quota is eligible. `copilotAuto` in the capability means the desktop takes the `copilotAuto` setting, which turns that last resort off. Absent from older desktops, where every eligible provider was a candidate.
+- **pools** (#5689): absent unless the CLI's reading reports two or more groups of limits. Then `[{id, quota, untried?}]`, one per group, where `id` is the group's name as the CLI reported it, `quota` is that group's reading in the same shape as the provider's, and `untried: true` means it reads 0% with no reset time, so its room is unknown. Show each as a line under the provider's quota, with `untried` worded as not used yet, never as empty or full. A local cooldown's reset is hidden in a pool's `quota` the same way as in the provider's. Older desktops don't send it.
 - **efforts**: a model's `efforts` can be empty (some of Copilot's are). Then a cell for it has `effort: null`, which is valid, and a level on it is refused with `effort_unavailable`. Say the model has no effort levels rather than offering a picker.
 - **choices**: what the pickers offer, per model, with `source` `live` or `fallback`. Always the app-wide list, even with `projectId` or `agentId`, because a write is checked against it. `default` isn't offered, since a preset has to name a model.
 - **agent**: with `agentId` only. `{usable: true}`, or `{usable: false, reason}` with `dispatcher_locked` or `orchestration_off`, for presets. The Dispatcher doesn't start helpers, and this gives it no new authority.
@@ -1417,6 +1420,7 @@ A helper Auto chose has this in its settings' `routing`, as of `decidedAt`, not 
 - **balanced** is true only when Auto chose among providers. `persona_pinned` (a persona's pin decided, with `mode: "auto"` and `balanced: false`) only appears on a decision saved before personas were retired (#2901).
 - **quotaBasis**: diagnostic only, with no labels: don't show it. `unknown_fallback` means the chosen provider's quota was unknown, and it was used only because every measured provider was close to its limit. `unknown_scored_as_healthy` is the same on an older decision, from a policy that scored unknown as known. Show `quota[provider].state` instead, which stays `unknown`. Never word it as healthy or available.
 - **skipped**: why a provider wasn't considered, with words in `labels.skipped`.
+- **pool** (#5689): present when Auto chose one pool of a CLI that reports several, with the group's name. A pool other than the one the preset model is in runs the first model the CLI lists for it, so `source` is `{"provider":"auto","model":"auto","effort":"cli_default"}` and `resolved.effort` is null. `quota[provider]` is the chosen pool's reading. Absent on older desktops and on CLIs with one pool.
 
 The snapshot's row has the same codes as any helper: `routing:{mode:"auto",difficulty,provider,model,effort,reason}`.
 
@@ -1696,7 +1700,7 @@ When a phone's connection drops, for example while it is in the background to op
 
 **Reattach:** `pty:reattach-shell {sessionId, cols?, rows?}` → `pty:reattach-shell:ack {sessionId, cwd, buffer, outputSeq, cols?, rows?, scrollbackLines?}`.
 - Only the same paired device can reattach: the same pairing and the same certificate, still allowed, as for every control frame. A session id alone is never enough.
-- `cols`/`rows`, when given as positive integers, resize the PTY before the snapshot is taken.
+- `cols`/`rows` resize the PTY before the snapshot is taken, when both are within the `pty:resize` limits: whole numbers from 1 to 1000 columns and 1 to 500 rows, at most 250,000 cells in all. Otherwise they are ignored, not refused: the reattach goes on, the shell keeps its size, and the ack's `cols`/`rows` report it.
 - `buffer`, `outputSeq`, `cols`, `rows` and `scrollbackLines` mean what they do in `pty:attach:ack`, with the same 8 MiB limit. Live output follows as `pty:data {agentId: sessionId, data, outputSeq}` to this connection only.
 - Output can reach this connection **before** the ack: the shell is its from the moment of the claim, and the snapshot is taken after. Buffer `pty:data` for the session until the ack arrives, then drop every frame with `outputSeq <= ack.outputSeq`; of a frame that straddles it, keep only the last `outputSeq - ack.outputSeq` units. If the reattach is refused instead, discard what you buffered.
 - A reattach never starts a shell. "New shell" after a refusal is a `pty:spawn-shell` with a **new** `sessionId`, sent only when the user asks. Never answer a refusal, including a code you don't know, by spawning.
@@ -1748,14 +1752,18 @@ Errors use the existing envelope with correlation fields: `error {message, op, s
 | `session_in_use` | `pty:spawn-shell` | The id belongs to an agent, a desktop terminal, or another connection's shell. |
 | `too_many_shells` | `pty:spawn-shell` | The connection already has `maxShellsPerConnection` shells. |
 | *(spawn error text)* | `pty:spawn-shell` | The shell failed to start, for example when the worktree folder is missing. |
-| `internal_error` | `pty:spawn-shell`, `pty:attach` | An unexpected desktop failure. |
+| `internal_error` | any terminal message | An unexpected desktop failure. On `pty:input` the error also has `code: "pty:input_refused"`: the input was dropped and the terminal stays open. |
 | `session_not_found` | `pty:close`, `pty:input`, `pty:resize` | Close: the connection doesn't own this shell. Input/resize: it's another connection's shell. |
 | `pty:input data exceeds 64KB limit` | `pty:input` | `data` is longer than `maxInputLength`. |
+| `invalid_size` | `pty:resize` | `cols` and `rows` are numbers but not whole numbers from 1 to 1000 columns and 1 to 500 rows, at most 250,000 cells in all. The terminal keeps its size. A missing or non-number size is ignored, as before. |
+| `host_restarting` | `pty:input` | The desktop is preparing to restart and takes no new terminal input. The error also has `code: "pty:input_refused"`: the input was dropped and the terminal stays open. Reconnect after it restarts. |
 | `agent_not_terminal` | `pty:attach` | A chat or headless agent. |
 | `agent_not_running` | `pty:attach` | No running PTY by that id, or the id is a shell rather than an agent. |
 | `terminal_unavailable` | `pty:attach` | The terminal's state is too large to send, even the screen alone. The agent keeps running. Don't retry automatically. |
 
 `pty:reattach-shell` refusals are listed under [Reattaching a shell](#reattaching-a-shell).
+
+A desktop controller's image paste, `clipboard:image {agentId, base64, mimeType}`, that fails while the image is saved or pasted is answered `error {message, code, op:"clipboard:image", agentId}`. `message` and `code` are `host_restarting` while the desktop is preparing to restart, else `internal_error`. The terminal stays open. Phones don't send it: they upload [image attachments](#image-attachments).
 
 ## Contract fixtures
 

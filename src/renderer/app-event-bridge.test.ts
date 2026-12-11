@@ -145,17 +145,6 @@ vi.stubGlobal('window', {
 const agentSubscribers: StoreSubscriber[] = [];
 const projectSubscribers: StoreSubscriber[] = [];
 const uiSubscribers: StoreSubscriber[] = [];
-const mockPlaySound = vi.fn();
-
-function createAgentState(overrides: Record<string, unknown> = {}) {
-  return {
-    agents: {},
-    activeAgentId: null,
-    agentDetailedStatus: {},
-    agentIcons: {},
-    ...overrides,
-  };
-}
 
 function createAgent(id: string, projectId: string) {
   return {
@@ -320,17 +309,6 @@ vi.mock('./plugins/builtin/canvas/canvas-sync', () => ({
   applyCanvasMutation: vi.fn(),
 }));
 
-vi.mock('./stores/soundStore', () => ({
-  useSoundStore: Object.assign(
-    vi.fn(),
-    {
-      getState: vi.fn(() => ({
-        playSound: mockPlaySound,
-      })),
-    },
-  ),
-}));
-
 import { useHelperStartRequestStore } from './stores/helperStartRequestStore';
 import { useHelperDisposeRequestStore } from './stores/helperDisposeRequestStore';
 import { initAppEventBridge, handleProtocolAction } from './app-event-bridge';
@@ -355,7 +333,6 @@ describe('initAppEventBridge', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockPlaySound.mockResolvedValue(undefined);
     agentSubscribers.length = 0;
     projectSubscribers.length = 0;
     uiSubscribers.length = 0;
@@ -885,96 +862,6 @@ describe('initAppEventBridge', () => {
     expect(useQuickAgentStore).not.toHaveBeenCalled();
   });
 
-  it('plays agent-focus when the active agent changes', () => {
-    const agents = {
-      a1: createAgent('a1', 'proj-1'),
-      a2: createAgent('a2', 'proj-2'),
-    };
-    const prevState = createAgentState({ activeAgentId: 'a1', agents });
-    const nextState = createAgentState({ activeAgentId: 'a2', agents });
-
-    for (const subscriber of agentSubscribers) {
-      subscriber(nextState, prevState);
-    }
-
-    expect(mockPlaySound).toHaveBeenCalledWith('agent-focus', 'proj-2');
-  });
-
-  it('plays permission-granted sound on permission_resolved with allow', () => {
-    const agent = createAgent('a1', 'proj-1');
-    vi.mocked(useAgentStore.getState).mockReturnValue({
-      agents: { a1: agent },
-      activeAgentId: null,
-      agentDetailedStatus: {},
-      agentIcons: {},
-      updateAgentStatus: vi.fn(),
-      handleHookEvent: vi.fn(),
-      removeAgent: vi.fn(),
-      clearStaleStatuses: vi.fn(),
-      setActiveAgent: vi.fn(),
-      restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
-    } as any);
-
-    const hookCallback = vi.mocked(window.clubhouse.agent.onHookEvent).mock.calls[0][0];
-    hookCallback('a1', {
-      kind: 'permission_resolved',
-      toolName: 'Bash',
-      message: 'allow',
-      timestamp: Date.now(),
-    });
-
-    expect(mockPlaySound).toHaveBeenCalledWith('permission-granted', 'proj-1');
-  });
-
-  it('plays permission-denied sound on permission_resolved with deny', () => {
-    const agent = createAgent('a1', 'proj-1');
-    vi.mocked(useAgentStore.getState).mockReturnValue({
-      agents: { a1: agent },
-      activeAgentId: null,
-      agentDetailedStatus: {},
-      agentIcons: {},
-      updateAgentStatus: vi.fn(),
-      handleHookEvent: vi.fn(),
-      removeAgent: vi.fn(),
-      clearStaleStatuses: vi.fn(),
-      setActiveAgent: vi.fn(),
-      restoreProjectAgent: vi.fn(),
-      setSessionNamePrompt: vi.fn(),
-    } as any);
-
-    const hookCallback = vi.mocked(window.clubhouse.agent.onHookEvent).mock.calls[0][0];
-    hookCallback('a1', {
-      kind: 'permission_resolved',
-      toolName: 'Bash',
-      message: 'deny',
-      timestamp: Date.now(),
-    });
-
-    expect(mockPlaySound).toHaveBeenCalledWith('permission-denied', 'proj-1');
-  });
-
-  it('does not play agent-focus when the active agent is unchanged or cleared', () => {
-    const agents = {
-      a1: createAgent('a1', 'proj-1'),
-    };
-    const activeState = createAgentState({ activeAgentId: 'a1', agents });
-    const clearedState = createAgentState({ agents });
-
-    for (const subscriber of agentSubscribers) {
-      subscriber(activeState, createAgentState());
-    }
-
-    mockPlaySound.mockClear();
-
-    for (const subscriber of agentSubscribers) {
-      subscriber(activeState, activeState);
-      subscriber(clearedState, activeState);
-    }
-
-    expect(mockPlaySound).not.toHaveBeenCalled();
-  });
-
   it('does NOT surface a toast for orchestrator notification-hook events (auto-grab removed)', () => {
     // Regression guard for the #1507 auto-grab: Claude Code's own "Claude is
     // waiting for your input" Notification hook must no longer produce a toast.
@@ -1040,7 +927,7 @@ describe('initAppEventBridge', () => {
 
     it('closes a terminal quick agent once it finishes', async () => {
       await stopQuickAgent();
-      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('q1', '/p');
+      expect(window.clubhouse.agent.killAgent).toHaveBeenCalledWith('q1', '/p', undefined, true);
     });
 
     it('keeps a quick agent in chat open: the turn ended, not the conversation', async () => {
@@ -1216,7 +1103,15 @@ describe('initAppEventBridge', () => {
       });
     });
 
-    it('drops a request when the settled broadcast fires', () => {
+    it('drops a request when the settled broadcast fires and clears status-only needs_permission ghost when none remain', () => {
+      useAgentStore.setState({
+        agents: {
+          'agent-1': { id: 'agent-1', projectId: 'p1', name: 'Agent 1', kind: 'durable', status: 'running', color: 'blue' } as never,
+        },
+        agentDetailedStatus: {
+          'agent-1': { state: 'needs_permission', message: 'Needs permission', toolName: 'Skill', timestamp: 1_000 },
+        },
+      });
       usePendingPermissionStore.setState({
         byRequestId: {
           'req-gone': {
@@ -1230,6 +1125,26 @@ describe('initAppEventBridge', () => {
       callback('agent-1', { requestId: 'req-gone', agentId: 'agent-1', decision: 'ask' });
 
       expect(usePendingPermissionStore.getState().byRequestId['req-gone']).toBeUndefined();
+      expect(useAgentStore.getState().agentDetailedStatus['agent-1']).toBeUndefined();
+    });
+
+    it('clears pending permissions when a local agent transitions to sleeping', () => {
+      useAgentStore.setState({
+        agents: {
+          'agent-stop': { id: 'agent-stop', projectId: 'p1', name: 'Helper', kind: 'durable', status: 'running', color: 'blue' } as never,
+        },
+      });
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'req-stop': {
+            requestId: 'req-stop', agentId: 'agent-stop', toolName: 'Bash',
+            createdAt: 1_000, timeoutMs: 110_000,
+          },
+        },
+      });
+      const onSleeping = vi.mocked(window.clubhouse.agent.onAgentSleeping).mock.calls[0][0];
+      onSleeping('agent-stop');
+      expect(usePendingPermissionStore.getState().byRequestId['req-stop']).toBeUndefined();
     });
 
     it('removes the listeners on cleanup', () => {

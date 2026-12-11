@@ -39,9 +39,9 @@ const mockAnnexClient = {
   canvasMutation: vi.fn(async () => {}),
   forgetSatellite: vi.fn(),
   forgetAllSatellites: vi.fn(),
-  onSatellitesChanged: vi.fn(() => vi.fn()),
-  onDiscoveredChanged: vi.fn(() => vi.fn()),
-  onSatelliteEvent: vi.fn(() => vi.fn()),
+  onSatellitesChanged: vi.fn((_cb: (satellites: SatelliteConnection[]) => void): (() => void) => vi.fn()),
+  onDiscoveredChanged: vi.fn((_cb: (services: DiscoveredService[]) => void): (() => void) => vi.fn()),
+  onSatelliteEvent: vi.fn((_cb: (event: { satelliteId: string; type: string; payload: unknown }) => void): (() => void) => vi.fn()),
 };
 
 Object.defineProperty(globalThis, 'window', {
@@ -58,11 +58,14 @@ import {
   useAnnexClientStore,
   initAnnexClientListener,
   PAIRING_UNAVAILABLE_ERROR,
+  REMOTE_SIZE_REFUSED_MESSAGE,
+  _resetSizeRefusalsForTests,
   type DiscoveredService,
   type SatelliteConnection,
 } from './annexClientStore';
-import { useRemoteProjectStore } from './remoteProjectStore';
+import { namespacedAgentId, useRemoteProjectStore } from './remoteProjectStore';
 import { usePendingPermissionStore } from './pendingPermissionStore';
+import { ANNEX_PROTOCOL_VERSION, type SatelliteSnapshot } from '../../shared/types';
 
 // ---------- helpers ----------
 function getState() {
@@ -415,6 +418,9 @@ describe('annexClientStore', () => {
     it('forwards agent:woken events to updateRemoteAgentRunState', async () => {
       const { useRemoteProjectStore } = await import('./remoteProjectStore');
       const spy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentRunState');
+      const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-1', fingerprint: 'sat-1', state: 'connected' };
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+      useAnnexClientStore.setState({ satellites: [connectedSat] });
 
       let eventCallback: ((event: any) => void) | undefined;
       mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => {
@@ -422,16 +428,23 @@ describe('annexClientStore', () => {
         return vi.fn();
       });
 
-      initAnnexClientListener();
-      eventCallback!({ satelliteId: 'sat-1', type: 'agent:woken', payload: { agentId: 'agent-1' } });
+      const cleanup = initAnnexClientListener();
+      try {
+        eventCallback!({ satelliteId: 'sat-1', type: 'agent:woken', payload: { agentId: 'agent-1' } });
 
-      expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', 'running');
-      spy.mockRestore();
+        expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', 'running');
+      } finally {
+        cleanup();
+        spy.mockRestore();
+      }
     });
 
     it('forwards pty:exit events to updateRemoteAgentRunState as sleeping', async () => {
       const { useRemoteProjectStore } = await import('./remoteProjectStore');
       const spy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentRunState');
+      const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-1', fingerprint: 'sat-1', state: 'connected' };
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+      useAnnexClientStore.setState({ satellites: [connectedSat] });
 
       let eventCallback: ((event: any) => void) | undefined;
       mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => {
@@ -439,16 +452,23 @@ describe('annexClientStore', () => {
         return vi.fn();
       });
 
-      initAnnexClientListener();
-      eventCallback!({ satelliteId: 'sat-1', type: 'pty:exit', payload: { agentId: 'agent-1', exitCode: 0 } });
+      const cleanup = initAnnexClientListener();
+      try {
+        eventCallback!({ satelliteId: 'sat-1', type: 'pty:exit', payload: { agentId: 'agent-1', exitCode: 0 } });
 
-      expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', 'sleeping');
-      spy.mockRestore();
+        expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', 'sleeping');
+      } finally {
+        cleanup();
+        spy.mockRestore();
+      }
     });
 
     it('forwards hook:event detailedStatus to updateRemoteAgentStatus', async () => {
       const { useRemoteProjectStore } = await import('./remoteProjectStore');
       const spy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentStatus');
+      const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-1', fingerprint: 'sat-1', state: 'connected' };
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+      useAnnexClientStore.setState({ satellites: [connectedSat] });
 
       let eventCallback: ((event: any) => void) | undefined;
       mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => {
@@ -456,22 +476,29 @@ describe('annexClientStore', () => {
         return vi.fn();
       });
 
-      initAnnexClientListener();
+      const cleanup = initAnnexClientListener();
       const detailedStatus = { state: 'working', message: 'Running Bash', timestamp: 1000 };
       vi.useFakeTimers();
-      eventCallback!({ satelliteId: 'sat-1', type: 'hook:event', payload: { agentId: 'agent-1', event: {}, detailedStatus } });
+      try {
+        eventCallback!({ satelliteId: 'sat-1', type: 'hook:event', payload: { agentId: 'agent-1', event: {}, detailedStatus } });
 
-      // Hook events are throttled to 50ms
-      vi.advanceTimersByTime(50);
+        // Hook events are throttled to 50ms
+        vi.advanceTimersByTime(50);
 
-      expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', detailedStatus);
-      spy.mockRestore();
-      vi.useRealTimers();
+        expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', detailedStatus);
+      } finally {
+        cleanup();
+        spy.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it('still updates status from a hook:event whose tool input was cut down', async () => {
       const { useRemoteProjectStore } = await import('./remoteProjectStore');
       const spy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentStatus');
+      const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-1', fingerprint: 'sat-1', state: 'connected' };
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+      useAnnexClientStore.setState({ satellites: [connectedSat] });
 
       let eventCallback: ((event: any) => void) | undefined;
       mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => {
@@ -479,17 +506,21 @@ describe('annexClientStore', () => {
         return vi.fn();
       });
 
-      initAnnexClientListener();
+      const cleanup = initAnnexClientListener();
       const detailedStatus = { state: 'working', message: 'Running Bash', timestamp: 1000 };
       vi.useFakeTimers();
-      eventCallback!({ satelliteId: 'sat-1', type: 'hook:event', payload: { agentId: 'agent-1', event: { kind: 'pre_tool', toolName: 'Write', toolInput: { file_path: '/x' }, toolInputTruncated: { originalBytes: 2097152 } }, detailedStatus } });
+      try {
+        eventCallback!({ satelliteId: 'sat-1', type: 'hook:event', payload: { agentId: 'agent-1', event: { kind: 'pre_tool', toolName: 'Write', toolInput: { file_path: '/x' }, toolInputTruncated: { originalBytes: 2097152 } }, detailedStatus } });
 
-      // Hook events are throttled to 50ms
-      vi.advanceTimersByTime(50);
+        // Hook events are throttled to 50ms
+        vi.advanceTimersByTime(50);
 
-      expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', detailedStatus);
-      spy.mockRestore();
-      vi.useRealTimers();
+        expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', detailedStatus);
+      } finally {
+        cleanup();
+        spy.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it('ignores hook:event without detailedStatus', async () => {
@@ -502,16 +533,23 @@ describe('annexClientStore', () => {
         return vi.fn();
       });
 
-      initAnnexClientListener();
-      eventCallback!({ satelliteId: 'sat-1', type: 'hook:event', payload: { agentId: 'agent-1', event: {} } });
+      const cleanup = initAnnexClientListener();
+      try {
+        eventCallback!({ satelliteId: 'sat-1', type: 'hook:event', payload: { agentId: 'agent-1', event: {} } });
 
-      expect(spy).not.toHaveBeenCalled();
-      spy.mockRestore();
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+        spy.mockRestore();
+      }
     });
 
     it('forwards agent:status detailedStatus to updateRemoteAgentStatus (#2211)', async () => {
       const { useRemoteProjectStore } = await import('./remoteProjectStore');
       const spy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentStatus');
+      const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-1', fingerprint: 'sat-1', state: 'connected' };
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+      useAnnexClientStore.setState({ satellites: [connectedSat] });
 
       let eventCallback: ((event: any) => void) | undefined;
       mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => {
@@ -519,31 +557,42 @@ describe('annexClientStore', () => {
         return vi.fn();
       });
 
-      initAnnexClientListener();
+      const cleanup = initAnnexClientListener();
       const detailedStatus = { state: 'working', message: 'Working', timestamp: 1000 };
       vi.useFakeTimers();
-      eventCallback!({ satelliteId: 'sat-1', type: 'agent:status', payload: { id: 'agent-1', agentId: 'agent-1', kind: 'durable', status: 'running', detailedStatus } });
-      vi.advanceTimersByTime(50);
+      try {
+        eventCallback!({ satelliteId: 'sat-1', type: 'agent:status', payload: { id: 'agent-1', agentId: 'agent-1', kind: 'durable', status: 'running', detailedStatus } });
+        vi.advanceTimersByTime(50);
 
-      expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', detailedStatus);
-      spy.mockRestore();
-      vi.useRealTimers();
+        expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', detailedStatus);
+      } finally {
+        cleanup();
+        spy.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it('applies agent:status run state, so a remote durable chat agent that slept shows asleep (#3352)', async () => {
       const { useRemoteProjectStore } = await import('./remoteProjectStore');
       const spy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentRunState');
+      const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-1', fingerprint: 'sat-1', state: 'connected' };
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+      useAnnexClientStore.setState({ satellites: [connectedSat] });
       let eventCallback: ((event: any) => void) | undefined;
       mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => {
         eventCallback = cb;
         return vi.fn();
       });
-      initAnnexClientListener();
-      eventCallback!({ satelliteId: 'sat-1', type: 'agent:status', payload: { id: 'chat-1', agentId: 'chat-1', kind: 'durable', status: 'sleeping', detailedStatus: null } });
-      eventCallback!({ satelliteId: 'sat-1', type: 'agent:status', payload: { id: 'chat-1', agentId: 'chat-1', kind: 'durable', status: 'running', detailedStatus: { state: 'idle', message: 'Idle', timestamp: 1 } } });
-      expect(spy).toHaveBeenNthCalledWith(1, 'sat-1', 'chat-1', 'sleeping');
-      expect(spy).toHaveBeenNthCalledWith(2, 'sat-1', 'chat-1', 'running');
-      spy.mockRestore();
+      const cleanup = initAnnexClientListener();
+      try {
+        eventCallback!({ satelliteId: 'sat-1', type: 'agent:status', payload: { id: 'chat-1', agentId: 'chat-1', kind: 'durable', status: 'sleeping', detailedStatus: null } });
+        eventCallback!({ satelliteId: 'sat-1', type: 'agent:status', payload: { id: 'chat-1', agentId: 'chat-1', kind: 'durable', status: 'running', detailedStatus: { state: 'idle', message: 'Idle', timestamp: 1 } } });
+        expect(spy).toHaveBeenNthCalledWith(1, 'sat-1', 'chat-1', 'sleeping');
+        expect(spy).toHaveBeenNthCalledWith(2, 'sat-1', 'chat-1', 'running');
+      } finally {
+        cleanup();
+        spy.mockRestore();
+      }
     });
 
     it('ignores agent:status without detailedStatus (a quick agent run state)', async () => {
@@ -556,19 +605,26 @@ describe('annexClientStore', () => {
         return vi.fn();
       });
 
-      initAnnexClientListener();
+      const cleanup = initAnnexClientListener();
       vi.useFakeTimers();
-      eventCallback!({ satelliteId: 'sat-1', type: 'agent:status', payload: { id: 'quick-1', kind: 'quick', status: 'running', projectId: 'p1' } });
-      vi.advanceTimersByTime(50);
+      try {
+        eventCallback!({ satelliteId: 'sat-1', type: 'agent:status', payload: { id: 'quick-1', kind: 'quick', status: 'running', projectId: 'p1' } });
+        vi.advanceTimersByTime(50);
 
-      expect(spy).not.toHaveBeenCalled();
-      spy.mockRestore();
-      vi.useRealTimers();
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+        spy.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it('forwards structured:event detailedStatus to updateRemoteAgentStatus', async () => {
       const { useRemoteProjectStore } = await import('./remoteProjectStore');
       const spy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentStatus');
+      const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-1', fingerprint: 'sat-1', state: 'connected' };
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+      useAnnexClientStore.setState({ satellites: [connectedSat] });
 
       let eventCallback: ((event: any) => void) | undefined;
       mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => {
@@ -576,17 +632,399 @@ describe('annexClientStore', () => {
         return vi.fn();
       });
 
-      initAnnexClientListener();
+      const cleanup = initAnnexClientListener();
       const detailedStatus = { state: 'working', message: 'Editing file', toolName: 'Edit', timestamp: 2000 };
       vi.useFakeTimers();
-      eventCallback!({ satelliteId: 'sat-1', type: 'structured:event', payload: { agentId: 'agent-1', event: {}, detailedStatus } });
+      try {
+        eventCallback!({ satelliteId: 'sat-1', type: 'structured:event', payload: { agentId: 'agent-1', event: {}, detailedStatus } });
 
-      // Structured events are throttled to 50ms
-      vi.advanceTimersByTime(50);
+        // Structured events are throttled to 50ms
+        vi.advanceTimersByTime(50);
 
-      expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', detailedStatus);
-      spy.mockRestore();
-      vi.useRealTimers();
+        expect(spy).toHaveBeenCalledWith('sat-1', 'agent-1', detailedStatus);
+      } finally {
+        cleanup();
+        spy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('rejects throttled host status when a satellite is removed/unpaired before flush (#5261)', () => {
+      useRemoteProjectStore.setState({ remoteAgentDetailedStatus: {} });
+      const spy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentStatus');
+      const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-removed', fingerprint: 'sat-removed', state: 'connected' };
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+      useAnnexClientStore.setState({ satellites: [connectedSat] });
+
+      let eventCallback: ((event: any) => void) | undefined;
+      let satellitesCallback: ((sats: SatelliteConnection[]) => void) | undefined;
+      mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { eventCallback = cb; return vi.fn(); });
+      mockAnnexClient.onSatellitesChanged.mockImplementationOnce((cb: any) => { satellitesCallback = cb; return vi.fn(); });
+
+      vi.useFakeTimers();
+      const cleanup = initAnnexClientListener();
+      try {
+        eventCallback!({
+          satelliteId: 'sat-removed',
+          type: 'hook:event',
+          payload: { agentId: 'agent-1', event: {}, detailedStatus: { state: 'working', message: 'Working', timestamp: 1000 } },
+        });
+        eventCallback!({
+          satelliteId: 'sat-removed',
+          type: 'hook:event',
+          payload: { agentId: 'agent-2', event: {}, detailedStatus: { state: 'needs_permission', message: 'Approve Bash', toolName: 'Bash', timestamp: 1001 } },
+        });
+        // Remove/unpair before the 50ms throttle flushes.
+        satellitesCallback!([]);
+        vi.advanceTimersByTime(50);
+
+        expect(spy).not.toHaveBeenCalled();
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus).toEqual({});
+      } finally {
+        cleanup();
+        spy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('rejects fresh status and permission hook events arriving after a satellite was removed/unpaired (#5261)', () => {
+      useRemoteProjectStore.setState({ remoteAgentDetailedStatus: {} });
+      const statusSpy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentStatus');
+      const notifySpy = vi.spyOn(useNotificationStore.getState(), 'checkAndNotify').mockImplementation(() => {});
+      const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-gone', fingerprint: 'sat-gone', state: 'connected' };
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+      useAnnexClientStore.setState({ satellites: [connectedSat] });
+
+      let eventCallback: ((event: any) => void) | undefined;
+      let satellitesCallback: ((sats: SatelliteConnection[]) => void) | undefined;
+      mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { eventCallback = cb; return vi.fn(); });
+      mockAnnexClient.onSatellitesChanged.mockImplementationOnce((cb: any) => { satellitesCallback = cb; return vi.fn(); });
+
+      vi.useFakeTimers();
+      const cleanup = initAnnexClientListener();
+      try {
+        satellitesCallback!([]);
+        eventCallback!({
+          satelliteId: 'sat-gone',
+          type: 'hook:event',
+          payload: { agentId: 'agent-1', event: { kind: 'permission_request', toolName: 'Bash' }, detailedStatus: { state: 'needs_permission', message: 'Approve Bash', toolName: 'Bash', timestamp: 2000 } },
+        });
+        eventCallback!({
+          satelliteId: 'sat-gone',
+          type: 'agent:status',
+          payload: { id: 'agent-2', agentId: 'agent-2', status: 'running', detailedStatus: { state: 'working', message: 'Working', timestamp: 2001 } },
+        });
+        eventCallback!({
+          satelliteId: 'sat-gone',
+          type: 'structured:event',
+          payload: { agentId: 'agent-3', event: { kind: 'permission_request', toolName: 'Edit' }, detailedStatus: { state: 'needs_permission', message: 'Approve Edit', toolName: 'Edit', timestamp: 2002 } },
+        });
+        vi.advanceTimersByTime(50);
+
+        expect(statusSpy).not.toHaveBeenCalled();
+        expect(notifySpy).not.toHaveBeenCalled();
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus).toEqual({});
+      } finally {
+        cleanup();
+        statusSpy.mockRestore();
+        notifySpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('rejects late spawned/status/woken/exit/completed mutations after host removal or disconnect and rejects absent-agent permission statuses (#5261)', () => {
+      for (const transition of ['removed', 'disconnected'] as const) {
+        useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {} });
+        const runSpy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentRunState');
+        const upsertSpy = vi.spyOn(useRemoteProjectStore.getState(), 'upsertRemoteAgent');
+        const statusSpy = vi.spyOn(useRemoteProjectStore.getState(), 'updateRemoteAgentStatus');
+        const connectedSat: SatelliteConnection = { ...SATELLITE, id: 'sat-late', fingerprint: 'sat-late', state: 'connected' };
+        mockAnnexClient.getSatellites.mockResolvedValueOnce([connectedSat]);
+        useAnnexClientStore.setState({ satellites: [connectedSat] });
+
+        let eventCallback: ((event: any) => void) | undefined;
+        let satellitesCallback: ((sats: SatelliteConnection[]) => void) | undefined;
+        mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { eventCallback = cb; return vi.fn(); });
+        mockAnnexClient.onSatellitesChanged.mockImplementationOnce((cb: any) => { satellitesCallback = cb; return vi.fn(); });
+
+        vi.useFakeTimers();
+        const cleanup = initAnnexClientListener();
+        try {
+          // Even while connected, an absent agent must never receive a needs_permission status.
+          eventCallback!({
+            satelliteId: 'sat-late',
+            type: 'hook:event',
+            payload: { agentId: 'absent-agent', event: {}, detailedStatus: { state: 'needs_permission', message: 'Ghost', toolName: 'Bash', timestamp: 1000 } },
+          });
+          vi.advanceTimersByTime(50);
+          expect(statusSpy).not.toHaveBeenCalled();
+
+          // Transition host to removed or disconnected.
+          satellitesCallback!(transition === 'removed' ? [] : [{ ...connectedSat, state: 'disconnected' }]);
+
+          eventCallback!({ satelliteId: 'sat-late', type: 'agent:spawned', payload: { id: 'ghost-spawn', projectId: 'p1', name: 'Ghost', kind: 'quick', status: 'running' } });
+          eventCallback!({ satelliteId: 'sat-late', type: 'agent:woken', payload: { agentId: 'agent-1' } });
+          eventCallback!({ satelliteId: 'sat-late', type: 'agent:status', payload: { agentId: 'agent-1', status: 'running', detailedStatus: { state: 'working', message: 'Late', timestamp: 1001 } } });
+          eventCallback!({ satelliteId: 'sat-late', type: 'pty:exit', payload: { agentId: 'agent-1', exitCode: 0 } });
+          eventCallback!({ satelliteId: 'sat-late', type: 'agent:completed', payload: { agentId: 'agent-1', exitCode: 0 } });
+          vi.advanceTimersByTime(50);
+
+          expect(upsertSpy).not.toHaveBeenCalled();
+          expect(runSpy).not.toHaveBeenCalled();
+          expect(statusSpy).not.toHaveBeenCalled();
+          expect(useRemoteProjectStore.getState().remoteAgents).toEqual({});
+          expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus).toEqual({});
+        } finally {
+          cleanup();
+          runSpy.mockRestore();
+          upsertSpy.mockRestore();
+          statusSpy.mockRestore();
+          vi.useRealTimers();
+        }
+      }
+    });
+
+    it('replays startup permissions/statuses against absent, sleeping, and running snapshots, preserves legitimate startup ordering, and clears status-only waits on settlement (#5261)', async () => {
+      const makeSnap = (agents: Array<{ id: string; status: 'running' | 'sleeping' }>, withStatusOnlyWait = false): SatelliteSnapshot => ({
+        protocolVersion: ANNEX_PROTOCOL_VERSION,
+        agentRunStateVersion: 1,
+        projects: [{ id: 'p1', name: 'Synthetic', path: '/synthetic' }],
+        agents: {
+          p1: agents.map((a) => ({ id: a.id, projectId: 'p1', name: a.id, kind: 'durable', color: '', status: a.status })),
+        },
+        quickAgents: {},
+        theme: {},
+        orchestrators: {},
+        pendingPermissions: [],
+        lastSeq: 1,
+        ...(withStatusOnlyWait && {
+          agentsMeta: {
+            'agent-status-only': {
+              executionMode: 'chat',
+              detailedStatus: { state: 'needs_permission', message: 'Status only wait', toolName: 'Bash', timestamp: 10 },
+            },
+          },
+        }),
+      });
+      const permPayload = (requestId: string, agentId: string) => ({
+        requestId, agentId, toolName: 'Bash', message: `Approve ${requestId}`, createdAt: 1000, timeoutMs: 60_000,
+      });
+
+      // 1. Replay against running, sleeping, and absent agents: only running target accepts permission & needs_permission status.
+      useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {} });
+      usePendingPermissionStore.setState({ byRequestId: {} });
+      useAnnexClientStore.setState({ satellites: [] });
+      let resolve1!: (sats: SatelliteConnection[]) => void;
+      mockAnnexClient.getSatellites.mockReturnValueOnce(new Promise<SatelliteConnection[]>((r) => { resolve1 = r; }));
+      let cb1: ((event: any) => void) | undefined;
+      mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { cb1 = cb; return vi.fn(); });
+      vi.useFakeTimers();
+      const cleanup1 = initAnnexClientListener();
+      try {
+        for (const target of ['agent-running', 'agent-sleeping', 'agent-absent']) {
+          cb1!({ satelliteId: 'sat-replay', type: 'permission:request', payload: permPayload(`req-${target}`, target) });
+          cb1!({ satelliteId: 'sat-replay', type: 'hook:event', payload: { agentId: target, event: {}, detailedStatus: { state: 'needs_permission', message: `Wait ${target}`, toolName: 'Bash', timestamp: 3000 } } });
+        }
+        vi.advanceTimersByTime(50);
+        expect(usePendingPermissionStore.getState().byRequestId).toEqual({});
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus).toEqual({});
+
+        resolve1([{
+          ...SATELLITE, id: 'sat-replay', fingerprint: 'sat-replay', state: 'connected',
+          snapshot: makeSnap([{ id: 'agent-running', status: 'running' }, { id: 'agent-sleeping', status: 'sleeping' }]),
+        }]);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(Object.keys(usePendingPermissionStore.getState().byRequestId)).toEqual([namespacedAgentId('sat-replay', 'req-agent-running')]);
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-replay', 'agent-running')])
+          .toMatchObject({ state: 'needs_permission', message: 'Wait agent-running' });
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-replay', 'agent-sleeping')]).toBeUndefined();
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-replay', 'agent-absent')]).toBeUndefined();
+      } finally {
+        cleanup1();
+        vi.useRealTimers();
+      }
+
+      // 2. Legitimate startup ordering: agent:woken -> permission:request + needs_permission against a sleeping snapshot succeeds,
+      // and permission:response (even without agentId for the last status-only wait) clears status-only needs_permission.
+      useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {} });
+      usePendingPermissionStore.setState({ byRequestId: {} });
+      useAnnexClientStore.setState({ satellites: [] });
+      let resolve2!: (sats: SatelliteConnection[]) => void;
+      mockAnnexClient.getSatellites.mockReturnValueOnce(new Promise<SatelliteConnection[]>((r) => { resolve2 = r; }));
+      let cb2: ((event: any) => void) | undefined;
+      mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { cb2 = cb; return vi.fn(); });
+      vi.useFakeTimers();
+      const cleanup2 = initAnnexClientListener();
+      try {
+        cb2!({ satelliteId: 'sat-order', type: 'agent:woken', payload: { agentId: 'agent-woke' } });
+        cb2!({ satelliteId: 'sat-order', type: 'permission:request', payload: permPayload('req-woke', 'agent-woke') });
+        cb2!({ satelliteId: 'sat-order', type: 'hook:event', payload: { agentId: 'agent-woke', event: {}, detailedStatus: { state: 'needs_permission', message: 'Woken wait', toolName: 'Bash', timestamp: 3100 } } });
+        cb2!({ satelliteId: 'sat-order', type: 'permission:response', payload: { requestId: 'req-status-only', agentId: 'agent-status-only' } });
+
+        resolve2([{
+          ...SATELLITE, id: 'sat-order', fingerprint: 'sat-order', state: 'connected',
+          snapshot: makeSnap([{ id: 'agent-woke', status: 'sleeping' }, { id: 'agent-status-only', status: 'running' }], true),
+        }]);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('sat-order', 'agent-woke')].status).toBe('running');
+        expect(usePendingPermissionStore.getState().byRequestId[namespacedAgentId('sat-order', 'req-woke')]).toBeDefined();
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-woke')])
+          .toMatchObject({ state: 'needs_permission', message: 'Woken wait' });
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-status-only')]).toBeUndefined();
+
+        // Settle req-woke -> clears both byRequestId and detailedStatus.
+        cb2!({ satelliteId: 'sat-order', type: 'permission:response', payload: { requestId: 'req-woke' } });
+        expect(usePendingPermissionStore.getState().byRequestId).toEqual({});
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-woke')]).toBeUndefined();
+
+        // Duplicate settlement for A (unmatched requestId without agentId) must NOT guess-clear B's status-only wait.
+        useRemoteProjectStore.getState().updateRemoteAgentStatus('sat-order', 'agent-status-only', { state: 'needs_permission', message: 'B waiting', toolName: 'Bash', timestamp: 3200 });
+        cb2!({ satelliteId: 'sat-order', type: 'permission:response', payload: { requestId: 'req-woke' } });
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-status-only')])
+          .toMatchObject({ state: 'needs_permission', message: 'B waiting' });
+
+        // Authoritative snapshot from the connected host reconciles ambiguous legacy status-only state.
+        useRemoteProjectStore.getState().updateRemoteAgentStatus('sat-order', 'agent-woke', { state: 'needs_permission', message: 'Ambiguous legacy A', toolName: 'Bash', timestamp: 3250 });
+        cb2!({
+          satelliteId: 'sat-order',
+          type: 'snapshot',
+          payload: makeSnap([{ id: 'agent-woke', status: 'running' }, { id: 'agent-status-only', status: 'running' }], true),
+        });
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-woke')]).toBeUndefined();
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-status-only')])
+          .toMatchObject({ state: 'needs_permission', message: 'Status only wait' });
+      } finally {
+        cleanup2();
+        vi.useRealTimers();
+      }
+
+      // 3. Startup agent:status sleeping/error matches live semantics: clears pending permissions and stale detailedStatus.
+      for (const stoppedStatus of ['sleeping', 'error'] as const) {
+        useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {} });
+        usePendingPermissionStore.setState({ byRequestId: {} });
+        useAnnexClientStore.setState({ satellites: [] });
+        let resolveStop!: (sats: SatelliteConnection[]) => void;
+        mockAnnexClient.getSatellites.mockReturnValueOnce(new Promise<SatelliteConnection[]>((r) => { resolveStop = r; }));
+        let cbStop: ((event: any) => void) | undefined;
+        mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { cbStop = cb; return vi.fn(); });
+        vi.useFakeTimers();
+        const cleanupStop = initAnnexClientListener();
+        try {
+          cbStop!({ satelliteId: 'sat-stop', type: 'permission:request', payload: permPayload('req-stop', 'agent-stop') });
+          cbStop!({ satelliteId: 'sat-stop', type: 'hook:event', payload: { agentId: 'agent-stop', event: {}, detailedStatus: { state: 'needs_permission', message: 'Pending', toolName: 'Bash', timestamp: 3300 } } });
+          cbStop!({ satelliteId: 'sat-stop', type: 'agent:status', payload: { agentId: 'agent-stop', status: stoppedStatus, detailedStatus: { state: 'working', message: 'Stale detail', timestamp: 3301 } } });
+
+          resolveStop([{
+            ...SATELLITE, id: 'sat-stop', fingerprint: 'sat-stop', state: 'connected',
+            snapshot: {
+              ...makeSnap([{ id: 'agent-stop', status: 'running' }]),
+              pendingPermissions: [permPayload('req-snap', 'agent-stop')],
+              agentsMeta: { 'agent-stop': { executionMode: 'chat', detailedStatus: { state: 'needs_permission', message: 'Snap wait', toolName: 'Bash', timestamp: 5 } } },
+            },
+          }]);
+          await Promise.resolve();
+          await Promise.resolve();
+
+          expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('sat-stop', 'agent-stop')].status).toBe(stoppedStatus);
+          expect(usePendingPermissionStore.getState().byRequestId).toEqual({});
+          expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-stop', 'agent-stop')]).toBeUndefined();
+        } finally {
+          cleanupStop();
+          vi.useRealTimers();
+        }
+      }
+    });
+
+    it('holds startup status before initial getSatellites resolves and replays permission status only onto live connected running hosts (#5261)', async () => {
+      useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {} });
+      const makeSnap = (): SatelliteSnapshot => ({
+        protocolVersion: ANNEX_PROTOCOL_VERSION,
+        agentRunStateVersion: 1,
+        projects: [{ id: 'p1', name: 'Synthetic', path: '/synthetic' }],
+        agents: {
+          p1: [
+            { id: 'agent-running', projectId: 'p1', name: 'Running', kind: 'durable', color: '', status: 'running' },
+            { id: 'agent-sleeping', projectId: 'p1', name: 'Sleeping', kind: 'durable', color: '', status: 'sleeping' },
+          ],
+        },
+        quickAgents: {},
+        theme: {},
+        orchestrators: {},
+        pendingPermissions: [],
+        lastSeq: 1,
+      });
+
+      // 1. Connected host returned by initial getSatellites replays running status & drops needs_permission for sleeping agent.
+      let resolveConnected!: (sats: SatelliteConnection[]) => void;
+      mockAnnexClient.getSatellites.mockReturnValueOnce(new Promise<SatelliteConnection[]>((r) => { resolveConnected = r; }));
+      let eventCb1: ((event: any) => void) | undefined;
+      mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { eventCb1 = cb; return vi.fn(); });
+
+      vi.useFakeTimers();
+      const cleanup1 = initAnnexClientListener();
+      try {
+        eventCb1!({
+          satelliteId: 'sat-startup',
+          type: 'hook:event',
+          payload: { agentId: 'agent-running', event: {}, detailedStatus: { state: 'needs_permission', message: 'Approve Bash', toolName: 'Bash', timestamp: 3000 } },
+        });
+        eventCb1!({
+          satelliteId: 'sat-startup',
+          type: 'hook:event',
+          payload: { agentId: 'agent-sleeping', event: {}, detailedStatus: { state: 'needs_permission', message: 'Stale Bash', toolName: 'Bash', timestamp: 3001 } },
+        });
+        // Before getSatellites resolves, throttled flush must not apply unattested status.
+        vi.advanceTimersByTime(50);
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus).toEqual({});
+
+        resolveConnected([{ ...SATELLITE, id: 'sat-startup', fingerprint: 'sat-startup', state: 'connected', snapshot: makeSnap() }]);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-startup', 'agent-running')])
+          .toMatchObject({ state: 'needs_permission', message: 'Approve Bash', toolName: 'Bash' });
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-startup', 'agent-sleeping')])
+          .toBeUndefined();
+      } finally {
+        cleanup1();
+        vi.useRealTimers();
+      }
+
+      // 2. Startup resolving to a disconnected or removed/unpaired host drops buffered status and permission status.
+      for (const outcome of [[{ ...SATELLITE, id: 'sat-unpaired', fingerprint: 'sat-unpaired', state: 'disconnected' as const, snapshot: makeSnap() }], []] as SatelliteConnection[][]) {
+        useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {} });
+        useAnnexClientStore.setState({ satellites: [] });
+        let resolveDropped!: (sats: SatelliteConnection[]) => void;
+        mockAnnexClient.getSatellites.mockReturnValueOnce(new Promise<SatelliteConnection[]>((r) => { resolveDropped = r; }));
+        let eventCb2: ((event: any) => void) | undefined;
+        mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { eventCb2 = cb; return vi.fn(); });
+
+        vi.useFakeTimers();
+        const cleanup2 = initAnnexClientListener();
+        try {
+          eventCb2!({
+            satelliteId: 'sat-unpaired',
+            type: 'hook:event',
+            payload: { agentId: 'agent-running', event: {}, detailedStatus: { state: 'needs_permission', message: 'Ghost Bash', toolName: 'Bash', timestamp: 4000 } },
+          });
+          vi.advanceTimersByTime(50);
+          expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus).toEqual({});
+
+          resolveDropped(outcome);
+          await Promise.resolve();
+          await Promise.resolve();
+
+          expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus).toEqual({});
+          expect(usePendingPermissionStore.getState().byRequestId).toEqual({});
+        } finally {
+          cleanup2();
+          vi.useRealTimers();
+        }
+      }
     });
   });
 
@@ -768,6 +1206,150 @@ describe('annexClientStore', () => {
     callback!({ satelliteId: 'sat-1', type, payload: { message: 'Host refused mutation' } });
     expect(useToastStore.getState().toasts.some(t => t.message.includes('Host refused mutation'))).toBe(true);
     cleanup();
+  });
+
+  describe('a remote computer refusing a terminal size (#4409)', () => {
+    let receive: (event: { satelliteId: string; type: string; payload: unknown }) => void;
+    let changed: (satellites: SatelliteConnection[]) => void;
+    let off: () => void;
+    let toast: ReturnType<typeof vi.spyOn>;
+    const sat = SATELLITE.id;
+    const refused = (extra: Record<string, unknown> = {}) => ({ message: 'invalid_size', op: 'pty:resize', ...extra });
+    const notices = () => toast.mock.calls.filter(([message]) => message === REMOTE_SIZE_REFUSED_MESSAGE).length;
+    const failures = () => toast.mock.calls.filter(([message]) => String(message).startsWith('Remote action failed')).map(([message]) => message);
+
+    beforeEach(() => {
+      _resetSizeRefusalsForTests();
+      mockAnnexClient.onSatelliteEvent.mockImplementationOnce((listener) => { receive = listener; return vi.fn(); });
+      mockAnnexClient.onSatellitesChanged.mockImplementationOnce((listener) => { changed = listener; return vi.fn(); });
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([SATELLITE]);
+      useAnnexClientStore.setState({ satellites: [SATELLITE] });
+      toast = vi.spyOn(useToastStore.getState(), 'addToast');
+      off = initAnnexClientListener();
+    });
+    afterEach(() => { off(); toast.mockRestore(); _resetSizeRefusalsForTests(); });
+
+    it('shows the neutral notice once per terminal, and asks for nothing again', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      expect(notices()).toBe(1);
+      expect(toast).toHaveBeenCalledWith(REMOTE_SIZE_REFUSED_MESSAGE, 'error');
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a2' }) });
+      expect(notices()).toBe(2);
+      expect(failures()).toEqual([]);
+      // No retry, and no other size is tried.
+      expect(mockAnnexClient.ptyResize).not.toHaveBeenCalled();
+      // The notice says only that it was refused.
+      expect(REMOTE_SIZE_REFUSED_MESSAGE).toBe('The remote computer refused this terminal size.');
+    });
+
+    it('takes the refusal from either error route and from a code field', () => {
+      receive({ satelliteId: sat, type: 'canvas:mutation:error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'error', payload: { code: 'invalid_size', message: 'Size refused', op: 'pty:resize', agentId: 'a2' } });
+      expect(notices()).toBe(2);
+      expect(failures()).toEqual([]);
+    });
+
+    it('keeps one notice per host for a refusal naming no terminal, apart from named ones', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: '' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'x'.repeat(257) }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 7 }) });
+      expect(notices()).toBe(1);
+      // A named terminal still gets its own, and a refusal naming none can't hide it.
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'undefined' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      expect(notices()).toBe(3);
+      receive({ satelliteId: 'other-host', type: 'error', payload: refused() });
+      expect(notices()).toBe(4);
+    });
+
+    it('leaves every other failure as it was', () => {
+      receive({ satelliteId: sat, type: 'error', payload: { message: 'invalid_size' } });
+      receive({ satelliteId: sat, type: 'error', payload: { message: 'session_not_found', op: 'pty:resize', agentId: 'a1' } });
+      receive({ satelliteId: sat, type: 'error', payload: { message: 'invalid_size', op: 'pty:input', agentId: 'a1' } });
+      receive({ satelliteId: sat, type: 'canvas:mutation:error', payload: { message: 'Host refused mutation' } });
+      receive({ satelliteId: sat, type: 'error', payload: { code: 'busy', message: 'invalid_size', op: 'pty:resize', agentId: 'a1' } });
+      expect(notices()).toBe(0);
+      expect(failures()).toEqual([
+        'Remote action failed: invalid_size', 'Remote action failed: session_not_found', 'Remote action failed: invalid_size',
+        'Remote action failed: Host refused mutation', 'Remote action failed: invalid_size',
+      ]);
+    });
+
+    it('shows a notice again once the host disconnected', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      changed([{ ...SATELLITE, state: 'disconnected' }]);
+      changed([SATELLITE]);
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      expect(notices()).toBe(4);
+    });
+
+    it('forgets a terminal that left the host\'s snapshot, and only that one', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'gone' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'kept' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      receive({ satelliteId: sat, type: 'snapshot', payload: {
+        protocolVersion: ANNEX_PROTOCOL_VERSION, agentRunStateVersion: 1,
+        projects: [{ id: 'p1', name: 'Synthetic', path: '/synthetic' }],
+        agents: { p1: [{ id: 'kept', projectId: 'p1', name: 'kept', kind: 'durable', color: '', status: 'running' }] },
+        quickAgents: {}, theme: {}, orchestrators: {}, pendingPermissions: [], lastSeq: 1,
+      } });
+      expect(notices()).toBe(3);
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'gone' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'kept' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      expect(notices()).toBe(4);
+    });
+
+    const shells = ['canvas-widget-terminal:w1', 'plugin:terminal:shell-1'];
+    const refuseShells = () => { for (const id of shells) receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: id }) }); };
+
+    it('keeps a shell\'s notice across snapshots, which never list shells', () => {
+      refuseShells();
+      receive({ satelliteId: sat, type: 'snapshot', payload: {
+        protocolVersion: ANNEX_PROTOCOL_VERSION, agentRunStateVersion: 1,
+        projects: [{ id: 'p1', name: 'Synthetic', path: '/synthetic' }],
+        agents: { p1: [] }, quickAgents: {}, theme: {}, orchestrators: {}, pendingPermissions: [], lastSeq: 1,
+      } });
+      refuseShells();
+      expect(notices()).toBe(2);
+      changed([{ ...SATELLITE, state: 'disconnected' }]);
+      changed([SATELLITE]);
+      refuseShells();
+      expect(notices()).toBe(4);
+    });
+
+    it.each([
+      ['pty:exit', 'agentId'],
+      ['pty:close:ack', 'sessionId'],
+    ])('shows a shell\'s notice again after its %s, and only that shell\'s', (type, field) => {
+      refuseShells();
+      receive({ satelliteId: 'other-host', type, payload: { [field]: shells[1] } });
+      receive({ satelliteId: sat, type, payload: { [field]: shells[0] } });
+      refuseShells();
+      expect(notices()).toBe(3);
+    });
+
+    it('keeps an agent\'s notice when its process exits', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'pty:exit', payload: { agentId: 'a1', exitCode: 0 } });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      expect(notices()).toBe(1);
+    });
+
+    it('holds at most 256 shown refusals, oldest first', () => {
+      for (let i = 0; i < 300; i++) receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: `a${i}` }) });
+      expect(notices()).toBe(300);
+      // The newest are still held; the oldest can show again.
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a299' }) });
+      expect(notices()).toBe(300);
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a0' }) });
+      expect(notices()).toBe(301);
+      expect(_resetSizeRefusalsForTests()).toBe(256);
+    });
   });
 
   describe('sendAgentWake', () => {

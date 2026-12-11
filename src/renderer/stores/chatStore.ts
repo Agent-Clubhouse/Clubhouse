@@ -19,10 +19,11 @@ import { readProviderSkills, type ChatProviderSkills } from '../../shared/chat/p
 import { useMemo } from 'react';
 import { localizeRemoteEvent, readRemoteTranscript, remoteChat, remoteChatTarget, type RemoteChatMeta } from './remoteChatBackend';
 import { satellitePrefix } from './remoteProjectStore';
+import { CHAT_TRANSCRIPT_TAIL } from './chatTranscriptTail';
 import { onRemoteChatEvent, onSatelliteSnapshot, useAnnexClientStore } from './annexClientStore';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
-import { COMPACTION_SETTLED, COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES, coalesceUpdateContent, parseRoutedText } from '../../shared/chat';
+import { COMPACTION_SETTLED, COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES, coalesceUpdateContent, isFencedAfterDeliveryUnknown, normalizeQueueTransition, parseRoutedText } from '../../shared/chat';
 import { VOICE_CALL_CARD_CODE } from '../../shared/chat/events';
 import type {
   AvailableCommand,
@@ -78,10 +79,13 @@ export interface UserMessageItem extends ChatItemBase {
   routed?: RoutedMessagePart[];
   /**
    * Left a queue without word that it got through: `sending` while the runtime
-   * sends it, `not_delivered` once the send failed or the session ended first.
-   * Absent for every other message.
+   * sends it, `not_delivered` once the send failed or the session ended first,
+   * `delivery_unknown` when the runtime can't tell whether it reached the agent
+   * (terminal: no later status changes it, #5187). Absent for every other message.
    */
-  sendState?: 'sending' | 'not_delivered';
+  sendState?: 'sending' | 'not_delivered' | 'delivery_unknown';
+  /** `false` while a `delivery_unknown` has no saved record (the runtime's save failed, timed out or is still running). */
+  sendDurable?: false;
 }
 
 export interface AgentMessageItem extends ChatItemBase {
@@ -599,9 +603,9 @@ function usageSnapshot(data: { tokens?: TokenUsage; usage?: TokenUsage; costUsd?
   return snap;
 }
 
-/** An item of turn `itemTurn` ends with turn `ended` (either unknown counts as the same turn). */
-function endsWithTurn(itemTurn: string | undefined, ended: string | undefined): boolean {
-  return itemTurn === undefined || ended === undefined || itemTurn === ended;
+/** A prompt explicitly owned by `itemTurn` retires when that exact turn ends (#5261). */
+function retiredByTurn(itemTurn: string | undefined, ended: string | undefined): boolean {
+  return itemTurn !== undefined && ended !== undefined && itemTurn === ended;
 }
 
 /**
@@ -635,7 +639,7 @@ function stopStreaming(items: ChatItem[], turnId: string | undefined): ChatItem[
     && (turnId === undefined || item.turnId === undefined || item.turnId === turnId) ? { ...item, streaming: false } : item));
 }
 
-function queuedToItem(q: QueuedMessage, event: Pick<ChatEvent, 'ts' | 'turnId'>, sendState?: UserMessageItem['sendState']): UserMessageItem {
+function queuedToItem(q: QueuedMessage, event: Pick<ChatEvent, 'ts' | 'turnId'>, sendState?: UserMessageItem['sendState'], sendDurable?: false): UserMessageItem {
   const item: UserMessageItem = {
     id: `user:${q.sessionId}:${q.messageId}`,
     sessionId: q.sessionId,
@@ -649,6 +653,7 @@ function queuedToItem(q: QueuedMessage, event: Pick<ChatEvent, 'ts' | 'turnId'>,
     delivery: 'queued',
     ...(q.routed && { routed: q.routed }),
     ...(sendState && { sendState }),
+    ...(sendState === 'delivery_unknown' && sendDurable === false && { sendDurable }),
   };
   if (event.turnId) item.turnId = event.turnId;
   return item;
@@ -798,6 +803,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         runs: withLastRun(state.runs, { endedAt: event.ts }),
         items: expireQuestions(stopStreaming(state.items, undefined), (q) => q.sessionId === sid),
         pendingQuestions: [],
+        pendingPermissions: [],
       };
 
     case 'turn_started': {
@@ -833,14 +839,23 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
       if (tokens !== undefined) end.usage = tokens;
       if (costUsd !== undefined) end.costUsd = costUsd;
       if (turnUsage?.costIsEstimate !== undefined) end.costIsEstimate = turnUsage.costIsEstimate;
+      // Only retire permissions and questions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
+      const pendingPermissions = state.pendingPermissions.filter((p) => !retiredByTurn(p.turnId, event.turnId));
+      const pendingQuestions = state.pendingQuestions.filter((q) => !retiredByTurn(q.turnId, event.turnId));
+      const nextState: ChatSessionState = pendingPermissions.length > 0
+        ? 'waiting_permission'
+        : pendingQuestions.length > 0
+          ? 'waiting_input'
+          : d.stopReason === 'error' ? 'error' : 'idle';
       return {
         ...state,
         turnId: null,
         turnStartedAt: null,
-        state: d.stopReason === 'error' ? 'error' : 'idle',
-        // A question still open when its turn ends will never be answered.
-        items: appendItems(expireQuestions(stopStreaming(state.items, event.turnId), (q) => q.sessionId === sid && endsWithTurn(q.turnId, event.turnId)), end),
-        pendingQuestions: state.pendingQuestions.filter((q) => !endsWithTurn(q.turnId, event.turnId)),
+        state: nextState,
+        // A question explicitly owned by the ended turn will never be answered.
+        items: appendItems(expireQuestions(stopStreaming(state.items, event.turnId), (q) => q.sessionId === sid && retiredByTurn(q.turnId, event.turnId)), end),
+        pendingPermissions,
+        pendingQuestions,
         usage: {
           ...state.usage,
           ...(hasUsage && { turn: usageSnapshot(d) }),
@@ -894,23 +909,44 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
     }
 
     case 'queue_state': {
-      const { queuedMessageIds, transition: { messageIds, status } } = event.data;
+      const { queuedMessageIds } = event.data;
+      // An older peer's form of a terminal unknown (`failed` + reason) folds as the unknown it is (#5187).
+      const { messageIds, status, durable } = normalizeQueueTransition(event.data.transition);
       const named = new Set([...queuedMessageIds, ...messageIds]);
       const transitioned = new Set(messageIds);
+      // Fence: a message already `delivery_unknown` never goes back to sending, delivered or failed.
+      // Only another unknown gets through, and it can only make a non-durable one durable (below).
+      if (isFencedAfterDeliveryUnknown(status)) {
+        someLiveItem(state.items, (i) => {
+          if (i.kind === 'user_message' && i.sendState === 'delivery_unknown') transitioned.delete(i.messageId);
+          return false;
+        });
+      }
       const queued = state.queued.map((q) => (named.has(q.messageId) ? { ...q, runtimeOwned: true } : q));
       if (status === 'queued') return { ...state, queued };
       const remaining = queued.filter((q) => !transitioned.has(q.messageId));
       if (status === 'removed') return { ...state, queued: remaining };
-      const sendState = status === 'delivered' ? undefined : status === 'failed' ? 'not_delivered' : 'sending';
+      if (transitioned.size === 0) return { ...state, queued };
+      const sendState = status === 'delivered' ? undefined
+        : status === 'failed' ? 'not_delivered'
+          : status === 'delivery_unknown' ? 'delivery_unknown' : 'sending';
       // The row normally left at `dispatching`: a later status only updates it.
       const items = mapLiveItems(state.items, (i): ChatItem => {
         if (i.kind !== 'user_message' || !i.sendState || !transitioned.has(i.messageId)) return i;
+        if (i.sendState === 'delivery_unknown') {
+          // Already unknown: a durable record replaces a missing one, never the reverse.
+          if (i.sendDurable !== false || durable === false) return i;
+          const saved: UserMessageItem = { ...i };
+          delete saved.sendDurable;
+          return saved;
+        }
         const updated: UserMessageItem = { ...i };
+        if (sendState === 'delivery_unknown' && durable === false) updated.sendDurable = false;
         if (sendState) updated.sendState = sendState;
         else delete updated.sendState;
         return updated;
       });
-      const left = queued.filter((q) => transitioned.has(q.messageId)).map((q) => queuedToItem(q, event, sendState));
+      const left = queued.filter((q) => transitioned.has(q.messageId)).map((q) => queuedToItem(q, event, sendState, durable));
       return { ...state, queued: remaining, items: left.length ? appendItems(items, ...left) : items };
     }
 
@@ -1234,6 +1270,26 @@ interface ChatStoreState {
  */
 const pendingLive = new Map<string, ChatEvent[]>();
 
+/**
+ * The tail each agent's last transcript read asked for (undefined: the whole
+ * session, as "Show earlier" asks). A resumed session reloads with it (#5366).
+ */
+const lastLoadTail = new Map<string, number | undefined>();
+
+/**
+ * How much a resumed session reloads (#5366). The whole session could be
+ * hundreds of thousands of events (a long-lived orchestrator's runs to 300 MB),
+ * and reading, cloning over IPC and folding all of it held the renderer's
+ * main thread for about 10 s. So it reloads what this window last read: the
+ * view's tail, or everything only when the user asked for everything. An
+ * agent no view has read gets a view's tail. A remote read is paged by its
+ * host already, so it keeps its own limit.
+ */
+export function resumeReloadTail(agentId: string): number | undefined {
+  if (remoteChatTarget(agentId)) return undefined;
+  return lastLoadTail.has(agentId) ? lastLoadTail.get(agentId) : CHAT_TRANSCRIPT_TAIL;
+}
+
 /** Requested remote chats, including failed reads; snapshots invalidate in-flight reads. */
 const remoteTranscriptRevisions = new Map<string, number>();
 
@@ -1446,6 +1502,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     loadTranscript: async (agentId, tail) => {
       if (get().loading[agentId]) return;
+      lastLoadTail.set(agentId, tail);
       const pending: ChatEvent[] = [];
       pendingLive.set(agentId, pending);
       set((s) => ({ loading: { ...s.loading, [agentId]: true } }));
@@ -1576,13 +1633,14 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           loaded: { ...s.loaded, [event.agentId]: !released && event.seq === 1 },
         } : {}),
       }));
-      if (changedSession && event.type === 'session_started' && event.data.resumed) void get().loadTranscript(event.agentId);
+      if (changedSession && event.type === 'session_started' && event.data.resumed) void get().loadTranscript(event.agentId, resumeReloadTail(event.agentId));
     },
 
     reset: (agentId) => {
       remoteTranscriptRevisions.delete(agentId);
       pendingLive.delete(agentId);
       liveEventCounts.delete(agentId);
+      lastLoadTail.delete(agentId);
       recentlyViewed = recentlyViewed.filter((id) => id !== agentId);
       set((s) => {
         const agents = { ...s.agents };
@@ -1650,6 +1708,17 @@ export function useChatStatuses(): Record<string, { state: ChatSessionState | nu
   const states = useChatStore(useShallow((s) => mapAgents(liveAgents(s), (a) => a.state)));
   const turns = useChatStore(useShallow((s) => mapAgents(liveAgents(s), (a) => a.turnStartedAt)));
   return useMemo(() => mapAgents(states, (state, id) => ({ state, turnStartedAt: turns[id] ?? null })), [states, turns]);
+}
+
+/** Pending chat permissions for each live chat agent (empty entries omitted), selector-safe across streamed chunks (#5261). */
+export function useLiveChatPendingPermissions(): Record<string, PendingPermission[]> {
+  return useChatStore(useShallow((s) => {
+    const out: Record<string, PendingPermission[]> = {};
+    for (const [id, a] of Object.entries(s.agents)) {
+      if (s.live[id] === true && a.pendingPermissions.length > 0) out[id] = a.pendingPermissions;
+    }
+    return out;
+  }));
 }
 
 /** The chat view state of agents a chat runtime runs now (ChatStoreState.live). */

@@ -37,6 +37,7 @@ vi.mock('../services/agent-config', () => ({
   removeAgentIcon: vi.fn(),
   getDurableConfig: vi.fn(() => ({ id: 'agent-1', model: 'default' })),
   updateDurableConfig: vi.fn(),
+  updateDurableConfigResult: vi.fn(async () => ({ ok: true, persistence: 'cached' })),
   reorderDurable: vi.fn(),
   getWorktreeStatus: vi.fn(() => ({ clean: true, branch: 'main' })),
   deleteCommitAndPush: vi.fn(() => ({ ok: true })),
@@ -427,6 +428,46 @@ describe('agent-handlers', () => {
     const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
     await handler({}, '/project', 'agent-1', { model: 'opus' });
     expect(agentConfig.updateDurableConfig).toHaveBeenCalledWith('/project', 'agent-1', { model: 'opus' });
+  });
+
+  describe('typed UPDATE_DURABLE_CONFIG results (#5335)', () => {
+    it('keeps the plain save as it was: resolves with nothing, rejects its failures', async () => {
+      const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
+      vi.mocked(agentConfig.updateDurableConfig).mockResolvedValueOnce(undefined);
+      expect(await handler({}, '/project', 'agent-1', { access: 'auto' })).toBeUndefined();
+      vi.mocked(agentConfig.updateDurableConfig).mockRejectedValueOnce(new Error('synthetic disk full'));
+      await expect(handler({}, '/project', 'agent-1', { access: 'auto' })).rejects.toThrow('synthetic disk full');
+      expect(agentConfig.updateDurableConfigResult).not.toHaveBeenCalled();
+    });
+
+    it('returns the write path\'s typed result when asked', async () => {
+      const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
+      const failure = { ok: false, kind: 'operational', cause: 'lock', code: 'EBUSY', stage: 'flush', message: 'busy' };
+      vi.mocked(agentConfig.updateDurableConfigResult).mockResolvedValueOnce(failure as never);
+      expect(await handler({}, '/project', 'agent-1', { access: 'auto' }, true)).toEqual(failure);
+      expect(agentConfig.updateDurableConfigResult).toHaveBeenCalledWith('/project', 'agent-1', { access: 'auto' });
+      expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled();
+    });
+
+    it('says unknown for a remote save and leaves a remote failure unclassified', async () => {
+      const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
+      const target = ['remote||aa:bb||proj-1', 'remote||aa:bb||agent-1'] as const;
+      expect(await handler({}, ...target, { effort: 'high' }, true)).toEqual({ ok: true, persistence: 'unknown' });
+      expect(await handler({}, ...target, { effort: 'high' })).toBeUndefined();
+      remoteDurable.update.mockRejectedValueOnce(new Error('host offline'));
+      expect(await handler({}, ...target, { effort: 'high' }, true)).toEqual({ ok: false, kind: 'unclassified', message: 'host offline' });
+      remoteDurable.update.mockRejectedValueOnce(new Error('host offline'));
+      await expect(handler({}, ...target, { effort: 'high' })).rejects.toThrow('host offline');
+      expect(await handler({}, '/local-project', 'remote||aa:bb||agent-1', { effort: 'low' }, true)).toEqual({ ok: false, kind: 'unclassified', message: 'Invalid remote agent' });
+      expect(agentConfig.updateDurableConfigResult).not.toHaveBeenCalled();
+    });
+
+    it('refuses a non-boolean typed flag before saving', async () => {
+      const handler = handlers.get(IPC.AGENT.UPDATE_DURABLE_CONFIG)!;
+      await expect(Promise.resolve().then(() => handler({}, '/project', 'agent-1', { model: 'opus' }, 'yes'))).rejects.toThrow('arg4 must be a boolean');
+      expect(agentConfig.updateDurableConfig).not.toHaveBeenCalled();
+      expect(agentConfig.updateDurableConfigResult).not.toHaveBeenCalled();
+    });
   });
 
   it('forwards remote GET_DURABLE_CONFIG and UPDATE_DURABLE_CONFIG to the paired host and refuses malformed remote targets (#4667)', async () => {
@@ -918,6 +959,14 @@ describe('agent-handlers', () => {
     const handler = handlers.get(IPC.AGENT.KILL_AGENT)!;
     await handler({}, 'a1', '/project', true);
     expect(agentSystem.killAgent).toHaveBeenCalledWith('a1', '/project', undefined, 'user', { waitForExit: true });
+  });
+
+  it('KILL_AGENT passes the quick auto-exit through, and only when set', async () => {
+    const handler = handlers.get(IPC.AGENT.KILL_AGENT)!;
+    await handler({}, 'q1', '/project', undefined, true);
+    expect(agentSystem.killAgent).toHaveBeenLastCalledWith('q1', '/project', undefined, 'user', { waitForExit: undefined, quickAutoExit: true });
+    await handler({}, 'q1', '/project', undefined, false);
+    expect(vi.mocked(agentSystem.killAgent).mock.lastCall![4]).not.toHaveProperty('quickAutoExit');
   });
 
   it('READ_QUICK_SUMMARY delegates to readQuickSummary', async () => {

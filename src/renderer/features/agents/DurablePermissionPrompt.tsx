@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePendingPermissionStore, selectPendingForAgent } from '../../stores/pendingPermissionStore';
 import type { PendingPermissionInfo, PermissionResolveRejection } from '../../../shared/permission-types';
 import { useRemoteComputerName } from './useRemoteComputerName';
-import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
+import { isRemoteAgentId } from '../../stores/remoteProjectStore';
+import { permissionContentVersion, permissionLogicalId, revalidatePermissionAtClick, useRemotePermissionReview } from './queuePermissionReview';
 
 /** Human-readable explanation for a refused decision. */
 export function explainRejection(reason: PermissionResolveRejection): string {
@@ -53,35 +54,53 @@ interface Props {
 export function DurablePermissionPrompt({ agentId }: Props) {
   const computerName = useRemoteComputerName(agentId);
   const byRequestId = usePendingPermissionStore((s) => s.byRequestId);
+  const selectedTarget = usePendingPermissionStore((s) => s.selectedTarget);
+  const appliedTargetNonce = useRef<number | null>(null);
+  const selectionAgent = useRef(agentId);
   const resolve = usePendingPermissionStore((s) => s.resolve);
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState<{ requestId: string; input: Record<string, unknown>; digest: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const inFlightRef = useRef<Set<string>>(new Set());
 
   const pending = useMemo(
     () => selectPendingForAgent({ byRequestId }, agentId),
     [byRequestId, agentId],
   );
-  const permission = pending[0];
-
-  const needsFullReview = isRemoteAgentId(agentId) && !!permission?.toolInputTruncated;
   useEffect(() => {
-    setReview(null);
-    setExpanded(false);
-    if (!permission || !needsFullReview) return;
-    const target = parseNamespacedId(agentId), request = parseNamespacedId(permission.requestId);
-    if (!target || !request || request.satelliteId !== target.satelliteId) return;
-    let active = true;
-    void window.clubhouse.annexClient.chatPage(target.satelliteId, target.agentId, { permissionRequestId: request.agentId }).then((value) => {
-      const full = value as { request?: PendingPermissionInfo; digest?: string };
-      if (!full.request || full.request.requestId !== request.agentId || full.request.agentId !== target.agentId || typeof full.digest !== 'string') throw new Error('The complete request did not match this prompt.');
-      if (active) setReview({ requestId: permission.requestId, input: full.request.toolInput ?? {}, digest: full.digest });
-    }).catch(() => { if (active) setError('Could not load the complete request. Reopen the agent to try again.'); });
-    return () => { active = false; };
-  }, [agentId, permission?.requestId, permission?.toolInputTruncated?.originalBytes, needsFullReview]);
-  const reviewed = review?.requestId === permission?.requestId ? review : null;
+    if (selectionAgent.current === agentId) return;
+    selectionAgent.current = agentId;
+    setSelectedRequestId(null);
+  }, [agentId]);
+  useEffect(() => {
+    if (!selectedTarget || selectedTarget.agentId !== agentId || appliedTargetNonce.current === selectedTarget.nonce) return;
+    const match = pending.find((p) =>
+      (selectedTarget.requestId && p.requestId === selectedTarget.requestId)
+      || (selectedTarget.chatRequestId && p.chatRequestId === selectedTarget.chatRequestId),
+    );
+    if (match) {
+      appliedTargetNonce.current = selectedTarget.nonce;
+      setSelectedRequestId(match.requestId);
+    }
+  }, [selectedTarget, agentId, pending]);
+  const selectedIndex = Math.max(0, pending.findIndex((p) => p.requestId === selectedRequestId));
+  const selectManually = (requestId: string) => {
+    const target = usePendingPermissionStore.getState().selectedTarget;
+    if (target?.agentId === agentId) appliedTargetNonce.current = target.nonce;
+    setSelectedRequestId(requestId);
+  };
+  const permission = pending[selectedIndex];
+  const renderedLogicalId = useMemo(
+    () => (permission ? permissionLogicalId(permission) : null),
+    [permission?.agentId, permission?.requestId, permission?.chatRequestId],
+  );
+  const renderedContentVersion = useMemo(
+    () => (permission ? permissionContentVersion(permission) : null),
+    [permission],
+  );
+
+  const { needsFullReview, reviewed, reviewError, expanded, setExpanded } = useRemotePermissionReview(agentId, permission);
 
   // Tick the countdown only while a prompt is on screen.
   useEffect(() => {
@@ -90,37 +109,57 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     return () => clearInterval(timer);
   }, [permission?.requestId]);
 
-  // A new request gets a clean slate.
+  // A new or genuinely changed request gets a clean slate; clearing to empty keeps any refusal error visible.
   useEffect(() => {
+    if (!renderedContentVersion) return;
     setError(null);
     setBusy(false);
-  }, [permission?.requestId]);
+  }, [renderedLogicalId, renderedContentVersion]);
 
   const handleDecision = useCallback(async (decision: 'allow' | 'deny') => {
-    if (!permission || busy || decision === 'allow' && needsFullReview && !reviewed) return;
+    if (!permission || !renderedLogicalId || !renderedContentVersion || busy) return;
+    // Synchronous per-request in-flight guard surviving same-content snapshot refreshes (#5261).
+    if (inFlightRef.current.has(renderedContentVersion)) return;
+    // Revalidate live logical identity, reviewed content version, route, truncation and host digest at click time (#5261).
+    const check = revalidatePermissionAtClick({
+      agentId,
+      rendered: permission,
+      renderedLogicalId,
+      renderedContentVersion,
+      decision,
+      reviewed,
+    });
+    if (check.status === 'rejected') {
+      setError(check.error);
+      return;
+    }
+    inFlightRef.current.add(renderedContentVersion);
     setBusy(true);
     setError(null);
     try {
-      const outcome = reviewed
-        ? await resolve(agentId, permission.requestId, decision, reviewed.digest)
-        : await resolve(agentId, permission.requestId, decision);
+      const outcome = check.reviewedDigest
+        ? await resolve(agentId, check.live.requestId, decision, check.reviewedDigest)
+        : await resolve(agentId, check.live.requestId, decision);
       if (outcome.status === 'rejected') setError(explainRejection(outcome.reason));
     } catch (err) {
       setError(isRemoteAgentId(agentId) && err instanceof Error ? err.message : 'Could not reach the agent to send that decision.');
     } finally {
+      inFlightRef.current.delete(renderedContentVersion);
       setBusy(false);
     }
-  }, [permission, busy, resolve, agentId, needsFullReview, reviewed]);
+  }, [permission, renderedLogicalId, renderedContentVersion, busy, resolve, agentId, reviewed]);
+
+  const displayedError = error ?? reviewError;
 
   if (!permission) {
     // Surface the tail of a refused decision even after the prompt clears.
-    return error ? (
+    return displayedError ? (
       <div
         className="absolute bottom-2 left-2 right-2 z-raised rounded-lg border border-surface-1 bg-surface-0/95 px-3 py-2 text-xs text-ctp-subtext0 shadow-lg backdrop-blur-sm"
         data-testid="permission-prompt-error"
         role="status"
       >
-        {error}
+        {displayedError}
       </div>
     ) : null;
   }
@@ -130,6 +169,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
 
   return (
     <div
+      key={permission.requestId}
       className="absolute bottom-2 left-2 right-2 z-raised rounded-lg border border-ctp-yellow/40 bg-surface-0/95 shadow-lg backdrop-blur-sm overflow-hidden"
       data-testid="durable-permission-prompt"
       data-request-id={permission.requestId}
@@ -159,13 +199,31 @@ export function DurablePermissionPrompt({ agentId }: Props) {
             {input}
           </pre>
         )}
-        {error && (
-          <p className="text-xs text-ctp-subtext0 mb-1.5" data-testid="permission-prompt-error">{error}</p>
+        {displayedError && (
+          <p className="text-xs text-ctp-subtext0 mb-1.5" data-testid="permission-prompt-error">{displayedError}</p>
         )}
         {pending.length > 1 && (
-          <p className="text-xs text-ctp-overlay0 mb-1.5" data-testid="permission-queue-count">
-            {pending.length - 1} more request{pending.length - 1 === 1 ? '' : 's'} waiting
-          </p>
+          <div className="flex items-center gap-2 text-xs text-ctp-overlay0 mb-1.5">
+            <p data-testid="permission-queue-count">
+              {pending.length - 1} more request{pending.length - 1 === 1 ? '' : 's'} waiting
+            </p>
+            <button
+              type="button"
+              disabled={selectedIndex === 0}
+              onClick={() => selectManually(pending[selectedIndex - 1].requestId)}
+              className="underline disabled:opacity-40"
+            >
+              Previous request
+            </button>
+            <button
+              type="button"
+              disabled={selectedIndex === pending.length - 1}
+              onClick={() => selectManually(pending[selectedIndex + 1].requestId)}
+              className="underline disabled:opacity-40"
+            >
+              Next request
+            </button>
+          </div>
         )}
 
         <div className="flex items-center justify-end gap-2">

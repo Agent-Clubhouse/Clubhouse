@@ -296,3 +296,66 @@ describe('unchanged grant persistence', () => {
     expect(readGrants().directions).toHaveLength(2);
   });
 });
+
+describe('putConnectionDirection with a commit precondition', () => {
+  const direction = { from: A, to: B, disabledTools: ['send_file'], updatedAt: '2026-01-02T00:00:00.000Z' };
+  const newer = { ...direction, disabledTools: [], updatedAt: '2026-01-03T00:00:00.000Z' };
+  class Refused extends Error {}
+
+  it('checks it once the write holds the store lock, after an earlier queued write', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let refuse = false;
+    const blocker = setConnectionLink(Z, B, true, [], { prepare: () => gate, check: () => {} });
+    const changed = vi.fn();
+    const unsubscribe = onConnectionGrantsChanged(changed);
+    try {
+      const put = putConnectionDirection(direction, { precondition: { prepare: async () => {}, check: () => { if (refuse) throw new Refused('refused'); } } });
+      // Allowed when the write was asked for, refused by the time it reaches the lock.
+      refuse = true;
+      release();
+      await blocker;
+      await expect(put).rejects.toBeInstanceOf(Refused);
+      expect(getConnectionDirection(A, B)).toBeUndefined();
+      expect(changed).toHaveBeenCalledExactlyOnceWith(Z, B);
+      resetAllSettingsStoresForTests();
+      expect(getConnectionDirection(A, B)).toBeUndefined();
+      expect(getConnectionDirection(Z, B)?.link).toBeTruthy();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('refused just before saving: the earlier copy stays in memory and on disk, and nothing is announced', async () => {
+    await putConnectionDirection(direction);
+    let checks = 0;
+    const changed = vi.fn();
+    const unsubscribe = onConnectionGrantsChanged(changed);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // Passes under the lock, refused at the save that follows the merge.
+      await expect(putConnectionDirection(newer, { precondition: { prepare: async () => {}, check: () => { if (++checks > 1) throw new Refused('refused'); } } })).rejects.toBeInstanceOf(Refused);
+      expect(checks).toBeGreaterThan(1);
+      expect(getConnectionDirection(A, B)).toEqual(direction);
+      expect(readGrants().directions).toEqual([direction]);
+      expect(changed).not.toHaveBeenCalled();
+      // The same write without one still merges as before.
+      expect(await putConnectionDirection(newer)).toBe(true);
+      resetAllSettingsStoresForTests();
+      expect(getConnectionDirection(A, B)).toEqual(newer);
+    } finally {
+      unsubscribe();
+      error.mockRestore();
+    }
+  });
+
+  it('passing: the same merge and answer as without one', async () => {
+    const pass = { prepare: async () => {}, check: () => {} };
+    expect(await putConnectionDirection(direction, { precondition: pass })).toBe(true);
+    expect(await putConnectionDirection(direction, { precondition: pass })).toBe(false);
+    expect(await putConnectionDirection({ ...direction, updatedAt: '2026-01-01T00:00:00.000Z' }, { precondition: pass })).toBe(false);
+    expect(await putConnectionDirection(newer, { precondition: pass })).toBe(true);
+    resetAllSettingsStoresForTests();
+    expect(getConnectionDirection(A, B)).toEqual(newer);
+  });
+});

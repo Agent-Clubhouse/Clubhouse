@@ -71,8 +71,50 @@ describe('GroupProjectMembersSection', () => {
     vi.mocked(window.clubhouse.groupProject.listMembers).mockResolvedValue(view());
     await act(async () => { changed?.('gp1'); });
     fireEvent.click(screen.getByRole('button', { name: 'Exclude lead' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Not changed. Disk unavailable');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Disk unavailable. This may or may not have applied. Review membership.');
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/not changed/i);
     expect(screen.getByRole('list', { name: 'Members' })).toHaveTextContent('lead');
+  });
+
+  it('after a failed change, reads membership again so the list shows what was recorded, without retrying', async () => {
+    const exclude = vi.spyOn(window.clubhouse.groupProject, 'excludeMember').mockRejectedValue(new Error('Reply lost'));
+    render(<GroupProjectMembersSection groupProjectId="gp1" />);
+    await screen.findByRole('list', { name: 'Members' });
+    const reads = vi.mocked(window.clubhouse.groupProject.listMembers);
+    reads.mockClear();
+    // The write landed before the reply failed: the record no longer lists the member.
+    reads.mockResolvedValue(view({ members: [] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude lead' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Reply lost. This may or may not have applied. Review membership.');
+    await waitFor(() => expect(screen.getByText('No members.')).toBeInTheDocument());
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(reads).toHaveBeenCalledWith('gp1');
+    expect(exclude).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not double the punctuation when the error already ends a sentence', async () => {
+    vi.spyOn(window.clubhouse.groupProject, 'excludeMember').mockRejectedValue(new Error('Disk is full.'));
+    render(<GroupProjectMembersSection groupProjectId="gp1" />);
+    await screen.findByRole('list', { name: 'Members' });
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude lead' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Disk is full. This may or may not have applied. Review membership.');
+  });
+
+  it('says so when the refresh after a failure fails too, and claims no rollback', async () => {
+    vi.spyOn(window.clubhouse.groupProject, 'excludeMember').mockRejectedValue(new Error('Reply lost'));
+    render(<GroupProjectMembersSection groupProjectId="gp1" />);
+    await screen.findByRole('list', { name: 'Members' });
+    const reads = vi.mocked(window.clubhouse.groupProject.listMembers);
+    reads.mockClear();
+    reads.mockRejectedValue(new Error('Offline'));
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude lead' }));
+    const alert = await screen.findByRole('alert');
+    await waitFor(() => expect(alert).toHaveTextContent('The list could not be read again, so it may be out of date.'));
+    expect(alert).toHaveTextContent('This may or may not have applied. Review membership.');
+    expect(alert).not.toHaveTextContent(/not changed|rolled back/i);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('list', { name: 'Members' })).toHaveTextContent('lead');
+    expect(screen.getByRole('button', { name: 'Exclude lead' })).toBeEnabled();
   });
 
   describe('outcomes of changes made on a copy (#3550)', () => {
@@ -194,7 +236,7 @@ describe('automatic membership and lost-link review', () => {
     expect(confirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Apply and remove 1' }));
     await waitFor(() => expect(confirm).toHaveBeenCalledWith('gp1', ['remote@machine']));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Review again');
+    expect(await screen.findByRole('alert')).toHaveTextContent('This may or may not have applied. Review membership.');
     expect(screen.queryByRole('region', { name: 'Linked membership review' })).not.toBeInTheDocument();
     expect(screen.getByRole('list', { name: 'Members' })).toHaveTextContent('lead');
   });

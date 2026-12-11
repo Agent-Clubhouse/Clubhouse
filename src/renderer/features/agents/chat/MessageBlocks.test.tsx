@@ -96,6 +96,19 @@ describe('UserMessage', () => {
     expect(screen.getByTestId('chat-you-label').textContent).toBe('You');
   });
 
+  it('says plainly when delivery is unknown (#5187)', () => {
+    render(<UserMessage item={item({ text: 'hi', delivery: 'queued', sendState: 'delivery_unknown' })} />);
+    expect(screen.getByTestId('chat-you-label').textContent).toBe('You · Delivery unknown');
+    expect(screen.getByTestId('chat-user-message').dataset.sendState).toBe('delivery_unknown');
+    expect(screen.getByTestId('chat-user-message').dataset.sendDurable).toBeUndefined();
+  });
+
+  it('never presents an unsaved unknown as saved (#5187)', () => {
+    render(<UserMessage item={item({ text: 'hi', delivery: 'queued', sendState: 'delivery_unknown', sendDurable: false })} />);
+    expect(screen.getByTestId('chat-you-label').textContent).toBe('You · Delivery unknown (record not saved)');
+    expect(screen.getByTestId('chat-user-message').dataset.sendDurable).toBe('false');
+  });
+
   it('shows another agent on the left with name and avatar and no routing text', () => {
     useAgentStore.setState({ agents: { durable_1: agent({}) } });
     render(<UserMessage item={item({ text: '[TASK:t] [FROM:typecheck-leak@p] Short one', source: 'mcp', routed: routed('Short one') })} />);

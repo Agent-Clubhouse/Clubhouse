@@ -1,6 +1,6 @@
 /**
- * The leak rules of scripts/check-copilot-sdk-chunk.mjs. The check itself builds
- * the main bundle, so it has its own CI job on each OS (`copilot-sdk-chunk` in
+ * The leak rules of scripts/check-copilot-sdk-chunk.mjs. The check itself needs
+ * a main bundle, so it has its own CI job on each OS (`copilot-sdk-chunk` in
  * validate.yml) rather than lengthening a unit shard. Run it here with
  * CLUBHOUSE_CHECK_COPILOT_SDK_CHUNK=1, or `node scripts/check-copilot-sdk-chunk.mjs`.
  */

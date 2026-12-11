@@ -54,12 +54,13 @@ describe('SetupSteps (the missing-key steps in Dispatcher settings > Voice)', ()
 });
 
 describe('the Experimental page', () => {
-  it('keeps only the flag, and while it is on points to Dispatcher settings', async () => {
+  it('has no voice key status, and points to Dispatcher settings only when group calls need voice turned on there', async () => {
+    vi.mocked(window.clubhouse.app.getExperimentalSettings).mockResolvedValue({ [VOICE_DISPATCHER_FLAG]: false, voiceGroupCalls: true });
     render(<ExperimentalSettingsView />);
     expect(await screen.findByTestId('voice-settings-pointer')).toHaveTextContent('Dispatcher settings');
     expect(screen.queryByTestId('voice-key-status')).toBeNull();
     expect(screen.queryByTestId('voice-key-setup')).toBeNull();
-    fireEvent.click(screen.getByLabelText('Voice with the Dispatcher'));
+    fireEvent.click(screen.getByLabelText('Group voice calls'));
     await waitFor(() => expect(screen.queryByTestId('voice-settings-pointer')).toBeNull());
   });
 });

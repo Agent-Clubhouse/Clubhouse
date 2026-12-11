@@ -19,6 +19,8 @@
  */
 import { BrowserWindow, ipcMain, systemPreferences, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
+import { onVoiceSessionHandedOver } from '../services/voice/voice-handover';
+import { noteHandedOverDataPort, setOneToOneOwnerLookup } from './voice-group-handlers';
 import {
   AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL,
   VOICE_DATA_PORT_MAX_FRAME_BYTES,
@@ -217,8 +219,22 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
   const offWords = watchLiveTranscript(sessionId, (turns) => {
     setImmediate(() => { if (!pageGone && !sender.isDestroyed()) sender.send(IPC.VOICE.TRANSCRIPT_CHANGED, { sessionId, turns }); });
   });
+  // Handed over to a group call (#5189): the session goes on there, owned by the group call's window. This
+  // window's 1:1 follow ends quietly, and its data port (Azure Voice Live) goes with the session.
+  const offHandedOver = onVoiceSessionHandedOver((handed) => {
+    if (handed !== sessionId) return;
+    if (owner?.sessionId === sessionId) owner = null;
+    off();
+    offMode();
+    offEnding();
+    offWords();
+    offLeave();
+    offHandedOver();
+    if (dataPortId) noteHandedOverDataPort(sessionId, dataPortId);
+  });
   const off = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
+    offHandedOver();
     if (owner?.sessionId === sessionId) owner = null;
     // Mark the port ended first so backend teardown never races DATA_PORT_CLOSE ahead of SESSION_ENDED.
     if (dataPortId) markVoiceDataPortSessionEnded(dataPortId);
@@ -283,6 +299,8 @@ async function resolveCurrentContext(): Promise<{ context?: VoiceDisclosureConte
 }
 
 export function registerVoiceHandlers(): void {
+  // Only the window that owns a 1:1 call may turn it into a group call.
+  setOneToOneOwnerLookup((sessionId) => (owner !== null && owner.sessionId === sessionId ? owner.senderId : null));
   ipcMain.handle(IPC.VOICE.GET_KEY_STATUS, withHostSender(
     () => getVoiceKeyStatus(),
     IPC.VOICE.GET_KEY_STATUS,
@@ -413,7 +431,7 @@ export function registerVoiceHandlers(): void {
   // SECURITY: voice:prepare must never be broker-eligible. Only the app window itself (withHostSender) may call it.
   ipcMain.handle(IPC.VOICE.PREPARE, withHostSender(
     async (event): Promise<VoicePrepareResult> => {
-      if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' };
+      if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Dispatcher settings.' };
       const { context, requiresDataChannel } = await resolveCurrentContext();
       if (context && !context.intendedHost) {
         return { ok: false, code: 'off', message: 'Set your Azure resource endpoint in Dispatcher settings > Voice before starting Azure Voice Live.' };
@@ -528,7 +546,7 @@ export function registerVoiceHandlers(): void {
     },
     IPC.VOICE.SAVE_CHOICE,
   ));
-  // Non-secret Azure Foundry resource endpoint only; refused (writes nothing) unless both flags are on.
+  // Non-secret Azure Foundry resource endpoint and optional tenant ID only; refused (writes nothing) unless both flags are on.
   ipcMain.handle(IPC.VOICE.SAVE_AZURE_CONFIG, withHostValidatedArgs(
     [objectArg<VoiceAzureConfigUpdate>({
       validate: (value, argName) => {
@@ -537,7 +555,9 @@ export function registerVoiceHandlers(): void {
     })],
     async (_event, update): Promise<VoiceSettingsState> => {
       preparedConsent.clear();
-      return (await voiceBackends()).saveAzureVoiceSettingsConfig({ endpoint: update.endpoint });
+      return (await voiceBackends()).saveAzureVoiceSettingsConfig(
+        update.tenantId === undefined ? { endpoint: update.endpoint } : { endpoint: update.endpoint, tenantId: update.tenantId },
+      );
     },
     IPC.VOICE.SAVE_AZURE_CONFIG,
   ));

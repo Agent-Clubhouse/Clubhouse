@@ -13,7 +13,9 @@
  *   the Dispatcher asked it, without reading it;
  * - say whether a Dispatcher chat turn carries a given message;
  * - say the Dispatcher's name, so the voice speaks as it;
- * - pass on the Dispatcher agents' chat events.
+ * - pass on the Dispatcher agents' chat events;
+ * - list the requests waiting on the person, with fixed app-written lines and
+ *   which card answers each, and say when that list may have changed.
  *
  * It can't answer anything. Permissions, questions, grants and every other
  * Needs-you item are answered only by a person clicking in Clubhouse; the
@@ -25,9 +27,10 @@ import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
 import { dispatcherDisplayName, getDispatcherPersonality, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
+import { listPersonAsks, onPersonAsksChanged, type PersonAsk } from '../person-asks';
 import { personWaitingCount, type PersonWaitingItem, type PersonWaitingSnapshot } from '../person-waiting';
 
-export type { PersonWaitingItem, PersonWaitingSnapshot };
+export type { PersonAsk, PersonWaitingItem, PersonWaitingSnapshot };
 
 /** A call as its log names it (voice-call-log followCall): its id and the start the log carries. */
 export interface VoiceCallRef {
@@ -53,6 +56,8 @@ export interface VoiceDispatcherPort {
   available(): boolean;
   /** The name the person gave the Dispatcher (cleaned), or its default name. Read-only; the voice speaks as it. */
   displayName(): string;
+  /** The Dispatcher chat agent's id, for its picture (#5639); null before it exists. Optional for test ports. */
+  chatAgentId?(): string | null;
   /**
    * The personality the person set for the Dispatcher: its preset, and the
    * text it is told (the person's own words for Custom). Read-only; Test this
@@ -88,6 +93,13 @@ export interface VoiceDispatcherPort {
    * Returns `{ status: 'unknown' }` if the projection is unavailable or fails.
    */
   waitingItems(): PersonWaitingSnapshot;
+  /**
+   * Read-only: every request waiting on the person, from any agent (#5206, #5207).
+   * Null when it can't be read, so nothing is taken as resolved.
+   */
+  listAsks(): readonly PersonAsk[] | null;
+  /** Told when listAsks may answer differently. */
+  onAsksChanged(listener: () => void): () => void;
   /** Whether the Dispatcher chat's turn carries this message (it started the turn, or joined it). */
   turnCarries(turnId: string, messageId: string): boolean;
   /**
@@ -138,6 +150,9 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     },
     displayName() {
       return dispatcherDisplayName('chat');
+    },
+    chatAgentId() {
+      return getDispatcherChatAgentId();
     },
     personality() {
       const { preset, text } = getDispatcherPersonality();
@@ -213,6 +228,17 @@ export function createDispatcherPort(): VoiceDispatcherPort {
         // telemetry-exempt: unavailable snapshot must fail closed to 'unknown' without fallback speech.
         return { status: 'unknown' };
       }
+    },
+    listAsks() {
+      try {
+        return listPersonAsks();
+      } catch {
+        // telemetry-exempt: an unreadable list is 'unknown' (null), never an empty one that would clear a notice.
+        return null;
+      }
+    },
+    onAsksChanged(listener) {
+      return onPersonAsksChanged(listener);
     },
     turnCarries(turnId, messageId) {
       const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];

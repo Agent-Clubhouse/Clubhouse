@@ -4,20 +4,39 @@ import * as path from 'path';
 import { app } from 'electron';
 import type { AnnexPeer, AnnexPeerStoreProblem } from '../../shared/types';
 import { annexEphemeralSession } from './annex-network-profile';
-import { backupUnreadableFile, replaceFileSync } from './settings-store';
+import { backupUnreadableFile, countLeftoverTempFiles, replaceFileSync } from './settings-store';
 import { appLog } from './log-service';
 import { devicesChanged } from './annex-device-signal';
 import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 
 export const PEER_OBSERVATION_FLUSH_MS = 30_000;
 const PRIVATE_MODE = 0o600;
-const trustSignature = (rows: AnnexPeer[]) => JSON.stringify(rows.map((peer) => ({
-  fingerprint: peer.fingerprint, publicKey: peer.publicKey, role: peer.role, kind: peer.kind,
-  tlsCertificateFingerprint: peer.tlsCertificateFingerprint, tlsCertificatePem: peer.tlsCertificatePem,
-  pairingId: peer.pairingId, pairedAt: peer.pairedAt, networkPending: peer.networkPending, incarnation: savedPairingIncarnation(peer),
-})));
+/**
+ * Every known field's commit class. `trust` changes commit immediately and invalidate the
+ * backup first; `observation` changes are coalesced; `retained` fields are saved as they are.
+ * A field missing here fails to compile; a key unknown at runtime is treated as `trust`.
+ */
+export const PEER_FIELD_CLASS: Record<keyof AnnexPeer, 'trust' | 'observation' | 'retained'> = {
+  fingerprint: 'trust', publicKey: 'trust', role: 'trust', kind: 'trust',
+  tlsCertificateFingerprint: 'trust', tlsCertificatePem: 'trust', pairingId: 'trust', pairedAt: 'trust', networkPending: 'trust',
+  lastSeen: 'observation', knownHosts: 'observation', hostPorts: 'observation', mainPort: 'observation', sharedEndpoints: 'observation',
+  alias: 'retained', icon: 'retained', color: 'retained', typedHost: 'retained', typedHostCert: 'retained', privateHosts: 'retained',
+  announcedReach: 'retained', heldRoutes: 'retained', addedBy: 'retained', client: 'retained',
+};
+const knownPeerField = (key: string): key is keyof AnnexPeer => Object.prototype.hasOwnProperty.call(PEER_FIELD_CLASS, key);
+const TRUST_FIELDS = (Object.keys(PEER_FIELD_CLASS) as (keyof AnnexPeer)[]).filter((key) => PEER_FIELD_CLASS[key] === 'trust');
+const trustSignature = (rows: AnnexPeer[]) => JSON.stringify(rows.map((peer) => {
+  const fields = peer as unknown as Record<string, unknown>;
+  return {
+    ...Object.fromEntries(TRUST_FIELDS.map((key) => [key, fields[key]])),
+    incarnation: savedPairingIncarnation(peer),
+    // Keys from a newer or unknown writer count as trust, compared by value.
+    unknown: Object.keys(fields).filter((key) => !knownPeerField(key) && fields[key] !== undefined).sort().map((key) => [key, fields[key]]),
+  };
+}));
 let current: AnnexPeerStore | undefined;
 let quitHooksInstalled = false;
+let leftoverTempFilesCounted = false;
 
 function parseMainPeers(raw: string): AnnexPeer[] {
   const rows: unknown = JSON.parse(raw);
@@ -62,7 +81,7 @@ export function isStrictPeerSnapshotRow(row: AnnexPeer): boolean {
   try { parseTrustedPeers(JSON.stringify([row])); return true; } catch { return false; }
 }
 
-const OBSERVATION_FIELDS = new Set(['lastSeen', 'knownHosts', 'hostPorts', 'mainPort', 'sharedEndpoints']);
+export const OBSERVATION_FIELDS: ReadonlySet<string> = new Set(['lastSeen', 'knownHosts', 'hostPorts', 'mainPort', 'sharedEndpoints']);
 // Compare every other field, including unknown retained fields. Observations
 // cannot bless a new row or hide any identity, authority or user-setting change.
 const retainedRowKey = (row: AnnexPeer) => encodeSavedPairings([copySavedPairing(row, Object.fromEntries(
@@ -133,6 +152,8 @@ export class AnnexPeerStore {
   private preserveCorruptMain = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private notice: AnnexPeerStoreProblem | undefined;
+  private loading = false;
+  private recovered = false;
   constructor(private readonly file: string | null) {}
 
   get problem(): AnnexPeerStoreProblem | undefined { return this.notice && { ...this.notice }; }
@@ -145,6 +166,10 @@ export class AnnexPeerStore {
   }
 
   load(): AnnexPeer[] {
+    this.loading = true;
+    try { return this.loadFiles(); } finally { this.loading = false; }
+  }
+  private loadFiles(): AnnexPeer[] {
     this.loaded = true;
     if (this.file === null) { this.committed = '[]'; this.committedTrust = trustSignature([]); return []; }
     const main = read(this.file, parseMainPeers);
@@ -162,6 +187,7 @@ export class AnnexPeerStore {
       this.committed = encodeSavedPairings(backup.rows);
       this.committedTrust = trustSignature(backup.rows);
       this.needsMainRestore = true;
+      this.recovered = true;
       this.preserveCorruptMain = main.state === 'corrupt';
       try {
         if (this.preserveCorruptMain) { backupUnreadableFile(this.file, PRIVATE_MODE); this.preserveCorruptMain = false; }
@@ -220,6 +246,25 @@ export class AnnexPeerStore {
     } catch { this.report('backup-failed'); }
   }
 
+  /**
+   * For the explicit Reset only: copy aside each saved file that can't be read, before it is
+   * replaced. A readable main file leaves nothing to keep. Throws if a copy can't be made.
+   */
+  keepUnreadableCopies(): void {
+    if (this.file === null) return;
+    const main = read(this.file, parseMainPeers).state;
+    if (main === 'good') return;
+    const backupFile = `${this.file}.bak`;
+    const backup = read(backupFile, parseTrustedPeers).state;
+    try {
+      if (main !== 'missing') backupUnreadableFile(this.file, PRIVATE_MODE);
+      if (backup === 'corrupt' || backup === 'io-failed') backupUnreadableFile(backupFile, PRIVATE_MODE);
+    } catch {
+      appLog('core:annex', 'warn', 'Annex reset stopped: a recovery copy could not be saved', { meta: { code: 'peer_store_recovery_copy_failed' } });
+      throw new Error('Annex could not save a recovery copy of its unreadable pairing files, so they were not reset. Check disk space and file permissions, then try again.');
+    }
+  }
+
   /** Immediate trust commit; also consumes any pending observation snapshot. */
   save(rows: AnnexPeer[], explicitReset = false): void {
     if (!this.loaded) this.load();
@@ -243,6 +288,16 @@ export class AnnexPeerStore {
       } });
     } catch (error) { this.report(this.blocked ? 'unreadable' : 'write-failed'); throw error; }
     this.refreshBackup();
+    if (!explicitReset) this.countLeftoverTempFiles();
+  }
+
+  /** Once per process, after a normal commit whose backup refresh succeeded: count only, never remove. */
+  private countLeftoverTempFiles(): void {
+    if (leftoverTempFilesCounted || this.file === null || this.loading || this.recovered || this.blocked
+      || this.notice || this.backupPending !== undefined || this.needsMainRestore) return;
+    leftoverTempFilesCounted = true;
+    const count = countLeftoverTempFiles(this.file);
+    if (count > 0) appLog('core:annex', 'info', 'Found leftover Annex pairing temp files', { meta: { count } });
   }
 
   hasCommitted(rows: AnnexPeer[]): boolean { return !this.blocked && this.committed === encodeSavedPairings(rows); }
@@ -286,4 +341,4 @@ export function annexPeerStore(): AnnexPeerStore {
 export function peerStoreIsReadOnly(): boolean { return current?.readOnly === true; }
 export function peekPeerStoreProblem(): AnnexPeerStoreProblem | undefined { return current?.problem; }
 export function flushPeerObservations(): void { current?.flush(); }
-export function resetPeerPersistenceForTests(): void { current?.dispose(); current = undefined; }
+export function resetPeerPersistenceForTests(): void { current?.dispose(); current = undefined; leftoverTempFilesCounted = false; }

@@ -16,14 +16,19 @@ import type { VoiceBackendEnd, VoiceBackendInfo, VoiceMediaOffer } from '../../.
 
 /** What a backend session tells Clubhouse. */
 export type VoiceEvent =
-  /** Words as they are recognized: the person's, or what the voice says. */
-  | { type: 'transcript'; speaker: 'person' | 'voice'; delta: string }
+  /**
+   * Words as they are recognized: the person's, or what the voice says.
+   * `utterance` names the person's utterance the words belong to, the same id
+   * its `speech_started` carries, so the transcript can place late words by
+   * when the person started speaking.
+   */
+  | { type: 'transcript'; speaker: 'person' | 'voice'; delta: string; utterance?: string }
   /**
    * The person started speaking: once per utterance, before its words. The
    * voice should yield (barge-in). It says nothing about the Dispatcher's work,
    * which goes on.
    */
-  | { type: 'speech_started' }
+  | { type: 'speech_started'; utterance?: string }
   /** The voice hands the person's request to Clubhouse. Answer it with answer(id, …). */
   | { type: 'delegation'; id: string }
   /** The backend paused the session after a quiet spell, or resumed it. Billing follows. */
@@ -43,6 +48,9 @@ export interface VoiceBackendClosed {
  * How an answer to a delegation is meant: `interim` is a progress line (the
  * delegation stays open), `final` ends it.
  */
+/** The most text one answer carries: GPT-Live's adapter cuts anything longer. */
+export const VOICE_ANSWER_MAX_CHARS = 2_000;
+
 export type VoiceAnswerKind = 'interim' | 'final';
 
 export interface VoiceBackendSession {
@@ -64,12 +72,32 @@ export interface VoiceBackendSession {
    */
   announce?(text: string): void;
   /**
+   * Trigger a one-shot opening utterance right after attach (for the initial
+   * call greeting or a voice preview), with no delegation open. Present only
+   * on a backend whose info has supportsOpeningPrompt. A second call on the
+   * same session is a no-op. `instruction` asks the model to speak; a backend
+   * that can only play exact text (Azure Voice Live) says `spoken` instead.
+   */
+  promptStart?(instruction: string, spoken?: string): void;
+  /**
    * Stop what the voice is saying now, and drop what it was about to say.
    * Audio only: a delegation stays open and the Dispatcher's work goes on.
    * Present only on a backend whose info has supportsCancelSpeech; the bridge
    * reads that flag, never this method's presence.
    */
   cancelSpeech?(): void;
+  /**
+   * Replace the session's instructions while it runs, where the provider
+   * allows it (Azure Voice Live's session.update). Absent where it doesn't
+   * (GPT-Live's are fixed at create). False when it couldn't be sent.
+   */
+  updateInstructions?(instructions: string): boolean;
+  /**
+   * Phase 3 (#5640): another Dispatcher's finished words, already fenced as
+   * background (groupRelayInstruction). Present only on a backend whose info
+   * has supportsRelay. False when it couldn't be sent.
+   */
+  relayContext?(text: string): boolean;
   /** End the session. A second call waits for the same end. */
   close(): Promise<VoiceBackendClosed>;
 }

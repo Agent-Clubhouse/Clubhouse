@@ -6,6 +6,7 @@ import {
   secondsRemaining,
   primaryInput,
 } from './DurablePermissionPrompt';
+import { QueuePermissionCard } from './QueuePermissionCard';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import type { PendingPermissionInfo } from '../../../shared/permission-types';
@@ -258,5 +259,192 @@ describe('DurablePermissionPrompt', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('durable-permission-prompt')).toBeNull();
     });
+  });
+
+  it('refuses to send IPC if the live entry changes before click and requires re-review for the updated digest (#5261)', async () => {
+    const remote = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });
+    let finishFetch!: (value: unknown) => void;
+    const chatPage = vi.spyOn(window.clubhouse.annexClient, 'chatPage').mockImplementation(
+      () => new Promise((resolve) => { finishFetch = resolve; }),
+    );
+    const initial = makePermission({
+      agentId: 'remote||sat||agent',
+      requestId: 'remote||sat||mut-1',
+      toolName: 'Bash',
+      toolInput: { command: 'preview-v1' },
+      toolInputTruncated: { originalBytes: 2_000_000 },
+    });
+    seed(initial);
+    render(<DurablePermissionPrompt agentId={initial.agentId} />);
+    await act(async () => finishFetch({
+      request: { ...initial, agentId: 'agent', requestId: 'mut-1', toolInput: { command: 'complete-v1' } },
+      digest: 'sha256:v1',
+    }));
+    const approveBeforeMutation = screen.getByTestId('durable-permission-approve');
+    expect(approveBeforeMutation).toBeEnabled();
+
+    // Mutate the live entry (changed truncation bytes & input) before clicking the previously rendered button.
+    const updated = {
+      ...initial,
+      toolInput: { command: 'preview-v2' },
+      toolInputTruncated: { originalBytes: 2_500_000 },
+    };
+    act(() => {
+      usePendingPermissionStore.getState().addPending(updated);
+      fireEvent.click(approveBeforeMutation);
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(remote).not.toHaveBeenCalled();
+    expect(resolveSpy).not.toHaveBeenCalled();
+
+    // After re-fetching full preview for the updated entry, Approve sends the exact current digest (sha256:v2).
+    expect(chatPage).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('durable-permission-approve')).toBeDisabled();
+    await act(async () => finishFetch({
+      request: { ...updated, agentId: 'agent', requestId: 'mut-1', toolInput: { command: 'complete-v2' } },
+      digest: 'sha256:v2',
+    }));
+    expect(screen.getByTestId('durable-permission-approve')).toBeEnabled();
+    fireEvent.click(screen.getByTestId('durable-permission-approve'));
+    await waitFor(() => expect(remote).toHaveBeenCalledWith('sat', 'agent', 'mut-1', 'allow', 'sha256:v2'));
+  });
+
+  it('sends only one IPC call on a same-tick double-click (#5261)', async () => {
+    let release!: (v: { status: 'resolved' }) => void;
+    resolveSpy.mockImplementation(() => new Promise((r) => { release = r; }));
+    seed(makePermission());
+    render(<DurablePermissionPrompt agentId="agent-1" />);
+    const approve = screen.getByTestId('durable-permission-approve');
+
+    act(() => {
+      fireEvent.click(approve);
+      fireEvent.click(approve);
+    });
+
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    await act(async () => { release({ status: 'resolved' }); });
+  });
+
+  it('retains reviewed preview, blocks cross-surface double taps and cleans up across same-content snapshot refreshes with createdAt drift (#5261)', async () => {
+    let finishRemote!: (v: { status: 'resolved' }) => void;
+    const remote = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockImplementation(
+      () => new Promise((r) => { finishRemote = r; }),
+    );
+    const chatPage = vi.spyOn(window.clubhouse.annexClient, 'chatPage').mockResolvedValue({
+      request: {
+        agentId: 'agent',
+        requestId: 'drift-1',
+        toolName: 'Bash',
+        toolInput: { command: 'complete-op' },
+        createdAt: 1_000,
+        timeoutMs: 110_000,
+      },
+      digest: 'sha256:stable',
+    });
+
+    const initial = makePermission({
+      agentId: 'remote||sat||agent',
+      requestId: 'remote||sat||drift-1',
+      toolName: 'Bash',
+      toolInput: { command: 'preview-op' },
+      toolInputTruncated: { originalBytes: 2_000_000 },
+      createdAt: 1_000,
+    });
+    usePendingPermissionStore.getState().hydrateRemote('sat', [initial]);
+
+    render(
+      <>
+        <DurablePermissionPrompt agentId={initial.agentId} />
+        <QueuePermissionCard agentId={initial.agentId} agentName="Agent" requestId={initial.requestId} />
+      </>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('durable-permission-approve')).toBeEnabled();
+      expect(screen.getByTestId('queue-permission-approve')).toBeEnabled();
+    });
+    const fetchCountAfterReview = chatPage.mock.calls.length;
+
+    // Same-content snapshot refresh replaces JS object and drifts createdAt: reviewed preview is retained (no refetch).
+    act(() => {
+      usePendingPermissionStore.getState().hydrateRemote('sat', [{ ...initial, createdAt: 1_450 }]);
+    });
+    expect(chatPage).toHaveBeenCalledTimes(fetchCountAfterReview);
+    expect(screen.getByTestId('durable-permission-approve')).toBeEnabled();
+    expect(screen.getByTestId('queue-permission-approve')).toBeEnabled();
+
+    // Surface 1 taps Approve -> refresh drifts createdAt again while IPC is pending -> Surface 2 taps Approve -> still only 1 IPC.
+    act(() => { fireEvent.click(screen.getByTestId('durable-permission-approve')); });
+    act(() => {
+      usePendingPermissionStore.getState().hydrateRemote('sat', [{ ...initial, createdAt: 1_900 }]);
+    });
+    act(() => { fireEvent.click(screen.getByTestId('queue-permission-approve')); });
+
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(remote).toHaveBeenCalledWith('sat', 'agent', 'drift-1', 'allow', 'sha256:stable');
+
+    await act(async () => { finishRemote({ status: 'resolved' }); });
+    expect(usePendingPermissionStore.getState().byRequestId[initial.requestId]).toBeUndefined();
+    expect(screen.queryByTestId('durable-permission-prompt')).toBeNull();
+    expect(screen.queryByTestId('queue-permission-card')).toBeNull();
+  });
+
+  it('ignores a slow v1 preview resolving or rejecting after v2 has already been reviewed (#5261)', async () => {
+    for (const v1Outcome of ['resolve', 'reject'] as const) {
+      usePendingPermissionStore.setState({ byRequestId: {} });
+      const remote = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });
+      const pendingFetches: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
+      vi.spyOn(window.clubhouse.annexClient, 'chatPage').mockImplementation(
+        () => new Promise((resolve, reject) => { pendingFetches.push({ resolve, reject }); }),
+      );
+
+      const v1 = makePermission({
+        agentId: 'remote||sat||agent',
+        requestId: `remote||sat||race-${v1Outcome}`,
+        toolName: 'Bash',
+        toolInput: { command: 'preview-v1' },
+        toolInputTruncated: { originalBytes: 2_000_000 },
+      });
+      seed(v1);
+      const { unmount } = render(<DurablePermissionPrompt agentId={v1.agentId} />);
+      expect(pendingFetches).toHaveLength(1);
+
+      // Genuinely updated v2 replaces v1 before v1's slow preview finishes.
+      const v2 = {
+        ...v1,
+        toolInput: { command: 'preview-v2' },
+        toolInputTruncated: { originalBytes: 2_600_000 },
+      };
+      act(() => { usePendingPermissionStore.getState().addPending(v2); });
+      expect(pendingFetches).toHaveLength(2);
+
+      // v2 finishes first with sha256:v2.
+      await act(async () => {
+        pendingFetches[1].resolve({
+          request: { ...v2, agentId: 'agent', requestId: `race-${v1Outcome}`, toolInput: { command: 'complete-v2' } },
+          digest: 'sha256:v2',
+        });
+      });
+      expect(screen.getByTestId('durable-permission-approve')).toBeEnabled();
+
+      // Now slow v1 finishes late (resolve or reject) — MUST NOT overwrite v2 or set an error!
+      await act(async () => {
+        if (v1Outcome === 'resolve') {
+          pendingFetches[0].resolve({
+            request: { ...v1, agentId: 'agent', requestId: `race-${v1Outcome}`, toolInput: { command: 'stale-v1' } },
+            digest: 'sha256:v1',
+          });
+        } else {
+          pendingFetches[0].reject(new Error('late v1 timeout'));
+        }
+      });
+
+      expect(screen.queryByTestId('permission-prompt-error')).toBeNull();
+      fireEvent.click(screen.getByText('Show complete input'));
+      expect(screen.getByText(/complete-v2/)).toBeVisible();
+      expect(screen.queryByText(/stale-v1/)).toBeNull();
+      fireEvent.click(screen.getByTestId('durable-permission-approve'));
+      await waitFor(() => expect(remote).toHaveBeenCalledWith('sat', 'agent', `race-${v1Outcome}`, 'allow', 'sha256:v2'));
+      unmount();
+    }
   });
 });

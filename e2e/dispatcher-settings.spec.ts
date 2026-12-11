@@ -11,7 +11,7 @@ import { addProject } from './smoke-helpers';
 /**
  * Settings › Dispatcher (#3046), over a fake `claude` that is never started,
  * so no tokens are spent:
- * - one page: Identity, Voice (turned off here), Behavior, Connected agents,
+ * - one page: Identity, Voice (on by default, no key here; then turned off), Behavior, Connected agents,
  *   Scribe and Reset, with no model, context, access or "runs in" fields;
  * - a new name reaches both of its records and its sidebar row;
  * - a personality preset fills the text, saves to its settings and reaches
@@ -102,7 +102,8 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
   fs.writeFileSync(path.join(baseDir(), 'dispatcher-news.json'), JSON.stringify({
     openRequests: [], held: [{ text: 'Lint is green.', at: Date.now(), from: 'conductor' }], shown: [],
   }));
-  app = await launchApp({ profile, experimental: { chat: true }, userDataFiles: USER_DATA_FILES, env: fakes.env });
+  // No voice key, so the Voice section's first blocker is the missing key whatever the runner's environment.
+  app = await launchApp({ profile, experimental: { chat: true }, userDataFiles: USER_DATA_FILES, env: { ...fakes.env, OPENAI_API_KEY: '' } });
   const w = app.window;
 
   await expect(w.locator('[data-testid="dispatcher-row"]')).toBeVisible({ timeout: 15_000 });
@@ -113,10 +114,18 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
 
   await openDispatcherSettings(w);
   const page = w.locator('[data-testid="dispatcher-settings"]');
-  // Voice shows whenever the Dispatcher is on, whatever its own flag. This launch leaves the
-  // voice flag unset, so the section says it is turned off rather than hiding.
+  // Voice shows whenever the Dispatcher is on. Since v1.0 an unset voice flag means on,
+  // so with no OPENAI_API_KEY the section says the key is missing.
   await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Voice', 'Behavior', 'Connected agents', 'Scribe', 'Reset']);
-  await expect(page.locator('[data-testid="voice-unavailable"]')).toHaveAttribute('data-reason', 'off');
+  const voiceSwitch = page.getByRole('switch', { name: 'Voice', exact: true });
+  await expect(voiceSwitch).toBeChecked();
+  await expect(page.locator('[data-testid="voice-unavailable"]')).toHaveAttribute('data-reason', 'no_key');
+  // Turning Voice off saves voiceDispatcher false; the section keeps only its intro and switch.
+  await voiceSwitch.click();
+  await expect.poll(() => w.evaluate(() => window.clubhouse.app.getExperimentalSettings().then((s) => s.voiceDispatcher))).toBe(false);
+  await expect(voiceSwitch).not.toBeChecked();
+  await expect(page.locator('[data-testid="voice-unavailable"]')).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Voice', 'Behavior', 'Connected agents', 'Scribe', 'Reset']);
   for (const gone of ['#dispatcher-cli', '#dispatcher-context', '#dispatcher-access', '#dispatcher-runtime']) {
     await expect(page.locator(gone)).toHaveCount(0);
   }

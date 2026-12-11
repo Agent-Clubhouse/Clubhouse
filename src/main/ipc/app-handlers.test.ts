@@ -102,10 +102,6 @@ vi.mock('../services/auto-update-service', () => ({
 vi.mock('../services/sound-service', () => ({
   getSettings: vi.fn(() => ({ packId: 'default', enabled: true })),
   saveSettings: vi.fn(),
-  getAllSoundPacks: vi.fn(() => [{ id: 'default', name: 'Default' }]),
-  importSoundPack: vi.fn(async () => ({ id: 'custom', name: 'Custom' })),
-  deleteSoundPack: vi.fn(),
-  getSoundData: vi.fn(() => 'base64-audio'),
 }));
 
 const readHelperRouting = vi.hoisted(() => vi.fn(async () => ({ revision: 'r0.0' })));
@@ -144,6 +140,7 @@ vi.mock('../services/headless-manager', () => ({
 }));
 
 vi.mock('../services/restart-session-service', () => ({
+  captureAwakeDispatchersForRestart: vi.fn(async () => {}),
   getLiveAgentsForUpdate: vi.fn(() => []),
   loadPendingResume: vi.fn(async () => null),
   captureSessionState: vi.fn(async () => {}),
@@ -173,6 +170,9 @@ vi.mock('../services/dispatcher/dispatcher-service', () => ({
 vi.mock('../services/voice/voice-session-service', () => ({
   onVoiceSettingsChanged: vi.fn(async () => undefined),
 }));
+vi.mock('../services/voice/group/group-call-service', () => ({
+  onGroupCallSettingsChanged: vi.fn(async () => undefined),
+}));
 
 vi.mock('../services/provider-profiles-removed', () => ({ takeRemovedProfilesNotice: vi.fn(async () => null) }));
 vi.mock('../services/preview-eligible', () => ({
@@ -197,7 +197,7 @@ import { applyUpdateRestart } from '../services/update-restart-service';
 import { resetAppShutdownForTests } from '../services/app-shutdown';
 import { agentWorkOpen, launchesOpen } from '../services/launch-gate';
 import { whenSpawnsSettled } from '../services/agent-system';
-import { captureSessionState, clearPendingResume, getLiveAgentsForUpdate, markAgentStoppedForUpdate } from '../services/restart-session-service';
+import { captureAwakeDispatchersForRestart, captureSessionState, clearPendingResume, getLiveAgentsForUpdate, markAgentStoppedForUpdate } from '../services/restart-session-service';
 import { getAgentRuntime } from '../services/agent-runtime';
 import type { AgentRuntime } from '../../shared/chat';
 import { UPDATE_AGENT_ACTION_TIMEOUT_MS, type LiveAgentInfo } from '../../shared/types';
@@ -470,16 +470,25 @@ describe('app-handlers', () => {
     expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
   });
 
+  it('SAVE_EXPERIMENTAL_SETTINGS lets a group call end when voice or group calls are turned off (#5189)', async () => {
+    const group = await import('../services/voice/group/group-call-service');
+    await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { voiceGroupCalls: false });
+    expect(group.onGroupCallSettingsChanged).toHaveBeenCalled();
+  });
+
   it.each([
     ['dispatcher'],
     ['voice'],
+    ['voice-group'],
     ['voice-flag'],
   ])('SAVE_EXPERIMENTAL_SETTINGS: a failing %s follow-up after the save returns normally, logging only the error kind (#5104)', async (failing) => {
     const dispatcher = await import('../services/dispatcher/dispatcher-service');
     const voice = await import('../services/voice/voice-session-service');
+    const group = await import('../services/voice/group/group-call-service');
     const error = new TypeError('private detail /Users/someone/project');
     if (failing === 'dispatcher') vi.mocked(dispatcher.onExperimentalSettingsChanged).mockRejectedValueOnce(error);
     if (failing === 'voice') vi.mocked(voice.onVoiceSettingsChanged).mockRejectedValueOnce(error);
+    if (failing === 'voice-group') vi.mocked(group.onGroupCallSettingsChanged).mockRejectedValueOnce(error);
     if (failing === 'voice-flag') orchestrationBroadcast.mockImplementationOnce(() => { throw error; });
 
     await expect(handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { chat: false })).resolves.toBeUndefined();
@@ -487,7 +496,9 @@ describe('app-handlers', () => {
     // The other follow-ups still run.
     expect(dispatcher.onExperimentalSettingsChanged).toHaveBeenCalled();
     expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
-    expect(orchestrationBroadcast).toHaveBeenCalledWith(IPC.VOICE.FLAG_CHANGED, false);
+    expect(group.onGroupCallSettingsChanged).toHaveBeenCalled();
+    // Voice graduated: with nothing saved it reads on.
+    expect(orchestrationBroadcast).toHaveBeenCalledWith(IPC.VOICE.FLAG_CHANGED, true);
     expect(logService.appLog).toHaveBeenCalledWith('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
       meta: { followUp: failing, errorType: 'TypeError' },
     });
@@ -541,6 +552,11 @@ describe('app-handlers', () => {
     await handler({}, { themeId: 'light' });
     expect(themeService.saveSettings).toHaveBeenCalled();
     expect(annexServer.broadcastThemeChanged).toHaveBeenCalled();
+  });
+
+  it('SAVE_THEME tells every window, so open pop-outs follow (#1662)', async () => {
+    await handleHandlers.get(IPC.APP.SAVE_THEME)!({}, { themeId: 'light' });
+    expect(orchestrationBroadcast).toHaveBeenCalledExactlyOnceWith(IPC.APP.THEME_CHANGED);
   });
 
   it('SYNC_PLUGIN_THEMES forwards themes to plugin-theme-store', async () => {
@@ -935,6 +951,49 @@ describe('app-handlers', () => {
     expect(order).toEqual(['flush', 'exit']);
   });
 
+  it('RESTART records the awake Dispatchers before the shutdown stops them (#5641)', async () => {
+    const order: string[] = [];
+    vi.mocked(captureAwakeDispatchersForRestart).mockImplementationOnce(async () => { order.push('capture'); });
+    mockFlushAllAgentConfigs.mockImplementationOnce(async () => { order.push('flush'); });
+    vi.mocked(app.exit).mockImplementationOnce(() => { order.push('exit'); });
+    await handleHandlers.get(IPC.APP.RESTART)!({});
+    expect(order).toEqual(['capture', 'flush', 'exit']);
+  });
+
+  it('a second RESTART joins the first instead of recording again after its shutdown (#5641)', async () => {
+    let release!: () => void;
+    const flush = vi.spyOn(telemetry, 'flushBeforeExit').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    try {
+      const first = handleHandlers.get(IPC.APP.RESTART)!({});
+      await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce());
+      const second = handleHandlers.get(IPC.APP.RESTART)!({});
+      release();
+      await Promise.all([first, second]);
+      expect(captureAwakeDispatchersForRestart).toHaveBeenCalledOnce();
+      expect(flush).toHaveBeenCalledOnce();
+      expect(app.relaunch).toHaveBeenCalledOnce();
+    } finally {
+      flush.mockRestore();
+    }
+  });
+
+  it('RESTART clears the record and reopens launches when the relaunch fails', async () => {
+    vi.mocked(app.relaunch).mockImplementationOnce(() => { throw new Error('relaunch failed'); });
+    await expect(handleHandlers.get(IPC.APP.RESTART)!({})).rejects.toThrow('relaunch failed');
+    expect(clearPendingResume).toHaveBeenCalled();
+    expect(app.exit).not.toHaveBeenCalled();
+    // The app stays: agents can be woken again, as after a failed update apply.
+    expect(launchesOpen()).toBe(true);
+  });
+
+  it('RESTART still restarts when recording the awake Dispatchers fails', async () => {
+    vi.mocked(captureAwakeDispatchersForRestart).mockRejectedValueOnce(new Error('disk full'));
+    await handleHandlers.get(IPC.APP.RESTART)!({});
+    expect(app.relaunch).toHaveBeenCalled();
+    expect(app.exit).toHaveBeenCalledWith(0);
+    expect(logService.appLog).toHaveBeenCalledWith('core:shutdown', 'error', 'Failed to record the awake Dispatchers: disk full');
+  });
+
   it('RESTART still exits when the agent config flush fails', async () => {
     mockFlushAllAgentConfigs.mockRejectedValueOnce(new Error('disk full'));
     await handleHandlers.get(IPC.APP.RESTART)!({});
@@ -1059,7 +1118,7 @@ describe('app-handlers', () => {
     expect(result).toEqual([]);
   });
 
-  // --- Sound Packs ---
+  // --- Notification sound switches ---
 
   it('GET_SOUND_SETTINGS delegates to soundService', async () => {
     const handler = handleHandlers.get(IPC.APP.GET_SOUND_SETTINGS)!;
@@ -1072,33 +1131,6 @@ describe('app-handlers', () => {
     const handler = handleHandlers.get(IPC.APP.SAVE_SOUND_SETTINGS)!;
     await handler({}, { packId: 'custom', enabled: false });
     expect(soundService.saveSettings).toHaveBeenCalledWith({ packId: 'custom', enabled: false });
-  });
-
-  it('LIST_SOUND_PACKS delegates to soundService.getAllSoundPacks', async () => {
-    const handler = handleHandlers.get(IPC.APP.LIST_SOUND_PACKS)!;
-    const result = await handler({});
-    expect(soundService.getAllSoundPacks).toHaveBeenCalled();
-    expect(result).toEqual([{ id: 'default', name: 'Default' }]);
-  });
-
-  it('IMPORT_SOUND_PACK delegates to soundService.importSoundPack', async () => {
-    const handler = handleHandlers.get(IPC.APP.IMPORT_SOUND_PACK)!;
-    const result = await handler({});
-    expect(soundService.importSoundPack).toHaveBeenCalled();
-    expect(result).toEqual({ id: 'custom', name: 'Custom' });
-  });
-
-  it('DELETE_SOUND_PACK delegates to soundService.deleteSoundPack', async () => {
-    const handler = handleHandlers.get(IPC.APP.DELETE_SOUND_PACK)!;
-    await handler({}, 'custom');
-    expect(soundService.deleteSoundPack).toHaveBeenCalledWith('custom');
-  });
-
-  it('GET_SOUND_DATA delegates to soundService.getSoundData', async () => {
-    const handler = handleHandlers.get(IPC.APP.GET_SOUND_DATA)!;
-    const result = await handler({}, 'default', 'agent-complete');
-    expect(soundService.getSoundData).toHaveBeenCalledWith('default', 'agent-complete');
-    expect(result).toBe('base64-audio');
   });
 
   // --- Logging ---
@@ -1160,11 +1192,6 @@ describe('app-handlers', () => {
   it('rejects non-object for SAVE_UPDATE_SETTINGS', () => {
     const handler = handleHandlers.get(IPC.APP.SAVE_UPDATE_SETTINGS)!;
     expect(() => handler({}, 'not-object')).toThrow('must be an object');
-  });
-
-  it('rejects non-string for DELETE_SOUND_PACK', () => {
-    const handler = handleHandlers.get(IPC.APP.DELETE_SOUND_PACK)!;
-    expect(() => handler({}, null)).toThrow('must be a string');
   });
 
   describe('GET_HELPER_ROUTING (#2786)', () => {

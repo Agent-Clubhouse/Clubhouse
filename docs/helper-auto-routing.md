@@ -197,6 +197,17 @@ The chronological replay harness exercises the production reporting and availabi
 
 **One decision.** Routing never runs again for that helper. A wake reuses its saved CLI, model and effort and resumes its session. A quota change, rate limit or failure after the task is delivered never moves it. If a saved model has gone, the wake fails or falls to the CLI default as any agent does, and is reported.
 
+### Quota pools inside one CLI (#5689)
+
+A CLI whose usage reading reports two or more groups of limits (Antigravity's "Gemini Models" and "Claude and GPT models") offers one candidate per group, called a pool. Pools come from the reading's groups, not from a list of CLIs, so any CLI that reports groups gets them. A CLI with no groups, or one, stays a single candidate with its old key and record.
+
+- **Home pool.** The pool the preset model is in keeps the preset cell and the key `<provider>:default`. When that model's pool can't be determined, the CLI stays one candidate, as before.
+- **Other pools.** Key `<provider>:pool:<group>`. Each runs the first model in the CLI's live list that is not hidden, not `default`, offered for presets, and certainly in that pool. A model whose pool can't be determined is never picked. A pool with no such model is not a candidate, and the decision record lists it with `excluded: "no_valid_mapping"`. With no live list there are no other pools. The record of a start on another pool has `routing.source` `{provider:"auto", model:"auto", effort:"cli_default"}` and `resolved.effort` null: the model is Auto's pick, and the CLI chooses the effort.
+- **Ranking.** Pools and CLIs are candidates of the same policy, with the same tiers, pressure and ties. A pool's quota is its own group's windows.
+- **Not used yet.** A pool whose every limit reads 0% with no reset time and no reached limit hasn't been used, so its room is unknown, not 100%. It reads `unknown` with `unknownReason: "not_read"`, ranks in the `unmeasured` tier behind every candidate known to have room, and gets at most one trial start per stale window (15 minutes). Until a new reading shows use, it is then skipped as `quota_incomplete`. It also doesn't count in the CLI's overall reading while another pool has been used.
+- **Per CLI still.** Cooldowns, enablement and the Auto policy settings are the CLI's: a cooling CLI has no pool in the running. The quota stall notice is per CLI too.
+- **Shown.** Settings > Smart routing has a line per pool under the CLI's quota line. The routing description names the pool after the model, and `routing.pool` holds its group name. Each pool is a separate entry in the local decision record's `candidates`, with `pool`. No telemetry attribute is added.
+
 ## Failures
 
 Classified from existing signals: `auth_required`, `account_issue`, `rate_limited`, `isLoginRequiredError` and spawn failures.
@@ -321,7 +332,7 @@ What each provider gives, as of this source:
 
 | Provider | Turn | Running total | Notes |
 | --- | --- | --- | --- |
-| Claude Agent SDK | Main loop of the turn (`main`) | Per-model totals of every query-pipeline call: main loop, subagents, sidechains, compaction (`inclusive`) | Scope is the SDK declaration of the result message in the pinned `@anthropic-ai/claude-agent-sdk` 0.3.316 (as inspected by the orchestrator); it leaves out calls outside the query pipeline (permission classifier, token-count probes), the totals are estimates, a resume carries earlier totals (`lifetime`) and /clear resets them. `input` includes cache reads and writes. No reasoning figure, so it is absent |
+| Claude Agent SDK | Main loop of the turn (`main`) | Per-model totals of every query-pipeline call: main loop, subagents, sidechains, compaction (`inclusive`) | Scope is the SDK declaration of the result message in the pinned `@anthropic-ai/claude-agent-sdk` 0.3.336; it leaves out helper calls outside the query pipeline (token-count probes) and counts auto mode's permission classifier only where it is billed, the totals are estimates, a resume carries earlier totals (`lifetime`) and /clear resets them. `input` includes cache reads and writes. No reasoning figure, so it is absent |
 | Claude stream-json | Same figures | Same figures | No such declaration for this transport, so scope is `unscoped` |
 | Codex | Difference of the thread's running totals (`cumulative_delta`) | One total per thread, with the thread id; a thread a subagent tool call named is flagged `subagent`. No scope is claimed: the pinned protocol types don't say whether a thread's total excludes the threads it spawned, so the closing sample is `unscoped` (and `subagent_excluded`) and no inclusive sum is made | A total that goes down leaves that figure out of the turn instead of showing zero |
 | Copilot SDK | Our sum of the turn's `assistant.usage` calls, subagents included (`summed_calls`, `inclusive`) | Our sum over the session (`summed_calls`, `inclusive`) | A figure no call reported is absent. No per-call id, so calls cannot be deduplicated |

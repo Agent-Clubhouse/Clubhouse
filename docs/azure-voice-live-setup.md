@@ -1,8 +1,8 @@
-# Azure Voice Live voice backend (experimental, behind `voiceAzureLive`)
+# Azure Voice Live voice backend
 
 `src/main/services/voice/azure-voice-live-backend.ts` adds Azure Voice Live as a `VoiceBackend` (#5080, originally #5194). It is for people whose accounts are Microsoft or Copilot only. The Dispatcher keeps running on its CLI, and the voice comes from the person's own Azure subscription, billed by Azure. Azure Voice Live is a cloud service, so it works the same on macOS, Windows and Linux.
 
-`src/main/services/voice/azure-voice-wiring.ts` wires this backend behind its own preview-only experimental flag (`voiceAzureLive`, off by default, requiring `voiceDispatcher` too) and `src/main/services/voice/voice-data-port.ts` supplies the per-call desktop WebRTC data channel. The adapter itself still **fails closed**: `create()` refuses with `not_supported` before any credential is fetched or any connection is opened whenever no per-call data port is supplied (including paired-device / phone v1 calls, which remain unavailable in this preview). The wiring exposes only two voices from the adapter's catalog: `en-US-AvaNeural` (default) and `en-US-Harper:MAI-Voice-2-Flash`.
+`src/main/services/voice/azure-voice-wiring.ts` offers this backend whenever Voice (`voiceDispatcher`) is on. Voice left Experimental for v1.0: a missing key means on, a saved false stays off, in every build. The old `voiceAzureLive` switch is gone and a saved value is ignored, so a leftover false can't hide Azure. Offered only makes Azure a provider choice; GPT-Live stays the default provider, and Clubhouse never selects Azure, creates or changes Azure resources, or calls Azure until you choose it and start a call and `src/main/services/voice/voice-data-port.ts` supplies the per-call desktop WebRTC data channel. The adapter itself still **fails closed**: `create()` refuses with `not_supported` before any credential is fetched or any connection is opened whenever no per-call data port is supplied (including paired-device / phone v1 calls, which remain unavailable in this preview). The wiring exposes only two voices from the adapter's catalog: `en-US-AvaNeural` (default) and `en-US-Harper:MAI-Voice-2-Flash`.
 
 ## Microsoft's catalog vs. what this adapter supports
 
@@ -12,11 +12,11 @@
 | Voices | 600+ Azure voices; HD voices; MAI voices `*:MAI-Voice-2.1` and `*:MAI-Voice-2.1-Flash` (MAI voices page); `azure-realtime-native` voices | Adapter defines four names; Clubhouse wiring exposes two: `en-US-AvaNeural` (default) and `en-US-Harper:MAI-Voice-2-Flash`. Any other name falls back to the default. |
 | Transcription | `azure-speech`, `mai-transcribe(-2)`, `gpt-4o-*-transcribe`, `whisper-1` | `mai-transcribe-2`, which the reference lists for every model. |
 | Delegation | Function calling, including asynchronous calls | One tool, `ask_clubhouse`, with no parameters. Delivered only when both channels agree. The control socket's `response.function_call_arguments.done` (`call_id`, `item_id`, `response_id`) must match the data channel's `response.done` for that response, with status `completed` and a `function_call` in `output` with that `call_id` named `ask_clubhouse`. Anything else is withheld or refused. See "How a delegation is matched". |
-| Final answer | `conversation.item.create` (`function_call_output`) + `response.create` | Sent on the data channel. |
-| Interim answer | `response.create` with `pre_generated_assistant_message` | Sent on the data channel. |
+| Final answer | `conversation.item.create` (`function_call_output`) + `response.create` | Sent on the control socket (#5301). `response.create` waits while another response is active. |
+| Interim answer | `response.create` with `pre_generated_assistant_message` | Sent on the control socket. While a response is active, only the latest waits. |
 | Announce (speak unprompted) | Not documented for a WebRTC call | **Not offered.** `supportsAnnounce: false`, and sessions have no `announce()`. |
 | Stop speech | `response.cancel`; `output_audio_buffer.clear` (avatar mode only) | **Not offered.** `supportsCancelSpeech: false`, sessions have no `cancelSpeech()`, and neither frame is ever sent. |
-| Speech start, transcripts | `input_audio_buffer.speech_started`, transcription and transcript events (data channel) | Read from the data channel only, each tracked by `item_id` and `content_index`. The same events on the control socket are dropped and logged once per kind. |
+| Speech start, transcripts | `input_audio_buffer.speech_started`, transcription and transcript events (data channel) | Speech start from the data channel only. Transcripts from either channel, each tracked by `item_id` and `content_index`, with deltas from one channel per transcript. |
 | Errors, expiry | `error`, `rtc.call.error` (control socket); `expires_at` on `session.created`/`session.updated` | Read from the control socket only, as a short code. A drop after `expires_at` reads as `expired`. |
 | Billing | Per token, in Pro, Standard and Lite tiers set by the model. No price per minute is published. | States no price at all. See "Price, standby and key source". |
 | Standby, usage seconds, close reason | Not documented | Adapter reports no standby; Clubhouse enforces a Clubhouse-side inactivity end (`VOICE_STANDBY_END_MINUTES = 5` quiet minutes) as a cost guard. |
@@ -41,7 +41,7 @@ Source: the WebRTC guide (https://learn.microsoft.com/en-us/azure/ai-services/sp
     - `conversation.item.input_audio_transcription.failed` (`item_id`, `content_index`; its `error` is never read). The reference lists it, but the data channel's table doesn't. It is read as a transcription event, from the data channel only. If it comes on the control socket, it is dropped like any misrouted event.
     - `response.audio_transcript.delta` and `.done`
     - `response.done`. It is in the data table only, and only `response.id`, `response.status` and the `function_call` items in `response.output` (`call_id`, `name`, and `id` and `status` when present) are used.
-  - Main sends only these frames:
+  - Main sends no frames here. Until #5301 it sent its answers here, and on a live call none was spoken. These now go on the control socket:
     - `conversation.item.create`: `{ item: { type: "function_call_output", call_id, output } }`
     - `response.create`: either `{}`, or `{ response: { pre_generated_assistant_message: { type: "message", role: "assistant", content: [{ type: "text", text }] } } }`
 
@@ -177,7 +177,8 @@ The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.tes
    - Because Voice Live documents no standby mode, `voice-session-service.ts` enables a Clubhouse-side inactivity timer on `VoiceUsageMeter` reusing `VOICE_STANDBY_END_MINUTES` (5 quiet minutes), reset on `speech_started`, `transcript`, and `delegation` events, ending quiet Azure calls with `reason: 'idle'`.
    - `VoiceKeySource` includes `{ source: 'entra', command: 'az login' }`, with distinct UI states for `"Azure CLI not found"` vs `"Needs sign-in"`.
 3. **Settings, Entra credential provider, error mapping, and `voice:azure` log namespace (`azure-voice-wiring.ts`, `azure-cli-token.ts`, `voice-handlers.ts`).**
-   - Gated behind its own preview-only flag `voiceAzureLive` (off by default, requiring `voiceDispatcher` too).
+   - Offered whenever `voiceDispatcher` is on; a saved `voiceAzureLive` is ignored since v1.0. Offered is not selected: GPT-Live stays the default.
+   - Spend guard: on a host with `voiceAzureLive` saved false, an Azure choice saved in preview doesn't count (calls use GPT-Live) until Azure is picked again, which records `providerChoiceVersion` in `voice-settings.json`. Neither the flag nor the saved provider is rewritten.
    - Entra-only via `az account get-access-token --scope https://ai.azure.com/.default --output json` resolved through Clubhouse's existing CLI PATH/login-shell helpers (and safe fixed-args `az.cmd` on Windows). No API keys or automatic fallback to legacy scopes.
    - `voice-handlers.ts` maps `AzureVoiceLiveError` codes cleanly to fixed user-facing messages and `src/shared/log-namespaces.ts` registers `voice:azure`.
 4. **Provider-aware disclosure & D1/D2 defaults (`disclosure.ts`, `voice-session-service.ts`, `annex-voice-broker.ts`).**
@@ -196,9 +197,45 @@ The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.tes
      `az account get-access-token --scope https://ai.azure.com/.default --output json`
      (single fixed scope `https://ai.azure.com/.default`, resolved through Clubhouse's CLI PATH/login-shell helpers, with no API-key fallback anywhere).
 3. **Enable and configure in Clubhouse.**
-   - In **Settings > Experimental**, turn on both **Voice with the Dispatcher** (`voiceDispatcher`) and **Azure Voice Live** (`voiceAzureLive`).
-   - In **Settings > Dispatcher > Voice**, choose **Azure Voice Live**, enter your `https://<your-resource>.services.ai.azure.com` Foundry resource endpoint, save it, and review/accept the Azure Voice Live disclosure.
-   - Paired-device (phone) calls are not available for Azure Voice Live in this preview.
+   - In **Settings > Dispatcher > Voice**, check that **Voice** is on, then choose **Azure Voice Live**, enter your `https://<your-resource>.services.ai.azure.com` Foundry resource endpoint, save it, and review/accept the Azure Voice Live disclosure.
+   - Paired-device (phone) calls are not available for Azure Voice Live.
+
+### Nonsecret Dispatcher configuration
+
+Once Voice and Azure Voice Live are enabled, an authorized caller can submit
+one `update_voice_settings` request:
+
+```json
+{
+  "azure_endpoint": "https://your-resource.cognitiveservices.azure.com/",
+  "azure_tenant_id": "00000000-0000-0000-0000-000000000000",
+  "provider": "azure-voice-live",
+  "voice": "en-US-Harper:MAI-Voice-2-Flash"
+}
+```
+
+Use the **resource endpoint**, not a project URL such as
+`https://your-resource.services.ai.azure.com/api/projects/your-project`.
+The existing endpoint validator permits only https custom-subdomain Foundry
+resource hosts, without credentials, ports, paths, query strings or fragments.
+The endpoint is normalized to its lower-case origin; the optional tenant is
+normalized as a GUID. Omit either field to preserve it, or use `""` to clear
+only that field (clearing the endpoint preserves an omitted tenant).
+
+The existing `settings.app.write` grant applies, including Ask first with the
+exact nonsecret arguments, approval binding, and a queued authorization recheck.
+Invalid input neither asks nor writes. Endpoint, tenant, provider and voice are
+saved together in one audited voice-settings write. `get_voice_settings` and
+update results expose only `azure_config.configured`, `tenant_configured` and
+`needs_config` when an endpoint is missing, never endpoint/tenant values.
+Audit events record that these fields changed, not their values.
+
+These tools never read credentials, authenticate, request tokens, manage Azure
+resources, test/start calls, open the microphone or accept a disclosure.
+An `AIServices` resource in a supported region such as `eastus2`, with an
+advertised Voice Live endpoint, meets structural prerequisites only. Harper
+availability, RBAC and authentication require separately permitted live
+validation; they cannot be inferred from ARM GET or configuration status.
 
 ## How it handles the credential
 
@@ -228,12 +265,12 @@ The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.tes
    - `supportsVoiceApprovals: false` on Azure; `voice-session-service.ts` fails closed and never creates `ConsentArbiter` for Azure. Relay frames and transcripts can never confer approval or consent.
    - Utterance-to-delegation correlation remains a provider protocol limitation (no causal user-input `item_id` on Azure function calls); no heuristic correlation is added.
 7. **Feature gating & paired-device calls — implemented.**
-   - Gated behind its own `voiceAzureLive` experimental flag (requires `voiceDispatcher` too); off means Azure appears nowhere and nothing is written.
+   - Gated behind `voiceDispatcher`; with Voice off, Azure appears nowhere and nothing is written.
    - Paired-device (phone) calls remain unavailable for Azure: the broker reports `availability.voice.enabled: false` (reusing `calls_from_devices_off`, no wire change) and declines `POST /session` with `failed` (502) before any credential request, while the adapter itself independently fails closed with `not_supported` when called without a data port.
 
 ## Open checks (need a live resource; nothing here has been run against Azure)
 
-1. Whether the data channel accepts `conversation.item.create` and `response.create`. The guide says the data channel is for client events, but names none of them.
+1. Whether the control socket accepts `conversation.item.create` and `response.create` and speaks the result (#5301). The data channel did not on a live call. No page names the channel for either.
 2. Whether `response.create` with `pre_generated_assistant_message` is accepted while a function call is still waiting for its output.
 3. **Matching a delegation.** Whether `response.done` on the data channel lists each `function_call` with `call_id` and `name`, with or without `id`, and how long after the control socket's arguments it arrives. If it doesn't list them, every delegation is refused or times out, which fails closed.
 4. **The summarised reference fields.** The reference's own `RealtimeResponse` status and function-call item tables were read only through a summary. The SDK pages cited above are what this relies on. Confirm against a live frame that `response.done` items carry `status: "completed"`, and whether frames carry `event_id`.

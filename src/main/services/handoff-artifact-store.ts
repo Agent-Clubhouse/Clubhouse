@@ -42,6 +42,15 @@ export class HandoffArtifactStore {
   private directory?: string;
   private blocked = false;
   private lock: Promise<unknown> = Promise.resolve();
+  private readonly listeners = new Set<(records: StoredHandoffArtifact[]) => void>();
+  /** Called after each committed change with the committed records. A listener cannot affect the commit. */
+  onCommit(listener: (records: StoredHandoffArtifact[]) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
+  private notify(): void {
+    for (const listener of this.listeners) {
+      try { listener(structuredClone(this.committed?.records ?? [])); }
+      catch { /* telemetry-exempt: a projection listener failing never changes a committed journal */ }
+    }
+  }
   private readPrimary(): { value: ArtifactFile | 'missing'; stamp?: string } {
     this.directory ??= app.getPath('userData');
     if (app.getPath('userData') !== this.directory) return invalid();
@@ -89,6 +98,7 @@ export class HandoffArtifactStore {
       if (!isDeepStrictEqual(observed.value, updated)) throw new HandoffArtifactError('changed');
       this.source = observed; this.committed = updated;
     } catch { this.blocked = true; throw new HandoffArtifactError('outcome_unknown'); }
+    this.notify();
     current();
   }
   get(id: string): StoredHandoffArtifact | undefined {

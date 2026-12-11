@@ -64,7 +64,7 @@ export function agyQuotaToUsageLimits(reading: PlanQuotaReading): UsageLimit[] |
 }
 
 /** A start refused before anything was launched; the message says why. */
-export class AntigravityChatStartError extends Error {}
+export class AntigravityChatStartError extends Error { readonly telemetryName = 'AntigravityChatStartError'; }
 
 export function createAntigravityAcpDriver(deps: AntigravityAcpDriverDeps): ChatDriver {
   // Scripted in-memory transports (`deps.connect`) don't spawn a real host binary unless `readPlanQuota` is injected.
@@ -92,8 +92,9 @@ export function createAntigravityAcpDriver(deps: AntigravityAcpDriverDeps): Chat
     ...(inner.optIn && { optIn: true }),
     probe: (binaryPath: string, env?: Record<string, string>, opts?: { commandPrefix?: string }): Promise<ChatDriverProbe> => inner.probe(binaryPath, env, opts),
     start: async (opts: ChatDriverStartOptions): Promise<ChatDriverSession> => {
-      // No HTTP endpoints: the docs say HTTP MCP servers need `--process-per-session`,
-      // which this launch doesn't use, so the bridge goes as its stdio entry.
+      // No HTTP endpoints: the bridge goes as its stdio entry. Before agy 1.5.26,
+      // `agy acp` took HTTP MCP servers only with `--process-per-session`, which
+      // this launch doesn't use, and the version floor is older than that.
       const { mcpHttpEndpoints: _http, ...rest } = opts;
       return inner.start({ ...rest, mcpServers: antigravityMcpServers(opts, deps.mcp, deps.log) });
     },
@@ -115,8 +116,9 @@ export function antigravityMcpServers(opts: Pick<ChatDriverStartOptions, 'agentI
     throw new AntigravityChatStartError('The Clubhouse MCP bridge is not ready, so Antigravity chat did not start. Retry chat, or open the agent in the terminal.');
   }
   const bridge = mcp.buildAntigravityAcpBridgeServer({ agentId: opts.agentId, nonce, mcpPort: port });
-  // HTTP servers need `--process-per-session` (ACP guide), which this launch
-  // doesn't use, so the planner leaves them out with a notice.
+  // HTTP is declared off whatever `initialize` advertises (agy 1.5.26 and newer
+  // advertise it without `--process-per-session`), so the planner leaves HTTP
+  // project servers out with a notice.
   const plan = mcp.planAntigravityAcpMcpServers({ bridge, projectServers, mcpCapabilities: { http: false, sse: false } });
   if (plan.ok === false) throw new AntigravityChatStartError(plan.reason);
   for (const notice of plan.notices) log?.('warn', notice);

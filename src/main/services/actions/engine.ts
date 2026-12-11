@@ -84,6 +84,8 @@ export interface EngineState {
   lastFiredDate?: Record<string, string>;
   /** Started runs retained independently of the short run history, for per-action throttles. */
   throttleStarts?: Record<string, number[]>;
+  /** Run start times in the last hour per action, so MAX_RUNS_PER_HOUR holds across a restart. */
+  hourlyStarts?: Record<string, number[]>;
   /** Latest quiet stretch already delivered by each board-idle Action. */
   idleFiredAt?: Record<string, number>;
 }
@@ -115,6 +117,8 @@ export interface EngineFacts {
   deviceOnline?(deviceId: string): boolean | undefined;
   agentExists(agentId: string): boolean;
   isRunning(agentId: string): boolean;
+  /** The agent has asked you something, or for permission, and is still waiting. */
+  isWaiting?(agentId: string): boolean;
   agentName(agentId: string): string | undefined;
   /** An agent's project, including quick agents. */
   agentProjectId(agentId: string): string | undefined;
@@ -244,6 +248,9 @@ export const MAX_TIMER_MS = 60 * 1000;
 /** Runs waiting behind a running one, at most. */
 export const MAX_QUEUED_RUNS = 10;
 const HOUR_MS = 60 * 60 * 1000;
+/** The details only a group board event writes, for runs of a board watcher since deleted (#3672). */
+const BOARD_DETAILS: ReadonlySet<string> = new Set((['group_project.message_posted', 'group_project.member_joined', 'group_project.member_left', 'group_project.board_idle'] as const)
+  .map((kind) => `A group project ${eventPhrase(kind)}`));
 
 // ── Event matching ──────────────────────────────────────────────────────────
 
@@ -320,8 +327,6 @@ export class ActionsEngine {
   private started = false;
   /** Actions with a run going, and what waits behind it. */
   private running = new Map<string, QueuedRun[]>();
-  /** Run start times in the last hour, per action. */
-  private recentStarts = new Map<string, number[]>();
   /** When each agent last started a turn, for the idle re-check. */
   private lastTurnStart = new Map<string, number>();
   /** Live-only fixed windows. Ordinary events are never replayed after relaunch. */
@@ -366,6 +371,7 @@ export class ActionsEngine {
       ...loaded.state, nextAt: { ...loaded.state.nextAt }, waits: [...loaded.state.waits],
       ...(loaded.state.lastFiredDate && { lastFiredDate: { ...loaded.state.lastFiredDate } }),
       ...(loaded.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(loaded.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
+      ...(loaded.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(loaded.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
       ...(loaded.state.idleFiredAt && { idleFiredAt: { ...loaded.state.idleFiredAt } }),
     };
     const dates = this.state.lastFiredDate;
@@ -374,6 +380,9 @@ export class ActionsEngine {
     }
     for (const id of Object.keys(this.state.throttleStarts ?? {})) {
       if (!this.actions.has(id)) delete this.state.throttleStarts![id];
+    }
+    for (const id of Object.keys(this.state.hourlyStarts ?? {})) {
+      if (!this.actions.has(id)) delete this.state.hourlyStarts![id];
     }
     for (const id of Object.keys(this.state.idleFiredAt ?? {})) {
       if (!this.actions.has(id)) delete this.state.idleFiredAt![id];
@@ -451,7 +460,12 @@ export class ActionsEngine {
       }
     }
     if (!reader) return runs;
-    return runs.flatMap((run) => {
+    return runs.flatMap((stored) => {
+      // A board's activity, and what it set off, only for a reader who may read that board now (#3672).
+      const board = this.boardOfRun(stored);
+      if (board !== undefined && !this.readsBoard(reader, board)) return [];
+      const chain = stored.chain.filter((cause) => !this.hidesBoardCause(reader, cause));
+      const run = chain.length === stored.chain.length ? stored : { ...stored, chain };
       if (run.externalSource === 'handoff_secret' && reader.kind !== 'user') return [];
       if (run.externalSource === 'annex_delivery' && reader.kind === 'agent'
         && (run.owner?.kind !== 'agent' || run.owner.agentId !== reader.agentId)) return [];
@@ -459,6 +473,16 @@ export class ActionsEngine {
         kind: 'event', event: 'agent.quick_finished', source: { kind: 'agent', agentId: run.trigger.sourceAgentId },
       })) return [];
       if (run.trigger.device !== undefined && !this.canReadDevices(reader)) return [];
+      // Redacted to an empty agent list when it was recorded (a refused manual run, a queued run
+      // cancelled, a run cut short): it names no source. A person reads it, as on the person
+      // surfaces, which list history without a reader. No other reader gets a row through an
+      // empty list (#3672). `reader` is the caller's authenticated scope: the MCP and remote
+      // readers are only ever an agent or the Dispatcher. Redacted event lists are unchanged.
+      if (run.trigger.agentIds?.length === 0 && run.trigger.events === undefined) {
+        if (reader.kind !== 'user') return [];
+        const steps = run.steps.filter((step) => !step.agentId || this.readsAgentTurns(reader, step.agentId));
+        return [steps.length === run.steps.length ? run : { ...run, steps }];
+      }
       if (run.trigger.events !== undefined) {
         const events = run.trigger.events.filter((event) => this.readableEvent(reader, event));
         if (!events.length) return [];
@@ -472,8 +496,7 @@ export class ActionsEngine {
 
       if (run.trigger.agentIds === undefined) return [run];
       if (!this.canWatchAgentActivity(reader)) return [];
-      const canRead = (agentId: string) => this.deps.facts.agentExists(agentId)
-        && !this.deps.rights.checkSource(reader, { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId } });
+      const canRead = (agentId: string) => this.readsAgentTurns(reader, agentId);
       const agentIds = run.trigger.agentIds.filter(canRead);
       if (!agentIds.length) return [];
       const partial = agentIds.length !== run.trigger.agentIds.length;
@@ -488,6 +511,41 @@ export class ActionsEngine {
         },
       }];
     });
+  }
+
+  /** Whether the reader may read that agent's turns: it still exists, and its source check passes. */
+  private readsAgentTurns(reader: ActionOwner, agentId: string): boolean {
+    return this.deps.facts.agentExists(agentId)
+      && !this.deps.rights.checkSource(reader, { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId } });
+  }
+
+  /**
+   * The group board a run reports on (#3672): its Action's own source, or for an Action since
+   * deleted, a run whose detail only a board event writes. '' when that board can't be known.
+   */
+  private boardOfRun(run: ActionRun): string | undefined {
+    const action = this.actions.get(run.actionId);
+    if (action) return action.trigger.kind === 'event' && action.trigger.source.kind === 'group_project' ? action.trigger.source.groupProjectId : undefined;
+    return run.trigger.detail !== undefined && BOARD_DETAILS.has(run.trigger.detail) ? '' : undefined;
+  }
+
+  /**
+   * An agent or the Dispatcher reads a board's activity only as the board read tools allow:
+   * a current member on the group's host holding group_project.read, Ask first counting as no
+   * (rights.ts). See Actions is no membership. People read everything, as before.
+   */
+  private readsBoard(reader: ActionOwner, groupProjectId: string): boolean {
+    if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
+    return !!groupProjectId && this.deps.rights.checkSource(reader, {
+      kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId },
+    }) === null;
+  }
+
+  /** A run's cause the reader may not see: a board watcher on a board it can't read. */
+  private hidesBoardCause(reader: ActionOwner, actionId: string): boolean {
+    const action = this.actions.get(actionId);
+    return !!action && action.trigger.kind === 'event' && action.trigger.source.kind === 'group_project'
+      && !this.readsBoard(reader, action.trigger.source.groupProjectId);
   }
 
   async recordExternalRun(run: ActionRun & { externalSource: NonNullable<ActionRun['externalSource']> }): Promise<void> {
@@ -650,6 +708,20 @@ export class ActionsEngine {
     }, owner, { subscription: true });
   }
 
+  /**
+   * Give back the mark that builds before #4437 dropped on load, to an action
+   * that still has a subscription's shape. Nothing else changes, so a wait in
+   * progress is kept.
+   */
+  restoreSubscription(id: string): Action {
+    const current = this.require(id);
+    if (current.subscription || !isSubscriptionShape(current, this.subscriberOf(current.owner))) return current;
+    const next: Action = { ...current, subscription: true };
+    this.actions.set(id, next);
+    this.persist();
+    return next;
+  }
+
   /** Replace an action's definition. The owner stays; rights are checked against it. */
   update(id: string, input: unknown, author: ActionOwner = { kind: 'user' }): Action {
     const current = this.require(id);
@@ -663,6 +735,7 @@ export class ActionsEngine {
       }
     }
     this.checkRights(current.owner, valid.trigger, valid.steps);
+    this.checkPersonBoardAuthor(current.owner, [current.trigger, valid.trigger], author);
     const authorCeiling = current.owner.kind === 'group_project' ? this.checkGroupAuthor(author, valid.steps) : undefined;
     if (current.owner.kind === 'group_project' && current.quickAccess !== 'full_access' && valid.steps.some((step) => step.kind === 'quick')) throw new ActionError('not_allowed', 'This Action was not authorized to start quick agents.');
     this.checkTargets(valid.trigger, valid.steps);
@@ -700,6 +773,7 @@ export class ActionsEngine {
     const current = this.require(id);
     // Turning it on checks rights again: what was allowed may not be now.
     if (enabled) this.checkRights(current.owner, current.trigger, current.steps);
+    if (enabled) this.checkPersonBoardAuthor(current.owner, [current.trigger], author);
     if (enabled && current.owner.kind === 'group_project') {
       this.checkGroupAuthor(author, current.steps);
       if (current.quickAccess !== 'full_access' && current.steps.some((step) => step.kind === 'quick')) throw new ActionError('not_allowed', 'This Action was not authorized to start quick agents.');
@@ -724,6 +798,18 @@ export class ActionsEngine {
     return next;
   }
 
+  /**
+   * A person's watcher on a group board is made, edited and turned on only by a person
+   * (#3672). An agent or the Dispatcher passes itself as the author, so it can't use a
+   * person's reach to watch a board it can't read. Turning one off needs no one.
+   */
+  private checkPersonBoardAuthor(owner: ActionOwner, triggers: ActionTrigger[], author: ActionOwner): void {
+    if (owner.kind !== 'user' || author.kind === 'user') return;
+    if (triggers.some((t) => t.kind === 'event' && t.source.kind === 'group_project')) {
+      throw new ActionError('not_allowed', 'Only a person can change a watcher a person set up on a group board.');
+    }
+  }
+
   private checkGroupAuthor(author: ActionOwner, steps: ActionStep[]): 'full_access' | 'none' {
     const ceiling = this.deps.rights.quickCeiling?.(author) ?? 'none';
     for (const step of steps) if (step.kind === 'quick') {
@@ -739,6 +825,7 @@ export class ActionsEngine {
     this.actions.delete(id);
     if (this.state.lastFiredDate) delete this.state.lastFiredDate[id];
     if (this.state.throttleStarts) delete this.state.throttleStarts[id];
+    if (this.state.hourlyStarts) delete this.state.hourlyStarts[id];
     if (this.state.idleFiredAt) delete this.state.idleFiredAt[id];
     this.idleVersions.delete(id);
     this.dropWaits(id);
@@ -837,11 +924,23 @@ export class ActionsEngine {
   }
 
   private saveState(): void {
+    this.trimHourlyStarts();
     this.deps.storage.saveState({
       ...this.state, nextAt: { ...this.state.nextAt }, waits: [...this.state.waits],
       ...(this.state.lastFiredDate && { lastFiredDate: { ...this.state.lastFiredDate } }),
       ...(this.state.throttleStarts && { throttleStarts: Object.fromEntries(Object.entries(this.state.throttleStarts).map(([id, times]) => [id, [...times]])) }),
+      ...(this.state.hourlyStarts && { hourlyStarts: Object.fromEntries(Object.entries(this.state.hourlyStarts).map(([id, times]) => [id, [...times]])) }),
     });
+  }
+
+  /** Drop starts the hourly limit no longer counts, so the saved file doesn't grow. */
+  private trimHourlyStarts(): void {
+    const now = this.now();
+    const starts = this.state.hourlyStarts ?? {};
+    for (const [id, times] of Object.entries(starts)) {
+      starts[id] = times.filter((t) => now - t < HOUR_MS);
+      if (!starts[id].length) delete starts[id];
+    }
   }
 
   // ── Clock ──
@@ -1052,7 +1151,10 @@ export class ActionsEngine {
   }
 
   private onMatch(action: Action, trigger: EventTrigger, occ: Occurrence, chain: string[]): void {
+    // A post ends any quiet stretch being read, refused or not: a read begun earlier never arms later (#3672).
     if (trigger.event === 'group_project.board_idle') this.idleVersions.set(action.id, (this.idleVersions.get(action.id) ?? 0) + 1);
+    // A refused board watch must not reveal activity through runs, coalescing records or waits (#3672).
+    if (this.refusedBoardWatch(action, trigger)) return;
     if (occ.agentId && this.deps.facts.isQuickAgent?.(occ.agentId) && !this.canReadAgent(action.owner, occ.agentId)) return;
     // A refused device watch must not reveal activity through skipped runs or pending waits.
     if (trigger.source.kind === 'device' && this.deps.rights.checkSource(action.owner, trigger)) return;
@@ -1092,6 +1194,16 @@ export class ActionsEngine {
     this.armTimer();
   }
 
+  /**
+   * A board watch whose owner isn't the group itself and may not read the board now:
+   * not a current member on the host, or group_project.read isn't Allow (#3672).
+   * Group-owned Actions keep their own checks and their recorded refusals.
+   */
+  private refusedBoardWatch(action: Action, trigger: ActionTrigger = action.trigger): boolean {
+    return trigger.kind === 'event' && trigger.source.kind === 'group_project' && action.owner.kind !== 'group_project'
+      && this.deps.rights.checkSource(action.owner, trigger) !== null;
+  }
+
   private readableTurnAgent(action: Action, agentId: string): boolean {
     const facts = this.deps.facts;
     if (!facts.agentExists(agentId) || agentId === this.subscriberOf(action.owner)) return false;
@@ -1125,6 +1237,7 @@ export class ActionsEngine {
   /** Rebuild details from current rights, including after a queued handoff or an async step. */
   private readableTurnTrigger(action: Action, trigger: ActionRunTrigger): ActionRunTrigger | null {
     if (trigger.sourceAgentId && !this.canReadAgent(action.owner, trigger.sourceAgentId)) return null;
+    if (this.refusedBoardWatch(action)) return null;
     if (action.trigger.kind === 'event' && action.trigger.source.kind === 'device'
       && this.deps.rights.checkSource(action.owner, action.trigger)) return null;
     if (trigger.events !== undefined) {
@@ -1191,6 +1304,8 @@ export class ActionsEngine {
     this.turnBatches.delete(id);
     const action = this.actions.get(batch.actionId);
     if (!action?.enabled || action.trigger.kind !== 'event') return;
+    // Refused since the batch began: it ends with no run and no record (#3672).
+    if (this.refusedBoardWatch(action)) return;
     const anyAgent = action.trigger.source.kind === 'any';
     const members = [...batch.members.values()].filter(({ event }) => anyAgent
       ? event.source.kind === 'agent' && this.readableTurnAgent(action, event.source.agentId)
@@ -1204,12 +1319,19 @@ export class ActionsEngine {
     }, chain);
   }
 
-  /** Whether a delayed trigger's condition still holds when its wait ends. */
+  /**
+   * Whether a delayed trigger's condition still holds when its wait ends. Every
+   * event kind is listed, so a new one has to choose. The rest fire on what
+   * happened. Of those, group membership, project add or remove and branch
+   * switch also leave a state that can be undone, and are not checked again yet
+   * (#5482). A quiet board needs no check: a new post restarts its wait.
+   */
   private conditionHolds(action: Action, wait: PersistedWait): boolean {
     if (action.trigger.kind !== 'event') return false;
     const f = this.deps.facts;
     const agentId = wait.agentId;
-    switch (action.trigger.event) {
+    const kind = action.trigger.event;
+    switch (kind) {
       case 'device.online': return !!wait.device && f.deviceOnline?.(wait.device.id) === true;
       case 'device.offline': return !!wait.device && f.deviceOnline?.(wait.device.id) === false;
       case 'agent.slept': return !!agentId && !f.isRunning(agentId);
@@ -1217,8 +1339,29 @@ export class ActionsEngine {
       case 'agent.idle': return !!agentId && (this.lastTurnStart.get(agentId) ?? 0) <= wait.startedAt;
       case 'agent.created': return !!agentId && f.agentExists(agentId);
       case 'agent.deleted': return !!agentId && !f.agentExists(agentId);
-      default: return true;
+      case 'agent.waiting': return !!agentId && f.isWaiting?.(agentId) === true;
+      case 'agent.turn_ended':
+      case 'agent.turn_failed':
+      case 'agent.error':
+      case 'agent.compacted':
+      case 'agent.quick_finished':
+      case 'helper.finished':
+      case 'group_project.message_posted':
+      case 'group_project.member_joined':
+      case 'group_project.member_left':
+      case 'group_project.board_idle':
+      case 'git.commit':
+      case 'git.branch_switched':
+      case 'git.remote_updated':
+      case 'app.started':
+      case 'app.returned':
+      case 'project.added':
+      case 'project.removed':
+        return true;
     }
+    // Without strictNullChecks a missing case would fall through unnoticed; this makes it a type error.
+    const unhandled: never = kind;
+    return unhandled;
   }
 
   private finishWait(wait: PersistedWait, atLaunch = false): void {
@@ -1230,6 +1373,8 @@ export class ActionsEngine {
     this.state.waits = this.state.waits.filter((w) => w !== wait);
     const action = this.actions.get(wait.actionId);
     if (!action?.enabled) return;
+    // Refused since the wait began: it ends with no run, no record and no idle time (#3672).
+    if (this.refusedBoardWatch(action)) return;
     if (action.trigger.kind === 'event' && action.trigger.event === 'group_project.board_idle') {
       (this.state.idleFiredAt ??= {})[action.id] = wait.startedAt;
       this.saveState();
@@ -1255,9 +1400,12 @@ export class ActionsEngine {
   private armBoardIdle(action: Action): void {
     const trigger = action.trigger;
     if (!action.enabled || trigger.kind !== 'event' || trigger.event !== 'group_project.board_idle' || trigger.source.kind !== 'group_project' || !this.deps.facts.boardLatestActivity) return;
+    // Checked before reading the board's activity and again after: no wait for a refused watch (#3672).
+    if (this.refusedBoardWatch(action)) return;
     const version = this.idleVersions.get(action.id) ?? 0;
     void this.deps.facts.boardLatestActivity(trigger.source.groupProjectId).then((latest) => {
       if (!this.started || this.actions.get(action.id) !== action || (this.idleVersions.get(action.id) ?? 0) !== version) return;
+      if (this.refusedBoardWatch(action)) return;
       const start = latest ?? action.createdAt;
       if ((this.state.idleFiredAt?.[action.id] ?? -1) >= start) return;
       this.state.waits = this.state.waits.filter((wait) => wait.actionId !== action.id);
@@ -1329,9 +1477,7 @@ export class ActionsEngine {
 
   private underHourlyLimit(actionId: string): boolean {
     const now = this.now();
-    const starts = (this.recentStarts.get(actionId) ?? []).filter((t) => now - t < HOUR_MS);
-    this.recentStarts.set(actionId, starts);
-    return starts.length < MAX_RUNS_PER_HOUR;
+    return (this.state.hourlyStarts?.[actionId] ?? []).filter((t) => now - t < HOUR_MS).length < MAX_RUNS_PER_HOUR;
   }
 
   private redactedTrigger(trigger: ActionRunTrigger): ActionRunTrigger {
@@ -1446,9 +1592,8 @@ export class ActionsEngine {
       this.actions.set(actionId, action);
       if (!this.enforceLifetime(action)) this.persist();
     }
-    const starts = this.recentStarts.get(actionId) ?? [];
-    starts.push(this.now());
-    this.recentStarts.set(actionId, starts);
+    ((this.state.hourlyStarts ??= {})[actionId] ??= []).push(this.now());
+    this.saveState();
     const hidden = action.owner.kind === 'app';
     const run: ActionRun = { id: runId, actionId, owner: action.owner, trigger, chain, startedAt: this.now(), outcome: 'running', steps: [] };
     if (!hidden) this.deps.history.put(run);

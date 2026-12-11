@@ -16,6 +16,7 @@
 
 import type { Project } from '../../shared/types';
 import type { ChatEvent } from '../../shared/chat';
+import { queueStateEventForWire } from '../../shared/chat/queue-state';
 import { DISPATCHER_PROJECT_ID, type DispatcherState } from '../../shared/dispatcher-types';
 import { groupChatEvent, groupChatEvents, type GroupChatContext } from '../../shared/dispatcher-group-chat';
 import * as dispatcher from './dispatcher/dispatcher-service';
@@ -186,11 +187,14 @@ function groupChatContextFor(agentId: string): GroupChatContext | null {
  */
 export function phoneChatEvent(event: ChatEvent): ChatEvent | null {
   const ctx = groupChatContextFor(event.agentId);
-  return ctx ? groupChatEvent(event, ctx) : event;
+  const shown = ctx ? groupChatEvent(event, ctx) : event;
+  // Every Annex read, the single-event one included, carries a terminal unknown in its older-peer form (#5187).
+  return shown && queueStateEventForWire(shown);
 }
 
 /** An agent's chat history as Annex pages it: the Dispatcher's as its group chat shows it, every other agent's whole. */
 export function phoneChatEvents(agentId: string, events: ChatEvent[]): ChatEvent[] {
   const ctx = groupChatContextFor(agentId);
-  return ctx ? groupChatEvents(events, ctx) : events;
+  const shown = ctx ? groupChatEvents(events, ctx) : events;
+  return shown.some((e) => queueStateEventForWire(e) !== e) ? shown.map(queueStateEventForWire) : shown;
 }

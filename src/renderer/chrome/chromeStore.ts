@@ -3,6 +3,7 @@ import { reportChromeActionFailed } from './telemetry';
 import { CHROME_STORAGE_KEY } from './storageKey';
 import { isNewChromeEnabled } from './chromeFlag';
 import { useAgentStore } from '../stores/agentStore';
+import { guarded } from '../stores/navigationGuard';
 import { touchMru } from './titlebar/overflow';
 import { ACTIVITY_WRITE_INTERVAL_MS, DEFAULT_IDLE_DAYS } from './projectActivity';
 import { applyProjectStateOp, sanitizeProjectState, type ProjectState, type ProjectStateOp } from '../../shared/project-state';
@@ -20,7 +21,7 @@ export const SIDEBAR_MAX = 480;
 export const SIDEBAR_DEFAULT = 264;
 
 /**
- * The sidebar's app row (Canvas, Review, Group Projects, More) has two layouts
+ * The sidebar's app row (Canvas, Group Projects, More) has two layouts
  * (#3544, maintainer decision). At or above APP_ROW_LABELS_MIN_SIDEBAR every
  * entry shows its label. Narrower, only the SELECTED entry shows its label and
  * the others are icon-only, APP_ROW_ICON_BUTTON_PX wide; with nothing selected
@@ -28,17 +29,16 @@ export const SIDEBAR_DEFAULT = 264;
  * and a tooltip while its label is hidden.
  *
  * The row's inner width is the sidebar width minus APP_ROW_SIDEBAR_INSET: the
- * row's `px-2` on both sides (16px) and the sidebar's `border-r` (1px). Three
- * labelled buttons and the 30px More button need about 347px (appRowNeeds in the
- * tests), rounded up to 352px for slack. 352px of row is 369px of sidebar, so the
- * labels of all three show from 369 up to SIDEBAR_MAX (480), and only the
- * selected one below that, down to SIDEBAR_MIN (220).
+ * row's `px-2` on both sides (16px) and the sidebar's `border-r` (1px). The
+ * 352px threshold was sized for three labelled buttons and More, and was kept
+ * when Review was removed (#5495): 352px of row is 369px of sidebar, so every
+ * label shows from 369 up to SIDEBAR_MAX (480), and only the selected one below
+ * that, down to SIDEBAR_MIN (220).
  *
- * At SIDEBAR_MIN (203px of row) two icons, the selected label and More fit for
- * Canvas and Review. Group Projects is the longest label: with no More it fits
- * to within a pixel or two, and with More (Goobers, or a plugin's top rail item)
- * its label is cut off and shows in its tooltip. To change where the labels of
- * all three appear, change APP_ROW_LABELS_MIN_INNER only.
+ * At SIDEBAR_MIN (203px of row) an icon, the Canvas label and More fit. Group
+ * Projects is the longer label: with no More it fits, and with More (Goobers, or
+ * a plugin's top rail item) its label is cut off and shows in its tooltip. To
+ * change where the labels appear, change APP_ROW_LABELS_MIN_INNER only.
  */
 export const APP_ROW_SIDEBAR_INSET = 17;
 export const APP_ROW_LABELS_MIN_INNER = 352;
@@ -87,18 +87,6 @@ interface PersistedChromeState {
   agentActivity?: Record<string, number>;
   /** Agents whose helpers the user folded away in the sidebar (#2231). Helpers start shown. */
   collapsedAgentIds?: string[];
-}
-
-/** Options an app view takes for one visit. */
-export interface AppLaunchParams {
-  /** Review: show only agents that need you, without changing the saved filter. */
-  needsYouOnly?: boolean;
-}
-
-export interface AppLaunch {
-  id: string;
-  params: AppLaunchParams;
-  seq: number;
 }
 
 /** What the New agent page opens with (#2031). */
@@ -189,19 +177,6 @@ export interface ChromeState {
    * Refuses (null) while the page is creating, whose own settle owns them.
    */
   handOffNewAgent: () => NewAgentRequest | null;
-  /**
-   * The latest request to open an app view (Canvas, Review) with options for
-   * that visit, such as Review's "Needs you only" from Needs you. The view reads
-   * it when it mounts or when `seq` changes. Not persisted.
-   */
-  appLaunch: AppLaunch | null;
-  launchApp: (id: string, params?: AppLaunchParams) => void;
-  /**
-   * The agent an app view is showing (Review's current agent), so the sidebar
-   * selection follows it while that view is open. Not persisted.
-   */
-  appViewAgentId: string | null;
-  setAppViewAgent: (agentId: string | null) => void;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
   lastProjectId: string | null;
@@ -433,9 +408,11 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     projectScopeId: null,
     sleepingFoldsClosedAway: [],
 
-    setProjectScope: (projectId) => {
-      if (get().projectScopeId !== projectId) set({ projectScopeId: projectId });
-    },
+    // A project scope shows the project's home in place of the agent pane, so it asks first (#4509).
+    setProjectScope: (projectId) => guarded(
+      () => { if (get().projectScopeId !== projectId) set({ projectScopeId: projectId }); },
+      () => get().projectScopeId === projectId,
+    ),
 
     titleTabs: [],
     setTitleTabs: (tabs) => {
@@ -447,20 +424,22 @@ export const useChromeStore = create<ChromeState>((set, get) => {
     newAgent: null,
     newAgentBusy: false,
     newAgentKnownIds: null,
-    openNewAgent: (kind, projectId, options = {}) => {
+    // The New agent page replaces the pane, so opening it asks first (#4509).
+    openNewAgent: (kind, projectId, options = {}) => guarded(() => {
       const previous = get().newAgent;
       const previousBusy = get().newAgentBusy;
       set({ newAgent: { ...options, kind, projectId, seq: (previous?.seq ?? 0) + 1 }, newAgentBusy: false, newAgentKnownIds: null });
       // A new open replaces the one showing; it ends now, or when its creation settles.
       if (previous) endNewAgent(previous, previousBusy, null);
-    },
-    closeNewAgent: (createdAgentId = null) => {
+    }),
+    // Queued behind a pending question too, so it stays in order with an open it follows.
+    closeNewAgent: (createdAgentId = null) => guarded(() => {
       const request = get().newAgent;
       if (!request) return;
       const busy = get().newAgentBusy;
       set({ newAgent: null, newAgentBusy: false, newAgentKnownIds: null });
       endNewAgent(request, busy && createdAgentId === null, createdAgentId);
-    },
+    }, () => !get().newAgent),
     handOffNewAgent: () => {
       const request = get().newAgent;
       if (!request || get().newAgentBusy) return null;
@@ -471,10 +450,6 @@ export const useChromeStore = create<ChromeState>((set, get) => {
       if (busy && known) set({ newAgentBusy: true, newAgentKnownIds: known });
       else if (get().newAgentBusy !== busy) set({ newAgentBusy: busy });
     },
-    appLaunch: null,
-    launchApp: (id, params = {}) => set({ appLaunch: { id, params, seq: (get().appLaunch?.seq ?? 0) + 1 } }),
-    appViewAgentId: null,
-    setAppViewAgent: (agentId) => { if (get().appViewAgentId !== agentId) set({ appViewAgentId: agentId }); },
 
     resizeSidebar: (delta) => {
       const { sidebarWidth, sidebarCollapsed } = get();

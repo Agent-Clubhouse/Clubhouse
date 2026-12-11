@@ -1,4 +1,5 @@
 import type { PluginContext, AnnexAPI, Disposable } from '../../shared/plugin-types';
+import { capRemotePtySize } from '../../shared/terminal-geometry';
 
 export function createAnnexAPI(ctx: PluginContext): AnnexAPI {
   return {
@@ -59,7 +60,9 @@ export function createAnnexAPI(ctx: PluginContext): AnnexAPI {
       return window.clubhouse.annexClient.ptyInput(satelliteId, sessionId, data);
     },
     ptyResize(satelliteId, sessionId, cols, rows) {
-      return window.clubhouse.annexClient.ptyResize(satelliteId, sessionId, cols, rows);
+      // Within the remote size limits (#4409); a size that isn't a whole pair requests nothing.
+      const size = capRemotePtySize({ cols, rows });
+      return size ? window.clubhouse.annexClient.ptyResize(satelliteId, sessionId, size.cols, size.rows) : Promise.resolve();
     },
     ptySpawnShell(satelliteId, sessionId, projectId, agentId, worktreeId) {
       if (worktreeId !== undefined) {

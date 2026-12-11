@@ -63,7 +63,7 @@ vi.mock('./agent-runtime', async () => {
   return { ...actual, getAgentRuntime: vi.fn((id: string) => actual.getAgentRuntime(id)) };
 });
 
-import { captureSessionState, loadPendingResume, clearPendingResume, getLiveAgentsForUpdate, markAgentStoppedForUpdate } from './restart-session-service';
+import { captureAwakeDispatchersForRestart, captureSessionState, loadPendingResume, clearPendingResume, getLiveAgentsForUpdate, markAgentStoppedForUpdate } from './restart-session-service';
 import { agentRegistry } from './agent-registry';
 import * as ptyManager from './pty-manager';
 import { getProvider, isSessionCapable } from '../orchestrators';
@@ -72,7 +72,7 @@ import { getDurableConfig } from './agent-config';
 import * as headlessManager from './headless-manager';
 import { getAgentRuntime } from './agent-runtime';
 import type { AgentRuntime } from '../../shared/chat';
-import { runAgentWork } from './launch-gate';
+import { closeLaunches, reopenLaunches, runAgentWork } from './launch-gate';
 import { getDispatcherChatPath, getDispatcherPath } from './dispatcher/dispatcher-paths';
 
 describe('restart-session-service', () => {
@@ -379,6 +379,88 @@ describe('restart-session-service', () => {
 
       expect(state.sessions[0].resumeStrategy).toBe('manual');
       expect(state.sessions[0].sessionId).toBeNull();
+    });
+  });
+
+  describe('captureAwakeDispatchersForRestart (#5641)', () => {
+    const awake = (running: boolean) => ({ kind: 'chat', isRunning: () => running, getNativeSessionId: () => 'chat-session' }) as unknown as AgentRuntime;
+
+    beforeEach(() => {
+      vi.mocked(getProvider).mockReturnValue({ capabilities: { sessionResume: true } } as never);
+    });
+
+    it('records only an awake Dispatcher chat, for the window to wake after the relaunch', async () => {
+      agentRegistry.register('chat', { projectPath: getDispatcherChatPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.register('work', { projectPath: getDispatcherPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.register('project', { projectPath: '/projects/club', orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getDurableConfig).mockResolvedValueOnce({ id: 'chat', name: 'Sage', color: 'blue', createdAt: '2026-12-11' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(true));
+
+      await captureAwakeDispatchersForRestart();
+
+      const sessions = JSON.parse(await fsp.readFile(statePath, 'utf-8')).sessions;
+      expect(sessions).toEqual([expect.objectContaining({
+        agentId: 'chat', agentName: 'Sage', projectPath: getDispatcherChatPath(), sessionId: 'chat-session', kind: 'durable', resumeStrategy: 'auto',
+      })]);
+      vi.mocked(pathExists).mockResolvedValue(true);
+      expect((await loadPendingResume())?.sessions.map((session) => session.agentId)).toEqual(['chat']);
+    });
+
+    it('records nothing for a Dispatcher chat that is asleep, and clears an earlier record', async () => {
+      await fsp.writeFile(statePath, JSON.stringify({ version: 1, capturedAt: new Date().toISOString(), appVersion: '0.38.0', sessions: [] }));
+      agentRegistry.register('chat', { projectPath: getDispatcherChatPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(false));
+
+      await captureAwakeDispatchersForRestart();
+
+      expect(fs.existsSync(statePath)).toBe(false);
+    });
+
+    it('leaves the record alone once a shutdown has closed launches', async () => {
+      // The first restart (or the update restart) wrote this, then stopped its agents.
+      const written = JSON.stringify({ version: 1, capturedAt: new Date().toISOString(), appVersion: '0.38.0', sessions: [{ agentId: 'chat', projectPath: getDispatcherChatPath(), resumeStrategy: 'auto' }] });
+      await fsp.writeFile(statePath, written);
+      agentRegistry.register('chat', { projectPath: getDispatcherChatPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(false));
+      closeLaunches('restarting');
+      try {
+        await captureAwakeDispatchersForRestart();
+      } finally {
+        reopenLaunches();
+      }
+
+      expect(await fsp.readFile(statePath, 'utf-8')).toBe(written);
+    });
+
+    it('records nothing once a shutdown has closed launches, even with a Dispatcher still awake', async () => {
+      agentRegistry.register('chat', { projectPath: getDispatcherChatPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(true));
+      closeLaunches('quitting');
+      try {
+        await captureAwakeDispatchersForRestart();
+      } finally {
+        reopenLaunches();
+      }
+
+      expect(fs.existsSync(statePath)).toBe(false);
+    });
+
+    it('keeps an update restart\'s record when a Restart arrives during its shutdown', async () => {
+      agentRegistry.register('project', { projectPath: '/projects/club', orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(true));
+      await captureSessionState(new Map([['project', 'packing-pm']]));
+      const written = await fsp.readFile(statePath, 'utf-8');
+      // The update restart's shutdown closes launches and stops the agent.
+      closeLaunches('restarting');
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(false));
+      try {
+        await captureAwakeDispatchersForRestart();
+      } finally {
+        reopenLaunches();
+      }
+
+      expect(await fsp.readFile(statePath, 'utf-8')).toBe(written);
+      expect(JSON.parse(written).sessions).toEqual([expect.objectContaining({ agentId: 'project' })]);
     });
   });
 

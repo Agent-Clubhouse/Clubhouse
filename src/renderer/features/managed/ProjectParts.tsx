@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { inputClass } from '../agents/agentSettingsUi';
@@ -8,8 +8,9 @@ import {
   type ManagedPartSummary,
   type ProjectPartItem,
   type ProjectPartReview,
+  type ProjectPartsInventory,
 } from '../../../shared/managed-agents-types';
-import { errorText, managed, partKindLabel, unwrap, useProjectParts } from './managedApi';
+import { errorText, managed, ManagedUiError, partKindLabel, unwrap, useProjectParts } from './managedApi';
 import { DroppedEnvNote } from './parts-ui';
 import { lineDiff, partAsText } from './stale-edit';
 
@@ -21,6 +22,32 @@ function stateText(item: ProjectPartItem): string {
     case 'kept': return `Changed in the repository. You kept ${item.partName} as it is`;
     case 'refused': return `Can't be added. ${item.problem ?? ''}`.trim();
   }
+}
+
+/**
+ * What to say after a failed add or update. A refusal (any code but `failed`)
+ * comes before anything is saved. Otherwise the write may have been applied,
+ * so this reports what `now`, the review read again, shows and never asks for
+ * a retry. `now` is null when that read failed too.
+ */
+function writeFailureText(err: unknown, action: 'add' | 'update', reviewedHash: string, now: ProjectPartReview | null): string {
+  if (err instanceof ManagedUiError && err.code !== 'failed') return err.message;
+  // Main's own text (what was created, say) stays; the generic "try again" doesn't.
+  const forwarded = err instanceof ManagedUiError && err.message !== errorText(null) ? err.message : '';
+  const part = now?.current;
+  let outcome: string;
+  if (!now) {
+    const unfinished = action === 'add' ? 'Adding it' : 'The update';
+    const warning = forwarded ? 'It may have been saved.' : `${unfinished} didn't finish, and it may have been saved.`;
+    outcome = `${warning} Clubhouse couldn't read the current state. Close this, then use Check again.`;
+  } else if (action === 'add') {
+    outcome = part ? `It's in the library as ${part.name}.` : 'Adding it didn\'t finish, and it isn\'t in the library now.';
+  } else if (part && now.item.state === 'added' && now.item.hash === reviewedHash) {
+    outcome = `The update was saved: ${part.name} has the repository's copy. A later step didn't finish.`;
+  } else {
+    outcome = 'The update didn\'t finish, and some of it may have been saved. This now shows the current state.';
+  }
+  return forwarded ? `${forwarded} ${outcome}` : outcome;
 }
 
 /**
@@ -40,9 +67,13 @@ export function ProjectPartsSection({ projectPath, kind, selected, agentName, on
 }) {
   const inventory = useProjectParts(projectPath);
   const [open, setOpen] = useState<ProjectPartItem | null>(null);
+  // One row read again by the dialog after a failed write; the next inventory replaces it.
+  const [reread, setReread] = useState<{ item: ProjectPartItem; over: ProjectPartsInventory } | null>(null);
   const inv = inventory.value;
+  const latest = useRef(inv);
+  latest.current = inv;
   if (!projectPath || !inv) return null;
-  const items = inv.items.filter((i) => i.kind === kind);
+  const items = inv.items.filter((i) => i.kind === kind).map((i) => (reread?.over === inv && reread.item.key === i.key ? reread.item : i));
   const gone = inv.gone.filter((g) => g.key.startsWith(`${kind}:`));
   if (items.length === 0 && gone.length === 0) return null;
   return (
@@ -85,6 +116,7 @@ export function ProjectPartsSection({ projectPath, kind, selected, agentName, on
           agentName={agentName}
           onClose={() => setOpen(null)}
           onAdded={(part, use) => { setOpen(null); inventory.reload(); if (use && onUse) onUse({ id: part.id, kind: part.kind }); }}
+          onReread={(item) => { if (latest.current) setReread({ item, over: latest.current }); }}
           canUse={!!onUse}
         />
       )}
@@ -96,19 +128,23 @@ export function ProjectPartsSection({ projectPath, kind, selected, agentName, on
  * Review one repository part before anything changes: its full content for
  * a new one, or the difference from the library's version for a change.
  */
-export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClose, onAdded }: {
+export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClose, onAdded, onReread }: {
   projectPath: string;
   item: ProjectPartItem;
   agentName?: string;
   canUse: boolean;
   onClose: () => void;
-  onAdded: (part: ManagedPartSummary, use: boolean) => void;
+  onAdded: (part: Pick<ManagedPartSummary, 'id' | 'kind'>, use: boolean) => void;
+  /** This part's row as read again after a failed add or update. */
+  onReread: (item: ProjectPartItem) => void;
 }) {
   const [review, setReview] = useState<ProjectPartReview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState('');
   const [reuse, setReuse] = useState<string>('');
+  // A write may have been applied and the current state couldn't be read, so nothing more is offered.
+  const [unread, setUnread] = useState(false);
   useEffect(() => {
     let cancelled = false;
     void unwrap(managed().reviewProjectPart(projectPath, item.key))
@@ -117,24 +153,38 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
     return () => { cancelled = true; };
   }, [projectPath, item.key]);
   const change = review?.current;
+  // The library already has this copy: after a write that was applied, or one made elsewhere.
+  const settled = review?.item.state === 'added' ? change : undefined;
   const diff = useMemo(() => (review && change
     ? lineDiff(partAsText({ name: change.name, description: '', content: change.content }), partAsText({ name: change.name, description: '', content: review.content }))
     : []), [review, change]);
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<void>, failed?: (err: unknown) => Promise<void>) => {
     setBusy(true);
     setError(null);
-    try { await fn(); } catch (err) { /* telemetry-exempt: shown to the person */ setError(errorText(err)); } finally { setBusy(false); }
+    try { await fn(); } catch (err) { /* telemetry-exempt: shown to the person */ if (failed) await failed(err); else setError(errorText(err)); } finally { setBusy(false); }
   };
   const hash = review?.item.hash ?? '';
+  // Read this project's part again, and nothing else, so a person's next choice pins what is there now. Resubmits nothing.
+  const readAgain = (action: 'add' | 'update') => async (err: unknown) => {
+    let now: ProjectPartReview | null = null;
+    try {
+      now = await unwrap(managed().reviewProjectPart(projectPath, item.key));
+      setReview(now);
+      onReread(now.item);
+    } catch { /* telemetry-exempt: shown to the person */
+      setUnread(!(err instanceof ManagedUiError) || err.code === 'failed');
+    }
+    setError(writeFailureText(err, action, hash, now));
+  };
   const add = (use: boolean) => run(async () => {
     const choice = reuse ? { mode: 'reuse' as const, partId: reuse } : { mode: 'copy' as const, name };
     const part = await unwrap(managed().addProjectPart(projectPath, item.key, hash, choice));
     onAdded(part, use);
-  });
+  }, reuse ? undefined : readAgain('add'));
   const update = () => run(async () => {
     await unwrap(managed().updateProjectPart(projectPath, change!.id, change!.revision, hash));
     onClose();
-  });
+  }, readAgain('update'));
   const keep = () => run(async () => {
     await unwrap(managed().keepProjectPart(projectPath, change!.id, hash));
     onClose();
@@ -142,7 +192,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
   // Only a part that can follow the repository's copy is offered instead: not a built-in, nor one following another repository part.
   const sameContent = review?.matches.filter((m) => m.reusable) ?? [];
   const sameName = review?.matches.filter((m) => !m.sameContent) ?? [];
-  const title = change ? `${item.name} changed in the repository` : `Add ${item.name} from the repository`;
+  const title = settled ? `${item.name} is in the library` : change ? `${item.name} changed in the repository` : `Add ${item.name} from the repository`;
   return (
     <Modal
       open
@@ -151,7 +201,14 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
       title={title}
       width="w-[640px]"
       testId="managed-project-part-dialog"
-      footer={(dismiss) => change ? <>
+      footer={(dismiss) => settled || unread ? <>
+        <Button onClick={dismiss} disabled={busy}>Close</Button>
+        {settled && canUse && item.state === 'available' && (
+          <Button kind="primary" onClick={() => onAdded({ id: settled.id, kind: item.kind }, true)} disabled={busy} data-testid="managed-project-part-use-existing">
+            {`Use ${settled.name} for ${agentName ?? 'this agent'}`}
+          </Button>
+        )}
+      </> : change ? <>
         <Button onClick={dismiss} disabled={busy}>Cancel</Button>
         <Button onClick={() => void keep()} disabled={busy || !review} data-testid="managed-project-part-keep">Keep mine</Button>
         <Button kind="primary" onClick={() => void update()} disabled={busy || !review} data-testid="managed-project-part-update">Update the part</Button>
@@ -166,7 +223,18 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
       </>}
     >
       {!review && !error && <p className="text-[13px] text-ctp-overlay1">Reading the repository.</p>}
-      {review && change && (
+      {settled && (
+        <>
+          <p className="text-[13px] text-ctp-subtext1">
+            {`In the library as ${settled.name}. `}
+            {settled.usedBy > 0 ? `Used by ${settled.usedBy} agent${settled.usedBy === 1 ? '' : 's'}.` : 'No agent uses it yet.'}
+          </p>
+          <pre data-testid="managed-project-part-current" aria-label="The library's version" className="mt-2 max-h-72 overflow-auto px-2.5 py-2 rounded-md border border-surface-0 bg-ctp-mantle font-mono text-[11.5px] leading-[1.6] text-ctp-text whitespace-pre-wrap break-words">
+            {partAsText({ name: settled.name, description: '', content: settled.content })}
+          </pre>
+        </>
+      )}
+      {review && change && !settled && (
         <>
           <p className="text-[13px] text-ctp-subtext1">
             {change.usedBy > 0
@@ -181,7 +249,7 @@ export function ProjectPartDialog({ projectPath, item, agentName, canUse, onClos
               </div>
             ))}
           </pre>
-          <p className="mt-2 text-xs text-ctp-overlay1">Keep mine leaves the part as it is until the repository changes again. Nothing changes until you pick.</p>
+          {!unread && <p className="mt-2 text-xs text-ctp-overlay1">Keep mine leaves the part as it is until the repository changes again. Nothing changes until you pick.</p>}
         </>
       )}
       {review && !change && (

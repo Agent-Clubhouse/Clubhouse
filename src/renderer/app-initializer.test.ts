@@ -20,7 +20,11 @@ const {
   mockInitializePluginSystem,
   mockStartWelcomeTour,
   mockRendererLog,
+  mockMarkRendererReady,
+  mockProcessResumeQueue,
+  mockProjects,
 } = vi.hoisted(() => ({
+  mockProjects: [] as { id: string; path: string }[],
   mockLoadProjects: vi.fn().mockResolvedValue(undefined),
   mockLoadNotificationSettings: vi.fn().mockResolvedValue(undefined),
   mockLoadTheme: vi.fn().mockResolvedValue(undefined),
@@ -38,11 +42,22 @@ const {
   mockInitializePluginSystem: vi.fn().mockResolvedValue(undefined),
   mockStartWelcomeTour: vi.fn().mockResolvedValue(false),
   mockRendererLog: vi.fn(),
+  mockMarkRendererReady: vi.fn(),
+  mockProcessResumeQueue: vi.fn(),
+}));
+
+vi.mock('./telemetry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./telemetry')>(),
+  markRendererReady: mockMarkRendererReady,
+}));
+
+vi.mock('./services/resume-queue', () => ({
+  processResumeQueue: mockProcessResumeQueue,
 }));
 
 vi.mock('./stores/projectStore', () => ({
   useProjectStore: Object.assign(vi.fn(), {
-    getState: vi.fn(() => ({ loadProjects: mockLoadProjects })),
+    getState: vi.fn(() => ({ loadProjects: mockLoadProjects, projects: mockProjects })),
   }),
 }));
 
@@ -131,6 +146,8 @@ import { initApp } from './app-initializer';
 import { initUpdateListener } from './stores/updateStore';
 import { initPluginUpdateListener } from './stores/pluginUpdateStore';
 import { useToastStore } from './stores/toastStore';
+import { useOrchestratorStore } from './stores/orchestratorStore';
+import { useAgentStore } from './stores/agentStore';
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
@@ -450,5 +467,356 @@ describe('initApp – theme changes during startup', () => {
       expect(listeners.size).toBe(0);
       vi.useRealTimers();
     }
+  });
+});
+
+describe('initApp – CLI availability checks (#5444)', () => {
+  let cleanups: (() => void)[] = [];
+
+  function slowCheck() {
+    let finish!: () => void;
+    const promise = new Promise<void>((resolve) => { finish = resolve; });
+    mockCheckOrchestratorAvailability.mockImplementation(() => promise);
+    return finish;
+  }
+
+  async function start(): Promise<() => void> {
+    const done = vi.fn();
+    void initApp().then(done);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledTimes(1);
+    const cleanup = done.mock.calls[0][0] as () => void;
+    cleanups.push(cleanup);
+    return cleanup;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    cleanups = [];
+    mockMarkRendererReady.mockClear();
+    mockProcessResumeQueue.mockClear();
+    mockCheckOrchestratorAvailability.mockClear();
+    mockStartWelcomeTour.mockClear();
+    mockStartWelcomeTour.mockResolvedValue(false);
+    mockCheckWhatsNew.mockClear();
+    mockInitializePluginSystem.mockClear();
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    vi.mocked(window.clubhouse.app.getPendingResumes).mockClear();
+    vi.mocked(window.clubhouse.app.getPendingResumes).mockResolvedValue({ sessions: [{ agentId: 'a1' }] });
+  });
+
+  afterEach(() => {
+    for (const cleanup of cleanups) cleanup();
+    vi.useRealTimers();
+  });
+
+  it('starts plugins and reports ready while a check never resolves', async () => {
+    slowCheck();
+    await start();
+    expect(mockCheckOrchestratorAvailability).toHaveBeenCalledTimes(1);
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(mockMarkRendererReady).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds session resume, the welcome tour and What\'s New until the checks are in', async () => {
+    const finish = slowCheck();
+    await start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(window.clubhouse.app.getPendingResumes).not.toHaveBeenCalled();
+    expect(mockProcessResumeQueue).not.toHaveBeenCalled();
+    expect(mockStartWelcomeTour).not.toHaveBeenCalled();
+    expect(mockCheckWhatsNew).not.toHaveBeenCalled();
+
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockProcessResumeQueue).toHaveBeenCalledWith({ sessions: [{ agentId: 'a1' }] });
+    expect(mockStartWelcomeTour).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mockStartWelcomeTour).toHaveBeenCalledTimes(1);
+    expect(mockCheckWhatsNew).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not open the welcome tour when the checks finish after cleanup', async () => {
+    const finish = slowCheck();
+    const cleanup = await start();
+    cleanup();
+    finish();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mockStartWelcomeTour).not.toHaveBeenCalled();
+  });
+
+  it('logs a failed check and still resumes sessions', async () => {
+    mockCheckOrchestratorAvailability.mockRejectedValue(new Error('no bridge'));
+    await start();
+    expect(mockRendererLog).toHaveBeenCalledWith('core:orchestrator', 'warn', 'CLI availability checks failed', { meta: { error: 'no bridge' } });
+    expect(mockProcessResumeQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves no CLI marked while checking, and every CLI at its real value afterwards', async () => {
+    const actual = await vi.importActual<typeof import('./stores/orchestratorStore')>('./stores/orchestratorStore');
+    actual.useOrchestratorStore.setState({ allOrchestrators: [], availability: {} });
+    vi.mocked(useOrchestratorStore.getState).mockImplementation(actual.useOrchestratorStore.getState);
+    window.clubhouse.app.getOrchestratorSettings = vi.fn().mockResolvedValue({ enabled: ['claude-code'] });
+    window.clubhouse.agent.getOrchestrators = vi.fn().mockResolvedValue([{ id: 'claude-code' }, { id: 'codex-cli' }, { id: 'copilot-cli' }]);
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    window.clubhouse.agent.checkOrchestrator = vi.fn(async (_path?: string, id?: string) => {
+      await gate;
+      if (id === 'copilot-cli') throw new Error('ipc failed');
+      return id === 'claude-code' ? { available: true } : { available: false, error: 'Codex not found' };
+    });
+
+    await start();
+    expect(window.clubhouse.agent.checkOrchestrator).toHaveBeenCalledTimes(3);
+    expect(actual.useOrchestratorStore.getState().availability).toEqual({});
+
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actual.useOrchestratorStore.getState().availability).toEqual({
+      'claude-code': { available: true },
+      'codex-cli': { available: false, error: 'Codex not found' },
+      'copilot-cli': { available: false, error: 'Check failed' },
+    });
+  });
+});
+
+describe('initApp – project agents are in before plugins start (#5444)', () => {
+  let cleanups: (() => void)[] = [];
+  // The real agent store remembers each project's first load, so ids are never reused.
+  let projectId = '';
+  let count = 0;
+  const config = () => ({ id: `${projectId}-agent`, name: 'Ada', color: 'indigo', icon: 'ada.png', createdAt: '2026-01-01' });
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  /** What plugins would see the moment they start. */
+  let seen: { status?: string; icon?: string }[] = [];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    cleanups = [];
+    seen = [];
+    projectId = `proj-5444-${++count}`;
+    mockProjects.splice(0, mockProjects.length, { id: projectId, path: `/repo/${projectId}` });
+    mockInitializePluginSystem.mockClear();
+    mockMarkRendererReady.mockClear();
+    // The CLI checks are still running unless a test finishes them.
+    mockCheckOrchestratorAvailability.mockImplementation(() => new Promise<void>(() => {}));
+    mockInitializePluginSystem.mockImplementation(async () => {
+      const { agents, agentIcons } = useAgentStore.getState();
+      seen = Object.values(agents)
+        .filter((a) => a.projectId === projectId)
+        .map((a) => ({ status: a.status, icon: agentIcons[a.id] }));
+    });
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    vi.mocked(window.clubhouse.app.getPendingResumes).mockResolvedValue(null);
+    window.clubhouse.agent.listDurable = vi.fn().mockResolvedValue([config()]);
+    window.clubhouse.agent.getRunningStatuses = vi.fn().mockResolvedValue([`${projectId}-agent`]);
+    window.clubhouse.agent.readIcon = vi.fn().mockResolvedValue('data:image/png;base64,QQ==');
+    window.clubhouse.agent.getBackupInfo = vi.fn().mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    for (const cleanup of cleanups) cleanup();
+    mockProjects.length = 0;
+    vi.useRealTimers();
+  });
+
+  function start() {
+    const done = vi.fn();
+    void initApp().then((cleanup) => { cleanups.push(cleanup); done(); });
+    return done;
+  }
+
+  it('does not start plugins until a slow agent list is in the store', async () => {
+    const list = deferred<unknown[]>();
+    window.clubhouse.agent.listDurable = vi.fn(() => list.promise) as never;
+    const done = start();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+
+    list.resolve([config()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([{ status: 'running', icon: 'data:image/png;base64,QQ==' }]);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('joins a load the app already started rather than reading the list twice', async () => {
+    const running = deferred<string[]>();
+    window.clubhouse.agent.getRunningStatuses = vi.fn(() => running.promise);
+    // App.tsx's own load, on the project list arriving.
+    void useAgentStore.getState().loadDurableAgents(projectId, `/repo/${projectId}`);
+    start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+    running.resolve([`${projectId}-agent`]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual([{ status: 'running', icon: 'data:image/png;base64,QQ==' }]);
+    expect(window.clubhouse.agent.listDurable).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait for the backup recovery check, which adds no agent', async () => {
+    window.clubhouse.agent.getBackupInfo = vi.fn(() => new Promise<never>(() => {}));
+    const done = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('starts plugins when a project\'s agents cannot be read', async () => {
+    window.clubhouse.agent.listDurable = vi.fn().mockRejectedValue(new Error('unreadable'));
+    const done = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts plugins on a hung agent list as soon as the CLI checks are in', async () => {
+    window.clubhouse.agent.listDurable = vi.fn(() => new Promise<never>(() => {}));
+    mockCheckOrchestratorAvailability.mockResolvedValue(undefined);
+    const done = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mockRendererLog).not.toHaveBeenCalledWith('core:agents', 'warn', 'Starting plugins before every agent list loaded');
+  });
+
+  it('releases the wait when slower CLI checks finish before the agent list', async () => {
+    window.clubhouse.agent.listDurable = vi.fn(() => new Promise<never>(() => {}));
+    const checks = deferred<void>();
+    mockCheckOrchestratorAvailability.mockImplementation(() => checks.promise);
+    const done = start();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+    checks.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after 10 s when both the agent list and the CLI checks hang', async () => {
+    window.clubhouse.agent.listDurable = vi.fn(() => new Promise<never>(() => {}));
+    const done = start();
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(mockRendererLog).toHaveBeenCalledWith('core:agents', 'warn', 'Starting plugins before every agent list loaded');
+  });
+});
+
+describe('initApp when the project list can\u2019t be read (#4474)', () => {
+  it('finishes start-up and says the projects are still on disk', async () => {
+    vi.useFakeTimers();
+    useToastStore.setState({ toasts: [] });
+    mockLoadProjects.mockRejectedValue(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }));
+    mockInitializePluginSystem.mockResolvedValue(undefined);
+    mockMarkRendererReady.mockClear();
+    mockInitBadgeSideEffects.mockClear();
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (window.clubhouse.app.getPendingResumes as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+    try {
+      const cleanup = await initApp();
+      expect(mockInitializePluginSystem).toHaveBeenCalled();
+      expect(mockInitBadgeSideEffects).toHaveBeenCalled();
+      expect(mockMarkRendererReady).toHaveBeenCalled();
+      expect(useToastStore.getState().toasts).toEqual([
+        expect.objectContaining({ type: 'error', message: expect.stringContaining('still on disk'), action: expect.objectContaining({ label: 'Try again' }) }),
+      ]);
+      cleanup();
+    } finally {
+      mockLoadProjects.mockResolvedValue(undefined);
+      useToastStore.setState({ toasts: [] });
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('initApp when a settings read fails (#4464)', () => {
+  const SECRET = 'Unexpected token in "do-not-log-this" is not valid JSON';
+  let teardown: (() => void) | undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.setState({ toasts: [] });
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    vi.mocked(window.clubhouse.app.getPendingResumes).mockResolvedValue({ sessions: [{ agentId: 'a1' }] });
+  });
+
+  afterEach(() => {
+    teardown?.();
+    teardown = undefined;
+    useToastStore.setState({ toasts: [] });
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['notification settings', mockLoadNotificationSettings],
+    ['the theme', mockLoadTheme],
+    ['CLI settings', mockLoadOrchestratorSettings],
+    ['logging settings', mockLoadLoggingSettings],
+    ['agent mode settings', mockLoadHeadlessSettings],
+    ['badge settings', mockLoadBadgeSettings],
+    ['session settings', mockLoadSessionSettings],
+    ['update settings', mockLoadUpdateSettings],
+  ])('finishes start-up and names %s in one toast', async (setting, load) => {
+    load.mockRejectedValueOnce(new Error(SECRET));
+
+    teardown = await initApp();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+    expect(mockInitBadgeSideEffects).toHaveBeenCalledTimes(1);
+    expect(initUpdateListener).toHaveBeenCalledTimes(1);
+    expect(initPluginUpdateListener).toHaveBeenCalledTimes(1);
+    expect(mockProcessResumeQueue).toHaveBeenCalledTimes(1);
+    expect(mockMarkRendererReady).toHaveBeenCalledTimes(1);
+    expect(useToastStore.getState().toasts).toEqual([
+      expect.objectContaining({ type: 'error', message: `Couldn’t load ${setting}. Restart Clubhouse to try again.` }),
+    ]);
+    const logged = mockRendererLog.mock.calls.filter(([ns]) => ns === 'core:startup');
+    expect(logged).toEqual([
+      ['core:startup', 'error', 'Could not load settings at start-up', { meta: { setting } }],
+    ]);
+  });
+
+  it('waits for the other reads before starting plugins', async () => {
+    let finish!: () => void;
+    mockLoadUpdateSettings.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    mockLoadNotificationSettings.mockRejectedValueOnce(new Error(SECRET));
+
+    const initializing = initApp();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockInitializePluginSystem).not.toHaveBeenCalled();
+
+    finish();
+    teardown = await initializing;
+    expect(mockInitializePluginSystem).toHaveBeenCalledTimes(1);
+  });
+
+  it('still applies a theme change made afterwards', async () => {
+    let themeChanged!: () => void;
+    vi.mocked(window.clubhouse.app.onThemeChanged).mockImplementation((listener) => {
+      themeChanged = listener as () => void;
+      return () => {};
+    });
+    mockLoadNotificationSettings.mockRejectedValueOnce(new Error(SECRET));
+
+    teardown = await initApp();
+    mockLoadTheme.mockClear();
+    themeChanged();
+
+    expect(mockLoadTheme).toHaveBeenCalledTimes(1);
   });
 });

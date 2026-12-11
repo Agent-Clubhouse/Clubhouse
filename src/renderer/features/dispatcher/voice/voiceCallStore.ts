@@ -11,6 +11,10 @@ import { create } from 'zustand';
 import type { VoiceDisclosureBinding, VoiceDisclosurePrompt } from '../../../../shared/voice';
 import { VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call';
 import type { VoiceDisclosureStore } from './VoiceDisclosure';
+import { playReadyChime, readyChimeEnabled, setReadyChimeEnabled } from './ready-chime';
+
+/** A live call counts as ready after this long even if the voice has said nothing (a quiet greeting, a backend without one). */
+export const READY_FALLBACK_MS = 6_000;
 
 /**
  * Whether the call screen shows: from the start of a call until the person
@@ -42,11 +46,17 @@ export interface VoiceCallShellState {
   views: number;
   /** Move focus to the pill when it next shows (after Show chat). */
   focusPill: boolean;
+  /** The call is connected and the voice has spoken (or the fallback passed): the person can talk. False while "getting ready". */
+  ready: boolean;
+  /** Play the ready chime (remembered on this computer). */
+  chime: boolean;
+  /** This call became a group call (#5189): it is on until the group call ends, whatever one leg does. */
+  grouped: boolean;
 }
 
 const INITIAL: VoiceCallShellState = {
   call: IDLE_CALL, screen: 'closed', since: 0, connectedAt: null, endedAt: null,
-  asking: false, disclosurePrompt: null, disclosureError: null, flag: null, hosted: false, views: 0, focusPill: false,
+  asking: false, disclosurePrompt: null, disclosureError: null, flag: null, hosted: false, views: 0, focusPill: false, ready: false, chime: true, grouped: false,
 };
 
 export const useVoiceCallStore = create<VoiceCallShellState>(() => ({ ...INITIAL }));
@@ -61,8 +71,39 @@ interface Owner {
 }
 
 let owner: Owner | null = null;
+let readyTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearReadyTimer(): void {
+  if (readyTimer !== null) clearTimeout(readyTimer);
+  readyTimer = null;
+}
+
+/** The call is ready: said once per call, with the chime when it is on and the call isn't muted. */
+function markReady(): void {
+  clearReadyTimer();
+  const s = useVoiceCallStore.getState();
+  if (s.ready || s.call.phase !== 'live') return;
+  useVoiceCallStore.setState({ ready: true });
+  if (s.chime && !s.call.muted) playReadyChime();
+}
 /** The person ended this call: no "ended" screen afterwards. */
 let hungUp = false;
+
+/** What a group call does when the window's call controls are pressed (group/groupCallStore.ts). */
+export interface GroupCallHooks {
+  hangUp(): void;
+  setMuted(muted: boolean): void;
+  /** End the call for everyone and say why: the Dispatcher stopped, or voice was turned off. */
+  stop(message: string): void;
+  /** The window's call is going away (the shell unmounting). */
+  dispose(): void;
+}
+let group: GroupCallHooks | null = null;
+
+/** Whether the window's call is on: its own session, or the group call it became. */
+export function localCallOn(s: VoiceCallShellState): boolean {
+  return s.call.phase !== 'idle' || s.grouped;
+}
 /** Optional external guard (e.g. an active remote voice call) enforcing one live call at a time. */
 let otherCallActive: () => boolean = () => false;
 
@@ -83,45 +124,65 @@ export function attachVoiceCall(deps: VoiceCallDeps, disclosure: VoiceDisclosure
     const state = call.getState();
     const was = previous;
     previous = state.phase;
-    const patch: Partial<VoiceCallShellState> = { call: state };
+    // In a group call the person's mute is the group's: it holds when this leg's media is gone.
+    const grouped = useVoiceCallStore.getState().grouped;
+    const patch: Partial<VoiceCallShellState> = { call: grouped ? { ...state, muted: useVoiceCallStore.getState().call.muted } : state };
     if (was === 'idle' && state.phase !== 'idle') {
       hungUp = false;
       // Transcript lines from this call on; a little slack for main's clock and the start itself.
       Object.assign(patch, { since: now() - 1_000, connectedAt: null, endedAt: null, screen: 'shown' });
     }
-    if (state.phase === 'live' && was !== 'live') patch.connectedAt = now();
-    if (was !== 'idle' && state.phase === 'idle') {
+    if (state.phase === 'live' && was !== 'live') {
+      patch.connectedAt = now();
+      patch.ready = false;
+      clearReadyTimer();
+      readyTimer = setTimeout(markReady, READY_FALLBACK_MS);
+    }
+    // One leg of a group call going away doesn't end the call.
+    if (was !== 'idle' && state.phase === 'idle' && !grouped) {
+      clearReadyTimer();
+      patch.ready = false;
       patch.endedAt = now();
       // Ended by the person: the screen goes. Ended any other way while it showed: it says so until closed.
       const screen = useVoiceCallStore.getState().screen;
       patch.screen = !hungUp && screen !== 'closed' ? 'ended' : 'closed';
     }
     useVoiceCallStore.setState(patch);
+    // The voice's first words mean it is up and listening.
+    if (state.phase === 'live' && state.heard.some((turn) => turn.speaker === 'voice')) markReady();
   });
   const mine: Owner = { call, disclosure, off };
   owner = mine;
-  useVoiceCallStore.setState({ hosted: true, call: call.getState() });
+  useVoiceCallStore.setState({ hosted: true, call: call.getState(), chime: readyChimeEnabled() });
   return () => { if (owner === mine) detach(mine); };
 }
 
 function detach(o: Owner): void {
   hungUp = true;
+  group?.dispose();
+  group = null;
   o.call.dispose();
   o.off();
   owner = null;
   hungUp = false;
-  const { flag, views } = useVoiceCallStore.getState();
-  useVoiceCallStore.setState({ ...INITIAL, flag, views });
+  clearReadyTimer();
+  const { flag, views, chime } = useVoiceCallStore.getState();
+  useVoiceCallStore.setState({ ...INITIAL, flag, views, chime });
 }
 
 const current = (o: Owner | null): o is Owner => !!o && owner === o;
+
+/** The window's own call, for a group call to take its session and media. Null without a host. */
+export function hostedVoiceCall(): VoiceCall | null {
+  return owner?.call ?? null;
+}
 
 /** Actions for the button, the call screen and the pill. Each does nothing without a host. */
 export const voiceCall = {
   /** Start a call: the disclosure first if it hasn't been accepted, then the microphone. */
   begin(): void {
     const o = owner;
-    if (!o || useVoiceCallStore.getState().call.phase !== 'idle' || otherCallActive()) return;
+    if (!o || localCallOn(useVoiceCallStore.getState()) || otherCallActive()) return;
     useVoiceCallStore.setState({ disclosureError: null });
     if (typeof o.disclosure.getPrompt === 'function') {
       Promise.resolve()
@@ -187,19 +248,44 @@ export const voiceCall = {
   hangUp(): void {
     if (!owner) return;
     hungUp = true;
+    if (group) { group.hangUp(); return; }
     owner.call.stop();
   },
   setMuted(muted: boolean): void {
     owner?.call.setMuted(muted);
+    if (!group) return;
+    useVoiceCallStore.setState((s) => ({ call: { ...s.call, muted } }));
+    group.setMuted(muted);
+  },
+  /** The call became a group call: the call controls act on it from now on. */
+  enterGroup(hooks: GroupCallHooks): void {
+    if (!owner) return;
+    group = hooks;
+    clearReadyTimer();
+    useVoiceCallStore.setState({ grouped: true, ready: true });
+  },
+  /** The group call ended: as any call ends. `message` says why when the person didn't hang up. */
+  groupEnded(message: string | null, now: number = Date.now()): void {
+    if (!group) return;
+    group = null;
+    const s = useVoiceCallStore.getState();
+    const screen = !hungUp && s.screen !== 'closed' ? 'ended' : 'closed';
+    hungUp = false;
+    useVoiceCallStore.setState({ grouped: false, ready: false, endedAt: now, screen, call: { ...IDLE_CALL, error: message } });
   },
   /** Voice was turned off while a call was on: end it and say so. */
   turnedOff(): void {
-    if (!owner || owner.call.getState().phase === 'idle') return;
+    if (!owner) return;
+    // Main ends a group call too; whichever gets there first, the other finds nothing to end.
+    if (group) { group.stop(TURNED_OFF); return; }
+    if (owner.call.getState().phase === 'idle') return;
     owner.call.stop(TURNED_OFF);
   },
   /** The Dispatcher chat stopped outside a settings save: end the call and say why. */
   dispatcherStopped(): void {
-    if (!owner || owner.call.getState().phase === 'idle') return;
+    if (!owner) return;
+    if (group) { group.stop(DISPATCHER_STOPPED); return; }
+    if (owner.call.getState().phase === 'idle') return;
     owner.call.stop(DISPATCHER_STOPPED);
   },
   /** Back to the chat; the call goes on, in the pill. */
@@ -208,7 +294,7 @@ export const voiceCall = {
   },
   /** The full call screen again. */
   show(): void {
-    useVoiceCallStore.setState((s) => (s.call.phase !== 'idle' ? { screen: 'shown', focusPill: false } : {}));
+    useVoiceCallStore.setState((s) => (localCallOn(s) ? { screen: 'shown', focusPill: false } : {}));
   },
   /** After a call ended some other way: dismiss what says so. */
   close(): void {
@@ -221,6 +307,11 @@ export const voiceCall = {
   attachView(): () => void {
     useVoiceCallStore.setState((s) => ({ views: s.views + 1 }));
     return () => useVoiceCallStore.setState((s) => ({ views: Math.max(0, s.views - 1) }));
+  },
+  /** The ready chime on or off, remembered. */
+  setChime(chime: boolean): void {
+    setReadyChimeEnabled(chime);
+    useVoiceCallStore.setState({ chime });
   },
   setFlag(flag: boolean | null): void {
     useVoiceCallStore.setState({ flag });
@@ -240,5 +331,7 @@ export function callScreenShowing(s: VoiceCallShellState): boolean {
 /** Tests only: forget the window's call. */
 export function resetVoiceCallStoreForTests(): void {
   if (owner) detach(owner);
+  group = null;
+  clearReadyTimer();
   useVoiceCallStore.setState({ ...INITIAL });
 }

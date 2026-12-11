@@ -345,15 +345,14 @@ describe('annex-client group project proxy, GP IPC handlers, and lifecycle event
       const digest = [{ topic: 'general', messageCount: 2, newMessageCount: 1 }];
       const allMessages = [posted];
 
+      // The bulletin reads go through the shared pinned request too (#4406), in call order.
       answers.push(
         { status: 200, body: gp },
         { status: 200, body: updated },
-        { status: 200, body: posted },
-        { status: 200, body: tapReply },
-      );
-      getAnswers.push(
         { status: 200, body: digest },
         { status: 200, body: allMessages },
+        { status: 200, body: posted },
+        { status: 200, body: tapReply },
       );
 
       expect(await handlers.get(IPC.ANNEX_CLIENT.GP_GET)!(fakeEvent, SAT_FP, 'gp_1')).toEqual(gp);
@@ -363,19 +362,15 @@ describe('annex-client group project proxy, GP IPC handlers, and lifecycle event
       expect(await handlers.get(IPC.ANNEX_CLIENT.GP_BULLETIN_POST)!(fakeEvent, SAT_FP, 'gp_1', 'user', 'general', 'Hello')).toEqual(posted);
       expect(await handlers.get(IPC.ANNEX_CLIENT.GP_SHOULDER_TAP)!(fakeEvent, SAT_FP, 'gp_1', 'agent-1', 'Ping', 'alice')).toEqual(tapReply);
 
-      expect(requests.map((r) => [r.method, new URL(r.url).pathname])).toEqual([
+      expect(requests.map((r) => [r.method, `${new URL(r.url).pathname}${new URL(r.url).search}`])).toEqual([
         ['GET', '/api/v1/group-projects/gp_1'],
         ['PATCH', '/api/v1/group-projects/gp_1'],
+        ['GET', '/api/v1/group-projects/gp_1/bulletin/digest?since=2026-01-01T00%3A00%3A00.000Z'],
+        ['GET', '/api/v1/group-projects/gp_1/bulletin/messages?since=2026-01-01T00%3A00%3A00.000Z&limit=25'],
         ['POST', '/api/v1/group-projects/gp_1/bulletin/messages'],
         ['POST', '/api/v1/group-projects/gp_1/shoulder-tap'],
       ]);
-      expect(getRequests.map((r) => {
-        const u = new URL(r.url);
-        return `${u.pathname}${u.search}`;
-      })).toEqual([
-        '/api/v1/group-projects/gp_1/bulletin/digest?since=2026-01-01T00%3A00%3A00.000Z',
-        '/api/v1/group-projects/gp_1/bulletin/messages?since=2026-01-01T00%3A00%3A00.000Z&limit=25',
-      ]);
+      expect(getRequests).toHaveLength(0);
     });
 
     it('rejects invalid GP IPC arguments before issuing any outbound HTTPS request', () => {

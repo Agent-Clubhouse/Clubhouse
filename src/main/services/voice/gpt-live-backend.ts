@@ -91,16 +91,45 @@ function closedOf(closed: LiveSessionClosed): VoiceBackendClosed {
 }
 
 /** The part of a LiveSession the adapter uses, so a test can stand in. */
-export type LiveSessionLike = Pick<LiveSession, 'id' | 'answerSdp' | 'status' | 'attach' | 'onEvent' | 'onClosed' | 'appendCommentary' | 'close'>;
+export type LiveSessionLike = Pick<
+  LiveSession,
+  'id' | 'answerSdp' | 'status' | 'attach' | 'onEvent' | 'onClosed' | 'appendCommentary' | 'appendInstructions' | 'close'
+>;
+
+/** The longest the opening prompt waits for session.started before it is sent anyway. */
+export const OPENING_PROMPT_WAIT_MS = 1_500;
 
 export class GptLiveVoiceSession implements VoiceBackendSession {
+  private startPrompted = false;
+  private started = false;
+  private personSpoke = false;
+  private pendingPrompt: string | null = null;
+  private promptTimer: ReturnType<typeof setTimeout> | null = null;
+  private offs: Array<() => void> = [];
+
   constructor(private readonly live: LiveSessionLike) {}
 
   get id(): string { return this.live.id; }
   get answerSdp(): string { return this.live.answerSdp; }
   get isClosed(): boolean { return this.live.status === 'closed'; }
 
-  attach(): Promise<void> { return this.live.attach(); }
+  attach(): Promise<void> {
+    // Followed from before the socket opens: OpenAI replays recent events as soon as it does.
+    this.offs.push(
+      this.live.onEvent((event) => {
+        if (event.type === 'session.started') {
+          this.started = true;
+          this.sendPendingPrompt();
+        } else if (event.type === 'session.input_transcript.delta') {
+          // They are talking: a greeting not yet sent is dropped, never said over them.
+          this.personSpoke = true;
+          this.dropPendingPrompt();
+        }
+      }),
+      this.live.onClosed(() => this.dropPendingPrompt()),
+    );
+    return this.live.attach();
+  }
 
   onEvent(listener: (event: VoiceEvent) => void): () => void {
     const speech = new SpeechStarts();
@@ -119,7 +148,58 @@ export class GptLiveVoiceSession implements VoiceBackendSession {
     this.live.appendCommentary(delegationId, text);
   }
 
+  /**
+   * The opening prompt, as `session.instructions.append` with
+   * `delegation_id: null`, at most once per session. The live-conversations
+   * guide sends it after session.started; that it reaches this sideband socket
+   * is not documented, so after OPENING_PROMPT_WAIT_MS it is sent regardless.
+   */
+  promptStart(instruction: string): void {
+    if (this.startPrompted || this.isClosed) return;
+    this.startPrompted = true;
+    if (this.personSpoke) return;
+    this.pendingPrompt = instruction;
+    if (this.started) this.sendPendingPrompt();
+    else this.promptTimer = setTimeout(() => this.sendPendingPrompt(), OPENING_PROMPT_WAIT_MS);
+  }
+
+  /**
+   * Phase 3 (#5640): another Dispatcher's finished words, as
+   * `session.instructions.append` with `delegation_id: null` (the same
+   * documented event as the opening prompt). The text comes fenced as
+   * background (groupRelayInstruction).
+   */
+  relayContext(text: string): boolean {
+    if (this.isClosed || !text) return false;
+    try {
+      this.live.appendInstructions(text, null);
+      return true;
+    } catch {
+      // telemetry-exempt: the socket is closing, which is logged where it ends; a relay never ends a call.
+      return false;
+    }
+  }
+
+  private sendPendingPrompt(): void {
+    const instruction = this.pendingPrompt;
+    this.dropPendingPrompt();
+    if (instruction === null || this.isClosed) return;
+    try {
+      this.live.appendInstructions(instruction, null);
+    } catch {
+      // telemetry-exempt: the socket is closing, which is logged where it ends; a greeting never ends a call.
+    }
+  }
+
+  private dropPendingPrompt(): void {
+    this.pendingPrompt = null;
+    if (this.promptTimer !== null) clearTimeout(this.promptTimer);
+    this.promptTimer = null;
+  }
+
   async close(): Promise<VoiceBackendClosed> {
+    this.dropPendingPrompt();
+    for (const off of this.offs.splice(0)) off();
     return closedOf(await this.live.close());
   }
 }

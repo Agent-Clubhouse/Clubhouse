@@ -1,13 +1,17 @@
 /**
  * Annex server remote parity routes for managing the host: agents, projects,
  * Annex settings and network members, telemetry settings, and the managed
- * library. Split from annex-server.test.ts (#4519), whose mocks it shares.
+ * library, app settings and logging, and feedback. Split from annex-server.test.ts
+ * (#4519), whose mocks it shares.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import { deletePatchCommandFixture, suiteTls } from './__fixtures__/annex-server-parent-mocks';
 import { app } from 'electron';
 import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import * as tlsLib from 'tls';
 import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
@@ -1702,6 +1706,659 @@ describe('annex-server', () => {
         updTplSpy.mockRestore();
         keepTplSpy.mockRestore();
       }
+    });
+  });
+
+  describe('remote app settings and logging parity routes (#4140, #4674)', () => {
+    it('serves logging and read-only app settings routes for paired controllers and refuses unpaired/satellite callers', async () => {
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      vi.mocked(projectStore.list).mockResolvedValue([] as never);
+      const { port } = await startAndPair();
+
+      const getRoutes = [
+        '/api/v1/app/logging/settings',
+        '/api/v1/app/logging/namespaces',
+        '/api/v1/app/theme',
+        '/api/v1/app/orchestrators',
+        '/api/v1/app/headless-settings',
+        '/api/v1/app/orchestration-settings',
+        '/api/v1/app/session-settings',
+        '/api/v1/app/experimental-settings',
+        '/api/v1/app/usage-summary?days=1',
+        '/api/v1/app/sound-packs',
+        '/api/v1/app/update-status',
+      ];
+      for (const route of getRoutes) {
+        const res = await request(port, 'GET', route);
+        expect(res.status, `paired GET ${route}`).toBe(200);
+        expect(() => JSON.parse(res.body), `json ${route}`).not.toThrow();
+      }
+
+      // Invalid usage summary query is refused at the host boundary
+      const badUsage = await request(port, 'GET', '/api/v1/app/usage-summary?days=3');
+      expect(badUsage.status).toBe(400);
+      expect(JSON.parse(badUsage.body).error).toBe('invalid_query');
+
+      // Invalid helper-routing refresh query is refused
+      const badRefresh = await request(port, 'GET', '/api/v1/mobile/helper-routing?refresh=maybe');
+      expect(badRefresh.status).toBe(400);
+      expect(JSON.parse(badRefresh.body).error).toBe('invalid_query');
+
+      // Unpaired callers are refused on all read and write routes
+      for (const route of getRoutes) {
+        asUnpaired();
+        const res = await request(port, 'GET', route);
+        expect(res.status, `unpaired GET ${route}`).toBe(401);
+      }
+      asUnpaired();
+      const unpairedWrite = await request(port, 'PATCH', '/api/v1/app/logging/settings', { expectedRevision: 'a'.repeat(64), enabled: false });
+      expect(unpairedWrite.status).toBe(401);
+
+      // Satellite-only peers are refused on the logging write route
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      const satWrite = await request(port, 'PATCH', '/api/v1/app/logging/settings', { expectedRevision: 'a'.repeat(64), enabled: false });
+      expect(satWrite.status).toBe(403);
+      expect(JSON.parse(satWrite.body).error).toBe('peer_role_not_allowed');
+    });
+
+    it('enforces authorization and validation on PR 2 app settings write routes', async () => {
+      const { port } = await startAndPair();
+
+      const accessRes = await request(port, 'GET', '/api/v1/app/default-access');
+      expect(accessRes.status).toBe(200);
+      expect(JSON.parse(accessRes.body)).toMatchObject({ revision: expect.stringMatching(/^[a-f0-9]{64}$/) });
+
+      // Invalid bodies / ids refused with 400
+      expect((await request(port, 'POST', '/api/v1/app/theme', { expectedRevision: 'a'.repeat(64), themeId: 'nonexistent-theme-xyz' })).status).toBe(400);
+      expect((await request(port, 'PATCH', '/api/v1/app/orchestrators', { expectedRevision: 'bad' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/app/orchestrators/hook-server', { expectedRevision: 'a'.repeat(64), orchestratorId: '../bad', enabled: true })).status).toBe(400);
+      expect((await request(port, 'PATCH', '/api/v1/app/headless-settings', { expectedRevision: 'a'.repeat(64), defaultMode: 'nope' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/app/default-access', { expectedRevision: 'a'.repeat(64), level: 'nope' })).status).toBe(400);
+      expect((await request(port, 'PATCH', '/api/v1/app/orchestration-settings', { expectedRevision: 'a'.repeat(64), globalHelperCap: 0 })).status).toBe(400);
+      expect((await request(port, 'PATCH', '/api/v1/app/session-settings', { expectedRevision: 'a'.repeat(64), promptForName: 'yes' })).status).toBe(400);
+      expect((await request(port, 'DELETE', '/api/v1/app/sound-packs/..%2Fevil')).status).toBe(400);
+      expect((await request(port, 'DELETE', '/api/v1/app/sound-packs/plugin%3Afoo')).status).toBe(400);
+
+      const writeRoutes: Array<['POST' | 'PATCH' | 'DELETE', string, Record<string, unknown> | undefined]> = [
+        ['POST', '/api/v1/app/theme', { expectedRevision: 'a'.repeat(64), themeId: 'dracula' }],
+        ['PATCH', '/api/v1/app/orchestrators', { expectedRevision: 'a'.repeat(64), enabled: ['claude-code'] }],
+        ['POST', '/api/v1/app/orchestrators/hook-server', { expectedRevision: 'a'.repeat(64), orchestratorId: 'claude-code', enabled: true }],
+        ['PATCH', '/api/v1/app/headless-settings', { expectedRevision: 'a'.repeat(64), defaultMode: 'headless' }],
+        ['POST', '/api/v1/app/default-access', { expectedRevision: 'a'.repeat(64), level: 'ask' }],
+        ['PATCH', '/api/v1/app/orchestration-settings', { expectedRevision: 'a'.repeat(64), globalHelperCap: 4 }],
+        ['PATCH', '/api/v1/app/session-settings', { expectedRevision: 'a'.repeat(64), promptForName: false }],
+        ['DELETE', '/api/v1/app/sound-packs/retro', undefined],
+      ];
+
+      // Unpaired callers refused with 401
+      for (const [method, route, body] of writeRoutes) {
+        asUnpaired();
+        const res = await request(port, method, route, body);
+        expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+      }
+
+      // Satellite-only peers refused with 403
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of writeRoutes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `satellite ${method} ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+      }
+    });
+
+    it('serves #4674 feedback parity routes with mTLS, controlsThisMachine, body size cap, stripped received ids, and 409 on post-commit revocation', async () => {
+      const framebriar = await import('./framebriar');
+      const hostStatus = {
+        started: true,
+        state: 'connected' as const,
+        connected: true,
+        enrolled: true,
+        canCapture: true,
+        notice: null,
+        expiresAt: '2027-01-05T00:00:00.000Z',
+        storage: { available: true as const },
+        outbox: {
+          state: 'idle',
+          pending: 1,
+          blocked: 0,
+          heldForEnrollment: 1,
+          heldBytes: 1024,
+          heldUnreadable: 0,
+          heldUnreadableBytes: 0,
+          releaseToken: 'r'.repeat(64),
+          clearToken: 'c'.repeat(64),
+          bytes: 1024,
+          maxItems: 10,
+          maxBytes: 32 * 1024 * 1024,
+        },
+        received: ['local-only-id'],
+      };
+      const expectedRemoteStatus = { ...hostStatus, received: [] };
+      const disconnectedHostStatus = {
+        ...hostStatus,
+        state: 'disconnected' as const,
+        connected: false,
+        enrolled: false,
+        canCapture: false,
+        expiresAt: null,
+      };
+      const fakeFeedbackService = {
+        currentStatus: vi.fn(async () => hostStatus),
+        connect: vi.fn(async (_inv: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { connected: true, status: hostStatus };
+        }),
+        disconnect: vi.fn(async (assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { forgotten: true, revoked: true, status: disconnectedHostStatus };
+        }),
+        releaseHeldReports: vi.fn(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { released: 1, remaining: 0, failed: 0, status: hostStatus };
+        }),
+        clearHeldReports: vi.fn(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { cleared: 1, remaining: 0, failed: 0, status: hostStatus };
+        }),
+      };
+      const enabledSpy = vi.spyOn(framebriar, 'isFeedbackEnabled').mockReturnValue(true);
+      const svcSpy = vi.spyOn(framebriar, 'getFeedbackService').mockReturnValue(fakeFeedbackService as never);
+      try {
+        const { port } = await startAndPair();
+        const placeholderInvite = 'A'.repeat(43);
+
+        // Paired controller succeeds on status, connect, disconnect, release, and clear; secrets & report ids never returned
+        const statusRes = await request(port, 'GET', '/api/v1/app/feedback/status');
+        expect(statusRes.status).toBe(200);
+        expect(JSON.parse(statusRes.body)).toEqual(expectedRemoteStatus);
+
+        const connectRes = await request(port, 'POST', '/api/v1/app/feedback/connect', { invitation: placeholderInvite });
+        expect(connectRes.status).toBe(200);
+        expect(connectRes.body).not.toContain(placeholderInvite);
+        expect(JSON.parse(connectRes.body)).toEqual({ connected: true, status: expectedRemoteStatus });
+
+        const disconnectRes = await request(port, 'POST', '/api/v1/app/feedback/disconnect', {});
+        expect(disconnectRes.status).toBe(200);
+        expect(JSON.parse(disconnectRes.body)).toEqual({
+          forgotten: true,
+          revoked: true,
+          status: { ...disconnectedHostStatus, received: [] },
+        });
+
+        const releaseRes = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(releaseRes.status).toBe(200);
+        expect(JSON.parse(releaseRes.body)).toMatchObject({ released: 1, status: { received: [] } });
+
+        const clearRes = await request(port, 'POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) });
+        expect(clearRes.status).toBe(200);
+        expect(JSON.parse(clearRes.body)).toMatchObject({ cleared: 1, status: { received: [] } });
+
+        // Strict body key & oversized body caps
+        expect((await request(port, 'POST', '/api/v1/app/feedback/connect', { invitation: placeholderInvite, extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/app/feedback/connect', { invitation: 'x'.repeat(200 * 1024) })).status).toBe(413);
+        expect((await request(port, 'POST', '/api/v1/app/feedback/disconnect', { extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64), extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'x'.repeat(200 * 1024) })).status).toBe(413);
+
+        // Post-commit revocation on connect and disconnect returns 409 committed (never 403)
+        fakeFeedbackService.connect.mockImplementationOnce(async (_inv: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { connected: true, status: hostStatus };
+        });
+        const postRevokeConnect = await request(port, 'POST', '/api/v1/app/feedback/connect', { invitation: placeholderInvite });
+        expect(postRevokeConnect.status).toBe(409);
+        expect(JSON.parse(postRevokeConnect.body)).toMatchObject({ committed: true });
+        expect(postRevokeConnect.body).not.toContain(placeholderInvite);
+
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        fakeFeedbackService.disconnect.mockImplementationOnce(async (assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { forgotten: true, revoked: true, status: disconnectedHostStatus };
+        });
+        const postRevokeDisconnect = await request(port, 'POST', '/api/v1/app/feedback/disconnect', {});
+        expect(postRevokeDisconnect.status).toBe(409);
+        expect(JSON.parse(postRevokeDisconnect.body)).toMatchObject({ committed: true });
+
+        // Post-commit revocation returns 409 committed (never 403), both inside handler and at post-run recheck
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { released: 1, remaining: 0, failed: 0, status: hostStatus };
+        });
+        const postRevokeRelease = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(postRevokeRelease.status).toBe(409);
+        expect(JSON.parse(postRevokeRelease.body)).toMatchObject({ committed: true });
+
+        // Revoke right after release handler's own auth check so it returns 200 with committed: true and appParityWriteRoute post-run recheck returns 409
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        fakeFeedbackService.releaseHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          const revokingStatus = {
+            ...hostStatus,
+            get storage() {
+              vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+              return { available: true as const };
+            },
+          };
+          return { released: 1, remaining: 0, failed: 0, status: revokingStatus };
+        });
+        const postRunRevokeRelease = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(postRunRevokeRelease.status).toBe(409);
+        expect(JSON.parse(postRunRevokeRelease.body)).toEqual({ error: 'authorization_revoked_after_commit', committed: true });
+
+        // Restore pairing and test post-commit revocation on clear
+        vi.mocked(annexPeers.getPeer).mockReset();
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        fakeFeedbackService.clearHeldReports.mockImplementationOnce(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { cleared: 1, remaining: 0, failed: 0, status: hostStatus };
+        });
+        const postRevokeClear = await request(port, 'POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) });
+        expect(postRevokeClear.status).toBe(409);
+        expect(JSON.parse(postRevokeClear.body)).toMatchObject({ committed: true });
+
+        // Unpaired callers refused with 401 on all 5 routes
+        const feedbackRoutes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/app/feedback/status', undefined],
+          ['POST', '/api/v1/app/feedback/connect', { invitation: placeholderInvite }],
+          ['POST', '/api/v1/app/feedback/disconnect', {}],
+          ['POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) }],
+          ['POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) }],
+        ];
+        for (const [method, route, body] of feedbackRoutes) {
+          asUnpaired();
+          const res = await request(port, method, route, body);
+          expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite-only peers refused with 403 on BOTH read and write feedback routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of feedbackRoutes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `satellite ${method} ${route}`).toBe(403);
+          expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+        }
+      } finally {
+        enabledSpy.mockRestore();
+        svcSpy.mockRestore();
+      }
+    });
+
+    it('delivers HTTP 409 committed before tearing down the socket when remote annex.on=false or annex.reset stops the server (#4674)', async () => {
+      const { setRemoteAnnexSettingsHost } = await import('./remote-app-settings-host');
+      const { resetAllSettingsStoresForTests } = await import('./settings-store');
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-annex-shutdown-grace-'));
+      const getPathSpy = vi.spyOn(app, 'getPath').mockReturnValue(root);
+      let savedOff = false;
+      let resetCalled = false;
+      try {
+        fs.writeFileSync(path.join(root, 'annex-settings.json'), JSON.stringify({
+          enableServer: true,
+          enableClient: true,
+          networkEnabled: true,
+          deviceName: 'Host',
+          alias: 'Host',
+          icon: 'computer',
+          color: 'indigo',
+          autoReconnect: true,
+        }));
+        resetAllSettingsStoresForTests();
+        setRemoteAnnexSettingsHost({
+          save: async (change, precondition) => {
+            precondition?.check();
+            const current = JSON.parse(fs.readFileSync(path.join(root, 'annex-settings.json'), 'utf8'));
+            const next = change(current);
+            fs.writeFileSync(path.join(root, 'annex-settings.json'), JSON.stringify(next));
+            savedOff = next.enableServer === false && next.enableClient === false;
+            if (!next.enableServer) annexServer.stop();
+            return next;
+          },
+          reset: async (precondition) => {
+            precondition?.check();
+            resetCalled = true;
+            annexServer.stop();
+          },
+        });
+
+        // 1) annex.on = false stops server after commit and still delivers 409 committed without crashing
+        const { port: port1 } = await startAndPair();
+        const get1 = await request(port1, 'GET', '/api/v1/app/settings');
+        expect(get1.status).toBe(200);
+        const onRow = JSON.parse(get1.body).catalog.find((r: { key: string }) => r.key === 'annex.on');
+        expect(onRow).toMatchObject({ key: 'annex.on', writable: true });
+
+        const patchOff = await request(port1, 'PATCH', '/api/v1/app/settings', {
+          version: 1,
+          expectedRevision: onRow.revision,
+          key: 'annex.on',
+          value: false,
+        });
+        expect(savedOff).toBe(true);
+        expect(patchOff.status).toBe(409);
+        expect(JSON.parse(patchOff.body)).toEqual({ error: 'settings_committed_connection_changed', committed: true });
+        expect(annexServer.getStatus().port).toBe(0);
+
+        // 2) annex.reset = true stops server after commit and still delivers 409 committed without crashing
+        const { port: port2 } = await startAndPair();
+        const get2 = await request(port2, 'GET', '/api/v1/app/settings');
+        expect(get2.status).toBe(200);
+        const resetRow = JSON.parse(get2.body).catalog.find((r: { key: string }) => r.key === 'annex.reset');
+        expect(resetRow).toMatchObject({ key: 'annex.reset', writable: true });
+
+        const patchReset = await request(port2, 'PATCH', '/api/v1/app/settings', {
+          version: 1,
+          expectedRevision: resetRow.revision,
+          key: 'annex.reset',
+          value: true,
+        });
+        expect(resetCalled).toBe(true);
+        expect(patchReset.status).toBe(409);
+        expect(JSON.parse(patchReset.body)).toEqual({ error: 'settings_committed_connection_changed', committed: true });
+        expect(annexServer.getStatus().port).toBe(0);
+      } finally {
+        annexServer.stop();
+        getPathSpy.mockRestore();
+        resetAllSettingsStoresForTests();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('never dispatches follow-up or pipelined requests on a grace-deferred socket after stop() or stop()+start(), closes concurrent sockets immediately, and skips grace timers for already-destroyed sockets', async () => {
+      const { setRemoteAnnexSettingsHost } = await import('./remote-app-settings-host');
+      const { resetAllSettingsStoresForTests } = await import('./settings-store');
+      const framebriar = await import('./framebriar');
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-annex-grace-hardening-'));
+      const getPathSpy = vi.spyOn(app, 'getPath').mockReturnValue(root);
+      const writeAnnexSettings = () => fs.writeFileSync(path.join(root, 'annex-settings.json'), JSON.stringify({
+        enableServer: true,
+        enableClient: true,
+        networkEnabled: true,
+        loopbackOnly: false,
+        deviceName: 'Host',
+        alias: 'Host',
+        icon: 'computer',
+        color: 'indigo',
+        autoReconnect: true,
+      }));
+      const rawPatchReq = (payload: Record<string, unknown>) => {
+        const json = JSON.stringify(payload);
+        return `PATCH /api/v1/app/settings HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(json)}\r\nConnection: keep-alive\r\n\r\n${json}`;
+      };
+      try {
+        // 1) Concurrent bystander socket closes immediately on stop() while the requesting socket
+        //    still delivers 409 committed once save() resolves.
+        writeAnnexSettings();
+        resetAllSettingsStoresForTests();
+        let releaseSave1!: () => void;
+        const holdSave1 = new Promise<void>((resolve) => { releaseSave1 = resolve; });
+        let stopped1!: () => void;
+        const onStopped1 = new Promise<void>((resolve) => { stopped1 = resolve; });
+        setRemoteAnnexSettingsHost({
+          save: async (change, precondition) => {
+            precondition?.check();
+            const current = JSON.parse(fs.readFileSync(path.join(root, 'annex-settings.json'), 'utf8'));
+            const next = change(current);
+            fs.writeFileSync(path.join(root, 'annex-settings.json'), JSON.stringify(next));
+            annexServer.stop();
+            stopped1();
+            await holdSave1;
+            return next;
+          },
+          reset: async () => {},
+        });
+
+        const { port: port1 } = await startAndPair();
+        const get1 = await request(port1, 'GET', '/api/v1/app/settings');
+        const onRow1 = JSON.parse(get1.body).catalog.find((r: { key: string }) => r.key === 'annex.on');
+
+        const bystander = tlsLib.connect({ host: '127.0.0.1', port: port1, rejectUnauthorized: false, ...suiteCredentials() });
+        await new Promise<void>((resolve) => bystander.once('secureConnect', resolve));
+        const bystanderClosed = new Promise<void>((resolve) => bystander.once('close', resolve));
+
+        const sock1 = tlsLib.connect({ host: '127.0.0.1', port: port1, rejectUnauthorized: false, ...suiteCredentials() });
+        await new Promise<void>((resolve) => sock1.once('secureConnect', resolve));
+        let received1 = '';
+        sock1.on('data', (chunk) => { received1 += chunk.toString('utf8'); });
+        const sock1Closed = new Promise<void>((resolve) => sock1.once('close', resolve));
+        sock1.write(rawPatchReq({ version: 1, expectedRevision: onRow1.revision, key: 'annex.on', value: false }));
+
+        await onStopped1;
+        // Bystander closes immediately upon stop(), BEFORE save() finishes.
+        await bystanderClosed;
+        releaseSave1();
+        await sock1Closed;
+        expect(received1).toContain('HTTP/1.1 409');
+        expect(received1).toContain('"settings_committed_connection_changed"');
+
+        // 2) Follow-up/pipelined OPTIONS sent on the grace-deferred socket after stop() (tlsServer === null)
+        //    must NEVER be dispatched or answered with 204.
+        writeAnnexSettings();
+        resetAllSettingsStoresForTests();
+        let releaseSave1b!: () => void;
+        const holdSave1b = new Promise<void>((resolve) => { releaseSave1b = resolve; });
+        let stopped1b!: () => void;
+        const onStopped1b = new Promise<void>((resolve) => { stopped1b = resolve; });
+        setRemoteAnnexSettingsHost({
+          save: async (change, precondition) => {
+            precondition?.check();
+            const current = JSON.parse(fs.readFileSync(path.join(root, 'annex-settings.json'), 'utf8'));
+            const next = change(current);
+            fs.writeFileSync(path.join(root, 'annex-settings.json'), JSON.stringify(next));
+            annexServer.stop();
+            stopped1b();
+            await holdSave1b;
+            return next;
+          },
+          reset: async () => {},
+        });
+
+        const { port: port1b } = await startAndPair();
+        const get1b = await request(port1b, 'GET', '/api/v1/app/settings');
+        const onRow1b = JSON.parse(get1b.body).catalog.find((r: { key: string }) => r.key === 'annex.on');
+
+        const sock1b = tlsLib.connect({ host: '127.0.0.1', port: port1b, rejectUnauthorized: false, ...suiteCredentials() });
+        await new Promise<void>((resolve) => sock1b.once('secureConnect', resolve));
+        let received1b = '';
+        sock1b.on('data', (chunk) => { received1b += chunk.toString('utf8'); });
+        const sock1bClosed = new Promise<void>((resolve) => sock1b.once('close', resolve));
+        sock1b.write(rawPatchReq({ version: 1, expectedRevision: onRow1b.revision, key: 'annex.on', value: false }));
+        await onStopped1b;
+        // Pipeline an OPTIONS request on the grace-deferred socket AFTER stop() while save() is still held.
+        sock1b.write('OPTIONS /api/v1/app/settings HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n');
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        releaseSave1b();
+        await sock1bClosed;
+        expect(received1b).not.toContain('HTTP/1.1 204');
+
+        // 3) stop() followed immediately by start() (loopbackOnly restart): a follow-up authenticated request
+        //    on the OLD server's grace-deferred socket must NEVER be dispatched even though tlsServer is non-null again.
+        writeAnnexSettings();
+        resetAllSettingsStoresForTests();
+        const feedbackStatusSpy = vi.fn(async () => ({
+          started: true,
+          state: 'disconnected' as const,
+          connected: false,
+          enrolled: false,
+          canCapture: false,
+          notice: null,
+          expiresAt: null,
+          storage: { available: true as const },
+          outbox: { state: 'idle', pending: 0, blocked: 0, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, bytes: 0, maxItems: 10, maxBytes: 1024 },
+          received: [],
+        }));
+        const enabledSpy = vi.spyOn(framebriar, 'isFeedbackEnabled').mockReturnValue(true);
+        const svcSpy = vi.spyOn(framebriar, 'getFeedbackService').mockReturnValue({ currentStatus: feedbackStatusSpy } as never);
+        try {
+          let releaseSave2!: () => void;
+          const holdSave2 = new Promise<void>((resolve) => { releaseSave2 = resolve; });
+          let restarted2!: () => void;
+          const onRestarted2 = new Promise<void>((resolve) => { restarted2 = resolve; });
+          setRemoteAnnexSettingsHost({
+            save: async (change, precondition) => {
+              precondition?.check();
+              const current = JSON.parse(fs.readFileSync(path.join(root, 'annex-settings.json'), 'utf8'));
+              const next = change(current);
+              fs.writeFileSync(path.join(root, 'annex-settings.json'), JSON.stringify(next));
+              annexServer.stop();
+              await annexServer.startVerified();
+              restarted2();
+              await holdSave2;
+              return next;
+            },
+            reset: async () => {},
+          });
+
+          const { port: port2 } = await startAndPair();
+          const get2 = await request(port2, 'GET', '/api/v1/app/settings');
+          const scopeRow = JSON.parse(get2.body).catalog.find((r: { key: string }) => r.key === 'annex.loopbackOnly');
+
+          const sock2 = tlsLib.connect({ host: '127.0.0.1', port: port2, rejectUnauthorized: false, ...suiteCredentials() });
+          await new Promise<void>((resolve) => sock2.once('secureConnect', resolve));
+          let received2 = '';
+          sock2.on('data', (chunk) => { received2 += chunk.toString('utf8'); });
+          const sock2Closed = new Promise<void>((resolve) => sock2.once('close', resolve));
+          sock2.write(rawPatchReq({ version: 1, expectedRevision: scopeRow.revision, key: 'annex.loopbackOnly', value: true }));
+          await onRestarted2;
+          // Send an authenticated request on the OLD server's socket after the NEW server has started.
+          sock2.write('GET /api/v1/app/feedback/status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n');
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          releaseSave2();
+          await sock2Closed;
+          expect(received2).not.toContain('HTTP/1.1 200');
+          expect(feedbackStatusSpy).not.toHaveBeenCalled();
+        } finally {
+          enabledSpy.mockRestore();
+          svcSpy.mockRestore();
+        }
+
+        // 4) Already-destroyed socket: stop() must NOT arm a 2000ms grace timer for a socket that is already destroyed.
+        annexServer.stop();
+        writeAnnexSettings();
+        resetAllSettingsStoresForTests();
+        let enterSave3!: () => void;
+        const onEnterSave3 = new Promise<void>((resolve) => { enterSave3 = resolve; });
+        let allowStop3!: () => void;
+        const waitAllowStop3 = new Promise<void>((resolve) => { allowStop3 = resolve; });
+        let stop3Finished!: () => void;
+        const onStop3Finished = new Promise<void>((resolve) => { stop3Finished = resolve; });
+        let graceTimersArmed = 0;
+
+        setRemoteAnnexSettingsHost({
+          save: async (change, precondition) => {
+            precondition?.check();
+            const current = JSON.parse(fs.readFileSync(path.join(root, 'annex-settings.json'), 'utf8'));
+            const next = change(current);
+            fs.writeFileSync(path.join(root, 'annex-settings.json'), JSON.stringify(next));
+            enterSave3();
+            await waitAllowStop3;
+            const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+            try {
+              annexServer.stop();
+              graceTimersArmed = timeoutSpy.mock.calls.filter((call) => call[1] === 2_000).length;
+            } finally {
+              timeoutSpy.mockRestore();
+            }
+            stop3Finished();
+            return next;
+          },
+          reset: async () => {},
+        });
+
+        const { port: port3 } = await startAndPair();
+        const get3 = await request(port3, 'GET', '/api/v1/app/settings');
+        const onRow3 = JSON.parse(get3.body).catalog.find((r: { key: string }) => r.key === 'annex.on');
+
+        const sock3 = tlsLib.connect({ host: '127.0.0.1', port: port3, rejectUnauthorized: false, ...suiteCredentials() });
+        await new Promise<void>((resolve) => sock3.once('secureConnect', resolve));
+        sock3.write(rawPatchReq({ version: 1, expectedRevision: onRow3.revision, key: 'annex.on', value: false }));
+        await onEnterSave3;
+        sock3.destroy();
+        // Let server observe TCP close so its tracked socket is destroyed before stop() runs
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        allowStop3();
+        await onStop3Finished;
+        expect(graceTimersArmed).toBe(0);
+      } finally {
+        annexServer.stop();
+        getPathSpy.mockRestore();
+        resetAllSettingsStoresForTests();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('remote managed eligibility reads', () => {
+    it('stops after exactly one mTLS refusal without reading managed status', async () => {
+      const status = vi.spyOn(managedAgentService, 'statusFor');
+      const resume = vi.fn();
+      const end = vi.fn();
+      const setHeader = vi.fn();
+      const requireMtls = vi.fn(() => { end('unauthorized'); return true; });
+      await annexServer._testing.handleManagedRemoteRoute({
+        req: { resume }, res: { setHeader, end }, requireMtls,
+      } as never);
+      expect(end).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(status).not.toHaveBeenCalled();
+      expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+      const { port } = await startAndPair();
+      asUnpaired();
+      const refusal = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'status' });
+      expect(refusal.status).toBe(401);
+      expect(status).not.toHaveBeenCalled();
+      status.mockRestore();
+    });
+
+    it('answers authenticated status and working POSTs from host-derived state', async () => {
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
+      const status = vi.spyOn(managedAgentService, 'statusFor').mockResolvedValue({ managed: true, running: true } as never);
+      const working = vi.spyOn(managedAgentService, 'isAgentWorking').mockResolvedValue(true);
+      try {
+        const { port } = await startAndPair();
+        const route = '/api/v1/agents/a/managed';
+        const response = await request(port, 'POST', route, { operation: 'status' });
+        expect(response.status).toBe(200);
+        expect(JSON.parse(response.body)).toEqual({ ok: true, value: { managed: true, running: true } });
+        expect(status).toHaveBeenCalledWith('/test/project', 'a');
+        const work = await request(port, 'POST', route, { operation: 'working' });
+        expect(work.status).toBe(200);
+        expect(JSON.parse(work.body)).toEqual({ ok: true, value: true });
+        expect(working).toHaveBeenCalledWith('a');
+      } finally { status.mockRestore(); working.mockRestore(); }
+    });
+  });
+
+  describe('read-only restart status over the existing managed host transport', () => {
+    it('returns only the shared selected-host projection and no lifecycle action', async () => {
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
+      const reader = vi.spyOn(await import('./managed-agents/restart-status'), 'readRestartStatus').mockResolvedValue({ version: 1, observation: 'current' } as never);
+      try {
+        const { port } = await startAndPair();
+        const response = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'restart-status' });
+        expect(JSON.parse(response.body)).toEqual({ ok: true, value: { version: 1, observation: 'current' } });
+        expect(reader).toHaveBeenCalledWith('/test/project', 'a');
+        reader.mockClear(); asUnpaired();
+        expect((await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'restart-status' })).status).toBe(401);
+        expect(reader).not.toHaveBeenCalled();
+      } finally { reader.mockRestore(); }
+    });
+    it('never returns private dependency/provider errors from restart inspection', async () => {
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'indigo', createdAt: '2026-01-01' }] as never);
+      const reader = vi.spyOn(await import('./managed-agents/restart-status'), 'readRestartStatus').mockRejectedValue(new Error('/private/REVIEW_SECRET'));
+      try {
+        const { port } = await startAndPair();
+        const response = await request(port, 'POST', '/api/v1/agents/a/managed', { operation: 'restart-status' });
+        expect(JSON.parse(response.body)).toEqual({ ok: false, code: 'failed', message: 'Restart status is unavailable. No lifecycle action was taken.' });
+        expect(response.body).not.toContain('REVIEW_SECRET');
+      } finally { reader.mockRestore(); }
     });
   });
 });

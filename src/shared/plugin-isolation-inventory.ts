@@ -1,3 +1,4 @@
+// Not wired into the app yet: kept for #4939 (tests check it against the API today).
 /**
  * Exhaustive PluginAPI method inventory for isolated community plugin execution (#4939).
  *
@@ -963,21 +964,21 @@ export const PLUGIN_ISOLATION_INVENTORY: Readonly<Record<PluginApiMemberKey, Plu
     permission: 'sounds',
     versions: V_ALL,
     callShape: 'async',
-    notes: 'Logs/notifies main sound service for port pluginId.',
+    notes: 'Resolves without effect; sound packs were removed.',
   },
   'sounds.unregisterPack': {
     route: 'broker-main',
     permission: 'sounds',
     versions: V_ALL,
     callShape: 'async',
-    notes: 'Logs/notifies main sound service for port pluginId.',
+    notes: 'Resolves without effect; sound packs were removed.',
   },
   'sounds.listPacks': {
     route: 'broker-main',
     permission: 'sounds',
     versions: V_ALL,
     callShape: 'async',
-    notes: 'Main lists available user and plugin sound packs.',
+    notes: 'Resolves to an empty list; sound packs were removed.',
   },
 
   // ── theme (ThemeAPI) ─────────────────────────────────────────────────

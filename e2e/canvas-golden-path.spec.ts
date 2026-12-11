@@ -306,7 +306,7 @@ test.describe('Canvas golden path', () => {
 
     // Create zone at a known position — use x:120,y:120 to stay clear of the rail
     // which can overlap the workspace at small x offsets on Windows CI (causing the
-    // rail's Review button to intercept the synthetic click at that viewport coordinate).
+    // rail's app buttons to intercept the synthetic click at that viewport coordinate).
     // force:true bypasses the macOS CI stability check (element visible but not yet "stable").
     await workspace.click({ button: 'right', position: { x: 120, y: 120 }, force: true });
     await expect(window.locator('[data-testid="canvas-context-menu"]')).toBeVisible({ timeout: 10_000 });

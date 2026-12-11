@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { VOICE_DISPATCHER_FLAG } from '../../../../shared/voice';
+import { isGraduatedFlagOn } from '../../../../shared/graduated-flags';
 import type { VoiceCallDeps } from './voice-call';
 
 /** The browser and preload pieces a call uses. */
@@ -17,6 +18,10 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
       el.srcObject = stream;
       // telemetry-exempt: autoplay is allowed in the app; a refused play leaves the call silent, which the person hears.
       if (stream) void Promise.resolve(el.play()).catch((): void => undefined);
+    },
+    setRemoteMuted: (muted) => {
+      const el = audio();
+      if (el) el.muted = muted;
     },
     startSession: (media) => window.clubhouse.voice.startSession(media),
     stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
@@ -60,7 +65,7 @@ export function useVoiceFlag(): boolean | null {
     }
     Promise.resolve()
       .then(() => window.clubhouse.app.getExperimentalSettings())
-      .then((s) => { if (live && !heard) setOn(s?.[VOICE_DISPATCHER_FLAG] === true); })
+      .then((s) => { if (live && !heard) setOn(isGraduatedFlagOn(s, VOICE_DISPATCHER_FLAG)); })
       .catch(() => { if (live && !heard) setOn(false); });
     return () => { live = false; off?.(); };
   }, []);

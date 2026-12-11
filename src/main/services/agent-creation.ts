@@ -20,6 +20,7 @@ import {
   beginDurableCreation,
   cancelDurableCreation,
   onDurableCreationEvent,
+  type AgentConfigWritePrecondition,
   type DurableCreationHandle,
 } from './agent-config';
 
@@ -31,6 +32,8 @@ export interface StartDurableCreationOptions {
   inject?: (config: DurableAgentConfig) => Promise<void>;
   /** An inject failure fails the creation instead of being logged (a managed helper's setup, #2899). */
   injectRequired?: boolean;
+  /** Checked synchronously just before the first record enters the cache (and at later creation commits); a throw there accepts no record. */
+  writePrecondition?: AgentConfigWritePrecondition;
 }
 
 export type DurableCreationOutcome = 'ready' | 'failed' | 'cancelled';
@@ -70,7 +73,7 @@ export function startDurableCreation(
     async () => {
       let handle: DurableCreationHandle;
       try {
-        handle = await beginDurableCreation(projectPath, params, { emitEvents: true, keepFailedRecord: true, inject: options.inject, injectRequired: options.injectRequired });
+        handle = await beginDurableCreation(projectPath, params, { emitEvents: true, keepFailedRecord: true, inject: options.inject, injectRequired: options.injectRequired, ...(options.writePrecondition && { writePrecondition: options.writePrecondition }) });
       } catch (err) {
         refused(err);
         // validation is tagged at its throw site; anything else is a write failure.

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   setAgentGrant: vi.fn(async () => ({ rows: [] })),
-  deliver: vi.fn(async () => 'delivered' as const),
+  deliver: vi.fn(async (_agentId: string, _text: string, _opts?: unknown): Promise<'delivered' | 'not_running' | 'stopping'> => 'delivered'),
   config: { name: 'Ada' } as { name: string } | null,
   grants: [] as Array<{ action: string; target: unknown; mode: string }>,
 }));
@@ -16,8 +16,10 @@ vi.mock('./clubhouse-mcp/tool-registry', () => ({ registerGlobalTool: vi.fn() })
 import { agentRegistry } from './agent-registry';
 import { registerGlobalTool } from './clubhouse-mcp/tool-registry';
 import { registerGrantRequestTools } from './clubhouse-mcp/tools/grant-request-tools';
+import * as answers from './grant-request-answers';
 import { answerGrantRequest } from './grant-request-answers';
-import { listGrantRequests, recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
+import { emitAgentMcpConnected } from './clubhouse-mcp/connection-events';
+import { dropGrantRequestsFor, listGrantRequests, recordGrantRequest, _resetGrantRequestsForTesting } from './grant-requests';
 
 type Handler = (agentId: string, args: Record<string, unknown>) => Promise<{ content: Array<{ text?: string }>; isError?: boolean }>;
 let requestGrant: Handler;
@@ -26,6 +28,7 @@ const text = (r: { content: Array<{ text?: string }> }) => r.content[0].text ?? 
 beforeEach(() => {
   vi.clearAllMocks();
   _resetGrantRequestsForTesting();
+  (answers as { _resetKeptAnswerDeliveryForTesting?: () => void })._resetKeptAnswerDeliveryForTesting?.();
   mocks.config = { name: 'Ada' };
   mocks.grants = [];
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
@@ -135,6 +138,119 @@ describe('answering a request (#2970)', () => {
     expect(await answerGrantRequest(r.request.requestId, true)).toEqual({ ok: true });
     expect(mocks.setAgentGrant).not.toHaveBeenCalled();
     expect(mocks.deliver).toHaveBeenCalledWith('a1', expect.stringContaining('same call again'), expect.anything());
+  });
+});
+
+describe('an answer for an agent that isn\'t running (#4442)', () => {
+  const ask = (id = 'g', kind: 'grant' | 'call' = 'grant') => {
+    const r = recordGrantRequest(id, kind === 'grant'
+      ? { kind, agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['settings.app.write'], target: { kind: 'app' }, where: 'the app' }
+      : { kind, agentId: 'a1', agentName: 'Ada', projectPath: '/p', actions: ['settings.app.write'], where: 'the app', toolName: 'set_helper_presets' });
+    if (!r.ok) throw new Error('not recorded');
+    return r.request.requestId;
+  };
+  /** Let the delivery's promise chain run: it is all microtasks against the mock. */
+  const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  const texts = () => mocks.deliver.mock.calls.map((c) => c[1]);
+
+  it('is kept, then given once when the agent next connects, saying it came while it was asleep', async () => {
+    mocks.deliver.mockResolvedValueOnce('not_running');
+    expect(await answerGrantRequest(ask(), true)).toEqual({ ok: true });
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(1);
+    expect(mocks.setAgentGrant).toHaveBeenCalledTimes(1);
+
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(2);
+    expect(texts()[1]).toMatch(/^\[Clubhouse\] While you weren't running, the user answered the request you made at \d\d:\d\d UTC \(answered at \d\d:\d\d UTC\)\. The user allowed/);
+    expect(mocks.deliver.mock.calls[1][0]).toBe('a1');
+
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a decline and a call answer too, and only for the agent that asked', async () => {
+    mocks.deliver.mockResolvedValueOnce('stopping').mockResolvedValueOnce('not_running');
+    await answerGrantRequest(ask('d'), false);
+    await answerGrantRequest(ask('c', 'call'), true);
+    await settle();
+    emitAgentMcpConnected('other');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(2);
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(texts().slice(2)).toEqual([expect.stringContaining('The user declined'), expect.stringContaining('Make the same call again')]);
+  });
+
+  it('is kept again when it still can\'t be given on connect', async () => {
+    mocks.deliver.mockResolvedValueOnce('not_running').mockResolvedValueOnce('not_running');
+    await answerGrantRequest(ask(), false);
+    await settle();
+    emitAgentMcpConnected('a1');
+    await settle();
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(3);
+    expect(texts()[2]).toContain('While you weren\'t running');
+  });
+
+  it('is kept again when the send throws, but not when the agent may have it already', async () => {
+    const { SubmitUnconfirmedError } = await import('./agent-runtime/submit-unconfirmed');
+    mocks.deliver.mockResolvedValueOnce('not_running').mockRejectedValueOnce(new Error('send failed'));
+    await answerGrantRequest(ask(), false);
+    await settle();
+    emitAgentMcpConnected('a1');
+    await settle();
+    mocks.deliver.mockRejectedValueOnce(new SubmitUnconfirmedError('a1'));
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(3);
+    expect(texts()[2]).toContain('The user declined');
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(3);
+  });
+
+  it('is dropped when the agent is deleted, and once its request would have expired', async () => {
+    mocks.deliver.mockResolvedValue('not_running');
+    await answerGrantRequest(ask(), false);
+    await settle();
+    dropGrantRequestsFor('a1');
+    mocks.deliver.mockResolvedValue('delivered');
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(1);
+
+    mocks.deliver.mockResolvedValueOnce('not_running');
+    await answerGrantRequest(ask('late'), false);
+    await settle();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+      emitAgentMcpConnected('a1');
+    } finally { vi.useRealTimers(); }
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps at most the latest answers per agent', async () => {
+    const { MAX_QUEUED_ANSWERS_PER_AGENT, queueAnswerFor, takeQueuedAnswers } = await import('./grant-requests');
+    for (let i = 0; i < MAX_QUEUED_ANSWERS_PER_AGENT + 3; i++) queueAnswerFor('a1', { text: `n${i}`, until: Date.now() + 60_000 });
+    const kept = takeQueuedAnswers('a1').map((a) => a.text);
+    expect(kept).toHaveLength(MAX_QUEUED_ANSWERS_PER_AGENT);
+    expect(kept.at(-1)).toBe(`n${MAX_QUEUED_ANSWERS_PER_AGENT + 2}`);
+    expect(takeQueuedAnswers('a1')).toEqual([]);
+  });
+
+  it('a running agent is told at once and nothing is kept', async () => {
+    await answerGrantRequest(ask(), true);
+    await settle();
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(1);
+    expect(texts()[0]).not.toContain('While you weren\'t running');
   });
 });
 

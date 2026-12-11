@@ -208,7 +208,7 @@ describe('checked-in baseline integrity', () => {
       expect(existsSync(path.join(repoRoot, file)), `Retired test file must be removed from baseline: ${file}`).toBe(true);
     }
     // Lower this ceiling whenever the baseline shrinks; it must never rise.
-    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(476);
+    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(469);
   });
 });
 

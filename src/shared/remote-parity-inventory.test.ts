@@ -187,7 +187,7 @@ describe('remote parity inventory ratchet', () => {
     }
     // The Record's ApprovalClass type also forces new GrantRequest *Review fields,
     // grant kinds and helper kinds to acquire an answer classification at typecheck.
-    expect(Object.keys(REMOTE_APPROVAL_CLASSES)).toHaveLength(12);
+    expect(Object.keys(REMOTE_APPROVAL_CLASSES)).toHaveLength(13);
   });
 });
 
@@ -246,7 +246,6 @@ it('backs the #4140/#4674 logging and read-only app settings channels with regis
     [IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE, 'GET', '/api/v1/app/experimental-settings', 'GET /api/v1/app/experimental-settings'],
     [IPC.APP.GET_HELPER_ROUTING, 'GET', '/api/v1/mobile/helper-routing', 'GET /api/v1/mobile/helper-routing'],
     [IPC.APP.GET_USAGE_SUMMARY, 'GET', '/api/v1/app/usage-summary', 'GET /api/v1/app/usage-summary'],
-    [IPC.APP.LIST_SOUND_PACKS, 'GET', '/api/v1/app/sound-packs', 'GET /api/v1/app/sound-packs'],
     [IPC.APP.GET_UPDATE_STATUS, 'GET', '/api/v1/app/update-status', 'GET /api/v1/app/update-status'],
   ];
   for (const [channel, method, routePath, template] of expected) {
@@ -268,7 +267,6 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
     [IPC.APP.SAVE_ORCHESTRATION_SETTINGS, 'PATCH', '/api/v1/app/orchestration-settings', 'PATCH /api/v1/app/orchestration-settings'],
     [IPC.APP.SAVE_SESSION_SETTINGS, 'PATCH', '/api/v1/app/session-settings', 'PATCH /api/v1/app/session-settings'],
     [IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, 'PATCH', '/api/v1/app/settings', 'PATCH /api/v1/app/settings'],
-    [IPC.APP.DELETE_SOUND_PACK, 'DELETE', '/api/v1/app/sound-packs/pack', 'DELETE /api/v1/app/sound-packs/:id'],
   ];
   for (const [channel, method, routePath, template] of expected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
@@ -283,6 +281,9 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
     'experimental.goobers',
     'experimental.dispatcherDebug',
     'experimental.antigravityProvider',
+    'experimental.voiceDispatcher',
+    'experimental.voiceRemoteCalls',
+    'experimental.voiceGroupCalls',
   ]) {
     expect(REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === key)?.kind, key).toBe('boolean');
   }

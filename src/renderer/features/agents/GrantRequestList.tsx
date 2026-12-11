@@ -15,6 +15,22 @@ import { grantRequestsFor, useGrantRequestStore } from '../../stores/grantReques
 import { ImportAgentReview, ImportReview } from '../projects/ImportReview';
 import { DeleteAgentsReview } from './DeleteAgentsReview';
 import { isRepeatClick, swallowHeldKey } from '../../utils/repeat-click';
+import { useAgentStore } from '../../stores/agentStore';
+import { useToastStore } from '../../stores/toastStore';
+
+/** Answers main passes on to the agent that asked (grant-request-answers `tell`). */
+function answerGoesToAgent(request: GrantRequest): boolean {
+  return !request.update && !request.browserEvaluateReview && !request.fileOfferReview && !request.remoteCreateReview
+    && !request.remoteProjectManagement && !request.toolName?.startsWith('handoff.by_hand.');
+}
+
+/** An agent that isn't running gets the answer when it next starts (#4442): say so, since the row goes. */
+function noteAnswerForLater(request: GrantRequest): void {
+  if (!answerGoesToAgent(request)) return;
+  const agent = useAgentStore.getState().agents[request.agentId];
+  if (agent?.status !== 'sleeping' && agent?.status !== 'error') return;
+  useToastStore.getState().addToast(`${agent.name || request.agentName} isn't running. It gets your answer when it next starts.`, 'info');
+}
 
 type Answering = ReturnType<typeof useGrantAnswering>;
 
@@ -43,6 +59,7 @@ export function useGrantAnswering(onAnswered?: () => void) {
         : await window.clubhouse.agent.answerGrantRequest(request.requestId, allow);
       if (result.ok === true) {
         remove([request.requestId]);
+        noteAnswerForLater(request);
         onAnswered?.();
       }
       else setError({ id: request.requestId, message: result.error });
@@ -55,7 +72,30 @@ export function useGrantAnswering(onAnswered?: () => void) {
       setBusy(null);
     }
   };
-  return { answer, busy, error };
+  /** A file offer's Save (#5167): File offers' own folder picker on this computer, which also takes this request. */
+  const saveFileOffer = async (request: GrantRequest) => {
+    const offerId = request.fileOfferReview?.offerId;
+    if (!offerId || inFlight.current || !useGrantRequestStore.getState().requests[request.requestId]) return;
+    inFlight.current = true;
+    setBusy(request.requestId);
+    setError(null);
+    try {
+      const result = await window.clubhouse.project.saveHandoffArtifact({ action: 'save', id: offerId });
+      if (result.ok === true) {
+        remove([request.requestId]);
+        onAnswered?.();
+      } else if (result.error.code !== 'cancelled') {
+        setError({ id: request.requestId, message: result.error.code === 'busy' ? 'This file offer is being answered elsewhere.' : "Couldn't save the file. It is still in File offers." });
+      }
+    } catch (err) {
+      reportChromeActionFailed('agent_settings_save', err);
+      setError({ id: request.requestId, message: "Couldn't save the file. It is still in File offers." });
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
+  };
+  return { answer, saveFileOffer, busy, error };
 }
 
 /** What a request asks and why, with anything the user should read before answering. */
@@ -78,10 +118,11 @@ export function GrantRequestBody({ r }: { r: GrantRequest }) {
 
 /** A request's answers. An update has explicit restart choices, never a generic Allow. */
 export function GrantRequestActions({ r, answering }: { r: GrantRequest; answering: Answering }) {
-  const { answer, busy } = answering;
+  const { answer, saveFileOffer, busy } = answering;
   return (
     <div className="flex items-center gap-2">
-      {r.update ? <>
+      {r.fileOfferReview ? <Button kind="primary" onKeyDown={swallowHeldKey} onClick={(e) => { if (!isRepeatClick(e)) void saveFileOffer(r); }} disabled={busy !== null} data-testid="grant-request-save-file">Choose folder and save</Button>
+      : r.update ? <>
         <Button kind="primary" onKeyDown={swallowHeldKey} onClick={(e) => { if (!isRepeatClick(e)) void answer(r, true, 'now'); }} disabled={busy !== null}>Restart now</Button>
         <Button onKeyDown={swallowHeldKey} onClick={(e) => { if (!isRepeatClick(e)) void answer(r, true, 'when_idle'); }} disabled={busy !== null}>Restart when idle</Button>
       </> : <Button kind="primary" onKeyDown={swallowHeldKey} onClick={(e) => { if (!isRepeatClick(e)) void answer(r, true); }} disabled={busy !== null} data-testid="grant-request-allow">Allow</Button>}

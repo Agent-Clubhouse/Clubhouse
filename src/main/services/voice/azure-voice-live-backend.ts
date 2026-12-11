@@ -18,18 +18,20 @@
  *   `rtc.call.sdp.create` (`sdp_offer`, `session`) and reads
  *   `rtc.call.sdp.created` (`sdp_answer`), `rtc.call.error`,
  *   `session.created`/`session.updated`, `error` and
- *   `response.function_call_arguments.done` (in the control table only). The
+ *   `response.function_call_arguments.done` (in the control table only).
+ *   Answers are sent here too (#5301): no page says which channel takes
+ *   them, and on a live call none sent on the data channel was spoken. The
  *   `rtc.call.*` frames appear only in the guide's sample code, not in the
  *   API reference or the SDK.
  * - The data channel `voice-live-events`, in the renderer's peer connection:
  *   "To send and receive non-audio client and server events and response
  *   metadata, use the WebRTC peer connection's data channel." It "carries
  *   voice activity, response lifecycle, and transcription events". Speech
- *   start, transcripts and `response.done` (in the data table only) are read
- *   only from it, and answers are sent only on it. The renderer holds it, so
- *   main reaches it through a port its owner supplies. Without that port
- *   there is no transcript and no way to answer, so create() refuses rather
- *   than start a call that would lose them.
+ *   start and `response.done` (in the data table only) are read only from
+ *   it. Transcripts are too by the guide, but a live call also sent them on
+ *   the control socket, so either is read: one channel's deltas per
+ *   transcript. The renderer holds the channel, so main reaches it through a
+ *   port its owner supplies, and create() refuses without it.
  *
  * A delegation needs both channels to agree: the arguments frame's call_id,
  * item_id and response_id, and that response's `response.done`, completed,
@@ -75,6 +77,7 @@ import {
 import type {
   VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
 } from './backend';
+import { delegationToolInstruction, voiceDelegationTool } from './voice-delegation';
 
 /** The Voice Live API version of the WebRTC guide and the current reference. */
 export const AZURE_VOICE_LIVE_API_VERSION = '2026-07-15';
@@ -114,6 +117,8 @@ const RESPONSES_MAX = 1024;
 const CORRELATE_MS = 10_000;
 /** How long a matched call waits for the person's words still coming. */
 const WORDS_WAIT_MS = 10_000;
+/** How long a response may stay unfinished before the next one is asked for anyway. */
+const AZURE_RESPONSE_WAIT_MS = 15_000;
 const REDACTED = '[redacted]';
 
 // ---------------------------------------------------------------------------
@@ -212,8 +217,11 @@ export const AZURE_VOICE_LIVE_FACTS = Object.freeze({
   defaultVoice: 'en-US-AvaNeural',
   provider: 'Microsoft Azure (your subscription)',
   audioRecipient: 'Microsoft Azure',
-  delegationInstruction: `For anything about their projects, agents or work, call ${AZURE_DELEGATION_TOOL}, then speak what comes back briefly, as your own answer.`,
+  // From the shared delegation rules (voice-delegation.ts): gpt-realtime has no built-in delegation, so "delegate" is mapped to the tool here.
+  delegationInstruction: delegationToolInstruction(AZURE_DELEGATION_TOOL),
   supportsAnnounce: false,
+  // The opening greeting: one pre-generated line once the call's data channel is open (promptStart).
+  supportsOpeningPrompt: true,
   supportsCancelSpeech: false,
 } satisfies Partial<VoiceBackendInfo>);
 
@@ -233,13 +241,13 @@ export const AZURE_VOICE_LIVE_BILLING = Object.freeze({
   source: 'https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-faq ("Estimate by audio minutes; tokens are billing unit", read 2026-12-07)',
 });
 
-/** The tool the voice model calls. It takes nothing: the person's words reach Clubhouse as their transcript. */
-const DELEGATION_TOOL = Object.freeze({
-  type: 'function',
-  name: AZURE_DELEGATION_TOOL,
-  description: "Hand the person's request about their projects, agents or work to Clubhouse. What comes back is your answer: speak it briefly, as your own.",
-  parameters: Object.freeze({ type: 'object', properties: Object.freeze({}) }),
-});
+/**
+ * The tool the voice model calls, in Voice Live's flat function shape. It
+ * takes nothing: the person's words reach Clubhouse as their transcript. Its
+ * name, description and parameters come from the shared delegation source
+ * (voice-delegation.ts); only the wire shape is Azure's.
+ */
+const DELEGATION_TOOL = Object.freeze({ type: 'function', ...voiceDelegationTool(AZURE_DELEGATION_TOOL) });
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -291,6 +299,9 @@ export function azureVoiceLiveSession(settings: VoiceSessionSettings): Record<st
     turn_detection: { type: 'server_vad' },
     input_audio_transcription: { model: 'mai-transcribe-2' },
     tools: [DELEGATION_TOOL],
+    // Explicit: the reference lists auto, none, required or a function, with no default. Auto lets the model
+    // decide each turn, as GPT-Live's built-in delegation does; required would call it on small talk too.
+    tool_choice: 'auto',
   };
 }
 
@@ -322,6 +333,7 @@ type Parsed =
   | { type: 'words_lost'; key: string }
   | { type: 'call_args'; callId: string; itemId: string; responseId: string; name?: string }
   | { type: 'response_done'; responseId: string; status: ResponseStatus; calls: ResponseCall[] }
+  | { type: 'response_started' }
   | { type: 'error'; code?: string }
   /** A frame that can't be read, or a known event missing what identifies it. `kind` is fixed text. */
   | { type: 'malformed'; kind: 'frame' | 'speech' | 'transcript' | 'call' | 'response' }
@@ -332,8 +344,9 @@ type Channel = 'control' | 'data';
 /**
  * Which channel each event may come from, as the WebRTC guide's tables route
  * them: `response.function_call_arguments.done` is in the control table only,
- * and `response.done`, speech and transcripts in the data channel's only.
- * Anything elsewhere is dropped.
+ * and `response.done` and speech in the data channel's only. Anything
+ * elsewhere is dropped. Transcripts and `response.created` are not listed:
+ * they are read from either (see transcript()).
  */
 const ROUTES: ReadonlyMap<Parsed['type'], Channel> = new Map<Parsed['type'], Channel>([
   ['answer', 'control'],
@@ -343,7 +356,6 @@ const ROUTES: ReadonlyMap<Parsed['type'], Channel> = new Map<Parsed['type'], Cha
   ['call_args', 'control'],
   ['error', 'control'],
   ['speech_started', 'data'],
-  ['transcript', 'data'],
   ['words_lost', 'data'],
   ['response_done', 'data'],
 ]);
@@ -453,6 +465,8 @@ function parse(raw: Buffer | ArrayBuffer | Buffer[] | string): Parsed {
     }
     case 'response.done':
       return parseResponseDone(e);
+    case 'response.created':
+      return { type: 'response_started' };
     case 'error':
       return { type: 'error', code: codeOf(e.error) };
     default:
@@ -602,6 +616,19 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private readonly unfinished = new Set<string>();
   /** Transcripts streaming now: their words so far and the event ids already taken. Gone once final. */
   private readonly streams = new Map<string, { text: string; events: Set<string> }>();
+  /** The channel each streaming transcript's deltas come from. */
+  private readonly deltaFrom = new Map<string, Channel>();
+  /** A response is being made: asking for another now would be refused. */
+  private responding = false;
+  private respondTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Asked for while one was being made: the final answer's response, or else the latest interim line. */
+  private finalDue = false;
+  private interimDue: Record<string, unknown> | null = null;
+  /** The last response asked for, kept to ask again if Azure says one was still active. */
+  private lastAsked: Record<string, unknown> | null = null;
+  /** The opening greeting, waiting for the data channel to open and for the person not to have spoken first. */
+  private openingLine: string | null = null;
+  private opening = false;
   private repeatLogged = false;
   private voiceDiffLogged = false;
   private readonly eventListeners = new Set<(event: VoiceEvent) => void>();
@@ -620,6 +647,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       this.follow(channel.onOpen(() => {
         this.opened = true;
         if (this.openTimer) clearTimeout(this.openTimer);
+        this.sayOpening();
       }));
       // Without the data channel there are no transcripts and no answers: the call ends.
       this.follow(channel.onClosed(() => this.end('connection_lost')));
@@ -775,21 +803,104 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     if (!record || record.stage !== 'open') throw new AzureVoiceLiveError('bad_delegation', 'That request is not open.');
     const said = cutText(content, ANSWER_TEXT_MAX_CHARS);
     if (kind === 'interim') {
-      this.sendOrEnd({
+      const frame = {
         type: 'response.create',
         response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: said }] } },
-      });
+      };
+      if (this.responding) { this.interimDue = frame; return; }
+      this.sendOrEnd(frame);
+      this.asked(frame);
       return;
     }
     this.sendOrEnd({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: delegationId, output: said } });
     // The output is with Azure now: the request is done, whatever happens next, and is never sent again.
     this.settle(record);
-    if (!this.put({ type: 'response.create' })) {
-      this.log('warn', 'Azure Voice Live answer only partly sent; ending the call');
-      this.deliver({ type: 'error', code: 'answer_uncertain' });
-      this.end('other');
-      throw new AzureVoiceLiveError('answer_uncertain', 'Only part of that answer reached Azure, so the call ended instead of repeating it.');
+    // An interim line still waiting is stale once the answer is in.
+    this.interimDue = null;
+    if (this.responding) { this.finalDue = true; return; }
+    if (!this.askForAnswer()) throw new AzureVoiceLiveError('answer_uncertain', 'Only part of that answer reached Azure, so the call ended instead of repeating it.');
+  }
+
+  /** Ask Azure to speak the answer it was just given. False, with the call ended, when that couldn't be sent. */
+  private askForAnswer(): boolean {
+    const frame = { type: 'response.create' };
+    if (this.put(frame)) { this.asked(frame); return true; }
+    this.log('warn', 'Azure Voice Live answer only partly sent; ending the call');
+    this.deliver({ type: 'error', code: 'answer_uncertain' });
+    this.end('other');
+    return false;
+  }
+
+  private asked(frame: Record<string, unknown>): void {
+    this.lastAsked = frame;
+    this.busy();
+  }
+
+  private busy(): void {
+    this.responding = true;
+    if (this.respondTimer) clearTimeout(this.respondTimer);
+    this.respondTimer = setTimeout(() => this.idle(), AZURE_RESPONSE_WAIT_MS);
+  }
+
+  /** No response is being made now: what waited is asked for, the answer first. */
+  private idle(): void {
+    if (this.respondTimer) clearTimeout(this.respondTimer);
+    this.respondTimer = undefined;
+    this.responding = false;
+    if (this.state !== 'attached') return;
+    if (this.finalDue) {
+      this.finalDue = false;
+      this.askForAnswer();
+    } else if (this.interimDue) {
+      const frame = this.interimDue;
+      this.interimDue = null;
+      if (this.put(frame)) this.asked(frame);
     }
+  }
+
+  /** Azure refused a response because one was active: what was asked waits for it to finish. */
+  private askAgain(): void {
+    const frame = this.lastAsked;
+    this.lastAsked = null;
+    if (!frame) return;
+    if ('response' in frame) this.interimDue ??= frame; else this.finalDue = true;
+    this.busy();
+  }
+
+  /**
+   * Open the call with `spoken`, once: a pre-generated line (no model
+   * inference), sent when the data channel is open so the first words aren't
+   * lost, and dropped if the person speaks first. A failure to send never ends
+   * the call.
+   */
+  promptStart(_instruction: string, spoken?: string): void {
+    if (this.opening || this.state === 'closed' || !spoken) return;
+    this.opening = true;
+    this.openingLine = cutText(spoken, ANSWER_TEXT_MAX_CHARS);
+    this.sayOpening();
+  }
+
+  private sayOpening(): void {
+    const text = this.openingLine;
+    if (text === null || !this.opened || this.state !== 'attached') return;
+    this.openingLine = null;
+    if (this.responding) return;
+    const frame = {
+      type: 'response.create',
+      response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text }] } },
+    };
+    if (this.put(frame)) {
+      this.asked(frame);
+      this.log('info', 'Azure Voice Live opening greeting sent', { chars: text.length });
+    }
+  }
+
+  /** New instructions for the rest of the call (a 1:1 call that became a group call). Never ends the call. */
+  updateInstructions(instructions: string): boolean {
+    if (this.state !== 'attached') return false;
+    const sent = this.put({ type: 'session.update', session: { instructions } });
+    this.log(sent ? 'info' : 'warn', sent ? 'Azure Voice Live instructions updated' : 'Azure Voice Live instructions update not sent', { chars: instructions.length });
+    return sent;
   }
 
   close(): Promise<VoiceBackendClosed> {
@@ -798,27 +909,26 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   }
 
   /**
-   * One client event on the data channel, the one the WebRTC guide names for
-   * them. False when it wasn't taken: the port threw (and sent nothing) or
-   * the call isn't attached.
+   * One client event on the control socket. False when it wasn't taken: the
+   * socket threw or the call isn't attached.
    */
   private put(event: Record<string, unknown>): boolean {
-    const channel = this.channel;
-    if (this.state !== 'attached' || !channel) return false;
+    const socket = this.socket;
+    if (this.state !== 'attached' || !socket) return false;
     try {
-      channel.send(JSON.stringify(event));
+      socket.send(JSON.stringify(event));
       return true;
     } catch {
-      // telemetry-exempt: the caller logs fixed text and reports a fixed code; the port's error text is never kept.
+      // telemetry-exempt: the caller logs fixed text and reports a fixed code; the socket's error text is never kept.
       return false;
     }
   }
 
   /** Send, or end the call and throw a fixed code: nothing of this event went out. */
   private sendOrEnd(event: Record<string, unknown>): void {
-    if (this.state !== 'attached' || !this.channel) throw new AzureVoiceLiveError('not_attached', 'Voice controls are not connected.');
+    if (this.state !== 'attached' || !this.socket) throw new AzureVoiceLiveError('not_attached', 'Voice controls are not connected.');
     if (this.put(event)) return;
-    this.log('warn', 'Azure Voice Live data channel did not take a frame; ending the call');
+    this.log('warn', 'Azure Voice Live control socket did not take a frame; ending the call');
     this.end('connection_lost');
     throw new AzureVoiceLiveError('send_failed', 'The voice connection could not take that, so the call ended.');
   }
@@ -831,7 +941,8 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       this.end('other');
       return;
     }
-    if (ROUTES.get(event.type) !== from) {
+    const route = ROUTES.get(event.type);
+    if (route !== undefined && route !== from) {
       // Not where the WebRTC guide routes it: dropped, so nothing arrives twice or from an unchecked source.
       const kind = `${from}:${event.type}`;
       if (!this.misrouted.has(kind)) {
@@ -848,7 +959,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         this.speechStarted(event.itemId);
         return;
       case 'transcript':
-        this.transcript(event.speaker, event.key, event.text, event.whole, event.eventId);
+        this.transcript(from, event.speaker, event.key, event.text, event.whole, event.eventId);
         return;
       case 'words_lost':
         this.wordsLost(event.key);
@@ -857,12 +968,20 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         this.callArgs(event.callId, { itemId: event.itemId, responseId: event.responseId, ...(event.name !== undefined && { name: event.name }) });
         return;
       case 'response_done':
+        // Idle first: what this response delegates may answer at once, and starts the next one.
+        this.lastAsked = null;
+        this.idle();
         this.responseDone(event.responseId, event.status, event.calls);
+        return;
+      case 'response_started':
+        this.busy();
         return;
       case 'error':
       case 'call_error':
         this.log('warn', 'Azure Voice Live error event', event.code ? { code: event.code } : undefined);
         this.deliver(event.code ? { type: 'error', code: event.code } : { type: 'error' });
+        // OpenAI's code is conversation_already_has_active_response; Azure's reference names none, so any code about an active response counts. Otherwise the wait timer asks.
+        if (event.code && /response/i.test(event.code) && /active|already|in_progress/i.test(event.code)) this.askAgain();
         return;
       default:
         // A second answer after the start: nothing to do.
@@ -886,8 +1005,10 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     // Input audio has one content part; its transcript arrives as content_index 0.
     const key = `person:${itemId}:0`;
     if (this.items.has(key)) return; // A repeat, or speech for words already in.
+    // They spoke first: the greeting would talk over them.
+    this.openingLine = null;
     if (!this.track(key, 'heard')) return;
-    this.deliver({ type: 'speech_started' });
+    this.deliver({ type: 'speech_started', utterance: key });
   }
 
   /**
@@ -914,16 +1035,20 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
    * twice, so it is passed on, and the final-text check below is what
    * detects it, after the fact: nothing already passed on is recalled.
    */
-  private transcript(speaker: Speaker, key: string, words: string, whole: boolean, eventId: string | undefined): void {
+  private transcript(from: Channel, speaker: Speaker, key: string, words: string, whole: boolean, eventId: string | undefined): void {
     const was = this.items.get(key);
     // After a transcript's final text: a repeat, or a late delta. Dropped.
     if (was === 'final') return;
     if (!whole) {
+      // The other channel's copy of a delta would say the words twice. Either channel's final text counts.
+      const source = this.deltaFrom.get(key);
+      if (source !== undefined && source !== from) return;
       let stream = this.streams.get(key);
       if (!stream) {
         if (this.streams.size >= STREAMS_MAX) { this.overflow('streaming transcripts'); return; }
         stream = { text: '', events: new Set<string>() };
         this.streams.set(key, stream);
+        this.deltaFrom.set(key, from);
       }
       if (eventId !== undefined) {
         if (stream.events.has(eventId)) {
@@ -937,15 +1062,16 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       stream.text += words;
       // Streaming once words have gone out; an empty delta only says words are coming.
       if (!this.track(key, words || was === 'streaming' ? 'streaming' : 'heard')) return;
-      if (words) this.deliver({ type: 'transcript', speaker, delta: words });
+      if (words) this.deliver({ type: 'transcript', speaker, delta: words, ...(speaker === 'person' && { utterance: key }) });
       return;
     }
     const streamed = this.streams.get(key)?.text ?? '';
     this.streams.delete(key);
+    this.deltaFrom.delete(key);
     if (!this.track(key, 'final')) return;
     if (was !== 'streaming') {
       // Whole text only when its words never came as deltas.
-      if (words) this.deliver({ type: 'transcript', speaker, delta: words });
+      if (words) this.deliver({ type: 'transcript', speaker, delta: words, ...(speaker === 'person' && { utterance: key }) });
     } else if (streamed.trim() !== words.trim()) {
       // The final text isn't what the deltas said: a delta was lost, repeated or revised. For the
       // person the call ends, which withholds only a delegation still gated on these words; deltas and
@@ -1168,6 +1294,8 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     const closed: VoiceBackendClosed = { reason };
     this.closedWith = closed;
     if (this.openTimer) clearTimeout(this.openTimer);
+    if (this.respondTimer) clearTimeout(this.respondTimer);
+    this.deltaFrom.clear();
     const socket = this.socket;
     const channel = this.channel;
     this.socket = null;

@@ -133,6 +133,7 @@ vi.mock('../services/orchestrator-settings', () => ({
   autoDetectDefaults: vi.fn(async () => {}),
   getSettings: vi.fn(() => ({ enabled: ['claude-code'] })),
   saveSettings: vi.fn(),
+  setAntigravityPreviewOptOut: vi.fn(),
 }));
 
 vi.mock('../services/headless-settings', () => ({
@@ -164,10 +165,6 @@ vi.mock('../services/auto-update-service', () => ({
 vi.mock('../services/sound-service', () => ({
   getSettings: vi.fn(() => ({ packId: 'default', enabled: true })),
   saveSettings: vi.fn(),
-  getAllSoundPacks: vi.fn(() => []),
-  importSoundPack: vi.fn(async () => null),
-  deleteSoundPack: vi.fn(),
-  getSoundData: vi.fn(() => null),
 }));
 
 vi.mock('../services/session-settings', () => ({
@@ -502,6 +499,11 @@ describe('registerAllHandlers — integration', () => {
     expect(logInitOrder).toBeLessThan(retentionOrder);
     expect(retentionOrder).toBeLessThan(firstHandleOrder);
     expect(policiesOrder).toBeLessThan(firstHandleOrder);
+  });
+
+  it('always lists Antigravity CLI: a saved antigravityProvider is ignored since v1.0', () => {
+    // Listed is not on: the CLI stays off until the person turns it on in Agents & CLIs.
+    expect(registerBuiltinProviders).toHaveBeenCalledWith({ antigravity: true });
   });
 
   it('starts the hook server after IPC handler registration', () => {

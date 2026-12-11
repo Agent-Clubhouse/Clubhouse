@@ -52,13 +52,12 @@ describe('canvas feature gating', () => {
     }
   });
 
-  it('default enabled IDs include terminal, files, git, browser, review, canvas, group-project, sticky-note', () => {
+  it('default enabled IDs include terminal, files, git, browser, canvas, group-project, sticky-note', () => {
     const defaults = getDefaultEnabledIds({});
     expect(defaults.has('terminal')).toBe(true);
     expect(defaults.has('files')).toBe(true);
     expect(defaults.has('git')).toBe(true);
     expect(defaults.has('browser')).toBe(true);
-    expect(defaults.has('review')).toBe(true);
     expect(defaults.has('canvas')).toBe(true);
     expect(defaults.has('group-project')).toBe(true);
     expect(defaults.has('sticky-note')).toBe(true);
@@ -67,17 +66,6 @@ describe('canvas feature gating', () => {
   it('the removed Hub is neither registered nor default-enabled', () => {
     expect(getBuiltinPlugins({}).map((p) => p.manifest.id)).not.toContain('hub');
     expect(getDefaultEnabledIds({}).has('hub')).toBe(false);
-  });
-
-  it('review is always loaded (not behind experimental flag)', () => {
-    const plugins = getBuiltinPlugins({});
-    const ids = plugins.map((p) => p.manifest.id);
-    expect(ids).toContain('review');
-  });
-
-  it('review is in default enabled IDs without experimental flags', () => {
-    const defaults = getDefaultEnabledIds({});
-    expect(defaults.has('review')).toBe(true);
   });
 
   it('PluginListSettings cascade-enables sub-plugins when canvas is enabled (structural)', () => {

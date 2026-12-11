@@ -58,6 +58,10 @@ whose Plan leaves Windows off starts neither kind of Windows unit job. When
 Windows runs, `runner.os == 'Windows'` selects the pooled wrapper config;
 Linux and macOS keep the standard config.
 
+Linux unit tests use four shards to shorten PR wall time; Windows and optional
+macOS keep two shards, preserving their runner budgets. Scheduled Linux coverage
+merges all four instrumented shard reports.
+
 The two Windows unit shards use Vitest's `unit-pool` mode. Eighteen heavy
 suites (expanded from the original five in #4795) run in two separate Windows
 jobs, nine per job, each capped at two workers:
@@ -146,18 +150,18 @@ See CONTRIBUTING.md, "Testing".
 
 ## The Copilot SDK chunk
 
-The `copilot-sdk-chunk` job runs `scripts/check-copilot-sdk-chunk.mjs --static-only` (docs/copilot-test-boundary.md): it checks chunk size and fails if a CLI, FFI host, native binary or test-only v3 SDK alias reaches any chunk. It also exercises Forge's native-package staging and rejects those packages from the staged node_modules. It also fails if `koffi` was compiled from source during `npm ci`. The runtime handshake is separately authorized QA; this CI job does not prove it. No E2E job needs it, so it is on no path to E2E, but it may finish last. Its Linux leg also runs [the Claude SDK and telemetry chunk guards](#the-claude-sdk-and-telemetry-chunk-guards).
+The `copilot-sdk-chunk` job runs `scripts/check-copilot-sdk-chunk.mjs --static-only` (docs/copilot-test-boundary.md): it checks chunk size and fails if a CLI, FFI host, native binary or test-only v3 SDK alias reaches any chunk. It also exercises Forge's native-package staging and rejects those packages from the staged node_modules. It also fails if `koffi` was compiled from source during `npm ci`. The runtime handshake is separately authorized QA; this CI job does not prove it. No E2E job needs it, so it is on no path to E2E. It waits for `Build app` and checks that build's main bundle ([below](#the-main-bundle-is-built-once)). Its Linux leg also runs [the Claude SDK and telemetry chunk guards](#the-claude-sdk-and-telemetry-chunk-guards).
 
 It runs only where E2E is selected ([Deciding what a change needs](#deciding-what-a-change-needs)), on the build job's runner list: Linux always; Windows only where the Plan turns Windows on, so not on an ordinary PR ([Where Windows and macOS run](#where-windows-and-macos-run)); and macOS only on a `full-ci` or manual run with macOS on. While macOS is paused, that means only a manual run with **Run macOS jobs** checked ([Pausing macOS](#pausing-macos)). A bump of `@microsoft/copilot-sdk` should carry `full-ci`.
 
 ## The Claude SDK and telemetry chunk guards
 
-`scripts/check-claude-sdk-chunk.test.ts` and `scripts/check-telemetry-chunk-size.test.ts` each build the main bundle, and run on Linux. Where they run depends on the run (#4725):
+`scripts/check-claude-sdk-chunk.test.ts` and `scripts/check-telemetry-chunk-size.test.ts` each check the main bundle, and run on Linux. Where they run depends on the run (#4725):
 
 | Run | Job |
 |---|---|
-| E2E selected, except the daily run (code PRs, pushes to `main`, `full-ci`, manual) | `Copilot SDK chunk (ubuntu-latest)`, in its own step |
-| Any run with `e2e=false` (a unit-test-only change, for example), and the daily run | the Linux unit shards |
+| E2E selected (code PRs, pushes to `main`, the daily run, `full-ci`, manual) | `Copilot SDK chunk (ubuntu-latest)`, in its own step |
+| Any run with `e2e=false` (a unit-test-only change, for example) | the Linux unit shards, where each guard builds the bundle itself |
 
 The Plan step decides this once, as `chunk_guards_delegated`. Its Linux unit shards get `CLUBHOUSE_CHUNK_GUARDS_DELEGATED=1`, which `scripts/chunk-guard-enabled.ts` reads: the shards report both tests as skipped and each file stays in its shard. If the output is `false` or missing, the shards run the guards and the chunk job's step is skipped. The `CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK=1` and `CLUBHOUSE_CHECK_TELEMETRY_CHUNKS=1` overrides still run a guard on Windows or macOS; the delegated flag wins over them. Local `npm test` is unchanged.
 
@@ -172,6 +176,16 @@ node scripts/ci/unit-slow-files-report.mjs --artifacts-dir <dir> --expected-arti
 Without it, a partial download can show the two guards only as skipped. With the option, the report says the artifact is missing and marks Linux `incomplete`; it still exits 0. Leave the option off for other runs, which upload no chunk artifact.
 
 What isn't covered: if `npm ci` fails or the job is cancelled or hits its 15-minute limit, the guards don't run or don't finish in that run (the job is not green). When the guards and the Copilot check both fail, the report lists the guard file and doesn't name the Copilot failure. The tests of this routing run the Plan's delegation lines in `bash` (not on Windows) and check the workflow wiring; they don't run Actions.
+
+### The main bundle is built once
+
+Where `Build app` runs, no guard builds the app's main bundle again (#5452, #5453). `Build app` sets `CLUBHOUSE_EMIT_MAIN_BUNDLE_FACTS`, and `webpack.main.config.ts` then writes the bundle's assets, chunks and modules to that file, in the runner's temp directory. Without the variable the config has no extra plugin, which is how release builds run. The chunk job downloads the file as `main-bundle-facts-<os>` and passes it to all three guards in `CLUBHOUSE_MAIN_BUNDLE_FACTS`.
+
+- **Set means required.** A guard given a missing, cut-off, development or app-less file fails; it never falls back to a build of its own (`scripts/main-bundle-facts.js`).
+- **A failed build leg** leaves the variable empty in every chunk leg, and the guards build the bundle themselves, so they still run.
+- **The variable follows the download.** It is set only when the download succeeded. A failed download fails the job, and the Claude and telemetry guards build the bundle themselves.
+- **The Claude smoke** isn't part of the app, so the guard still builds that one small entry and runs it.
+- **Locally,** `node scripts/check-<name>.mjs` builds the app's entry itself. To check a packaged build instead, run `CLUBHOUSE_EMIT_MAIN_BUNDLE_FACTS=/tmp/facts.json npm run package`, then the guard with `CLUBHOUSE_MAIN_BUNDLE_FACTS=/tmp/facts.json`.
 
 ## Paths Windows can't check out
 
@@ -238,7 +252,7 @@ The E2E, Annex E2E, Chat E2E, Stable-mode E2E and Classic layout E2E jobs for th
 
 - **npm:** `actions/setup-node` caches it.
 - **ESLint:** `.eslintcache` (`--cache-strategy content`) is cached via `actions/cache@v6`, keyed on `package-lock.json`, `eslint.config.mjs` and `eslint-rules/**` with per-commit primary keys and config-pinned restore keys (#4739).
-- **Incremental TypeScript:** `typecheck` keeps separate `.cache/tsc/root.tsbuildinfo` (keyed on `package-lock.json` and `tsconfig.json`) and `.cache/tsc/tests.tsbuildinfo` (keyed on `package-lock.json`, `tsconfig.json` and `tsconfig.tests.json`) caches via `actions/cache/restore@v6` on every run, and saves them via `actions/cache/save@v6` only at the end of a successful push to `main` (#4817).
+- **Incremental TypeScript:** `typecheck` keeps separate `.cache/tsc/root.tsbuildinfo` and `.cache/tsc/tests.tsbuildinfo` caches, keyed exactly on the OS, the TypeScript version and a hash of every typecheck input from `scripts/ci/tsc-input-key.mjs` (tracked and untracked source, declaration, JS and JSON files outside `node_modules`, the `typecheck` job text, and the Node and npm versions), with no fallback prefixes (#5454). They are restored with `actions/cache/restore@v6` only outside the daily run, which is always cold, and only when the inputs can be shown complete: a tracked symlink, a dirty tracked input, a missing lockfile, a linked package outside the repository or a git dependency not pinned to a commit runs cold with nothing restored or saved. Build info is kept only after an exact hit; otherwise it is removed before `tsc` runs. They are saved via `actions/cache/save@v6` only at the end of a successful push to `main` (#4817). Limits for the current tree: `.css` files aren't hashed, which holds while `noUncheckedSideEffectImports` is off; `.npmrc` and git submodules aren't covered, and the repository has neither. A warm hit happens only when a later commit's inputs match a saved `main` key, such as a docs-only push.
 - **Electron binary:** the build job and the jobs that launch Electron cache the roughly 100 MB binary in its default cache directory, keyed by the lockfile. `electron-forge package` still downloads Electron's `SHASUMS256.txt` on every run, since `@electron/get` never caches it, so the build job retries the package step once when it fails on a GitHub 5xx.
 - **actionlint:** the release tarball is cached by version and checksum, and the download retries.
 - **Skipped downloads and shallow checkouts:** `lint`, `typecheck`, `unit-and-component`, `unit-heavy-windows`, `copilot-sdk-chunk` (#4739) and `macos-unit` set `ELECTRON_SKIP_BINARY_DOWNLOAD=1`, because vitest aliases `electron` to a mock and these jobs never launch Electron. `Plan the run` emits `plugin_types_changed` while `fetch-depth: 0` is already checked out, so `typecheck` uses a shallow checkout (#4739).

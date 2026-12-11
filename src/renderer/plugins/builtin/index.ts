@@ -10,8 +10,6 @@ import { manifest as gitManifest } from './git/manifest';
 import * as gitModule from './git/main';
 import { manifest as canvasManifest } from './canvas/manifest';
 import * as canvasModule from './canvas/main';
-import { manifest as reviewManifest } from './review/manifest';
-import * as reviewModule from './review/main';
 import { manifest as groupProjectManifest } from './group-project/manifest';
 import * as groupProjectModule from './group-project/main';
 import { manifest as stickyNoteManifest } from './sticky-note/manifest';
@@ -52,7 +50,6 @@ export function getBuiltinPlugins(experimentalFlags: ExperimentalFlags = {}): Bu
     { manifest: browserManifest, module: browserModule },
     { manifest: gitManifest, module: gitModule },
     { manifest: canvasManifest, module: canvasModule },
-    { manifest: reviewManifest, module: reviewModule },
     { manifest: groupProjectManifest, module: groupProjectModule },
     { manifest: stickyNoteManifest, module: stickyNoteModule },
   ];

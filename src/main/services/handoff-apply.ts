@@ -6,6 +6,7 @@ import { handoffLinkTarget, assertInternalHandoffLinks } from '../../shared/hand
 import { safeHandoffDiagnosticPath } from '../../shared/handoff-secrets';
 import type { HandoffApplyCheckpoint } from '../../shared/handoffs';
 import type { HandoffSecretPolicy } from './handoff-secret-settings';
+import { removeHandoffTemporary } from './handoff-cleanup';
 import { openHandoffRepository, openHandoffSnapshotArtifact, verifyHandoffSnapshot, HandoffSnapshotError, type HandoffSnapshot } from './handoff-snapshot';
 interface Entry { name: string; mode: '100644' | '100755' | '120000'; size: number; oid?: string; file?: number; target?: string; sha256?: string }
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -213,7 +214,10 @@ export async function applyHandoffSnapshot(options: ApplyHandoffSnapshotOptions)
       } catch { if (error instanceof HandoffSnapshotError) error.cleanupFailed = true; /* telemetry-exempt: failure remains explicit if owned worktree cleanup is incomplete */ }
     }
     throw error;
-  } finally { await fs.promises.rm(hooks, { recursive: true, force: true }); }
+  } finally {
+    // Inside the staging directory, which is removed once the handoff record is final.
+    await removeHandoffTemporary('apply_hooks', () => fs.promises.rm(hooks, { recursive: true, force: true }));
+  }
 }
 
 /** Recovery may remove only an unpublished worktree proven to belong to this checkpoint.
@@ -246,5 +250,5 @@ export async function recoverPendingHandoffApply(projectRoot: string, id: string
     await repository.read([...flags, 'worktree', 'remove', '--force', '--', path.relative(repository.root, paths.pending)]);
     await repository.read([...flags, 'branch', '-D', '--', paths.branch]);
     return 'removed';
-  } finally { await fs.promises.rm(hooks, { recursive: true, force: true }); }
+  } finally { await removeHandoffTemporary('recovery_hooks', () => fs.promises.rm(hooks, { recursive: true, force: true })); }
 }

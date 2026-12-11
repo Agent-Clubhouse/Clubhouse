@@ -22,6 +22,7 @@ import { WebSocket } from 'ws';
 import { appLog } from '../log-service';
 import { isVoiceEnabled, resolveVoiceKey, type VoiceApiKey } from './voice-credentials';
 import { liveErrorDetail } from './live-redaction';
+import { VOICE_ANSWER_MAX_CHARS } from './backend';
 import {
   LIVE_EVENT_MAX_BYTES, LiveEventDeduper, isLiveId, parseLiveServerEvent,
   type LiveClientEvent, type LiveCloseReason, type LiveServerEvent,
@@ -37,7 +38,9 @@ const OFFER_MAX_CHARS = 64 * 1024;
 const ERROR_BODY_MAX_BYTES = 8 * 1024;
 /** The create answer: a session id and an SDP answer no longer than an offer, with room for the rest. */
 const ANSWER_BODY_MAX_BYTES = OFFER_MAX_CHARS * 2;
-const COMMENTARY_MAX_CHARS = 2_000;
+const COMMENTARY_MAX_CHARS = VOICE_ANSWER_MAX_CHARS;
+/** Documented limit for `session.instructions.append` is 500 tokens per append. */
+const INSTRUCTIONS_APPEND_MAX_CHARS = 1_500;
 
 export interface LiveSessionOptions {
   instructions: string;
@@ -176,7 +179,7 @@ function upstreamDetail(body: string, key: VoiceApiKey): string {
 export async function createLiveSession(offerSdp: unknown, options: LiveSessionOptions, deps: LiveSessionDeps = {}): Promise<LiveSession> {
   const log = deps.log ?? appLog;
   const enabled = (deps.isEnabled ?? isVoiceEnabled)();
-  if (!enabled) throw new LiveSessionError('off', 'Voice is turned off in Experimental settings.');
+  if (!enabled) throw new LiveSessionError('off', 'Voice is turned off in Dispatcher settings.');
   const key = (deps.resolveKey ?? resolveVoiceKey)();
   if (!key) throw new LiveSessionError('no_key', 'OPENAI_API_KEY was not found. Set it in your shell, then choose Check again.');
   if (typeof offerSdp !== 'string' || !offerSdp.startsWith('v=0') || offerSdp.length > OFFER_MAX_CHARS) {
@@ -329,6 +332,24 @@ export class LiveSession {
   /** Silent progress for a delegation (`session.thinking.append`). */
   appendThinking(delegationId: string, content: string): string {
     return this.appendText('session.thinking.append', delegationId, content);
+  }
+
+  /**
+   * Append session-wide (`delegationId: null`) or delegation-scoped developer
+   * instructions (`session.instructions.append`) on the sideband WebSocket.
+   */
+  appendInstructions(content: string, delegationId: string | null = null): string {
+    if (delegationId !== null && !isLiveId(delegationId)) {
+      throw new LiveSessionError('bad_delegation', 'That delegation id is not valid.');
+    }
+    const eventId = `ch_i_${++this.eventCounter}`;
+    this.send({
+      type: 'session.instructions.append',
+      event_id: eventId,
+      delegation_id: delegationId,
+      content: cutText(content, INSTRUCTIONS_APPEND_MAX_CHARS),
+    });
+    return eventId;
   }
 
   /** End the session: `session.close`, then the socket, whatever OpenAI answers. A second call waits for the same end. */

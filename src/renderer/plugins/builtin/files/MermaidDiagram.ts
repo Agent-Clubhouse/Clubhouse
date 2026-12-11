@@ -13,7 +13,13 @@ let renderCounter = 0;
 /** Lazy-load mermaid so the file plugin doesn't pay the bundle cost unless a diagram is rendered. */
 function loadMermaid(): Promise<MermaidModule> {
   if (!mermaidPromise) {
-    mermaidPromise = import('mermaid').then((m) => m.default as unknown as MermaidModule);
+    mermaidPromise = import('mermaid')
+      .then((m) => m.default as unknown as MermaidModule)
+      .catch((error) => {
+        // A missing chunk must not poison every later attempt in this window.
+        mermaidPromise = null;
+        throw error;
+      });
   }
   return mermaidPromise;
 }

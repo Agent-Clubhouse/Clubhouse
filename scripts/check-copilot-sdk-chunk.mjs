@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * Packaging guard for the GitHub Copilot SDK (docs/copilot-sdk-driver.md,
- * "Packaging"). Builds the main-process bundle with the production webpack
- * config, with the SDK loader made reachable from the main entry, and checks that:
+ * "Packaging"). Checks that in the main-process bundle:
  *
  *  - the SDK is emitted as its own lazy chunk (`microsoft-copilot-sdk`), so the main
  *    entry chunk contains no SDK code, and that chunk stays under 1 MB;
@@ -13,10 +12,15 @@
  *    node_modules, from a temp dir with no node_modules to fall back on, under
  *    plain Node and under Electron's Node.
  *
+ * The bundle is the one named by CLUBHOUSE_MAIN_BUNDLE_FACTS, or else one this
+ * script builds with the production webpack config (scripts/main-bundle-facts.js).
+ * The app doesn't contain the smoke entry, so that is a small build of its own,
+ * made only when the smoke runs (not with --static-only).
+ *
  * The smoke never sends a prompt. It runs with a throwaway home and with every
  * COPILOT_*, GH_* and GITHUB_* variable removed, so no paid request is possible.
  *
- * Usage: node scripts/check-copilot-sdk-chunk.mjs [--json] [--require-electron]
+ * Usage: node scripts/check-copilot-sdk-chunk.mjs [--json] [--static-only] [--require-electron]
  * Without --require-electron, an Electron binary that isn't installed skips that run
  * and says so; with it, the binary is downloaded if needed, and failing to get it fails.
  * CI runs it in the `copilot-sdk-chunk` job of .github/workflows/validate.yml.
@@ -29,10 +33,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+const { mainBundleFacts, buildFromMainConfig, bytesOfChunks, lazyChunkIds, modulesInEntry } = require('./main-bundle-facts.js');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const LIMIT_BYTES = 1024 * 1024;
 const SDK_CHUNK = 'microsoft-copilot-sdk';
-const SDK_LOADER = './src/main/chat/copilot/sdk-loader.js';
 const SMOKE_ENTRY = './src/main/chat/copilot/__fixtures__/sdk-bundle-smoke.ts';
 const SMOKE_BUNDLE = 'sdk-bundle-smoke.js';
 
@@ -43,37 +47,6 @@ const LEAKED_MODULE = /node_modules[\\/](copilot-sdk-v3-fixture[\\/]|koffi[\\/]|
 
 export const findLeakedAssets = (names) => names.filter((n) => LEAKED_ASSET.test(n));
 export const findLeakedModules = (resources) => resources.filter((r) => LEAKED_MODULE.test(r));
-
-/** Load the TypeScript webpack config with a minimal transpile-only hook. */
-function loadMainConfig() {
-  const ts = require('typescript');
-  const previous = require.extensions['.ts'];
-  require.extensions['.ts'] = (module, filename) => {
-    const source = readFileSync(filename, 'utf8');
-    const { outputText } = ts.transpileModule(source, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
-      fileName: filename,
-    });
-    module._compile(outputText, filename);
-  };
-  try {
-    return require(path.join(root, 'webpack.main.config.ts')).mainConfig;
-  } finally {
-    if (previous) require.extensions['.ts'] = previous;
-    else delete require.extensions['.ts'];
-  }
-}
-
-function build(config) {
-  const webpack = require('webpack');
-  return new Promise((resolve, reject) => {
-    webpack(config, (err, stats) => {
-      if (err) return reject(err);
-      if (stats.hasErrors()) return reject(new Error(stats.toString({ all: false, errors: true })));
-      resolve(stats);
-    });
-  });
-}
 
 const fmt = (n) => `${(n / 1024 / 1024).toFixed(2)} MB`;
 
@@ -139,99 +112,77 @@ function runSmoke({ label, exec, bundle, runtime, cwd, home, extraEnv, failures 
   }
 }
 
+/** The checks on one bundle's facts. `report` is empty when the SDK has no chunk. */
+export function assertCopilotSdkChunk(facts) {
+  const failures = [];
+  const sdkIds = lazyChunkIds(facts, SDK_CHUNK);
+  if (!sdkIds) {
+    failures.push(`Chunk group "${SDK_CHUNK}" was not emitted: is sdk-loader.js still plain JS with a webpackChunkName comment, and does the app still import it?`);
+    return { report: {}, failures };
+  }
+  const sdkBytes = bytesOfChunks(facts, sdkIds);
+  const mainBytes = bytesOfChunks(facts, facts.groups.main);
+  if (sdkBytes > LIMIT_BYTES) failures.push(`${SDK_CHUNK} is ${fmt(sdkBytes)}, over the ${fmt(LIMIT_BYTES)} limit`);
+
+  for (const m of modulesInEntry(facts, /node_modules[\\/]@microsoft[\\/]copilot-sdk[\\/]/)) {
+    failures.push(`Main entry chunk contains Copilot SDK code (${m.resource})`);
+  }
+
+  const leakedAssets = findLeakedAssets(facts.assets.map((a) => a.name));
+  if (leakedAssets.length) failures.push(`Bundle emitted CLI or native assets: ${leakedAssets.join(', ')}`);
+  const leakedModules = findLeakedModules(facts.modules.map((m) => m.resource));
+  if (leakedModules.length) failures.push(`Bundle contains modules it shouldn't: ${leakedModules.join(', ')}`);
+
+  return { report: { limitBytes: LIMIT_BYTES, sdkBytes, mainEntryBytes: mainBytes }, failures };
+}
+
+/** Builds the smoke entry and runs it under Node and, when there is one, Electron's Node. */
+async function runBundledSmokes({ outDir, requireElectron, report, failures }) {
+  const runtime = findRuntime();
+  if (!runtime) {
+    failures.push(`No @microsoft/copilot-sdk-${process.platform}-${process.arch} in node_modules, so the bundled smoke can't run. Was it installed with optional dependencies?`);
+    return;
+  }
+
+  await buildFromMainConfig({
+    entry: { [path.basename(SMOKE_BUNDLE, '.js')]: SMOKE_ENTRY },
+    output: { path: path.join(outDir, 'bundle'), filename: '[name].js', chunkFilename: '[name].js' },
+  });
+  const smokeArgs = { bundle: path.join(outDir, 'bundle', SMOKE_BUNDLE), runtime, cwd: outDir, failures };
+  report.node = runSmoke({ ...smokeArgs, label: 'Bundled SDK smoke under Node', exec: process.execPath, home: path.join(outDir, 'home-node') });
+
+  const electron = findElectron(requireElectron);
+  if (electron) {
+    report.electron = runSmoke({
+      ...smokeArgs,
+      label: "Bundled SDK smoke under Electron's Node",
+      exec: electron,
+      home: path.join(outDir, 'home-electron'),
+      extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
+    });
+    if (report.electron && !report.electron.electron) failures.push(`The Electron smoke ran under plain Node: ${JSON.stringify(report.electron)}`);
+  } else if (requireElectron) {
+    failures.push('No Electron binary in node_modules, so the Electron smoke could not run');
+  } else {
+    report.electron = 'skipped: no Electron binary';
+  }
+}
+
 /** Returns { report, failures }; failures is empty when every check passes. */
 export async function checkCopilotSdkChunk({ requireElectron = false, staticOnly = false } = {}) {
-  const mainConfig = loadMainConfig();
+  const { facts, source } = await mainBundleFacts();
+  const { report: sizes, failures } = assertCopilotSdkChunk(facts);
+  if (sizes.sdkBytes === undefined) return { report: { bundle: source }, failures };
+
   const outDir = mkdtempSync(path.join(tmpdir(), 'clubhouse-copilot-sdk-chunk-'));
-  const config = {
-    ...mainConfig,
-    context: root,
-    mode: 'production',
-    target: 'electron-main',
-    devtool: false,
-    entry: {
-      // Nothing in the app imports the loader yet; add it so this checks the
-      // bundle as it will be once the driver does.
-      main: [mainConfig.entry, SDK_LOADER],
-      [path.basename(SMOKE_BUNDLE, '.js')]: SMOKE_ENTRY,
-    },
-    output: { path: path.join(outDir, 'bundle'), filename: '[name].js', chunkFilename: '[name].js' },
-    // Type checking and asset copying don't affect main-process chunking.
-    plugins: [],
-  };
   try {
-    const stats = await build(config);
-    const json = stats.toJson({ all: false, ids: true, assets: true, chunks: true, chunkGroups: true });
-    const assetSize = new Map(json.assets.map((a) => [a.name, a.size]));
-    const chunkById = new Map(json.chunks.map((c) => [c.id, c]));
-    const chunkBytes = (id) => chunkById.get(id).files.reduce((sum, f) => sum + (assetSize.get(f) ?? 0), 0);
-    const failures = [];
-
-    const group = json.namedChunkGroups[SDK_CHUNK];
-    if (!group) {
-      failures.push(`Chunk group "${SDK_CHUNK}" was not emitted: is sdk-loader.js still plain JS with a webpackChunkName comment?`);
-      return { report: {}, failures };
-    }
-    const mainEntryIds = new Set(json.namedChunkGroups.main.chunks);
-    const sdkIds = group.chunks.filter((id) => !mainEntryIds.has(id));
-    const sdkBytes = sdkIds.reduce((sum, id) => sum + chunkBytes(id), 0);
-    const mainBytes = [...mainEntryIds].reduce((sum, id) => sum + chunkBytes(id), 0);
-    if (sdkBytes > LIMIT_BYTES) failures.push(`${SDK_CHUNK} is ${fmt(sdkBytes)}, over the ${fmt(LIMIT_BYTES)} limit`);
-
-    const { compilation } = stats;
-    const { chunkGraph } = compilation;
-    const entryChunks = new Set(compilation.entrypoints.get('main').chunks);
-    const sdkModule = /node_modules[\\/]@microsoft[\\/]copilot-sdk[\\/]/;
-    const resources = [];
-    for (const m of compilation.modules) {
-      for (const inner of m.modules ?? [m]) {
-        if (!inner.resource) continue;
-        resources.push(inner.resource);
-        if (sdkModule.test(inner.resource) && [...chunkGraph.getModuleChunks(m)].some((c) => entryChunks.has(c))) {
-          failures.push(`Main entry chunk contains Copilot SDK code (${inner.resource})`);
-        }
-      }
-    }
-
-    const leakedAssets = findLeakedAssets(json.assets.map((a) => a.name));
-    if (leakedAssets.length) failures.push(`Bundle emitted CLI or native assets: ${leakedAssets.join(', ')}`);
-    const leakedModules = findLeakedModules(resources);
-    if (leakedModules.length) failures.push(`Bundle contains modules it shouldn't: ${leakedModules.join(', ')}`);
-
     // Exercise the same package-node_modules staging and exclusion assertion
     // as Forge's afterCopy, without making or launching an Electron app.
     const { prepareNativeModules } = require('./package-native-modules.js');
     prepareNativeModules(root, path.join(outDir, 'staged-app'));
-    const report = { packagedNodeModules: 'checked: no SDK test alias, native runtime or FFI', limitBytes: LIMIT_BYTES, sdkBytes, mainEntryBytes: mainBytes };
-    if (staticOnly) {
-      report.runtimeSmoke = 'not run: static-only';
-      return { report, failures };
-    }
-    const runtime = findRuntime();
-    if (!runtime) {
-      failures.push(`No @microsoft/copilot-sdk-${process.platform}-${process.arch} in node_modules, so the bundled smoke can't run. Was it installed with optional dependencies?`);
-      return { report, failures };
-    }
-
-    const smokeArgs = { bundle: path.join(outDir, 'bundle', SMOKE_BUNDLE), runtime, cwd: outDir, failures };
-    report.node = runSmoke({ ...smokeArgs, label: 'Bundled SDK smoke under Node', exec: process.execPath, home: path.join(outDir, 'home-node') });
-
-    const electron = findElectron(requireElectron);
-    if (electron) {
-      report.electron = runSmoke({
-        ...smokeArgs,
-        label: "Bundled SDK smoke under Electron's Node",
-        exec: electron,
-        home: path.join(outDir, 'home-electron'),
-        extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
-      });
-      if (report.electron && !report.electron.electron) failures.push(`The Electron smoke ran under plain Node: ${JSON.stringify(report.electron)}`);
-    } else if (requireElectron) {
-      failures.push('No Electron binary in node_modules, so the Electron smoke could not run');
-    } else {
-      report.electron = 'skipped: no Electron binary';
-    }
-
+    const report = { bundle: source, packagedNodeModules: 'checked: no SDK test alias, native runtime or FFI', ...sizes };
+    if (staticOnly) report.runtimeSmoke = 'not run: static-only';
+    else await runBundledSmokes({ outDir, requireElectron, report, failures });
     return { report, failures };
   } finally {
     // The runtime can still be flushing logs; a leftover temp directory is harmless.
@@ -244,6 +195,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (process.argv.includes('--json')) {
     console.log(JSON.stringify(report, null, 2));
   } else if (report.sdkBytes !== undefined) {
+    console.log(`bundle: ${report.bundle}`);
     console.log(`${SDK_CHUNK}: ${fmt(report.sdkBytes)} (limit ${fmt(LIMIT_BYTES)}); main entry: ${fmt(report.mainEntryBytes)}`);
     console.log(`Node smoke: ${JSON.stringify(report.node)}`);
     console.log(`Electron smoke: ${JSON.stringify(report.electron)}`);

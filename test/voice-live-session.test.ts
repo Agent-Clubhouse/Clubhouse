@@ -13,7 +13,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 
 vi.mock('../src/main/services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../src/main/services/experimental-settings', () => ({ getSettings: () => ({}) }));
+vi.mock('../src/main/services/experimental-settings', () => ({ getSettings: () => ({}), isGraduatedFeatureOn: () => false }));
 vi.mock('../src/main/util/shell', () => ({ getShellEnvironment: () => ({}), readLoginShellEnvironmentUncached: async () => null }));
 
 import { VoiceApiKey } from '../src/main/services/voice/voice-credentials';

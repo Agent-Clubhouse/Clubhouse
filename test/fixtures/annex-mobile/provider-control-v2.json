@@ -8627,6 +8627,9 @@
             "experimental.goobers",
             "experimental.dispatcherDebug",
             "experimental.antigravityProvider",
+            "experimental.voiceDispatcher",
+            "experimental.voiceRemoteCalls",
+            "experimental.voiceGroupCalls",
             "annex.on",
             "annex.loopbackOnly",
             "annex.acceptHandoffs",
@@ -8822,7 +8825,8 @@
             "resolved": "grant_request:resolved"
           },
           "reviewFeatures": [
-            "delete-review-mode"
+            "delete-review-mode",
+            "file-offer-review"
           ],
           "snapshotField": "grantRequests",
           "version": 1

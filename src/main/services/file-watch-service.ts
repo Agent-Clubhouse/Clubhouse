@@ -6,6 +6,22 @@ import { IPC } from '../../shared/ipc-channels';
 import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 
+const fileChangeListeners = new Set<() => void>();
+
+/** Observe existing watches; subscribers never create additional filesystem watches. */
+export function onWatchedFileChange(listener: () => void): () => void {
+  fileChangeListeners.add(listener);
+  return () => { fileChangeListeners.delete(listener); };
+}
+
+function notifyFileChange(): void {
+  for (const listener of fileChangeListeners) {
+    try { listener(); } catch {
+      // telemetry-exempt: a subscriber must not interrupt watcher delivery.
+    }
+  }
+}
+
 type FileEventType = 'created' | 'modified' | 'deleted';
 
 interface WatchEntry {
@@ -38,6 +54,32 @@ const DEBOUNCE_MS = 200;
 const MAX_PENDING_EVENTS = 1000;
 
 /**
+ * Folders whose contents churn during installs, git operations and builds. The
+ * file tree and search already skip them.
+ */
+const NOISE_DIRS = ['node_modules', '.git', '.webpack', 'dist', '.next', '__pycache__'];
+
+/**
+ * Returns whether a native event is churn from one of those folders. `filename`
+ * is relative to the watched directory, so a watch rooted inside such a folder
+ * still reports it, as does a glob that names the folder (a dist folder anywhere,
+ * say). The folder itself being added or removed ('rename') is reported too.
+ */
+export function compileWatchNoiseFilter(glob: string): (eventType: string, filename: string) => boolean {
+  const parts = glob.split(/[\\/]/);
+  const wildcard = parts.findIndex((part) => /[*?{[]/.test(part));
+  const named = wildcard < 0 ? [] : parts.slice(wildcard);
+  const excluded = new Set(NOISE_DIRS.filter((dir) => !named.includes(dir)));
+  return (eventType, filename) => {
+    const segments = filename.split(/[\\/]/);
+    // Not a plain relative name; leave it to the caller's own checks.
+    if (segments.includes('') || segments.includes('..')) return false;
+    return segments.some((segment, i) => excluded.has(segment)
+      && (i < segments.length - 1 || eventType !== 'rename'));
+  };
+}
+
+/**
  * Flush pending events for a watch entry, sending them to the renderer.
  * Clears the debounce timer and the pending events map.
  */
@@ -54,6 +96,7 @@ function flushPendingEvents(entry: WatchEntry): void {
     const events = Array.from(entry.pendingEvents, ([filePath, type]) => ({ type, path: filePath }));
     entry.pendingEvents.clear();
     try {
+      notifyFileChange();
       entry.sender.send(IPC.FILE.WATCH_EVENT, { watchId: entry.watchId, events });
     } catch {
       stopWatch(entry.watchId, entry.webContentsId);
@@ -93,10 +136,14 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
   };
 
   const isMatch = compileWatchGlob(glob);
+  const isNoise = compileWatchNoiseFilter(glob);
 
   try {
     const watcher = fs.watch(baseDir, { recursive: true }, async (eventType, filename) => {
-      if (!filename) return;
+      // Before the noise filter: a change under .git (a commit or checkout made
+      // outside Clubhouse) must still drop cached git reads.
+      notifyFileChange();
+      if (!filename || isNoise(eventType, filename)) return;
 
       const fullPath = path.join(baseDir, filename);
 

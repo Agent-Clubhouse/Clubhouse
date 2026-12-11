@@ -182,7 +182,25 @@ async function restorePreservedIcon(project: Project, selected?: string): Promis
 }
 
 /** Thrown when a parsed registry does not have a shape we can safely accept. */
-class InvalidStoreError extends Error {}
+class InvalidStoreError extends Error { readonly telemetryName = 'InvalidStoreError'; }
+
+/**
+ * Import entries kept in projects.json. Every build, older ones included, refuses a registry
+ * with more, so this never grows (#4523). Older finished imports move to the provenance file.
+ */
+const REPOSITORY_IMPORT_MAX = 32;
+/** Finished imports' provenance, beside projects.json. Only this build reads it (#4523). */
+const IMPORT_PROVENANCE_FILE = 'project-import-provenance.json';
+const IMPORT_PROVENANCE_MAX = 4096;
+
+function validImportMembership(entry: unknown): entry is RepositoryImportMembership {
+  if (!entry || typeof entry !== 'object') return false;
+  const value = entry as Record<string, unknown>;
+  return typeof value.destination === 'string' && path.isAbsolute(value.destination) && value.destination.length <= 4096
+    && typeof value.importId === 'string' && /^[a-f0-9-]{36}$/.test(value.importId)
+    && typeof value.agentId === 'string' && value.agentId.length > 0 && value.agentId.length <= 200
+    && (value.retiredBy === undefined || (typeof value.retiredBy === 'string' && /^[a-f0-9-]{36}$/.test(value.retiredBy)));
+}
 
 function isValidProject(entry: unknown): entry is Project {
   if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return false;
@@ -330,15 +348,8 @@ function migrate(raw: unknown): MigrateResult {
   const source = !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   if (source.ordinaryProjectIds !== undefined && (!Array.isArray(source.ordinaryProjectIds)
     || !source.ordinaryProjectIds.every((id) => typeof id === 'string'))) throw new InvalidStoreError('Invalid project registration membership');
-  if (source.repositoryImports !== undefined && (!Array.isArray(source.repositoryImports) || source.repositoryImports.length > 32
-    || !source.repositoryImports.every((entry: unknown) => {
-      if (!entry || typeof entry !== 'object') return false;
-      const value = entry as Record<string, unknown>;
-      return typeof value.destination === 'string' && path.isAbsolute(value.destination) && value.destination.length <= 4096
-        && typeof value.importId === 'string' && /^[a-f0-9-]{36}$/.test(value.importId)
-        && typeof value.agentId === 'string' && value.agentId.length > 0 && value.agentId.length <= 200
-        && (value.retiredBy === undefined || (typeof value.retiredBy === 'string' && /^[a-f0-9-]{36}$/.test(value.retiredBy)));
-    }))) throw new InvalidStoreError('Invalid repository import membership');
+  if (source.repositoryImports !== undefined && (!Array.isArray(source.repositoryImports) || source.repositoryImports.length > REPOSITORY_IMPORT_MAX
+    || !source.repositoryImports.every(validImportMembership))) throw new InvalidStoreError('Invalid repository import membership');
   return {
     store: {
       version: CURRENT_VERSION, projects,
@@ -365,9 +376,8 @@ async function isRotatableStore(storePath: string): Promise<boolean> {
 let lastLoggedProjects: string | null = null;
 
 /**
- * Every list() reads the file, many times a second under Annex and agent
- * activity, and this line carries the whole project list. It's only news when
- * the list differs, and repeats of it used up the diag budget (#2662).
+ * list() runs many times a second under Annex and agent activity, and this
+ * line carries the whole project list. It's only news when the list differs, and repeats of it used up the diag budget (#2662).
  */
 function logLoadedIfChanged(storePath: string, store: ProjectStoreV1): void {
   const projects = store.projects.map((p) => ({ id: p.id, name: p.name }));
@@ -419,79 +429,137 @@ async function settleMergedDuplicates(merged: readonly MergedDuplicate[], file: 
   }
 }
 
-async function readStore(): Promise<ProjectStoreV1> {
+/**
+ * The text of the last primary this process read or wrote. Only a read that
+ * can't reach the file is answered from it (#4474).
+ */
+let lastGood: { storePath: string; text: string } | null = null;
+let readFailureLogged = false;
+
+type Primary =
+  | { state: 'missing' }
+  | { state: 'damaged'; error: unknown }
+  | { state: 'loaded'; text: string; raw: unknown; result: MigrateResult };
+
+/** A file's text, or null when there's no file. Any other failure to read is thrown. */
+async function readIfPresent(file: string): Promise<string | null> {
+  try {
+    return await fsp.readFile(file, 'utf-8');
+  } catch (err) {
+    // telemetry-exempt: no file is an answer; anything else reaches the caller, which logs it
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    chatTipProjectReadUncertain = true;
+    throw err;
+  }
+}
+
+/**
+ * Read and check projects.json. Changes nothing. A file that can't be read is
+ * thrown, so it is never mistaken for one whose content is damaged (#4474).
+ */
+async function readPrimary(storePath: string): Promise<Primary> {
+  const text = await readIfPresent(storePath);
+  if (text === null) return { state: 'missing' };
+  try {
+    const raw: unknown = JSON.parse(text);
+    return { state: 'loaded', text, raw, result: migrate(raw) };
+  } catch (error) {
+    // telemetry-exempt: loadStore logs it and records the recovery
+    return { state: 'damaged', error };
+  }
+}
+
+/** Whether a loaded primary has to be written back: duplicates folded, or an older format. */
+function needsRewrite({ raw, result }: Extract<Primary, { state: 'loaded' }>): boolean {
+  return result.merged.length > 0 || (raw as { version?: unknown }).version !== CURRENT_VERSION;
+}
+
+function acceptPrimary(storePath: string, { text, result }: Extract<Primary, { state: 'loaded' }>, remember = true): ProjectStoreV1 {
+  const { store, dropped } = result;
+  if (dropped > 0) {
+    chatTipProjectReadUncertain = true;
+    appLog('core:project-store', 'warn', `Dropped ${dropped} malformed project entr${dropped === 1 ? 'y' : 'ies'} from projects.json`, {
+      meta: { storePath, dropped },
+    });
+  }
+  if (remember) lastGood = { storePath, text };
+  readFailureLogged = false;
+  logLoadedIfChanged(storePath, store);
+  return store;
+}
+
+/** Move a damaged primary aside, so no later write replaces it. Returns why it couldn't, if it couldn't. */
+async function quarantine(storePath: string, error: unknown): Promise<{ error: unknown } | null> {
+  appLog('core:project-store', 'error', 'Failed to parse or validate projects.json — quarantining and attempting recovery from backup', {
+    meta: { storePath, error: error instanceof Error ? error.message : String(error) },
+  });
+  persist.recovery('projects', 'primary_corrupt');
+  try {
+    const quarantinePath = await registryMutation(async () => {
+      const destination = await getQuarantinePath();
+      await fsp.rename(storePath, destination); return destination;
+    });
+    persist.recovery('projects', 'quarantined');
+    appLog('core:project-store', 'info', 'Corrupt projects.json quarantined', {
+      meta: { corrupted: storePath, quarantined: quarantinePath },
+    });
+    return null;
+  } catch (quarantineErr) {
+    appLog('core:project-store', 'error', 'Failed to quarantine corrupt projects.json', {
+      meta: { storePath, error: quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr) },
+    });
+    return { error: quarantineErr };
+  }
+}
+
+/**
+ * The store, doing whatever it needs first: the format rewrite, the duplicate
+ * merge, or quarantine and restore from the backup. Only call it from inside
+ * the mutation queue, so none of that interleaves with a change (#4474).
+ * `forChange` is set when the caller will write what it gets back.
+ */
+async function loadStore(forChange: boolean): Promise<ProjectStoreV1> {
   const storePath = await getStorePath();
   const backupPath = await getBackupPath();
 
-  let store: ProjectStoreV1 | null = null;
-  let uncertain = false;
-
-  // Try to read main store
-  if (await pathExists(storePath)) {
-  try {
-      const raw = JSON.parse(await fsp.readFile(storePath, 'utf-8'));
-      const { store: loaded, dropped, merged } = migrate(raw);
-      store = loaded;
-      uncertain = dropped > 0;
-      if (dropped > 0) {
-        appLog('core:project-store', 'warn', `Dropped ${dropped} malformed project entr${dropped === 1 ? 'y' : 'ies'} from projects.json`, {
-          meta: { storePath, dropped },
-        });
-      }
-      logLoadedIfChanged(storePath, store);
-      if (merged.length > 0) {
-        await settleMergedDuplicates(merged, storePath);
-        try {
-          await writeStore(store);
-        } catch (writeErr) {
-          // telemetry-exempt: logged; the merged list is still served, and the next read merges again
-          appLog('core:project-store', 'warn', 'Could not write the merged project list', {
-            meta: { storePath, error: writeErr instanceof Error ? writeErr.message : String(writeErr) },
+  const primary = await readPrimary(storePath);
+  if (primary.state === 'loaded') {
+    const store = acceptPrimary(storePath, primary);
+    if (needsRewrite(primary)) {
+      try {
+        const { merged } = primary.result;
+        if (merged.length > 0) {
+          await settleMergedDuplicates(merged, storePath);
+        } else {
+          appLog('core:project-store', 'info', 'Migrated project store from older format', {
+            meta: { fromVersion: (primary.raw as Record<string, unknown>).version, toVersion: CURRENT_VERSION },
           });
         }
-      } else if (raw.version == null || raw.version !== CURRENT_VERSION) {
-        // Re-write if we migrated from an older format
-        appLog('core:project-store', 'info', 'Migrated project store from older format', {
-          meta: { fromVersion: (raw as Record<string, unknown>).version, toVersion: CURRENT_VERSION },
-        });
         await writeStore(store);
-      }
-    } catch (err) {
-      uncertain = true;
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      appLog('core:project-store', 'error', 'Failed to parse or validate projects.json — quarantining and attempting recovery from backup', {
-        meta: { storePath, error: err instanceof Error ? err.message : String(err) },
-      });
-      persist.recovery('projects', 'primary_corrupt');
-      // Quarantine the corrupt file so it is not silently overwritten by the next write
-      try {
-        const quarantinePath = await registryMutation(async () => {
-          const destination = await getQuarantinePath();
-          await fsp.rename(storePath, destination); return destination;
-        });
-        persist.recovery('projects', 'quarantined');
-        appLog('core:project-store', 'info', 'Corrupt projects.json quarantined', {
-          meta: { corrupted: storePath, quarantined: quarantinePath },
-        });
-      } catch (quarantineErr) {
-        appLog('core:project-store', 'error', 'Failed to quarantine corrupt projects.json', {
-          meta: { storePath, error: quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr) },
+      } catch (writeErr) {
+        // telemetry-exempt: logged; the parsed list is still served, and a later load rewrites it
+        appLog('core:project-store', 'warn', 'Could not rewrite the project list', {
+          meta: { storePath, error: writeErr instanceof Error ? writeErr.message : String(writeErr) },
         });
       }
     }
+    return store;
   }
 
-  } else {
-    try { await fsp.readFile(storePath, 'utf-8'); uncertain = true; }
-    catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') uncertain = true; } // telemetry-exempt: retained for the tip
+  const stuck = primary.state === 'damaged' ? await quarantine(storePath, primary.error) : null;
+  // A change would be written over the damaged file that is still in place.
+  if (stuck && forChange) {
+    chatTipProjectReadUncertain = true;
+    throw stuck.error;
   }
 
-  // Main file missing or corrupt — fall back to backup
-  const backupExists = !store && await pathExists(backupPath);
-  if (backupExists) {
+  // Main file missing or damaged — fall back to backup
+  let store: ProjectStoreV1 | null = null;
+  let uncertain = primary.state === 'damaged';
+  const backupText = await readIfPresent(backupPath);
+  if (backupText !== null) {
     try {
-      const raw = JSON.parse(await fsp.readFile(backupPath, 'utf-8'));
-      const recovered = migrate(raw);
+      const recovered = migrate(JSON.parse(backupText));
       store = recovered.store;
       uncertain = recovered.dropped > 0;
       if (recovered.merged.length > 0) await settleMergedDuplicates(recovered.merged, backupPath);
@@ -503,24 +571,21 @@ async function readStore(): Promise<ProjectStoreV1> {
             projects: store.projects.map((p) => ({ id: p.id, name: p.name })),
           },
         });
+        lastGood = { storePath, text: backupText };
         // Restore backup to main file so future reads succeed
-        await writeStore(store);
+        if (!stuck) await writeStore(store);
       }
     } catch (backupErr) {
       uncertain = true;
       if ((backupErr as NodeJS.ErrnoException).code !== 'ENOENT') {
-      persist.recovery('projects', 'backup_corrupt');
-      appLog('core:project-store', 'error', 'Backup projects.json.bak is also corrupt', {
-        meta: { backupPath, error: backupErr instanceof Error ? backupErr.message : String(backupErr) },
-      });
+        persist.recovery('projects', 'backup_corrupt');
+        appLog('core:project-store', 'error', 'Backup projects.json.bak is also corrupt', {
+          meta: { backupPath, error: backupErr instanceof Error ? backupErr.message : String(backupErr) },
+        });
       }
     }
   }
 
-  if (!store && !backupExists) {
-    try { await fsp.readFile(backupPath, 'utf-8'); uncertain = true; }
-    catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') uncertain = true; } // telemetry-exempt: retained for the tip
-  }
   if (!store) {
     try {
       if ((await fsp.readdir(getBaseDirPath())).some((name) => name.startsWith('projects.json.corrupt-'))) uncertain = true;
@@ -531,6 +596,7 @@ async function readStore(): Promise<ProjectStoreV1> {
     appLog('core:project-store', 'info', 'No project store found on disk, starting with empty list', {
       meta: { storePath, backupPath },
     });
+    lastGood = null;
     chatTipProjectReadUncertain ||= uncertain;
     return { version: CURRENT_VERSION, projects: [] };
   }
@@ -604,6 +670,8 @@ async function writeStoreInner(
       const staged = retirement ? retirementFileWitness(tmpPath, RETIREMENT_REGISTRY_MAX_BYTES) : undefined;
       if (staged && !staged.bytes.equals(Buffer.from(body, 'utf8'))) throw new Error('Retirement registry staging changed.');
       await renameStore(tmpPath, storePath, beforeCommit && (() => { staged?.check(); beforeCommit(); }));
+      lastGood = { storePath, text: body };
+      listed = null;
     } catch (err) {
       // telemetry-exempt: best-effort cleanup of staged temp file before rethrowing the commit failure
       try { await fsp.unlink(tmpPath); } catch { /* telemetry-exempt: staged temp file may already be gone */ }
@@ -616,8 +684,82 @@ async function writeStoreInner(
   });
 }
 
+/**
+ * What list() last made of projects.json, and which version of the file that
+ * was. While the file is still that version, list() answers from here instead
+ * of reading, migrating or rewriting it again (#4474), up to `until`.
+ */
+let listed: { storePath: string; version: string; projects: Project[]; until: number } | null = null;
+
+/**
+ * How long a list whose rewrite failed is served before a read tries again.
+ * Until the rewrite lands, strict reads of that file refuse it (#5615).
+ */
+const REWRITE_RETRY_MS = 30_000;
+
+/** Tells one version of a file from another: a replace, an edit or a permission change. Null when stat can't. */
+async function fileVersion(file: string): Promise<string | null> {
+  try {
+    const s = await fsp.stat(file, { bigint: true });
+    if (typeof s?.mtimeNs !== 'bigint') return null;
+    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+  } catch {
+    // telemetry-exempt: the read that follows reports a file that can't be reached
+    return null;
+  }
+}
+
+/** Keeps its own copy: callers are free to change what list() gave them. */
+function rememberListed(storePath: string, version: string | null, projects: Project[], until = Infinity): void {
+  if (version) listed = { storePath, version, projects: structuredClone(projects), until };
+}
+
+/**
+ * The projects, for a read. A file already parsed is answered from memory, and a
+ * healthy one is answered at once; one that needs work waits its turn in the
+ * mutation queue. When the file can't be read for the moment, the last good list
+ * is served and nothing on disk changes (#4474).
+ */
 async function readProjects(): Promise<Project[]> {
-  return (await readStore()).projects;
+  const file = path.join(getBaseDirPath(), 'projects.json');
+  const version = await fileVersion(file);
+  if (version && listed?.storePath === file && listed.version === version && Date.now() < listed.until) {
+    assertRemoteManagementAuthority();
+    return structuredClone(listed.projects);
+  }
+  const storePath = await getStorePath();
+  try {
+    const before = projectRegistryMutationState();
+    const primary = await readPrimary(storePath);
+    if (primary.state === 'loaded' && !needsRewrite(primary)) {
+      // A read that a change overlapped may hold the older list; it must not become the last good one.
+      const after = projectRegistryMutationState();
+      const quiet = !before.pending && after.generation === before.generation;
+      const { projects } = acceptPrimary(storePath, primary, quiet);
+      if (quiet) rememberListed(storePath, version, projects);
+      return projects;
+    }
+    const { projects } = await inRegistryQueue(() => loadStore(false));
+    // A rewrite that failed leaves the same file behind. It isn't tried again on
+    // every call, only after a wait or with the next change to the list or file.
+    if (primary.state === 'loaded' && version && await fileVersion(storePath) === version) {
+      rememberListed(storePath, version, projects, Date.now() + REWRITE_RETRY_MS);
+    }
+    return projects;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (!code) throw err;
+    const last = lastGood?.storePath === storePath ? lastGood : null;
+    if (!readFailureLogged) {
+      readFailureLogged = true;
+      appLog('core:project-store', 'warn', last ? 'Could not read the project list; serving the last good one' : 'Could not read the project list', {
+        meta: { storePath, code },
+      });
+    }
+    // telemetry-exempt: logged above, once until a read succeeds
+    if (!last) throw err;
+    return migrate(JSON.parse(last.text)).store.projects;
+  }
 }
 
 type ProjectsChangeListener = () => void;
@@ -648,6 +790,13 @@ function notifyProjectsChanged(): void {
 
 let projectUpdateQueue: Promise<unknown> = Promise.resolve();
 
+/** Run after every earlier change and repair of the registry has settled. */
+function inRegistryQueue<T>(run: () => Promise<T>): Promise<T> {
+  const next = projectUpdateQueue.then(run, run);
+  projectUpdateQueue = next.then((): void => undefined, (): void => undefined);
+  return next;
+}
+
 /**
  * Serialize project mutations behind a single in-process promise chain so
  * concurrent IPC operations cannot read the same stale snapshot and overwrite
@@ -658,16 +807,18 @@ async function updateProjects(
   precondition?: () => void,
 ): Promise<Project[]> {
   const run = async (): Promise<Project[]> => {
-    const state = await readStore();
+    const state = await loadStore(true);
     const projects = state.projects;
     const updated = await fn(projects);
     // The same list back means nothing changed (an add of a folder already registered).
     if (updated === projects) return updated;
     const ordinary = new Set(state.ordinaryProjectIds ?? []);
+    let imports: RepositoryImportMembership[] | undefined;
     for (const project of updated) {
       if (projects.some((p) => p.id === project.id)) continue;
+      imports ??= allImportMemberships(state.repositoryImports, (await readImportProvenance()).entries);
       const canonical = projectPathKey(await canonicalProjectPath(project.path));
-      if (!state.repositoryImports?.some((entry) => !entry.retiredBy && projectPathKey(entry.destination) === canonical)) ordinary.add(project.id);
+      if (!imports.some((entry) => !entry.retiredBy && projectPathKey(entry.destination) === canonical)) ordinary.add(project.id);
     }
     const nextState: ProjectStoreV1 = {
       ...state,
@@ -683,11 +834,7 @@ async function updateProjects(
     return updated;
   };
 
-  return registryMutation(() => {
-    const next = projectUpdateQueue.then(run, run);
-    projectUpdateQueue = next.then((): void => undefined, (): void => undefined);
-    return next;
-  });
+  return registryMutation(() => inRegistryQueue(run));
 }
 
 export async function list(): Promise<Project[]> {
@@ -706,7 +853,8 @@ export async function projectImportMembership(project: Project): Promise<'ordina
     throw new Error('Project registration membership changed. Resolve the registered project again before creating an agent.');
   }
   const canonical = projectPathKey(await canonicalProjectPath(project.path));
-  const imported = parsed.store.repositoryImports?.find((entry) => projectPathKey(entry.destination) === canonical);
+  const imported = allImportMemberships(parsed.store.repositoryImports, (await readImportProvenance()).entries)
+    .find((entry) => projectPathKey(entry.destination) === canonical);
   if (imported && !imported.retiredBy) return imported;
   if (imported?.retiredBy && !parsed.store.ordinaryProjectIds?.includes(project.id)) {
     throw new Error('Retired import membership has no deliberate ordinary project identity. Inspect app storage.');
@@ -714,24 +862,103 @@ export async function projectImportMembership(project: Project): Promise<'ordina
   return parsed.store.ordinaryProjectIds?.includes(project.id) ? 'ordinary' : undefined;
 }
 
-/** Reserve provenance before checkout effects, including partial destinations registered later through Add project. */
-export async function reserveRepositoryImport(destination: string, importId: string, agentId: string): Promise<void> {
+/**
+ * How the import ledger sees an import with registry provenance, or undefined when the ledger has
+ * no receipt for it. Only a `finished` import may leave projects.json: a live import and one whose
+ * retirement can still run or reconcile (`retirable`) stay, because retirement reads projects.json
+ * alone.
+ */
+export type RepositoryImportOutcome = 'live' | 'retirable' | 'finished';
+
+/** Finished imports' provenance. Missing is empty; unreadable is empty for readers, and never overwritten. */
+async function readImportProvenance(): Promise<{ entries: RepositoryImportMembership[]; readable: boolean }> {
+  let raw: string;
+  try {
+    raw = await fsp.readFile(path.join(getBaseDirPath(), IMPORT_PROVENANCE_FILE), 'utf8');
+  } catch (error) {
+    // telemetry-exempt: a missing file is empty provenance; any other failure is logged without its path.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { entries: [], readable: true };
+    appLog('core:project-store', 'warn', 'Repository import provenance could not be read; finished imports in it are treated as unknown');
+    return { entries: [], readable: false };
+  }
+  try {
+    const value = JSON.parse(raw) as { version?: unknown; repositoryImports?: unknown };
+    if (value && value.version === 1 && Array.isArray(value.repositoryImports) && value.repositoryImports.length <= IMPORT_PROVENANCE_MAX
+      && value.repositoryImports.every(validImportMembership)) return { entries: value.repositoryImports, readable: true };
+  } catch { /* telemetry-exempt: reported below as unreadable */ }
+  appLog('core:project-store', 'warn', 'Repository import provenance is invalid; finished imports in it are treated as unknown');
+  return { entries: [], readable: false };
+}
+
+async function writeImportProvenance(entries: RepositoryImportMembership[]): Promise<void> {
+  const file = path.join(getBaseDirPath(), IMPORT_PROVENANCE_FILE);
+  const temp = `${file}.tmp.${randomUUID().slice(0, 8)}`;
+  await fsp.writeFile(temp, JSON.stringify({ version: 1, repositoryImports: entries }, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  try {
+    await renameStore(temp, file);
+  } catch (error) {
+    // telemetry-exempt: best-effort cleanup of the staged file before rethrowing
+    try { await fsp.unlink(temp); } catch { /* telemetry-exempt: may already be gone */ }
+    throw error;
+  }
+}
+
+/** projects.json's entries, then provenance entries it doesn't hold. A copy in both (a crash between the two writes) reads as projects.json's. */
+function allImportMemberships(main: RepositoryImportMembership[] | undefined, moved: RepositoryImportMembership[]): RepositoryImportMembership[] {
+  const entries = main ?? [];
+  const ids = new Set(entries.map((entry) => entry.importId));
+  const destinations = new Set(entries.map((entry) => projectPathKey(entry.destination)));
+  return [...entries, ...moved.filter((entry) => !ids.has(entry.importId) && !destinations.has(projectPathKey(entry.destination)))];
+}
+
+/**
+ * Reserve provenance before checkout effects, including partial destinations registered later
+ * through Add project. projects.json keeps at most 32 import entries; when it is full, the oldest
+ * retired, then finished, entries move to the provenance file first, then projects.json drops them.
+ */
+export async function reserveRepositoryImport(
+  destination: string, importId: string, agentId: string,
+  outcome: (importId: string) => RepositoryImportOutcome | undefined,
+): Promise<void> {
   await registryMutation(() => {
     const run = async () => {
-      const state = await readStore();
+      const state = await loadStore(true);
       const entries = state.repositoryImports ?? [];
-      const existing = entries.find((entry) => projectPathKey(entry.destination) === projectPathKey(destination));
+      const provenance = await readImportProvenance();
+      const existing = allImportMemberships(entries, provenance.entries)
+        .find((entry) => projectPathKey(entry.destination) === projectPathKey(destination));
       if (existing) {
         if (existing.retiredBy) throw new Error('This destination retains retired import history. Use a separate new location.');
         if (existing.importId === importId && existing.agentId === agentId) return;
         throw new Error('This destination already belongs to a repository import. Inspect its existing outcome.');
       }
-      if (entries.length >= 32) throw new Error('Repository import membership is full. Existing import outcomes were preserved.');
-      await writeStore({ ...state, repositoryImports: [...entries, { destination, importId, agentId }] });
+      let kept = entries;
+      const excess = entries.length + 1 - REPOSITORY_IMPORT_MAX;
+      if (excess > 0) {
+        // A retired entry moves once its ledger retirement completed ('finished'), or when the ledger
+        // no longer has its receipt: the ledger removes only receipts whose retirement completed. While
+        // the ledger's retirement is pending it stays, so reviewing it again can reconcile it. An unknown
+        // entry that isn't retired stays, like a live one.
+        const movable = (entry: RepositoryImportMembership) => {
+          const known = outcome(entry.importId);
+          return known === 'finished' || (entry.retiredBy !== undefined && known === undefined);
+        };
+        const move = [
+          ...entries.filter((entry) => entry.retiredBy && movable(entry)),
+          ...entries.filter((entry) => !entry.retiredBy && movable(entry)),
+        ].slice(0, excess);
+        const stored = provenance.entries.filter((entry) => !move.some((m) => m.importId === entry.importId));
+        if (move.length < excess || !provenance.readable || stored.length + move.length > IMPORT_PROVENANCE_MAX) {
+          throw new Error('Repository import membership is full. Wait for running imports to finish, or retire stopped imports in Repository imports. Existing import outcomes were preserved.');
+        }
+        // The provenance file first: a crash before projects.json is written leaves a copy in both, never none.
+        assertRemoteManagementAuthority();
+        await writeImportProvenance([...stored, ...move]);
+        kept = entries.filter((entry) => !move.includes(entry));
+      }
+      await writeStore({ ...state, repositoryImports: [...kept, { destination, importId, agentId }] });
     };
-    const next = projectUpdateQueue.then(run, run);
-    projectUpdateQueue = next.then((): void => undefined, (): void => undefined);
-    return next;
+    return inRegistryQueue(run);
   });
 }
 
@@ -799,9 +1026,7 @@ export async function retireRepositoryImport(review: ImportRetirementReview, jou
         entry === membership ? { ...entry, retiredBy: review.id } : entry) }, beforeCommit, { retirement: true });
       notifyProjectsChanged();
     };
-    const next = projectUpdateQueue.then(run, run);
-    projectUpdateQueue = next.then((): void => undefined, (): void => undefined);
-    return next;
+    return inRegistryQueue(run);
   });
 }
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { inputClass } from '../agents/agentSettingsUi';
-import { SettingsSection, settingsHelp } from '../settings/SettingsLayout';
+import { SettingsSection, settingsError, settingsHelp } from '../settings/SettingsLayout';
 import {
   PROJECT_PARTS_FOLDER,
   type ManagedTemplatePushTarget,
@@ -23,22 +23,36 @@ function stateText(item: ProjectTemplateItem): string {
   }
 }
 
-/** Every registered project's checked-in templates, read again whenever managed parts or templates change. */
-function useProjectTemplates(): { value: ProjectTemplatesInventory[] | null; reload: () => void } {
+/**
+ * Every registered project's checked-in templates, read again whenever managed
+ * parts or templates change. A read that fails keeps the last good answer, so
+ * `value` stays null only until one has worked.
+ */
+function useProjectTemplates(): { value: ProjectTemplatesInventory[] | null; failed: boolean; reload: () => void } {
   const [value, setValue] = useState<ProjectTemplatesInventory[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     let cancelled = false;
+    let latest = 0;
+    let applied = 0;
     const load = () => {
+      const id = ++latest;
       void unwrap(managed().projectTemplates())
-        .then((v) => { if (!cancelled) setValue(v); })
-        .catch(() => { /* telemetry-exempt: the section just stays hidden */ if (!cancelled) setValue([]); });
+        .then((v) => {
+          // Shown if newer than what's there, even with another read still out: that one may fail.
+          if (cancelled || id < applied) return;
+          applied = id;
+          setValue(v);
+          if (id === latest) setFailed(false);
+        })
+        .catch(() => { /* telemetry-exempt: shown to the person */ if (!cancelled && id === latest) setFailed(true); });
     };
     load();
     const off = managed().onChanged(load);
     return () => { cancelled = true; off(); };
   }, [tick]);
-  return { value, reload: () => setTick((t) => t + 1) };
+  return { value, failed, reload: () => setTick((t) => t + 1) };
 }
 
 /**
@@ -47,42 +61,53 @@ function useProjectTemplates(): { value: ProjectTemplatesInventory[] | null; rel
  * changes, until the person reviews and picks.
  */
 export function ProjectTemplatesSection({ onNotice }: { onNotice: (text: string) => void }) {
-  const { value, reload } = useProjectTemplates();
+  const { value, failed, reload } = useProjectTemplates();
   const [open, setOpen] = useState<{ projectPath: string; item: ProjectTemplateItem } | null>(null);
-  if (!value || value.length === 0) return null;
+  // The dialog sits beside the section, not in it: a background read that fails,
+  // or that skips the open project, must not close a review.
   return (
-    <SettingsSection title="From project repositories">
-      <p className={`${settingsHelp} py-2 border-t border-surface-0`}>
-        Projects can check templates in under {PROJECT_PARTS_FOLDER}/templates. Clubhouse only reads them. A change there waits for you to review it.
-      </p>
-      {value.map((inv) => (
-        <div key={inv.projectId} data-testid="managed-project-templates" data-project={inv.projectName}>
-          <h4 className="text-xs font-medium text-ctp-subtext1 pt-2">{inv.projectName}</h4>
-          <ul>
-            {inv.items.map((item) => (
-              <li key={item.key} data-testid="managed-project-template-row" data-state={item.state} className="flex items-center gap-2.5 py-2 border-t border-surface-0">
-                <div className="flex-1 min-w-0">
-                  <div className="text-[13px] text-ctp-text truncate">{item.name}</div>
-                  <div className={`text-xs ${item.state === 'changed' ? 'text-ctp-warning' : item.state === 'refused' ? 'text-ctp-error' : 'text-ctp-overlay1'}`}>{stateText(item)}</div>
-                </div>
-                {item.state === 'available' && <Button onClick={() => setOpen({ projectPath: inv.projectPath, item })} aria-label={`Review ${item.name}`}>Review</Button>}
-                {(item.state === 'changed' || item.state === 'kept') && <Button onClick={() => setOpen({ projectPath: inv.projectPath, item })} aria-label={`Review the change to ${item.name}`}>Review change</Button>}
-              </li>
-            ))}
-            {inv.gone.map((g) => (
-              <li key={g.key} data-testid="managed-project-template-gone" className="py-2 border-t border-surface-0">
-                <div className="text-[13px] text-ctp-text truncate">{g.templateName}</div>
-                <div className="text-xs text-ctp-overlay1">
-                  {g.unsure
-                    ? 'Not found in the repository. It may be in a file that can\'t be read. The template stays, and so do agents made from it.'
-                    : 'No longer in the repository. The template stays, and so do agents made from it.'}
-                </div>
-              </li>
-            ))}
-          </ul>
-          {inv.notes.length > 0 && <ul className="text-xs text-ctp-overlay1">{inv.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
-        </div>
-      ))}
+    <>
+      {(failed || (value?.length ?? 0) > 0) && (
+        <SettingsSection title="From project repositories">
+          <p className={`${settingsHelp} py-2 border-t border-surface-0`}>
+            Projects can check templates in under {PROJECT_PARTS_FOLDER}/templates. Clubhouse only reads them. A change there waits for you to review it.
+          </p>
+          {failed && (
+            <div className="flex items-center gap-2.5 py-2 border-t border-surface-0">
+              <p role="alert" className={`${settingsError} flex-1`}>{value ? 'Couldn\'t refresh' : 'Couldn\'t load project templates'}</p>
+              <Button onClick={reload}>Retry</Button>
+            </div>
+          )}
+          {value?.map((inv) => (
+            <div key={inv.projectId} data-testid="managed-project-templates" data-project={inv.projectName}>
+              <h4 className="text-xs font-medium text-ctp-subtext1 pt-2">{inv.projectName}</h4>
+              <ul>
+                {inv.items.map((item) => (
+                  <li key={item.key} data-testid="managed-project-template-row" data-state={item.state} className="flex items-center gap-2.5 py-2 border-t border-surface-0">
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[13px] text-ctp-text truncate">{item.name}</div>
+                      <div className={`text-xs ${item.state === 'changed' ? 'text-ctp-warning' : item.state === 'refused' ? 'text-ctp-error' : 'text-ctp-overlay1'}`}>{stateText(item)}</div>
+                    </div>
+                    {item.state === 'available' && <Button onClick={() => setOpen({ projectPath: inv.projectPath, item })} aria-label={`Review ${item.name}`}>Review</Button>}
+                    {(item.state === 'changed' || item.state === 'kept') && <Button onClick={() => setOpen({ projectPath: inv.projectPath, item })} aria-label={`Review the change to ${item.name}`}>Review change</Button>}
+                  </li>
+                ))}
+                {inv.gone.map((g) => (
+                  <li key={g.key} data-testid="managed-project-template-gone" className="py-2 border-t border-surface-0">
+                    <div className="text-[13px] text-ctp-text truncate">{g.templateName}</div>
+                    <div className="text-xs text-ctp-overlay1">
+                      {g.unsure
+                        ? 'Not found in the repository. It may be in a file that can\'t be read. The template stays, and so do agents made from it.'
+                        : 'No longer in the repository. The template stays, and so do agents made from it.'}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {inv.notes.length > 0 && <ul className="text-xs text-ctp-overlay1">{inv.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+            </div>
+          ))}
+        </SettingsSection>
+      )}
       {open && (
         <ProjectTemplateDialog
           projectPath={open.projectPath}
@@ -91,7 +116,7 @@ export function ProjectTemplatesSection({ onNotice }: { onNotice: (text: string)
           onDone={(text) => { setOpen(null); reload(); onNotice(text); }}
         />
       )}
-    </SettingsSection>
+    </>
   );
 }
 
@@ -108,6 +133,10 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
 }) {
   const [approve, setApprove] = useState(false);
   const [review, setReview] = useState<ProjectTemplateReview | null>(null);
+  // Whether `review` answers the tick as it is now (#5406). The last preview
+  // stays on screen while the next is read, but can't be acted on.
+  const [current, setCurrent] = useState(false);
+  const [readError, setReadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState('');
@@ -115,8 +144,8 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
   useEffect(() => {
     let cancelled = false;
     void unwrap(managed().reviewProjectTemplate(projectPath, item.key, approve))
-      .then((r) => { if (!cancelled) { setReview(r); setName((n) => n || r.suggestedName); } })
-      .catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setError(errorText(err)); });
+      .then((r) => { if (!cancelled) { setReview(r); setCurrent(true); setReadError(null); setName((n) => n || r.suggestedName); } })
+      .catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setReadError(errorText(err)); });
     return () => { cancelled = true; };
   }, [projectPath, item.key, approve]);
   const run = async (fn: () => Promise<void>) => {
@@ -168,13 +197,13 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
       footer={(dismiss) => change ? <>
         <Button onClick={dismiss} disabled={busy}>Cancel</Button>
         <Button onClick={() => void keep()} disabled={busy || !review} data-testid="managed-project-template-keep">Keep mine</Button>
-        <Button kind="primary" onClick={() => setPushing(true)} disabled={busy || !review?.push || unresolved.length > 0} data-testid="managed-project-template-continue">Choose agents</Button>
+        <Button kind="primary" onClick={() => setPushing(true)} disabled={busy || !current || !review?.push || unresolved.length > 0} data-testid="managed-project-template-continue">Choose agents</Button>
       </> : <>
         <Button onClick={dismiss} disabled={busy}>Cancel</Button>
-        <Button kind="primary" onClick={() => void add()} disabled={busy || !review || unresolved.length > 0 || !name.trim()} data-testid="managed-project-template-add">Add template</Button>
+        <Button kind="primary" onClick={() => void add()} disabled={busy || !current || !review || unresolved.length > 0 || !name.trim()} data-testid="managed-project-template-add">Add template</Button>
       </>}
     >
-      {!review && !error && <p className="text-[13px] text-ctp-overlay1">Reading the repository.</p>}
+      {!review && !readError && <p className="text-[13px] text-ctp-overlay1">Reading the repository.</p>}
       {review && (
         <div className="flex flex-col gap-3 text-[13px]">
           {review.description && <p className="text-ctp-subtext1">{review.description}</p>}
@@ -203,7 +232,7 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
               <h3 className="text-xs font-medium text-ctp-subtext1 mb-1">Permissions</h3>
               <ul className="flex flex-col gap-0.5 font-mono text-xs text-ctp-text">{review.permissions.map((c, i) => <li key={i}>{changeText(c)}</li>)}</ul>
               <label className="mt-1.5 flex items-center gap-2 text-xs text-ctp-text">
-                <input type="checkbox" checked={approve} onChange={(e) => setApprove(e.target.checked)} disabled={busy} data-testid="managed-project-template-approve" />
+                <input type="checkbox" checked={approve} onChange={(e) => { setApprove(e.target.checked); setCurrent(false); }} disabled={busy} data-testid="managed-project-template-approve" />
                 Include these permissions
               </label>
               <p className="mt-0.5 text-xs text-ctp-overlay1">
@@ -220,7 +249,7 @@ export function ProjectTemplateDialog({ projectPath, item, onClose, onDone }: {
           )}
         </div>
       )}
-      {error && <p role="alert" className="mt-2 text-xs text-ctp-error">{error}</p>}
+      {(error ?? readError) && <p role="alert" className="mt-2 text-xs text-ctp-error">{error ?? readError}</p>}
     </Modal>
   );
 }

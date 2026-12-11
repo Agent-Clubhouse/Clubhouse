@@ -105,8 +105,9 @@ export interface ProviderDescriptor {
   /** Static feature policy; see `./features`. */
   features: ProviderFeatureDeclarations;
   /**
-   * Behind an experimental flag: registered only when the flag is on, and
-   * never enabled by first-run detection, so it is only ever chosen explicitly.
+   * Opt-in only: never enabled by first-run detection, so it is only ever
+   * chosen explicitly. Antigravity is always listed since v1.0; this still
+   * keeps Clubhouse from turning it on.
    */
   experimental?: true;
 }
@@ -244,8 +245,8 @@ const COPILOT_CLI = {
 const ANTIGRAVITY_DOCS = 'https://antigravity.google/docs';
 
 /**
- * Antigravity CLI (#3785): experimental, hidden unless its flag and provider
- * toggle are on. Values are deliberately conservative:
+ * Antigravity CLI (#3785): always listed (its old preview flag is ignored), and
+ * off until its provider toggle is turned on. Values are deliberately conservative:
  * - Access has no Auto level. `--mode auto` needs the terminal sandbox, a
  *   minimum version per platform and a non-business account, none of which
  *   Clubhouse has evidence for yet (#3791).
@@ -365,7 +366,7 @@ export function providerIdsWhere<T extends BuiltinProviderId = BuiltinProviderId
   return BUILTIN_PROVIDER_IDS.filter((id) => test(PROVIDER_DESCRIPTORS[id])) as T[];
 }
 
-/** Whether a provider is behind an experimental flag (see `ProviderDescriptor.experimental`). */
+/** Whether a provider is opt-in only (see `ProviderDescriptor.experimental`). */
 export function isExperimentalProvider(id: string | null | undefined): boolean {
   return providerDescriptor(id)?.experimental === true;
 }

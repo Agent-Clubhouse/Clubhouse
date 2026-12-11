@@ -9,13 +9,16 @@ import { appLog } from './log-service';
 import { createAnnexVoiceBroker, type AnnexVoiceBroker, type AnnexVoiceBrokerDeps } from './annex-voice-broker';
 import { registerAnnexVoiceLifecycle } from './annex-voice-lifecycle';
 import { createBrokerCallLog } from './dispatcher/voice-broker-call-log';
-import { dispatcherDisplayName, getDispatcherAgentId } from './dispatcher/dispatcher-service';
+import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherChatAgentId } from './dispatcher/dispatcher-service';
 import { redactLiveText } from './voice/live-redaction';
+import { groupCallCoordinator, groupCallHosts } from './voice/group/group-call-service';
+import { groupPhonePort, type GroupPhonePort } from './voice/group/group-phone';
 
 /** What the Annex server gives the broker: who is paired now, and where that device's events go. */
 export type AnnexVoiceHostDeps = Pick<AnnexVoiceBrokerDeps, 'authorize' | 'emit'> & Partial<AnnexVoiceBrokerDeps>;
 
 let broker: AnnexVoiceBroker | null = null;
+let phoneGroup: GroupPhonePort | null = null;
 
 /** The host's broker, made on first use, with the production call log, redaction and Dispatcher identity. */
 export function annexVoiceBroker(deps: AnnexVoiceHostDeps): AnnexVoiceBroker {
@@ -25,6 +28,9 @@ export function annexVoiceBroker(deps: AnnexVoiceHostDeps): AnnexVoiceBroker {
       redact: (text) => redactLiveText(text),
       dispatcherName: () => dispatcherDisplayName(),
       dispatcherId: getDispatcherAgentId,
+      dispatcherChatId: getDispatcherChatAgentId,
+      // A phone adds a Dispatcher to its call through this computer's one group call (voice-group-v1 §6).
+      group: () => (phoneGroup ??= groupPhonePort(groupCallCoordinator, groupCallHosts)),
       ...deps,
     });
     broker = made;

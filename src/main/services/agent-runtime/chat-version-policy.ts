@@ -45,33 +45,35 @@ export const TESTED_CLI_VERSIONS: Readonly<Partial<Record<ChatDriverId, CliVersi
   // Agent SDK 0.3.316 ships with Claude Code 2.1.316. Tested 2026-11-01 on that
   // pair by handshake and a fake-model round trip through the MCP bridge
   // (send_message, read_output, a wire added mid-session, resume), no live prompt.
-  // The SDK is now 0.3.332 (Claude Code 2.1.332), which passed a credential-free
-  // initialize handshake on 2026-11-25 but no bridge round trip: the fake-model
-  // smoke is broken for every CLI version, so testedMax stays at 2.1.316.
+  // The SDK is now 0.3.336 (Claude Code 2.1.336). On 2026-12-10 both drivers
+  // passed a credential-free initialize handshake on 2.1.336 and on 2.1.316, but
+  // no bridge round trip: the fake-model smoke still fails before any Clubhouse
+  // tool reaches the model (#3887), so testedMax and the nightly pin stay at 2.1.316.
   // Last live-tested on Claude Code 2.1.302 on 2026-10-18 (chat-itest-2026-10-18).
   claude_agent_sdk: { testedMax: '2.1.316' },
   claude_stream_json: { testedMax: '2.1.316' },
   // Tested 2026-11-01 on codex-cli 0.166.0 by handshake, schema diff and a
   // fake-model round trip through the MCP bridge, no live prompt. Last
   // live-tested on 0.163.0 on 2026-10-18 (resume, approvals, compaction, token
-  // usage). Generated bindings moved to 0.172.0 on 2026-11-25 (schema diff and a
-  // credential-free initialize handshake); testedMax waits for a bridge round
-  // trip, which the fake-model smoke can't run today.
+  // usage). Generated bindings moved to 0.174.0 on 2026-12-10 (schema diff, and a
+  // credential-free initialize handshake on 0.174.0 and 0.166.0). No bridge round
+  // trip: the fake-model smoke now fails before any Clubhouse tool reaches the
+  // model, on 0.166.0 too (#3887), so testedMax and the nightly pin stay at 0.166.0.
   codex_app_server: { testedMax: '0.166.0' },
-  // @microsoft/copilot-sdk 2.0.0 requires protocol 4; its paired runtime is
-  // CLI 1.0.113. Deterministic boundary fixtures cover this pair and reject v3.
-  // SDK 2.0.2 (2026-11-25) is still protocol 4 and bundles runtime 1.0.115; it
-  // passed the same fixture replays, but no installed 1.0.115 handshake has run
-  // in the sandboxed QA boundary, so testedMax stays 1.0.113.
-  // SDK 2.0.4 (2026-12-07) is still protocol 4 and bundles runtime 1.0.117, with
-  // the same fixture replays and no installed handshake; testedMax is unchanged.
+  // @microsoft/copilot-sdk 2.x requires protocol 4; the oldest CLI it is paired
+  // with is 1.0.113. Deterministic boundary fixtures cover that pair and reject v3.
+  // SDK 2.0.7 (2026-12-10) bundles runtime 1.0.120. The fixture replays passed on
+  // it, and a credential-free handshake passed in the sandboxed QA boundary with
+  // CLI 1.0.113 and 1.0.120 installed, so testedMax is 1.0.120. That covers
+  // protocol negotiation only: no session or prompt has run on either.
   // Older protocol-3 feature-probe evidence is historical, not v2 coverage.
-  copilot_sdk: { minVersion: '1.0.113', testedMax: '1.0.113' },
+  copilot_sdk: { minVersion: '1.0.113', testedMax: '1.0.120' },
   // Antigravity CLI (#3800). Floor 1.5.10 from the CLI changelog, verbatim entries in
   // docs/antigravity-version-policy.md: `agy acp` is 1.5.0, cancel and update ordering 1.5.1,
   // a second permission approval hanging a turn 1.5.4, context usage 1.5.8, and 1.5.10 delivers
-  // post-turn permission requests and stops subagents on cancel. No `testedMax`: nothing has run
-  // against a real agy (#3802), so a newer version gets no note.
+  // post-turn permission requests and stops subagents on cancel. No `testedMax`: no session or turn
+  // has run against a real agy (#3802; the `initialize` on 1.5.28 recorded in that doc doesn't
+  // count), so a newer version gets no note.
   [ANTIGRAVITY_CHAT_DRIVER_ID]: { minVersion: '1.5.10' },
 };
 

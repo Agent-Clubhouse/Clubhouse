@@ -1,8 +1,13 @@
 /**
  * Cosmic V3 call indicator: a transparent 3D orbital particle volume centred
  * on the Dispatcher's avatar with fluid per-mote orbital morphing between
- * idle swirl, listening faint disc, thinking Saturn rings, and speaking
- * voice-flexing orbitals.
+ * idle/connecting swirl, listening tilted orbital rings, thinking Saturn rings,
+ * and speaking voice-flexing rings. At call start (connecting -> listen) the
+ * swirl visibly spirals into the rings.
+ *
+ * Draw order per frame: rear dust (z < 0, with defocus) -> opaque avatar disc
+ * (occludes every rear mote inside the silhouette) -> front dust (z >= 0) ->
+ * approval beacon. No decorative rim glow.
  *
  * Reuses V1's loop/clock/Reduce Motion timebase and V2's backdrop-aware
  * palette, sprite cache, layout, and avatar disc read-only without modifying
@@ -17,14 +22,13 @@ import {
   type StateWeights,
 } from '../indicator/indicator-state';
 import { createIndicatorLoop, watchDevicePixelRatio } from '../indicator/indicator-loop';
+import { tel } from '../../../../telemetry/facade';
 import { indicatorLabel } from '../indicator/CosmicIndicator';
 import { drawAvatarDisc } from '../indicator-v2/CosmicIndicatorV2';
 import {
   DEFAULT_BACKDROP,
   SAMPLE_SIZE,
-  createPaletteStoreV2,
   isLocalPicture,
-  makeSpritesV2,
   paletteV2CacheKey,
   paletteV2FromColor,
   paletteV2FromPixels,
@@ -36,6 +40,7 @@ import {
   type PaletteEntryV2,
   type SpritesV2,
 } from '../indicator-v2/indicator-v2-palette';
+import { SOFT_FROM, SOFT_TO, createPaletteStoreV3, makeEntryV3, type PaletteEntryV3 } from './indicator-v3-sprites';
 import {
   DEFAULT_SEED,
   allocatePoses,
@@ -134,8 +139,8 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
   const latest = useRef(props);
   latest.current = props;
 
-  const store = useRef(createPaletteStoreV2());
-  const entry = useRef<PaletteEntryV2 | null>(null);
+  const store = useRef(createPaletteStoreV3());
+  const entry = useRef<PaletteEntryV3 | null>(null);
   const image = useRef<HTMLImageElement | null>(null);
   const loadedUrl = useRef<string | null>(null);
   const backdropRef = useRef<BackdropInfo>(DEFAULT_BACKDROP);
@@ -181,7 +186,7 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
     const s = store.current;
     const backdrop = backdropRef.current;
     const remember = (key: string, palette: IndicatorV2Palette) => {
-      const made: PaletteEntryV2 = { palette, sprites: safeSpritesV3(palette) };
+      const made = safeEntryV3(palette);
       s.set(key, made);
       return made;
     };
@@ -256,12 +261,14 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
       },
       draw: (scene, clock, _bars, p) => {
         morphRef.current = stepMorphState(morphRef.current, clock);
-        drawFrameV3(ctx, scene, clock, p, entry.current, image.current, morphRef.current.weights);
+        drawFrameV3(ctx, scene, clock, p, entry.current, image.current, morphRef.current.weights, morphRef.current.ringPhase);
       },
       props: () => {
         const p = latest.current;
         return p.getLevel ? { ...p, level: p.getLevel() } : p;
       },
+      // The loop keeps animating after a bad frame; the first failure is reported once (#5365).
+      onFrameError: (error) => tel.exception(error, { handled: true }),
     });
 
     const onVisibility = () => loop.setHidden(document.hidden);
@@ -326,12 +333,12 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
   );
 }
 
-function safeSpritesV3(palette: IndicatorV2Palette): SpritesV2 | null {
+function safeEntryV3(palette: IndicatorV2Palette): PaletteEntryV3 {
   try {
-    return makeSpritesV2(palette, createCanvas);
+    return makeEntryV3(palette, createCanvas);
   } catch {
     // telemetry-exempt: falls back to direct filled discs if offscreen sprite creation fails.
-    return null;
+    return { palette, sprites: null, soft: null };
   }
 }
 
@@ -351,6 +358,13 @@ function sampleV3(img: HTMLImageElement, fallbackColor: string, highContrast: bo
   }
 }
 
+function softMix(blur: number): number {
+  if (blur <= SOFT_FROM) return 0;
+  if (blur >= SOFT_TO) return 1;
+  const x = (blur - SOFT_FROM) / (SOFT_TO - SOFT_FROM);
+  return x * x * (3 - 2 * x);
+}
+
 /**
  * Draw one dust depth bucket ('rear': z < 0, 'front': z >= 0) from the already-evaluated
  * V3 scene pose buffer. Every mote belongs to strictly one bucket per frame.
@@ -361,6 +375,7 @@ export function drawDustBucketV3(
   pal: IndicatorV2Palette,
   sprites: SpritesV2 | null,
   bucket: 'rear' | 'front',
+  soft: SpritesV2 | null = null,
 ): void {
   const { dust, poses } = scene;
   const wantFront = bucket === 'front';
@@ -371,13 +386,25 @@ export function drawDustBucketV3(
     if ((pose.z >= 0) !== wantFront) continue;
     if (pose.alpha <= 0.002 || pose.r <= 0.05) continue;
 
-    ctx.globalAlpha = pose.alpha;
     const tint = dust[i].tint;
     const s = sprites?.[tint];
+    const sb = soft?.[tint];
     if (s && s.width > 0) {
       const d = pose.r * 2;
-      ctx.drawImage(s as CanvasImageSource, pose.x - pose.r, pose.y - pose.r, d, d);
+      const x = pose.x - pose.r;
+      const y = pose.y - pose.r;
+      // Focus cue: cross-fade the crisp sprite into the defocus sprite as blur rises (one stamp outside the band).
+      const t = sb && sb.width > 0 ? softMix(pose.blur) : 0;
+      if (t < 1) {
+        ctx.globalAlpha = pose.alpha * (1 - t);
+        ctx.drawImage(s as CanvasImageSource, x, y, d, d);
+      }
+      if (t > 0 && sb) {
+        ctx.globalAlpha = pose.alpha * t;
+        ctx.drawImage(sb as CanvasImageSource, x, y, d, d);
+      }
     } else {
+      ctx.globalAlpha = pose.alpha;
       ctx.fillStyle = rgbCss(pal[tint]);
       ctx.beginPath();
       ctx.arc(pose.x, pose.y, pose.r * 0.55, 0, Math.PI * 2);
@@ -398,41 +425,35 @@ export function drawFrameV3(
   scene: SceneV3,
   clock: IndicatorClock,
   p: IndicatorProps,
-  entry: PaletteEntryV2 | null,
+  entry: PaletteEntryV3 | PaletteEntryV2 | null,
   img: HTMLImageElement | null,
   morphWeights: StateWeights = clock.weights,
+  ringPhase?: number,
 ): void {
   const { layout: L, scale } = scene;
   const pal = entry?.palette ?? paletteV2FromColor(p.fallbackColor, p.highContrast);
   const sprites = entry?.sprites ?? null;
+  const soft = (entry as PaletteEntryV3 | null)?.soft ?? null;
   const corona = coronaAlpha(clock);
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.clearRect(0, 0, ctx.canvas.width / scale, ctx.canvas.height / scale);
 
-  evaluatePosesV3(scene.dust, scene.poses, L, clock, corona, morphWeights);
+  evaluatePosesV3(scene.dust, scene.poses, L, clock, corona, morphWeights, ringPhase);
 
-  // 1) Subtle avatar rim glow drawn UNDER the rear bucket so z = 0 swaps are exact.
-  const glowR = Math.min(L.pictureR * 1.28, Math.min(L.rx, L.ry) * 0.96);
-  const glowAlpha = (pal.mode === 'dark' ? 0.09 + 0.09 * clock.envSlow : 0.07 + 0.06 * clock.envSlow) * corona;
-  const glow = ctx.createRadialGradient(L.cx, L.cy, L.pictureR * 0.88, L.cx, L.cy, glowR);
-  glow.addColorStop(0, rgbCss(pal.primary, glowAlpha));
-  glow.addColorStop(1, rgbCss(pal.primary, 0));
-  ctx.fillStyle = glow;
-  ctx.beginPath();
-  ctx.arc(L.cx, L.cy, glowR, 0, Math.PI * 2);
-  ctx.fill();
+  // No rim glow: a lit band around the picture read as a flat halo on the picture's plane (and is decoration).
+  // Depth comes from the dust itself: rear arcs pass behind the opaque disc, front arcs pass over it.
 
-  // 2) Rear dust bucket (z < 0), drawn before the opaque avatar disc.
-  drawDustBucketV3(ctx, scene, pal, sprites, 'rear');
+  // 1) Rear dust bucket (z < 0), drawn before the opaque avatar disc.
+  drawDustBucketV3(ctx, scene, pal, sprites, 'rear', soft);
 
-  // 3) Opaque avatar disc: occludes rear dust completely.
+  // 2) Opaque avatar disc: occludes rear dust completely.
   drawAvatarDisc(ctx, L, pal, img, p.initials);
 
-  // 4) Front dust bucket (z >= 0), gliding over the outer avatar rim with face-safe caps.
-  drawDustBucketV3(ctx, scene, pal, sprites, 'front');
+  // 3) Front dust bucket (z >= 0): front arcs sweep beneath the face; crossing lanes pass over it with face-safe caps.
+  drawDustBucketV3(ctx, scene, pal, sprites, 'front', soft);
 
-  // 5) Calm amber approval beacon (when waiting on the person), strictly inside containment.
+  // 4) Calm amber approval beacon (when waiting on the person), strictly inside containment.
   if (clock.approvalWeight > 0.01) {
     const innerR = L.pictureR * 1.18;
     const outerR = Math.min(Math.min(L.rx, L.ry) * 0.92, L.pictureR * 1.72);

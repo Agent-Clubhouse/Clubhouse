@@ -24,6 +24,11 @@ import {
   routingLabel,
   type HelperRouting,
   type QuotaWindow,
+  antigravityAutoQuota,
+  isUntriedPool,
+  poolLabel,
+  poolQuota,
+  quotaPools,
 } from './helper-routing';
 
 const routing: HelperRouting = {
@@ -233,5 +238,61 @@ describe('quotaRefetchDelaySeconds', () => {
     expect(quotaRefetchDelaySeconds({ a: after(), b: after(60) })).toBe(60);
     expect(quotaRefetchDelaySeconds({ a: after(), b: {} })).toBeNull();
     expect(quotaRefetchDelaySeconds({})).toBeNull();
+  });
+});
+
+describe('quota pools (#5689)', () => {
+  const now = Date.parse('2027-01-15T08:00:00.000Z');
+  const reset = new Date(now + 3 * 86_400_000).toISOString();
+  const asOf = new Date(now).toISOString();
+  type Bucket = { group: string; bucket: string; window: string; usedPercent: number | null; resetsAt: string | null; limitReached?: boolean };
+  const weekly = (group: string, usedPercent: number, resetsAt: string | null = reset): Bucket => ({ group, bucket: 'Weekly limit', window: 'weekly', usedPercent, resetsAt });
+  const reading = (...buckets: Bucket[]) => ({ state: 'known' as const, source: 'cli_query' as const, asOf, buckets });
+
+  it('finds no pools in a reading without groups, or with only one', () => {
+    expect(quotaPools('claude-code', { state: 'known', source: 'cli_query', asOf, weekly: { usedPercent: 10, resetsAt: reset } }, now)).toEqual([]);
+    expect(quotaPools('antigravity-cli', reading(weekly('Models', 10)), now)).toEqual([]);
+    expect(quotaPools('antigravity-cli', { state: 'unknown', unknownReason: 'read_failed', source: 'cli_query', asOf: null }, now)).toEqual([]);
+  });
+
+  it('scopes each pool to its own windows, for any CLI whose reading has groups', () => {
+    for (const provider of ['antigravity-cli', 'future-cli']) {
+      const pools = quotaPools(provider, reading(weekly('A', 100), weekly('B', 30)), now);
+      expect(pools.map((p) => [p.id, p.quota.state, p.quota.weekly?.usedPercent])).toEqual([['A', 'near_limit', 100], ['B', 'known', 30]]);
+    }
+  });
+
+  it('reads a pool at 0% with no reset time as not used yet: unknown, not room', () => {
+    const buckets = [weekly('A', 40), weekly('B', 0, null)];
+    expect(isUntriedPool(buckets, 'B')).toBe(true);
+    expect(isUntriedPool(buckets, 'A')).toBe(false);
+    // Any use, a real reset time or a reached limit is a reading.
+    expect(isUntriedPool([weekly('B', 0)], 'B')).toBe(false);
+    expect(isUntriedPool([weekly('B', 1, null)], 'B')).toBe(false);
+    expect(isUntriedPool([{ ...weekly('B', 0, null), limitReached: true }], 'B')).toBe(false);
+    expect(isUntriedPool(buckets, 'missing')).toBe(false);
+    const pool = poolQuota('antigravity-cli', reading(...buckets), 'B', now);
+    expect(pool).toMatchObject({ id: 'B', untried: true, quota: { state: 'unknown', unknownReason: 'not_read' } });
+    expect(pool.quota).not.toHaveProperty('limitingWindow');
+  });
+
+  it('leaves a pool not used yet out of the CLI\'s overall reading while another pool has one', () => {
+    // A's only reading is its 5-hour window; B's untouched 0% weekly would otherwise read as weekly room.
+    const fiveHour: Bucket = { group: 'A', bucket: '5-hour limit', window: '5h', usedPercent: 40, resetsAt: new Date(now + 3_600_000).toISOString() };
+    const overall = antigravityAutoQuota('antigravity-cli', reading(fiveHour, weekly('B', 0, null)), now);
+    expect(overall).toMatchObject({ state: 'known', limitingWindow: 'fiveHour' });
+    expect(overall.weekly).toBeNull();
+    // With every pool untried, nothing is left out.
+    expect(antigravityAutoQuota('antigravity-cli', reading(weekly('A', 0, null), weekly('B', 0, null)), now).weekly?.usedPercent).toBe(0);
+  });
+
+  it('shows a pool name on one line', () => {
+    expect(poolLabel(' Claude and\nGPT   models ')).toBe('Claude and GPT models');
+    expect(poolLabel('x'.repeat(100))).toHaveLength(64);
+    // Bidi overrides and isolates can't reorder what's around the label, and C1 controls go too.
+    expect(poolLabel('Gemini\u202EsledoM')).toBe('Gemini sledoM');
+    expect(poolLabel('\u2066Pool\u2069 \u202AA\u202C\u2067\u2068\u202B\u202D')).toBe('Pool A');
+    expect(poolLabel('a\u0085b\u009Fc\u007Fd')).toBe('a b c d');
+    expect(poolLabel('Claude and GPT models')).toBe('Claude and GPT models');
   });
 });

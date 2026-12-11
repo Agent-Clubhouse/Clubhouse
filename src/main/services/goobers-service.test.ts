@@ -966,15 +966,31 @@ describe('GoobersService — address-watch race, M21', () => {
   }
 
   /** The watcher callback doesn't return the async chain it starts
-   *  (onAddressFileChanged -> refreshConnectionOnce -> probeLiveness), so poll
-   *  for the outcome instead of racing a single fixed flush(). */
-  async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (predicate()) return;
-      await new Promise((resolve) => setTimeout(resolve, 20));
+   *  (onAddressFileChanged -> refreshConnectionOnce -> probeLiveness), so the
+   *  tests wait for the outcome instead of racing a single fixed flush().
+   *  `closeAddressWatcher()` calls the watcher's `close()` and, in the same
+   *  synchronous block, nulls `addressWatcher`; `onAddressFileChanged` then
+   *  starts polling before any awaiting continuation can run. Arm the one-shot
+   *  immediately before the positive trigger so it resolves on that close. */
+  function armWatcherClosed(close: ReturnType<typeof vi.fn>): Promise<void> {
+    return new Promise<void>((resolve) => {
+      close.mockImplementationOnce(() => resolve());
+    });
+  }
+
+  /** Await the armed close with a real rejection-only deadline (this file only
+   *  fakes setInterval/clearInterval, so setTimeout stays real); the deadline
+   *  timer is cleared on every exit. */
+  async function awaitWatcherClosed(closed: Promise<void>, timeoutMs = 2000): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`awaitWatcherClosed: watcher not closed within ${timeoutMs}ms`)), timeoutMs);
+    });
+    try {
+      await Promise.race([closed, deadline]);
+    } finally {
+      clearTimeout(timer);
     }
-    if (!predicate()) throw new Error(`waitUntil: condition not met within ${timeoutMs}ms`);
   }
 
   it.each([
@@ -1046,8 +1062,9 @@ describe('GoobersService — address-watch race, M21', () => {
     // this would leave the watcher installed (its one event already spent)
     // and nothing polling — permanently stuck.
     vi.mocked(probeLiveness).mockResolvedValueOnce(startingSnapshot());
+    const closed = armWatcherClosed(close);
     fireWatcher('rename', 'api.address');
-    await waitUntil(() => !service.isWatchingAddressFileForTests);
+    await awaitWatcherClosed(closed);
 
     expect(service.isWatchingAddressFileForTests).toBe(false);
     expect(close).toHaveBeenCalledOnce();
@@ -1089,9 +1106,11 @@ describe('GoobersService — address-watch race, M21', () => {
 
       vi.mocked(probeLiveness).mockResolvedValueOnce(startingSnapshot());
       fs.writeFileSync(path.join(tmpRoot, 'scheduler', 'api.address'), '127.0.0.1:8080\n');
+      const closed = armWatcherClosed(close);
       vi.advanceTimersToNextTimer();
-      await waitUntil(() => !service.isWatchingAddressFileForTests);
+      await awaitWatcherClosed(closed);
 
+      expect(service.isWatchingAddressFileForTests).toBe(false);
       expect(close).toHaveBeenCalledOnce();
       expect(service.isPollingForTests).toBe(true);
     } finally {

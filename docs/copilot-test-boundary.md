@@ -6,7 +6,7 @@ The former `driver.test.ts` real-runtime describe and all of its assertions are 
 
 ## Protocol-v4 migration coverage (#3685)
 
-The application embeds exact-pinned `@microsoft/copilot-sdk` 2.0.4 (2.0.0 when this section was written) and attaches explicitly over TCP to the installed CLI; the supported paired CLI is 1.0.113. A devDependency alias, `copilot-sdk-v3-fixture` (exact `@github/copilot-sdk` 1.0.29), is used only in replay tests to reproduce the original old-SDK/protocol-4 error. Neither that alias, the optional runtime packages nor FFI can enter production chunks or the packaged node_modules tree: the static production check and Forge afterCopy enforce those exclusions.
+The application embeds exact-pinned `@microsoft/copilot-sdk` 2.0.7 (2.0.0 when this section was written) and attaches explicitly over TCP to the installed CLI; the oldest supported CLI is 1.0.113. A devDependency alias, `copilot-sdk-v3-fixture` (exact `@github/copilot-sdk` 1.0.29), is used only in replay tests to reproduce the original old-SDK/protocol-4 error. Neither that alias, the optional runtime packages nor FFI can enter production chunks or the packaged node_modules tree: the static production check and Forge afterCopy enforce those exclusions.
 
 `handshake` exercises v4 success with no session or prompt. `protocol-v4` makes the real old SDK reject `3-3` versus `4`; `protocol-v3` makes v2 reject `4-4` versus `3`. Replay covers failed probes and an executable changing from v4 at probe to v3 at start, verifies no child remains, and checks zero inherited credentials. Chat-spawn tests also prepopulate the actual probe cache and verify protocol-specific CLI fallback plus restored prepared config. The synthetic protocol-99 fixture remains.
 
@@ -26,6 +26,8 @@ Run only within a clean allowlisted environment and an OS-enforced loopback-only
 The installed-CLI rejection's recovery copy directs the user to update the installed CLI to 1.0.113 or a newer protocol-4 release; existing sessions/configuration remain intact. 1.0.113 is the first verified supported v4 CLI here; 1.0.112 is verified v3. `minVersion: 1.0.113` is a hard chat-selection floor, while `testedMax` is advisory. Protocol validation happens first, so this installed CLI falls back on its protocol mismatch before the semantic version floor is evaluated.
 
 Both observations used temporary home/config/cache/state/temp directories and an allowlisted environment; `sandbox-exec` denied outbound network except loopback and denied access to real Copilot/Codex/GitHub credential directories and macOS keychains. Neither run created a session or sent a prompt. The installed CLI was not upgraded or changed. Real-login and feature QA below remains outstanding.
+
+**Observed 2026-12-10 on macOS arm64, SDK 2.0.7:** the public `@github/copilot` package at 1.0.113 and at 1.0.120, each installed into a temporary folder (not the SDK platform runtime and not the user's own install). Both negotiated protocol 4, reported their own version and a missing login. Same boundary as above: temporary home, allowlisted environment, outbound network denied except loopback, no session and no prompt. This moves the tested maximum to 1.0.120 as protocol evidence only.
 
 ## Behavior mapping
 
@@ -101,4 +103,4 @@ Each former `driver.test.ts` real-runtime test keeps the same name in `driver.ru
 
 Standard main-project setup clears inherited `CLUBHOUSE_RECORD_COPILOT_SDK`, `CLUBHOUSE_CHECK_COPILOT_SDK_CHUNK`, `CLUBHOUSE_FAKE_MODEL_SMOKE`, `CLUBHOUSE_CHAT_HANDSHAKE_SMOKE`, and `CLUBHOUSE_LIVE_DRIVER_SMOKE` flags before loading tests. These suites remain available through `vitest.live-qa.config.ts`, with their original flags and assertions. They need their own explicit authorization and appropriate credential/network boundary. The scheduled chat-handshake workflow is separately configured real CLI QA; it is not a standard test or an egress sandbox.
 
-The PR `copilot-sdk-chunk` job runs `--static-only`: it still builds and checks the SDK chunk size, assets, and modules, but does not launch the bundled runtime. The existing runtime handshake remains available in `check-copilot-sdk-chunk.mjs` without that flag for separately authorized, isolated QA. The static job cannot prove that the bundled SDK opens a real runtime under Node or Electron.
+The PR `copilot-sdk-chunk` job runs `--static-only`: it checks the SDK chunk size, assets, and modules of the main bundle `Build app` made (building its own only if a build leg failed), but does not launch the bundled runtime. The existing runtime handshake remains available in `check-copilot-sdk-chunk.mjs` without that flag for separately authorized, isolated QA. The static job cannot prove that the bundled SDK opens a real runtime under Node or Electron.

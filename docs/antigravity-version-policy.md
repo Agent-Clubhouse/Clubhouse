@@ -1,6 +1,6 @@
 # Antigravity CLI version policy and diagnostics
 
-Issue #3800, epic #3785. Evidence read 2026-11-23 from the public changelog at https://antigravity.google/docs/changelog/ (CLI stream, newest entry v1.5.13, 2026-11-19). Each quote below is verbatim from that page. Nothing here was checked against a running `agy`.
+Issue #3800, epic #3785. Evidence read 2026-11-23 from the public changelog at https://antigravity.google/docs/changelog/ (CLI stream, newest entry v1.5.13, 2026-11-19). Each quote below is verbatim from that page. None of those entries was checked against a running `agy`; the one run since is under [`initialize` on agy 1.5.28](#initialize-on-agy-1528).
 
 Source files kept outside the repository (not committed, 1.5 MB changelog page): the fetched pages and their extracted text, with SHA-256 digests recorded with the report that introduced this file.
 
@@ -30,10 +30,33 @@ Also relevant, not floors:
 ## Decisions made here
 
 - ACP floor: **1.5.10** (`minVersion` for `antigravity_acp`). #3800 proposed 1.5.8. 1.5.8 has the last feature Clubhouse reads (context usage), but the 1.5.10 fixes are about a turn that waits on a request the client never sees and about stop not stopping, which break lifecycle guarantees rather than lose a display. One line to change if the maintainer prefers 1.5.8.
-- Tested max: **unset.** `testedMax` means "newest version this driver was tested with", and nothing has run against a real `agy` yet. A newer version therefore gets no note, as for an unknown version. Set it when #3802 runs.
+- Tested max: **unset.** `testedMax` means "newest version this driver was tested with", and no session or turn has run against a real `agy` yet (an `initialize` alone doesn't count). A newer version therefore gets no note, as for an unknown version. Set it when #3802 runs.
 - Terminal floor: **none.** The policy has no terminal mechanism, and no changelog entry shows a terminal feature Clubhouse needs missing before some version. Related facts for when hooks land (#3795): 1.5.8 "Fixed hook commands on Windows that contain double quotes... failing and being silently skipped", which for a status hook means lost status, not a missed block, because Clubhouse's hooks always allow.
 - `AGY_CLI_DISABLE_AUTO_UPDATE` is documented at https://antigravity.google/docs/cli/troubleshooting/. Clubhouse does not set it.
 - `--disable-telemetry` is not passed. It is the person's Antigravity setting.
+
+## `initialize` on agy 1.5.28
+
+Run 2026-12-10 on macOS (#5477): the ACP driver's probe with Antigravity's launch spec, then one raw `initialize`, against an unmodified copy of `agy` 1.5.28. It ran with an empty home folder, no environment from the person, no keychain and no network beyond this machine. No `authenticate`, session or prompt was sent.
+
+| Field | Answer |
+|---|---|
+| `protocolVersion` | 1 |
+| `agentInfo` | `Antigravity ACP Server` 1.5.28 |
+| `loadSession` | true |
+| `sessionCapabilities` | `resume`, `load`, `list`, `close`, `fork`, `additionalDirectories` |
+| `promptCapabilities` | `image`, `audio`, `embeddedContext` |
+| `mcpCapabilities` | `http` |
+| `auth` | `logout` |
+| `_meta.antigravity` | `tier`, `systemPrompt.append`, `autoReview` |
+| `authMethods` | `oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform` |
+
+Clubhouse reads none of the `_meta.antigravity` fields. This shows that the handshake works. It shows nothing about sessions, permissions or turns.
+
+The changelog bundled with the CLI (`agy changelog`, which gives no dates; the public page stopped at 1.5.16 when read the same day) has two entries that bear on the driver:
+
+- 1.5.26: "Added HTTP MCP server support (`mcpCapabilities.http`) in `agy acp`'s default single-process mode (previously available only with `--process-per-session`), isolating same-named servers with different URLs or headers per session and keeping explicit `Authorization` headers separate from the shared OAuth token store." The driver still passes the Clubhouse bridge over stdio and no HTTP servers.
+- 1.5.27: "Added multimodal audio, video, and PDF prompt support in `agy acp`, advertising `promptCapabilities.audio` in `initialize`, ..." Clubhouse sends none of these.
 
 ## Diagnostics (#3800): what is done and what stays open
 

@@ -119,8 +119,6 @@ export function parseCodexSlashCommand(content: ContentBlock[]): CodexSlashComma
   return { name: 'review', target: { type: 'custom', instructions: arg } };
 }
 
-/** How long close() waits for the process to exit before giving up. */
-const CLOSE_TIMEOUT_MS = 5_000;
 /** Handshake timeout for probe(). */
 const PROBE_TIMEOUT_MS = 15_000;
 
@@ -256,7 +254,10 @@ class CodexChatSession implements ChatDriverSession {
   readonly capabilities = CODEX_CHAT_CAPABILITIES;
   private readonly queue = new AsyncQueue<ChatEventDraft>();
   // Read lazily: `log` is assigned in the constructor, after field initializers run.
-  private readonly mapper = new CodexChatEventMapper((kind, name) => this.log?.('debug', `[codex-chat] no chat mapping for ${kind} ${name}`, { kind, name }));
+  private readonly mapper = new CodexChatEventMapper(
+    (kind, name) => this.log?.('debug', `[codex-chat] no chat mapping for ${kind} ${name}`, { kind, name }),
+    (info) => this.log?.('debug', '[codex-chat] Moderated answer', { ...info }),
+  );
   private readonly client: CodexAppServerClient;
   private threadId: string | undefined;
   /** Events that arrive before session_started is emitted. */
@@ -317,8 +318,15 @@ class CodexChatSession implements ChatDriverSession {
           this.emit({ type: 'protocol_unknown', data: { driver: 'codex_app_server', kind: 'request', name: request.method } });
           return;
         }
+        const reqTurnId = fromSubagent ? undefined : turnIdOf(request.params);
         for (const event of events) {
-          this.emit(fromSubagent ? tagSubagent(event, threadId) ?? event : event);
+          if (fromSubagent) {
+            this.emit(tagSubagent(event, threadId) ?? event);
+          } else if (reqTurnId && (event.type === 'permission_request' || event.type === 'question')) {
+            this.emit({ ...event, turnId: reqTurnId });
+          } else {
+            this.emit(event);
+          }
         }
       },
       onUnrecognizedMessage: (message) => this.mapper.mapUnrecognized(message).forEach((e) => this.emit(e)),
@@ -721,7 +729,8 @@ class CodexChatSession implements ChatDriverSession {
       if (!this.client.alive) return;
       this.closing = true;
       this.client.kill();
-      await Promise.race([this.exited, new Promise((resolve) => setTimeout(resolve, CLOSE_TIMEOUT_MS))]);
+      // Bounded: a process that survives even the forced kill never reports an exit.
+      await Promise.race([this.exited, this.client.stopped()]);
     } finally {
       this.logRedactor.endRun();
     }
@@ -740,7 +749,17 @@ class CodexChatSession implements ChatDriverSession {
     const events = this.mapper.mapNotification(notification);
     // Account-level notifications have no thread and always apply.
     if (!this.threadId || threadId === undefined || threadId === this.threadId) {
-      events.forEach((e) => this.emit(e));
+      const mainTurnId = (notification.method === 'turn/started' || notification.method === 'turn/completed')
+        && typeof notification.params.turn.id === 'string' && notification.params.turn.id.length > 0
+        ? notification.params.turn.id
+        : undefined;
+      for (const e of events) {
+        if (mainTurnId && (e.type === 'turn_started' || e.type === 'turn_ended')) {
+          this.emit({ ...e, turnId: mainTurnId });
+        } else {
+          this.emit(e);
+        }
+      }
       return;
     }
     // Subagent threads stream on the same connection. Their messages and tool
@@ -834,6 +853,11 @@ function classifyCodexRpcNonAdmission(err: RpcError, attemptId: string | undefin
 function threadOf(params: unknown): string | undefined {
   const threadId = (params as { threadId?: unknown } | undefined)?.threadId;
   return typeof threadId === 'string' ? threadId : undefined;
+}
+
+function turnIdOf(params: unknown): string | undefined {
+  const turnId = (params as { turnId?: unknown } | undefined)?.turnId;
+  return typeof turnId === 'string' && turnId.length > 0 ? turnId : undefined;
 }
 
 /** The event attributed to a subagent, or null when it has no place in the parent chat. */

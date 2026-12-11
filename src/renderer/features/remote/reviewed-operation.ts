@@ -7,6 +7,7 @@ export interface ReviewedReceipt { state: 'pending' | 'settled'; applied: boolea
 
 /** `posted` says whether the host may already have acted, so the caller can word the failure. */
 export class ReviewedOperationError extends Error {
+  readonly telemetryName = 'ReviewedOperationError';
   constructor(readonly posted: boolean, readonly admission?: ReviewedAdmission, readonly code?: string) { super(posted ? 'outcome_unconfirmed' : 'not_admitted'); }
 }
 /** The host's coded refusal inside an IPC error message, or undefined. Nothing else from the message is kept. */

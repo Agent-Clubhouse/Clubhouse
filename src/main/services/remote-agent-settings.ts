@@ -4,6 +4,7 @@ import { REMOTE_SETTINGS_MAX_BYTES } from '../../shared/remote-agent-settings';
 import { accessLabel, startableAccess } from '../../shared/agent-access';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { resolveAgentConfigTarget, readResolvedAgentConfig, type AgentConfigTarget } from './agent-config-reader';
+import { AgentConfigTargetNotFoundError } from './agent-config-target-error';
 import { captureDisplayProvider, type DisplayProviderSnapshot } from './display-provider';
 import { readAgentAccessForDisplay } from './free-agent-settings';
 import { readRuntimeModeForDisplay } from './chat-runtime-settings';
@@ -40,7 +41,7 @@ export async function readRemoteAgentSettings(agentId: string, authorized: () =>
     try { target = options.admittedTarget ?? await resolveAgentConfigTarget(agentId, undefined, { strict: true }); }
     catch (error) { // telemetry-exempt: distinguish a missing target from a bounded read error without exposing host details.
       if (!authorized()) return refused();
-      return error instanceof Error && error.message === 'No registered agent matches that reference.'
+      return error instanceof AgentConfigTargetNotFoundError
         ? { status: 404, body: { error: 'agent_not_found' } }
         : { status: 500, body: { error: 'settings_read_failed' } };
     }

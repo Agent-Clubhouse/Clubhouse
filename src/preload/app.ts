@@ -79,6 +79,8 @@ export const app = {
     ipcRenderer.invoke(IPC.APP.GET_VERSION),
   isPreviewEligible: (): Promise<boolean> =>
     ipcRenderer.invoke(IPC.APP.IS_PREVIEW_ELIGIBLE),
+  takeRendererRecoveryNotice: (): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.APP.TAKE_RENDERER_RECOVERY_NOTICE),
   takeRemovedProfilesNotice: (): Promise<{ profiles: Array<{ name: string; variables: Record<string, string[]> }> } | null> =>
     ipcRenderer.invoke(IPC.APP.TAKE_REMOVED_PROFILES_NOTICE),
   getArchInfo: (): Promise<{ arch: string; platform: string; rosetta: boolean }> =>
@@ -198,22 +200,6 @@ export const app = {
     }>;
   }) =>
     ipcRenderer.invoke(IPC.APP.SAVE_SOUND_SETTINGS, settings),
-  listSoundPacks: (): Promise<Array<{
-    id: string;
-    name: string;
-    description?: string;
-    author?: string;
-    sounds: Record<string, string>;
-    source: 'user' | 'plugin';
-    pluginId?: string;
-  }>> =>
-    ipcRenderer.invoke(IPC.APP.LIST_SOUND_PACKS),
-  importSoundPack: () =>
-    ipcRenderer.invoke(IPC.APP.IMPORT_SOUND_PACK),
-  deleteSoundPack: (packId: string) =>
-    ipcRenderer.invoke(IPC.APP.DELETE_SOUND_PACK, packId),
-  getSoundData: (packId: string, event: string): Promise<string | null> =>
-    ipcRenderer.invoke(IPC.APP.GET_SOUND_DATA, packId, event),
   onUpdateStatusChanged: (callback: (status: {
     state: string;
     availableVersion: string | null;

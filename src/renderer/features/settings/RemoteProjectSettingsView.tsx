@@ -128,6 +128,9 @@ function RemoteProjectGeneralView({
   const [icon, setIcon] = useState<string | null | undefined>();
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
   const [pendingCommand, setPendingCommand] = useState<{ operation: ProjectManagementOperation; input: Record<string, unknown> } | null>(null);
+  // An earlier send has no confirmed result: hold new sends until a host read settles it.
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const sentRef = useRef<{ operation: ProjectManagementOperation; input: Record<string, unknown> } | null>(null);
   const [savedComputer, setSavedComputer] = useState<string | null>(null);
   const [showResetKeepOpen, setShowResetKeepOpen] = useState(false);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
@@ -140,6 +143,12 @@ function RemoteProjectGeneralView({
     setOrchestrator(project.orchestrator || '');
     setIcon(undefined);
   };
+
+  // The hold belongs to one project on one computer; a refresh of the same project keeps it.
+  useEffect(() => {
+    setUnconfirmed(false);
+    sentRef.current = null;
+  }, [machine, rawProjectId]);
 
   useEffect(() => {
     const epoch = ++epochRef.current;
@@ -160,6 +169,8 @@ function RemoteProjectGeneralView({
         if (!current || epochRef.current !== epoch) return;
         setResult(value);
         setLoaded(value.status === 'completed');
+        // A host answer to this read settles the earlier unconfirmed request; a failed read keeps the hold.
+        if (value.status === 'completed' || value.status === 'refused') setUnconfirmed(false);
         setOrchestrators(value.orchestrators ?? []);
         if (value.project) {
           syncFromProject(value.project);
@@ -177,20 +188,32 @@ function RemoteProjectGeneralView({
   }, [machine, rawProjectId, hostName, connected, refresh]);
 
   const pending = pendingCommand !== null;
-  const locked = !connected || busy || pending;
+  const locked = !connected || busy || pending || unconfirmed;
+
+  const build = (id: string) => ({
+    operation: 'update' as ProjectManagementOperation,
+    input: {
+      operationId: id,
+      projectId: rawProjectId,
+      ...(name !== (settings?.displayName || settings?.name || '') && { displayName: name }),
+      ...(color !== (settings?.color || 'indigo') && { color }),
+      ...(orchestrator !== (settings?.orchestrator || '') && { orchestrator: orchestrator || null }),
+      ...(icon !== undefined && icon !== settings?.icon && !(icon === null && !settings?.icon) && { icon }),
+    },
+  });
 
   const save = async (retry = false) => {
-    const command = retry && pendingCommand ? pendingCommand : {
-      operation: 'update' as ProjectManagementOperation,
-      input: {
-        operationId,
-        projectId: rawProjectId,
-        ...(name !== (settings?.displayName || settings?.name || '') && { displayName: name }),
-        ...(color !== (settings?.color || 'indigo') && { color }),
-        ...(orchestrator !== (settings?.orchestrator || '') && { orchestrator: orchestrator || null }),
-        ...(icon !== undefined && icon !== settings?.icon && !(icon === null && !settings?.icon) && { icon }),
-      },
-    };
+    if (unconfirmed) return;
+    // A retry after approval resends the stored request unchanged.
+    let command = retry && pendingCommand ? pendingCommand : build(operationId);
+    // One id names one request: never send different input under an id that was already sent.
+    const sent = sentRef.current;
+    if (!(retry && pendingCommand) && sent?.input.operationId === operationId && JSON.stringify(sent.input) !== JSON.stringify(command.input)) {
+      const fresh = crypto.randomUUID();
+      setOperationId(fresh);
+      command = build(fresh);
+    }
+    sentRef.current = command;
     const epoch = epochRef.current;
     setSavedComputer(null);
     setBusy(true);
@@ -214,13 +237,17 @@ function RemoteProjectGeneralView({
           setSettings(null);
           setRefresh((v) => v + 1);
         }
-      } else if (value.status === 'refused') {
+      } else if (value.status === 'indeterminate') {
+        setUnconfirmed(true);
+      } else {
         setOperationId(crypto.randomUUID());
       }
     } catch {
       if (epochRef.current !== epoch) return;
       setPendingCommand(null);
-      setResult({ status: 'indeterminate', computer: hostName, message: `No confirmed result from ${hostName}. Refresh its projects before retrying.` });
+      // telemetry-exempt: the catch cannot tell whether the host applied the request; the page holds new sends until a host read checks.
+      setUnconfirmed(true);
+      setResult({ status: 'indeterminate', computer: hostName, message: `No confirmed result from ${hostName}. Check its projects before sending again.` });
     } finally {
       if (epochRef.current === epoch) setBusy(false);
     }
@@ -235,7 +262,7 @@ function RemoteProjectGeneralView({
             {settings && <div className="text-[12.5px] text-ctp-overlay1 mt-[3px] font-mono break-all">{settings.path}</div>}
           </div>
           <div className="flex-shrink-0 flex items-center gap-1.5">
-            <Button kind="ghost" disabled={!connected || busy} onClick={() => setRefresh((v) => v + 1)}>Refresh</Button>
+            <Button kind="ghost" disabled={!connected || busy} onClick={() => setRefresh((v) => v + 1)}>{unconfirmed ? `Check ${hostName}` : 'Refresh'}</Button>
             {loaded && (
               <Button disabled={pending ? (!connected || busy) : locked} onClick={() => void save(pending)}>
                 {pending ? 'Retry after approval' : 'Save settings'}

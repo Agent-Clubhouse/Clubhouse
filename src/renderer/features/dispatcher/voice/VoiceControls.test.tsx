@@ -389,9 +389,9 @@ describe('the window\'s voice call', () => {
     await talk();
     expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder[0]);
     fireEvent.click(screen.getByTestId('voice-call-hang-up'));
-    prepare.mockResolvedValueOnce({ ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' });
+    prepare.mockResolvedValueOnce({ ok: false, code: 'off', message: 'Voice is turned off in Dispatcher settings.' });
     fireEvent.click(screen.getByTestId('voice-call-button'));
-    expect(await screen.findByTestId('voice-call-ended-message')).toHaveTextContent('Voice is turned off in Experimental settings.');
+    expect(await screen.findByTestId('voice-call-ended-message')).toHaveTextContent('Voice is turned off in Dispatcher settings.');
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(startSession).toHaveBeenCalledTimes(1);
   });

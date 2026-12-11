@@ -1,5 +1,5 @@
 import { FilePreviewHost } from './components/FilePreviewHost';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TitleBar } from './components/TitleBar';
 import { RailSection } from './components/RailSection';
 import { ProjectPanelLayout } from './components/ProjectPanelLayout';
@@ -95,6 +95,11 @@ export function App() {
       } else {
         cleanupInit = cleanup;
       }
+    }).catch((err: unknown) => {
+      rendererLog('core:startup', 'error', 'Start-up did not finish', {
+        meta: { errorType: err instanceof Error ? err.name : typeof err },
+      });
+      useToastStore.getState().addToast('Clubhouse didn’t finish starting. Restart it to try again.', 'error');
     });
     const cleanupBridge = initAppEventBridge();
     return () => {
@@ -108,8 +113,10 @@ export function App() {
 
   // ── Reactive effects (depend on state already subscribed for routing) ───
 
-  // Load durable agents for all projects, so every project's agents are known up front
-  useEffect(() => {
+  // Load durable agents for all projects, so every project's agents are known up front.
+  // A layout effect, so a project is marked loading before it is first painted and
+  // never reads as having no agents (#4460).
+  useLayoutEffect(() => {
     const loadDurableAgents = useAgentStore.getState().loadDurableAgents;
     for (const p of projects) {
       loadDurableAgents(p.id, p.path).catch((err) => {

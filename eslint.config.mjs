@@ -67,7 +67,6 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/hub/CrossProjectAgentPicker.tsx',
   'src/renderer/plugins/builtin/hub/HubPane.tsx',
   'src/renderer/plugins/builtin/hub/main.ts',
-  'src/renderer/plugins/builtin/review/host.ts',
   'src/renderer/plugins/builtin/sessions/main.ts',
   'src/renderer/plugins/builtin/terminal/TerminalCanvasWidget.tsx',
 ]);
@@ -214,6 +213,20 @@ export default tseslint.config(
     rules: { 'clubhouse-annex/ws-handler-safe-send': 'error' },
   },
   {
+    // The Annex client's requests go through its transport module, annex-request.ts (#4406).
+    // A named import of request/get from http(s) is caught by the client's TLS source check.
+    files: ['src/main/services/annex-client*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-properties': ['error',
+        { object: 'https', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'https', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'http', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'http', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+      ],
+    },
+  },
+  {
     files: [
       '**/*.test.ts',
       '**/*.test.tsx',
@@ -294,7 +307,7 @@ export default tseslint.config(
       'src/renderer/features/plugins/**/*.{ts,tsx}',
       'src/renderer/features/popout/**/*.{ts,tsx}',
       'src/renderer/features/projects/**/*.{ts,tsx}',
-      'src/renderer/features/agents/chat/rich/**/*.{ts,tsx}',
+      'src/renderer/features/agents/chat/**/*.{ts,tsx}',
       'src/renderer/features/agents/helpers/**/*.{ts,tsx}',
       'src/renderer/features/agents/pane/**/*.{ts,tsx}',
       'src/renderer/features/agents/review/**/*.{ts,tsx}',
@@ -303,6 +316,7 @@ export default tseslint.config(
       'src/main/services/canvas-layout/**/*.ts',
       'src/main/services/framebriar/**/*.ts',
       'src/main/services/group-project-notice-ledger/**/*.ts',
+      'src/main/services/helper-ownership/**/*.ts',
       'src/main/services/scribe/**/*.ts',
     ],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
@@ -310,21 +324,16 @@ export default tseslint.config(
     rules: { 'clubhouse-telemetry/catch-must-report': 'error' },
   },
   {
-    // A failed persistent write must be logged, reported or rethrown (#4524
-    // Part A step 5), separately from the telemetry rule above. Staged: warn,
-    // and only on the two files with the first known cases.
-    files: ['src/main/services/auto-update-service.ts', 'src/main/services/plugin-storage.ts'],
-    plugins: { 'clubhouse-state': clubhouseStatePlugin },
-    rules: { 'clubhouse-state/state-write-catch': 'warn' },
-  },
-  {
-    // Clean Dispatcher files with verified direct filesystem-write catches
-    // (#4524 Part A step 5), enforced separately from catch-must-report.
+    // Clean files with verified direct filesystem-write catches (#4524 Part A
+    // step 5): a failed persistent write must be logged, reported or
+    // rethrown, enforced separately from catch-must-report.
     files: [
+      'src/main/services/auto-update-service.ts',
       'src/main/services/dispatcher/dispatcher-instruction-cleanup.ts',
       'src/main/services/dispatcher/dispatcher-memory-migration.ts',
       'src/main/services/dispatcher/dispatcher-memory.ts',
       'src/main/services/dispatcher/dispatcher-news.ts',
+      'src/main/services/plugin-storage.ts',
     ],
     plugins: { 'clubhouse-state': clubhouseStatePlugin },
     rules: { 'clubhouse-state/state-write-catch': 'error' },

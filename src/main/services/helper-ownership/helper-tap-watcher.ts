@@ -10,6 +10,11 @@
  * - finished a turn FINISHED_TAP_MS ago and has no hand_off and isn't disposed;
  * - fell asleep with uncommitted or unpushed work (checked when it sleeps).
  *
+ * One more message goes at once, not after a wait: a helper that Smart
+ * routing moved to another CLI when it woke, and that starts waiting on a
+ * prompt within REROUTE_PROMPT_WINDOW_MS of that wake, is named to its owner
+ * with both CLIs, once per wake (#5235).
+ *
  * A tap is one message naming the helper, what it waits on, and the owner's
  * options. While the state lasts, taps repeat after TAP_BACKOFF_MS (5, 15,
  * 45 min), then every TAP_REPEAT_MS; a change of state starts over. Taps for
@@ -32,6 +37,10 @@ import { knownAgent } from '../app-event-sources';
 import { appLog } from '../log-service';
 import { deliverToOwner, resolveHelperOwner, type HelperOwner, type OwnerDelivery } from './owner-delivery';
 import { listPending, listRoutedQuestions } from './owner-inbox';
+import {
+  REROUTE_PROMPT_WINDOW_MS, endRerouteOnSleep, forgetRerouteOnWake, markRerouteAwake, rerouteOnWake,
+} from './reroute-wake-notes';
+import { providerDescriptor } from '../../../shared/providers/descriptors';
 
 const MIN = 60_000;
 
@@ -168,6 +177,7 @@ function enter(helperId: string, state: WatchState): void {
     case 'asleep': schedule(watch, now); break;
     case 'idle': break;
   }
+  if (state === 'waiting_permission' || state === 'waiting_owner') void tellRerouteWait(helperId, state);
 }
 
 function forget(helperId: string): void {
@@ -261,6 +271,54 @@ export async function evaluate(helperId: string): Promise<void> {
   }
 }
 
+// ── Rerouted on wake (#5235) ───────────────────────────────────────────────
+
+function cliName(provider: string): string {
+  return providerDescriptor(provider)?.cliLabel ?? provider;
+}
+
+/**
+ * A helper that Smart routing moved to another CLI when it woke now waits on
+ * a prompt: tell its owner at once, with both CLIs, so it can move the work
+ * back or take over. Once per wake: the note is used up by the first message.
+ */
+async function tellRerouteWait(helperId: string, state: 'waiting_permission' | 'waiting_owner'): Promise<void> {
+  const note = rerouteOnWake(helperId);
+  if (!note) return;
+  const since = deps.now() - note.at;
+  if (since > REROUTE_PROMPT_WINDOW_MS) { forgetRerouteOnWake(helperId); return; }
+  try {
+    const helper = await deps.readHelper(helperId);
+    // Only while that reroute is still its latest routing, on the CLI it moved to.
+    if (rerouteOnWake(helperId) !== note) return;
+    if (!helper || isDisposedAgent(helper) || !helper.parentAgentId) return;
+    if (helper.routing?.reason !== 'rerouted_on_wake' || helper.routing.decidedAt !== note.decidedAt || helper.orchestrator !== note.to) {
+      forgetRerouteOnWake(helperId);
+      return;
+    }
+    const owner = await deps.resolveOwner(helperId);
+    if (!owner || rerouteOnWake(helperId) !== note) return;
+    forgetRerouteOnWake(helperId);
+    const name = helper.name;
+    const from = cliName(note.from);
+    const to = cliName(note.to);
+    const waitsOn = state === 'waiting_permission'
+      ? `is waiting on a permission prompt, ${minutes(since)} after it woke. Only a person can answer it: it is in ${name}'s chat and the Helpers row.`
+      : `is waiting for an answer, ${minutes(since)} after it woke. If it is your question, answer it with answer_helper_question; otherwise only a person can.`;
+    const text = `[Clubhouse] Your helper ${name} (${helper.id}) ${waitsOn} `
+      + `When it woke, Smart routing moved it from ${from} to ${to}, and ${to} may ask for things ${from} allowed. `
+      + `To keep the work moving, tell the person, take over the task yourself, or start a new helper on ${from} (start_helper with provider "${note.from}") `
+      + 'and dispose of this one once its work is safe.';
+    const delivery = await deps.deliver(owner.ownerId, text, { id: helper.id, name });
+    appLog('core:orchestration', 'info', 'Rerouted helper waiting after wake', {
+      meta: { helperId, ownerId: owner.ownerId, state, fromProvider: note.from, toProvider: note.to, sinceMs: since, delivery },
+    });
+  } catch (err) {
+    // telemetry-exempt: logged; the regular shoulder tap for the wait still follows
+    appLog('core:orchestration', 'warn', 'Rerouted helper wait notice failed', { meta: { helperId, error: errorText(err) } });
+  }
+}
+
 // ── Events ──────────────────────────────────────────────────────────────────
 
 function oneLine(text: string): string {
@@ -271,7 +329,9 @@ function oneLine(text: string): string {
 export function handleAppEvent(event: AppEvent): void {
   if (!('agentId' in event) || typeof event.agentId !== 'string') return;
   const id = event.agentId;
-  if (event.type === 'agent.deleted') { forget(id); return; }
+  if (event.type === 'agent.deleted') { forget(id); forgetRerouteOnWake(id); return; }
+  if (event.type === 'agent.awake') markRerouteAwake(id);
+  if (event.type === 'agent.asleep') endRerouteOnSleep(id);
   if (!deps.isWatchedHelper(id)) return;
   switch (event.type) {
     case 'turn.started': enter(id, 'working'); break;

@@ -30,13 +30,14 @@ Code: `src/main/services/annex-voice-broker.ts` (host service),
   member), gated by the host switch below. There is no per-device voice
   grant. Beyond that, the caller's authority is exactly its existing
   grants on the host.
-  **Voice never approves anything.** When the Dispatcher asks a person
-  something, the caller is told (`voice.attention`), and a person taps the
-  normal card through the existing remote-approval path, under the host's
-  rules.
-- Host settings: the experimental voice flag, and **"Allow calls from
-  paired devices"** (`voiceRemoteCalls`, off by default, shown under voice
-  in Experimental settings). If either is off, starts are refused with
+  **Voice never approves anything.** When anything waits on the person, the
+  caller is told (`voice.attention`), and a person taps the normal card
+  through the existing remote-approval path, under the host's rules. A
+  spoken yes is never taken on a paired-device call.
+- Host settings: the voice flag (`voiceDispatcher`, on unless saved off
+  since v1.0), and **"Allow calls from paired devices"**
+  (`voiceRemoteCalls`, off unless saved on, in every build). Both are in
+  Settings > Dispatcher > Voice. If either is off, starts are refused with
   `voice_off` and a call in progress ends with `revoked`.
 
 <a id="routes"></a>
@@ -50,12 +51,31 @@ record, never from the body or the path.
 
 | Method and path | Broker call | 200 body |
 |---|---|---|
-| `POST /session` | `start(caller, {offerSdp, clientSessionId, disclosureVersion, resumeOf?})` | `{sessionId, answerSdp, expiresAt}` |
+| `POST /session` | `start(caller, {offerSdp, clientSessionId, disclosureVersion, resumeOf?, capabilities?})` | `{sessionId, answerSdp, expiresAt}` |
 | `DELETE /session/{id}` | `hangUp(caller, {sessionId})` | `{ended: true}` |
 | `PUT /session/{id}/offer` | `renegotiate(caller, {sessionId, offerSdp})` | always refused with `renegotiate_unsupported` ([§6](#renegotiate)) |
 | `GET /session/{id}/summary` | `summary(caller, {sessionId})` | `VoiceBrokerSummaryAnswer` ([§8](#retrieval)) |
 | `GET /session/{id}/transcript?cursor=` | `transcript(caller, {sessionId, cursor?})` | `VoiceBrokerTranscriptPage` ([§8](#retrieval)) |
 | `GET /catalog` | `availability(caller)` for the per-Dispatcher block | see [§10](#catalog) |
+| `POST /session/{id}/group/delegation` | `groupDelegation(caller, {sessionId, verdict: body})`, body exactly `{delegationId, proceed}` | `{applied: boolean}` (false: that delegation had already been declined) |
+
+- **Group delegation verdict** (#5189 ruling 6; desktop callers hosting a
+  group call only). For a group leg, each delegation waits for this verdict
+  before anything goes to the Dispatcher. The leg sends
+  `voice.group.delegation {sessionId, delegationId, heardChars}` (ids and
+  a count only, never the words: `heardChars` is the length, in UTF-16 units,
+  of the words the leg's bridge judged). The hosting computer rebuilds those
+  words from the leg's `voice.transcript` events and answers no when its
+  count differs (a frame lost across a reconnect, or a cut delta) or is
+  missing. Desktop callers only: a phone never hosts a group leg, so nothing
+  changes for it. Only the caller that started the leg may answer: anyone else gets
+  `session_gone`. A 1:1 session, or a body with any other keys, gets
+  `bad_request`. No answer within `VOICE_BROKER_GROUP_DELEGATION_WAIT_MS =
+  3000` is a no (fail-closed). At most
+  `VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX = 8` wait at once; one more
+  is declined without asking. A no closes the delegation at once with the
+  fixed group tool result. A caller that never answers gets every
+  delegation on its legs declined.
 
 - **Heartbeat.** The caller sends a `voice.heartbeat` frame over the
   existing paired event connection, and the server passes each one to
@@ -70,7 +90,8 @@ record, never from the body or the path.
   no control characters other than tab, CR and LF. `clientSessionId`:
   `[A-Za-z0-9_-]{16,64}`. Session ids: `vb_` followed by 32 hex digits.
   `disclosureVersion`: an integer that must equal the host's current
-  version. The cursor is at most 512 characters.
+  version. The cursor is at most 512 characters. `capabilities`: an
+  optional array of at most 16 strings, each at most 64 characters ([§3a](#capabilities)).
 
 <a id="refusals"></a>
 ## 3. Refusals
@@ -98,6 +119,49 @@ carries no ids and is never given for another device's session.
 | `renegotiate_unsupported` | 501 | see [§6](#renegotiate) |
 | `cursor_expired` | 410 | the transcript cursor expired, was forged, or isn't this caller's |
 | `failed` | 502 | the backend failed. Its text is never passed on. |
+| `provider_unsupported_for_paired_calls` | 409 | the host's voice provider is desktop-only and can't take calls from other devices (Azure Voice Live). **Only sent to a caller that sent `capabilities: ["provider_reason"]`**; every other caller gets `failed` (502) as before. See [§3a](#capabilities). |
+
+<a id="capabilities"></a>
+### 3a. Capabilities
+
+A caller that understands newer answers says so. `POST /session` takes an
+optional `capabilities: string[]`, and the catalog takes the same tokens as
+`?capabilities=a,b` (repeating the parameter also works). Absent, empty, or
+only tokens the host doesn't know: the caller is an older one and every
+answer is byte for byte what it was. An unknown token is ignored, never
+refused. A `capabilities` that isn't an array of short strings is a
+`bad_request`.
+
+- `provider_reason`: the caller can show the provider reason (§3 and
+  [§10](#catalog)). Without it:
+  - the catalog says `calls_from_devices_off` with `providerAvailable:
+    false` for this case, as it always has;
+  - `POST /session` says `failed` (502).
+- The 409's fixed text is exactly `This computer's voice provider can't take
+  calls from other devices.` (67 characters, straight ASCII apostrophes
+  U+0027, no trailing space). A test pins the string and its code points. The
+  phone shows it verbatim, and uses the same copy when `message` is empty.
+- **What the phone does** (agreed with the phone's owner):
+  1. It opts in with `?capabilities=provider_reason` on the catalog and
+     `capabilities: ["provider_reason"]` on `POST /session`.
+  2. It retries **once** without the capability, and only when an opted-in
+     request got a 404 (catalog) or a 400 `bad_request` (session): that is
+     a host that predates this section. It remembers the outcome per host
+     per connection, so it doesn't probe again until it reconnects.
+  3. A catalog entry with `enabled: false` and
+     `provider_unsupported_for_paired_calls` in `reasons` shows the Call
+     button visible but disabled, with that subtitle.
+  4. A 409 with this code shows the host's message verbatim and is not
+     retried. For any code it doesn't know, it shows the host's message.
+  Nothing else changes for a host or phone that doesn't opt in.
+- Order of checks on `POST /session` is unchanged. This refusal comes where
+  `failed` did: after `not_paired`, `bad_request` and
+  `disclosure_required`, and before any key or credential lookup. Nothing
+  about the provider is returned beyond the fixed text; the catalog's
+  `provider` is the label.
+- Which providers take paired calls: GPT-Live does. Azure Voice Live does
+  not: its session needs a renderer WebRTC data channel, and a host-side
+  version would be a new media path. No other provider exists.
 
 <a id="events"></a>
 ## 4. Events
@@ -112,14 +176,48 @@ On the wire each one is the paired event connection's envelope,
   most 4,000 UTF-16 units. Consecutive deltas from the same speaker
   continue one line.
 - `voice.mode {mode: 'active' | 'standby'}`.
-- `voice.attention {kind: 'approval' | 'cleared', agentId}`. It carries the
-  agent's id only, never the question or its options. Spoken attention notices
-  never include computer names (hostnames, FQDNs, aliases, or device names).
+- `voice.attention {kind: 'approval' | 'cleared', agentId, requestId?, cardKind?}`.
+  It carries ids and the card's kind only, never the question, its title or
+  its options.
+  - `approval` is sent once for each request waiting on the person, from
+    **any** agent, not only the Dispatcher: work shouldn't wait silently while
+    the person is on a call. What already waits when a call starts (or
+    resumes) is sent at the caller's first heartbeat, or sooner if the list
+    changes first.
+  - `agentId` is the asking agent (for a helper start or dispose request, the
+    orchestrator that asked). `requestId` and `cardKind` name the card to
+    open on the paired connection:
+
+    | `cardKind` | the card |
+    |---|---|
+    | `chat_permission` | a chat agent's permission request |
+    | `chat_question` | a chat agent's question |
+    | `grant` | a Clubhouse permission request (for example agent deletion) |
+    | `permission` | a terminal permission prompt |
+    | `helper_start` | a helper start request |
+    | `helper_dispose` | a helper dispose request |
+
+  - `requestId` and `cardKind` are optional. A receiver must ignore keys it
+    doesn't know, so an older receiver reads the event as
+    `{kind, sessionId, agentId}`. Older hosts don't send them, and a receiver
+    that doesn't know a `cardKind` value shows the notice and opens its
+    approval list.
+  - A receiver shows the latest `approval`. If that card is resolved while
+    others still wait, the host sends `approval` again for one of those.
   - A receiver that does not recognize `kind` ignores the event.
-  - `cleared` means nothing of the Dispatcher's is waiting any more, so the
+  - `cleared` means nothing is waiting on the person any more, so the
     receiver drops the whole attention banner (not just that `agentId`; only
-    the last-resolved agent may receive one).
-  - Older hosts only send `approval` and never send `cleared`.
+    the last-resolved agent may receive one). It carries no `requestId`.
+  - Older hosts only send `approval` for the Dispatcher's own chat prompts
+    (and some never send `cleared`).
+- **What the voice says.** A paired call speaks the same description of a
+  waiting request that a desktop call does for a tap-only one: which agent,
+  its project and what kind of request, ending "A spoken yes cannot approve
+  it." (or "…answer this one"). Every chat permission gets that wording, since
+  a paired call takes no spoken approval. No options or button labels are
+  read, and spoken notices never include computer names (hostnames, FQDNs,
+  aliases or device names). A backend that can't speak unprompted says it
+  with its next line.
 - `voice.ending {}` (beyond `sessionId`, nothing). The person hung up by
   voice and the goodbye has begun. The call is **still live**; `voice.ended`
   follows ([§9a](#drain)). Older hosts never send it.
@@ -127,14 +225,18 @@ On the wire each one is the paired event connection's envelope,
   `lifetime_cap`, `revoked`, `provider_error` or `replaced`:
   - `hangup`: DELETE, the person hanging up by voice ([§9a](#drain)), or
     the caller went silent ([§7](#heartbeat)).
-  - `lifetime_cap`: the host's hard cap, the backend's own session time,
-    or a call left in standby for 5 minutes.
+  - `lifetime_cap`: the backend's own session time, or a quiet call: 5
+    minutes with no real activity, or 5 minutes in provider standby
+    ([Delta 1](#delta-1)). The host sets no limit on a call's length.
   - `revoked`: the device was unpaired, re-paired or no longer accepted
     by the Annex authorizer; the
     flag or the host setting was turned off; the key is missing; the
     Dispatcher is off; or the host went to sleep or quit.
   - `provider_error`: the backend ended the call or its media dropped.
   - `replaced`: a resume took over.
+- `voice.group.delegation {delegationId, heardChars}`. A group leg only: its
+  Dispatcher was asked to act, and waits for the caller's verdict
+  (`POST …/group/delegation`, [§2](#routes)).
 - `voice.summary_ready {messageId?}`. The host's cleanup has finished.
   `messageId` is the Dispatcher chat message holding the call's summary
   card ([§9](#card)).
@@ -147,8 +249,9 @@ On the wire each one is the paired event connection's envelope,
 - **Starts** are limited per device to 3 a minute and 20 an hour.
   **Resumes** have their own limit of 6 a minute and 30 an hour, and are
   not charged to the start limit.
-- **Lifetime cap**: 30 minutes from the chain's first start. A resume
-  inherits the cap and never extends it. `expiresAt` reports it.
+- **No time limit** ([Delta 1](#delta-1)). A quiet call ends instead.
+  `expiresAt` stays in the start answer and reads 30 days after each start
+  (`VOICE_BROKER_NO_LIFETIME_S`).
 - **Replay**: a `clientSessionId` never starts a second session. Up to
   10,000 ids are remembered per device, for the host's run.
 - **Resume** (`resumeOf`, after a network switch) atomically replaces the
@@ -246,8 +349,9 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
   though the OS may suspend it. A suspension or network interruption
   shorter than 60 s keeps the session. Longer ones end it, and a resume
   within the 60 s window picks it up.
-- If the caller is terminated, the call ends after the timeout. The
-  lifetime cap bounds billing in every case, so billing is never orphaned.
+- If the caller is terminated, the call ends after the timeout. A call
+  whose caller keeps pinging ends once it is quiet ([Delta 1](#delta-1)), so
+  billing is never orphaned.
 
 <a id="retrieval"></a>
 ## 8. After-call retrieval
@@ -292,8 +396,7 @@ writer (the call log), and no audio is ever stored.
 <a id="card"></a>
 ## 9. Ending, cleanup and the summary card
 
-Every ending runs exactly **one** cleanup: hang-up, silence, lifetime cap,
-standby end, provider end, revocation, sleep, quit and replacement. The
+Every ending runs exactly **one** cleanup: hang-up, silence, quiet end, provider end, revocation, sleep, quit and replacement. The
 broker calls `VoiceCallLog.finish(sessionId, {endedAt, endReason})`.
 
 On the host, `VoiceCallLog` is `createBrokerCallLog()`
@@ -422,7 +525,8 @@ When the goodbye begins:
   `{dispatcherId, voice: {enabled, provider, providerAvailable,
   allowPairedCalls, disclosureVersion, reasons}}`.
   - `reasons` ⊆ `voice_off`, `calls_from_devices_off`, `key_missing`,
-    `dispatcher_off` and `not_allowed`.
+    `dispatcher_off`, `not_allowed` and (opted-in callers only)
+    `provider_unsupported_for_paired_calls`.
   - It is computed on the host and read fresh each time, never kept as a
     flag on the caller.
   - It is **advisory**: `POST /session` enforces everything again.
@@ -451,6 +555,13 @@ When the goodbye begins:
       `allowPairedCalls: true` and `providerAvailable: false` explain that
       the host's voice provider cannot take paired-device calls rather than
       asking to turn the setting on.
+    - A caller that sent `provider_reason` ([§3a](#capabilities)) gets the
+      explicit reason instead: `provider_unsupported_for_paired_calls`, with
+      `providerAvailable: false` and `provider` set to the label (for
+      example "Azure Voice Live"). It is not accompanied by
+      `calls_from_devices_off` unless that setting really is off too, since
+      turning it on can't fix this one. `voice_off` still stands alone, and
+      `key_missing` is still omitted for such a host.
     - `dispatcher_off` and `not_allowed` are the same codes as their POST
       refusals.
     - Callers show these reasons as they are and never infer them locally.
@@ -481,7 +592,7 @@ GPT-Live has no turn-detection field: the create body carries `model`,
   first.
   Device and pairing incarnation binding applies to hang-up, renegotiate,
   resume, events and every read.
-- One call per host. Start and resume rate limits, the lifetime cap,
+- One call per host. Start and resume rate limits, the quiet end,
   replay refusal and the resume guards above all apply.
 - Revocation closes the control connection and ends the call. The triggers
   are unpair, revoke or re-pair; the flag or the host setting off; the key
@@ -494,3 +605,39 @@ GPT-Live has no turn-detection field: the create body carries `model`,
 - The broker is held to the voice approval-boundary ESLint block and its
   import, name and export inventory (`test/voice-approval-boundary.test.ts`).
   No broker path can answer a permission, question, grant or held message.
+
+<a id="delta-1"></a>
+## 12. Delta 1: no time limit; a quiet call ends (2026-12-11)
+
+The 30-minute lifetime cap is gone, for 1:1 calls and for a call upgraded to
+a group call. Wire shapes don't change.
+
+- A 1:1 call ends when it is quiet, never because it is long, on every
+  backend:
+  - 5 minutes with no real activity (`quietEndMs`,
+    `VOICE_STANDBY_END_MINUTES`). Real activity is the person's words (a
+    transcript with non-empty text), a delegation, and the Dispatcher's
+    words answering them. A speech start alone never counts, since
+    background noise fires it, and it closes the answer unless a request is
+    still out. Usage reports, mode changes and the Dispatcher's unprompted
+    words never count. So steady noise can't keep a call up.
+  - Provider standby (GPT-Live) is a second quiet signal: 5 minutes in
+    standby also ends the call, as before.
+  - Either reads `voice.ended {reason: 'lifetime_cap'}`.
+  - A group leg has no quiet end of its own. The group call's quiet end
+    applies, under the rule stated in voice-group-v1 §12 (Delta 3): the
+    person's non-blank words and delegations count, and a speech start
+    alone or blank words never reset it. Unlike a 1:1 call, the
+    Dispatchers' answers don't count there.
+- The silence hang-up (§7) is unchanged.
+- `expiresAt` stays required. It reads 30 days (2,592,000 s) after each
+  start (`VOICE_BROKER_NO_LIFETIME_S`). A phone works out the time left from
+  its own clock, so this keeps it far above the 86400 it hides a limit at;
+  nothing on the host clamps it. A resume no longer inherits it.
+- `resumeOf` is refused only for the existing reasons. There is no chain
+  cap, so `reason: 'expired'` now means only "past the resume window".
+- `lifetime_cap` stays in `VOICE_BROKER_END_REASONS`. The host still sends
+  it for the backend's own session time, the quiet ends and a group call's
+  own cap.
+- Upgrade to a group call: the 1:1 call no longer offers `remainingS`, so
+  the group call's cap is not shortened (voice-group-v1).

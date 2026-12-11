@@ -9,7 +9,7 @@ import { HandoffArtifactError, artifactFailure } from './handoff-artifact-errors
 import { openFrozenHandoffArtifact, type FrozenHandoffArtifact } from './handoff-artifact-files';
 import { HandoffArtifactReadQueue } from './handoff-artifact-read-queue';
 import { receiveHandoffArtifact } from './handoff-artifact-receiver';
-import { reviewArtifactDestination, saveHandoffArtifact, type ArtifactDestinationPrompts } from './handoff-artifact-save';
+import { reviewArtifactDestination, saveHandoffArtifact, unattendedArtifactDestination, type ArtifactDestinationPrompts, type ArtifactDestinationReview } from './handoff-artifact-save';
 import { HandoffArtifactSelections, type ArtifactHumanDocument, type ArtifactAgentSourceAuthority } from './handoff-artifact-selections';
 import { HandoffArtifactStore, type StoredHandoffArtifact } from './handoff-artifact-store';
 import { HandoffTransferInterrupted, Staging } from './handoff-transfer-receiver';
@@ -32,6 +32,8 @@ interface ActiveOffer { document: ArtifactHumanDocument; controller: AbortContro
 interface PreviewStage { artifact: FrozenHandoffArtifact; record: StoredHandoffArtifact; timer?: ReturnType<typeof setTimeout>; cleanup?: Promise<void>; retired?: boolean }
 const fail = (code: 'refused' | 'busy' | 'invalid' | 'cancelled' | 'outcome_unknown' | 'incompatible_peer'): never => { throw new HandoffArtifactError(code); };
 const terminal = (value: HandoffArtifactOffer) => ['saved', 'cancelled', 'declined', 'expired', 'failed'].includes(value.state);
+/** Received states that still take Save or Decline. */
+export const pendingReceivedState = (state: HandoffArtifactOffer['state']) => ['offered', 'transferring', 'verified'].includes(state);
 const immutable = ({ state: _state, result: _result, ...value }: HandoffArtifactOffer) => value;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -488,7 +490,26 @@ export class HumanArtifactService {
       if (error instanceof ZipPreviewBusyError) return fail('busy'); throw error;
     }
   }
-  async save(document: ArtifactHumanDocument, id: string, prompts: ArtifactDestinationPrompts): Promise<{ offer: HandoffArtifactOffer; cleanupFailed: boolean }> {
+  async save(document: ArtifactHumanDocument, id: string, prompts: ArtifactDestinationPrompts): Promise<{ offer: HandoffArtifactOffer; cleanupFailed: boolean; savedAs: string }> {
+    return this.saveTo(document, id, (artifact, authority) => reviewArtifactDestination(artifact, authority, prompts));
+  }
+  /** A paired device's Accept (#5167): main picks the folder (Downloads); the save never replaces a file. */
+  async saveUnattended(document: ArtifactHumanDocument, id: string, folder: string): Promise<{ offer: HandoffArtifactOffer; cleanupFailed: boolean; savedAs: string }> {
+    return this.saveTo(document, id, (artifact, authority) => unattendedArtifactDestination(artifact, authority, folder));
+  }
+  /** Received offers still waiting on an answer, after restoring the private journal. */
+  async pendingReceived(current: () => void): Promise<StoredHandoffArtifact[]> {
+    current(); await this.init(); current();
+    return this.store.list().filter(value => {
+      if (value.direction !== 'received' || !pendingReceivedState(value.offer.state)) return false;
+      // The same offers File offers lists: a changed or unpaired sender, or receiving turned off, hides them.
+      try { this.previewCheck(value, current)(); return true; } catch (error) { if (error instanceof HandoffArtifactError && error.code === 'refused') return false; throw error; }
+    });
+  }
+  /** Every committed journal change, for Needs you (#5167). Listeners get offers only through their own projection. */
+  onRecordsChanged(listener: (records: StoredHandoffArtifact[]) => void): () => void { return this.store.onCommit(listener); }
+  private async saveTo(document: ArtifactHumanDocument, id: string,
+    review: (artifact: FrozenHandoffArtifact, authority: { authorize(): Promise<void>; current(): void }) => Promise<ArtifactDestinationReview>): Promise<{ offer: HandoffArtifactOffer; cleanupFailed: boolean; savedAs: string }> {
     document.current(); await this.init(); document.current();
     if (this.saving.has(id)) return fail('busy');
     const record = this.store.get(id);
@@ -524,14 +545,14 @@ export class HumanArtifactService {
           } });
         await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'verified' } }));
       }
-      const destination = await reviewArtifactDestination(artifact, { authorize: async () => check(), current: check }, prompts);
+      const destination = await review(artifact, { authorize: async () => check(), current: check });
       const result = await saveHandoffArtifact({ artifact, destination, authorize: async () => check(), current: check,
         beforeCommit: async () => { await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'saving' } })); } });
       applied = true;
       const saved = await this.store.transact(id, check, old => ({ ...old!, offer: { ...old!.offer, state: 'saved', result: result.receipt } }));
       let cleanupFailed = result.cleanupFailed;
       try { await this.cleanupReceived(id, artifact); } catch { cleanupFailed = true; /* telemetry-exempt: known save and private-cache cleanup are separate outcomes */ }
-      return { offer: saved.offer, cleanupFailed };
+      return { offer: saved.offer, cleanupFailed, savedAs: result.savedAs };
     } catch (caught) {
       let error = caught;
       if (error instanceof HandoffTransferInterrupted) {

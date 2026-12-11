@@ -119,7 +119,16 @@ vi.mock('../../stores/remoteProjectStore', () => ({
   },
 }));
 
+// Pass-through, so a test can see what each terminal asks the fit hook for.
+vi.mock('../terminal/useTerminalFit', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../terminal/useTerminalFit')>();
+  return { ...actual, useTerminalFit: vi.fn(actual.useTerminalFit) };
+});
+
 import { AgentTerminal, FOCUS_ACTIVE_TERMINAL_EVENT } from './AgentTerminal';
+import { useTerminalFit } from '../terminal/useTerminalFit';
+import { ptyResize } from '../../services/project-proxy';
+import { REMOTE_PTY_MAX_SIZE } from '../../../shared/terminal-geometry';
 
 let mockOnDataCallback: ((id: string, data: string) => void) | null = null;
 let mockOnExitCallback: ((id: string, exitCode: number) => void) | null = null;
@@ -225,6 +234,19 @@ describe('AgentTerminal', () => {
       } finally {
         window.clubhouse.windowsPty = undefined;
       }
+    });
+
+    it('caps the size only a remote agent\'s terminal requests (#4409)', () => {
+      const fitOptions = () => vi.mocked(useTerminalFit).mock.lastCall!;
+      const { unmount } = render(<AgentTerminal agentId="local-agent" />);
+      // A local agent: the same resize callback and no limit, so it fits exactly as before.
+      expect(fitOptions()[5]).toBe(ptyResize);
+      expect(fitOptions()[6]?.maxSize).toBeUndefined();
+      unmount();
+      render(<AgentTerminal agentId="remote||sat-1||agent-1" />);
+      expect(fitOptions()[0]).toBe('remote||sat-1||agent-1');
+      expect(fitOptions()[5]).toBe(ptyResize);
+      expect(fitOptions()[6]?.maxSize).toBe(REMOTE_PTY_MAX_SIZE);
     });
 
     it('leaves windowsPty unset for a remote agent, whose PTY is on the satellite', () => {

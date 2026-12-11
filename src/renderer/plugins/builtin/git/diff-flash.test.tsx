@@ -91,11 +91,9 @@ describe('Mission 70 — git MainPanel diff flash', () => {
     });
     expect(screen.getByText('Loading diff...')).toBeInTheDocument();
 
-    // Diff resolves → loading state disappears, Monaco renders
-    await waitFor(() => {
-      expect(screen.queryByText('Loading diff...')).not.toBeInTheDocument();
-    });
-    expect(screen.getByTestId('mock-monaco-diff')).toBeInTheDocument();
+    // Both the diff request and lazy module must resolve before the editor renders.
+    expect(await screen.findByTestId('mock-monaco-diff')).toBeInTheDocument();
+    expect(screen.queryByText('Loading diff...')).not.toBeInTheDocument();
     expect(diffSpy).toHaveBeenCalledTimes(1);
     expect(diffSpy).toHaveBeenCalledWith('/proj', 'src/foo.ts', false);
   });

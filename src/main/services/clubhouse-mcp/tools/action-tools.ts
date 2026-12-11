@@ -351,7 +351,8 @@ function updateAction(scope: ActionScope, args: Obj): unknown {
   // Only turning it on or off: the same as the switch in Settings.
   if (changes.length === 1 && changes[0] === 'enabled') {
     if (typeof args.enabled !== 'boolean') throw new ActionError('invalid_input', 'enabled must be true or false.');
-    return { action: present(current.owner.kind === 'group_project' ? actions.setActionEnabled(id, args.enabled, scope.owner) : actions.setActionEnabled(id, args.enabled), scope.owner) };
+    // The caller is always the author, never a person by default (#3672).
+    return { action: present(actions.setActionEnabled(id, args.enabled, scope.owner), scope.owner) };
   }
   const ctx = current.owner.kind === 'group_project' ? {} : contextFor(scope);
   // A name that was the suggestion for the old trigger and steps follows them.
@@ -367,7 +368,7 @@ function updateAction(scope: ActionScope, args: Obj): unknown {
     endsAt: args.endsAt !== undefined ? prepareEndsAt(args.endsAt) : current.endsAt,
     maxRuns: args.maxRuns !== undefined ? args.maxRuns : current.maxRuns,
   };
-  return { action: present(current.owner.kind === 'group_project' ? actions.updateAction(id, input, scope.owner) : actions.updateAction(id, input), scope.owner) };
+  return { action: present(actions.updateAction(id, input, scope.owner), scope.owner) };
 }
 
 function deleteAction(scope: ActionScope, args: Obj): unknown {

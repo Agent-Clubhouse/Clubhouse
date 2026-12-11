@@ -13,7 +13,7 @@ import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import type { ClaudePermissionMode } from './events';
 import { initializedFromWire, type ClaudeWireMessage } from './normalizer';
 import { loadClaudeAgentSdk } from './sdk-loader';
-import { killStructuredChild } from '../../orchestrators/adapters/structured-spawn';
+import { stopStructuredChild } from '../../orchestrators/adapters/stop-structured-child';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
 import { buildClaudeEnv, spawnClaude } from './spawn';
 import {
@@ -86,8 +86,8 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
       ...(opts.autocompact && { extraArgs: { autocompact: opts.autocompact } }),
       // Top-level only: the Clubhouse bridge is a stdio server, never an in-process SDK server
       // or one inside an agent definition (SDK 0.3.327 ignores those). Delivery is pinned to the
-      // command line, today's default: the SDK plans to default to 'initialize', which a user's
-      // Claude Code older than the SDK's bundled one can't read, so the session would fail to start.
+      // command line: SDK 0.3.333 made 'initialize' the default, which needs Claude Code 2.1.326
+      // or newer, so a user's older install would fail to start the session.
       mcpServers: opts.mcpServers as Options['mcpServers'],
       mcpServersDelivery: 'argv',
       resume: opts.resume,
@@ -164,7 +164,7 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
    * tree directly first.
    */
   private abandonStartup(query: Query): void {
-    if (this.child) void killStructuredChild(this.child, { endStdin: false });
+    if (this.child) void stopStructuredChild(this.child, { endStdin: false });
     try {
       query.close();
     } catch (err) {
@@ -217,8 +217,8 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
     await this.requireQuery().interrupt();
   }
 
-  async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {
-    await this.requireQuery().setPermissionMode(mode);
+  async setPermissionMode(mode: ClaudePermissionMode): Promise<string | void> {
+    return (await this.requireQuery().setPermissionMode(mode))?.mode;
   }
 
   async setModel(model?: string): Promise<void> {
@@ -262,11 +262,16 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
         this.pump?.then(() => true),
         new Promise<false>((r) => setTimeout(() => r(false), CLOSE_GRACE_MS).unref?.()),
       ]);
-      if (!exited) {
+      // The stream can end while the process lives on, so ask the process too (#4412).
+      const child = this.child;
+      if (!exited || (child && child.exitCode === null && child.signalCode === null)) {
         this.log('warn', 'Claude did not exit after stdin closed; closing query');
         // query.close() kills only its direct child, which on Windows is a .cmd shim's cmd.exe.
-        if (this.child) void killStructuredChild(this.child, { endStdin: false });
+        const stopped = child && stopStructuredChild(child, { endStdin: false });
         this.query.close();
+        if (stopped && !await stopped) {
+          this.log('error', 'Claude is still running after a forced kill', { pid: child?.pid });
+        }
         // Bounded too: a query that doesn't end on close must not hang close() (#2274).
         await Promise.race([
           this.pump,
@@ -327,6 +332,6 @@ export function sdkSpawnHook(
   };
   child.stderr?.on('end', flushStderrLog);
   child.on('close', flushStderrLog);
-  so.signal.addEventListener('abort', () => { void killStructuredChild(child, { endStdin: false }); }, { once: true });
+  so.signal.addEventListener('abort', () => { void stopStructuredChild(child, { endStdin: false }); }, { once: true });
   return child;
 }

@@ -17,6 +17,7 @@ import {
   agentHelperTemplateFixture,
   hostPickFixture,
   deletePatchCommandFixture,
+  actionsHostFixture,
   suiteTls,
 } from './__fixtures__/annex-server-parent-mocks';
 import {
@@ -30,6 +31,13 @@ import { app } from 'electron';
 import fs from 'fs';
 import http from 'http';
 import https from 'https';
+import { EventEmitter } from 'events';
+import * as fsp from 'fs/promises';
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return { ...actual, mkdir: vi.fn(actual.mkdir), readdir: vi.fn(actual.readdir), writeFile: vi.fn(actual.writeFile), realpath: vi.fn(actual.realpath) };
+});
+import * as tlsLib from 'tls';
 import { ArtifactPreviewNotReadyError } from './artifact-preview-content';
 import { ZipPreviewError, ZipPreviewBusyError } from './zip-preview';
 import { HandoffArtifactError } from './handoff-artifact-files';
@@ -39,6 +47,7 @@ import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
 import * as annexPeers from './annex-peers';
+import * as annexControl from './annex-control';
 import * as permissionQueue from './annex-permission-queue';
 import { appLog } from './log-service';
 import { TEST_CONTROLLER, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
@@ -1030,6 +1039,181 @@ describe('annex-server', () => {
       await vi.waitFor(() => expect(release).toBeTypeOf('function'));
       vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pair' }); release();
       const response = await pending; expect(response.status).toBe(403); expect(response.body).toContain('helper_settings_authorization_revoked'); expect(effect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('host operation route selection (#4104)', () => {
+    type Kind = typeof hostPickFixture.icon;
+    const kinds: Array<{ name: string; fixture: () => Kind; view: string; review: string; reviewBody: Record<string, unknown>; submit: string; status: string }> = [
+      { name: 'agent icon', fixture: () => hostPickFixture.icon, view: '/api/v1/projects/p/agents/a/icon', review: '/api/v1/projects/p/agents/a/icon/reviews', reviewBody: { revision: 'a'.repeat(64), action: 'remove' }, submit: '/api/v1/agent-icon/operations', status: '/api/v1/agent-icon/operations/fixture' },
+      { name: 'checkpoint', fixture: () => hostPickFixture.checkpoint, view: '/api/v1/projects/p/agents/a/checkpoints', review: '/api/v1/projects/p/agents/a/checkpoints/reviews', reviewBody: { revision: 'a'.repeat(64), action: 'undo' }, submit: '/api/v1/checkpoint/operations', status: '/api/v1/checkpoint/operations/fixture' },
+      { name: 'folder settings', fixture: () => hostPickFixture.folder, view: '/api/v1/folder-settings', review: '/api/v1/folder-settings/reviews', reviewBody: { revision: 'a'.repeat(64), expected: '', value: '' }, submit: '/api/v1/folder-settings/operations', status: '/api/v1/folder-settings/operations/fixture' },
+    ];
+    beforeEach(setupHostPickFixture);
+    it.each(kinds)('$name: view, review, submit and status each reach their own step, and no other', async ({ fixture, view, review, reviewBody, submit, status }) => {
+      const { port } = await startAndPair(); const f = fixture();
+      const calls = () => [f.read, f.operations.admit, f.operations.submit, f.operations.status].map(m => m.mock.calls.length);
+      expect((await request(port, 'GET', view)).status).toBe(200); expect(calls()).toEqual([1, 0, 0, 0]);
+      // The owner is offered to a kind's read, and these kinds ignore it: what they pass to the host is unchanged.
+      expect(f.read.mock.calls[0].some((argument: unknown) => typeof argument === 'string')).toBe(false);
+      expect((await request(port, 'POST', review, reviewBody)).status).toBe(200); expect(calls()).toEqual([1, 1, 0, 0]);
+      expect((await request(port, 'POST', submit, { operation: 'fixture', admission: 'inert' })).status).toBe(202); expect(calls()).toEqual([1, 1, 1, 0]);
+      expect((await request(port, 'GET', status)).status).toBe(200); expect(calls()).toEqual([1, 1, 1, 1]);
+    }, 20_000); // Starts the real loopback TLS listener, then makes four TLS requests.
+    it('routes a project or agent named "operations" as a view or review, not as a status lookup or a submit', async () => {
+      const { port } = await startAndPair();
+      for (const [kind, noun] of [[hostPickFixture.checkpoint, 'checkpoints'], [hostPickFixture.icon, 'icon']] as const) {
+        expect((await request(port, 'GET', `/api/v1/projects/operations/agents/operations/${noun}`)).status).toBe(200);
+        expect(kind.read).toHaveBeenCalledWith({ projectId: 'operations', agentId: 'operations' }, expect.any(Function));
+        expect((await request(port, 'POST', `/api/v1/projects/operations/agents/operations/${noun}/reviews`, { revision: 'a'.repeat(64), action: noun === 'icon' ? 'remove' : 'undo' })).status).toBe(200);
+        expect(kind.operations.admit).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ target: { projectId: 'operations', agentId: 'operations' } }), expect.any(Function));
+        expect(kind.operations.status).not.toHaveBeenCalled(); expect(kind.operations.submit).not.toHaveBeenCalled();
+      }
+    }, 20_000); // Starts the real loopback TLS listener, then makes four TLS requests.
+    it('answers an unregistered action or method of a kind with 404, and reaches no host step', async () => {
+      const { port } = await startAndPair();
+      for (const [method, url] of [['POST', '/api/v1/checkpoint/reviews'], ['GET', '/api/v1/checkpoint/operations'], ['GET', '/api/v1/agent-icon/reviews'],
+        ['POST', '/api/v1/folder-settings/operations/fixture'], ['POST', '/api/v1/projects/p/agents/a/checkpoints/operations']] as const) {
+        expect((await request(port, method, url, method === 'POST' ? {} : undefined)).status, `${method} ${url}`).toBe(404);
+      }
+      for (const f of [hostPickFixture.icon, hostPickFixture.folder, hostPickFixture.checkpoint]) {
+        expect(f.read).not.toHaveBeenCalled(); expect(f.operations.admit).not.toHaveBeenCalled(); expect(f.operations.submit).not.toHaveBeenCalled(); expect(f.operations.status).not.toHaveBeenCalled();
+      }
+    }, 20_000); // Starts the real loopback TLS listener, then makes five TLS requests.
+  });
+
+  describe('human retained-patch review/status routes (#4003)', () => {
+    const path = '/api/v1/delete-with-patch/reviews', headers = { 'x-clubhouse-approval-features': 'delete-review-mode' };
+    beforeEach(() => {
+      deletePatchCommandFixture.enabled = true;
+      const agreed = annexControl.peerAgreedFeature;
+      vi.spyOn(annexControl, 'peerAgreedFeature').mockImplementation((fp, feature) => (feature as string) === 'delete-save-patch' ? true : agreed(fp, feature));
+    });
+    async function body() {
+      const { deletePatchPreviewFixture } = await import('../../shared/__test-utils__/delete-patch-fixture');
+      const preview = deletePatchPreviewFixture(); preview.epoch = JSON.parse((await request(annexServer.getStatus().port, 'GET', '/api/v1/mobile/capabilities')).body).epoch;
+      return preview;
+    }
+    it('does not advertise or accept mutation support merely because read/prepare routes exist', async () => {
+      deletePatchCommandFixture.enabled = false;
+      const { port } = await startAndPair(), capabilities = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
+      expect(capabilities.commands).not.toContain('agent.deleteWithPatch'); expect(capabilities.deleteSavePatch).toBeUndefined();
+      const result = await request(port, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { version: 1, type: 'agent.deleteWithPatch', commandId: 'unreleased', epoch: capabilities.epoch,
+        ...((await body()).selection), reviewId: 'host-issued-review', reviewedDigest: 'a'.repeat(64) }, headers);
+      expect(result.status).toBe(400); expect(JSON.parse(result.body).error.code).toBe('invalid_command'); expect(deletePatchCommandFixture.prepare).not.toHaveBeenCalled(); expect(deletePatchCommandFixture.status).not.toHaveBeenCalled();
+    });
+    it.each(['release', 'agreement'] as const)('refuses a spoofed viewer header before body, files, Git or scratch admission when %s is absent', async gate => {
+      const { port } = await startAndPair();
+      if (gate === 'release') deletePatchCommandFixture.enabled = false;
+      else vi.mocked(annexControl.peerAgreedFeature).mockReturnValue(false);
+      const attachments = await import('./mobile-attachments'), commands = await import('./delete-patch-command-host');
+      const readBody = vi.spyOn(attachments, 'readCappedBody');
+      vi.mocked(commands.hostDeletePatchCommands).mockClear(); vi.mocked(fsp.mkdir).mockClear(); vi.mocked(fsp.writeFile).mockClear();
+      const raw = await new Promise<string>((resolve, reject) => {
+        let data = ''; const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+          // Deliberately never send the body. The pre-body refusal must still arrive.
+          socket.write([`POST ${path} HTTP/1.1`, 'Host: 127.0.0.1', 'Connection: close', 'Content-Type: application/json', 'x-clubhouse-approval-features: delete-review-mode,delete-save-patch', 'Content-Length: 4096', '', ''].join('\r\n'));
+        }); socket.on('data', chunk => { data += chunk; }); socket.on('error', reject); socket.on('close', () => resolve(data));
+      });
+      expect(raw).toContain('409'); expect(raw).toContain('delete_patch_executor_unavailable'); expect(readBody).not.toHaveBeenCalled();
+      // No service construction means no plan/Git reads, files, or scratch reservations can be reached.
+      expect(commands.hostDeletePatchCommands).not.toHaveBeenCalled(); expect(fsp.mkdir).not.toHaveBeenCalled(); expect(fsp.writeFile).not.toHaveBeenCalled();
+      expect(deletePatchCommandFixture.prepare).not.toHaveBeenCalled(); expect(deletePatchCommandFixture.submit).not.toHaveBeenCalled(); expect(deletePatchCommandFixture.status).not.toHaveBeenCalled();
+    });
+    it.each(['desktop', 'phone'] as const)('returns the host-built %s review under the original effective pairing without submitting a command', async kind => {
+      const { port } = await startAndPair(); vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind }); const preview = await body();
+      deletePatchCommandFixture.prepare.mockImplementationOnce(async caller => { caller.current(); return preview; });
+      const result = await request(port, 'POST', path, { epoch: preview.epoch, commandId: preview.commandId, selection: preview.selection }, headers);
+      expect(result.status, result.body).toBe(200); expect(JSON.parse(result.body)).toEqual(preview); expect(deletePatchCommandFixture.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ owner: { host: expect.any(String), requester: TEST_CONTROLLER.fingerprint, pairing: expect.any(String) } }), preview.selection, preview.commandId); expect(deletePatchCommandFixture.status).not.toHaveBeenCalled();
+    });
+    it.each([null, 1, [], 'primitive'])('returns structured 400 for %j without host work', async invalid => {
+      const { port } = await startAndPair(), result = await request(port, 'POST', path, invalid, headers); expect(result.status).toBe(400); expect(JSON.parse(result.body)).toEqual({ error: 'invalid_delete_patch_request' }); expect(deletePatchCommandFixture.prepare).not.toHaveBeenCalled();
+    });
+    it('requires the viewer contract and pinned human before reading/preparing', async () => {
+      const { port } = await startAndPair(); expect((await request(port, 'POST', path, {})).status).toBe(409); asUnpaired(); expect((await request(port, 'POST', path, {}, headers)).status).toBe(401); expect(deletePatchCommandFixture.prepare).not.toHaveBeenCalled();
+    });
+    it('retains the original pairing through the host await and never returns a private review to its replacement', async () => {
+      const { freshSavedPairing } = await import('./annex-pairing-incarnation'); const original = freshSavedPairing({ ...TEST_CONTROLLER }); vi.mocked(annexPeers.getPeer).mockReturnValue(original);
+      const { port } = await startAndPair(), preview = await body(); let release!: () => void;
+      deletePatchCommandFixture.prepare.mockImplementationOnce(async caller => { await new Promise<void>(done => { release = done; }); caller.current(); return preview; });
+      const pending = request(port, 'POST', path, { epoch: preview.epoch, commandId: preview.commandId, selection: preview.selection }, headers); await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue(freshSavedPairing({ ...original })); release(); const result = await pending; expect(result.status).toBe(403); expect(result.body).not.toContain('/host/worktree');
+    });
+    it('keeps status read-only after target removal and refuses a stale host epoch without service lookup', async () => {
+      const { port } = await startAndPair(), preview = await body(); deletePatchCommandFixture.status.mockResolvedValueOnce({ state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' });
+      const result = await request(port, 'GET', `/api/v1/delete-with-patch/operations/${preview.epoch}/${preview.commandId}`); expect(result.status).toBe(200); expect(JSON.parse(result.body).state).toBe('unknown');
+      expect((await request(port, 'GET', '/api/v1/delete-with-patch/operations/old-host/intent')).status).toBe(409); expect(deletePatchCommandFixture.status).toHaveBeenCalledOnce(); expect(deletePatchCommandFixture.prepare).not.toHaveBeenCalled();
+    });
+    it.each(['review', 'status'] as const)('guards final reverse %s publication without retaining/bulking its body', async kind => {
+      const { freshSavedPairing } = await import('./annex-pairing-incarnation');
+      const peer = freshSavedPairing({ ...TEST_CONTROLLER, role: 'member' as const, kind: 'desktop' as const }); vi.mocked(annexPeers.getPeer).mockReturnValue(peer); await startAndPair();
+      const preview = await body(), method = kind === 'review' ? 'POST' : 'GET', route = kind === 'review' ? path : `/api/v1/delete-with-patch/operations/${preview.epoch}/${preview.commandId}`;
+      deletePatchCommandFixture.prepare.mockResolvedValue(preview); deletePatchCommandFixture.status.mockResolvedValue({ state: 'unknown', artifacts: [], reason: 'delete_patch_review_unknown_or_expired' });
+      const frames: Array<{ id?: string; type?: string; status?: number; code?: string; body?: string }> = [];
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0, send(data: string, done?: () => void) { frames.push(JSON.parse(data)); if (done) queueMicrotask(done); }, ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+      annexControl._attachForTesting(ws as never, peer.fingerprint, peer.tlsCertificateFingerprint!, 'out'); annexControl._sendHelloForTesting(peer.fingerprint);
+      ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'hello', features: ['request', 'bulk'] })), false);
+      const input = { method, path: route, ...(kind === 'review' && { headers, body: JSON.stringify({ epoch: preview.epoch, commandId: preview.commandId, selection: preview.selection }) }) };
+      const ask = async (id: string) => { ws.emit('message', Buffer.from(JSON.stringify({ v: 1, type: 'request', id, ...input })), false); await vi.waitFor(() => expect(frames.filter(frame => frame.id === id)).toHaveLength(1)); return frames.find(frame => frame.id === id)!; };
+      try {
+        expect((await ask('original-patch-' + kind)).status).toBe(200);
+        let retire = true; Object.defineProperty(ws, 'bufferedAmount', { get() { if (retire) { retire = false; vi.mocked(annexPeers.getPeer).mockReturnValue(freshSavedPairing({ ...peer })); } return 0; } });
+        const retiredId = 'retired-patch-' + kind; expect(await ask(retiredId)).toMatchObject({ type: 'error', code: 'authorization_revoked' });
+        expect(frames.filter(frame => frame.id === retiredId && frame.type === 'response')).toEqual([]); expect(frames.some(frame => frame.type === 'bulk')).toBe(false);
+        expect(annexControl._activeRunsForTesting(peer.fingerprint, peer.tlsCertificateFingerprint!)).toBe(0);
+        // F keeps a POST not_retained marker for dedupe, but neither a body nor its publication witness. GET has no seen entry.
+        expect(await annexControl._seenShapeForTesting({ fingerprint: peer.fingerprint, pin: peer.tlsCertificateFingerprint! }, input, retiredId)).toEqual(kind === 'review' ? ['kind'] : null);
+      } finally { ws.readyState = 3; ws.emit('close', 1000, Buffer.from('inert fixture cleanup')); }
+    });
+  });
+
+  describe('selected-host human Actions routes (#4000)', () => {
+    beforeEach(() => {
+      actionsHostFixture.catalog.mockResolvedValue({ actions: [], usage: [], context: { projects: [], agents: [], devices: [], groupProjects: [], orchestrators: [] } });
+      actionsHostFixture.history.mockReturnValue([]);
+      actionsHostFixture.admission.mockReturnValue({ operation: 'fixture-operation', admission: 'inert-host-admission' });
+      actionsHostFixture.submit.mockImplementation(async (_owner, raw, current) => { current(); return { operation: raw.operation, state: 'completed', runId: 'mock-run' }; });
+      actionsHostFixture.status.mockReturnValue({ operation: 'fixture-operation', state: 'completed', runId: 'mock-run' });
+    });
+    it('issues admission over no-store GET without submitting any Action', async () => {
+      const { port } = await startAndPair();
+      const cache = await new Promise<string | undefined>((resolve, reject) => {
+        const req = https.get({ hostname: '127.0.0.1', port, path: '/api/v1/actions/admission', ...suiteCredentials(), rejectUnauthorized: false, agent: false }, res => {
+          res.resume(); res.on('end', () => resolve(res.headers['cache-control']));
+        });
+        req.on('error', reject);
+      });
+      expect(cache).toBe('no-store'); expect(actionsHostFixture.admission).toHaveBeenCalledTimes(1); expect(actionsHostFixture.submit).not.toHaveBeenCalled();
+    });
+    it.each(['desktop', 'phone'] as const)('uses existing pinned human authority for %s catalog/history/change/status', async kind => {
+      const { port } = await startAndPair();
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind });
+      expect((await request(port, 'GET', '/api/v1/actions/catalog')).status).toBe(200);
+      expect(JSON.parse((await request(port, 'GET', '/api/v1/actions/admission')).body)).toEqual({ operation: 'fixture-operation', admission: 'inert-host-admission' });
+      expect(actionsHostFixture.submit).not.toHaveBeenCalled();
+      expect((await request(port, 'GET', '/api/v1/actions/history/action%2Fid')).status).toBe(200);
+      expect(actionsHostFixture.history).toHaveBeenCalledWith('action/id', expect.any(Function));
+      const change = { operation: 'fixture-operation', admission: 'inert-host-admission', change: { type: 'run', id: 'host-action', expected: 'a'.repeat(64) } };
+      expect(JSON.parse((await request(port, 'POST', '/api/v1/actions/operations', change)).body)).toMatchObject({ state: 'completed', runId: 'mock-run' });
+      const owner = actionsHostFixture.submit.mock.calls[0][0];
+      expect(owner).toContain(TEST_CONTROLLER.fingerprint);
+      expect((await request(port, 'GET', '/api/v1/actions/operations/fixture-operation')).status).toBe(200);
+      expect(actionsHostFixture.status).toHaveBeenCalledWith(owner, 'fixture-operation', expect.any(Function));
+      vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+      expect((await request(port, 'POST', '/api/v1/actions/operations', change)).status).toBe(401);
+      expect(actionsHostFixture.submit).toHaveBeenCalledTimes(1);
+    });
+    it('refuses original pairing replacement after an awaited host lock before its mocked effect', async () => {
+      const { port } = await startAndPair();
+      let release!: () => void; const effect = vi.fn();
+      actionsHostFixture.submit.mockImplementation(async (_owner, _raw, current) => {
+        await new Promise<void>(resolve => { release = resolve; }); current(); effect(); return { state: 'completed' };
+      });
+      const pending = request(port, 'POST', '/api/v1/actions/operations', { operation: 'fixture', change: {} });
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'replacement-pairing' }); release();
+      const response = await pending;
+      expect(response.status).toBe(403); expect(JSON.parse(response.body)).toEqual({ error: 'action_authorization_revoked' }); expect(effect).not.toHaveBeenCalled();
     });
   });
 });

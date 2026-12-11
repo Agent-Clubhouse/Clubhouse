@@ -51,6 +51,25 @@ const answering = new Map<string, Entry>();
 const approvals = new Map<string, { until: number; requestId: string; scope?: CallApprovalScope }>();
 const approvalVersions = new Map<string, number>();
 const listeners = new Set<Listener>();
+
+/** At most this many answers wait for an agent that wasn't running; the oldest goes first (#4442). */
+export const MAX_QUEUED_ANSWERS_PER_AGENT = 8;
+/** An answer to an agent that wasn't running, kept until its next start or the request's expiry (#4442). */
+export interface QueuedAnswer { readonly text: string; readonly until: number }
+const queuedAnswers = new Map<string, QueuedAnswer[]>();
+
+/** Keep an answer for an agent that wasn't running to hear it. */
+export function queueAnswerFor(agentId: string, answer: QueuedAnswer): void {
+  const kept = [...(queuedAnswers.get(agentId) ?? []), answer];
+  queuedAnswers.set(agentId, kept.slice(-MAX_QUEUED_ANSWERS_PER_AGENT));
+}
+
+/** Take an agent's kept answers, without those past their expiry. */
+export function takeQueuedAnswers(agentId: string, now = Date.now()): QueuedAnswer[] {
+  const kept = queuedAnswers.get(agentId) ?? [];
+  queuedAnswers.delete(agentId);
+  return kept.filter((answer) => answer.until > now);
+}
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 function emit(change: GrantRequestChange): void {
@@ -180,7 +199,7 @@ export function takeGrantRequest(requestId: string, allowed: boolean, now = Date
   if (!entry) return null;
   pending.delete(requestId);
   answering.set(requestId, entry);
-  if (allowed && entry.request.kind === 'call' && !entry.request.browserEvaluateReview) approvals.set(entry.key, {
+  if (allowed && entry.request.kind === 'call' && !entry.request.browserEvaluateReview && !entry.request.fileOfferReview) approvals.set(entry.key, {
     until: Date.parse(entry.request.expiresAt), requestId,
     ...(entry.scope && { scope: structuredClone(entry.scope) }),
   });
@@ -237,13 +256,14 @@ export function callApprovalVersion(agentId: string): number {
   return approvalVersions.get(agentId) ?? 0;
 }
 
-/** Drop an agent's waiting requests and approvals (it was deleted). Returns their ids. */
+/** Drop an agent's waiting requests, approvals and kept answers (it was deleted). Returns their ids. */
 export function dropGrantRequestsFor(agentId: string): string[] {
   const ids = [...pending.values()].filter((e) => e.request.agentId === agentId).map((e) => e.request.requestId);
   for (const id of ids) pending.delete(id);
   // An answer still saving for this agent can't put its request back.
   for (const [id, entry] of answering) if (entry.request.agentId === agentId) answering.delete(id);
   dropCallApprovalsFor(agentId);
+  queuedAnswers.delete(agentId);
   schedule();
   emit({ kind: 'closed', requestIds: ids, reason: 'withdrawn' });
   return ids;
@@ -275,5 +295,6 @@ export function _resetGrantRequestsForTesting(opts: { keepListeners?: boolean } 
   answering.clear();
   approvals.clear();
   approvalVersions.clear();
+  queuedAnswers.clear();
   if (!opts.keepListeners) listeners.clear();
 }
