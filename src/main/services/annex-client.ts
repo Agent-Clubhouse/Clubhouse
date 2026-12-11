@@ -7448,7 +7448,7 @@ export function stopClient(): void {
 
 /** Test helper: the settle-once reader pairing and discovery use. */
 export const _requestOnceForTesting = requestOnce;
-export { bracketHost, DIRECT_RESPONSE_CAP_FACTOR } from './annex-request';
+export { bracketHost, DIRECT_RESPONSE_CAP_FACTOR, DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND, directResponseCapMs } from './annex-request';
 
 /** For testing only: register a connected satellite without a socket. */
 export function _addConnectedSatelliteForTesting(fingerprint: string, snapshot: SatelliteSnapshot | null = null): void {
