@@ -10,7 +10,8 @@ import { deleteReviewError } from '../../shared/delete-agents';
  *   permissions, through the same path as its permissions page.
  *
  * Either way the agent is told. An agent that isn't running gets the answer
- * when it next connects to Clubhouse (#4442); it isn't woken for it.
+ * when it next starts (#4442): once its start has finished, or when it connects
+ * to Clubhouse with a session that can take it. It isn't woken for it.
  */
 
 import { answerBrowserEvaluateApproval } from './browser-evaluate-approval';
@@ -19,8 +20,10 @@ import { GRANT_ACTION_LABELS } from '../../shared/agent-grant-changes';
 import type { GrantRequest, GrantRequestAnswer } from '../../shared/grant-requests';
 import { setAgentGrant } from './agent-grants-service';
 import { deliverHelperUpdate } from './clubhouse-mcp/tools/helper-delivery';
-import { finishGrantAnswer, grantRequestKey, peekGrantRequest, queueAnswerFor, restoreGrantRequest, takeGrantRequest, takeQueuedAnswers } from './grant-requests';
+import { finishGrantAnswer, grantRequestKey, peekGrantRequest, type QueuedAnswer, queueAnswerFor, restoreGrantRequest, takeGrantRequest, takeQueuedAnswers } from './grant-requests';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
+import { onAgentInputReady } from './agent-input-ready';
+import { isSubmitUnconfirmedError } from './agent-runtime/submit-unconfirmed';
 import { appLog } from './log-service';
 import { recordGrantRequest } from './grant-telemetry';
 import { currentSettingsOrigin } from './settings-audit';
@@ -40,13 +43,30 @@ function utcClock(time: number): string {
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`;
 }
 
-let deliversOnConnect: (() => void) | null = null;
+let deliversOnStart: (() => void) | null = null;
+
+/**
+ * A handshake can come before a chat session exists (Antigravity's start waits
+ * for it), so the end of the start is the other moment to try. Whichever comes
+ * first with a session that takes it delivers; the other finds nothing kept.
+ */
+function deliverOnStart(): void {
+  if (deliversOnStart) return;
+  const offConnect = onAgentMcpConnected((agentId) => { deliverKeptAnswers(agentId); });
+  const offReady = onAgentInputReady((agentId) => { deliverKeptAnswers(agentId); });
+  deliversOnStart = () => { offConnect(); offReady(); };
+}
+
+/** A send that threw is kept to try again, unless it may have landed. */
+function keepUnlessMaybeSent(agentId: string, answer: QueuedAnswer, err: unknown): void {
+  if (!isSubmitUnconfirmedError(err)) queueAnswerFor(agentId, answer);
+}
 
 /** Keep an answer for the agent's next start: its context may have moved on by then, so it says when. */
 function keepForLater(request: GrantRequest, text: string, answeredAt: number): void {
   const late = `While you weren't running, the user answered the request you made at ${utcClock(Date.parse(request.createdAt))} (answered at ${utcClock(answeredAt)}). ${text}`;
   queueAnswerFor(request.agentId, { text: late, until: Date.parse(request.expiresAt) });
-  deliversOnConnect ??= onAgentMcpConnected((agentId) => { deliverKeptAnswers(agentId); });
+  deliverOnStart();
   appLog('core:mcp', 'info', 'Permission answer kept for the agent\'s next start', { meta: { agentId: request.agentId } });
 }
 
@@ -56,7 +76,8 @@ function deliverKeptAnswers(agentId: string): void {
     send(agentId, answer.text).then((delivery) => {
       if (delivery !== 'delivered') queueAnswerFor(agentId, answer);
     }).catch((err: unknown) => {
-      // telemetry-exempt: logged; the answer stands whether or not the agent hears it
+      // telemetry-exempt: logged, and kept for the next start unless it may have landed
+      keepUnlessMaybeSent(agentId, answer, err);
       appLog('core:mcp', 'warn', 'Kept permission answer not delivered', { meta: { agentId, error: errorText(err) } });
     });
   }
@@ -76,8 +97,8 @@ function tell(request: GrantRequest, text: string): void {
 
 /** For tests: forget the connection listener. */
 export function _resetKeptAnswerDeliveryForTesting(): void {
-  deliversOnConnect?.();
-  deliversOnConnect = null;
+  deliversOnStart?.();
+  deliversOnStart = null;
 }
 
 function what(request: GrantRequest): string {

@@ -196,6 +196,23 @@ describe('an answer for an agent that isn\'t running (#4442)', () => {
     expect(texts()[2]).toContain('While you weren\'t running');
   });
 
+  it('is kept again when the send throws, but not when the agent may have it already', async () => {
+    const { SubmitUnconfirmedError } = await import('./agent-runtime/submit-unconfirmed');
+    mocks.deliver.mockResolvedValueOnce('not_running').mockRejectedValueOnce(new Error('send failed'));
+    await answerGrantRequest(ask(), false);
+    await settle();
+    emitAgentMcpConnected('a1');
+    await settle();
+    mocks.deliver.mockRejectedValueOnce(new SubmitUnconfirmedError('a1'));
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(3);
+    expect(texts()[2]).toContain('The user declined');
+    emitAgentMcpConnected('a1');
+    await settle();
+    expect(mocks.deliver).toHaveBeenCalledTimes(3);
+  });
+
   it('is dropped when the agent is deleted, and once its request would have expired', async () => {
     mocks.deliver.mockResolvedValue('not_running');
     await answerGrantRequest(ask(), false);
