@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherRoleAgent: vi.fn() }));
+vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: vi.fn() }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherPath: vi.fn(() => '/base/dispatcher') }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn() }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: vi.fn() } }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
-import { getDispatcherRoleAgent } from './dispatcher/dispatcher-service';
+import { getDispatcherAgentId } from './dispatcher/dispatcher-service';
 import { listHelpersEverywhere } from './helper-index';
 import { agentRegistry } from './agent-registry';
 import { DISPATCHER_HELPER_LABEL, oldestPermissionEvent, runningDispatcherHelperIds } from './mobile-dispatcher-helpers';
@@ -16,7 +16,7 @@ const entry = (id: string, over: Record<string, unknown> = {}, controllerHelper 
 
 describe('Dispatcher helper rows (#5685)', () => {
   beforeEach(() => {
-    vi.mocked(getDispatcherRoleAgent).mockReturnValue({ agentId: 'controller', savedProvider: null });
+    vi.mocked(getDispatcherAgentId).mockReturnValue('controller');
     vi.mocked(agentRegistry.get).mockImplementation(((id: string) => (id.startsWith('live') ? { orchestrator: 'claude-code' } : undefined)) as never);
   });
 
@@ -38,7 +38,7 @@ describe('Dispatcher helper rows (#5685)', () => {
   });
 
   it('lists nothing without a Dispatcher controller', async () => {
-    vi.mocked(getDispatcherRoleAgent).mockReturnValue(null);
+    vi.mocked(getDispatcherAgentId).mockReturnValue(null);
     vi.mocked(listHelpersEverywhere).mockClear();
     expect(await runningDispatcherHelperIds()).toEqual([]);
     expect(listHelpersEverywhere).not.toHaveBeenCalled();
