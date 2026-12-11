@@ -98,11 +98,70 @@ describe('GroupFloor', () => {
     expect(f.passOn()).toEqual({ grant: 'b' });
   });
 
+  it('#5647: the grace runs out with no voice heard: handOffExpired cuts the speaker, and the picked leg goes', () => {
+    let now = 0;
+    const f = floor(() => now);
+    f.request('a');
+    f.request('b');
+    f.pick('b');
+    expect(f.handOffDeadline).toBe(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    now = GROUP_FLOOR_HANDOFF_GRACE_MS - 1;
+    expect(f.handOffExpired()).toBeNull();
+    expect(f.audible).toBe('a');
+    now = GROUP_FLOOR_HANDOFF_GRACE_MS;
+    expect(f.handOffExpired()).toBe('a');
+    expect(f.audible).toBeNull();
+    expect(f.handOffPending).toBe(false);
+    expect(f.passOn()).toEqual({ grant: 'b' });
+  });
+
+  it('#5647: picking the speaker back takes the hand-off back; its turn goes on past the grace', () => {
+    let now = 0;
+    const f = floor(() => now);
+    f.request('a');
+    f.pick('b');
+    expect(f.handOffPending).toBe(true);
+    f.pick('a');
+    expect(f.handOffPending).toBe(false);
+    now = GROUP_FLOOR_HANDOFF_GRACE_MS * 2;
+    expect(f.handOffExpired()).toBeNull();
+    expect(f.heard('a')).toBe(true);
+  });
+
+  it.each([
+    ['muted', (f: GroupFloor) => f.setMuted('b', true)],
+    ['gone', (f: GroupFloor) => f.leave('b')],
+  ] as const)('#5647: the picked leg %s during the grace ends the hand-off; the speaker is not cut', (_name, drop) => {
+    let now = 0;
+    const f = floor(() => now);
+    f.request('a');
+    f.pick('b');
+    drop(f);
+    expect(f.addressed).toBe('a');
+    expect(f.handOffPending).toBe(false);
+    now = GROUP_FLOOR_HANDOFF_GRACE_MS;
+    expect(f.handOffExpired()).toBeNull();
+    expect(f.heard('a')).toBe(true);
+  });
+
+  it('#5647: picking again during the grace never extends it', () => {
+    let now = 0;
+    const f = floor(() => now);
+    f.request('a');
+    f.pick('b');
+    now = 5_000;
+    f.pick('b');
+    expect(f.handOffDeadline).toBe(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    now = GROUP_FLOOR_HANDOFF_GRACE_MS;
+    expect(f.handOffExpired()).toBe('a');
+  });
+
   it('#5647: after a pick, the person speaking or Interrupt still cuts the speaker at once', () => {
     const f = floor();
     f.request('a');
     f.pick('b');
     expect(f.personSpoke()).toEqual({ cancel: 'a' });
+    expect(f.handOffPending).toBe(false);
     const g = floor();
     g.request('a');
     g.pick('b');

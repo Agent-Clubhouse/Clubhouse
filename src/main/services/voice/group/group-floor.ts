@@ -77,6 +77,10 @@ export class GroupFloor {
   get lastSpoke(): string | null { return this.lastSpeaker; }
   get isPicked(): boolean { return this.picked; }
   get isNamed(): boolean { return this.named; }
+  /** A pick is waiting for the speaker's turn to end (#5647). */
+  get handOffPending(): boolean { return this.handOffAt !== null; }
+  /** When a pending hand-off's grace runs out (epoch ms), or null with none. The caller arms its timer for this. */
+  get handOffDeadline(): number | null { return this.handOffAt === null ? null : this.handOffAt + GROUP_FLOOR_HANDOFF_GRACE_MS; }
   isMuted(id: string): boolean { return this.muted.has(id); }
   isWaiting(id: string): boolean { return this.waiting.includes(id); }
   /** Live participants in call order. */
@@ -95,7 +99,7 @@ export class GroupFloor {
     this.dropWaiting(id);
     if (this.lastSpeaker === id) this.lastSpeaker = null;
     if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; this.named = false; }
-    if (this.audibleId !== id) return {};
+    if (this.audibleId !== id) { this.settleHandOff(); return {}; }
     this.free();
     return this.next();
   }
@@ -154,6 +158,7 @@ export class GroupFloor {
     const target = valid ? id : this.fallback();
     this.addressedId = target;
     this.named = named && valid;
+    this.settleHandOff();
     // The person's words often arrive after a reply has begun. A name heard then
     // hands the floor over: the one who took it first in this exchange stops.
     const audible = this.audibleId;
@@ -201,9 +206,12 @@ export class GroupFloor {
     const audible = this.audibleId;
     if (audible !== null && audible !== id) {
       // Its replies stay in line; it goes first when the current turn ends.
-      this.handOffAt = this.now();
+      // The grace counts from the first pick: picking again (either other leg) never extends the speaker's time.
+      if (this.handOffAt === null) this.handOffAt = this.now();
       return {};
     }
+    // Picking the one speaking takes back any hand-off: its turn goes on.
+    this.handOffAt = null;
     const waited = this.waiting.includes(id);
     this.dropWaiting(id);
     if (audible !== id && waited) this.take(id);
@@ -220,7 +228,7 @@ export class GroupFloor {
     this.muted.add(id);
     this.dropWaiting(id);
     if (this.addressedId === id) { this.addressedId = this.firstUnmuted(); this.picked = false; this.named = false; }
-    if (this.audibleId !== id) return {};
+    if (this.audibleId !== id) { this.settleHandOff(); return {}; }
     this.free();
     return { cancel: id, ...this.next() };
   }
@@ -233,7 +241,7 @@ export class GroupFloor {
   heard(id: string): boolean {
     if (this.audibleId === id) {
       // Picked over (#5647): the turn finishes, up to the ceiling.
-      if (this.handOffAt !== null && this.now() - this.handOffAt >= GROUP_FLOOR_HANDOFF_GRACE_MS) {
+      if (this.handOffExpiredNow()) {
         this.free();
         return false;
       }
@@ -251,6 +259,18 @@ export class GroupFloor {
   }
 
   /**
+   * The hand-off's grace ran out (the caller's timer, #5647): the speaker
+   * still holding the floor is cut. Returns its id for the caller to stop
+   * (then passOn), or null when there is nothing to cut: no hand-off, or not yet.
+   */
+  handOffExpired(): string | null {
+    if (!this.handOffExpiredNow()) return null;
+    const id = this.audibleId;
+    this.free();
+    return id;
+  }
+
+  /**
    * A turn was cut (heard() returned false for the one holding the floor):
    * the floor is free, so the next in line may go.
    */
@@ -264,6 +284,16 @@ export class GroupFloor {
     if (this.turns > 0 && id === this.lastSpeaker) return true;
     if (this.turns >= GROUP_FLOOR_EXCHANGE_TURNS) return false;
     return this.firstTurnAt === null || this.now() - this.firstTurnAt < GROUP_FLOOR_EXCHANGE_MS;
+  }
+
+  private handOffExpiredNow(): boolean {
+    return this.handOffAt !== null && this.audibleId !== null && this.addressedId !== this.audibleId
+      && this.now() - this.handOffAt >= GROUP_FLOOR_HANDOFF_GRACE_MS;
+  }
+
+  /** A hand-off ends once who is next is the one speaking (picked back, or the picked one muted or gone). */
+  private settleHandOff(): void {
+    if (this.handOffAt !== null && (this.audibleId === null || this.addressedId === this.audibleId)) this.handOffAt = null;
   }
 
   /** Nobody holds the floor; a pending hand-off is over. */

@@ -489,7 +489,12 @@ computers need nothing new.
 - Then the floor goes to the picked participant: its held replies first,
   ahead of any new reply from the one that was speaking.
 - A turn still going `GROUP_FLOOR_HANDOFF_GRACE_MS` (8 s) after the pick is
-  cut, as the exchange's time cut is.
+  cut. The primary arms a timer for this, so an answer that has already
+  been fully generated is cut too.
+  - The grace counts from the first pick; picking again never extends it.
+  - The hand-off ends without a cut when the speaker's turn drains, when
+    the person speaks or uses Interrupt, when the speaker is picked back,
+    when the picked participant is muted or leaves, or when the call ends.
 - Unchanged: the person speaking, Interrupt, muting or removing still stop
   a voice at once.
 - Design: docs/voice-group-turn-taking.md, D1. The client-side fade on a
