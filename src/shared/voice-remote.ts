@@ -335,8 +335,9 @@ export function groupAvailabilityFromCatalog(body: unknown): VoiceBrokerGroupAva
     voice: g.voice, voiceLabel: g.voiceLabel, activePerMin: g.activePerMin as number | null, requiresDataChannel: g.requiresDataChannel,
     // #5639: optional; one that isn't a plain id is dropped, never a refusal.
     ...(typeof g.agentId === 'string' && GROUP_AGENT_ID.test(g.agentId) && { agentId: g.agentId }),
-    // Phase 3 (§18) and the hand-off (§21): optional flags, kept only as exactly `true`.
+    // #5734 (§18): optional; kept only as exactly `true`, so a paired computer's relay support isn't lost here.
     ...(g.relay === true && { relay: true }),
+    // §21: optional; kept only as exactly `true`.
     ...(g.offerFloor === true && { offerFloor: true as const }),
   };
 }
