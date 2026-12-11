@@ -8845,7 +8845,7 @@ async function handleNetworkConnectionsRoute(ctx: AnnexRouteContext): Promise<vo
     // Annex Network membership turned off meanwhile: the answer carries none either.
     const paused = agentCalls.directionSyncPaused();
     const directions = paused ? [] : shared;
-    sendJson(ctx.res, 200, { ...outcome, ...(paused && { directionsPaused: true }), directions, controller: agentCalls.federationControllerForShare(), extra: agentCalls.federationExtraForShare(), epoch: publication.epoch });
+    sendJson(ctx.res, 200, { ...outcome, ...(paused && { directionsPaused: true }), directions, controller: agentCalls.federationControllerForShare(), epoch: publication.epoch });
   }
   else sendJson(ctx.res, outcome.status, { error: outcome.error, message: outcome.message });
 }

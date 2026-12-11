@@ -55,7 +55,6 @@ import { TruncatedLabel } from '../components/TruncatedLabel';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './sidebar/DispatcherRow';
 import { useDispatcherHelpers, useDispatcherHelpersSync, useSelectedDispatcherHelper } from '../features/dispatcher/dispatcherHelpers';
-import { useFollowedLead } from '../features/dispatcher/leadStore';
 import {
   useDispatcherDebug,
   useDispatcherDebugHelpers,
@@ -70,7 +69,7 @@ import { closeProjectFromUi } from '../features/projects/close-project';
 import { useDispatcherPresence } from '../features/dispatcher/useDispatcherPresence';
 import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispatcherSelection';
 import { closeDispatcher, openDispatcher } from '../features/dispatcher/dispatcherNav';
-import { remoteDispatcherChat, resolveRemoteDispatcherTarget } from '../features/dispatcher/remoteDispatcherTarget';
+import { remoteDispatcherChat } from '../features/dispatcher/remoteDispatcherTarget';
 
 /**
  * Sidebar for the new chrome (docs/chrome-redesign-spec.md §2, §4.2): the host
@@ -429,8 +428,6 @@ export function ChromeSidebar() {
   // The Dispatcher's pinned row (#2538), while it's turned on.
   const dispatcherAgentId = useDispatcherAgentId();
   const dispatcherAgent = dispatcherAgentId ? agents[dispatcherAgentId] : undefined;
-  // Following a lead (#3352): the row is the lead's Dispatcher, labelled with its computer.
-  const followedLead = useFollowedLead();
   const dispatcherPath = useDispatcherStore((s) => s.project?.path);
   const dispatcherLoadError = useDispatcherStore((s) => s.loadError);
   // Shown from its state, so a failed agent load still opens the view with its error (#2572).
@@ -441,7 +438,6 @@ export function ChromeSidebar() {
   const selectedRemoteMachine = useRemoteDispatcherSelection((s) => s.machine);
   const remoteControllerSelected = useRemoteDispatcherSelection((s) => s.controller);
   const remoteAgentIcons = useRemoteProjectStore((s) => s.remoteAgentIcons);
-  const localDispatcherSelected = useRemoteDispatcherSelection((s) => s.local);
   const dispatcherWorkOpen = useDispatcherWorkOpen();
   const dispatcherDebugTarget = useDispatcherDebugTarget();
   const dispatcherWorkId = useDispatcherStore((s) => s.state?.agentId ?? null);
@@ -780,7 +776,7 @@ export function ChromeSidebar() {
   }, [openAgent, satellites, dispatcherHelpers]);
 
   const openDispatcherRow = useCallback(() => {
-    openDispatcher({ local: true });
+    openDispatcher();
     reportChromeFeature('dispatcher_open');
   }, []);
   const openDispatcherWorkRow = useCallback(() => openDispatcher({ work: true }), []);
@@ -955,7 +951,7 @@ export function ChromeSidebar() {
           agent={dispatcherAgent}
           detailed={detailed[dispatcherAgentId]}
           requestsUnderWay={dispatcherRequestsUnderWay}
-          active={dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !selectedDispatcherHelper && !selectedRemoteMachine && (!followedLead || localDispatcherSelected)}
+          active={dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !selectedDispatcherHelper && !selectedRemoteMachine}
           projectPath={dispatcherPath}
           loadError={dispatcherLoadError}
           onSelect={openDispatcherRow}
@@ -987,11 +983,7 @@ export function ChromeSidebar() {
 
 
       {dispatcherAgentId && dispatcherPresence?.remotes.map((remote) => {
-        const target = resolveRemoteDispatcherTarget(remote.machineId, satellites, followedLead?.state.lead?.machine);
-        const isLead = target.kind === 'lead';
-        const active = dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !remoteControllerSelected && (selectedRemoteMachine === remote.machineId
-          || isLead && !selectedRemoteMachine && !localDispatcherSelected);
-        // Its avatar doesn't depend on where a click goes: the followed lead has one too.
+        const active = dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !remoteControllerSelected && selectedRemoteMachine === remote.machineId;
         const chat = remoteDispatcherChat(remote.machineId, satellites) ?? undefined;
         return <RemoteDispatcherRow
           key={remote.machineId}
@@ -1002,8 +994,7 @@ export function ChromeSidebar() {
           showController
           controllerActive={dispatcherShown && remoteControllerSelected && selectedRemoteMachine === remote.machineId}
           onSelectController={() => openDispatcher({ remoteMachine: remote.machineId, remoteController: true })}
-          // The followed lead is the follower view, not an explicit pick: Take back then leaves it for this computer's own.
-          onSelect={() => isLead ? openDispatcher() : openDispatcher({ remoteMachine: remote.machineId })}
+          onSelect={() => openDispatcher({ remoteMachine: remote.machineId })}
         />;
       })}
 

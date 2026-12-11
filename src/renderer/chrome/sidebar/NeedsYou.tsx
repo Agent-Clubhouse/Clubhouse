@@ -3,7 +3,7 @@ import { GrantRequestList } from '../../features/agents/GrantRequestList';
 import { useAppGrantRequests } from './useNeedsAttention';
 import { isDispatcherAgent } from '../../features/dispatcher/dispatcherStore';
 import { RemoteApprovals } from '../../features/dispatcher/RemoteApprovals';
-import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/leadStore';
+import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/remoteApprovalRows';
 import type { Agent } from '../../../shared/types';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { isWaitingReason, needsAttentionKey, type NeedsAttentionItem } from './treeModel';
