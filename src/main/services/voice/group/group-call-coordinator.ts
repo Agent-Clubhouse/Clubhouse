@@ -497,7 +497,7 @@ export class GroupCallCoordinator {
     this.pending = { id: this.newId(), participants, capS: wireCap(this.deps.capS ?? null) };
     this.pendingAdd = null;
     this.offerRelay(unique.map((hostId) => sources.find((s) => s.candidate.hostId === hostId)));
-    return this.consentView();
+    return this.confirmationView();
   }
 
   /**
@@ -521,7 +521,7 @@ export class GroupCallCoordinator {
       this.pending = { id: this.newId(), participants: [...staying.map((l) => ({ ...l.candidate })), { ...source.candidate }], capS: remainingS };
       this.pendingAdd = { hostId };
       this.offerRelay([...staying.map((l) => l.source), source]);
-      return this.consentView();
+      return this.confirmationView();
     }
     const upgradable = this.deps.upgradable?.() ?? null;
     if (!upgradable) throw new GroupCallError('not_upgradable', 'Add works during a call with this computer\'s Dispatcher.');
@@ -535,7 +535,7 @@ export class GroupCallCoordinator {
     };
     this.pendingAdd = { hostId, upgradeOf: upgradable.sessionId };
     this.offerRelay([local, source]);
-    return this.consentView();
+    return this.confirmationView();
   }
 
   /**
@@ -570,12 +570,12 @@ export class GroupCallCoordinator {
       if (!confirmed || !source || !sameCandidate(source.candidate, confirmed)) {
         throw new GroupCallError('consent_changed', 'A Dispatcher\'s voice settings changed. Confirm again.');
       }
-      const granted = this.relayGranted(relay, relayToken);
+      const allowed = this.relayAllowed(relay, relayToken);
       const started = meta.upgradeOf !== undefined
         ? await this.upgrade(meta.upgradeOf, consent, source, media)
         : await this.addToGroup(consent, source, media);
       // The new confirmation decides for the call from here: a relay only with the exact echo of its token.
-      if (this.state === 'active') { this.relayHosts = granted; this.emit(); }
+      if (this.state === 'active') { this.relayHosts = allowed; this.emit(); }
       return started;
     } finally {
       this.adding = false;
@@ -725,9 +725,8 @@ export class GroupCallCoordinator {
     return redact(out).slice(-GROUP_CALL_CATCH_UP_MAX_CHARS);
   }
 
-  /** The person backed out of the confirmation. */
   /** The pending confirmation as the client gets it: a copy. */
-  private consentView(): GroupCallConsentRequest {
+  private confirmationView(): GroupCallConsentRequest {
     const pending = this.pending!;
     return { ...pending, participants: pending.participants.map((p) => ({ ...p })), ...(pending.relay && { relay: { ...pending.relay } }) };
   }
@@ -758,7 +757,7 @@ export class GroupCallCoordinator {
    * echo, a wrong or reused one, one past its age): null, and the call goes
    * on without a relay. Never a refusal.
    */
-  private relayGranted(relay: { token: string; at: number; hosts: readonly string[] } | null, echo: unknown): ReadonlySet<string> | null {
+  private relayAllowed(relay: { token: string; at: number; hosts: readonly string[] } | null, echo: unknown): ReadonlySet<string> | null {
     if (!relay || typeof echo !== 'string') return null;
     if (this.now() - relay.at > GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS) return null;
     const a = Buffer.from(echo, 'utf8');
@@ -775,6 +774,7 @@ export class GroupCallCoordinator {
     return staying.length === hosts.size && staying.every((h) => hosts.has(h));
   }
 
+  /** The person backed out of the confirmation. */
   cancelPrepared(): void { this.pending = null; this.pendingAdd = null; this.pendingRelay = null; }
 
   /**
@@ -839,7 +839,7 @@ export class GroupCallCoordinator {
       if (!isVoiceMediaOffer(offer)) throw new GroupCallError('bad_media', 'The voice connection offer was not valid.');
       return { source, offer };
     });
-    const granted = this.relayGranted(relay, options.relayToken);
+    const allowed = this.relayAllowed(relay, options.relayToken);
     const release = this.deps.reserve ? this.deps.reserve() : (): void => undefined;
     if (!release) throw new GroupCallError('busy', 'Voice is already on.');
 
@@ -853,7 +853,7 @@ export class GroupCallCoordinator {
     this.pendingSpeech = null;
     this.echoUtterance = null;
     this.keptPaused = null;
-    this.relayHosts = granted;
+    this.relayHosts = allowed;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -1228,7 +1228,9 @@ export class GroupCallCoordinator {
     const target = this.legs.find((l) => l !== leg && l.phase === 'live' && !this.floor.isMuted(l.id));
     const gated = target?.gated;
     const redact = this.deps.redact ?? ((text: string): string => text);
-    const text = redact(leg.reply).trim().slice(0, GROUP_CALL_RELAY_MAX_CHARS);
+    // A reply longer than what is kept starts mid-word: that fragment (perhaps of a secret the redaction would not know) is dropped.
+    const kept = leg.reply.length >= PERSON_TEXT_MAX ? leg.reply.replace(/^\S*\s*/, '') : leg.reply;
+    const text = redact(kept).trim().slice(0, GROUP_CALL_RELAY_MAX_CHARS);
     if (!target || !gated || callId === null || text === '') return;
     this.relayed += 1;
     this.relayedAt.set(target.id, this.personSeq);

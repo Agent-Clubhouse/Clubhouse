@@ -1597,31 +1597,42 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
   });
 
   it('the budget holds across both directions and concurrent replies; the person speaking starts it again', async () => {
-    const { a, b, sa, sb, turn, say, gated } = await relayCall();
+    const { t, a, b, sa, sb, turn, say, gated } = await relayCall();
+    // One exchange: Atlas, then Nova (the floor's own limit is two participant turns per exchange).
     turn(a, sa, 'one');
     turn(b, sb, 'two');
+    expect([sb.relayed.length, sa.relayed.length]).toEqual([1, 1]);
+    // A pick (not the person's words) opens a new exchange; the budget goes on counting.
+    t.call.pickNext(a);
     turn(a, sa, 'three');
     expect(total(sa, sb)).toBe(3);
     // Two replies at once: Atlas is heard, Nova waits in line. Only one of them gets the last relay.
+    t.call.pickNext(a);
     gated.desk.answer('c1', 'four a', 'final');
     gated.laptop.answer('c2', 'four b', 'final');
     sa.emit({ type: 'transcript', speaker: 'voice', delta: 'four a' });
     t.call.playbackDrained(a);
+    expect(t.last().audibleId).toBe(b);
     sb.emit({ type: 'transcript', speaker: 'voice', delta: 'four b' });
     t.call.playbackDrained(b);
     expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+    expect(sa.relayed.join('\n')).not.toContain('four b');
+    t.call.pickNext(a);
     turn(a, sa, 'five');
     expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
     say('nova what do you think');
     turn(b, sb, 'six');
     expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET + 1);
+    expect(sa.relayed.at(-1)).toContain('six');
   });
 
   it('redacts and cuts before it leaves; a reply the person spoke over, or a muted listener, gets none', async () => {
     const { a, b, sa, sb, turn, say, t, gated } = await relayCall({ redact: (s) => s.replace(/sk-\w+/g, '[redacted]') });
-    turn(a, sa, `key sk-secret1 ${'x'.repeat(3_000)}`);
-    expect(sb.relayed[0]).toContain('[redacted]');
+    // Longer than what is kept: the start is cut, mid-word (here mid-secret); that fragment is dropped, the rest redacted.
+    turn(a, sa, `start sk-abcdefghij ${'y'.repeat(1_975)} key sk-secret1`);
+    expect(sb.relayed[0]).toContain('key [redacted]');
     expect(sb.relayed[0]).not.toContain('sk-secret1');
+    expect(sb.relayed[0]).not.toContain('bcdefghij');
     expect(sb.relayed[0].length).toBeLessThan(2_600);
 
     gated.laptop.answer('i1', 'long answer', 'final');
