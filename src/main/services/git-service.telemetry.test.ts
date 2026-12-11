@@ -32,7 +32,7 @@ vi.mock('../telemetry/facade', () => ({
 }));
 
 import { execFile } from 'child_process';
-import { checkout, commit, getGitInfo, listWorktrees, push, pull } from './git-service';
+import { invalidateGitQueryCache, checkout, commit, getGitInfo, listWorktrees, push, pull } from './git-service';
 
 const DIR = path.join(path.sep, 'test', 'repo');
 
@@ -138,3 +138,6 @@ describe('git-service telemetry', () => {
     expect(rec.counts).toEqual([]);
   });
 });
+
+// Each mock scenario represents a fresh repository snapshot.
+beforeEach(() => { invalidateGitQueryCache(); });

@@ -36,7 +36,7 @@ vi.mock('../../shared/ipc-channels', () => ({
   },
 }));
 
-import { startWatch, stopWatch, stopAllWatches, cleanupWatchesForWindow, getActiveWatchCount, extractBaseDir, compileWatchGlob, _activeWatches, _watchKey, MAX_PENDING_EVENTS } from './file-watch-service';
+import { onWatchedFileChange, startWatch, stopWatch, stopAllWatches, cleanupWatchesForWindow, getActiveWatchCount, extractBaseDir, compileWatchGlob, _activeWatches, _watchKey, MAX_PENDING_EVENTS } from './file-watch-service';
 import type { BrowserWindow } from 'electron';
 import { replaceFile } from './settings-store';
 
@@ -106,6 +106,33 @@ describe('file-watch-service', () => {
     stopAllWatches();
     vi.useRealTimers();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('notifies synchronously on receipt and before forwarding, isolates failures, and unsubscribes', async () => {
+    const sender = makeSender();
+    let cached = true;
+    const notified = vi.fn(() => { cached = false; });
+    const offFailure = onWatchedFileChange(() => { throw new Error('subscriber'); });
+    const off = onWatchedFileChange(notified);
+    try {
+      startWatch('cache', path.join(tmpDir, '*'), sender as unknown as Electron.WebContents);
+      const receipt = fireEvent('change', 'a.txt');
+      expect(cached).toBe(false);
+      await receipt;
+      // A read can complete during debounce; the forwarded refresh must fence it too.
+      cached = true;
+      sender.send.mockImplementation(() => { expect(cached).toBe(false); });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sender.send).toHaveBeenCalledTimes(1);
+      expect(notified).toHaveBeenCalledTimes(2);
+      off();
+      sender.send.mockImplementation(() => {});
+      cached = true;
+      await fireEvent('change', 'a.txt');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(cached).toBe(true);
+      expect(notified).toHaveBeenCalledTimes(2);
+    } finally { off(); offFailure(); }
   });
 
   describe('startWatch', () => {

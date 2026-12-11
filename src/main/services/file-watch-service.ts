@@ -6,6 +6,22 @@ import { IPC } from '../../shared/ipc-channels';
 import { tel } from '../telemetry/facade';
 import { ATTR } from '../../shared/telemetry/attributes';
 
+const fileChangeListeners = new Set<() => void>();
+
+/** Observe existing watches; subscribers never create additional filesystem watches. */
+export function onWatchedFileChange(listener: () => void): () => void {
+  fileChangeListeners.add(listener);
+  return () => { fileChangeListeners.delete(listener); };
+}
+
+function notifyFileChange(): void {
+  for (const listener of fileChangeListeners) {
+    try { listener(); } catch {
+      // telemetry-exempt: a subscriber must not interrupt watcher delivery.
+    }
+  }
+}
+
 type FileEventType = 'created' | 'modified' | 'deleted';
 
 interface WatchEntry {
@@ -54,6 +70,7 @@ function flushPendingEvents(entry: WatchEntry): void {
     const events = Array.from(entry.pendingEvents, ([filePath, type]) => ({ type, path: filePath }));
     entry.pendingEvents.clear();
     try {
+      notifyFileChange();
       entry.sender.send(IPC.FILE.WATCH_EVENT, { watchId: entry.watchId, events });
     } catch {
       stopWatch(entry.watchId, entry.webContentsId);
@@ -96,6 +113,7 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
 
   try {
     const watcher = fs.watch(baseDir, { recursive: true }, async (eventType, filename) => {
+      notifyFileChange();
       if (!filename) return;
 
       const fullPath = path.join(baseDir, filename);

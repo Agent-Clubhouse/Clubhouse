@@ -6,6 +6,8 @@ import type { ChangedFile } from '../../shared/chat-checkpoints';
 import type { BranchChanges, BranchFilePatch, BranchFileStatus, PullRequestInfo } from '../../shared/git-branch';
 import { getShellEnvironment } from '../util/shell';
 import { appLog } from './log-service';
+import { onAppEvent } from './app-event-bus';
+import { onWatchedFileChange } from './file-watch-service';
 import { isTelemetryActive, replaySpan, tel } from '../telemetry/facade';
 import { classifyGitFailure, type GitFailure } from '../telemetry/workspace';
 import { ATTR, countBucket, type GitOp, type SpanName } from '../../shared/telemetry/attributes';
@@ -106,6 +108,89 @@ function unquotePorcelainPath(rawPath: string): string {
   return Buffer.from(bytes).toString('utf8');
 }
 
+// Cache raw output only: parsing (including porcelain whitespace and CRLF) stays
+// with each caller. Options belong in the key so limits/timeouts never leak
+// between callers. Unknown commands conservatively count as mutations.
+const GIT_QUERY_TTL_MS = 2000;
+const MAX_GIT_QUERIES = 256;
+const MAX_CACHED_QUERY_BYTES = 64 * 1024;
+interface GitQueryEntry {
+  promise: Promise<string | Buffer>;
+  expires: number;
+  pending: boolean;
+}
+const gitQueries = new Map<string, GitQueryEntry>();
+const branchInFlight = new Map<string, Promise<BranchChanges>>();
+let gitQueryGeneration = 0;
+let gitMutations = 0;
+
+/** Also fences in-flight reads so a completed old query cannot refill the cache. */
+export function invalidateGitQueryCache(): void {
+  gitQueryGeneration++;
+  gitQueries.clear();
+  branchInFlight.clear();
+}
+
+onWatchedFileChange(invalidateGitQueryCache);
+onAppEvent(event => {
+  if (event.type === 'git.commit' || event.type === 'git.branch_switched' || event.type === 'git.remote_updated') {
+    // Shared refs can affect other worktrees and cwd aliases as well.
+    invalidateGitQueryCache();
+  }
+});
+
+function isReadOnlyGitQuery(args: string[]): boolean {
+  switch (args[0]) {
+    case 'rev-parse': case 'status': case 'log': case 'show': case 'diff':
+    case 'rev-list': case 'merge-base': case 'ls-files': case 'ls-tree': case 'cat-file':
+      return true;
+    case 'branch': return args.length === 2 && args[1] === '--no-color';
+    case 'remote': return args.length === 1 || args[1] === 'get-url';
+    case 'config': return args[1] === '--get';
+    case 'symbolic-ref': return args[1] === '--quiet' && args[2] === '--short' && args.length === 4;
+    case 'stash': return args.length === 2 && args[1] === 'list';
+    case 'worktree': return args[1] === 'list';
+    default: return false;
+  }
+}
+
+function cachedGitQuery<T extends string | Buffer>(
+  args: string[], cwd: string, options: unknown[], execute: () => Promise<T>,
+): Promise<T> {
+  if (!isReadOnlyGitQuery(args)) {
+    invalidateGitQueryCache();
+    gitMutations++;
+    return execute().finally(() => {
+      gitMutations--;
+      invalidateGitQueryCache();
+    });
+  }
+  // A read during a write may see either state; never share or retain it.
+  if (gitMutations) return execute();
+  const key = JSON.stringify([cwd, args, options]);
+  const hit = gitQueries.get(key);
+  if (hit && (hit.pending || hit.expires > Date.now())) {
+    return hit.promise.then(value => (Buffer.isBuffer(value) ? Buffer.from(value) : value) as T);
+  }
+  if (hit) gitQueries.delete(key);
+  const generation = gitQueryGeneration;
+  const entry: GitQueryEntry = { promise: Promise.resolve(''), pending: true, expires: Date.now() + GIT_QUERY_TTL_MS };
+  entry.promise = execute().then(value => {
+    entry.pending = false;
+    if (generation !== gitQueryGeneration || Buffer.byteLength(value) > MAX_CACHED_QUERY_BYTES || entry.expires <= Date.now()) {
+      if (gitQueries.get(key) === entry) gitQueries.delete(key);
+    }
+    return value;
+  }, error => {
+    if (gitQueries.get(key) === entry) gitQueries.delete(key);
+    throw error;
+  });
+  // Bound retention without timers or watchers; eviction cannot cancel a caller.
+  if (gitQueries.size >= MAX_GIT_QUERIES) gitQueries.delete(gitQueries.keys().next().value!);
+  gitQueries.set(key, entry);
+  return entry.promise.then(value => (Buffer.isBuffer(value) ? Buffer.from(value) : value) as T);
+}
+
 function gitExecBuffer(
   args: string[],
   cwd: string,
@@ -115,7 +200,7 @@ function gitExecBuffer(
   literalPathspecs = false,
 ): Promise<Buffer> {
   const startMs = Date.now();
-  return new Promise((resolve, reject) => {
+  return cachedGitQuery(args, cwd, [timeout, maxBuffer, literalPathspecs, 'buffer'], () => new Promise<Buffer>((resolve, reject) => {
     const opts = {
       cwd,
       encoding: 'buffer' as const,
@@ -132,7 +217,7 @@ function gitExecBuffer(
         resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
       }
     });
-  });
+  }));
 }
 
 async function resolveRepoTopRoot(dirPath: string, op: GitOp): Promise<string> {
@@ -312,7 +397,7 @@ function gitExec(
   literalPathspecs = false,
 ): Promise<string> {
   const startMs = Date.now();
-  return new Promise((resolve, reject) => {
+  return cachedGitQuery(args, cwd, [timeout, maxBuffer, literalPathspecs, 'utf-8'], () => new Promise<string>((resolve, reject) => {
     const opts = {
       cwd,
       encoding: 'utf-8' as const,
@@ -329,7 +414,7 @@ function gitExec(
         resolve(stdout as string);
       }
     });
-  });
+  }));
 }
 
 /** Extract a human-readable error message from a git command failure. */
@@ -912,12 +997,15 @@ export async function discardFile(dirPath: string, filePath: string, isUntracked
     validateFilePath(filePath);
     if (isUntracked) {
       // Remove untracked file from disk
+      invalidateGitQueryCache();
       try {
         await fs.promises.unlink(path.join(dirPath, filePath));
         return { value: { ok: true, message: 'Deleted untracked file' } };
       } catch (err: any) {
         // A filesystem error, not a git exit; the span still records the failure.
         return { value: { ok: false, message: err?.message || 'Failed to delete file' }, failure: { errorType: 'nonzero_exit', timedOut: false } };
+      } finally {
+        invalidateGitQueryCache();
       }
     }
     return runResultDetailed(['restore', '--', filePath], dirPath, undefined, 'discard');
@@ -1480,9 +1568,6 @@ function parseNameStatusZ(raw: string): Map<string, BranchFileStatus> {
   return map;
 }
 
-/** Concurrent reads of the same folder share one run (several panes, quick refreshes). */
-const branchInFlight = new Map<string, Promise<BranchChanges>>();
-
 /**
  * Files an agent's branch changed since it left main: committed,
  * uncommitted and untracked, with line counts from getDiffNumstat (which
@@ -1492,7 +1577,9 @@ export function getBranchChanges(dirPath: string, base?: string, counts = false,
   const key = `${dirPath}\0${base ?? ''}\0${counts ? 1 : 0}\0${pathPrefix ?? ''}`;
   const running = branchInFlight.get(key);
   if (running) return running;
-  const run = readBranchChanges(dirPath, base, counts, pathPrefix).finally(() => branchInFlight.delete(key));
+  const run = readBranchChanges(dirPath, base, counts, pathPrefix).finally(() => {
+    if (branchInFlight.get(key) === run) branchInFlight.delete(key);
+  });
   branchInFlight.set(key, run);
   return run;
 }
