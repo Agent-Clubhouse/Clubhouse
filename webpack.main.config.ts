@@ -6,6 +6,7 @@ import path from 'path';
 import { rules } from './webpack.rules';
 import { createTypecheckPlugins } from './webpack.plugins';
 import { resolveBuildSha } from './scripts/build-sha';
+import { createBundleFactsPlugins } from './scripts/main-bundle-facts';
 
 export const mainConfig: Configuration = {
   entry: './src/main/index.ts',
@@ -32,6 +33,8 @@ export const mainConfig: Configuration = {
         },
       ],
     }),
+    // CI only: what the chunk guards check, from the build that is tested (#5453).
+    ...createBundleFactsPlugins(),
   ],
   resolve: {
     extensions: ['.js', '.ts', '.jsx', '.tsx', '.css', '.json'],
