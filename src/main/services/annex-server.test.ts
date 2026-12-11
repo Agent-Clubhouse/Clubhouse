@@ -3373,8 +3373,13 @@ describe('annex-server', () => {
     const sendMessage = vi.fn(async () => ({ delivery: 'prompt', messageId: 'sent-agy' }));
     registerChatRuntime({ kind: 'chat', agentId: 'a', isRunning: () => true, getState: () => 'idle', getSessionId: () => 'agy-chat',
       getCapabilities: () => MINIMAL_CHAT_CAPABILITIES, readTranscript: async () => ({ events }), sendMessage } as never);
+    // The saved session the history read takes, as a real transcript (#4449: the route reads part of it).
     const transcripts = await import('./agent-runtime/chat-transcript');
-    const saved = vi.spyOn(transcripts, 'readChatTranscript').mockResolvedValue(events);
+    const agentDir = path.dirname(transcripts.transcriptPath('a', 'agy-chat'));
+    const keep = fs.existsSync(agentDir);
+    expect(keep).toBe(false);
+    for (const e of events) await transcripts.appendChatEvent(e);
+    const saved = vi.spyOn(transcripts, 'readChatTranscriptPage');
     try {
       const { port } = await startAndPair();
       const page = await request(port, 'GET', '/api/v1/mobile/agents/a/chat');
@@ -3392,7 +3397,7 @@ describe('annex-server', () => {
       const history = await request(port, 'GET', '/api/v1/mobile/agents/a/chat?sessionId=agy-chat');
       expect(history.status).toBe(200);
       expect(JSON.parse(history.body)).toMatchObject({ sessionId: 'agy-chat', readOnly: true, events: expect.arrayContaining([{ ...events[3] }]) });
-      expect(saved).toHaveBeenCalledWith('a', { sessionId: 'agy-chat' });
+      expect(saved).toHaveBeenCalledWith('a', expect.objectContaining({ sessionId: 'agy-chat' }));
       // The CLI surface already owns a screen buffer; it is not a native session transcript.
       vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: 'Antigravity CLI screen fixture', seq: 4 });
       const screen = await request(port, 'GET', '/api/v1/agents/a/buffer');
@@ -3401,6 +3406,8 @@ describe('annex-server', () => {
     } finally {
       saved.mockRestore();
       clearChatRuntimes();
+      fs.rmSync(agentDir, { recursive: true, force: true });
+      transcripts.resetTranscriptCache();
     }
   });
 

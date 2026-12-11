@@ -45,6 +45,54 @@ afterEach(() => {
 });
 
 describe('ChromeTitleBar', () => {
+  it('reads tab layout only for changed inputs or sizes, not unrelated renders', () => {
+    const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) { observers.push({ callback, targets: this.targets }); }
+      observe(target: Element) { this.targets.add(target); }
+      disconnect() { this.targets.clear(); }
+    } as unknown as typeof ResizeObserver;
+    const reads = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(80);
+    try {
+      const view = render(<ChromeTitleBar />);
+      reads.mockClear();
+      for (let i = 0; i < 20; i++) view.rerender(<ChromeTitleBar />);
+      expect(reads).not.toHaveBeenCalled();
+
+      act(() => window.dispatchEvent(new Event('resize')));
+      expect(reads).toHaveBeenCalled();
+      reads.mockClear();
+      act(() => {
+        for (const observer of observers) {
+          if ([...observer.targets].some((target) => target.hasAttribute('data-tab-id'))) {
+            observer.callback([], {} as ResizeObserver);
+          }
+        }
+      });
+      expect(reads).toHaveBeenCalled();
+      reads.mockClear();
+      act(() => {
+        registerTabPlugin('files', 'Files');
+        usePluginStore.setState({ projectEnabled: { p1: ['files'] } });
+      });
+      expect(reads).toHaveBeenCalled();
+      expect(screen.getByTestId('explorer-tab-plugin:files')).toBeTruthy();
+      act(() => useUIStore.setState({ explorerTab: 'settings' }));
+      act(() => useUIStore.setState({ explorerTab: 'agents' }));
+      expect(screen.getByTestId('explorer-tab-agents')).toBeTruthy();
+      expect(observers.some((observer) => [...observer.targets].some(
+        (target) => target.isConnected && target.hasAttribute('data-tab-id'),
+      ))).toBe(true);
+      view.unmount();
+      expect(observers.every((observer) => observer.targets.size === 0)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
   it('keeps the legacy test ids for the root and tabs', () => {
     registerTabPlugin('files', 'Files');
     usePluginStore.setState({ projectEnabled: { p1: ['files'] } });

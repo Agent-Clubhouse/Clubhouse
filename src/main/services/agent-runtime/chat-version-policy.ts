@@ -55,9 +55,10 @@ export const TESTED_CLI_VERSIONS: Readonly<Partial<Record<ChatDriverId, CliVersi
   // Tested 2026-11-01 on codex-cli 0.166.0 by handshake, schema diff and a
   // fake-model round trip through the MCP bridge, no live prompt. Last
   // live-tested on 0.163.0 on 2026-10-18 (resume, approvals, compaction, token
-  // usage). Generated bindings moved to 0.172.0 on 2026-11-25 (schema diff and a
-  // credential-free initialize handshake); testedMax waits for a bridge round
-  // trip, which the fake-model smoke can't run today.
+  // usage). Generated bindings moved to 0.174.0 on 2026-12-10 (schema diff, and a
+  // credential-free initialize handshake on 0.174.0 and 0.166.0). No bridge round
+  // trip: the fake-model smoke now fails before any Clubhouse tool reaches the
+  // model, on 0.166.0 too (#3887), so testedMax and the nightly pin stay at 0.166.0.
   codex_app_server: { testedMax: '0.166.0' },
   // @microsoft/copilot-sdk 2.0.0 requires protocol 4; its paired runtime is
   // CLI 1.0.113. Deterministic boundary fixtures cover this pair and reject v3.
@@ -71,8 +72,9 @@ export const TESTED_CLI_VERSIONS: Readonly<Partial<Record<ChatDriverId, CliVersi
   // Antigravity CLI (#3800). Floor 1.5.10 from the CLI changelog, verbatim entries in
   // docs/antigravity-version-policy.md: `agy acp` is 1.5.0, cancel and update ordering 1.5.1,
   // a second permission approval hanging a turn 1.5.4, context usage 1.5.8, and 1.5.10 delivers
-  // post-turn permission requests and stops subagents on cancel. No `testedMax`: nothing has run
-  // against a real agy (#3802), so a newer version gets no note.
+  // post-turn permission requests and stops subagents on cancel. No `testedMax`: no session or turn
+  // has run against a real agy (#3802; the `initialize` on 1.5.28 recorded in that doc doesn't
+  // count), so a newer version gets no note.
   [ANTIGRAVITY_CHAT_DRIVER_ID]: { minVersion: '1.5.10' },
 };
 

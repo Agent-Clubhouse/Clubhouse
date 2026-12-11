@@ -287,11 +287,31 @@ vi.mock('./agent-runtime/checkpoint-tracker', async (importOriginal) => ({
   ...await importOriginal<typeof import('./agent-runtime/checkpoint-tracker')>(),
   isRevertRunning: async (id: string) => W.revert.has(id),
 }));
-vi.mock('./agent-runtime/chat-transcript', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./agent-runtime/chat-transcript')>(),
-  readChatTranscript: async (agentId: string) => W.transcripts[agentId] ?? [],
-  listChatSessions: async (agentId: string) => W.sessions[agentId] ?? [],
-}));
+vi.mock('./agent-runtime/chat-transcript', async (importOriginal) => {
+  const folds = await import('../../shared/chat/session-folds');
+  type Page = import('../../shared/chat/runtime').RuntimeTranscriptPage;
+  type PageOptions = import('../../shared/chat/runtime').RuntimeTranscriptPageOptions;
+  type Event = import('../../shared/chat').ChatEvent;
+  return {
+    ...await importOriginal<typeof import('./agent-runtime/chat-transcript')>(),
+    readChatTranscript: async (agentId: string) => W.transcripts[agentId] ?? [],
+    // The ranged reads (#4449) over the same in-memory transcripts: the session's events,
+    // filtered as a page asks, with its fold. The routes cut them to a page as before.
+    readChatTranscriptPage: async (agentId: string, opts: PageOptions): Promise<Page> => {
+      const all = (W.transcripts[agentId] ?? []) as Event[];
+      const id = opts.sessionId ?? all[all.length - 1]?.sessionId;
+      const session = all.filter((e) => e.sessionId === id);
+      const shown = session.map((e) => (opts.shown ? opts.shown(e) : e)).filter((e): e is Event => !!e && (opts.beforeSeq === undefined || e.seq < opts.beforeSeq));
+      const fold = folds.chatSessionFold();
+      if (opts.whole) for (const e of session) if (folds.SESSION_FOLD_TYPES.has(e.type)) folds.foldChatSession(fold, e);
+      return { sessionId: id ?? null, lastSeq: session[session.length - 1]?.seq, events: shown, ...(opts.whole && { fold }) };
+    },
+    readChatTranscriptEvent: async (agentId: string, opts: { sessionId?: string; eventSessionId: string; seq: number }) => (
+      opts.sessionId !== undefined && opts.sessionId !== opts.eventSessionId ? undefined
+        : ((W.transcripts[agentId] ?? []) as Event[]).find((e) => e.sessionId === opts.eventSessionId && e.seq === opts.seq)),
+    listChatSessions: async (agentId: string) => W.sessions[agentId] ?? [],
+  };
+});
 vi.mock('./project-state-store', async () => {
   const shared = await import('../../shared/project-state');
   let state = shared.DEFAULT_PROJECT_STATE;

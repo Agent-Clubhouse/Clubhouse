@@ -1889,7 +1889,7 @@ describe('ChatAgentRuntime', () => {
       check?.();
       return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', signal });
     });
-    const { runtime } = makeRuntime(driver, { startSession }); await runtime.start();
+    const { runtime, onEnded } = makeRuntime(driver, { startSession }); await runtime.start();
     const old = driver.last, id = runtime.getSessionId();
     const close = vi.spyOn(old, 'close');
     if (boundary === 'before') live = false;
@@ -1905,6 +1905,9 @@ describe('ChatAgentRuntime', () => {
       expect(startSession).toHaveBeenCalledTimes(boundary === 'submission' ? 2 : 1);
       if (boundary === 'before') { expect(close).not.toHaveBeenCalled(); expect(runtime.getSessionId()).toBe(id); }
       if (boundary === 'close') expect(runtime.getSessionId()).toBe(id);
+      // Refused before the old session closed: it stays. Afterwards nothing is left to run (#4414).
+      if (boundary === 'before') { expect(runtime.isRunning()).toBe(true); expect(onEnded).not.toHaveBeenCalled(); }
+      else { expect(runtime.getState()).toBe('sleeping'); expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1); }
     } finally { vi.mocked(appendChatEvent).mockImplementation(async event => { transcript.push(event); }); await runtime.stop(); }
   });
 
@@ -1931,10 +1934,49 @@ describe('ChatAgentRuntime', () => {
       if (check) live = false;
       return session;
     });
-    const { runtime } = makeRuntime(driver, { startSession }); await runtime.start();
+    const { runtime, onEnded } = makeRuntime(driver, { startSession }); await runtime.start();
     await expect(runtime.clearContext(() => { if (!live) throw new Error('retired'); })).rejects.toThrow('retired');
     expect(driver.sessions).toHaveLength(2); expect(driver.last.closed).toBe(true); expect(runtime.isRunning()).toBe(false);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
     await runtime.stop();
+  });
+
+  it('ends the runtime when the replacement session fails to start (#4414)', async () => {
+    const driver = new FakeChatDriver();
+    let starts = 0;
+    const { runtime, onEnded } = makeRuntime(driver, {
+      startSession: async () => {
+        if (++starts === 2) throw new Error('login expired');
+        return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask' });
+      },
+    });
+    await runtime.start();
+    await expect(runtime.clearContext()).rejects.toThrow('login expired');
+
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
+    expect(runtime.getState()).toBe('sleeping');
+    expect(runtime.isRunning()).toBe(false);
+    expect(runtime.isSwappingSession()).toBe(false);
+    expect(transcript.filter((e) => e.type === 'session_ended').map((e) => e.data)).toEqual([{ reason: 'error', exitCode: 1, message: 'login expired' }]);
+    await runtime.stop();
+    expect(onEnded).toHaveBeenCalledOnce();
+  });
+
+  it('closes a replacement session that opened before the clear failed (#4414)', async () => {
+    const driver = new FakeChatDriver(); let live = true, started = 0;
+    const { runtime, onEnded } = makeRuntime(driver); await runtime.start();
+    vi.mocked(appendChatEvent).mockImplementation(async (event) => {
+      transcript.push(event);
+      if (event.type === 'session_started') { started++; live = false; }
+    });
+    try {
+      await expect(runtime.clearContext(() => { if (!live) throw new Error('retired'); })).rejects.toThrow('retired');
+      expect(started).toBe(1);
+      expect(driver.sessions).toHaveLength(2);
+      expect(driver.last.closed).toBe(true);
+      expect(runtime.isRunning()).toBe(false);
+      expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
+    } finally { vi.mocked(appendChatEvent).mockImplementation(async (event) => { transcript.push(event); }); await runtime.stop(); }
   });
 
   it('guarded clear owns its session-id change, passes the original cancellation signal and preserves zero-argument clear', async () => {
@@ -2013,7 +2055,7 @@ describe('ChatAgentRuntime', () => {
   it('stops counting as a chat agent when stopped mid-clear (#2218)', async () => {
     const driver = new FakeChatDriver();
     let starts = 0;
-    const { runtime } = makeRuntime(driver, {
+    const { runtime, onEnded } = makeRuntime(driver, {
       startSession: async (resumeId, signal) => {
         if (++starts === 2) await new Promise<void>((_resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('aborted'))); });
         return driver.start({ agentId: 'agent-1', provider: 'claude-code', cwd: '/repo', binaryPath: '/bin/claude', level: 'ask', resumeNativeSessionId: resumeId });
@@ -2027,6 +2069,7 @@ describe('ChatAgentRuntime', () => {
       expect(isChatAgent('agent-1')).toBe(true);
       await runtime.stop();
       expect(await clearing).toBeInstanceOf(ChatStartCancelledError);
+      expect(onEnded).toHaveBeenCalledExactlyOnceWith('stopped', 0);
       expect(runtime.isSwappingSession()).toBe(false);
       expect(isChatAgent('agent-1')).toBe(false);
     } finally {

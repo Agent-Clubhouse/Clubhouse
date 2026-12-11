@@ -575,6 +575,8 @@ jobs:
         env:
           CLUBHOUSE_EMIT_MAIN_BUNDLE_FACTS: ${{ runner.temp }}/main-bundle-facts.json
         run: node scripts/ci/package-integration.mjs
+      - name: Verify ASCII-only production JavaScript
+        run: node scripts/check-ascii-bundles.mjs
       - name: Verify production renderer chunks
         run: npm run check:renderer-chunks
       - name: Verify actual packaged Linux runtime and native add-on

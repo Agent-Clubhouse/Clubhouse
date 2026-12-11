@@ -1,3 +1,4 @@
+import { createAsciiOptimization } from './webpack.optimization';
 import type { Configuration } from 'webpack';
 import CopyWebpackPlugin from 'copy-webpack-plugin';
 
@@ -34,6 +35,7 @@ export const rendererAssetPlugins = [
 ];
 
 export const rendererConfig: Configuration = {
+  optimization: createAsciiOptimization(),
   module: {
     rules: rendererRules,
   },
