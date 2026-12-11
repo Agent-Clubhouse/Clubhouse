@@ -39,7 +39,7 @@ import {
   BranchIcon, FileRow, Kbd, ModelLabel, SectionHead, StateToolbar, ToolbarSeparator,
 } from './states/parts';
 
-// Keep the saved conversation renderer out of ordinary agents' startup import path.
+// Saved conversations stay eager so a chunk failure cannot hide active chat.
 import { DispatcherSavedConversation } from '../dispatcher/DispatcherSavedConversation';
 
 /** Below either size the view drops the last session and shrinks the mascot (canvas cards, small popouts). */
