@@ -88,7 +88,8 @@ const WITHHELD_MESSAGE = 'Codex withheld this message.';
 export interface CodexModerationInfo {
   mode: string;
   kind?: string;
-  textLength: number;
+  /** Known only from a completed item. */
+  textLength?: number;
 }
 
 /** Whether a moderation display says the answer's text must not be shown. */
@@ -100,30 +101,33 @@ function withholds(mode: unknown): boolean {
  * The item a turn/moderationMetadata notice marks as withheld, if any. Its
  * `metadata` is untyped JSON: `{ final_answer_moderation: { item_id, display } }`.
  */
-function markedWithheld(metadata: unknown): string | undefined {
-  const marker = (metadata as { final_answer_moderation?: { item_id?: unknown; display?: { mode?: unknown } } } | null)?.final_answer_moderation;
-  return typeof marker?.item_id === 'string' && withholds(marker.display?.mode) ? marker.item_id : undefined;
+function markedWithheld(metadata: unknown): { itemId: string; mode: string; kind?: string } | undefined {
+  const marker = (metadata as { final_answer_moderation?: { item_id?: unknown; display?: { mode?: unknown; reason?: { kind?: unknown }; replacement?: { kind?: unknown } } } } | null)?.final_answer_moderation;
+  const { item_id: itemId, display } = marker ?? {};
+  if (typeof itemId !== 'string' || !withholds(display?.mode)) return undefined;
+  const kind = display?.reason?.kind ?? display?.replacement?.kind;
+  return { itemId, mode: display!.mode as string, ...(typeof kind === 'string' && { kind }) };
+}
+
+/** The message that takes the place of a withheld answer, including what of it already streamed. */
+function withheldMessage(itemId: string): ChatEventDraft {
+  return { type: 'agent_message', data: { messageId: itemId, text: WITHHELD_MESSAGE }, redactsStreamed: true };
 }
 
 export class CodexChatEventMapper {
   /**
    * @param onUnhandled told once per name about a notification or item type with no chat mapping,
    *   so schema drift after a Codex bump is visible in debug logs rather than silent.
-   * @param onModerated told about each completed answer Codex gave a moderation display.
+   * @param onModerated told about each moderation display Codex gives a completed answer or a turn marks.
    */
   constructor(
     private readonly onUnhandled?: (kind: 'notification' | 'item', name: string) => void,
     private readonly onModerated?: (info: CodexModerationInfo) => void,
   ) {}
-  /** Commentary in progress: Codex never moderates it, so its deltas stream. */
-  private readonly streamingItems = new Set<string>();
   /**
-   * Text held back from answers that may still be moderated, by item id.
-   * Codex (0.174.0) attaches moderation only when an item completes, after
-   * every delta, so a delta sent earlier could not be taken back (#3905).
+   * Items Codex said to withhold. Codex (0.174.0) says so only after an
+   * answer has streamed, so the swap redacts what went out (#3905).
    */
-  private readonly heldAnswers = new Map<string, { turnId: string; text: string }>();
-  /** Items a turn/moderationMetadata notice marked as withheld. */
   private readonly withheldItems = new Set<string>();
   private readonly unhandledSeen = new Set<string>();
   private unhandled(kind: 'notification' | 'item', name: string): void {
@@ -158,7 +162,7 @@ export class CodexChatEventMapper {
         return [{ type: 'turn_started', data: { trigger: 'prompt', nativeTurnId: notification.params.turn.id } }];
       case 'turn/completed': {
         const { turn } = notification.params;
-        const events: ChatEventDraft[] = this.releaseHeld(turn.id);
+        const events: ChatEventDraft[] = [];
         // Codex usually reports a terminal failure twice: an `error` with
         // willRetry false, then this turn/completed carrying the same error.
         const alreadyReported = this.erroredTurns.delete(turn.id);
@@ -181,10 +185,8 @@ export class CodexChatEventMapper {
       case 'item/completed':
         return this.mapItemCompleted(notification.params.item);
       case 'item/agentMessage/delta': {
-        const { turnId, itemId, delta } = notification.params;
-        if (this.streamingItems.has(itemId)) return [{ type: 'agent_message_chunk', data: { messageId: itemId, text: delta } }];
-        this.heldAnswers.set(itemId, { turnId, text: (this.heldAnswers.get(itemId)?.text ?? '') + delta });
-        return [];
+        const { itemId, delta } = notification.params;
+        return this.withheldItems.has(itemId) ? [] : [{ type: 'agent_message_chunk', data: { messageId: itemId, text: delta } }];
       }
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta': {
@@ -258,9 +260,12 @@ export class CodexChatEventMapper {
         return [{ type: 'error', data: { ...errorData(error), fatal: false, willRetry } }];
       }
       case 'turn/moderationMetadata': {
-        const itemId = markedWithheld(notification.params.metadata);
-        if (itemId) this.withheldItems.add(itemId);
-        return [];
+        const marked = markedWithheld(notification.params.metadata);
+        if (!marked) return [];
+        const { itemId, ...info } = marked;
+        this.withheldItems.add(itemId);
+        this.onModerated?.(info);
+        return [withheldMessage(itemId)];
       }
       case 'model/rerouted':
         return [{ type: 'model_changed', data: { modelId: notification.params.toModel } }];
@@ -539,22 +544,8 @@ export class CodexChatEventMapper {
     return Object.keys(usage).length > 0 ? usage : undefined;
   }
 
-  /** A turn that ended with answers never completed: what was held, unless marked withheld. */
-  private releaseHeld(turnId: string): ChatEventDraft[] {
-    const events: ChatEventDraft[] = [];
-    for (const [itemId, held] of this.heldAnswers) {
-      if (held.turnId !== turnId) continue;
-      this.heldAnswers.delete(itemId);
-      events.push({ type: 'agent_message', data: { messageId: itemId, text: this.withheldItems.delete(itemId) ? WITHHELD_MESSAGE : held.text } });
-    }
-    return events;
-  }
-
   /** A finished answer, as Codex's moderation says to present it (#3905). */
   private mapAgentMessage(item: Item<'agentMessage'>): ChatEventDraft[] {
-    this.streamingItems.delete(item.id);
-    this.heldAnswers.delete(item.id);
-    const marked = this.withheldItems.delete(item.id);
     const display = item.moderation?.display;
     if (display) {
       const kind = display.mode === 'block' ? display.reason?.kind
@@ -562,7 +553,9 @@ export class CodexChatEventMapper {
           : display.annotation?.kind;
       this.onModerated?.({ mode: display.mode, ...(kind && { kind }), textLength: item.text.length });
     }
-    const message: ChatEventDraft = { type: 'agent_message', data: { messageId: item.id, text: marked || withholds(display?.mode) ? WITHHELD_MESSAGE : item.text } };
+    if (withholds(display?.mode)) this.withheldItems.add(item.id);
+    if (this.withheldItems.has(item.id)) return [withheldMessage(item.id)];
+    const message: ChatEventDraft = { type: 'agent_message', data: { messageId: item.id, text: item.text } };
     if (display?.mode !== 'show' || display.annotation?.kind !== 'wellbeingHelpline') return [message];
     // Codex sends no wording for the annotation, only what it is about.
     const about = display.annotation.subject === 'prompt' ? 'about your message' : 'to this answer';
@@ -571,9 +564,6 @@ export class CodexChatEventMapper {
 
   private mapItemStarted(item: ThreadItem): ChatEventDraft[] {
     switch (item.type) {
-      case 'agentMessage':
-        if (item.phase === 'commentary' && !withholds(item.moderation?.display?.mode)) this.streamingItems.add(item.id);
-        return [];
       case 'commandExecution':
         return [{ type: 'tool_call', data: commandToolCall(item, 'in_progress') }];
       case 'fileChange':

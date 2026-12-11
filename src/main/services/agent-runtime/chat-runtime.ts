@@ -62,13 +62,13 @@ import {
   type SessionEndReason,
 } from '../../../shared/chat';
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
-import { appendChatEvent, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage } from './chat-transcript';
+import { appendChatEvent, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage, redactChatMessage } from './chat-transcript';
 import { emitLocalQueueTransition } from '../scribe/queue-telemetry';
 import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';
 import { captureChatTrace, stampChatTrace, type ChatTraceContext } from '../../telemetry/chat-trace-context';
-import { publishChatEvent } from './chat-event-bus';
+import { publishChatEvent, publishChatRedaction } from './chat-event-bus';
 import * as permissionQueue from '../annex-permission-queue';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { IPC } from '../../../shared/ipc-channels';
@@ -2170,8 +2170,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     const displayRecorder = this.detailsRecorder, displayRunId = this.displayRunId;
     const traceContext = draft.type === 'user_message'
       ? captureChatTrace(currentRequestTraceparent()) : this.turnTrace;
+    const redacts = draft.type === 'agent_message' && draft.redactsStreamed ? draft.data : undefined;
     const next = this.emitChain.then(async () => {
       const sessionId = this.sessionId;
+      // Before the replacement goes out, so a reader that sees it finds no older copy.
+      if (redacts) await this.redactStreamed({ agentId: this.agentId, sessionId, messageId: redacts.messageId, text: redacts.text });
       const prepared = await this.media.apply(draft).catch((err: unknown) => {
         // Never lose the event: write it without its images instead.
         appLog('core:chat', 'warn', 'Chat media step failed', { meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) } });
@@ -2214,6 +2217,17 @@ export class ChatAgentRuntime implements AgentRuntime {
     });
     this.emitChain = next.catch((): void => undefined);
     return next;
+  }
+
+  private async redactStreamed(redaction: Parameters<typeof redactChatMessage>[0]): Promise<void> {
+    publishChatRedaction(redaction);
+    try {
+      await redactChatMessage(redaction);
+    } catch (err) {
+      appLog('core:chat', 'error', 'Transcript redaction failed', {
+        meta: { agentId: this.agentId, error: err instanceof Error ? err.message : String(err) },
+      });
+    }
   }
 
   private idleTimeout(): number {

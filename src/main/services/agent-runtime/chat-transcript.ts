@@ -7,6 +7,7 @@ import { app } from 'electron';
 import { appLog } from '../log-service';
 import { isChatEvent, messageDisplay, type ChatEvent, type ChatSessionSummary } from '../../../shared/chat';
 import type { RuntimeTranscriptPage, RuntimeTranscriptPageOptions } from '../../../shared/chat/runtime';
+import { redactedChatEvent, type ChatRedaction } from './chat-event-bus';
 import { SESSION_FOLD_TYPES, chatSessionFold, cloneChatSessionFold, foldChatSession, type ChatSessionFold } from '../../../shared/chat/session-folds';
 
 function transcriptDir(): string {
@@ -457,6 +458,45 @@ export function appendChatEvent(event: ChatEvent): Promise<void> {
       return;
     }
     scheduleIndexSave(state);
+  });
+}
+
+/**
+ * Rewrites a session's saved lines that hold a withdrawn message's text (#3905).
+ * Every line keeps its seq. The legacy log is included: it takes appends while
+ * a migration is failing.
+ */
+export function redactChatMessage(redaction: ChatRedaction): Promise<void> {
+  const { agentId, sessionId, messageId } = redaction;
+  const dir = sessionDir(agentId);
+  return serialized(dir, async () => {
+    if (removedDirs.has(dir)) return;
+    const needle = JSON.stringify(messageId);
+    const sessionFile = transcriptPath(agentId, sessionId);
+    for (const file of [sessionFile, transcriptPath(agentId)]) {
+      let changed = false;
+      const lines = (await readText(file)).split('\n').map((line) => {
+        if (!line.includes(needle)) return line;
+        const event = sessionEvent(line, sessionId);
+        const redacted = event && redactedChatEvent(event, redaction);
+        if (!redacted) return line;
+        changed = true;
+        return JSON.stringify(redacted);
+      });
+      if (!changed) continue;
+      const content = lines.join('\n');
+      const temp = `${file}.redact-tmp`;
+      await writeDurable(temp, content);
+      await fsp.rename(temp, file);
+      scans.delete(file);
+      const state = states.get(dir);
+      if (!state) continue;
+      state.sizes.delete(file);
+      const entry = file === sessionFile ? state.index.sessions.find((s) => s.sessionId === sessionId) : undefined;
+      if (!entry) continue;
+      entry.bytes = Buffer.byteLength(content);
+      scheduleIndexSave(state);
+    }
   });
 }
 

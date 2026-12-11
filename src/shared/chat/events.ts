@@ -749,7 +749,16 @@ export type ChatEvent = { [T in ChatEventType]: ChatEnvelopeBase<T> }[ChatEventT
 
 /** What a driver produces before the main process stamps the envelope. */
 export type ChatEventDraft = {
-  [T in ChatEventType]: { type: T; data: ChatEventDataMap[T]; turnId?: string };
+  [T in ChatEventType]: {
+    type: T;
+    data: ChatEventDataMap[T];
+    turnId?: string;
+    /**
+     * `agent_message` only: its text also replaces the saved and buffered copies
+     * of what streamed under this messageId (#3905). Not part of the event.
+     */
+    redactsStreamed?: boolean;
+  };
 }[ChatEventType];
 
 const EVENT_TYPE_SET: ReadonlySet<string> = new Set(CHAT_EVENT_TYPES);

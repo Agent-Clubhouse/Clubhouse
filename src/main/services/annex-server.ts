@@ -222,6 +222,7 @@ import * as ptyManager from './pty-manager';
 import * as themeService from './theme-service';
 import { getActiveTheme, resolveAnnexTheme, type AnnexTheme } from './active-theme-store';
 import * as eventReplay from './annex-event-replay';
+import { onChatRedaction, redactedChatEvent, type ChatRedaction } from './agent-runtime/chat-event-bus';
 import * as permissionQueue from './annex-permission-queue';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { readKey as readPluginStorageKey, writeKey as writePluginStorageKey } from './plugin-storage';
@@ -731,6 +732,7 @@ let unsubHelperRouting: (() => void) | null = null;
 let unsubPtyData: (() => void) | null = null;
 let unsubHookEvent: (() => void) | null = null;
 let unsubChatEvent: (() => void) | null = null;
+let unsubChatRedaction: (() => void) | null = null;
 let unsubPtyExit: (() => void) | null = null;
 let unsubAgentSpawned: (() => void) | null = null;
 let unsubPermissionRequest: (() => void) | null = null;
@@ -783,6 +785,7 @@ function unsubscribeEventBus(): void {
   unsubPtyData?.();
   unsubHookEvent?.();
   unsubChatEvent?.();
+  unsubChatRedaction?.();
   unsubPtyExit?.();
   unsubAgentSpawned?.();
   unsubPermissionRequest?.();
@@ -798,6 +801,7 @@ function unsubscribeEventBus(): void {
   unsubPtyData = null;
   unsubHookEvent = null;
   unsubChatEvent = null;
+  unsubChatRedaction = null;
   unsubPtyExit = null;
   unsubAgentSpawned = null;
   unsubPermissionRequest = null;
@@ -2378,6 +2382,29 @@ function broadcastFrame(type: string, frame: string, form?: SnapshotForm, only?:
   }
   recordBroadcast(type, Buffer.byteLength(data), sendFailures);
   return sendFailures;
+}
+
+/**
+ * Takes a withdrawn message's text out of what's still to be sent: the replay buffer and frames
+ * held for a socket (#3905). A frame already sent can't be recalled; the replacement
+ * `agent_message` that follows is what overwrites it on the client.
+ */
+function redactSentChat(redaction: ChatRedaction): void {
+  eventReplay.redactChatEvents((event) => redactedChatEvent(event, redaction));
+  const needle = JSON.stringify(redaction.messageId);
+  for (const client of wss?.clients ?? []) {
+    const held = heldFrames.get(client);
+    if (!held) continue;
+    held.frames = held.frames.map((frame) => {
+      if (!frame.includes(needle)) return frame;
+      const message = JSON.parse(frame) as { type: string; payload?: { event?: ChatEvent } };
+      const event = message.type === 'chat:event' && message.payload?.event ? redactedChatEvent(message.payload.event, redaction) : undefined;
+      if (!event) return frame;
+      const redacted = JSON.stringify({ ...message, payload: { ...message.payload, event } });
+      held.bytes += Buffer.byteLength(redacted) - Buffer.byteLength(frame);
+      return redacted;
+    });
+  }
 }
 
 /** Broadcast a message and push it to the replay buffer. */
@@ -12525,6 +12552,8 @@ function startServer(strict = false): Promise<void> {
     if (shown) broadcastAndBuffer('chat:event', { agentId: event.agentId, event: remoteChatEvent(shown) }, chatEventTraceparent(event));
     pushChatStatus(event);
   });
+
+  unsubChatRedaction = onChatRedaction(redactSentChat);
 
   unsubHookEvent = annexEventBus.onHookEvent((agentId, event) => {
     const prompt = terminalPromptState.get(agentId);
