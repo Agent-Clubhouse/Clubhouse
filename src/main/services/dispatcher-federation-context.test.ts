@@ -222,6 +222,33 @@ describe('runtime-delivered federation ancestry', () => {
     expect(context.ancestryKnown()).toBe(true);
   });
 
+  it('restores unknown ownership after each repeated system turn inside an unknown open turn, never granting the interrupted work authority', () => {
+    const context = createFederationTurnContext();
+    context.unknownInputOwnership();
+    const interrupted = context.prepare(input('synthetic-interrupted'));
+    context.unknownInputOwnership();
+    interrupted.accepted('prompt');
+    context.start();
+    expect(context.ancestryKnown()).toBe(false);
+    for (const round of [1, 2]) {
+      context.startSystem();
+      expect(context.ancestryKnown()).toBe(true);
+      expect(context.inputs()).toEqual([]);
+      if (round === 1) {
+        context.prepare(input('synthetic-system-steer'), 'steer').accepted('steer');
+        expect(context.inputs().map((request) => request.id)).toEqual(['synthetic-system-steer']);
+      }
+      context.endSystem();
+      expect(context.ancestryKnown()).toBe(false);
+      expect(context.inputs()).toEqual([]);
+    }
+    context.endSystem(); // A stray end must not launder the interrupted turn's ownership.
+    expect(context.ancestryKnown()).toBe(false);
+    context.end(); context.start();
+    expect(context.ancestryKnown()).toBe(false);
+    expect(context.inputs()).toEqual([]);
+  });
+
   it('does not let a late known acceptance taint unrelated local work or stale callbacks restore authority after reset', () => {
     const context = createFederationTurnContext();
     const known = context.prepare(input('synthetic-known-parent'));

@@ -1524,6 +1524,49 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await cleanup(); }
   });
 
+  it('drains a held remote input at the end of the one turn that folded two accepted prompts while ownership stays unknown', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('synthetic first folded prompt', { source: 'user' });
+      await runtime.sendMessage('synthetic second folded prompt', { source: 'user' });
+      expect(driver.last.sent).toHaveLength(2);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-folded-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-folded-turn')).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const held = await withFederationInput(remote, () => runtime.sendMessage('synthetic held remote', {
+        source: 'mcp', taskId: 'synthetic-folded-remote', submit: false, delivery: 'queued',
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic held remote' }],
+      }));
+      expect(held.delivery).toBe('queued');
+      expect(driver.last.sent).toHaveLength(2);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([held.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-folded-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      // One unresolved reservation remains, yet no extra provider event is needed to release the held input.
+      expect(driver.last.sent).toHaveLength(3);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-held-remote-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-held-remote-turn')).toEqual([]);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-held-remote-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic first folded prompt' }], [{ type: 'text', text: 'synthetic second folded prompt' }],
+        [{ type: 'text', text: 'synthetic held remote' }],
+      ]);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended')
+        .map((event) => [event.type, event.turnId])).toEqual([
+          ['turn_started', 'synthetic-folded-turn'], ['turn_ended', 'synthetic-folded-turn'],
+          ['turn_started', 'synthetic-held-remote-turn'], ['turn_ended', 'synthetic-held-remote-turn'],
+        ]);
+    } finally { await cleanup(); }
+  });
+
   it('preserves a genuinely separate generic provider turn pending after the first turn ends', async () => {
     const { driver, runtime, cleanup } = await setup();
     try {
