@@ -114,7 +114,7 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
           </div>
         </div>
       ) : (
-        // One row under the name, never wrapping: the column is at least wide enough for all three.
+        // One row under the name, never wrapping: the column (20rem at least) is wide enough for all four.
         <div className="flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap" data-testid="group-call-participant-controls">
           {kept && props.onAuto ? (
             <Button kind="ghost" onClick={props.onAuto}>{BACK_TO_AUTO}</Button>
@@ -123,6 +123,21 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
           )}
           {live && <Button kind="quiet" aria-label={`${muted ? 'Unmute' : 'Mute'} ${p.label}`} onClick={() => props.onMute(p.id, !muted)}>{muted ? 'Unmute' : 'Mute'}</Button>}
           <Button kind="danger" aria-label={`Remove ${p.label}`} onClick={() => (p.primary ? setConfirming(true) : props.onRemove(p.id))}>Remove</Button>
+          {menuItems.length > 0 && (
+            // The same menu as a right-click, for touch and screen readers.
+            <Button
+              kind="quiet"
+              aria-label={`More options for ${p.label}`}
+              aria-haspopup="menu"
+              aria-expanded={menu !== null}
+              onClick={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                setMenu({ x: box.left, y: box.bottom });
+              }}
+            >
+              More
+            </Button>
+          )}
         </div>
       )}
       {menu && (
@@ -169,7 +184,7 @@ export function GroupCallView(props: GroupCallViewProps) {
 
       <div className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto flex flex-col items-center gap-3 py-4">
         {!addPanel && (
-          <ul className="w-full max-w-5xl px-7 grid grid-cols-[repeat(auto-fit,minmax(17rem,1fr))] gap-x-8 gap-y-6">
+          <ul className="w-full max-w-5xl px-7 grid grid-cols-[repeat(auto-fit,minmax(20rem,1fr))] gap-x-8 gap-y-6">
             {shown.map((p) => <Participant key={p.id} p={p} reducedMotion={reduce} props={props} />)}
           </ul>
         )}

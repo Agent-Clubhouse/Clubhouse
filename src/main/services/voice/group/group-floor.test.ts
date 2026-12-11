@@ -425,6 +425,34 @@ describe('GroupFloor', () => {
     expect(f.pinned).toBeNull();
   });
 
+  it('#5640 Q7 review: back to auto drops a hand-off an earlier pick left waiting; the speaker finishes', () => {
+    let now = 0;
+    const f = floor(() => now);
+    f.request('a');
+    f.pick('b', true);
+    expect(f.handOffPending).toBe(true);
+    f.auto();
+    expect(f.handOffPending).toBe(false);
+    expect(f.handOffDeadline).toBeNull();
+    now = GROUP_FLOOR_HANDOFF_GRACE_MS + 1;
+    expect(f.handOffExpired()).toBeNull();
+    expect(f.audible).toBe('a');
+  });
+
+  it('#5640 Q7 review: restorePin keeps a participant again, but never over another kept one or a muted one', () => {
+    const f = floor();
+    f.restorePin('b');
+    expect(f.pinned).toBe('b');
+    expect(f.addressed).toBe('b');
+    f.pick('a', true);
+    f.restorePin('b');
+    expect(f.pinned).toBe('a');
+    f.auto();
+    f.setMuted('b', true);
+    f.restorePin('b');
+    expect(f.pinned).toBeNull();
+  });
+
   it('#5640 Q7: back to auto cuts no one, and whoever is next stays next for this exchange', () => {
     const f = floor();
     f.pick('b', true);

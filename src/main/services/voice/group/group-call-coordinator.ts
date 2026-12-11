@@ -401,6 +401,8 @@ export class GroupCallCoordinator {
   private answerWaitTimer: unknown;
   /** The pending hand-off's grace (#5647): when it runs out, a speaker still holding the floor is cut. */
   private handOffTimer: unknown;
+  /** The kept participant ("Keep asking", Q7) while its leg is paused: kept again when it rejoins. */
+  private keptPaused: string | null = null;
   /** Delegations waiting for the person's words to settle (ruling 6): the name the person said meanwhile, if any. */
   private readonly holds = new Set<DelegationHold>();
   /**
@@ -614,6 +616,7 @@ export class GroupCallCoordinator {
     this.personText = '';
     this.pendingSpeech = null;
     this.echoUtterance = null;
+    this.keptPaused = null;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -769,6 +772,7 @@ export class GroupCallCoordinator {
     this.personText = '';
     this.pendingSpeech = null;
     this.echoUtterance = null;
+    this.keptPaused = null;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -859,6 +863,7 @@ export class GroupCallCoordinator {
     if (this.state !== 'active') return;
     const leg = this.requireLeg(legId);
     if (leg.phase !== 'live') return;
+    this.keptPaused = null;
     this.apply(this.floor.pick(legId, scope === 'sticky'));
     this.emit();
   }
@@ -866,6 +871,7 @@ export class GroupCallCoordinator {
   /** Back to auto (Q7): who answers follows names and topics again. */
   autoNext(): void {
     if (this.state !== 'active') return;
+    this.keptPaused = null;
     this.apply(this.floor.auto());
     this.emit();
   }
@@ -914,6 +920,7 @@ export class GroupCallCoordinator {
     this.clearHandOff();
     this.pendingSpeech = null;
     this.echoUtterance = null;
+    this.keptPaused = null;
     // N3: nothing of this call's decisions outlives it.
     this.endYes();
     for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
@@ -996,7 +1003,7 @@ export class GroupCallCoordinator {
         ...(leg.candidate.agentId && { agentId: leg.candidate.agentId }),
       })),
       addressedId: this.state === 'active' ? this.floor.addressed : null,
-      ...(this.state === 'active' && this.floor.pinned !== null && { pinnedId: this.floor.pinned }),
+      ...(this.state === 'active' && (this.floor.pinned ?? this.keptPaused) !== null && { pinnedId: (this.floor.pinned ?? this.keptPaused) as string }),
       audibleId: this.state === 'active' ? this.floor.audible : null,
       transcript: this.transcript.view(),
       notices: this.notices.map((n) => ({ ...n })),
@@ -1265,6 +1272,7 @@ export class GroupCallCoordinator {
     leg.wasLive = true;
     leg.meter = this.deps.meter?.({ legId: leg.id, hostId: leg.candidate.hostId, providerId: leg.candidate.providerId }, () => { void this.endAll('idle'); }) ?? undefined;
     this.floor.join(leg.id);
+    if (this.keptPaused === leg.id) { this.keptPaused = null; this.apply(this.floor.restorePin(leg.id)); }
     this.notice('joined', leg);
     this.emit();
     return true;
@@ -1438,6 +1446,7 @@ export class GroupCallCoordinator {
     leg.grace = undefined;
     if (this.state !== 'active' || leg.phase !== 'paused') return;
     leg.phase = 'left';
+    if (this.keptPaused === leg.id) this.keptPaused = null;
     this.notice('left', leg);
     if (leg.primary || this.legs.every((l) => gone(l.phase))) await this.endAll('backend');
     else this.emit();
@@ -1523,6 +1532,9 @@ export class GroupCallCoordinator {
     for (const off of leg.unsubscribe.splice(0)) off();
     gated?.dropHeld();
     this.transcript.closeLeg(leg.id);
+    // Kept through a pause (Q7); leaving for good, or ending, drops it.
+    if (phase === 'paused' && this.state === 'active' && this.floor.pinned === leg.id) this.keptPaused = leg.id;
+    else if (this.keptPaused === leg.id) this.keptPaused = null;
     this.apply(this.floor.leave(leg.id));
     // Chained: ending a paused leg keeps waiting for the stop its pause started.
     const earlier = leg.stopping;

@@ -114,10 +114,23 @@ describe('GroupCallView', () => {
     expect(items).toEqual(['Keep asking Atlas', 'Back to auto']);
   });
 
-  it('#5640 Q7: no context menu without the Keep asking control', () => {
+  it('#5640 Q7: no context menu or More options without the Keep asking control', () => {
     renderView();
     fireEvent.contextMenu(screen.getAllByTestId('group-call-participant')[1], { clientX: 40, clientY: 40 });
     expect(screen.queryByTestId('group-call-participant-menu')).toBeNull();
+    expect(screen.queryByRole('button', { name: /More options/ })).toBeNull();
+  });
+
+  it('#5640 Q7 review: a More options button opens the same menu, for touch and screen readers', () => {
+    const idle = SNAP.participants.map((x) => ({ ...x, status: 'waiting' as const, queued: 0 }));
+    const onKeepAsking = vi.fn();
+    renderView({ snapshot: { ...SNAP, participants: idle, addressedId: 'a', audibleId: null }, onKeepAsking, onAuto: vi.fn() });
+    const nova = screen.getAllByTestId('group-call-participant')[1];
+    const more = within(nova).getByRole('button', { name: 'More options for Nova' });
+    expect(more).toHaveAttribute('aria-haspopup', 'menu');
+    fireEvent.click(more);
+    fireEvent.click(within(screen.getByTestId('group-call-participant-menu')).getByRole('menuitem', { name: 'Keep asking Nova' }));
+    expect(onKeepAsking).toHaveBeenCalledWith('b');
   });
 
   it('hides who left, shows notices and says when the status stops updating', () => {

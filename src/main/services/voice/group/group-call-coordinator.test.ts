@@ -531,6 +531,27 @@ describe('disconnects and ending', () => {
     expect(status(t).Nova).toBe('waiting');
   });
 
+  it('#5640 Q7: Keep asking holds through a pause and picks up again on rejoin; a pick meanwhile wins', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    t.call.pickNext(b, 'sticky');
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    expect(status(t).Nova).toBe('paused');
+    // Still shown as kept while it reconnects.
+    expect(t.last().pinnedId).toBe(b);
+    await t.call.rejoin(b, fakeOffer('again'));
+    expect(t.last()).toMatchObject({ pinnedId: b, addressedId: b });
+
+    t.gpt.last.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    t.call.pickNext(a);
+    expect(t.last().pinnedId).toBeUndefined();
+    await t.call.rejoin(b, fakeOffer('third'));
+    expect(t.last().pinnedId).toBeUndefined();
+    expect(t.last().addressedId).toBe(a);
+  });
+
   it('a rejoin is refused when the host\'s voice settings changed since consent', async () => {
     const t = setup();
     const { b, sb } = await started(t);

@@ -232,11 +232,25 @@ export class GroupFloor {
 
   /**
    * Back to auto (Q7): who answers follows names and topics again. Whoever is
-   * next now stays next for this exchange; nothing is cut.
+   * next now stays next for this exchange; nothing is cut, and a hand-off an
+   * earlier pick left waiting is dropped, so the speaker finishes its turn.
    */
   auto(): FloorEffects {
     this.pinnedId = null;
     this.picked = false;
+    this.handOffAt = null;
+    return {};
+  }
+
+  /**
+   * A kept participant back from a pause (Q7): "Keep asking" picks up again,
+   * unless the person kept or picked someone else meanwhile (the caller
+   * checks they didn't pick or go back to auto). Nothing is cut.
+   */
+  restorePin(id: string): FloorEffects {
+    if (this.pinnedId !== null || !this.members.includes(id) || this.muted.has(id)) return {};
+    this.pinnedId = id;
+    if (this.audibleId === null) { this.addressedId = id; this.named = false; }
     return {};
   }
 

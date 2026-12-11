@@ -606,17 +606,27 @@ GroupCallSnapshot.pinnedId?: string   // absent in auto and after a one-turn pic
   every exchange, over names and topics, until the person picks again
   (either scope), sends `auto`, or it is muted or leaves. The snapshot
   carries it as `pinnedId`; `addressedId` follows it.
+- A pause (§7) doesn't end it. `pinnedId` stays on the paused participant,
+  and it is kept again when that participant rejoins, unless the person
+  picked or went back to auto meanwhile. Leaving after the grace ends it.
 - **A missing `scope` is `'turn'`.** This is what the host does today, so a
   phone that sends no scope sees no change. An older phone can't send
   `auto`, so a missing scope read as `'sticky'` would leave it no way back
   to auto except another pick.
 - `auto`: who answers follows names and topics again. Nothing is cut, and
-  whoever is next stays next for this exchange.
+  whoever is next stays next for this exchange. A hand-off an earlier pick
+  left waiting (§15) is dropped, so the one speaking finishes its turn.
 - `scope` with any action but `address`, a scope other than the two, or
   `legId` with `auto` is `bad_request` (400), as for any other shape
   error.
+- An older host rejects both `auto` and a `scope` key as `bad_request`
+  (400). A newer phone that gets that answer should fall back: resend
+  `address` without `scope` (one turn), and hide Keep asking and auto for
+  that call.
 - The desktop: a click on Answer next is `'turn'`. "Keep asking <name>" in a
-  participant's context menu (right-click, or the menu key) is `'sticky'`.
+  participant's menu is `'sticky'`. The menu opens on right-click, the menu
+  key, or a visible "More" button (labelled "More options for <name>") for
+  touch and screen readers.
   A kept participant's status reads "answers each time", and its Answer
   next control becomes "Back to auto" (also in the context menu). IPC:
   `voiceGroup.pick(legId, keep?)` and `voiceGroup.auto()`.
