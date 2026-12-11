@@ -7,14 +7,16 @@ import { createMockAPI } from '../../testing';
 
 // The real FileViewer and MonacoEditor over a fake model that, like Monaco's, drops
 // the BOM and holds one line ending.
-const fake = vi.hoisted(() => ({ editors: [] as Array<{ type: (text: string) => void }> }));
+const fake = vi.hoisted(() => ({
+  editors: [] as Array<{ type: (text: string) => void; commands: Map<number, () => void> }>,
+}));
 
 vi.mock('./monaco-theme', () => {
   const noop = () => {};
   const subscription = () => ({ dispose: noop });
   const monaco = {
     KeyMod: { CtrlCmd: 0x0800, Alt: 0x0100, Shift: 0x0400 },
-    KeyCode: {},
+    KeyCode: { KeyS: 49, KeyF: 36, KeyH: 38, KeyG: 37, KeyD: 34, KeyL: 42, KeyZ: 56 },
     Uri: { parse: (value: string) => value },
     editor: {
       getModel: () => null,
@@ -30,7 +32,10 @@ vi.mock('./monaco-theme', () => {
       setModelLanguage: noop,
       create: (_element: unknown, options: { model: { getValue(): string; setValue(next: string): void } }) => {
         const listeners: Array<() => void> = [];
+        const commands = new Map<number, () => void>();
         const editor = {
+          commands,
+          addCommand: (key: number, run: () => void) => { commands.set(key, run); },
           type: (text: string) => { options.model.setValue(text); listeners.forEach((listener) => listener()); },
           getValue: () => options.model.getValue(),
           getModel: () => options.model,
@@ -39,7 +44,7 @@ vi.mock('./monaco-theme', () => {
           getPosition: () => ({ lineNumber: 1, column: 1 }),
           getScrollTop: () => 0,
           getScrollLeft: () => 0,
-          addCommand: noop, trigger: noop, updateOptions: noop, setModel: noop, setPosition: noop,
+          trigger: noop, updateOptions: noop, setModel: noop, setPosition: noop,
           setScrollTop: noop, setScrollLeft: noop, revealLineInCenter: noop, setSelection: noop,
           focus: noop, dispose: noop,
         };
@@ -68,6 +73,20 @@ beforeEach(() => {
   fake.editors.length = 0;
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Count scroll-state saves, passing on only a few so that a render feedback loop ends. */
+function countScrollSaves() {
+  const count = { saves: 0 };
+  const original = fileState.setTabScrollState.bind(fileState);
+  vi.spyOn(fileState, 'setTabScrollState').mockImplementation((id, state) => {
+    if (++count.saves <= 10) original(id, state);
+  });
+  return count;
+}
+
 it.each([
   ['a BOM', '\uFEFFone\ntwo\n', '\uFEFFchanged\ntwo\n', 'changed\ntwo\n'],
   ['mixed line endings', 'one\r\ntwo\nthree\r\n', 'changed\r\ntwo\nthree\r\n', 'changed\r\ntwo\r\nthree\r\n'],
@@ -92,8 +111,34 @@ it.each([
   const key = fileKey('/project', 'a.ts');
   expect(isModelDirty(key)).toBe(false);
 
+  const scroll = countScrollSaves();
   disk = changed;
   await act(async () => { report(); });
   await waitFor(() => expect(getModelContent(key)).toBe(held));
   expect(isModelDirty(key)).toBe(false);
+  // New content for a showing editor must not feed back into another render.
+  expect(scroll.saves).toBe(0);
+});
+
+it('settles after a save', async () => {
+  const api = createMockAPI({
+    files: {
+      ...createMockAPI().files,
+      readFile: vi.fn(async () => 'AS OPENED'),
+      writeFile: vi.fn(async () => {}),
+      stat: vi.fn(async () => ({ size: 10, isDirectory: false, isFile: true, modifiedAt: 1 })),
+      watch: vi.fn(() => ({ dispose: () => {} })),
+    },
+    context: { mode: 'project', projectId: 'p1', projectPath: '/project' },
+  });
+  render(<FileViewer api={api} />);
+  act(() => { fileState.openTab('a.ts', { preview: false }); });
+  await waitFor(() => expect(fake.editors).toHaveLength(1));
+  act(() => fake.editors[0].type('EDITED'));
+
+  const scroll = countScrollSaves();
+  await act(async () => { fake.editors[0].commands.get(0x0800 | 49)!(); });
+  await waitFor(() => expect(api.files.writeFile).toHaveBeenCalledWith('a.ts', 'EDITED'));
+  await waitFor(() => expect(fileState.getTabByPath('a.ts')!.isDirty).toBe(false));
+  expect(scroll.saves).toBe(0);
 });

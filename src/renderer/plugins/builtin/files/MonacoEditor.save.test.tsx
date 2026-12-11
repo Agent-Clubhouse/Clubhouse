@@ -263,6 +263,27 @@ describe('MonacoEditor remount', () => {
   });
 });
 
+describe('MonacoEditor new content on a showing editor', () => {
+  it('applies it without saving or restoring scroll state', async () => {
+    const onDirtyChange = vi.fn();
+    const onScrollStateChange = vi.fn();
+    const scroll = { scrollTop: 40, scrollLeft: 2, cursorLine: 5, cursorColumn: 3 };
+    const props = { language: 'typescript', filePath: 'a.ts', onSave: vi.fn(), onDirtyChange, onScrollStateChange };
+    const { rerender } = render(<MonacoEditor value="original" initialScrollState={scroll} {...props} />);
+    await waitFor(() => expect(fake.editors.length).toBe(1));
+    fake.editors[0].setScrollTop.mockClear();
+
+    // A new scroll state object arrives with it, as it does after any tab update.
+    rerender(<MonacoEditor value="from disk" initialScrollState={{ ...scroll }} {...props} />);
+    await act(() => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }));
+
+    expect(getModelContent('a.ts')).toBe('from disk');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    expect(onScrollStateChange).not.toHaveBeenCalled();
+    expect(fake.editors[0].setScrollTop).not.toHaveBeenCalled();
+  });
+});
+
 describe('MonacoEditor async initialization', () => {
   it('creates the editor from the latest props when they change while Monaco loads', async () => {
     fake.hold = true;
