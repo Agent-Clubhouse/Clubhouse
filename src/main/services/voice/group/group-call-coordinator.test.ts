@@ -390,6 +390,53 @@ describe('#5640 D3: echo never barges in', () => {
     expect(sa.cancels).toBe(0);
   });
 
+  it('review: words that come after the voice drained are kept, even too few to tell', async () => {
+    const { t, a, sa } = await speaking();
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    t.call.playbackDrained(a);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the tests', utterance: 'u1' });
+    expect(you(t)).toEqual(['the tests']);
+    expect(sa.cancels).toBe(0);
+  });
+
+  it('review: after a hand-off, words are checked against the one heard now, so its own echo never cuts it', async () => {
+    const { t, a, b, sa, sb } = await speaking();
+    t.call.pickNext(b);
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    t.call.playbackDrained(a);
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'the deploy is done and the logs are clean' });
+    expect(t.last().audibleId).toBe(b);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the deploy is', utterance: 'u1' });
+    expect(sb.cancels).toBe(0);
+    expect(t.last().audibleId).toBe(b);
+    expect(you(t)).toEqual([]);
+  });
+
+  it('review: words dropped as echo, and a held start, never keep the call up', async () => {
+    const { t, sa } = await speaking();
+    const quiet = () => t.timers.filter((x) => !x.cleared && x.ms === 5 * 60_000);
+    const first = quiet();
+    expect(first).toHaveLength(1);
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the build is', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'green', utterance: 'u1' });
+    expect(quiet()).toEqual(first);
+    sa.emit({ type: 'speech_started', utterance: 'u2' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'thanks', utterance: 'u2' });
+    expect(first[0].cleared).toBe(true);
+    expect(quiet()).toHaveLength(1);
+  });
+
+  it('review: "wait" barges in even when the heard reply says it', async () => {
+    const t = setup();
+    const { sa } = await started(t);
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'please wait while the tests run' });
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'wait', utterance: 'u1' });
+    expect(sa.cancels).toBe(1);
+    expect(you(t)).toEqual(['wait']);
+  });
+
   it('with no one heard, a speech start opens the exchange at once, as before', async () => {
     const t = setup();
     const { sa } = await started(t);

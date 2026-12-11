@@ -390,7 +390,7 @@ export class GroupCallCoordinator {
    * until the person's words confirm it. A speech start alone (echo that got
    * past echo cancellation, or noise) never cuts the voice that is speaking.
    */
-  private pendingSpeech: { leg: Leg; utterance?: string; against: string; text: string } | null = null;
+  private pendingSpeech: { leg: Leg; utterance?: string; against: string; text: string; wordsLeg?: Leg } | null = null;
   /** D3: an utterance whose words were the heard Dispatcher's own reply: its later words are dropped too. */
   private echoUtterance: { utterance?: string } | null = null;
   private settlingSpeech = false;
@@ -1270,11 +1270,13 @@ export class GroupCallCoordinator {
 
   private onLegEvent(leg: Leg, event: GroupLegEvent): void {
     if (this.state !== 'active' || leg.phase !== 'live') return;
-    // The call stays up while the person speaks or a request goes to a Dispatcher; agents talking among themselves don't keep it up.
-    if (event.type === 'speech_started' || event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person')) this.armQuiet();
     if (event.type === 'mode') leg.meter?.setMode(event.mode);
     // Every live leg hears the person; their words are kept from one of them only (the scribe).
     const scribe = this.scribe() === leg;
+    // The call stays up while the person says words or a request goes to a Dispatcher. A speech start alone, blank
+    // words, words dropped as echo (D3) and agents talking among themselves don't keep it up. The scribe's words
+    // count once they are kept (personWords); another leg's count as they come.
+    if (event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person' && !scribe && event.delta.trim() !== '')) this.armQuiet();
     switch (event.type) {
       case 'speech_started':
         // Only the scribe's speech start is the person taking the floor: another leg's (a paired
@@ -1296,7 +1298,7 @@ export class GroupCallCoordinator {
           const echo = this.echoUtterance;
           if (echo && (echo.utterance === undefined || event.utterance === undefined || echo.utterance === event.utterance)) return;
           if (this.pendingSpeech) {
-            if (!this.confirmSpeech(event.delta)) return;
+            if (!this.confirmSpeech(leg, event.delta, event.utterance)) return;
             break;
           }
           this.personWords(leg, event.delta, event.utterance);
@@ -1335,6 +1337,7 @@ export class GroupCallCoordinator {
   /** The person's words (scribe): kept, and they decide who answers. */
   private personWords(leg: Leg, delta: string, utterance: string | undefined): void {
     this.transcript.personWords(leg.id, delta, utterance);
+    if (delta.trim() !== '') this.armQuiet();
     this.personText = (this.personText + delta).slice(-PERSON_TEXT_MAX);
     this.personAt = this.now();
     // What the person says after a yes: words wholly within it can be a new request.
@@ -1356,20 +1359,25 @@ export class GroupCallCoordinator {
    * utterance and logged by kind only. Too few to tell wait for more. True
    * when the barge-in went ahead.
    */
-  private confirmSpeech(delta: string): boolean {
+  private confirmSpeech(leg: Leg, delta: string, utterance: string | undefined): boolean {
     const held = this.pendingSpeech!;
     held.text = (held.text + delta).slice(-PERSON_TEXT_MAX);
-    const reply = this.legs.find((l) => l.id === held.against)?.reply ?? '';
+    // The words are kept from the leg they came on (the scribe now), even if the scribe changed since the start.
+    held.wordsLeg = leg;
+    held.utterance ??= utterance;
+    // Against whoever is heard now (after a hand-off, the new speaker's own echo), else the one heard at the start.
+    const reply = this.legs.find((l) => l.id === (this.floor.audible ?? held.against))?.reply ?? '';
     const verdict = groupEchoVerdict(held.text, reply);
-    if (verdict === 'wait') return false;
+    // Too few to tell, but no one is heard any more (playback drained before the words came): nothing is left to echo.
+    if (verdict === 'wait' && this.floor.audible !== null) return false;
     this.pendingSpeech = null;
     if (verdict === 'echo') {
       this.echoUtterance = { utterance: held.utterance };
       this.log(NS, 'info', 'group call: person words dropped as echo', { meta: { kind: 'echo' } });
       return false;
     }
-    this.personStarted(held.leg, held.utterance);
-    this.personWords(held.leg, held.text, held.utterance);
+    this.personStarted(leg, held.utterance);
+    this.personWords(leg, held.text, held.utterance);
     return true;
   }
 
@@ -1383,8 +1391,9 @@ export class GroupCallCoordinator {
     this.settlingSpeech = true;
     try {
       this.pendingSpeech = null;
-      this.personStarted(held.leg, held.utterance);
-      this.personWords(held.leg, held.text, held.utterance);
+      const leg = held.wordsLeg ?? held.leg;
+      this.personStarted(leg, held.utterance);
+      this.personWords(leg, held.text, held.utterance);
     } finally {
       this.settlingSpeech = false;
     }
