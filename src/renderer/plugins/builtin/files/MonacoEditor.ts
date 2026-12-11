@@ -116,6 +116,37 @@ export function getModelContent(filePath: string): string | null {
   return cached ? cached.model.getValue() : null;
 }
 
+interface SaveContent {
+  content: string;
+  normalizeTo?: 'LF' | 'CRLF';
+}
+
+/** Both save commands need the disk form, including characters hidden by Monaco. */
+export function getSaveContent(filePath: string): SaveContent | null {
+  const cached = modelCache.get(filePath);
+  if (!cached) return null;
+  const { model, savedContent } = cached;
+  const draft: string = model.getValue();
+  if (draft === asModelText(model, savedContent)) return { content: savedContent };
+
+  const bom = savedContent.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const endings = savedContent.match(/\r\n?|\n/g);
+  if (!endings) return { content: bom + draft };
+  if (endings.every(ending => ending === endings[0])) {
+    return { content: bom + draft.replace(/\r\n?|\n/g, endings[0]) };
+  }
+
+  // Preserve mixed separators by line number. When lines were added or
+  // removed we can't map them reliably, so ask before normalizing.
+  let index = 0;
+  const restored = draft.replace(/\r\n?|\n/g, ending => endings[index++] ?? ending);
+  // An emptied line between a lone CR and LF would merge them into one break.
+  if (index === endings.length && asModelText(model, bom + restored) === draft) {
+    return { content: bom + restored };
+  }
+  return { content: bom + draft, normalizeTo: model.getEOL() === '\n' ? 'LF' : 'CRLF' };
+}
+
 export function isModelDirty(filePath: string): boolean {
   const cached = modelCache.get(filePath);
   if (!cached) return false;
@@ -131,7 +162,7 @@ interface MonacoEditorProps {
    * Persist the content. Resolve `false` (or reject) when the write failed —
    * the editor then keeps its dirty state so the draft is not lost.
    */
-  onSave: (content: string) => boolean | void | Promise<boolean | void>;
+  onSave: (content: string, normalizeTo?: SaveContent['normalizeTo']) => boolean | void | Promise<boolean | void>;
   onDirtyChange: (dirty: boolean) => void;
   filePath: string;
   initialScrollState?: ScrollState | null;
@@ -254,9 +285,12 @@ export function MonacoEditor({
       // write succeeds, so a failed save leaves the tab dirty.
       editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyS, () => {
         const path = filePathRef.current;
-        const content = editor.getValue();
+        const snapshot = getSaveContent(path);
+        if (!snapshot) return;
+        const { content, normalizeTo } = snapshot;
+        const save = onSaveRef.current;
         Promise.resolve()
-          .then(() => onSaveRef.current(content))
+          .then(() => normalizeTo ? save(content, normalizeTo) : save(content))
           .then((result) => {
             if (result === false) return;
             commitSavedContent(path, content);
