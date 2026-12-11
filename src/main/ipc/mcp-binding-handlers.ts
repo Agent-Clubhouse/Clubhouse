@@ -78,7 +78,7 @@ import { groupProjectRemoteCreate } from '../services/group-project-remote-creat
 import * as annexEventBus from '../services/annex-event-bus';
 import { remoteGroupProjectGrantGate } from '../services/group-project-remote-grants';
 import { purgeGroupProjectViews } from '../services/group-project-delete-service';
-import { onMembershipChanged as onNetworkMembershipChanged } from '../services/annex-network-membership';
+import { onMembershipChanged as onNetworkMembershipChanged, removedDevices } from '../services/annex-network-membership';
 import { injectPtyMessage } from '../services/group-project-lifecycle';
 import { authorizeQueuedAnnexCall, isConfigDispatcher, readConfigForRemoteCaller, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
 import { nativeHeldMessageRecipient } from '../services/annex-held-recipient';
@@ -677,7 +677,7 @@ export function restorePersistedBindings(): Promise<void> {
       pairing: (machine) => { const peer = annexPeers.getPeer(machine); return peer && JSON.stringify([peer.tlsCertificateFingerprint, peer.pairingId]); },
       onMembershipChanged: (listener) => onNetworkMembershipChanged(listener),
     };
-    stopProjectLinksNetwork = startProjectLinksNetwork(replicaOptions);
+    stopProjectLinksNetwork = startProjectLinksNetwork({ ...replicaOptions, removedComputers: () => removedDevices() });
     // Pin and Mark inactive of linked copies, on the same members and transport.
     stopLinkedProjectStateNetwork = startLinkedProjectStateNetwork(replicaOptions);
     // Network group projects (#3363): copies of other computers' group projects, and writes to their hosts.
