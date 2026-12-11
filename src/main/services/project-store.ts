@@ -464,7 +464,7 @@ function needsRewrite({ raw, result }: Extract<Primary, { state: 'loaded' }>): b
   return result.merged.length > 0 || (raw as { version?: unknown }).version !== CURRENT_VERSION;
 }
 
-function acceptPrimary(storePath: string, { text, result }: Extract<Primary, { state: 'loaded' }>): ProjectStoreV1 {
+function acceptPrimary(storePath: string, { text, result }: Extract<Primary, { state: 'loaded' }>, remember = true): ProjectStoreV1 {
   const { store, dropped } = result;
   if (dropped > 0) {
     chatTipProjectReadUncertain = true;
@@ -472,7 +472,7 @@ function acceptPrimary(storePath: string, { text, result }: Extract<Primary, { s
       meta: { storePath, dropped },
     });
   }
-  lastGood = { storePath, text };
+  if (remember) lastGood = { storePath, text };
   readFailureLogged = false;
   logLoadedIfChanged(storePath, store);
   return store;
@@ -681,8 +681,13 @@ async function writeStoreInner(
 async function readProjects(): Promise<Project[]> {
   const storePath = await getStorePath();
   try {
+    const before = projectRegistryMutationState();
     const primary = await readPrimary(storePath);
-    if (primary.state === 'loaded' && !needsRewrite(primary)) return acceptPrimary(storePath, primary).projects;
+    if (primary.state === 'loaded' && !needsRewrite(primary)) {
+      // A read that a change overlapped may hold the older list; it must not become the last good one.
+      const after = projectRegistryMutationState();
+      return acceptPrimary(storePath, primary, !before.pending && after.generation === before.generation).projects;
+    }
     return (await inRegistryQueue(() => loadStore(false))).projects;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
