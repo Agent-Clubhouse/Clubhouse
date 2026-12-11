@@ -17,7 +17,7 @@ import { VoiceCallPill } from '../VoiceCallPill';
 import { resetVoiceCallStoreForTests, useVoiceCallStore } from '../voiceCallStore';
 import { FAKE_ANSWER, FakePeer, FakeStream } from '../__tests__/voice-fakes';
 import type { GroupCallCandidate, GroupCallHosts, GroupCallSnapshot, GroupParticipantStatus } from '../../../../../shared/voice-group';
-import { resetGroupCallStoreForTests } from './groupCallStore';
+import { resetGroupCallStoreForTests, useGroupCallStore } from './groupCallStore';
 
 const CHAT = 'disp_chat';
 const streams: FakeStream[] = [];
@@ -301,6 +301,29 @@ describe('in the group call', () => {
     // The call is still the group call: Hang up ends it for everyone.
     fireEvent.click(screen.getByTestId('voice-call-hang-up'));
     expect(bridge.endAll).toHaveBeenCalled();
+  });
+
+  it('the one Dispatcher left says when the call\'s status stops updating', async () => {
+    await upgrade();
+    push(snapshot(2, 'ended'));
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-live-alert')).toBeNull();
+    act(() => { useGroupCallStore.setState({ stale: true }); });
+    expect(screen.getByTestId('voice-call-live-alert')).toHaveTextContent("The call's status isn't updating.");
+  });
+
+  it('the one Dispatcher left while paused keeps the group screen: never a Cancel in place of Hang up', async () => {
+    await upgrade();
+    const two = snapshot(2, 'ended');
+    push({ ...two, participants: [{ ...two.participants[0], status: 'paused', hearsMic: false }, two.participants[1]] });
+    expect(group()).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect(screen.getByTestId('group-call-end-all')).toHaveTextContent('Hang up');
+    // Back live: the normal call screen.
+    push(snapshot(3, 'ended'));
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-call-hang-up')).toHaveTextContent('Hang up');
   });
 
   it('a removed agent who is still leaving keeps the group screen until it is gone', async () => {
