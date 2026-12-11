@@ -40,7 +40,7 @@
  */
 import { VOICE_STANDBY_END_MINUTES, isVoiceMediaOffer, type VoiceMediaOffer, type VoiceTranscriptTurn } from '../../../../shared/voice';
 import {
-  GROUP_CALL_CATCH_UP_MAX_CHARS, GROUP_CALL_DEFAULT_CAP_S, GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_MAX_PARTICIPANTS, GROUP_CALL_NOTICES_MAX,
+  GROUP_CALL_CATCH_UP_MAX_CHARS, GROUP_CALL_NO_CAP_S, GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_MAX_PARTICIPANTS, GROUP_CALL_NOTICES_MAX,
   GROUP_CALL_SNAPSHOT_KEEPALIVE_MS, GROUP_LOCAL_HOST_ID, type GroupCallNotice,
   type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot,
   type GroupParticipantStatus, type GroupParticipantView,
@@ -116,13 +116,16 @@ export interface GroupUpgradable {
   remainingS?: () => number | null;
 }
 
-/** A group call's cap, shortened to what is left of the call it upgrades. Refused with too little left. */
-function capWithin(capS: number, upgradable: GroupUpgradable): number {
+/** A group call's limit: what is left of the call it upgrades, if that has one. Refused with too little left. Null: none. */
+function capWithin(capS: number | null, upgradable: GroupUpgradable): number | null {
   const left = upgradable.remainingS?.() ?? null;
   if (left === null) return capS;
   if (left < UPGRADE_MIN_LEFT_S) throw new GroupCallError('not_upgradable', TOO_LITTLE_LEFT_TEXT);
-  return Math.min(capS, Math.floor(left));
+  return Math.min(capS ?? Infinity, Math.floor(left));
 }
+
+/** A limit as the wire carries it: the placeholder when there is none (contract §14). */
+const wireCap = (capS: number | null): number => capS ?? GROUP_CALL_NO_CAP_S;
 
 /** The 1:1 call's session, taken over by the group call. */
 export interface GroupAdopted {
@@ -200,6 +203,7 @@ export interface GroupCallDeps {
    * whatever else still holds audio or billing to drain (a voice sample).
    */
   drainBeforeOpen?: () => Promise<void>;
+  /** A length limit for every call, in seconds. Tests only: a group call has none of its own (#5649). */
   capS?: number;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
@@ -403,7 +407,8 @@ export class GroupCallCoordinator {
   private yeses = 0;
   private transcript: GroupTranscript;
   private startedAt = 0;
-  private capS: number;
+  /** This call's time limit in seconds, or null for none (#5649). */
+  private capS: number | null;
   private capTimer: unknown;
   private watchdog: { legId: string; handle: unknown } | null = null;
   /** Drains and opens still in flight; endAll keeps the voice slot until they settle. */
@@ -429,7 +434,7 @@ export class GroupCallCoordinator {
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? defaultId;
     this.log = deps.log ?? appLog;
-    this.capS = deps.capS ?? GROUP_CALL_DEFAULT_CAP_S;
+    this.capS = deps.capS ?? null;
     this.transcript = this.newTranscript();
   }
 
@@ -456,7 +461,7 @@ export class GroupCallCoordinator {
       if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
       return { ...source.candidate };
     });
-    this.pending = { id: this.newId(), participants, capS: this.capS };
+    this.pending = { id: this.newId(), participants, capS: wireCap(this.deps.capS ?? null) };
     this.pendingAdd = null;
     return { ...this.pending, participants: participants.map((p) => ({ ...p })) };
   }
@@ -478,7 +483,7 @@ export class GroupCallCoordinator {
         throw new GroupCallError('too_many', `A group call has at most ${GROUP_CALL_MAX_PARTICIPANTS} Dispatchers.`);
       }
       if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
-      const remainingS = Math.max(1, Math.ceil(this.capS - (this.now() - this.startedAt) / 1000));
+      const remainingS = this.capS === null ? GROUP_CALL_NO_CAP_S : Math.max(1, Math.ceil(this.capS - (this.now() - this.startedAt) / 1000));
       this.pending = { id: this.newId(), participants: [...staying.map((l) => ({ ...l.candidate })), { ...source.candidate }], capS: remainingS };
       this.pendingAdd = { hostId };
       return { ...this.pending, participants: this.pending.participants.map((p) => ({ ...p })) };
@@ -491,7 +496,7 @@ export class GroupCallCoordinator {
     if (!source) throw new GroupCallError('unknown_host', 'That Dispatcher is not available for a group call.');
     this.assertSameProvider(upgradable, local);
     this.pending = {
-      id: this.newId(), participants: [{ ...local.candidate }, { ...source.candidate }], capS: capWithin(this.deps.capS ?? GROUP_CALL_DEFAULT_CAP_S, upgradable), upgradeOf: upgradable.sessionId,
+      id: this.newId(), participants: [{ ...local.candidate }, { ...source.candidate }], capS: wireCap(capWithin(this.deps.capS ?? null, upgradable)), upgradeOf: upgradable.sessionId,
     };
     this.pendingAdd = { hostId, upgradeOf: upgradable.sessionId };
     return { ...this.pending, participants: this.pending.participants.map((p) => ({ ...p })) };
@@ -598,7 +603,9 @@ export class GroupCallCoordinator {
     this.transcript = this.newTranscript();
     this.notices = [];
     this.startedAt = this.now();
-    this.capS = limitAt === null ? consent.capS : Math.max(1, Math.min(consent.capS, Math.floor((limitAt - this.now()) / 1000)));
+    // The call's own limit (none, #5649), within the 1:1 call's; never the wire's placeholder.
+    const own = this.deps.capS ?? null;
+    this.capS = limitAt === null ? own : Math.max(1, Math.min(own ?? Infinity, Math.floor((limitAt - this.now()) / 1000)));
     const primary: Leg = {
       id: `${sessionId}-1`, order: 0, primary: true, wasLive: false, candidate: { ...local.candidate }, source: local, phase: 'connecting', unsubscribe: [], epoch: 1, reply: '', replyOpen: false,
     };
@@ -607,7 +614,7 @@ export class GroupCallCoordinator {
     };
     this.legs = [primary, added];
     this.transcript.seed(adopted.turns, primary.id, local.candidate.label);
-    this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+    this.armCap();
     this.armKeepalive();
     this.armQuiet();
     const callId = sessionId;
@@ -749,7 +756,7 @@ export class GroupCallCoordinator {
     this.transcript = this.newTranscript();
     this.notices = [];
     this.startedAt = this.now();
-    this.capS = consent.capS;
+    this.capS = this.deps.capS ?? null;
     const joining = picked.map(({ source, offer }, order) => {
       const leg: Leg = {
         id: `${this.callId}-${order + 1}`, order, primary: source.candidate.hostId === GROUP_LOCAL_HOST_ID, wasLive: false,
@@ -758,7 +765,7 @@ export class GroupCallCoordinator {
       return { leg, offer };
     });
     this.legs = joining.map(({ leg }) => leg);
-    this.capTimer = (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+    this.armCap();
     this.armKeepalive();
     this.armQuiet();
     // Admitted: only now may a caller take ownership of this call (and its snapshots).
@@ -863,10 +870,15 @@ export class GroupCallCoordinator {
     return this.ending;
   }
 
+  /** Only a call with a limit (a phone's 1:1 lifetime) gets a timer; otherwise none (#5649). */
+  private armCap(): void {
+    this.capTimer = this.capS === null ? undefined : (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
+  }
+
   private async endNow(reason: GroupCallEndReason): Promise<void> {
     this.state = 'ended';
     this.endReason = reason;
-    (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
+    if (this.capTimer !== undefined) (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
     this.clearKeepalive();
     this.clearQuiet();
     this.clearAnswerWait();
@@ -955,7 +967,7 @@ export class GroupCallCoordinator {
       audibleId: this.state === 'active' ? this.floor.audible : null,
       transcript: this.transcript.view(),
       notices: this.notices.map((n) => ({ ...n })),
-      remainingS: this.state === 'active' ? Math.max(0, Math.ceil(this.capS - elapsed)) : 0,
+      remainingS: this.state !== 'active' ? 0 : this.capS === null ? GROUP_CALL_NO_CAP_S : Math.max(0, Math.ceil(this.capS - elapsed)),
     };
   }
 

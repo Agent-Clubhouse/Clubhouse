@@ -22,11 +22,6 @@ function price(c: GroupCallCandidate): string {
   return c.activePerMin === null ? 'Price not known' : `About $${c.activePerMin.toFixed(2)} a minute`;
 }
 
-function minutes(s: number): string {
-  const m = Math.round(s / 60);
-  return `${m} minute${m === 1 ? '' : 's'}`;
-}
-
 /** The Dispatcher's name, and which computer's it is when it isn't this one's. */
 const nameOf = (c: GroupCallCandidate) => (c.computerLabel ? `${c.label} · ${c.computerLabel}` : c.label);
 
@@ -67,7 +62,6 @@ export function GroupCallConfirm({ add, onPick, onConfirm, onCancel }: Props) {
             </li>
           ))}
         </ul>
-        <p className="text-xs text-ctp-subtext0">The group call ends after {minutes(add.consent.capS)}.</p>
         <div className="flex gap-2 justify-end">
           <Button kind="quiet" onClick={onCancel} disabled={cancelling}>Cancel</Button>
           <Button kind="primary" disabled={busy} onClick={onConfirm} data-testid="group-call-start">{cancelling ? 'Cancelling' : busy ? 'Adding' : 'Add to call'}</Button>
