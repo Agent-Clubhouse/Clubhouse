@@ -5,11 +5,11 @@ vi.mock('electron', () => ({
 }));
 
 const previewEligible = vi.hoisted(() => ({ value: true }));
-vi.mock('../preview-eligible', () => ({ isPreviewEligible: () => previewEligible.value }));
+vi.mock('./preview-eligible', () => ({ isPreviewEligible: () => previewEligible.value }));
 
 const saved = vi.hoisted(() => ({ text: '{}', exists: true }));
 vi.mock('fs', async () => {
-  const { atomicFsPromises } = await import('../../../../test/atomic-fs-mock');
+  const { atomicFsPromises } = await import('../../../test/atomic-fs-mock');
   const writeFile = vi.fn(async () => {});
   return {
     existsSync: vi.fn(() => saved.exists),
@@ -18,9 +18,13 @@ vi.mock('fs', async () => {
   };
 });
 
-import { resetAllSettingsStoresForTests } from '../settings-store';
-import { AZURE_VOICE_LIVE_PROVIDER_ID, GPT_LIVE_DESCRIPTOR, VOICE_SPOKEN_APPROVALS_FLAG } from '../../../shared/voice';
-import { isSpokenApprovalsOn, spokenApprovalsFor } from './spoken-approvals';
+import { resetAllSettingsStoresForTests } from './settings-store';
+import { getSettings } from './experimental-settings';
+import { AZURE_VOICE_LIVE_PROVIDER_ID, GPT_LIVE_DESCRIPTOR, VOICE_SPOKEN_APPROVALS_FLAG, spokenApprovalsFor as spokenApprovalsForFlags } from '../../shared/voice';
+
+/** What voice-session-service and voice-backends read: the saved flags through experimental-settings. */
+const spokenApprovalsFor = (info: { supportsVoiceApprovals?: boolean }) => spokenApprovalsForFlags(info, getSettings());
+const isSpokenApprovalsOn = () => spokenApprovalsFor({ supportsVoiceApprovals: true });
 
 /** Spoken approvals: its own opt-in, off unless saved true, in every build, whatever Voice reads. */
 describe.each([true, false])('Spoken approvals, preview-eligible %s', (eligible) => {

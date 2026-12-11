@@ -15,6 +15,7 @@ import {
   azureVoiceEndpointHost,
   resolveVoice,
   resolveVoicePricingMode,
+  spokenApprovalsFor,
   type VoiceAzureAuthStatus,
   type VoiceAzureConfigUpdate,
   type VoiceBackendInfo,
@@ -30,7 +31,7 @@ import {
   forgetObservedAzureAuthStatus,
   getObservedAzureAuthStatus,
 } from './azure-voice-wiring';
-import { spokenApprovalsFor } from './spoken-approvals';
+import { getSettings as getExperimentalSettings } from '../experimental-settings';
 import { readVoiceChoices, savedVoiceFor, saveVoiceChoices, type VoiceChoicesUpdate } from './voice-settings';
 import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled, wasAzureTurnedOffInPreview } from './voice-credentials';
 import {
@@ -109,7 +110,7 @@ export function disclosureContextForBackend(info: VoiceBackendInfo): VoiceDisclo
     standbyPerMin: info.standbyPerMin,
     standbyAfterS: info.standbyAfterS,
     supportsVoiceApprovals: info.supportsVoiceApprovals,
-    spokenApprovals: spokenApprovalsFor(info),
+    spokenApprovals: spokenApprovalsFor(info, getExperimentalSettings()),
     pairedDevicesUnavailable: isAzure,
   }, override);
 }

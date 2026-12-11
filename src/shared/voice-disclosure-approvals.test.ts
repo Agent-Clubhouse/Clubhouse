@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { AZURE_VOICE_LIVE_PROVIDER_ID, GPT_LIVE_DESCRIPTOR, SPOKEN_APPROVALS_ON_DISCLOSURE, buildVoiceDisclosureBullets, type VoiceDisclosureNoticeInput } from './voice';
 
+// The off sentence, pinned to its exact text before Spoken approvals existed (shared/voice.ts on main),
+// so an existing acceptance's noticeHash still matches with the setting off.
 const NEVER = 'Voice never answers approvals or permission requests. Those wait for you in Clubhouse.';
 const PROVIDER_OFF = 'Voice never answers approvals or permission requests. Spoken approvals are off for this provider; approvals wait for a tap in Clubhouse.';
 
@@ -29,8 +31,10 @@ describe('the disclosure says what Spoken approvals does, for each setting', () 
   it('on: says plainly that spoken approvals are on and cover only what is read back', () => {
     const bullets = buildVoiceDisclosureBullets(gpt(true));
     expect(bullets).toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
-    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toMatch(/^Spoken approvals are on\./);
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toMatch(/^Spoken approvals are on for calls with your Dispatcher from this computer:/);
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('only for exactly what it read back');
+    // The same context is checked for a group call, which has no arbiter: it says so.
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('Group calls and calls from paired devices never answer approvals.');
     expect(bullets.join(' ')).not.toContain('Voice never answers approvals');
   });
 
@@ -40,7 +44,10 @@ describe('the disclosure says what Spoken approvals does, for each setting', () 
     expect(bullets).not.toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
   });
 
-  it('the off text is unchanged, so an existing acceptance still matches', () => {
+  it('the off text is the literal pre-change sentence, so an existing acceptance still matches', () => {
     expect(buildVoiceDisclosureBullets(gpt())).toEqual(buildVoiceDisclosureBullets(gpt(false)));
+    expect(buildVoiceDisclosureBullets(gpt()).filter((b) => /approv/i.test(b))).toEqual([
+      'Voice never answers approvals or permission requests. Those wait for you in Clubhouse.',
+    ]);
   });
 });

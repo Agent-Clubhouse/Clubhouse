@@ -62,7 +62,7 @@ export const VOICE_SWITCH_HELP = 'The microphone is used only during a call.';
 export const REMOTE_CALLS_LABEL = 'Allow calls from paired devices';
 export const REMOTE_CALLS_HELP = 'A paired phone or computer can call this Dispatcher. Calls use this computer\'s key. Off by default.';
 export const SPOKEN_APPROVALS_LABEL = 'Spoken approvals';
-export const SPOKEN_APPROVALS_HELP = 'Off by default. When on, you can say yes to a permission request after it is read back to you. Not available for Azure Voice Live.';
+export const SPOKEN_APPROVALS_HELP = 'Off by default. When on, you can say yes to a permission request on a call from this computer, after it is read back to you. Not for group calls, paired devices or Azure Voice Live.';
 
 function micPath(platform: VoiceMicStatus['platform'] | undefined): string {
   return platform === 'win32' ? 'Settings > Privacy & security > Microphone' : 'System Settings > Privacy & Security > Microphone';

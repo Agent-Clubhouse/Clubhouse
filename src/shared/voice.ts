@@ -52,6 +52,15 @@ export const VOICE_REMOTE_CALLS_FLAG = 'voiceRemoteCalls';
  */
 export const VOICE_SPOKEN_APPROVALS_FLAG = 'voiceSpokenApprovals';
 
+/**
+ * Whether a call on this backend may answer approvals by voice, from the saved
+ * flags: the backend supports it (never Azure Voice Live) and Spoken approvals
+ * is saved true. Pure: the caller passes the flags it read.
+ */
+export function spokenApprovalsFor(info: { readonly supportsVoiceApprovals?: boolean }, flags: Readonly<Record<string, boolean>>): boolean {
+  return info.supportsVoiceApprovals === true && flags.voiceSpokenApprovals === true;
+}
+
 /** GPT-Live's key variable, read from the login shell's environment. Only its name lives in code. */
 export const VOICE_KEY_ENV_NAME = 'OPENAI_API_KEY';
 
@@ -409,8 +418,12 @@ export function isVoiceDisclosureBinding(value: unknown): value is VoiceDisclosu
     && typeof v.session === 'string' && DISCLOSURE_SESSION_RE.test(v.session);
 }
 
-/** The disclosure line while Spoken approvals is on. */
-export const SPOKEN_APPROVALS_ON_DISCLOSURE = 'Spoken approvals are on. Voice can allow a permission request only after reading it back to you and hearing your yes, and only for exactly what it read back. Everything else waits for you in Clubhouse.';
+/**
+ * The disclosure line while Spoken approvals is on. One context serves every call
+ * from this computer (a group call checks the same acceptance), so it says where
+ * spoken approvals apply: only a call with your Dispatcher from this computer.
+ */
+export const SPOKEN_APPROVALS_ON_DISCLOSURE = 'Spoken approvals are on for calls with your Dispatcher from this computer: voice can allow a permission request only after reading it back to you and hearing your yes, and only for exactly what it read back. Group calls and calls from paired devices never answer approvals. Everything else waits for you in Clubhouse.';
 
 /** Inputs needed to build deterministic provider-aware disclosure v3 bullets. */
 export interface VoiceDisclosureNoticeInput {
