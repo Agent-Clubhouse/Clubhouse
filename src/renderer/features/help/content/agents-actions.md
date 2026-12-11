@@ -24,6 +24,8 @@ A delay is a trailing debounce in whole **seconds or minutes**, up to one week. 
 
 **Goes idle for** works the same way: the time counts from the end of the agent's last turn, a new turn resets it, and the action runs once per idle stretch.
 
+A delayed action that watches one agent, or the agents in a project, for going to sleep, waking up, going idle or waiting on you starts its countdown when you create it or turn it on if that state already holds, as if it had just happened. Going idle counts only for a running agent whose last turn ended since Clubhouse started. This doesn't happen when Clubhouse starts, so one stretch is never counted twice.
+
 Terminal turn events depend on the CLI's hooks. Claude reports prompt starts, completed and failed turns, and compaction. Codex reports prompt starts, completed and interrupted turns, and compaction. Copilot reports completed turns only, with no failed or interrupted turns. Claude interruptions have no hook. Tool errors and session exits are not turn failures or turn completions.
 
 A turn reports one ending, the first the CLI sends; a failure reported after a completed ending isn't shown.
