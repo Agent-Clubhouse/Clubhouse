@@ -12,6 +12,8 @@ export interface GitPluginState {
   gitInfo: GitInfo | null;
   commitLog: GitLogEntry[];
   selectedCommitFiles: GitCommitFileEntry[];
+  /** The selected commit's file list couldn't be read. */
+  selectedCommitUnreadable: boolean;
 
   // UI
   selectedFile: string | null;
@@ -24,6 +26,7 @@ const defaultState: GitPluginState = {
   gitInfo: null,
   commitLog: [],
   selectedCommitFiles: [],
+  selectedCommitUnreadable: false,
   selectedFile: null,
   selectedCommit: null,
   commitMessage: '',
@@ -44,8 +47,9 @@ export function createGitState() { return {
     this.notify();
   },
 
-  setSelectedCommitFiles(files: GitCommitFileEntry[]): void {
+  setSelectedCommitFiles(files: GitCommitFileEntry[], unreadable = false): void {
     this.selectedCommitFiles = files;
+    this.selectedCommitUnreadable = unreadable;
     this.notify();
   },
 

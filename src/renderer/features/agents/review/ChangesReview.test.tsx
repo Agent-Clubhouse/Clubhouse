@@ -164,6 +164,14 @@ describe('ChangesReview', () => {
     await waitFor(() => expect(git.commitDiff).toHaveBeenCalledWith('/w', 'abc123', 'src/app.ts'));
   });
 
+  it('says a commit couldn\u2019t be read instead of showing it as empty', async () => {
+    git.showCommit = vi.fn(async () => ({ hash: 'abc123', files: [], unreadable: true as const }));
+    renderReview();
+    fireEvent.click(await screen.findByTestId('review-commit-row'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn\u2019t read this commit\u2019s files.');
+    expect(screen.queryByText(/Nothing changed on this branch/)).not.toBeInTheDocument();
+  });
+
   it('confirms before discarding an uncommitted file', async () => {
     renderReview();
     fireEvent.click(await screen.findByRole('button', { name: 'Uncommitted' }));

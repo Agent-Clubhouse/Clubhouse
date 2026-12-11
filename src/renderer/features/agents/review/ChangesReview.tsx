@@ -229,16 +229,20 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   });
 
   // Right side: the files in focus and how to load each one's diff.
-  const [commitFiles] = useAsync<ChangedFile[]>(async () => {
-    if (focus.kind !== 'commit') return [];
-    const detail = await git.showCommit(focus.hash);
-    return (detail?.files ?? []).map((f: { path: string; status: string; origPath?: string }) => ({
+  const [commitRead] = useAsync<{ files: ChangedFile[]; unreadable: boolean }>(async () => {
+    if (focus.kind !== 'commit') return { files: [], unreadable: false };
+    const detail = await git.showCommit(focus.hash).catch(() => undefined);
+    if (!detail || detail.unreadable) return { files: [], unreadable: true };
+    const files = (detail.files ?? []).map((f: { path: string; status: string; origPath?: string }) => ({
       path: f.path,
       ...(f.origPath ? { oldPath: f.origPath } : {}),
       status: f.status.startsWith('A') ? 'added' : f.status.startsWith('D') ? 'deleted' : f.status.startsWith('R') ? 'renamed' : 'modified',
       additions: 0, deletions: 0, binary: false,
     } as ChangedFile));
+    return { files, unreadable: false };
   }, [git, cwd, focus.kind === 'commit' ? focus.hash : null]);
+  const commitFiles = commitRead?.files ?? null;
+  const commitUnreadable = focus.kind === 'commit' && !!commitRead?.unreadable;
 
   const loadBranchDiff = useCallback(async (p: string): Promise<Diff | null> => {
     const r = await git.branchFilePatch(p, undefined);
@@ -454,7 +458,10 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
           )}
         </div>
         {showAside ? <div className="flex-1 min-h-0 overflow-y-auto">{root?.aside}</div> : <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col gap-2.5" data-testid="review-files">
-          {shown.length === 0 && (
+          {commitUnreadable && (
+            <p className="text-xs text-ctp-error" role="alert">Couldn’t read this commit’s files.</p>
+          )}
+          {shown.length === 0 && !commitUnreadable && (
             <p className="text-xs text-ctp-overlay1">
               {focus.kind === 'uncommitted' ? 'Nothing uncommitted.' : branch && !branch.available ? 'Changes need the agent to work in a git repository.' : `Nothing changed on this branch since it left ${base}.`}
             </p>
