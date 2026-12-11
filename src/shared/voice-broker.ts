@@ -346,8 +346,9 @@ export function voiceBrokerRefusal(
  * Why a brokered session ended, exactly the agreed set:
  *
  * - hangup: the phone hung up;
- * - lifetime_cap: the Mac's hard cap, the backend's own session time, or a
- *   call left in standby too long;
+ * - lifetime_cap: the backend's own session time, or a call left quiet too
+ *   long (no real activity, or provider standby). The Mac sets no limit on a
+ *   call's length;
  * - revoked: unpaired or re-paired, access withdrawn, the voice flag turned
  *   off, the key gone, the Dispatcher turned off, or the Mac sleeping or
  *   quitting;
@@ -552,6 +553,14 @@ export const VOICE_BROKER_HEARTBEAT_MS = 15_000;
  * the resume window picks it up.
  */
 export const VOICE_BROKER_SILENCE_MS = 60_000;
+
+/**
+ * There is no limit on a call's length: a quiet call ends instead. The start
+ * answer's `expiresAt` stays on the wire for older phones and reads this far
+ * ahead of each start: 30 days, so the time left a phone works out on its own
+ * clock always stays far above the 24 h (GROUP_CALL_NO_CAP_S) it hides at.
+ */
+export const VOICE_BROKER_NO_LIFETIME_S = 30 * 24 * 60 * 60;
 
 /** The largest heartbeat seq (2^31 - 1): ~1,000 years at one every 15 s. */
 export const VOICE_BROKER_HEARTBEAT_SEQ_MAX = 2_147_483_647;

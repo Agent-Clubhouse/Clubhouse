@@ -497,7 +497,9 @@ export function registerAppHandlers(): void {
         try {
           app.relaunch();
         } catch (err) {
-          // No relaunch: nothing should resume from this record at a later start.
+          // No relaunch: the app stays, so accept launches again, as a failed update apply does.
+          // Nothing should resume from this record at a later start.
+          cancelAppShutdown();
           await clearPendingResume();
           throw err;
         }

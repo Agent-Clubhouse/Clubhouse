@@ -32,6 +32,78 @@ let serverPort = 0;
 let readyPromise: Promise<number> | null = null;
 let stuckScanTimer: ReturnType<typeof setInterval> | null = null;
 let enabled = true;
+let unsubscribeAuth: (() => void) | null = null;
+
+/**
+ * Per-run hook summaries (#1927). Each received event is logged at debug;
+ * at info, one line per agent run gives its counts by hook kind. The line is
+ * written when the run ends (the agent is untracked or its nonce changes) or
+ * when its hook stream has been quiet for HOOK_SUMMARY_IDLE_MS, whichever
+ * comes first; a later event starts a new summary.
+ *
+ * Bounded: at most MAX_SUMMARY_AGENTS agents (the oldest is written early to
+ * make room) and MAX_SUMMARY_KINDS distinct kinds per agent (the rest count
+ * under 'other'). Only metadata already in the per-event log is kept.
+ */
+export const HOOK_SUMMARY_IDLE_MS = 60_000;
+const MAX_SUMMARY_AGENTS = 128;
+const MAX_SUMMARY_KINDS = 16;
+
+type SummaryReason = 'idle' | 'run-ended' | 'capacity' | 'server-stopped';
+
+interface HookSummary {
+  orchestrator: string | undefined;
+  counts: Map<string, number>;
+  total: number;
+  firstAt: number;
+  lastAt: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const summaries = new Map<string, HookSummary>();
+
+function flushSummary(agentId: string, reason: SummaryReason): void {
+  const summary = summaries.get(agentId);
+  if (!summary) return;
+  clearTimeout(summary.timer);
+  summaries.delete(agentId);
+  appLog('core:hook-server', 'info', 'Hook event summary', {
+    meta: {
+      agentId,
+      orchestrator: summary.orchestrator,
+      reason,
+      total: summary.total,
+      counts: Object.fromEntries(summary.counts),
+      durationMs: summary.lastAt - summary.firstAt,
+    },
+  });
+}
+
+function idleTimer(agentId: string): ReturnType<typeof setTimeout> {
+  const timer = setTimeout(() => flushSummary(agentId, 'idle'), HOOK_SUMMARY_IDLE_MS);
+  if (typeof timer.unref === 'function') timer.unref();
+  return timer;
+}
+
+function noteHookForSummary(agentId: string, orchestrator: string | undefined, kind: string): void {
+  const now = Date.now();
+  let summary = summaries.get(agentId);
+  if (summary) {
+    clearTimeout(summary.timer);
+    summary.timer = idleTimer(agentId);
+    summary.lastAt = now;
+  } else {
+    if (summaries.size >= MAX_SUMMARY_AGENTS) {
+      const oldest = summaries.keys().next().value;
+      if (oldest !== undefined) flushSummary(oldest, 'capacity');
+    }
+    summary = { orchestrator, counts: new Map(), total: 0, firstAt: now, lastAt: now, timer: idleTimer(agentId) };
+    summaries.set(agentId, summary);
+  }
+  const key = summary.counts.has(kind) || summary.counts.size < MAX_SUMMARY_KINDS ? kind : 'other';
+  summary.counts.set(key, (summary.counts.get(key) ?? 0) + 1);
+  summary.total++;
+}
 
 /**
  * Toggle whether the hook server processes incoming hook callbacks.  When
@@ -355,7 +427,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       return;
     }
 
-    appLog('core:hook-server', 'info', 'Hook event received', {
+    noteHookForSummary(agentId, provider.id, normalized.kind);
+    appLog('core:hook-server', 'debug', 'Hook event received', {
       meta: {
         agentId,
         eventHint,
@@ -446,6 +519,8 @@ export function scanForStuckPermissions(): void {
 }
 
 export function start(): Promise<number> {
+  // A run ends when the agent is untracked or respawned with a new nonce.
+  if (!unsubscribeAuth) unsubscribeAuth = agentRegistry.onAuthChange((id) => flushSummary(id, 'run-ended'));
   readyPromise = new Promise((resolve, reject) => {
     server = http.createServer(handleRequest);
 
@@ -486,6 +561,11 @@ export function stop(): void {
     stuckScanTimer = null;
   }
   reportedStuck.clear();
+  if (unsubscribeAuth) {
+    unsubscribeAuth();
+    unsubscribeAuth = null;
+  }
+  for (const agentId of [...summaries.keys()]) flushSummary(agentId, 'server-stopped');
   if (server) {
     server.close();
     server = null;

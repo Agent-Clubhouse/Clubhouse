@@ -63,7 +63,12 @@ hands-on test hit are listed below with the decision for each.
 - Kept: name > topic > last speaker > call order. The decision is made
   once per exchange, when the person stops speaking (scribe end of
   speech). A name heard within the existing 1.2 s settle still counts.
-- **Change:** only the chosen Dispatcher is asked to answer.
+- **Dropped (2026-12-11, Q6):** the respond control below isn't built.
+  GPT-Live has no way to turn its automatic reply off, so both legs keep
+  answering and today's playback gating stays: one voice is heard, and
+  the other's reply waits in line. The rest of this section is kept as
+  the record of what was planned.
+- **Planned, not built:** only the chosen Dispatcher is asked to answer.
   - Each leg runs with provider auto-response off (Realtime / Voice Live
     `turn_detection.create_response: false`). The primary sends
     "respond now" only to the chosen leg.
@@ -107,11 +112,21 @@ hands-on test hit are listed below with the decision for each.
 - Defence in depth:
   - Only the scribe leg's speech start counts as the person (exists).
   - **New:** while a Dispatcher is audible, a barge-in needs the scribe's
-    speech start AND transcribed words within 600 ms. Echo that slips
+    speech start AND the person's transcribed words. Echo that slips
     through AEC (usually low-energy, with no words) no longer stops the
     speaker.
+    - As built, the speech start is held until words come, with no fixed
+      window. A 600 ms window would stop barge-in on a provider that
+      transcribes only after the person stops.
+    - A held start that never gets words is dropped at the next speech
+      start.
   - Transcribed person-words that match the audible Dispatcher's current
     reply text closely are dropped as echo and logged by kind only.
+    - As built: 3 or more words that run, in order, inside that reply
+      (case and punctuation ignored, the last word possibly cut short).
+      The rest of that utterance is dropped too.
+    - Fewer words that are in the reply are held until the voice is no
+      longer heard, then kept as the person's.
 
 ### D4. Barge-in
 
@@ -132,24 +147,24 @@ hands-on test hit are listed below with the decision for each.
 - Phase 3 (agents talk to each other) sends one Dispatcher's words to the
   other's provider. That is a new flow, so the confirmation gains one
   accurate line, for example: "The Dispatchers hear each other: what one
-  says is sent to the other's provider." There is no separate switch
-  (Q4).
+  says is sent to the other's provider." There is no separate switch,
+  and the add request echoes the relay field (Q4).
 - Consent stays per call. Any change to a destination needs a fresh
   confirmation (`consent_changed`, as today).
 
 ### D6. Limits
 
 - Two Dispatchers per call (unchanged).
-- No fixed call-length cap. The user removed the 20-minute cap; that
-  change ships with #5648/#5649.
+- No fixed call-length cap. The user removed the 20-minute cap (#5657,
+  for #5648/#5649).
 - The silence hang-up and the usage meter stay as they are.
 - Cost: two live sessions bill input audio on both legs. D2 removes the
   hidden answer's output. The not-chosen leg keeps full audio input (Q3:
   experience before cost).
 - Mixed providers: each leg keeps its own provider and voice. Azure Voice
-  Live still can only be the primary (v1 §10). D2's respond control needs
-  `create_response: false` support on both backends. Both OpenAI Realtime
-  and Azure Voice Live accept it. Check GPT-Live before building.
+  Live still can only be the primary (v1 §10). D2's respond control would
+  have needed `create_response: false` on both backends; GPT-Live has no
+  such control (Q6), so it was dropped.
 
 ### D7. Failure cases
 
@@ -247,9 +262,10 @@ decision above, that decision now reads as follows.
 
 1. #5647: finished turns plus fade (D1). Primary-only, no wire change
    (#5658).
-2. D2 respond control: on the primary's local leg first, then a broker
-   delta for B. Then `offer_floor`.
-3. D3 barge-in word check.
+2. D2 respond control: dropped (Q6). `offer_floor` stays a later step,
+   sent to the other leg as `session.instructions.append` ("Atlas asked if
+   you have anything to add"), which prompts speech and works on GPT-Live.
+3. D3 barge-in word check. Primary-only, no wire change.
 4. Q7: "Keep asking" (sticky) in the chip's context menu.
 5. Phase 3: text relay between Dispatchers, the 4-turn cap, and the Add
    confirmation line (Q4).
@@ -265,7 +281,7 @@ voice-group-v1 (and voice-broker-v1 where the broker carries them).
   audio device module for every leg, so the echo reference is everything
   it plays, on both legs. Still to verify on a device for each audio route,
   with speaker as the hard case. The phone must never make a per-leg audio
-  unit. See "Phone side" below.
+  unit. See "Phone side" above.
 - Q3. ANSWERED (2026-12-11): keep full audio input on the not-chosen
   leg. Get the experience right before cost.
 - Q4. ANSWERED (2026-12-11): no separate switch and no per-call choice.
@@ -281,8 +297,14 @@ voice-group-v1 (and voice-broker-v1 where the broker carries them).
     didn't echo it, that call gets no Dispatcher-to-Dispatcher relay.
     This is a contract delta in voice-group-v1, shipped with phase 3.
 - Q5. ANSWERED (2026-12-11): text only.
-- Q6. Default stands: verify GPT-Live `create_response: false` support
-  before building D2 on that backend.
+- Q6. ANSWERED (2026-12-11, from OpenAI's Live API docs, no API calls):
+  not supported on GPT-Live (no `create_response: false`).
+  - Live's `session.update` can't change audio or turn settings.
+  - Its `response.create` only continues delegated backend work.
+  - Output can't be muted from the server.
+  - Azure Voice Live has `turn_detection.create_response`, but Azure-only
+    would cover only the rare case of an Azure primary. So D2's respond
+    control is dropped.
 - Q7. ANSWERED (2026-12-11): a click on Answer next is one turn
   (`scope: 'turn'`). "Keep asking" (sticky) is in the chip's context menu,
   matching the phone's long press.

@@ -976,11 +976,13 @@ describe('app-handlers', () => {
     }
   });
 
-  it('RESTART clears the record when the relaunch fails', async () => {
+  it('RESTART clears the record and reopens launches when the relaunch fails', async () => {
     vi.mocked(app.relaunch).mockImplementationOnce(() => { throw new Error('relaunch failed'); });
     await expect(handleHandlers.get(IPC.APP.RESTART)!({})).rejects.toThrow('relaunch failed');
     expect(clearPendingResume).toHaveBeenCalled();
     expect(app.exit).not.toHaveBeenCalled();
+    // The app stays: agents can be woken again, as after a failed update apply.
+    expect(launchesOpen()).toBe(true);
   });
 
   it('RESTART still restarts when recording the awake Dispatchers fails', async () => {

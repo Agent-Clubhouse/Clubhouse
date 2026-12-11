@@ -231,11 +231,12 @@ Implementation notes (desktop, PR 2):
 - After the upgrade the phone's call keeps its attention notices
   (`voice.attention`) and its media still counts for the silence check, so a
   backgrounded phone keeps the call while media flows (voice-broker-v1).
-- The phone's call keeps voice-broker-v1's 30 minutes from its first start:
-  the group call's cap, its confirmation's `capS` and `remainingS` are
-  shortened to what is left of them. With under 30 s left an Add is refused
-  (`not_upgradable`), at prepare-add and again at add. The group call's cap
-  ends the phone's call as `lifetime_cap`.
+- The phone's call has no time limit (voice-broker-v1 Delta 1, 2026-12-11),
+  so the group call's cap, `capS` and `remainingS` are not shortened by it.
+  The coordinator still shortens them for a source that reports a limit
+  (none does), and refuses an Add with under 30 s left (`not_upgradable`).
+  A group call ending with `'cap'` (nothing sends it today) ends the
+  phone's call as `lifetime_cap`.
 - However the call ends (end_all, the cap, the phone hanging up, going quiet
   or being unpaired), the group call ends first (one already ending is
   waited for) and its final `ended`
@@ -467,10 +468,17 @@ GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | '
   from the person and no request to a Dispatcher, or after the primary's own
   leg stayed in provider standby that long. Clients show it like the 1:1
   call's idle end. An older client shows it as a generic end.
-- What keeps the call up (primary only): the person's speech on ANY leg
-  (speech start, or the person's transcribed words) and a delegation to a
-  Dispatcher. Agents' own words do not, so agents talking among themselves
-  can't keep a call alive.
+- The quiet rule, stated once here (§14 and §16 refer to it; voice-broker-v1
+  Delta 1 points here for group legs). Only the primary runs it. What
+  re-arms it:
+  - the person's non-blank transcribed words: another leg's as they come,
+    the scribe's once they are kept (§16);
+  - a delegation to a Dispatcher.
+  Nothing else does: a speech start alone, blank words, words dropped as
+  echo (§16), usage, mode changes and the Dispatchers' own words, answers
+  included, so agents talking among themselves can't keep a call alive.
+  Changed 2026-12-11 (voice-broker-v1 Delta 1): a speech start alone and
+  blank words no longer count, since background noise fires them.
 - Metering: the primary meters its own leg as it meters a 1:1 call (provider,
   pricing mode, rates). That leg's minutes count in "Voice used today". A
   paired computer meters the leg it runs, in its broker, as for a paired 1:1
@@ -510,16 +518,67 @@ GroupParticipantView.agentId?: string      // copied from the leg's candidate; i
 No shape change; `GROUP_CALL_CONTRACT_VERSION` stays 1.
 
 - The fixed 20-minute group-call cap is removed, with no setting replacing
-  it. The silence hang-up (§12) and the usage meter stay.
+  it. The quiet end (§12) and the usage meter stay.
 - `GroupCallConsentRequest.capS` and `GroupCallSnapshot.remainingS` stay
   required numbers. A call with no limit carries the placeholder
   `GROUP_CALL_NO_CAP_S = 86400` (24 h) in both, and `remainingS` doesn't
   count down. It isn't 0, which an older client could read as expired.
   Clients don't show it. **Phone side to confirm** that an older phone
   handles 86400 safely.
-- A phone-started call still ends at voice-broker-v1's 30-minute 1:1
-  lifetime (§6). For such a call, `capS` and `remainingS` are what's left
-  of that lifetime, as before, and it ends with `endReason: 'cap'`. That's
-  the only use of `'cap'` left.
+- A phone-started call has no 1:1 lifetime either (voice-broker-v1
+  Delta 1, 2026-12-11), so it carries the placeholder too. `'cap'` stays in
+  `GroupCallEndReason` but nothing sends it today.
 - The desktop shows no cap: the confirmation no longer says when the call
   ends, and the call screen has only the one call timer, which counts up.
+
+## 15. Delta 6: a pick lets the current turn finish (#5647)
+
+No shape change. This is the primary's floor only, so phones and paired
+computers need nothing new.
+
+- The person picking who answers next (`control: address`, the desktop's
+  Answer next or Let speak) while another participant is speaking no
+  longer stops that participant. `addressedId` moves at once, and
+  `audibleId` stays on the speaker until its turn drains.
+- Then the floor goes to the picked participant: its held replies first,
+  ahead of any new reply from the one that was speaking.
+- A turn still going `GROUP_FLOOR_HANDOFF_GRACE_MS` (8 s) after the pick is
+  cut. The primary arms a timer for this, so an answer that has already
+  been fully generated is cut too.
+  - The grace counts from the first pick; picking again never extends it.
+  - The hand-off ends without a cut when the speaker's turn drains, when
+    the person speaks or uses Interrupt, when the speaker is picked back,
+    when the picked participant is muted or leaves, or when the call ends.
+- Unchanged: the person speaking, Interrupt, muting or removing still stop
+  a voice at once.
+- Design: docs/voice-group-turn-taking.md, D1. The client-side fade on a
+  cut is not part of this delta.
+
+## 16. Delta 7: echo never barges in (#5640 D3)
+
+No shape change. This is the primary's floor only, so phones and paired
+computers need nothing new.
+
+- While a participant is heard, the scribe's speech start no longer stops
+  it on its own. It is held until the person's transcribed words come,
+  with no fixed window. Then:
+  - words are checked against the current reply of whoever is heard when
+    they come (after a hand-off, the new speaker), else of the one heard
+    at the start;
+  - words that aren't in that reply confirm it: the voice stops and the
+    exchange opens, as a speech start did before. So do one or two stop
+    words (stop, wait, hold on, pause, cancel, enough), even when the
+    reply has them;
+  - 3 or more words that run, in order, inside that reply are echo. They
+    are dropped with the rest of the utterance, never shown or used for
+    routing, and logged by kind only;
+  - fewer words that are in the reply wait. Once no one is heard
+    (including when the voice finished before the words came), they are
+    kept as the person's.
+- Quiet end: the rule is §12's. A held speech start and words dropped as
+  echo don't re-arm it; the scribe's words do once they are kept.
+- With no one heard, a speech start opens the exchange at once, as before.
+- Interrupt, muting and removing still stop a voice at once. This updates
+  §15's "the person speaking still stops a voice at once": the person's
+  words now do.
+- Design: docs/voice-group-turn-taking.md, D3.

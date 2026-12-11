@@ -243,7 +243,8 @@ export function remoteVoiceEndedMessage(reason: RemoteVoiceEndReason, peer: Remo
   const { name, computer } = peer;
   switch (reason) {
     case 'hangup': return `${name} ended the call.`;
-    case 'lifetime_cap': return 'The call reached its time limit.';
+    // No limit on a call's length (voice-broker-v1 Delta 1): a quiet call, or the provider's own session time.
+    case 'lifetime_cap': return 'The call ended after a quiet stretch, or the voice provider ended the session.';
     case 'revoked': return `${computer} stopped allowing calls from this computer.`;
     case 'provider_error': return `${VOICE_BACKEND.provider} ended the call on ${computer}.`;
     case 'replaced': return 'This call was replaced by a newer one.';
