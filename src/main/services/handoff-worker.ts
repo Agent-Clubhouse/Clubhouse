@@ -201,7 +201,8 @@ export class HandoffWorker {
       if (isTerminalHandoff(record.state)) {
         this.progress.delete(record.id);
         const running = this.active.get(record.id); if (running) running.active = false;
-        await this.cleanup(record.id);
+        // One folder that can't be removed must not end the sweep: the next sweep tries it again (#5613).
+        await removeHandoffTemporary('staging', () => this.cleanup(record.id));
       } else void this.run(record.id);
     }
   }
