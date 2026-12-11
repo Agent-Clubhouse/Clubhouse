@@ -462,3 +462,68 @@ describe('GroupFloor', () => {
     expect(f.addressed).toBe('b');
   });
 });
+
+describe('#5640 phase 3: a relayed reply gives its receiver the floor', () => {
+  it('once the floor is free, the receiver is next, as a new exchange: its own words are heard', () => {
+    const f = floor();
+    f.personSpoke();
+    expect(f.request('a')).toBe('go');
+    expect(f.heard('b')).toBe(false);
+    f.drained('a');
+    expect(f.relayTo('b')).toEqual({});
+    expect(f.addressed).toBe('b');
+    expect(f.heard('b')).toBe(true);
+    f.drained('b');
+    // Each relay opens an exchange of its own: the relay budget, not the floor's two turns, bounds the back and forth.
+    f.relayTo('a');
+    expect(f.heard('a')).toBe(true);
+    f.drained('a');
+    f.relayTo('b');
+    expect(f.heard('b')).toBe(true);
+  });
+
+  it('a reply the receiver has waiting goes at once', () => {
+    const f = floor();
+    expect(f.request('a')).toBe('go');
+    expect(f.request('b')).toBe('hold');
+    // The drain grants b first: it holds the floor, and the relay changes nothing.
+    expect(f.drained('a')).toEqual({ grant: 'b' });
+    expect(f.relayTo('b')).toEqual({});
+    f.drained('b');
+    // Atlas is next for the person, so Nova's reply waits in line; a relay to Nova lets it go.
+    f.personSpoke();
+    f.address('a');
+    expect(f.request('b')).toBe('hold');
+    expect(f.relayTo('b')).toEqual({ grant: 'b' });
+    expect(f.audible).toBe('b');
+  });
+
+  it('never over the person, a speaker or a muted receiver', () => {
+    // "Keep asking" another participant.
+    const kept = floor();
+    kept.pick('a', true);
+    expect(kept.relayTo('b')).toEqual({});
+    expect(kept.addressed).toBe('a');
+    // A pick not yet answered.
+    const picked = floor();
+    picked.pick('a');
+    picked.relayTo('b');
+    expect(picked.addressed).toBe('a');
+    // A name not yet answered.
+    const named = floor();
+    named.personSpoke();
+    named.address('a', true);
+    named.relayTo('b');
+    expect(named.addressed).toBe('a');
+    // Someone holds the floor.
+    const busy = floor();
+    busy.request('a');
+    busy.relayTo('b');
+    expect(busy.addressed).toBe('a');
+    // Muted.
+    const muted = floor();
+    muted.setMuted('b', true);
+    muted.relayTo('b');
+    expect(muted.addressed).toBe('a');
+  });
+});

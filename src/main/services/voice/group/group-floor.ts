@@ -231,6 +231,30 @@ export class GroupFloor {
   }
 
   /**
+   * Phase 3 (#5640): another participant's finished reply was relayed to
+   * this one, so it may answer that, as a new exchange. The relay budget
+   * (GROUP_CALL_RELAY_BUDGET) bounds how many of these follow one another;
+   * the floor's own exchange limit doesn't. Only once the floor is free, and
+   * never over the person: a pick or a name not yet answered, or "Keep
+   * asking" for another participant, stands.
+   */
+  relayTo(id: string): FloorEffects {
+    if (!this.members.includes(id) || this.muted.has(id) || this.audibleId !== null) return {};
+    if (this.pinnedId !== null && this.pinnedId !== id) return {};
+    if ((this.picked || this.named) && this.addressedId !== id) return {};
+    this.addressedId = id;
+    this.picked = false;
+    this.named = false;
+    this.turns = 0;
+    this.firstTurnAt = null;
+    this.awaiting = true;
+    if (!this.waiting.includes(id)) return {};
+    this.dropWaiting(id);
+    this.take(id);
+    return { grant: id };
+  }
+
+  /**
    * Back to auto (Q7): who answers follows names and topics again. Whoever is
    * next now stays next for this exchange; nothing is cut, and a hand-off an
    * earlier pick left waiting is dropped, so the speaker finishes its turn.
