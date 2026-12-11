@@ -141,6 +141,28 @@ describe('get_voice_settings', () => {
     expect(settings.providers.map((p) => p.id)).toEqual(['gpt-live', 'azure-voice-live']);
   });
 
+  it('reads flags.voice off, the same as enabled, while the saved flags can\'t be read', async () => {
+    fs.writeFileSync(path.join(h.dir, 'experimental-settings.json'), '{"voiceDispatcher": tr');
+    resetAllSettingsStoresForTests();
+    expect(body(await get())).toMatchObject({ enabled: false, flags: { voice: false, paired_calls: false } });
+  });
+
+  it('reads GPT-Live for an Azure pick saved in preview where the Azure switch was turned off, until Azure is picked again', async () => {
+    await voiceOn({ voiceAzureLive: false });
+    fs.writeFileSync(path.join(h.dir, 'voice-settings.json'), JSON.stringify({ provider: 'azure-voice-live', voices: {} }));
+    resetAllSettingsStoresForTests();
+    let settings = body(await get());
+    expect(settings).toMatchObject({ provider: 'gpt-live', paired_calls: { selected_provider_can_take: true } });
+    expect(settings.providers.find((p) => p.id === 'azure-voice-live')).toMatchObject({ selected: false });
+    expect(readVoiceChoices().provider).toBe('azure-voice-live');
+    await allowWrite();
+    expect(body(await update({ provider: 'azure-voice-live' }))).toMatchObject({ changed: ['provider'] });
+    settings = body(await get());
+    expect(settings).toMatchObject({ provider: 'azure-voice-live' });
+    expect(readVoiceChoices()).toMatchObject({ provider: 'azure-voice-live', providerChoiceVersion: 1 });
+    expect(getSettings().voiceAzureLive).toBe(false);
+  });
+
   it('never returns a key, token or endpoint, and takes no arguments', async () => {
     await voiceOn({ voiceAzureLive: true });
     await saveAzureVoiceEndpoint(ENDPOINT);
@@ -319,7 +341,7 @@ describe('Azure nonsecret voice configuration', () => {
     });
     expect(saved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       key: 'voice',
-      after: { provider: AZURE_SELECTION.provider, voices: { [AZURE_SELECTION.provider]: AZURE_SELECTION.voice }, azureEndpoint: ENDPOINT, azureTenantId: TENANT },
+      after: { provider: AZURE_SELECTION.provider, voices: { [AZURE_SELECTION.provider]: AZURE_SELECTION.voice }, azureEndpoint: ENDPOINT, azureTenantId: TENANT, providerChoiceVersion: 1 },
     }), { surface: 'mcp', actorId: 'plain' });
     expect(readVoiceChoices()).toEqual(saved.mock.calls[0][0].after);
     const azure = body(await get()).providers.find((p) => p.id === 'azure-voice-live')!;

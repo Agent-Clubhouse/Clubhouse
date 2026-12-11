@@ -18,6 +18,7 @@ vi.mock('./voice-credentials', () => ({
   isVoiceEnabled: () => flags.voice,
   isVoiceAzureEnabled: () => flags.voice && flags.azure,
   getVoiceKeyStatus: () => ({ enabled: flags.voice, key: flags.key, keySource: { source: 'env', name: 'OPENAI_API_KEY' } }),
+  wasAzureTurnedOffInPreview: () => false,
 }));
 vi.mock('./disclosure', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./disclosure')>();
@@ -83,7 +84,7 @@ describe('choosing a provider and a voice', () => {
 
   it('saves a voice per provider, used by the next session', async () => {
     await saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'cedar' });
-    expect(readVoiceChoices()).toEqual({ provider: 'gpt-live', voices: { 'gpt-live': 'cedar' } });
+    expect(readVoiceChoices()).toEqual({ provider: 'gpt-live', voices: { 'gpt-live': 'cedar' }, providerChoiceVersion: 1 });
     expect(selectedVoice(GPT_LIVE_DESCRIPTOR)).toBe('cedar');
     // Choosing the provider again keeps its voice.
     await saveVoiceSettingsChoice({ provider: 'gpt-live' });

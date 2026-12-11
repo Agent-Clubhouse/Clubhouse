@@ -178,6 +178,7 @@ The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.tes
    - `VoiceKeySource` includes `{ source: 'entra', command: 'az login' }`, with distinct UI states for `"Azure CLI not found"` vs `"Needs sign-in"`.
 3. **Settings, Entra credential provider, error mapping, and `voice:azure` log namespace (`azure-voice-wiring.ts`, `azure-cli-token.ts`, `voice-handlers.ts`).**
    - Offered whenever `voiceDispatcher` is on; a saved `voiceAzureLive` is ignored since v1.0. Offered is not selected: GPT-Live stays the default.
+   - Spend guard: on a host with `voiceAzureLive` saved false, an Azure choice saved in preview doesn't count (calls use GPT-Live) until Azure is picked again, which records `providerChoiceVersion` in `voice-settings.json`. Neither the flag nor the saved provider is rewritten.
    - Entra-only via `az account get-access-token --scope https://ai.azure.com/.default --output json` resolved through Clubhouse's existing CLI PATH/login-shell helpers (and safe fixed-args `az.cmd` on Windows). No API keys or automatic fallback to legacy scopes.
    - `voice-handlers.ts` maps `AzureVoiceLiveError` codes cleanly to fixed user-facing messages and `src/shared/log-namespaces.ts` registers `voice:azure`.
 4. **Provider-aware disclosure & D1/D2 defaults (`disclosure.ts`, `voice-session-service.ts`, `annex-voice-broker.ts`).**

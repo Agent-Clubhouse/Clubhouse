@@ -31,7 +31,7 @@ import {
   getObservedAzureAuthStatus,
 } from './azure-voice-wiring';
 import { readVoiceChoices, savedVoiceFor, saveVoiceChoices, type VoiceChoicesUpdate } from './voice-settings';
-import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled } from './voice-credentials';
+import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled, wasAzureTurnedOffInPreview } from './voice-credentials';
 import {
   buildVoiceDisclosureContext,
   invalidatePendingVoiceDisclosures,
@@ -63,11 +63,19 @@ export function availableVoiceBackends(): readonly VoiceBackend[] {
   return isVoiceAzureEnabled() ? WITH_AZURE : GPT_ONLY;
 }
 
-/** The chosen backend if it is currently available, otherwise the first available one (GPT-Live). */
+/**
+ * The chosen backend if it is currently available, otherwise the first available one (GPT-Live).
+ * SPEND GUARD: an Azure choice saved in preview on a host that then turned the old
+ * Azure switch off doesn't count (GPT-Live is used) until the person picks Azure
+ * again, which records providerChoiceVersion. Neither the old flag nor the saved
+ * provider is rewritten.
+ */
 export function selectedVoiceBackend(): VoiceBackend {
   const available = availableVoiceBackends();
-  const chosen = readVoiceChoices().provider;
-  return available.find((b) => b.info.id === chosen) ?? available[0];
+  const choices = readVoiceChoices();
+  const found = available.find((b) => b.info.id === choices.provider);
+  if (found?.info.id === AZURE_VOICE_LIVE_PROVIDER_ID && !choices.providerChoiceVersion && wasAzureTurnedOffInPreview()) return available[0];
+  return found ?? available[0];
 }
 
 /** The voice a new session with this backend uses: the saved choice if still offered, otherwise its default. */

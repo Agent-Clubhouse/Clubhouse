@@ -38,7 +38,8 @@ import { publishCliEndpoint } from '../services/cli-endpoint';
 import { refreshInstalledCli } from '../services/cli-install';
 import { registerBuiltinProviders, getAllProviders } from '../orchestrators';
 import { registerBuiltinChatDrivers } from '../services/agent-runtime/builtin-chat-drivers';
-import { autoDetectDefaults } from '../services/orchestrator-settings';
+import { autoDetectDefaults, setAntigravityPreviewOptOut } from '../services/orchestrator-settings';
+import { getSettings as getExperimentalSettings, savedSettingsUnreadable } from '../services/experimental-settings';
 import * as logService from '../services/log-service';
 import { runStartupRetention } from '../telemetry/local-control';
 import { registerDefaultBroadcastPolicies } from '../util/ipc-broadcast-policies';
@@ -54,6 +55,9 @@ export function registerAllHandlers(): void {
   // listed (v1.0): a saved antigravityProvider came from a preview switch that no
   // longer exists, so it is ignored. Listed is not on: the CLI stays off until the
   // person turns it on in Agents & CLIs, and first-run detection never does.
+  // A host that saved it off in preview (or whose saved flags can't be read)
+  // keeps it off until the person turns it on there again.
+  setAntigravityPreviewOptOut(savedSettingsUnreadable() || getExperimentalSettings().antigravityProvider === false);
   const antigravity = true;
   registerBuiltinProviders({ antigravity });
   // Chat drivers only make chat available; the experimental Chat flag still decides.

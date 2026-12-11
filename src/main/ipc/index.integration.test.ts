@@ -133,6 +133,7 @@ vi.mock('../services/orchestrator-settings', () => ({
   autoDetectDefaults: vi.fn(async () => {}),
   getSettings: vi.fn(() => ({ enabled: ['claude-code'] })),
   saveSettings: vi.fn(),
+  setAntigravityPreviewOptOut: vi.fn(),
 }));
 
 vi.mock('../services/headless-settings', () => ({

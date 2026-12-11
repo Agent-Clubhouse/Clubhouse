@@ -807,6 +807,9 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       withErrorType('orchestrator_unknown', () => resolveOrchestrator(params.projectPath, params.orchestrator)),
     );
     facts.orchestrator = provider.id;
+    if (provider.id === 'antigravity-cli' && orchestratorSettings.isAntigravityHeldOff()) {
+      throw tagError(new Error('Antigravity CLI is off. Turn it on in Settings > Agents & CLIs to start this agent.'), 'preflight_failed');
+    }
     if (assertReadOnlyManaged && provider.id !== firstConfig?.providerTransition?.provider) throw new MobileControlError('managed_transition_stale');
     if (!params.orchestrator) {
       // An agent with no CLI of its own runs on its project's "Agents run on" (#2975).

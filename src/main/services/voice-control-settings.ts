@@ -14,7 +14,6 @@ import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { settingsChanged } from '../telemetry/feature-events';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import * as experimental from './experimental-settings';
-import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { withSettingsSurface } from './settings-audit';
 import { availableVoiceBackends, saveVoiceSettingsUpdate, selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { readVoiceChoices } from './voice/voice-settings';
@@ -76,7 +75,8 @@ export function readVoiceControlSettings(): VoiceControlReadback {
     enabled: isVoiceEnabled(),
     available_in_this_build: true,
     flags: {
-      voice: isGraduatedFlagOn(flags, VOICE_DISPATCHER_FLAG),
+      // The same reading as enabled: off while the saved flags can't be read.
+      voice: isVoiceEnabled(),
       // Kept for older readers. A saved voiceAzureLive came from a removed preview switch and is ignored.
       azure_voice_live: true,
       paired_calls: flags[VOICE_REMOTE_CALLS_FLAG] === true,

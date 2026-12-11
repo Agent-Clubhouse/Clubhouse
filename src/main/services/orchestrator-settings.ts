@@ -15,6 +15,12 @@ export interface OrchestratorSettings {
   hookServerEnabled?: Partial<Record<string, boolean>>;
   /** Set to true after first-run auto-detection has completed */
   autoDetected?: boolean;
+  /**
+   * Set when the person turns Antigravity CLI on in Agents & CLIs while it is
+   * held off by an old preview opt-out (see {@link setAntigravityPreviewOptOut}).
+   * Lifts the hold for good.
+   */
+  antigravityTurnedOnAgain?: boolean;
 }
 
 /** The only orchestrator whose hook server defaults to ON when unset. */
@@ -26,7 +32,35 @@ const store = createSettingsStore<OrchestratorSettings>(SETTINGS_FILENAME, {
   enabled: ['claude-code'],
 }, undefined, { audit: { key: 'orchestrators' } });
 
-export const getSettings = store.get;
+const ANTIGRAVITY_CLI = 'antigravity-cli';
+
+/**
+ * A saved `antigravityProvider: false` from the removed preview switch. Since v1.0
+ * Antigravity CLI is always listed, but on a host that opted out in preview it
+ * counts as off, even if its old toggle is still in `enabled`, until the person
+ * turns it on again in Agents & CLIs. Set once at startup (ipc/index.ts).
+ */
+let antigravityPreviewOptOut = false;
+
+export function setAntigravityPreviewOptOut(optedOut: boolean): void {
+  antigravityPreviewOptOut = optedOut;
+}
+
+function antigravityHeldOff(settings: OrchestratorSettings): boolean {
+  return antigravityPreviewOptOut && settings.antigravityTurnedOnAgain !== true;
+}
+
+/** Antigravity CLI is held off by an old preview opt-out: it must not start. */
+export function isAntigravityHeldOff(): boolean {
+  return antigravityHeldOff(store.get());
+}
+
+/** The saved settings, with Antigravity CLI left out of `enabled` while it is held off. Nothing on disk changes. */
+export function getSettings(): OrchestratorSettings {
+  const settings = store.get();
+  if (!antigravityHeldOff(settings) || !(settings.enabled ?? []).includes(ANTIGRAVITY_CLI)) return settings;
+  return { ...settings, enabled: settings.enabled.filter((id) => id !== ANTIGRAVITY_CLI) };
+}
 export const saveSettings = store.save;
 /** Read-modify-write merge so partial saves never clobber sibling fields. */
 export const updateSettings = store.update;
@@ -106,7 +140,9 @@ export function updateSettingsChecked(
         if (!keepsOne) for (const id of removed) if (await available(id)) throw new LastAvailableCliError();
       }
     }
-    return store.update((current) => ({ ...current, ...partial }), precondition);
+    // Turning Antigravity on while it is held off is the fresh opt-in that lifts the hold.
+    const turnedOnAgain = Array.isArray(next) && next.includes(ANTIGRAVITY_CLI) && antigravityHeldOff(store.get());
+    return store.update((current) => ({ ...current, ...partial, ...(turnedOnAgain ? { antigravityTurnedOnAgain: true } : {}) }), precondition);
   });
   checkedSaves = run;
   return run;

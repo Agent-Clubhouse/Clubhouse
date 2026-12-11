@@ -23,7 +23,7 @@ import { inspect } from 'util';
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { appLog } from '../log-service';
 import { getSettings as getExperimentalSettings, isGraduatedFeatureOn } from '../experimental-settings';
-import { VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, VOICE_REMOTE_CALLS_FLAG, type VoiceKeyStatus } from '../../../shared/voice';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, VOICE_REMOTE_CALLS_FLAG, type VoiceKeyStatus } from '../../../shared/voice';
 
 const NS = 'voice:credentials';
 const REDACTED = '[redacted]';
@@ -57,6 +57,17 @@ export function isVoiceEnabled(): boolean {
  */
 export function isVoiceAzureEnabled(): boolean {
   return isVoiceEnabled();
+}
+
+const _AZURE_OPT_OUT_READ = 'voiceAzureLive' satisfies typeof VOICE_AZURE_FLAG;
+
+/**
+ * The old preview "Azure Voice Live" switch was saved off. It no longer hides
+ * Azure, but an Azure choice made before v1.0 doesn't count on such a host until
+ * the person picks Azure again (voice-backends.ts). Never rewritten.
+ */
+export function wasAzureTurnedOffInPreview(): boolean {
+  return getExperimentalSettings().voiceAzureLive === false;
 }
 
 const _REMOTE_CALLS_READ = 'voiceRemoteCalls' satisfies typeof VOICE_REMOTE_CALLS_FLAG;

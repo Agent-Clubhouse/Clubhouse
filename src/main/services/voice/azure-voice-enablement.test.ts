@@ -229,6 +229,45 @@ describe('1. Gating: Azure follows Voice only (off means no surface and no write
     expect(JSON.stringify([...h.disk.values()])).not.toContain(AZURE_VOICE_LIVE_PROVIDER_ID);
   });
 
+  it('SPEND GUARD (review of #5660): an Azure pick saved in preview on a host that turned the Azure switch off uses GPT-Live until Azure is picked again', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: false };
+    h.disk.set('voice-settings.json', { provider: AZURE_VOICE_LIVE_PROVIDER_ID, voices: { [AZURE_VOICE_LIVE_PROVIDER_ID]: 'en-US-AvaNeural' }, azureEndpoint: ENDPOINT_1 });
+    const resolveSpy = vi.fn(() => '/opt/homebrew/bin/az');
+    const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_TOKEN }));
+    const credentialSpy = vi.fn(async () => null);
+    _setAzureCliResolverForTesting(resolveSpy);
+    _setAzureCliExecForTesting(execSpy);
+    _setAzureCredentialProviderForTesting(credentialSpy);
+
+    // Azure is offered, but the old pick doesn't count: GPT-Live everywhere.
+    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+    expect(selectedVoiceBackend().info.id).toBe('gpt-live');
+    expect(voiceSettingsState().provider).toBe('gpt-live');
+    expect(currentVoiceDisclosureContext().provider).toBe('gpt-live');
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(execSpy).not.toHaveBeenCalled();
+    expect(credentialSpy).not.toHaveBeenCalled();
+    expect(h.resolveProcessLaunch).not.toHaveBeenCalled();
+    // Nothing is rewritten: not the saved provider, and not the old flag.
+    expect(readVoiceChoices().provider).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+    expect(readVoiceChoices().providerChoiceVersion).toBeUndefined();
+    expect(h.flags[VOICE_AZURE_FLAG]).toBe(false);
+
+    // A fresh pick of Azure records the marker and counts.
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    expect(readVoiceChoices()).toMatchObject({ provider: AZURE_VOICE_LIVE_PROVIDER_ID, providerChoiceVersion: 1 });
+    expect(selectedVoiceBackend().info.id).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+    expect(voiceSettingsState().provider).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+    expect(h.flags[VOICE_AZURE_FLAG]).toBe(false);
+    expect(execSpy).not.toHaveBeenCalled();
+  });
+
+  it('an Azure pick saved in preview still counts where the old Azure switch was never turned off', () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    h.disk.set('voice-settings.json', { provider: AZURE_VOICE_LIVE_PROVIDER_ID, voices: {} });
+    expect(selectedVoiceBackend().info.id).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+  });
+
   it('ignores a leftover voiceAzureLive false: Azure is still offered, never selected', () => {
     h.flags = { [VOICE_AZURE_FLAG]: false };
     expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
