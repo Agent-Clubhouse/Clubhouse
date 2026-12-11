@@ -115,15 +115,14 @@ export function leadRecord(): LeadRecord {
 }
 
 /** This machine's relation to the lead. */
-export function leadRole(record: LeadRecord = leadRecord()): LeadRole {
-  if (!record.lead) return 'peer';
-  return record.lead === selfId() ? 'lead' : 'follower';
+export function leadRole(_record: LeadRecord = leadRecord()): LeadRole {
+  // Lead is retired (#5646): every computer runs its own Dispatcher, whatever an older record says.
+  return 'peer';
 }
 
 /** A follower that hasn't taken back: its Dispatcher pane is the lead's chat. */
 export function isFollowingLead(): boolean {
-  const file = read();
-  return leadRole(file.record) === 'follower' && !sameLeadRecord(file.tookBack, file.record);
+  return false;
 }
 
 /**
