@@ -224,8 +224,10 @@ On the wire each one is the paired event connection's envelope,
   `lifetime_cap`, `revoked`, `provider_error` or `replaced`:
   - `hangup`: DELETE, the person hanging up by voice ([§9a](#drain)), or
     the caller went silent ([§7](#heartbeat)).
-  - `lifetime_cap`: the host's hard cap, the backend's own session time,
-    or a call left in standby for 5 minutes.
+  - `lifetime_cap`: the backend's own session time, or a quiet call: 5
+    minutes in standby, or 5 minutes with no speech from the person on a
+    backend with no standby ([Delta 1](#delta-1)). The host sets no limit
+    on a call's length.
   - `revoked`: the device was unpaired, re-paired or no longer accepted
     by the Annex authorizer; the
     flag or the host setting was turned off; the key is missing; the
@@ -247,8 +249,9 @@ On the wire each one is the paired event connection's envelope,
 - **Starts** are limited per device to 3 a minute and 20 an hour.
   **Resumes** have their own limit of 6 a minute and 30 an hour, and are
   not charged to the start limit.
-- **Lifetime cap**: 30 minutes from the chain's first start. A resume
-  inherits the cap and never extends it. `expiresAt` reports it.
+- **No time limit** ([Delta 1](#delta-1)). A quiet call ends instead.
+  `expiresAt` stays in the start answer and reads 24 hours after each start
+  (`VOICE_BROKER_NO_LIFETIME_S`).
 - **Replay**: a `clientSessionId` never starts a second session. Up to
   10,000 ids are remembered per device, for the host's run.
 - **Resume** (`resumeOf`, after a network switch) atomically replaces the
@@ -346,8 +349,9 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
   though the OS may suspend it. A suspension or network interruption
   shorter than 60 s keeps the session. Longer ones end it, and a resume
   within the 60 s window picks it up.
-- If the caller is terminated, the call ends after the timeout. The
-  lifetime cap bounds billing in every case, so billing is never orphaned.
+- If the caller is terminated, the call ends after the timeout. A call
+  whose caller keeps pinging ends once it is quiet ([Delta 1](#delta-1)), so
+  billing is never orphaned.
 
 <a id="retrieval"></a>
 ## 8. After-call retrieval
@@ -392,8 +396,7 @@ writer (the call log), and no audio is ever stored.
 <a id="card"></a>
 ## 9. Ending, cleanup and the summary card
 
-Every ending runs exactly **one** cleanup: hang-up, silence, lifetime cap,
-standby end, provider end, revocation, sleep, quit and replacement. The
+Every ending runs exactly **one** cleanup: hang-up, silence, quiet end, provider end, revocation, sleep, quit and replacement. The
 broker calls `VoiceCallLog.finish(sessionId, {endedAt, endReason})`.
 
 On the host, `VoiceCallLog` is `createBrokerCallLog()`
@@ -589,7 +592,7 @@ GPT-Live has no turn-detection field: the create body carries `model`,
   first.
   Device and pairing incarnation binding applies to hang-up, renegotiate,
   resume, events and every read.
-- One call per host. Start and resume rate limits, the lifetime cap,
+- One call per host. Start and resume rate limits, the quiet end,
   replay refusal and the resume guards above all apply.
 - Revocation closes the control connection and ends the call. The triggers
   are unpair, revoke or re-pair; the flag or the host setting off; the key
@@ -602,3 +605,29 @@ GPT-Live has no turn-detection field: the create body carries `model`,
 - The broker is held to the voice approval-boundary ESLint block and its
   import, name and export inventory (`test/voice-approval-boundary.test.ts`).
   No broker path can answer a permission, question, grant or held message.
+
+<a id="delta-1"></a>
+## 12. Delta 1: no time limit; a quiet call ends (2026-12-11)
+
+The 30-minute lifetime cap is gone, for 1:1 calls and for a call upgraded to
+a group call. Wire shapes don't change.
+
+- A call ends when it is quiet, never because it is long:
+  - a backend with standby (GPT-Live): 5 minutes in standby
+    (`VOICE_STANDBY_END_MINUTES`), as before;
+  - a backend with no standby (Azure Voice Live): 5 minutes with no speech
+    from the person (speech start or the person's transcribed words) and no
+    delegation. The voice's own words and usage reports don't count. This
+    is the desktop call's rule, now on paired calls too.
+  - Either reads `voice.ended {reason: 'lifetime_cap'}`.
+- The silence hang-up (§7) is unchanged.
+- `expiresAt` stays required. It reads 24 hours after each start
+  (`VOICE_BROKER_NO_LIFETIME_S`, the group call's `capS` placeholder). A
+  resume no longer inherits it.
+- `resumeOf` is refused only for the existing reasons. There is no chain
+  cap, so `reason: 'expired'` now means only "past the resume window".
+- `lifetime_cap` stays in `VOICE_BROKER_END_REASONS`. The host still sends
+  it for the backend's own session time, the quiet ends and a group call's
+  own cap.
+- Upgrade to a group call: the 1:1 call no longer offers `remainingS`, so
+  the group call's cap is not shortened (voice-group-v1).

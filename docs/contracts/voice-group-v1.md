@@ -231,11 +231,11 @@ Implementation notes (desktop, PR 2):
 - After the upgrade the phone's call keeps its attention notices
   (`voice.attention`) and its media still counts for the silence check, so a
   backgrounded phone keeps the call while media flows (voice-broker-v1).
-- The phone's call keeps voice-broker-v1's 30 minutes from its first start:
-  the group call's cap, its confirmation's `capS` and `remainingS` are
-  shortened to what is left of them. With under 30 s left an Add is refused
-  (`not_upgradable`), at prepare-add and again at add. The group call's cap
-  ends the phone's call as `lifetime_cap`.
+- The phone's call has no time limit (voice-broker-v1 Delta 1, 2026-12-11),
+  so the group call's cap, `capS` and `remainingS` are not shortened by it.
+  The coordinator still shortens them for a source that reports a limit
+  (none does), and refuses an Add with under 30 s left (`not_upgradable`).
+  The group call's own cap ends the phone's call as `lifetime_cap`.
 - However the call ends (end_all, the cap, the phone hanging up, going quiet
   or being unpaired), the group call ends first (one already ending is
   waited for) and its final `ended`

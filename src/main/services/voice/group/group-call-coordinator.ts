@@ -109,8 +109,9 @@ export interface GroupUpgradable {
   /** Its words so far, redacted, for the catch-up. */
   turns: () => VoiceTranscriptTurn[];
   /**
-   * Seconds left before the 1:1 call's own time limit ends it (a phone call's
-   * 30 minutes from its first start, voice-broker-v1), or null/absent for none.
+   * Seconds left before the 1:1 call's own time limit ends it, or null/absent
+   * for none. No source sets one today (a phone call has no time limit,
+   * voice-broker-v1 Delta 1).
    * The group call it becomes ends then too, and its confirmation says so.
    */
   remainingS?: () => number | null;

@@ -42,7 +42,8 @@
  *   session_gone, and events go only to that device and pairing;
  * - one call on this Mac at a time (desktop or phone), so one per device;
  * - starts and resumes are rate-limited per device, separately;
- * - a hard lifetime cap, which a resume inherits and never extends;
+ * - no limit on a call's length: a quiet call ends (standby, or no speech on
+ *   a backend without standby), and so does a caller gone silent;
  * - a clientSessionId never starts a second session;
  * - unpairing, revoking or re-pairing, the voice flag off, the key gone, the
  *   Dispatcher off, the Mac sleeping or quitting, and dispose end the call
@@ -57,7 +58,7 @@
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { appLog } from './log-service';
-import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
+import { VOICE_DISCLOSURE_VERSION, VOICE_STANDBY_END_MINUTES } from '../../shared/voice';
 import {
   VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_DELTA_MAX_CHARS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_SESSION_ID,
   isVoiceBrokerHeartbeat, voiceBrokerRefusal,
@@ -65,7 +66,7 @@ import {
   type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer, type VoiceBrokerResult, type VoiceBrokerResumeReason,
   type VoiceBrokerStartAnswer, type VoiceBrokerSummaryAnswer, type VoiceBrokerTranscriptPage, type VoiceBrokerTranscriptTurn,
   VOICE_BROKER_CURSOR_MAX_CHARS, VOICE_BROKER_CURSOR_TTL_MS, VOICE_BROKER_END_REASONS, VOICE_BROKER_PAGE_MAX_BYTES, VOICE_BROKER_PAGE_MAX_TURNS,
-  VOICE_BROKER_SILENCE_MS, VOICE_BROKER_SUMMARY_MAX_CHARS, VOICE_BROKER_TURN_MAX_CHARS,
+  VOICE_BROKER_NO_LIFETIME_S, VOICE_BROKER_SILENCE_MS, VOICE_BROKER_SUMMARY_MAX_CHARS, VOICE_BROKER_TURN_MAX_CHARS,
   VOICE_BROKER_GROUP_CALL_ID, VOICE_BROKER_GROUP_CATCH_UP_MAX_CHARS,
   type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
   VOICE_BROKER_DELEGATION_ID, VOICE_BROKER_GROUP_DELEGATION_WAIT_MS, VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX,
@@ -114,8 +115,6 @@ export interface VoiceBrokerLimits {
   startsPerHour: number;
   resumesPerMinute: number;
   resumesPerHour: number;
-  /** Hard cap on a session chain's life, from its first start. */
-  lifetimeMs: number;
   /** A session that ended (not hung up) may be resumed this long after. */
   resumeWindowMs: number;
   /** Resumes in one chain, after the first start. */
@@ -139,7 +138,6 @@ export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
   startsPerHour: 20,
   resumesPerMinute: 6,
   resumesPerHour: 30,
-  lifetimeMs: 30 * 60_000,
   resumeWindowMs: 60_000,
   resumesPerChain: 5,
   recheckMs: 15_000,
@@ -304,8 +302,6 @@ interface Call {
   state: 'starting' | 'live' | 'ended';
   /** When a start was cancelled before it went live: what it answers. */
   cancelled: VoiceBrokerRefusalCode | null;
-  /** The chain's hard end (wall ms), set at its first start and inherited by resumes. */
-  deadline: number;
   /** Resumes before this one in its chain. */
   chainDepth: number;
   /** A resume of this session went live, or is starting. */
@@ -319,7 +315,6 @@ interface Call {
   /** This call's hang-up by voice, once live. */
   endCall: VoiceEndCall | null;
   meter: VoiceUsageMeter | null;
-  lifetimeTimer: unknown;
   offs: Array<() => void>;
   /** The first session of its resume chain. */
   chainId: string;
@@ -676,7 +671,6 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     call.state = 'ended';
     call.endedAt = now();
     call.endReason = reason;
-    clearTimer(call.lifetimeTimer);
     for (const off of call.offs.splice(0)) off();
     call.meter?.stop();
     flushTurn(call);
@@ -884,8 +878,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (old.handedOver) return { code: 'session_gone' };
     if (old.resumedBy !== null) return { code: 'resume_refused', reason: 'already_resumed' };
     if (old.chainDepth >= limits.resumesPerChain) return { code: 'resume_refused', reason: 'chain_cap' };
-    // Past the window (or the chain's lifetime cap), it has expired. An ended call is forgotten after the window too.
-    if (now() >= old.deadline || (old.state === 'ended' && now() - old.endedAt > limits.resumeWindowMs)) return { code: 'session_gone', reason: 'expired' };
+    // Past the window, it has expired: an ended call is forgotten after it.
+    if (old.state === 'ended' && now() - old.endedAt > limits.resumeWindowMs) return { code: 'session_gone', reason: 'expired' };
     // Only a call that dropped can be picked up again: not one hung up (or saying goodbye), capped or revoked.
     if (old.endCall?.isEnding || (old.state === 'ended' && old.endReason !== 'provider_error')) return { code: 'session_gone' };
     return old;
@@ -932,7 +926,6 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       caller: { deviceId: caller.deviceId, pairingIncarnation: caller.pairingIncarnation },
       state: 'starting',
       cancelled: null,
-      deadline: old ? old.deadline : now() + limits.lifetimeMs,
       chainDepth: old ? old.chainDepth + 1 : 0,
       resumedBy: null,
       endedAt: 0,
@@ -942,7 +935,6 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       bridge: null,
       endCall: null,
       meter: null,
-      lifetimeTimer: null,
       offs: [],
       chainId: old ? old.chainId : id,
       lastPing: now(),
@@ -1063,7 +1055,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       call.pendingSession = null;
       call.session = live;
       call.providerId = liveBackend.info.id;
-      call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, deps.usage);
+      // As on desktop: a backend with no standby of its own ends after the same quiet minutes, counted from the last speech.
+      const quietEnd = liveBackend.info.standbyAfterS <= 0 ? { inactivityEndMinutes: VOICE_STANDBY_END_MINUTES } : {};
+      call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, { ...deps.usage, ...quietEnd });
       call.meter.start();
       // As on desktop: it can only end this call and speak on the delegation, never send or answer anything.
       const endCall = new VoiceEndCall(live, {
@@ -1090,6 +1084,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         if (call.state !== 'live') return;
         // Any word, mode change, usage report or delegation from the backend is media activity.
         call.lastMedia = now();
+        // The person's speech and a delegation put off the quiet end (as a group call counts it). The voice's own
+        // words, usage reports and mode changes don't, so nothing but the person keeps a quiet call up.
+        if ((event.type === 'transcript' && event.speaker !== 'voice') || event.type === 'speech_started' || event.type === 'delegation') call.meter?.noteActivity();
         if (event.type === 'transcript') {
           const delta = cut(event.delta, VOICE_BROKER_DELTA_MAX_CHARS);
           const speaker = event.speaker === 'voice' ? 'voice' : 'person';
@@ -1121,10 +1118,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     call.state = 'live';
     // Fire the one-shot opening greeting on a fresh phone call only (never on resume or standby).
     if (!call.group) triggerCallGreeting(live, liveBackend.info, { resumed: old !== null });
-    call.lifetimeTimer = setTimer(() => { void end(call, 'lifetime_cap'); }, Math.max(0, call.deadline - now()));
     armRecheck();
     log(NS, 'info', 'Phone voice session started', { meta: { resumed: old !== null } });
-    return { status: 200, body: { sessionId: call.id, answerSdp: live.answerSdp, expiresAt: new Date(call.deadline).toISOString() } };
+    return { status: 200, body: { sessionId: call.id, answerSdp: live.answerSdp, expiresAt: new Date(now() + VOICE_BROKER_NO_LIFETIME_S * 1000).toISOString() } };
   }
 
   async function renegotiate(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerRenegotiateAnswer>> {
@@ -1262,8 +1258,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       turns,
       // A phone call starts with no Dispatcher call background.
       background: '',
-      // The group call ended: so does the phone's call, after the group's last snapshot has gone out. Its cap
-      // (shortened to the call's 30 minutes) is the call's lifetime cap, as the group call says, to the second.
+      // The group call ended: so does the phone's call, after the group's last snapshot has gone out. The group
+      // call's own cap still reads as lifetime_cap.
       release: (reason) => { queueMicrotask(() => { void (reason === 'cap' ? end(call, 'lifetime_cap') : end(call, 'hangup', 'failed', 'group')); }); },
     };
   }
@@ -1273,8 +1269,6 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     handoverableId: () => handoverable()?.id ?? null,
     turns: (id) => { const call = handoverable(); return call && call.id === id ? turnsOf(call) : []; },
     providerId: (id) => { const call = handoverable(); return call && call.id === id ? call.providerId : null; },
-    // Its 30 minutes run from the call's first start, into the group call (voice-broker-v1's bound).
-    remainingS: (id) => { const call = handoverable(); return call && call.id === id ? Math.max(0, (call.deadline - now()) / 1000) : null; },
     handOver,
   });
 
