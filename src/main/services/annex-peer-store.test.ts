@@ -383,3 +383,98 @@ describe('coalesced observations keep reconnects off synchronous disk writes', (
     expect(peers.getPeer(peer().fingerprint)).toMatchObject({ tlsCertificateFingerprint: 'pin-2', pairingId: 'pairing-2', lastSeen: peer().lastSeen });
   });
 });
+
+describe('Reset keeps a recovery copy of unreadable pairing files', () => {
+  // Not valid UTF-8, so only a byte-for-byte copy can match.
+  const mainBytes = Buffer.from([0x5b, 0x22, 0xff, 0xfe, 0x00, 0x6d]);
+  const backupBytes = Buffer.from([0x7b, 0x22, 0xc3, 0x28, 0x00, 0x62]);
+  const states = [
+    { name: 'main and backup unreadable', main: mainBytes, backup: backupBytes },
+    { name: 'main unreadable, no backup', main: mainBytes, backup: undefined },
+    { name: 'no main, backup unreadable', main: undefined, backup: backupBytes },
+  ];
+  const bytesAt = (target: string) => (fs.existsSync(target) ? fs.readFileSync(target) : undefined);
+  const seed = (main: Buffer | undefined, backup: Buffer | undefined) => {
+    // Wider than private on purpose: the copies must not inherit it.
+    if (main) fs.writeFileSync(file, main, { mode: 0o644 });
+    if (backup) fs.writeFileSync(`${file}.bak`, backup, { mode: 0o644 });
+  };
+  const copies = () => fs.readdirSync(directory).filter((name) => name.includes('.unreadable')).sort();
+
+  it.each(states.flatMap((state) => [true, false].map((listed) => ({ ...state, listed }))))(
+    'copies every unreadable file privately before replacing it: $name (listed first: $listed)', ({ main, backup, listed }) => {
+      seed(main, backup);
+      if (listed) {
+        expect(peers.listPeers()).toEqual([]);
+        expect(peekPeerStoreProblem()?.code).toBe('unreadable');
+      }
+      peers.resetPeerStore();
+      expect(bytesAt(`${file}.unreadable`)).toEqual(main);
+      expect(bytesAt(`${file}.bak.unreadable`)).toEqual(backup);
+      expect(copies()).toEqual([...(backup ? ['annex-peers.json.bak.unreadable'] : []), ...(main ? ['annex-peers.json.unreadable'] : [])]);
+      if (process.platform !== 'win32') for (const name of copies()) expect(fs.statSync(path.join(directory, name)).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual([]);
+      expect(peekPeerStoreProblem()).toBeUndefined();
+    });
+
+  it.each([
+    { name: 'the main copy', failing: 'annex-peers.json.unreadable', main: mainBytes, backup: backupBytes },
+    { name: 'the backup copy', failing: 'annex-peers.json.bak.unreadable', main: mainBytes, backup: backupBytes },
+    { name: 'the only copy, no backup', failing: 'annex-peers.json.unreadable', main: mainBytes, backup: undefined },
+    { name: 'the only copy, no main', failing: 'annex-peers.json.bak.unreadable', main: undefined, backup: backupBytes },
+  ])('refuses and leaves the originals when $name cannot be written', ({ failing, main, backup }) => {
+    seed(main, backup);
+    expect(peers.listPeers()).toEqual([]);
+    const open = fs.openSync;
+    const failure = vi.spyOn(fs, 'openSync').mockImplementation((target, flags, mode) => {
+      if (flags === 'wx' && target === path.join(directory, failing)) throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+      return open(target, flags, mode);
+    });
+    const rename = vi.spyOn(fs, 'renameSync'); syncBuiltinESMExports();
+    expect(() => peers.resetPeerStore()).toThrow(/recovery copy/);
+    expect(rename).not.toHaveBeenCalled();
+    expect(bytesAt(file)).toEqual(main);
+    expect(bytesAt(`${file}.bak`)).toEqual(backup);
+    expect(() => peers.addPeer(peer())).toThrow(/unreadable/);
+    expect(appLog).toHaveBeenCalledWith('core:annex', 'warn', expect.any(String), { meta: { code: 'peer_store_recovery_copy_failed' } });
+    // Once the copy can be written, the same Reset goes through.
+    failure.mockRestore(); syncBuiltinESMExports();
+    peers.resetPeerStore();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual([]);
+  });
+
+  it('refuses when a saved file cannot be read at all', () => {
+    peers.addPeer(peer());
+    const original = fs.readFileSync; const before = original(file); const backup = original(`${file}.bak`);
+    peers.resetForTests();
+    resetKnownCertificatesForTests(memoryKnownCertificatesForTests());
+    vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...args) => {
+      if (target === file) throw Object.assign(new Error('not permitted'), { code: 'EACCES' });
+      return original(target, ...args);
+    });
+    const rename = vi.spyOn(fs, 'renameSync');
+    vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out'); syncBuiltinESMExports();
+    expect(() => peers.resetPeerStore()).toThrow(/recovery copy/);
+    expect(rename).not.toHaveBeenCalled();
+    expect(original(file)).toEqual(before);
+    expect(original(`${file}.bak`)).toEqual(backup);
+  });
+
+  it('never overwrites an earlier recovery copy', () => {
+    seed(mainBytes, backupBytes);
+    fs.writeFileSync(`${file}.unreadable`, 'earlier main copy', { mode: 0o600 });
+    fs.writeFileSync(`${file}.bak.unreadable`, 'earlier backup copy', { mode: 0o600 });
+    peers.resetPeerStore();
+    expect(fs.readFileSync(`${file}.unreadable`, 'utf8')).toBe('earlier main copy');
+    expect(fs.readFileSync(`${file}.bak.unreadable`, 'utf8')).toBe('earlier backup copy');
+    expect(fs.readFileSync(`${file}.unreadable.1`)).toEqual(mainBytes);
+    expect(fs.readFileSync(`${file}.bak.unreadable.1`)).toEqual(backupBytes);
+  });
+
+  it('makes no copy when the saved pairings can be read', () => {
+    peers.addPeer(peer());
+    peers.resetPeerStore();
+    expect(copies()).toEqual([]);
+    expect(peers.listPeers()).toEqual([]);
+  });
+});

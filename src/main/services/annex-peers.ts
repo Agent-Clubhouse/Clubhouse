@@ -133,6 +133,8 @@ export function resetPeerStore(): void {
       readable = [];
     }
   }
+  // Before anything is ended or replaced; a failed copy stops the reset here.
+  annexPeerStore().keepUnreadableCopies();
   recordCertificatesOf([], readable);
   // An unreadable store has no rows to name: every pairing counts as ended.
   const ended = cached ? retireEndedPairings(cached, []) : (retireAllPairings(), []);

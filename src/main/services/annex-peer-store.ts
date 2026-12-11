@@ -246,6 +246,25 @@ export class AnnexPeerStore {
     } catch { this.report('backup-failed'); }
   }
 
+  /**
+   * For the explicit Reset only: copy aside each saved file that can't be read, before it is
+   * replaced. A readable main file leaves nothing to keep. Throws if a copy can't be made.
+   */
+  keepUnreadableCopies(): void {
+    if (this.file === null) return;
+    const main = read(this.file, parseMainPeers).state;
+    if (main === 'good') return;
+    const backupFile = `${this.file}.bak`;
+    const backup = read(backupFile, parseTrustedPeers).state;
+    try {
+      if (main !== 'missing') backupUnreadableFile(this.file, PRIVATE_MODE);
+      if (backup === 'corrupt' || backup === 'io-failed') backupUnreadableFile(backupFile, PRIVATE_MODE);
+    } catch {
+      appLog('core:annex', 'warn', 'Annex reset stopped: a recovery copy could not be saved', { meta: { code: 'peer_store_recovery_copy_failed' } });
+      throw new Error('Annex could not save a recovery copy of its unreadable pairing files, so they were not reset. Check disk space and file permissions, then try again.');
+    }
+  }
+
   /** Immediate trust commit; also consumes any pending observation snapshot. */
   save(rows: AnnexPeer[], explicitReset = false): void {
     if (!this.loaded) this.load();
