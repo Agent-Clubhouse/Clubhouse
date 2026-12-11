@@ -138,10 +138,10 @@ describe('git query cache', () => {
     callbacks[0].cb(null, 'main\r\n', '');
     callbacks[1].cb(null, 'true\r\nmain\r\n', '');
     await Promise.all([first, second]);
-    const blob = git.readBlobRaw(DIR, 'abcd');
+    const blob = git.readBlobRaw(DIR, 'a'.repeat(40));
     callbacks[2].cb(null, ' first\r\nsecond\r\n', '');
     expect(await blob).toBe(' first\r\nsecond\r\n');
-    expect(await git.readBlobRaw(DIR, 'abcd')).toBe(' first\r\nsecond\r\n');
+    expect(await git.readBlobRaw(DIR, 'a'.repeat(40))).toBe(' first\r\nsecond\r\n');
     expect(execFile).toHaveBeenCalledTimes(3);
   });
 
