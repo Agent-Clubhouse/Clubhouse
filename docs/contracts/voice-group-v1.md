@@ -859,7 +859,7 @@ VoiceBrokerGroupStart.offerFloor?: true
     - 10 s pass;
     - the person speaks on that leg;
     - anything else is handed to that session: an answer, an announcement, a relay or a cue.
-  - The offer also lapses if something handed over earlier hasn't started speaking when `D`'s final answer is handed over (no voice delta since it was handed over). This covers answers released together from the floor gate.
+  - The offer also lapses if something handed over earlier hasn't started speaking when `D`'s final answer is handed over (no voice delta since it was handed over). This covers answers released together from the floor gate. Only hand-overs meant to be spoken count here: answers and announcements. A relay or a cue, which may start no reply, doesn't count.
   - The primary counts the same characters for that leg as it receives them, before any floor gating. Each delta reaches the floor with its start position.
   - The primary remembers the start position of the leg's last reply, and whether it has ended.
   - The two 4,000-character cuts (`VOICE_BROKER_DELTA_MAX_CHARS` and `REMOTE_VOICE_TRANSCRIPT_MAX_CHARS`) must stay equal. If they differ, every offer lapses.
@@ -892,7 +892,7 @@ VoiceBrokerGroupStart.offerFloor?: true
   4. Before any speech, the target is marked relayed-to for the current `personSeq`. The app then refuses the target leg's delegations until the person speaks again. The mark is state at the primary, so a delegation from a later reply is screened against it too.
   5. If the target already holds the floor after the drain, no cue is sent. That turn is the target's. This can happen through the queue or the relay.
      - Otherwise the target is made next, as a new exchange, and the cue is sent: by the route for a paired computer, or as session instructions for this computer's own leg.
-     - The exchange's token is `personSeq` plus a counter of the person's picks and Keep asking changes.
+     - The exchange's token is `personSeq` plus a counter that goes up whenever an exchange opens. That includes the person starting to speak before any words, a pick, Keep asking, and going back to auto.
      - An applied offer's exchange includes the relay hand-off for that same reply. Relays with no offer are unchanged.
 - **The person stays in control.** What the cued leg says is gated where audio and the floor are gated, like any turn.
   - Mute, and a pick of someone else, already move the floor off the target.
