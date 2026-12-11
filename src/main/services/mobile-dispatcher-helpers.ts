@@ -13,14 +13,22 @@ import { boundToolInput } from './annex-chat-bounds';
 import { getDispatcherRoleAgent } from './dispatcher/dispatcher-service';
 import { getDispatcherPath } from './dispatcher/dispatcher-paths';
 import { listHelpersEverywhere } from './helper-index';
+import { appLog } from './log-service';
 
 export const DISPATCHER_HELPER_LABEL = 'Dispatcher helper';
 
-/** Ids of the Dispatcher's running helpers, oldest first. */
+/** Ids of the Dispatcher's running helpers, oldest first. An unreadable index lists none, so the rest of the read still answers. */
 export async function runningDispatcherHelperIds(): Promise<string[]> {
   const controller = getDispatcherRoleAgent('work');
   if (!controller) return [];
-  const entries = await listHelpersEverywhere(getDispatcherPath(), controller.agentId);
+  let entries: Awaited<ReturnType<typeof listHelpersEverywhere>>;
+  try {
+    entries = await listHelpersEverywhere(getDispatcherPath(), controller.agentId);
+  } catch (err) {
+    // telemetry-exempt: the phone re-reads agent state on its next event or reconnect.
+    appLog('core:annex', 'warn', 'Dispatcher helper rows unavailable', { meta: { errno: (err as NodeJS.ErrnoException)?.code ?? 'unknown' } });
+    return [];
+  }
   return entries
     .filter((entry) => (entry.controllerHelper === true || entry.config.controllerHelper === true)
       && !entry.config.disposedAt && !!agentRegistry.get(entry.config.id))

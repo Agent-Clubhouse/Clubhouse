@@ -4,6 +4,7 @@ vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherRoleAgent: vi.f
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherPath: vi.fn(() => '/base/dispatcher') }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn() }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: vi.fn() } }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 import { getDispatcherRoleAgent } from './dispatcher/dispatcher-service';
 import { listHelpersEverywhere } from './helper-index';
@@ -29,6 +30,11 @@ describe('Dispatcher helper rows (#5685)', () => {
     ] as never);
     expect(await runningDispatcherHelperIds()).toEqual(['live_a', 'live_flagged_on_config']);
     expect(listHelpersEverywhere).toHaveBeenCalledWith('/base/dispatcher', 'controller');
+  });
+
+  it('lists none when the helper index cannot be read', async () => {
+    vi.mocked(listHelpersEverywhere).mockRejectedValue(Object.assign(new Error('unreadable'), { code: 'EACCES' }));
+    expect(await runningDispatcherHelperIds()).toEqual([]);
   });
 
   it('lists nothing without a Dispatcher controller', async () => {
