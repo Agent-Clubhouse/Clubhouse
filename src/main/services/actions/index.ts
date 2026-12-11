@@ -732,7 +732,9 @@ export function ensureAppSubscription(key: string, input: { trigger: EventTrigge
   const owner: ActionOwner = { kind: 'app' };
   const recipient = e.subscriberOf(owner);
   if (!recipient) throw new ActionError('not_allowed', 'There is no Dispatcher to tell yet.');
-  const existing = findAppAction(e, key);
+  let existing = findAppAction(e, key);
+  // Saved by a build that lost the mark: put it back rather than replace the action (#4437).
+  if (existing && !existing.subscription) existing = e.restoreSubscription(existing.id);
   if (existing?.subscription) {
     const named = { name: key, trigger: input.trigger, steps: [subscriptionStep(recipient, input.note)], overlap: 'queue', enabled: input.enabled !== false };
     if (sameDefinition(existing, assertActionInput(named))) return existing;
