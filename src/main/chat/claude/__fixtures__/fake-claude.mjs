@@ -298,7 +298,8 @@ function onControlRequest(msg) {
       }
       permissionMode = request.mode;
       respond(id, process.env.FAKE_CLAUDE_OMIT_MODE ? {} : { mode: permissionMode });
-      out({ type: 'system', subtype: 'status', status: null, permissionMode, ...base() });
+      // A CLI that names no mode reports none here either, so the answer alone decides what chat records.
+      if (!process.env.FAKE_CLAUDE_OMIT_MODE) out({ type: 'system', subtype: 'status', status: null, permissionMode, ...base() });
       return;
     case 'set_model':
       model = request.model === 'haiku' ? 'claude-haiku-fake' : request.model ?? 'claude-fake-1';
