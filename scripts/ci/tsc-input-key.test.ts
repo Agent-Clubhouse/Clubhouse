@@ -256,3 +256,92 @@ describe('the #5232 regression through the cache, with the real compiler (#5454)
     expect(cold().status).toBe(0);
   }, 60_000); // Several real tsc runs, each a separate Node process, on busy Windows runners too.
 });
+
+describe('the key script itself, on a real git repository (#5454)', () => {
+  let cwd: string;
+  // The real path: the script only runs as a command when its own path and argv[1] agree.
+  beforeEach(() => { cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tsc-input-cli-'))); });
+  afterEach(() => { removeTestTempDirSync(cwd); });
+
+  // The script finds its inputs with git (readInputs), so a list that came back empty or
+  // narrowed would keep the key equal across source changes and restore build info onto
+  // them: the #5232 hazard. This runs the script file unchanged, from a copy at the same
+  // place in a small repository, so its root is that repository.
+  it('changes the key for committed and ignored generated inputs, not node_modules, and runs cold when dirty', () => {
+    // No inherited repository, and none of the runner's own git settings (line endings, hooks, signing).
+    const emptyConfig = path.join(cwd, '.fixture-gitconfig');
+    fs.writeFileSync(emptyConfig, '');
+    const env = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+      GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1',
+    };
+    const write = (rel: string, content: string) => {
+      fs.mkdirSync(path.dirname(path.join(cwd, rel)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, rel), content);
+    };
+    const git = (...args: string[]) => {
+      const res = spawnSync('git', ['-c', 'core.autocrlf=false', ...args], {
+        cwd, encoding: 'utf8',
+        env: { ...env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' },
+      });
+      if (res.error) throw res.error;
+      expect(res.status, res.stderr).toBe(0);
+      return res.stdout;
+    };
+    /** The script's output, as the tsc-meta step appends it to $GITHUB_OUTPUT. */
+    const run = () => {
+      const res = spawnSync(process.execPath, [path.join(cwd, 'scripts/ci/tsc-input-key.mjs')], { cwd, encoding: 'utf8', env });
+      if (res.error) throw res.error;
+      expect(res.status, res.stderr).toBe(0);
+      const out = Object.fromEntries(res.stdout.split(/\r?\n/).filter(Boolean).map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+      return { out, stderr: res.stderr };
+    };
+    const key = () => {
+      const { out, stderr } = run();
+      expect(out.cacheable, stderr).toBe('true');
+      expect(out.input_key).toMatch(/^[0-9a-f]{64}$/);
+      return out.input_key;
+    };
+
+    write('scripts/ci/tsc-input-key.mjs', readFileSync(path.join(ROOT, 'scripts/ci/tsc-input-key.mjs'), 'utf8'));
+    write('.github/workflows/validate.yml', WORKFLOW);
+    write('package-lock.json', LOCKFILE);
+    write('tsconfig.json', '{"include":["src/**/*","generated/**/*"]}\n');
+    write('src/a.ts', 'export const a: number = 1;\n');
+    write('.gitignore', '/node_modules/\ngenerated/\n.fixture-gitconfig\n');
+    write('node_modules/typescript/package.json', '{"name":"typescript","version":"0.0.0-fixture"}\n');
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'fixture');
+    const committed = key();
+    expect(key()).toBe(committed);
+
+    // A committed source edit changes the key, and the tree is still cacheable.
+    write('src/a.ts', 'export const a: number = 2;\n');
+    git('commit', '-q', '-am', 'edit');
+    const edited = key();
+    expect(edited).not.toBe(committed);
+
+    // An ignored generated declaration is an input: adding it, then editing it, changes the key.
+    write('generated/types.d.ts', 'export type Id = string;\n');
+    expect(git('check-ignore', 'generated/types.d.ts').trim()).toBe('generated/types.d.ts');
+    const generated = key();
+    expect(generated).not.toBe(edited);
+    write('generated/types.d.ts', 'export type Id = number;\n');
+    const regenerated = key();
+    expect(regenerated).not.toBe(generated);
+
+    // node_modules follows from the lockfile: noise there leaves the key alone, both in the ignored
+    // root one and in a nested one that nothing ignores.
+    write('node_modules/some-package/index.d.ts', 'export declare const x: number;\n');
+    write('node_modules/some-package/package.json', '{"name":"some-package"}\n');
+    write('packages/inner/node_modules/other/index.js', 'module.exports = 1;\n');
+    expect(key()).toBe(regenerated);
+
+    // A tracked input that differs from HEAD runs cold: no key, and it names the file.
+    write('src/a.ts', 'export const a: number = 3;\n');
+    const dirty = run();
+    expect(dirty.out).toEqual({ cacheable: 'false' });
+    expect(dirty.stderr).toContain('src/a.ts');
+  }, 60_000); // Each step runs git and the script (which runs npm) as separate processes, on busy Windows runners too.
+});

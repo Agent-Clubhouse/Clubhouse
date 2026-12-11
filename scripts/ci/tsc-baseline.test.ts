@@ -327,7 +327,7 @@ describe('typecheck baseline (#4508)', () => {
       expect(invokeRootTsc(true).status).toBe(0);
     });
 
-    it('keeps Validate typecheck caches separate, TS-version and tsconfig-keyed, cold on fallback/schedule, main-only save, and preserves every gate', () => {
+    it('keeps Validate typecheck caches separate, keyed exactly on the TS version and every typecheck input, cold on the schedule, an incomplete tree or a non-exact restore, main-only save, and preserves every gate', () => {
       const job = workflowJob('typecheck');
 
       // TypeScript version and the complete typecheck input key feed both keys (#5232, #5454).
