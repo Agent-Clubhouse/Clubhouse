@@ -224,22 +224,7 @@ export const fileState = {
     const keep = this.getTab(tabId);
     if (!keep) return;
 
-    // Track closed tabs for reopen
-    for (const tab of this.openTabs) {
-      if (tab.id !== tabId && !tab.isDirty) {
-        this.recentlyClosed.push(tab.filePath);
-      }
-    }
-    if (this.recentlyClosed.length > 20) {
-      this.recentlyClosed = this.recentlyClosed.slice(-20);
-    }
-
-    this.openTabs = [keep];
-    this.tabOrder = [keep.id];
-    this.activeTabId = keep.id;
-    this.selectedPath = keep.filePath;
-    this.isDirty = keep.isDirty;
-    this.notify();
+    this.closeCleanTabs(this.openTabs.filter((tab: Tab) => tab.id !== tabId), keep.id);
   },
 
   closeTabsToRight(tabId: string): void {
@@ -247,45 +232,27 @@ export const fileState = {
     const idx = orderedTabs.findIndex((t: Tab) => t.id === tabId);
     if (idx === -1) return;
 
-    const toClose = orderedTabs.slice(idx + 1);
-    for (const tab of toClose) {
-      if (!tab.isDirty) {
-        this.recentlyClosed.push(tab.filePath);
-      }
-    }
-    if (this.recentlyClosed.length > 20) {
-      this.recentlyClosed = this.recentlyClosed.slice(-20);
-    }
-
-    const keepIds = new Set(orderedTabs.slice(0, idx + 1).map((t: Tab) => t.id));
-    this.openTabs = this.openTabs.filter((t: Tab) => keepIds.has(t.id));
-    this.tabOrder = this.tabOrder.filter((id: string) => keepIds.has(id));
-
-    // If active tab was closed, switch to the kept tab
-    if (this.activeTabId && !keepIds.has(this.activeTabId)) {
-      this.activeTabId = tabId;
-      this.selectedPath = this.getTab(tabId)?.filePath ?? null;
-    }
-
-    this.isDirty = this.hasDirtyTabs();
-    this.notify();
+    this.closeCleanTabs(orderedTabs.slice(idx + 1), tabId);
   },
 
   closeAllTabs(): void {
-    for (const tab of this.openTabs) {
-      if (!tab.isDirty) {
-        this.recentlyClosed.push(tab.filePath);
-      }
-    }
-    if (this.recentlyClosed.length > 20) {
-      this.recentlyClosed = this.recentlyClosed.slice(-20);
-    }
+    this.closeCleanTabs(this.openTabs, null);
+  },
 
-    this.openTabs = [];
-    this.tabOrder = [];
-    this.activeTabId = null;
-    this.selectedPath = null;
-    this.isDirty = false;
+  // Bulk actions have no save/discard dialog. Leave drafts open so they can
+  // still be saved or explicitly discarded through the single-tab dialog.
+  closeCleanTabs(candidates: Tab[], fallbackId: string | null): void {
+    const closed = candidates.filter(tab => !tab.isDirty);
+    const closedIds = new Set(closed.map(tab => tab.id));
+    this.recentlyClosed = this.recentlyClosed.concat(closed.map(tab => tab.filePath)).slice(-20);
+    this.openTabs = this.openTabs.filter((tab: Tab) => !closedIds.has(tab.id));
+    this.tabOrder = this.tabOrder.filter((id: string) => !closedIds.has(id));
+
+    if (!this.getActiveTab()) {
+      this.activeTabId = fallbackId ?? this.tabOrder[0] ?? null;
+      this.selectedPath = this.getActiveTab()?.filePath ?? null;
+    }
+    this.isDirty = this.hasDirtyTabs();
     this.notify();
   },
 
