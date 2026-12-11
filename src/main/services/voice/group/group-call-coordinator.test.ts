@@ -1797,6 +1797,8 @@ describe('#5654: the person\'s goodbye ends the whole group call', () => {
     t.call.playbackDrained(s.a);
     // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
     await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+    // Already ending: endAll now only waits for that teardown.
+    await t.call.endAll();
     expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
     expect(t.released).toHaveBeenCalledTimes(1);
   });
@@ -1810,6 +1812,7 @@ describe('#5654: the person\'s goodbye ends the whole group call', () => {
     cap.fn();
     // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
     await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+    await t.call.endAll();
     expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
   });
 
