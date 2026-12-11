@@ -485,6 +485,8 @@ let currentPinIssuedAt = 0;
 let pinRotationTimer: ReturnType<typeof setTimeout> | null = null;
 /** How long a PIN can be used, and how long after it was used or replaced it is still recognised. */
 const PIN_TTL_MS = 10 * 60 * 1000;
+/** How long a peer paired by PIN has to connect for the first time, counted from when it paired (#4410). */
+const FIRST_CONNECTION_GRACE_MS = 10 * 60 * 1000;
 /**
  * Wrong PINs from any address, across PINs, before pairing is paused for the whole
  * install, on top of the per-address limit. Only a successful pairing or the person
@@ -1328,7 +1330,7 @@ function checkPin(pin: string, now = Date.now()): PinCheck {
   return { kind: 'wrong' };
 }
 
-/** Drop peers paired by PIN that never connected while their PIN was live: the answer to their pairing was lost. */
+/** Drop peers paired by PIN that never connected within FIRST_CONNECTION_GRACE_MS of pairing: the answer to their pairing was lost. */
 function dropUnconnectedPeers(now = Date.now()): void {
   for (const [fingerprint, deadline] of awaitingFirstConnection) {
     if (deadline > now) continue;
@@ -3600,7 +3602,7 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
     const pinDeadline = currentPinIssuedAt + PIN_TTL_MS;
     spentPins.push({ pin: currentPin, expiresAt: pinDeadline, fingerprint, certFingerprint, response });
     // Only an entry this pairing created is dropped if it never connects; an existing one is never removed this way.
-    if (!previous) awaitingFirstConnection.set(fingerprint, pinDeadline);
+    if (!previous) awaitingFirstConnection.set(fingerprint, Date.now() + FIRST_CONNECTION_GRACE_MS);
     rotatePin('used');
   }
   pairReply(200, response);
@@ -11529,6 +11531,8 @@ const controlInboundAuthority: annexControl.InboundAuthority = {
     const caller = directCaller(socket);
     const result = caller ? authorizeControlLink(caller, authorizerDeps) : refuse(401, 'unauthorized');
     if (isRefusal(result)) return { ok: false, status: result.status, error: result.error, message: result.message };
+    // An accepted control link is a first connection too: a member may connect only this way (#4410).
+    awaitingFirstConnection.delete(result.fingerprint);
     return { ok: true, fingerprint: result.fingerprint, pin: result.principal.pin };
   },
   stillAllowed: (fingerprint, pin) => !!tlsServer && authorizeControlLink({ fingerprint, pin, via: 'direct' }, authorizerDeps).ok,
