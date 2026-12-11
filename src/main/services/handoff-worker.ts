@@ -16,6 +16,25 @@ export class HandoffProjectUnavailable extends Error {
   constructor() { super('No matching registered project for this handoff. Choose a matching project before accepting a new offer.'); }
 }
 type Advance = Parameters<HandoffService['advance']>[1];
+
+/** An accepted handoff that gets nowhere for this long is ended. */
+const ACCEPTED_IDLE_MS = 15 * 60_000;
+/** A running step that shows no progress for this long is ended. There is no limit on the whole transfer. */
+const STEP_IDLE_MS = 5 * 60_000;
+const ACCEPTED_EXPIRED = 'Handoff expired: no progress for 15 minutes after it was accepted.';
+type AttemptStep = Extract<HandoffFailure['step'], 'transfer' | 'verification' | 'apply' | 'wake'>;
+const STEP_EXPIRED: Record<AttemptStep, string> = {
+  transfer: 'Handoff expired: no progress for 5 minutes while copying the files.',
+  verification: 'Handoff expired: no progress for 5 minutes while checking the files.',
+  apply: 'Handoff expired: no progress for 5 minutes while applying the files.',
+  wake: 'Handoff expired: no progress for 5 minutes while waking the receiving agent.',
+};
+class HandoffExpired extends Error {}
+/** Why a handoff expired, only when it is one of this app's own fixed sentences: a peer's other text is never quoted. */
+export function handoffExpiry(record: Handoff): string | undefined {
+  const reason = record.state === 'failed' ? record.history[record.history.length - 1]?.reason : undefined;
+  return reason && [ACCEPTED_EXPIRED, ...Object.values(STEP_EXPIRED)].includes(reason) ? reason : undefined;
+}
 export interface HandoffWorkerOptions {
   machine: string;
   records(): Handoff[];
@@ -26,18 +45,21 @@ export interface HandoffWorkerOptions {
   stagingRoot(): Promise<string>;
   request(record: Handoff, request: HandoffTransferRequest): Promise<unknown>;
   wake(record: Handoff, result: HandoffResult, admission: () => boolean): Promise<void>;
+  /** Idle limit for one step, not a limit on the attempt. */
   timeoutMs?: number;
   receive?: typeof receiveHandoffSnapshot;
   acquire?: typeof receiveHandoffCommit;
   apply?: typeof applyHandoffSnapshot;
 }
-interface Attempt { active: boolean; step: HandoffFailure['step'] }
+interface Attempt { active: boolean; step: AttemptStep }
 
 /** Receiver-owned continuation. Acceptance is the last user gate; every side effect rechecks it. */
 export class HandoffWorker {
   private readonly active = new Map<string, Attempt>();
   private readonly cleanups = new Set<Promise<void>>();
   private readonly continuations = new Set<Promise<void>>();
+  /** When each handoff last got anywhere since it was first given a turn, and the most bytes it has held. */
+  private readonly progress = new Map<string, { at: number; bytes: number }>();
   private stopped = false;
   constructor(private readonly options: HandoffWorkerOptions) {}
   private record(id: string): Handoff {
@@ -64,25 +86,47 @@ export class HandoffWorker {
     const step = error instanceof HandoffAuthorizationChanged ? 'authorization' : error instanceof HandoffProjectUnavailable ? 'apply' : verification ? 'verification' : attempt.step;
     const code = step === 'authorization' ? 'authorization_changed' : step === 'verification' ? 'verification_failed' : step === 'apply' ? 'apply_failed' : step === 'wake' ? 'wake_failed' : 'transfer_failed';
     await this.options.advance(record, { state: 'failed', failure: { step, code },
-      ...(error instanceof HandoffAuthorizationChanged || error instanceof HandoffProjectUnavailable || error instanceof HandoffSnapshotError || error instanceof HandoffTransferRefused ? { reason: error.message.slice(0, 512) } : {}) });
+      ...(error instanceof HandoffAuthorizationChanged || error instanceof HandoffProjectUnavailable || error instanceof HandoffSnapshotError || error instanceof HandoffTransferRefused || error instanceof HandoffExpired ? { reason: error.message.slice(0, 512) } : {}) });
+  }
+  /** After an attempt that could not continue: end the handoff once it has been idle too long. */
+  private async expireIfIdle(id: string, attempt: Attempt): Promise<void> {
+    const record = this.options.records().find((value) => value.id === id);
+    const progress = this.progress.get(id);
+    if (!record || !progress || !['accepted', 'transferring', 'verifying'].includes(record.state)
+      || Date.now() - Math.max(record.updatedAt, progress.at) < ACCEPTED_IDLE_MS) return;
+    attempt.step = record.state === 'verifying' ? 'verification' : 'transfer';
+    await this.fail(id, attempt, new HandoffExpired(ACCEPTED_EXPIRED));
+    await this.cleanup(id);
   }
   async run(id: string): Promise<void> {
-    if (this.stopped || this.active.has(id) || this.active.size >= 2) return;
+    if (this.stopped || this.active.has(id)) return;
+    // Waiting for one of the two slots is not a stall: its idle time starts again at its next turn.
+    if (this.active.size >= 2) { this.progress.delete(id); return; }
     const original = this.options.records().find((value) => value.id === id);
     if (!original || original.to.machine !== this.options.machine || !original.acceptance || !['accepted', 'transferring', 'verifying'].includes(original.state)) return;
     const attempt: Attempt = { active: true, step: 'verification' }; this.active.set(id, attempt);
+    const progress = this.progress.get(id) ?? { at: Date.now(), bytes: original.progress?.bytesDone ?? 0 };
+    this.progress.set(id, progress);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let expire!: () => void;
     const expired = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
+      expire = () => {
         attempt.active = false;
-        void this.fail(id, attempt, new Error('Handoff deadline exceeded.')).catch(() => {}); // telemetry-exempt: durable storage reports failures at its own boundary
+        void this.fail(id, attempt, new HandoffExpired(STEP_EXPIRED[attempt.step])).catch(() => {}); // telemetry-exempt: durable storage reports failures at its own boundary
         resolve();
-      }, this.options.timeoutMs ?? 10 * 60_000);
+      };
     });
+    /** Restarts the step's idle limit: at each passed checkpoint and each progress report. */
+    const touch = () => {
+      if (!attempt.active) return;
+      clearTimeout(timer); timer = setTimeout(expire, this.options.timeoutMs ?? STEP_IDLE_MS);
+    };
+    touch();
     const authorize = async () => {
       if (!attempt.active || this.active.get(id) !== attempt) throw new Error('Handoff attempt expired.');
       await this.options.authorize(this.record(id));
       if (!attempt.active || this.active.get(id) !== attempt) throw new Error('Handoff attempt expired.');
+      touch();
     };
     const work = (async () => {
       let interrupted = false;
@@ -109,6 +153,9 @@ export class HandoffWorker {
             id, stagingRoot: parent, expected: record.manifest!, bounds: receiver.bounds, secretPolicy: policy, authorize,
             request: (request) => this.options.request(this.record(id), request),
             progress: async (done, total) => {
+              touch();
+              // Bytes already held from an earlier attempt are not new progress.
+              if (done > progress.bytes) { progress.bytes = done; progress.at = Date.now(); }
               if (done <= reported || done < total && done - reported < Math.max(1, Math.ceil(total / 100))) return;
               await authorize(); await this.options.advance(this.record(id), { state: 'transferring', bytesDone: done }); reported = done;
             },
@@ -133,7 +180,7 @@ export class HandoffWorker {
         interrupted = error instanceof HandoffTransferInterrupted;
         if (!interrupted && attempt.active) await this.fail(id, attempt, error);
       } finally {
-        if (!interrupted && attempt.active) await this.cleanup(id);
+        if (attempt.active) await (interrupted ? this.expireIfIdle(id, attempt) : this.cleanup(id));
       }
     })();
     this.continuations.add(work);
@@ -151,6 +198,7 @@ export class HandoffWorker {
     for (const record of this.options.records()) {
       if (record.to.machine !== this.options.machine) continue;
       if (isTerminalHandoff(record.state)) {
+        this.progress.delete(record.id);
         const running = this.active.get(record.id); if (running) running.active = false;
         await this.cleanup(record.id);
       } else void this.run(record.id);

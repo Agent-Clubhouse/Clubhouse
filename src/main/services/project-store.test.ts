@@ -75,6 +75,7 @@ function mockNoStoreFile() {
     if (s.includes('project-icons')) return true;
     return true; // base dir exists
   });
+  vi.mocked(fsp.readFile).mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
 }
 
 describe('registry mutation evidence', () => {
@@ -90,7 +91,10 @@ describe('registry mutation evidence', () => {
     mockStoreFile(operation === 'migration' ? [project] : { version: 1, projects: [project] });
     if (operation === 'restore') {
       vi.mocked(pathExists).mockImplementation(async (file) => String(file) !== STORE_PATH);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({ version: 1, projects: [project] }));
+      vi.mocked(fsp.readFile).mockImplementation(async (file) => {
+        if (String(file) === STORE_PATH) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return JSON.stringify({ version: 1, projects: [project] });
+      });
     }
     if (operation === 'quarantine') vi.mocked(fsp.readFile).mockResolvedValue('broken');
     let release!: () => void; let entered!: () => void;
@@ -1187,14 +1191,6 @@ describe('filesystem error handling', () => {
     await expect(update('proj_1', { name: 'New' })).rejects.toThrow('EACCES');
   });
 
-  it('readFile throwing non-JSON error returns empty list', async () => {
-    vi.mocked(pathExists).mockResolvedValue(true);
-    vi.mocked(fsp.readFile).mockRejectedValue(new Error('EACCES: permission denied'));
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
-    expect(await list()).toEqual([]);
-  });
-
   it('readdir failure in removeIconFile is silently caught', async () => {
     vi.mocked(fsp.readdir).mockRejectedValue(new Error('ENOENT: no such file or directory'));
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
@@ -2063,9 +2059,7 @@ describe('Atomic write and backup recovery', () => {
 
     vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
       const s = String(p);
-      if (s === STORE_PATH) {
-        throw new Error('JSON parse error: unexpected token <');
-      }
+      if (s === STORE_PATH) return '<not json>';
       if (s === BACKUP_PATH) {
         return JSON.stringify(goodStore);
       }
@@ -2098,9 +2092,7 @@ describe('Atomic write and backup recovery', () => {
     });
 
     vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p) === STORE_PATH) {
-        throw new Error('JSON parse error: unexpected token < at position 0');
-      }
+      if (String(p) === STORE_PATH) return '<not json>';
       return '';
     });
 
@@ -2129,9 +2121,7 @@ describe('Atomic write and backup recovery', () => {
     });
 
     vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p) === STORE_PATH) {
-        throw new Error('corrupt');
-      }
+      if (String(p) === STORE_PATH) return 'corrupt';
       return '';
     });
 
@@ -2165,6 +2155,8 @@ describe('Atomic write and backup recovery', () => {
       if (s.includes('project-icons')) return true;
       return false;
     });
+
+    vi.mocked(fsp.readFile).mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
 
     // Now the subsequent write should NOT touch the quarantine file
     await add('/Users/me/recovery-project');
@@ -2302,7 +2294,7 @@ it('retains uncertainty when the registry becomes unreadable after existence is 
   vi.mocked(fsp.readFile).mockRejectedValueOnce(Object.assign(new Error('read failed'), { code: 'EACCES' }));
   vi.mocked(fsp.rename).mockResolvedValue(undefined);
   vi.mocked(fsp.readdir).mockResolvedValue([]);
-  await list();
+  await list().catch((): void => undefined);
   expect(isChatTipProjectReadUncertain()).toBe(true);
 });
 
@@ -2468,5 +2460,172 @@ describe('remote management registry commits', () => {
         () => update('proj_remote', { displayName: 'Remote' }))).rejects.toThrow('remote revoked');
       expect(fsp.rename).toHaveBeenCalledTimes(1);
     } finally { Object.defineProperty(process, 'platform', platform); }
+  });
+});
+
+describe('a read that fails is not a damaged file (#4474)', () => {
+  const BACKUP_PATH = path.join(BASE_DIR, 'projects.json.bak');
+  const one = { id: 'proj_one', name: 'One', path: '/one' };
+  const two = { id: 'proj_two', name: 'Two', path: '/two' };
+  const registry = (...projects: unknown[]) => JSON.stringify({ version: 1, projects });
+  const errorWith = (code: string) => Object.assign(new Error(code), { code });
+
+  // An in-memory disk, so a test can say what is on it afterwards.
+  let files: Map<string, string>;
+  let failing: Map<string, string>;
+  const quarantined = () => [...files].filter(([name]) => name.includes('.corrupt-')).map(([, body]) => body);
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    files = new Map();
+    failing = new Map();
+    vi.mocked(getBadgeSettings).mockReturnValue({ ...mockBadgeSettings } as any);
+    vi.mocked(getSoundSettings).mockReturnValue({ ...mockSoundSettings } as any);
+    vi.mocked(pathExists).mockImplementation(async (p: any) => files.has(String(p)));
+    vi.mocked(fsp.mkdir).mockResolvedValue(undefined);
+    vi.mocked(fsp.readdir).mockResolvedValue([]);
+    vi.mocked(fsp.realpath).mockImplementation(async (p: any) => String(p));
+    vi.mocked(fsp.stat).mockRejectedValue(errorWith('ENOENT'));
+    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
+      const code = failing.get(String(p));
+      if (code) throw errorWith(code);
+      const body = files.get(String(p));
+      if (body === undefined) throw errorWith('ENOENT');
+      return body;
+    });
+    vi.mocked(fsp.writeFile).mockImplementation(async (p: any, data: any) => { files.set(String(p), String(data)); });
+    vi.mocked(fsp.copyFile).mockImplementation(async (from: any, to: any) => { files.set(String(to), files.get(String(from))!); });
+    vi.mocked(fsp.rename).mockImplementation(async (from: any, to: any) => {
+      const body = files.get(String(from));
+      if (body === undefined) throw errorWith('ENOENT');
+      files.delete(String(from));
+      files.set(String(to), body);
+    });
+  });
+
+  /** A copy of the store with no earlier read to fall back on. */
+  async function freshStore() {
+    vi.resetModules();
+    return import('./project-store');
+  }
+
+  it.each(['EMFILE', 'EBUSY', 'EACCES', 'EIO'])('%s serves the last good list and moves nothing', async (code) => {
+    const store = await freshStore();
+    files.set(STORE_PATH, registry(one, two));
+    files.set(BACKUP_PATH, registry(one));
+    await expect(store.list()).resolves.toEqual([one, two]);
+
+    failing.set(STORE_PATH, code);
+    await expect(store.list()).resolves.toEqual([one, two]);
+
+    expect(fsp.rename).not.toHaveBeenCalled();
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(files.get(STORE_PATH)).toBe(registry(one, two));
+  });
+
+  it.each(['EMFILE', 'EBUSY', 'EACCES', 'EIO'])('%s on the first read is reported, not answered from the backup', async (code) => {
+    const store = await freshStore();
+    files.set(STORE_PATH, registry(one, two));
+    files.set(BACKUP_PATH, registry(one));
+    failing.set(STORE_PATH, code);
+
+    await expect(store.list()).rejects.toMatchObject({ code });
+
+    expect(fsp.rename).not.toHaveBeenCalled();
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('serves what was last written, not what was last read', async () => {
+    const store = await freshStore();
+    files.set(STORE_PATH, registry(one, two));
+    await store.update(one.id, { displayName: 'Renamed' });
+
+    failing.set(STORE_PATH, 'EBUSY');
+
+    await expect(store.list()).resolves.toEqual([{ ...one, displayName: 'Renamed' }, two]);
+  });
+
+  it('does not let a read that began before a change put the older list back', async () => {
+    const store = await freshStore();
+    files.set(STORE_PATH, registry(one, two));
+    const older = registry(one, two);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(fsp.readFile).mockImplementationOnce(async () => { await held; return older; });
+    const slow = store.list();
+    await store.update(one.id, { displayName: 'Renamed' });
+    release();
+    await slow;
+
+    failing.set(STORE_PATH, 'EBUSY');
+
+    await expect(store.list()).resolves.toEqual([{ ...one, displayName: 'Renamed' }, two]);
+  });
+
+  it('never builds a change on the last good list', async () => {
+    const store = await freshStore();
+    files.set(STORE_PATH, registry(one, two));
+    await store.list();
+    failing.set(STORE_PATH, 'EBUSY');
+
+    await expect(store.update(one.id, { displayName: 'Renamed' })).rejects.toMatchObject({ code: 'EBUSY' });
+
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(files.get(STORE_PATH)).toBe(registry(one, two));
+  });
+
+  it('does not start from an empty list when the backup cannot be read', async () => {
+    const store = await freshStore();
+    files.set(BACKUP_PATH, registry(one, two));
+    failing.set(BACKUP_PATH, 'EBUSY');
+
+    await expect(store.list()).rejects.toMatchObject({ code: 'EBUSY' });
+    await expect(store.add('/three')).rejects.toMatchObject({ code: 'EBUSY' });
+
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(files.get(BACKUP_PATH)).toBe(registry(one, two));
+  });
+
+  it('keeps the file and serves the list when the format rewrite fails', async () => {
+    const store = await freshStore();
+    const old = JSON.stringify([one, two]);
+    files.set(STORE_PATH, old);
+    files.set(BACKUP_PATH, registry(one));
+    vi.mocked(fsp.writeFile).mockRejectedValue(errorWith('ENOSPC'));
+
+    await expect(store.list()).resolves.toEqual([one, two]);
+
+    expect(quarantined()).toEqual([]);
+    expect(files.get(STORE_PATH)).toBe(old);
+  });
+
+  it('quarantines a damaged file once when several reads find it together', async () => {
+    const store = await freshStore();
+    files.set(STORE_PATH, '{damaged');
+    files.set(BACKUP_PATH, registry(one, two));
+
+    const lists = await Promise.all([store.list(), store.list(), store.list()]);
+
+    expect(lists).toEqual([[one, two], [one, two], [one, two]]);
+    expect(quarantined()).toEqual(['{damaged']);
+    expect(files.get(STORE_PATH)).toBeDefined();
+    expect(vi.mocked(fsp.rename).mock.calls.filter(([, to]) => String(to).includes('.corrupt-'))).toHaveLength(1);
+  });
+
+  it('does not write over a damaged file it could not move aside', async () => {
+    const store = await freshStore();
+    files.set(STORE_PATH, '{damaged');
+    files.set(BACKUP_PATH, registry(one, two));
+    vi.mocked(fsp.rename).mockImplementation(async (from: any, to: any) => {
+      if (String(from) === STORE_PATH) throw errorWith('EBUSY');
+      files.set(String(to), files.get(String(from))!);
+      files.delete(String(from));
+    });
+
+    await expect(store.list()).resolves.toEqual([one, two]);
+    await expect(store.add('/three')).rejects.toMatchObject({ code: 'EBUSY' });
+
+    expect(files.get(STORE_PATH)).toBe('{damaged');
+    expect(files.get(BACKUP_PATH)).toBe(registry(one, two));
   });
 });

@@ -279,6 +279,9 @@ const TURN_OPENING_EVENTS: ReadonlySet<string> = new Set([
   'assistant.message_delta', 'assistant.message', 'assistant.reasoning_delta', 'assistant.reasoning', 'tool.execution_start',
 ]);
 
+/** How many subagents' ids are remembered, for events that name only the agent (#4486). */
+const MAX_REMEMBERED_AGENTS = 256;
+
 /**
  * One chat session over the SDK, translated to the shared chat contract.
  * Note `assistant.turn_start` and `turn_end` mark model rounds, not user turns:
@@ -296,7 +299,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   /** The system prompt that came ahead of a first message that was a command. It goes with the next prompt instead. */
   private heldPreamble: string | undefined;
   /** Calls in progress, for the result's arguments and to tie a handler's request to its call. */
-  private readonly tools = new Map<string, { name: string; args: unknown; parent?: string }>();
+  private readonly tools = new Map<string, { name: string; args: unknown; parent?: string; fromSubagent?: boolean }>();
   /** Subagent's `agentId` → the tool call that started it, which is its id in the contract. */
   private readonly agents = new Map<string, string>();
   private sdk: CopilotSession | undefined;
@@ -814,6 +817,17 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     });
   }
 
+  /**
+   * The run is over, so a call with no completion won't get one: forget it, and
+   * a later question can't attach to it (#4486). A background subagent can
+   * outlive an ordinary run, so its calls are kept unless the run was aborted.
+   */
+  private dropUnfinishedCalls(aborted: boolean): void {
+    for (const [toolCallId, call] of this.tools) {
+      if (aborted || (!call.parent && !call.fromSubagent)) this.tools.delete(toolCallId);
+    }
+  }
+
   /** The running call of this tool. A handler's request doesn't name its call, but runs right after it starts. */
   private openCall(name: string): string | undefined {
     return [...this.tools].reverse().find(([, t]) => t.name === name)?.[0];
@@ -1053,7 +1067,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
         const { toolCallId, toolName, arguments: args, toolTitle } = event.data;
         if (HIDDEN_TOOLS.has(toolName)) return;
         const subagentId = subagentOf(parentToolCallId);
-        this.tools.set(toolCallId, { name: toolName, args, ...(subagentId && { parent: subagentId }) });
+        this.tools.set(toolCallId, { name: toolName, args, ...(subagentId && { parent: subagentId }), ...(fromSubagent && { fromSubagent }) });
         this.push({
           type: 'tool_call',
           data: {
@@ -1099,6 +1113,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
         return;
       case 'session.idle':
         if (fromSubagent) return;
+        this.dropUnfinishedCalls(!!event.data.aborted || this.interrupting);
         this.endTurn(event.data.aborted || this.interrupting ? 'cancelled' : 'end_turn');
         void this.checkToolCeiling();
         return;
@@ -1150,7 +1165,10 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       case 'subagent.started': {
         const { toolCallId, agentDisplayName, agentName, agentDescription } = event.data;
         const agentId = (event as { agentId?: string }).agentId;
-        if (agentId) this.agents.set(agentId, toolCallId);
+        if (agentId) {
+          this.agents.set(agentId, toolCallId);
+          if (this.agents.size > MAX_REMEMBERED_AGENTS) this.agents.delete(this.agents.keys().next().value!);
+        }
         this.push({ type: 'subagent', data: { subagentId: toolCallId, name: agentDisplayName || agentName, description: agentDescription, status: 'running', parentToolCallId: toolCallId } }, true);
         return;
       }

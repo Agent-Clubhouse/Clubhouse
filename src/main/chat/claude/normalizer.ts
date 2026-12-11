@@ -321,6 +321,7 @@ export class ClaudeNormalizer {
       if (id) this.streamMessageIds.set(streamKey, id);
       return [];
     }
+    if (event.type === 'message_stop') this.streamMessageIds.delete(streamKey);
     if (event.type !== 'content_block_delta' || !isObj(event.delta)) return [];
     const messageId = this.streamMessageIds.get(streamKey);
     const delta = event.delta;
@@ -373,10 +374,12 @@ export class ClaudeNormalizer {
         if (!images.length && typed?.type === 'image' && isObj(typed.file) && typeof typed.file.base64 === 'string') {
           images.push({ type: 'image', mimeType: str(typed.file.type) ?? 'image/png', data: typed.file.base64 });
         }
+        const name = this.toolNames.get(toolCallId) ?? '';
+        this.toolNames.delete(toolCallId);
         return {
           kind: 'tool_call_update' as const,
           toolCallId,
-          name: this.toolNames.get(toolCallId) ?? '',
+          name,
           status: b.is_error === true ? 'failed' as const : 'completed' as const,
           content: toolResultText(b.content),
           ...(images.length && { images }),

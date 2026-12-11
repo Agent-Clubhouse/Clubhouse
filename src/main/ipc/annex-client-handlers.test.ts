@@ -587,7 +587,7 @@ describe('annex-client-handlers', () => {
 
   it('uses dedicated human answer handlers with host receipts and failures', async () => {
     const chat = handlers.get(IPC.ANNEX_CLIENT.CHAT_ANSWER)!;
-    const command = { type: 'chat.permission', agentId: 'a', requestId: 'r', reviewedDigest: 'reviewed' };
+    const command = { type: 'chat.permission', agentId: 'a', sessionId: 's', requestId: 'r', optionId: 'allow', reviewedDigest: 'reviewed' };
     await expect(chat({}, 'host', command)).resolves.toEqual({ status: 'completed' });
     expect(annexClient.answerRemoteChatInteraction).toHaveBeenCalledWith('host', command);
     vi.mocked(annexClient.answerRemoteChatInteraction).mockRejectedValueOnce(new Error('Host refused'));
@@ -600,12 +600,33 @@ describe('annex-client-handlers', () => {
     expect(() => helper({}, 'host', 'r', 'allow_lasting')).toThrow('Unsupported helper answer');
   });
 
+  it('checks a chat answer and a helper answer id before sending them to the host', () => {
+    const chat = handlers.get(IPC.ANNEX_CLIENT.CHAT_ANSWER)!;
+    const permission = { type: 'chat.permission', agentId: 'a', sessionId: 's', requestId: 'r', optionId: 'allow' };
+    for (const command of [
+      { ...permission, requestId: 'r'.repeat(257) },
+      { ...permission, epoch: 'e' },
+      { ...permission, extras: { updatedInput: { plan: 'plan', extra: true } } },
+      { type: 'chat.question', agentId: 'a', sessionId: 's', requestId: 'r', answers: { q: 'x'.repeat(65537) } },
+    ]) expect(() => chat({}, 'host', command)).toThrow('Invalid chat answer');
+    expect(annexClient.answerRemoteChatInteraction).not.toHaveBeenCalled();
+    const helper = handlers.get(IPC.ANNEX_CLIENT.HELPER_ANSWER)!;
+    expect(() => helper({}, 'host', 'r'.repeat(257), 'approve')).toThrow();
+    expect(annexClient.answerRemoteHelperRequest).not.toHaveBeenCalled();
+    helper({}, 'host', 'r'.repeat(256), 'decline');
+    expect(annexClient.answerRemoteHelperRequest).toHaveBeenCalledWith('host', 'r'.repeat(256), 'decline', undefined);
+  });
+
   it('bridges fixed mobile settings reads and propagates host failure', async () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.MOBILE_READ)!;
     await expect(handler({}, 'host', 'agent-settings', 'a')).resolves.toEqual({ settings: {} });
     expect(annexClient.requestMobileRead).toHaveBeenCalledWith('host', 'agent-settings', 'a');
     vi.mocked(annexClient.requestMobileRead).mockRejectedValueOnce(new Error('Host refused'));
     await expect(handler({}, 'host', 'agent-settings', 'a')).rejects.toThrow('Host refused');
+    vi.mocked(annexClient.requestMobileRead).mockClear();
+    expect(() => handler({}, 'host', 'other-settings', 'a')).toThrow('Unsupported remote read');
+    expect(() => handler({}, 'host', 'toString')).toThrow('Unsupported remote read');
+    expect(annexClient.requestMobileRead).not.toHaveBeenCalled();
   });
 
   it('delegates only a fixed remote Settings read, with bounded ids', async () => {
