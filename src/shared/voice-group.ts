@@ -147,7 +147,31 @@ export interface GroupCallConsentRequest {
   capS: number;
   /** Adding to a live 1:1 call: that call's id, which the group call keeps. */
   upgradeOf?: string;
+  /**
+   * Phase 3 (#5640, provisional names): the Dispatchers would hear each
+   * other. Present only when the call after this confirmation has two
+   * Dispatchers and both can take a relay. `line` is what the confirmation
+   * shows; the start or add echoes `token`, and only an exact echo turns the
+   * relay on for that call. No echo, a wrong one or a stale one: no relay.
+   */
+  relay?: GroupCallRelayOffer;
 }
+
+/** Phase 3 (#5640): what a confirmation says about the Dispatchers hearing each other, and the token to echo. */
+export interface GroupCallRelayOffer {
+  /** Opaque and single-use, new for every confirmation: [A-Za-z0-9._:-]{1,128}. */
+  token: string;
+  /** The confirmation's line, word for word. */
+  line: string;
+}
+
+/** The Add confirmation's line for phase 3 (#5640): host-built from fixed words and the two labels. */
+export function groupRelayLine(first: string, second: string): string {
+  return `${first} and ${second} hear each other: what one says is sent, as text, to the other's provider.`;
+}
+
+/** A relay echo older than this, from its confirmation, turns no relay on (#5640 phase 3). */
+export const GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS = 10 * 60_000;
 
 /** A participant joined or left. The renderer shows "<label> joined" / "<label> left". */
 export interface GroupCallNotice {
@@ -221,6 +245,8 @@ export interface GroupCallSnapshot {
   pinnedId?: string;
   /** The participant whose voice is heard now, if any. Only one at a time. */
   audibleId: string | null;
+  /** Phase 3 (#5640, provisional): the Dispatchers hear each other on this call, as the person confirmed. */
+  relay?: true;
   transcript: GroupTranscriptEntryView[];
   /**
    * Phone pushes only (voice.group.snapshot, contract §9a): `transcript`

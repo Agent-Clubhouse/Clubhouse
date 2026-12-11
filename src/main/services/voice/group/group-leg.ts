@@ -48,6 +48,12 @@ export interface GroupLegSource {
    * or create() refuses (fails closed).
    */
   readonly requiresDataChannel: boolean;
+  /**
+   * Phase 3 (#5640): this leg can take the other Dispatcher's words as
+   * background text. Absent or false: no relay is ever offered for a call
+   * with it.
+   */
+  readonly supportsRelay?: boolean;
   /** Make a fresh session for this leg. Each (re)join gets its own. */
   open(media: VoiceMediaOffer, options: GroupLegOpenOptions): Promise<VoiceBackendSession>;
   /** This host's group-leg instructions, for a session adopted from a 1:1 call (no catch-up: it was there). */

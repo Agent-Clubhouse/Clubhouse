@@ -4,7 +4,7 @@
  * network, audio or paid session: every event is scripted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GROUP_CALL_NO_CAP_S, type GroupCallSnapshot } from '../../../../shared/voice-group';
+import { GROUP_CALL_NO_CAP_S, GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS, type GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
 import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
@@ -13,14 +13,14 @@ import type { VoiceBackendSession } from '../backend';
 
 const log = vi.fn();
 
-function setup(overrides: Partial<GroupCallDeps> = {}) {
+function setup(overrides: Partial<GroupCallDeps> = {}, options: { relay?: boolean } = {}) {
   const azure = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live', { supportsAnnounce: false }));
   const gpt = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
   const voices: Record<string, string> = { desk: 'azure-voice-live-voice-b', laptop: 'gpt-live-voice-a' };
   const sources = (): GroupLegSource[] => [
     localLegSource(azure, { hostId: 'desk', label: 'Atlas', instructions: () => 'atlas rules', voice: () => voices.desk }),
     localLegSource(gpt, { hostId: 'laptop', label: 'Nova', instructions: () => 'nova rules', voice: () => voices.laptop }),
-  ];
+  ].map((s) => (options.relay ? { ...s, supportsRelay: true } : s));
   const bridged: Array<{ legId: string; hostId: string; key: string; session: VoiceBackendSession; stop: ReturnType<typeof vi.fn> }> = [];
   const bridgeStop: { impl: () => Promise<void> } = { impl: async () => undefined };
   let clock = 1_000;
@@ -1361,5 +1361,115 @@ describe('ruling 6 on the words each delegation carries (review of #5408, delta 
       await flush();
       expect(sent).toEqual(['desk: what is the status']);
     });
+  });
+});
+
+describe('#5640 phase 3: the relay is consented per confirmation, with a single-use token', () => {
+  let tokens = 0;
+  const relaySetup = (overrides: Partial<GroupCallDeps> = {}) => setup({ newRelayToken: () => `rtok${++tokens}`, ...overrides }, { relay: true });
+
+  it('offers a relay with its line only when both Dispatchers can take one', () => {
+    const consent = relaySetup().call.prepare(['desk', 'laptop']);
+    expect(consent.relay).toEqual({ token: expect.stringMatching(/^rtok\d+$/), line: "Atlas and Nova hear each other: what one says is sent, as text, to the other's provider." });
+    expect(setup().call.prepare(['desk', 'laptop']).relay).toBeUndefined();
+    expect(relaySetup().call.prepare(['desk']).relay).toBeUndefined();
+  });
+
+  it('the exact echo turns it on for the call; the snapshot says so', async () => {
+    const t = relaySetup();
+    const consent = t.call.prepare(['desk', 'laptop']);
+    await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: consent.relay!.token });
+    expect(t.last().relay).toBe(true);
+  });
+
+  it.each([
+    ['no echo (an older client)', undefined],
+    ['a wrong token', 'rtok999'],
+    ['a token of another length', 'r'],
+    ['not a string', 42],
+  ])('%s: the call starts with no relay, never refused', async (_label, echo) => {
+    const t = relaySetup();
+    const consent = t.call.prepare(['desk', 'laptop']);
+    const result = await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: echo });
+    expect(result.legs).toHaveLength(2);
+    expect(t.last().state).toBe('active');
+    expect(t.last()).not.toHaveProperty('relay');
+  });
+
+  it('a token from an earlier confirmation (replay), a cancelled one or a stale one turns nothing on', async () => {
+    const t = relaySetup();
+    const first = t.call.prepare(['desk', 'laptop']);
+    const second = t.call.prepare(['desk', 'laptop']);
+    expect(second.relay!.token).not.toBe(first.relay!.token);
+    await t.call.start(second.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: first.relay!.token });
+    expect(t.last()).not.toHaveProperty('relay');
+    await t.call.endAll('stopped');
+
+    const cancelled = t.call.prepare(['desk', 'laptop']);
+    t.call.cancelPrepared();
+    await expect(t.call.start(cancelled.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: cancelled.relay!.token }))
+      .rejects.toMatchObject({ code: 'no_consent' });
+
+    const stale = t.call.prepare(['desk', 'laptop']);
+    t.tick(GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS + 1);
+    await t.call.start(stale.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: stale.relay!.token });
+    expect(t.last().state).toBe('active');
+    expect(t.last()).not.toHaveProperty('relay');
+  });
+
+  it('a used token can\'t be used again: the confirmation is gone with it', async () => {
+    const t = relaySetup();
+    const consent = t.call.prepare(['desk', 'laptop']);
+    await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: consent.relay!.token });
+    await t.call.endAll('stopped');
+    await expect(t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: consent.relay!.token }))
+      .rejects.toMatchObject({ code: 'no_consent' });
+  });
+
+  it('membership change: with one of the two gone, the relay is off; a changed host is a changed consent', async () => {
+    const t = relaySetup();
+    const consent = t.call.prepare(['desk', 'laptop']);
+    const { legs } = await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: consent.relay!.token });
+    expect(t.last().relay).toBe(true);
+    await t.call.endLeg(legs[1].id);
+    expect(t.last()).not.toHaveProperty('relay');
+
+    const t2 = relaySetup();
+    const c2 = t2.call.prepare(['desk', 'laptop']);
+    t2.voices.laptop = 'gpt-live-voice-b';
+    await expect(t2.call.start(c2.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: c2.relay!.token }))
+      .rejects.toMatchObject({ code: 'consent_changed' });
+  });
+
+  it('adding to a call: the new confirmation decides; no echo means no relay even if the call had one', async () => {
+    const t = relaySetup();
+    const consent = t.call.prepare(['desk', 'laptop']);
+    const { legs } = await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: consent.relay!.token });
+    await t.call.endLeg(legs[1].id);
+    const again = t.call.prepareAdd('laptop');
+    expect(again.relay?.line).toBe("Atlas and Nova hear each other: what one says is sent, as text, to the other's provider.");
+    await t.call.add(again.id, fakeOffer('laptop2'));
+    expect(t.last()).not.toHaveProperty('relay');
+
+    const t2 = relaySetup();
+    const c2 = t2.call.prepare(['desk', 'laptop']);
+    const started2 = await t2.call.start(c2.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') });
+    await t2.call.endLeg(started2.legs[1].id);
+    const add2 = t2.call.prepareAdd('laptop');
+    await t2.call.add(add2.id, fakeOffer('laptop2'), add2.relay!.token);
+    expect(t2.last().relay).toBe(true);
+  });
+
+  it('a concurrent add uses the one confirmation once: the second gets no_consent or busy, never a relay of its own', async () => {
+    const t = relaySetup();
+    const consent = t.call.prepare(['desk', 'laptop']);
+    const { legs } = await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') });
+    await t.call.endLeg(legs[1].id);
+    const add = t.call.prepareAdd('laptop');
+    const first = t.call.add(add.id, fakeOffer('x'), add.relay!.token);
+    const second = t.call.add(add.id, fakeOffer('y'), add.relay!.token).catch((e: { code: string }) => e.code);
+    await first;
+    expect(['no_consent', 'busy']).toContain(await second);
+    expect(t.last().relay).toBe(true);
   });
 });

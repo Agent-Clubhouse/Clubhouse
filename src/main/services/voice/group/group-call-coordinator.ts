@@ -42,9 +42,11 @@ import { VOICE_STANDBY_END_MINUTES, isVoiceMediaOffer, type VoiceMediaOffer, typ
 import {
   GROUP_CALL_CATCH_UP_MAX_CHARS, GROUP_CALL_NO_CAP_S, GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_MAX_PARTICIPANTS, GROUP_CALL_NOTICES_MAX,
   GROUP_CALL_SNAPSHOT_KEEPALIVE_MS, GROUP_LOCAL_HOST_ID, type GroupCallNotice,
-  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot, type GroupPickScope,
+  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot, type GroupPickScope, type GroupCallRelayOffer,
+  GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS, groupRelayLine,
   type GroupParticipantStatus, type GroupParticipantView,
 } from '../../../../shared/voice-group';
+import { randomBytes, timingSafeEqual } from 'crypto';
 import { appLog } from '../../log-service';
 import type { VoiceBackendClosed, VoiceBackendSession } from '../backend';
 import { GroupFloor, type FloorEffects } from './group-floor';
@@ -211,6 +213,8 @@ export interface GroupCallDeps {
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
   newId?: () => string;
+  /** Phase 3: a fresh, unguessable relay token for each confirmation. Tests only. */
+  newRelayToken?: () => string;
   log?: typeof appLog;
 }
 
@@ -250,6 +254,8 @@ interface Leg {
 export type GroupCallStarted = GroupCallStartedView;
 
 let idCounter = 0;
+const defaultRelayToken = (): string => `r${randomBytes(18).toString('base64url')}`;
+const RELAY_TOKEN = /^[A-Za-z0-9._:-]{1,128}$/;
 const defaultId = (): string => `g${Date.now().toString(36)}${(++idCounter).toString(36)}`;
 
 /** Most of the person's current words, and of a reply, kept for choosing who answers. */
@@ -379,6 +385,10 @@ export function sameCandidate(a: GroupCallCandidate, b: GroupCallCandidate): boo
 
 export class GroupCallCoordinator {
   private pending: GroupCallConsentRequest | null = null;
+  /** Phase 3: the pending confirmation's relay, bound to it: its token, when it was made and the two hosts it names. */
+  private pendingRelay: { token: string; at: number; hosts: readonly string[] } | null = null;
+  /** Phase 3: the two hosts the person confirmed would hear each other on this call, or null for no relay. */
+  private relayHosts: ReadonlySet<string> | null = null;
   private callId: string | null = null;
   private state: 'idle' | 'active' | 'ended' = 'idle';
   private endReason: GroupCallEndReason | undefined;
@@ -478,7 +488,8 @@ export class GroupCallCoordinator {
     });
     this.pending = { id: this.newId(), participants, capS: wireCap(this.deps.capS ?? null) };
     this.pendingAdd = null;
-    return { ...this.pending, participants: participants.map((p) => ({ ...p })) };
+    this.offerRelay(unique.map((hostId) => sources.find((s) => s.candidate.hostId === hostId)));
+    return this.consentView();
   }
 
   /**
@@ -501,7 +512,8 @@ export class GroupCallCoordinator {
       const remainingS = this.capS === null ? GROUP_CALL_NO_CAP_S : Math.max(1, Math.ceil(this.capS - (this.now() - this.startedAt) / 1000));
       this.pending = { id: this.newId(), participants: [...staying.map((l) => ({ ...l.candidate })), { ...source.candidate }], capS: remainingS };
       this.pendingAdd = { hostId };
-      return { ...this.pending, participants: this.pending.participants.map((p) => ({ ...p })) };
+      this.offerRelay([...staying.map((l) => l.source), source]);
+      return this.consentView();
     }
     const upgradable = this.deps.upgradable?.() ?? null;
     if (!upgradable) throw new GroupCallError('not_upgradable', 'Add works during a call with this computer\'s Dispatcher.');
@@ -514,7 +526,8 @@ export class GroupCallCoordinator {
       id: this.newId(), participants: [{ ...local.candidate }, { ...source.candidate }], capS: wireCap(capWithin(this.deps.capS ?? null, upgradable)), upgradeOf: upgradable.sessionId,
     };
     this.pendingAdd = { hostId, upgradeOf: upgradable.sessionId };
-    return { ...this.pending, participants: this.pending.participants.map((p) => ({ ...p })) };
+    this.offerRelay([local, source]);
+    return this.consentView();
   }
 
   /**
@@ -522,12 +535,14 @@ export class GroupCallCoordinator {
    * it answered is a 1:1 call adopted in place. A refusal or failure changes
    * nothing else, and the confirmation is used up either way.
    */
-  async add(consentId: string, media: unknown): Promise<GroupCallStarted> {
+  async add(consentId: string, media: unknown, relayToken?: unknown): Promise<GroupCallStarted> {
     this.assertEnabled();
     const consent = this.pending;
     const meta = this.pendingAdd;
+    const relay = this.pendingRelay;
     this.pending = null;
     this.pendingAdd = null;
+    this.pendingRelay = null;
     if (!consent || !meta || consent.id !== consentId) throw new GroupCallError('no_consent', 'Confirm where your audio goes before adding a Dispatcher.');
     if (this.adding) throw new GroupCallError('busy', 'A Dispatcher is already being added.');
     if (!isVoiceMediaOffer(media)) throw new GroupCallError('bad_media', 'The voice connection offer was not valid.');
@@ -547,9 +562,13 @@ export class GroupCallCoordinator {
       if (!confirmed || !source || !sameCandidate(source.candidate, confirmed)) {
         throw new GroupCallError('consent_changed', 'A Dispatcher\'s voice settings changed. Confirm again.');
       }
-      return meta.upgradeOf !== undefined
+      const granted = this.relayGranted(relay, relayToken);
+      const started = meta.upgradeOf !== undefined
         ? await this.upgrade(meta.upgradeOf, consent, source, media)
         : await this.addToGroup(consent, source, media);
+      // The new confirmation decides for the call from here: a relay only with the exact echo of its token.
+      if (this.state === 'active') { this.relayHosts = granted; this.emit(); }
+      return started;
     } finally {
       this.adding = false;
     }
@@ -617,6 +636,7 @@ export class GroupCallCoordinator {
     this.pendingSpeech = null;
     this.echoUtterance = null;
     this.keptPaused = null;
+    this.relayHosts = null;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -698,7 +718,56 @@ export class GroupCallCoordinator {
   }
 
   /** The person backed out of the confirmation. */
-  cancelPrepared(): void { this.pending = null; this.pendingAdd = null; }
+  /** The pending confirmation as the client gets it: a copy. */
+  private consentView(): GroupCallConsentRequest {
+    const pending = this.pending!;
+    return { ...pending, participants: pending.participants.map((p) => ({ ...p })), ...(pending.relay && { relay: { ...pending.relay } }) };
+  }
+
+  /**
+   * Phase 3: a relay is offered only when the call after this confirmation
+   * has exactly two Dispatchers and both can take one. The token is new and
+   * bound to this confirmation alone; anything else gets no relay field.
+   */
+  private offerRelay(sources: ReadonlyArray<GroupLegSource | undefined>): void {
+    this.pendingRelay = null;
+    const pending = this.pending;
+    if (!pending) return;
+    delete pending.relay;
+    const ok = sources.length === 2 && sources.every((s) => s?.supportsRelay === true);
+    if (!ok || pending.participants.length !== 2) return;
+    const [first, second] = pending.participants;
+    const token = (this.deps.newRelayToken ?? defaultRelayToken)();
+    if (!RELAY_TOKEN.test(token)) return;
+    const offer: GroupCallRelayOffer = { token, line: groupRelayLine(first.label, second.label) };
+    pending.relay = offer;
+    this.pendingRelay = { token, at: this.now(), hosts: [first.hostId, second.hostId] };
+  }
+
+  /**
+   * Phase 3: the hosts that hear each other, when the echo is exactly this
+   * confirmation's token and not stale. Anything else (no relay offered, no
+   * echo, a wrong or reused one, one past its age): null, and the call goes
+   * on without a relay. Never a refusal.
+   */
+  private relayGranted(relay: { token: string; at: number; hosts: readonly string[] } | null, echo: unknown): ReadonlySet<string> | null {
+    if (!relay || typeof echo !== 'string') return null;
+    if (this.now() - relay.at > GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS) return null;
+    const a = Buffer.from(echo, 'utf8');
+    const b = Buffer.from(relay.token, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+    return new Set(relay.hosts);
+  }
+
+  /** Phase 3: the relay is on while exactly the two confirmed hosts are on the call. */
+  private relayOn(): boolean {
+    const hosts = this.relayHosts;
+    if (!hosts) return false;
+    const staying = this.legs.filter((l) => !gone(l.phase)).map((l) => l.candidate.hostId);
+    return staying.length === hosts.size && staying.every((h) => hosts.has(h));
+  }
+
+  cancelPrepared(): void { this.pending = null; this.pendingAdd = null; this.pendingRelay = null; }
 
   /**
    * Whether the media for this host's leg needs a data channel (and so a data
@@ -740,15 +809,17 @@ export class GroupCallCoordinator {
   async start(
     consentId: string,
     media: Readonly<Record<string, unknown>>,
-    options: { onAdmitted?: () => void } = {},
+    options: { onAdmitted?: () => void; relayToken?: unknown } = {},
   ): Promise<GroupCallStarted> {
     this.assertEnabled();
     if (this.state === 'active') throw new GroupCallError('busy', 'A group call is already on.');
     const consent = this.pending;
     const forAdd = this.pendingAdd !== null;
+    const relay = this.pendingRelay;
     // One confirmation, used once.
     this.pending = null;
     this.pendingAdd = null;
+    this.pendingRelay = null;
     if (!consent || forAdd || consent.id !== consentId) throw new GroupCallError('no_consent', 'Confirm where your audio goes before the call starts.');
     const sources = this.deps.sources();
     const picked = consent.participants.map((c) => {
@@ -760,6 +831,7 @@ export class GroupCallCoordinator {
       if (!isVoiceMediaOffer(offer)) throw new GroupCallError('bad_media', 'The voice connection offer was not valid.');
       return { source, offer };
     });
+    const granted = this.relayGranted(relay, options.relayToken);
     const release = this.deps.reserve ? this.deps.reserve() : (): void => undefined;
     if (!release) throw new GroupCallError('busy', 'Voice is already on.');
 
@@ -773,6 +845,7 @@ export class GroupCallCoordinator {
     this.pendingSpeech = null;
     this.echoUtterance = null;
     this.keptPaused = null;
+    this.relayHosts = granted;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -921,6 +994,7 @@ export class GroupCallCoordinator {
     this.pendingSpeech = null;
     this.echoUtterance = null;
     this.keptPaused = null;
+    this.relayHosts = null;
     // N3: nothing of this call's decisions outlives it.
     this.endYes();
     for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
@@ -1003,6 +1077,7 @@ export class GroupCallCoordinator {
         ...(leg.candidate.agentId && { agentId: leg.candidate.agentId }),
       })),
       addressedId: this.state === 'active' ? this.floor.addressed : null,
+      ...(this.state === 'active' && this.relayOn() && { relay: true as const }),
       ...(this.state === 'active' && (this.floor.pinned ?? this.keptPaused) !== null && { pinnedId: (this.floor.pinned ?? this.keptPaused) as string }),
       audibleId: this.state === 'active' ? this.floor.audible : null,
       transcript: this.transcript.view(),
