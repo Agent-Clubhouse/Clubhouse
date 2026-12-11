@@ -22,7 +22,7 @@ An event trigger has one **Timing** mode: run without waiting, wait after the la
 
 A delay is a trailing debounce in whole **seconds or minutes**, up to one week. For example, wait 30 seconds after the last event or 30 minutes after an agent goes to sleep. Each matching event restarts the wait. Agent sources have an independent wait for each agent. When the wait ends, Clubhouse checks that what happened still holds. If the agent woke up in the meantime, the run is cancelled. Pending waits survive relaunch and are rechecked then. Older actions saved with `delayMinutes` keep the same behavior; `delaySeconds` is an alternative, not an additional wait.
 
-**Goes idle for** works the same way: the time counts from the end of the agent's last turn, a new turn resets it, and the action runs once per idle stretch.
+**Goes idle for** works the same way: the time counts from the end of the agent's last turn, a new turn resets it, and the action runs once per idle stretch. When the wait ends, the agent must still be running, or asleep only because it went idle and slept automatically. If it was stopped, put to sleep by another agent, crashed, exited or was deleted, the run is cancelled. After a relaunch, a pending wait runs only if the agent is running again.
 
 Terminal turn events depend on the CLI's hooks. Claude reports prompt starts, completed and failed turns, and compaction. Codex reports prompt starts, completed and interrupted turns, and compaction. Copilot reports completed turns only, with no failed or interrupted turns. Claude interruptions have no hook. Tool errors and session exits are not turn failures or turn completions.
 
