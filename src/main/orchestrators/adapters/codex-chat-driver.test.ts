@@ -1032,6 +1032,24 @@ describe('CodexChatDriver', () => {
     expect(redactActiveRunText(prompt)).toBe(prompt);
   });
 
+  it.skipIf(process.platform === 'win32')('close forces an app-server that ignores SIGTERM (#4412)', async () => {
+    const { session, take, rest } = await startSession();
+    await skipStart(take);
+    server.proc.kill.mockImplementation((signal?: string) => { if (signal === 'SIGKILL') server.exit(137); });
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      void session.close().then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(server.proc.kill).toHaveBeenLastCalledWith('SIGKILL');
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await rest()).toEqual([{ type: 'session_ended', data: { reason: 'stopped', exitCode: 137 } }]);
+  });
+
   it('close stops the process and ends the stream as stopped', async () => {
     const { session, take, rest } = await startSession();
     await skipStart(take);
