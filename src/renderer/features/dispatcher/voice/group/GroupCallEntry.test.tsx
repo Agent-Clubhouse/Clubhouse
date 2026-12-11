@@ -499,9 +499,12 @@ describe('empty, refused and failed', () => {
     await act(async () => { answer({ ok: true, value: { callId: 'live_1', legs: [{ id: 'leg-c', hostId: 'peer:laptop', answerSdp: FAKE_ANSWER }] } }); });
     expect(bridge.endLeg).toHaveBeenCalledWith('leg-c');
     expect(bridge.endAll).not.toHaveBeenCalled();
-    expect(group()).toBeInTheDocument();
     expect(ownTrack().readyState).toBe('live');
     expect(streams.at(-1)!.tracks[0].readyState).toBe('ended');
+    // One Dispatcher is left: once "Nova left" has gone (it expires on its own), the normal call screen (#5648).
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
+    expect(group()).toBeNull();
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
   });
 
   const refused = { ok: false as const, code: 'failed' as const, message: '' };
