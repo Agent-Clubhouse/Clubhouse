@@ -51,6 +51,10 @@ interface Channel {
   direction: 'in' | 'out';
   /** Its hello, once received. */
   member: NetworkMember | null;
+  /** Closed for a reason only a new pairing or an update changes, so it isn't dialed again. */
+  final?: boolean;
+  /** When its hello arrived (outgoing): a channel that then stays up a heartbeat has proved itself. */
+  helloAt?: number;
 }
 
 /** What one member last told this machine. */
@@ -73,6 +77,23 @@ let wss: WebSocketServer | null = null;
 const HELLO_TIMEOUT_MS = 10_000;
 /** A ping this often; no pong by the next one and the channel is dead (sleep, a network change). */
 const HEARTBEAT_MS = 30_000;
+/** The longest wait before dialing a kept channel again, jitter included. */
+export const NETWORK_REDIAL_MAX_MS = 30_000;
+
+/**
+ * An outgoing channel kept open while this machine's `/ws` to the peer is (#4477).
+ * `closeFor` and `closeAll` drop it, which is how it follows `/ws` down.
+ */
+interface Kept {
+  host: string;
+  port: number;
+  tlsOptions: tls.ConnectionOptions;
+  /** The channel dialed for it, while open or opening. */
+  ch: Channel | null;
+  attempt: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+const kept = new Map<string, Kept>();
 
 // ---------------------------------------------------------------------------
 // Setup
@@ -219,7 +240,13 @@ function send(ch: Channel, message: NetworkMessage): void {
   try { ch.ws.send(JSON.stringify(message)); } catch { /* telemetry-exempt: a closing socket; its close handler cleans up */ }
 }
 
+/** Not a member, or a version only an update fixes: dialing again can't help until `/ws` opens again. */
+function isFinalClose(code: number, reason: string): boolean {
+  return code === NETWORK_CLOSE_VERSION || (code === NETWORK_CLOSE_NOT_MEMBERSHIP && reason === 'peer_not_paired');
+}
+
 function refuse(ch: Channel, code: number, reason: string, detail: string): void {
+  if (isFinalClose(code, reason)) ch.final = true;
   channels.delete(ch);
   appLog('core:annex', 'warn', 'Annex Network channel refused a message and closed', {
     meta: { fingerprint: ch.fingerprint, direction: ch.direction, reason: detail },
@@ -310,6 +337,7 @@ function handle(ch: Channel, data: RawData, isBinary: boolean): void {
       return;
     }
     ch.member = message.member;
+    if (ch.direction === 'out') answered(ch);
     views.set(ch.fingerprint, { member: message.member, members: [], removals: [], at: new Date().toISOString() });
   } else if (message.type === 'hello') {
     refuse(ch, NETWORK_CLOSE_NOT_MEMBERSHIP, 'membership_only', 'second hello');
@@ -342,10 +370,11 @@ function attach(ws: WebSocket, fingerprint: string, certFingerprint: string, dir
   }, HEARTBEAT_MS);
   heartbeat.unref?.();
   ws.on('message', (data, isBinary) => handle(ch, data, isBinary));
-  ws.on('close', () => {
+  ws.on('close', (code: number | undefined, reason: Buffer | undefined) => {
     clearTimeout(helloTimer);
     clearInterval(heartbeat);
     channels.delete(ch);
+    if (direction === 'out') outgoingClosed(ch, code ?? 0, reason?.toString() ?? '');
   });
   ws.on('error', (err) => {
     appLog('core:annex', 'debug', 'Annex Network channel error', { meta: { fingerprint, direction, error: err.message } });
@@ -391,22 +420,71 @@ export function handleNetworkUpgrade(req: IncomingMessage, socket: Duplex, head:
 // ---------------------------------------------------------------------------
 
 /**
- * Opens the channel to a paired peer at `host:port`, pinned to its certificate.
- * Does nothing if one is already open or opening to it.
+ * Opens the channel to a paired peer at `host:port`, pinned to its certificate,
+ * replacing any outgoing one. With `keep`, a channel that closes on its own is
+ * dialed again with backoff until `closeFor` or `closeAll` drops it (#4477).
  */
-export function connectTo(fingerprint: string, host: string, port: number, tlsOptions: tls.ConnectionOptions): void {
+export function connectTo(fingerprint: string, host: string, port: number, tlsOptions: tls.ConnectionOptions, options: { keep?: boolean } = {}): void {
   // The main connection just opened, so any older outgoing channel is from before: replace it.
   closeFor(fingerprint, 'out');
+  const ch = dial(fingerprint, host, port, tlsOptions);
+  if (ch && options.keep) kept.set(fingerprint, { host, port, tlsOptions, ch, attempt: 0, timer: null });
+}
+
+function dial(fingerprint: string, host: string, port: number, tlsOptions: tls.ConnectionOptions): Channel | null {
   const peer = annexPeers.getPeer(fingerprint);
-  if (!peer?.tlsCertificateFingerprint || annexPeers.peerNeedsPairing(peer) || !host || !port) return;
+  if (!peer?.tlsCertificateFingerprint || annexPeers.peerNeedsPairing(peer) || !host || !port) return null;
   const authority = net.isIPv6(host) ? `[${host}]` : host;
   const ws = new WebSocket(`wss://${authority}:${port}${NETWORK_CHANNEL_PATH}`, { ...tlsOptions, handshakeTimeout: 10_000, maxPayload: NETWORK_MESSAGE_MAX_BYTES });
   const ch = attach(ws, fingerprint, peer.tlsCertificateFingerprint, 'out');
   ws.on('open', () => sendHello(ch));
   ws.on('unexpected-response', (_req, res) => {
     appLog('core:annex', 'info', 'A paired computer did not open the Annex Network channel', { meta: { fingerprint, status: res.statusCode } });
+    // An answer about this device (401: not paired there) that dialing again can't change. A build
+    // without /network destroys the socket instead of answering, so that close is retried.
+    if (!res.statusCode || res.statusCode < 500) ch.final = true;
     try { ws.terminate(); } catch { /* telemetry-exempt: refused upgrade */ }
   });
+  return ch;
+}
+
+/**
+ * A kept channel's peer said hello. The server says it before reading anything
+ * of ours, so this alone proves little: the backoff starts again only if the
+ * channel then stays up a whole heartbeat.
+ */
+function answered(ch: Channel): void {
+  ch.helloAt = Date.now();
+}
+
+/** A kept channel closed by itself: dial again after a backoff, unless dialing can't help. */
+function outgoingClosed(ch: Channel, code: number, reason: string): void {
+  const entry = kept.get(ch.fingerprint);
+  if (!entry || entry.ch !== ch) return;
+  entry.ch = null;
+  if (ch.helloAt !== undefined && Date.now() - ch.helloAt >= HEARTBEAT_MS) entry.attempt = 0;
+  if (ch.final || isFinalClose(code, reason)) {
+    kept.delete(ch.fingerprint);
+    appLog('core:annex', 'info', 'Annex Network channel refused; waiting for the next connection to dial it', { meta: { fingerprint: ch.fingerprint, code } });
+    return;
+  }
+  const delay = Math.min(NETWORK_REDIAL_MAX_MS, Math.round(Math.min(1_000 * 2 ** entry.attempt, NETWORK_REDIAL_MAX_MS) * (0.5 + Math.random())));
+  entry.attempt = Math.min(entry.attempt + 1, 5);
+  entry.timer = setTimeout(() => {
+    entry.timer = null;
+    if (kept.get(ch.fingerprint) !== entry) return;
+    entry.ch = dial(ch.fingerprint, entry.host, entry.port, entry.tlsOptions);
+    if (!entry.ch) kept.delete(ch.fingerprint);
+  }, delay);
+  entry.timer.unref?.();
+}
+
+/** Stops keeping the outgoing channel to a device, and any dial it had waiting. */
+function forget(fingerprint: string): void {
+  const entry = kept.get(fingerprint);
+  if (!entry) return;
+  if (entry.timer) clearTimeout(entry.timer);
+  kept.delete(fingerprint);
 }
 
 /**
@@ -415,6 +493,7 @@ export function connectTo(fingerprint: string, host: string, port: number, tlsOp
  */
 export function closeFor(fingerprint: string, direction: 'in' | 'out' | 'both' = 'both'): void {
   if (!annexPeers.getPeer(fingerprint)) views.delete(fingerprint);
+  if (direction !== 'in') forget(fingerprint);
   for (const ch of [...channels]) {
     if (ch.fingerprint !== fingerprint || (direction !== 'both' && ch.direction !== direction)) continue;
     try { ch.ws.close(NETWORK_CLOSE_NOT_MEMBERSHIP, 'peer_not_paired'); } catch { /* telemetry-exempt: already closing */ }
@@ -431,6 +510,7 @@ export function closeFor(fingerprint: string, direction: 'in' | 'out' | 'both' =
  */
 export function closeAll(direction: 'in' | 'out' | 'both' = 'both'): void {
   for (const ch of [...channels]) closeFor(ch.fingerprint, direction);
+  if (direction !== 'in') for (const fingerprint of [...kept.keys()]) forget(fingerprint);
   if (direction !== 'out') {
     wss?.close();
     wss = null;

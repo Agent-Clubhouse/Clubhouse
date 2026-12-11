@@ -6403,7 +6403,7 @@ describe('annex-client', () => {
       const channelMod = await import('./annex-network-channel');
       annexClient.startClient();
       sockets[0].handlers.open();
-      expect(channelMod.connectTo).toHaveBeenCalledWith(FP, '10.0.0.4', 9443, expect.objectContaining({ pinned: true }));
+      expect(channelMod.connectTo).toHaveBeenCalledWith(FP, '10.0.0.4', 9443, expect.objectContaining({ pinned: true }), { keep: true });
       annexClient.disconnect(FP);
       expect(channelMod.closeFor).toHaveBeenCalledWith(FP, 'out');
       annexClient.stopClient();
