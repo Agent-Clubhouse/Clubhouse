@@ -88,7 +88,7 @@ vi.mock('../../../stores/themeStore', () => ({
   useThemeStore: (sel: (s: { themeId: string; theme: { id: string } }) => string) => sel({ themeId: fake.themeId, theme: { id: fake.themeId } }),
 }));
 
-import { MonacoEditor, disposeAllModels, isModelDirty, getModelContent } from './MonacoEditor';
+import { MonacoEditor, disposeAllModels, isModelDirty, getModelContent, updateSavedContent } from './MonacoEditor';
 
 const SAVE = KeyMod.CtrlCmd | KeyCode.KeyS;
 
@@ -177,6 +177,46 @@ describe('MonacoEditor remount', () => {
     expect(getModelContent('a.ts')).toBe('draft');
     expect(isModelDirty('a.ts')).toBe(true);
     expect(onDirtyChange).not.toHaveBeenLastCalledWith(false);
+  });
+
+  /** Switch away and back: the tab remounts with whatever is on disk by then. */
+  async function remount(unmount: () => void, value: string) {
+    unmount();
+    const created = fake.editors.length;
+    const utils = await renderEditor({ value });
+    await waitFor(() => expect(fake.editors.length).toBe(created + 1));
+    return utils;
+  }
+
+  it('keeps unsaved edits when the file changed on disk while the tab was away', async () => {
+    const first = await renderEditor();
+    act(() => lastEditor().type('draft'));
+
+    const { onDirtyChange } = await remount(first.unmount, 'from disk');
+    expect(getModelContent('a.ts')).toBe('draft');
+    expect(isModelDirty('a.ts')).toBe(true);
+    expect(onDirtyChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it('takes the disk content on a later switch once the edits are undone', async () => {
+    const first = await renderEditor();
+    act(() => lastEditor().type('draft'));
+    const second = await remount(first.unmount, 'from disk');
+
+    act(() => lastEditor().type('original'));
+    await remount(second.unmount, 'from disk');
+    expect(getModelContent('a.ts')).toBe('from disk');
+    expect(isModelDirty('a.ts')).toBe(false);
+  });
+
+  it('takes the disk content for an untouched tab whose baseline a disk change moved', async () => {
+    const first = await renderEditor();
+    // The file watcher moves the baseline of a background tab as the file changes.
+    updateSavedContent('a.ts', 'from disk');
+
+    await remount(first.unmount, 'from disk');
+    expect(getModelContent('a.ts')).toBe('from disk');
+    expect(isModelDirty('a.ts')).toBe(false);
   });
 
   it('still applies an external value change', async () => {
