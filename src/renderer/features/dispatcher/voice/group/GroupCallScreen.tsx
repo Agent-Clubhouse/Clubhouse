@@ -38,6 +38,7 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
   const notices = useGroupCallStore((s) => s.notices);
   const streams = useGroupCallStore((s) => s.streams);
   const dropped = useGroupCallStore((s) => s.dropped);
+  const adding = useGroupCallStore((s) => s.add.step === 'confirm' && (s.add.busy || !!s.add.sent || !!s.add.cancelling));
   const muted = useVoiceCallStore((s) => s.call.muted);
   const micLive = useVoiceCallStore((s) => s.call.micLive);
   const agentId = useDispatcherAgentId();
@@ -47,11 +48,13 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
   const room = snapshot.participants.filter(present).length < GROUP_CALL_MAX_PARTICIPANTS;
   const onAdd = addOn && room ? () => { void groupCall.toggleAdd(); } : undefined;
   // One Dispatcher left (#5648): the normal call screen, with its one timer and Add, until another joins.
+  // Not while an add is in flight, while main still lists a leg backed out of here (it is still being ended),
+  // or while a joined/left notice shows (it expires on its own): the group screen says why first.
   // Only while it is live: a paused or connecting one keeps the group screen, so Hang up is never shown as Cancel.
-  const left = snapshot.participants.filter((p) => present(p) && !dropped.includes(p.id));
-  const live = (p: (typeof left)[number]) => p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking' || p.status === 'muted';
-  if (snapshot.state === 'active' && left.length === 1 && live(left[0])) {
-    const only = left[0];
+  const onCall = snapshot.participants.filter(present);
+  const live = (p: (typeof onCall)[number]) => p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking' || p.status === 'muted';
+  if (snapshot.state === 'active' && onCall.length === 1 && live(onCall[0]) && !adding && notices.length === 0) {
+    const only = onCall[0];
     const transcript: TranscriptLine[] = snapshot.transcript.slice(-TRANSCRIPT_MAX_LINES)
       .map((line) => ({ id: line.id, speaker: line.participantId === null ? 'person' : 'voice', text: line.text }));
     return (

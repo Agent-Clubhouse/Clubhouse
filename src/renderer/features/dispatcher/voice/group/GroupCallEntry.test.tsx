@@ -290,6 +290,10 @@ describe('in the group call', () => {
     await upgrade();
     expect(screen.getAllByTestId('voice-call-timer')).toHaveLength(1);
     push(snapshot(2, 'ended'));
+    // First the group screen says who left and why; the notice goes on its own after a while.
+    expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
+    expect(screen.getByTestId('group-call-notices')).toHaveTextContent('Nova left');
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
     expect(group()).toBeNull();
     expect(screen.queryByTestId('group-call-participant')).toBeNull();
     expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('aria-label', 'Voice call with Atlas');
@@ -306,6 +310,7 @@ describe('in the group call', () => {
   it('the one Dispatcher left says when the call\'s status stops updating', async () => {
     await upgrade();
     push(snapshot(2, 'ended'));
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
     expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
     expect(screen.queryByTestId('voice-call-live-alert')).toBeNull();
     act(() => { useGroupCallStore.setState({ stale: true }); });
@@ -316,6 +321,8 @@ describe('in the group call', () => {
     await upgrade();
     const two = snapshot(2, 'ended');
     push({ ...two, participants: [{ ...two.participants[0], status: 'paused', hearsMic: false }, two.participants[1]] });
+    // Even once "Nova left" has gone, a paused lone Dispatcher keeps the group screen.
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
     expect(group()).toBeInTheDocument();
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
@@ -472,8 +479,10 @@ describe('empty, refused and failed', () => {
     expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: /Answer next|Mute Nova|Remove Nova/ })).toBeNull();
     expect(add()).toBeNull();
+    // #5648: once main has ended it, one Dispatcher is left: the normal call screen, with no notice about Nova.
     push(snapshot(3, 'ended'));
-    expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
+    expect(group()).toBeNull();
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
     expect(screen.queryByText(/Nova (joined|left|couldn)/)).toBeNull();
     expect(add()).toBeInTheDocument();
   });
