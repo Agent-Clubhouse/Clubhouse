@@ -395,68 +395,26 @@ describe('DispatcherView', () => {
   });
 });
 
-describe('DispatcherView on a follower (#3352)', () => {
-  const LEAD = {
-    available: true, role: 'follower' as const, following: true, tookBack: false,
-    lead: { machine: 'laptop', name: 'Laptop', self: false, online: true },
-    choices: [], confirmedBy: [], waitingOn: [], clearedFor: null, changedByName: null, changedAt: '2026-11-13T10:00:00.000Z',
-    leadLastSeen: null, outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null }, localNews: { count: 0, needsUser: false },
-  };
+describe('DispatcherView with Lead retired (#5646)', () => {
   afterEach(async () => {
     cleanup();
-    const { _resetLeadStoreForTesting } = await import('./leadStore');
-    _resetLeadStoreForTesting();
     const { useAnnexClientStore } = await import('../../stores/annexClientStore');
     useAnnexClientStore.setState({ satellites: [] });
   });
 
-  it('switches an already selected remote chat to the follower view when it becomes the lead', async () => {
-    const { useLeadStore } = await import('./leadStore');
+  it('shows this computer’s own chat with no pick, and another computer’s chat only when picked', async () => {
     const { useAnnexClientStore } = await import('../../stores/annexClientStore');
-    const remote = dispatcher({ id: 'remote||sat-laptop||lead-chat', projectId: 'remote||sat-laptop||__dispatcher__', name: 'Rosie', status: 'running' });
+    const remote = dispatcher({ id: 'remote||sat-laptop||other-chat', projectId: 'remote||sat-laptop||__dispatcher__', name: 'Rosie', status: 'running' });
     await act(async () => { useRemoteProjectStore.setState({ remoteAgents: { [remote.id]: remote } }); });
-    await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 'sat-laptop', alias: 'Laptop', fingerprint: 'LAPTOP', state: 'connected', snapshot: { dispatcher: { agent: { ...remote, id: 'lead-chat', projectId: DISPATCHER_PROJECT_ID } } } }] } as never); });
+    await act(async () => { useAnnexClientStore.setState({ satellites: [{ id: 'sat-laptop', alias: 'Laptop', fingerprint: 'LAPTOP', state: 'connected', snapshot: { dispatcher: { agent: { ...remote, id: 'other-chat', projectId: DISPATCHER_PROJECT_ID } } } }] } as never); });
     await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
-    useRemoteDispatcherSelection.getState().select('laptop');
-    await act(async () => { useLeadStore.setState({ state: { ...LEAD, following: false } }); });
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
     await renderSettled(<DispatcherView />);
-    expect(screen.getByTestId('runtime-pane')).toHaveTextContent(remote.id);
-    act(() => useLeadStore.setState({ state: LEAD }));
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Rosie on Laptop');
-    expect(screen.getByTestId('follower-take-back')).toBeInTheDocument();
-    expect(screen.getByTestId('follower-earlier-toggle')).toBeInTheDocument();
-    act(() => useAnnexClientStore.setState((state) => ({ satellites: state.satellites.map((sat) => ({ ...sat, state: 'disconnected' as const, snapshot: null })) })));
-    expect(screen.getByTestId('follower-offline-input')).toBeInTheDocument();
-    getLead.mockRestore();
-  });
-
-  it('shows the lead’s chat while following, and this computer’s own again after Take back', async () => {
-    const { useLeadStore } = await import('./leadStore');
-    const { useAnnexClientStore } = await import('../../stores/annexClientStore');
-    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
-    await act(async () => { useAnnexClientStore.setState({ satellites: [{
-      id: 'sat-laptop', alias: 'Laptop', icon: 'computer', color: 'indigo', fingerprint: 'LAPTOP', state: 'connected', host: 'h', mainPort: 1, pairingPort: 2, lastError: null,
-      // Taken while it slept: no executionMode, which a Dispatcher's chat still runs in.
-      snapshot: { dispatcher: { agent: { id: 'lead-chat', projectId: DISPATCHER_PROJECT_ID, name: 'Rosie', kind: 'durable', status: 'running', executionMode: null } } },
-    }] } as never); });
-    await act(async () => { useLeadStore.setState({ state: LEAD }); });
-    // The first reader subscribes; main answers with whatever the test has set.
-    const getLead = window.clubhouse.dispatcher.getLead;
-    window.clubhouse.dispatcher.getLead = async () => useLeadStore.getState().state!;
-    await renderSettled(<DispatcherView />);
-    await act(async () => {});
-    expect(screen.getByTestId('follower-heading').textContent).toBe('Following Rosie on Laptop');
-    expect(screen.getByTestId('runtime-pane').textContent).toBe('remote||sat-laptop||lead-chat');
-    act(() => useRemoteDispatcherSelection.getState().select(null, true));
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('earlier chat');
-    expect(screen.queryByTestId('runtime-pane')).toBeNull();
-    act(() => useRemoteDispatcherSelection.getState().select(null));
-    expect(screen.getByTestId('runtime-pane').textContent).toBe('remote||sat-laptop||lead-chat');
-    act(() => useLeadStore.setState({ state: { ...LEAD, following: false, tookBack: true } }));
-    expect(screen.queryByTestId('follower-dispatcher-view')).toBeNull();
     expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
-    window.clubhouse.dispatcher.getLead = getLead;
+    act(() => useRemoteDispatcherSelection.getState().select('laptop'));
+    expect(screen.getByTestId('runtime-pane')).toHaveTextContent(remote.id);
+    expect(screen.queryByTestId('follower-dispatcher-view')).toBeNull();
+    act(() => useRemoteDispatcherSelection.getState().select(null));
+    expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
   });
 });
 

@@ -309,8 +309,8 @@ editor it renders (`HelperAutoRules`) keeps its existing specialized row.
 
 ### Dispatcher (`app.dispatcher`)
 
-This review lists every component in `DispatcherSettingsView.tsx`,
-`DispatcherConnectedAgents.tsx` and `DispatcherLeadSection.tsx`. A review can
+This review lists every component in `DispatcherSettingsView.tsx` and
+`DispatcherConnectedAgents.tsx`. A review can
 now name such sections in `renders`, and the ratchet checks their components
 and labels as it does the page's own. `OtherMachinesList`, a read-only
 presence list, is not part of it.
@@ -369,10 +369,6 @@ presence list, is not part of it.
 - Connected agents is each agent's `connectToDispatcher`, the same switch as
   its Dispatcher card. MCP and the Dispatcher can't change an existing
   connection.
-- Lead is saved in `dispatcher-lead.json` and shared with the other computers
-  in the Annex Network over the existing connection exchange. Only Settings
-  sets it; no tool or grant reaches it. Follow again and Dismiss act on the
-  took-back state and its notice.
 - New CLI offers the existing restart confirm. The usage rows are read-only.
   Forget everything asks first and keeps agents, connections, Actions and the
   chat. As in Settings, a phone can also use it while the Dispatcher is off,
@@ -380,7 +376,7 @@ presence list, is not part of it.
 
 `dispatcher-settings.ts`, `mobile-dispatcher-settings.ts`,
 `dispatcher-forget.ts`, `dispatcher-handlers.ts`,
-`dispatcher-federation-lead.ts`, `agent-provider-control.ts` and
+`agent-provider-control.ts` and
 `orchestration-policy.ts` are pinned. This review
 adds no new capability.
 

@@ -80,7 +80,7 @@ GroupParticipantView { id; hostId; label; providerLabel; voiceLabel; status; que
   hearsMic: boolean }           // DELTA 2 (§11): send the person's mic to this leg
 
 // NEW: joined / left notices, newest last, at most 10.
-GroupCallNotice { id: string; kind: 'joined' | 'left'; participantId: string; label: string; at: number /* epoch ms */ }
+GroupCallNotice { id: string; kind: 'joined' | 'left' /* | 'handoff', §19 */; participantId: string; label: string; at: number /* epoch ms */ }
 
 GroupCallSnapshot {
   callId;                       // after an upgrade: the 1:1 call's id (same call id)
@@ -698,6 +698,20 @@ voiceGroup.add(consentId, offer, relayToken?)
   The count is taken before each send, so two replies finishing together
   can't both use the last one. The person's next non-blank words start it
   again.
+- **The floor.** Once a reply has been relayed and the floor is free, the
+  participant it was sent to is next (`addressedId`), as a new exchange.
+  What it says in answer is heard like any other turn, and is relayed back
+  in turn while the budget lasts. So the two can go back and forth for at
+  most four relayed turns after the person's last words. After that,
+  neither is handed the floor, and words from one that isn't next are not
+  heard, as before.
+  - The person always comes first. A pick or a name not yet answered, or
+    "Keep asking" for the other participant, keeps the floor where the
+    person put it; the relay is still sent.
+  - Speaking, Interrupt and mute work as for any turn.
+  - If the receiver says nothing, replies waiting in line go after the
+    usual wait.
+  - No wire change: clients see it through `addressedId` and `audibleId`.
 - **The route.** For a paired computer's leg:
 
   ```ts
@@ -739,3 +753,60 @@ voiceGroup.add(consentId, offer, relayToken?)
   on either host. Only a refusal's status or a failure's kind is logged.
 
 - Design: docs/voice-group-turn-taking.md, Phase 3 and Q4.
+
+## 19. Delta 10: who answers next, and hand-off notices (#5640 phone step 1)
+
+Additive; `GROUP_CALL_CONTRACT_VERSION` stays 1. Both are view only: they
+change nothing about the floor (§15) and need nothing from a phone.
+
+```ts
+GroupCallSnapshot.nextId?: string   // a participant (leg) id, like audibleId / addressedId / pinnedId
+GroupCallNotice.kind: 'joined' | 'left' | 'handoff'
+GroupCallNotice.from?: string       // 'handoff' only: whose turn ended
+GroupCallNotice.to?: string         // 'handoff' only: who has the floor now (= participantId)
+```
+
+- **`nextId`** is the floor's planned next speaker: present only while a
+  hand-off is pending (§15), that is, the person picked someone else while a
+  participant is speaking, and the floor passes to them when that turn ends.
+  It equals `addressedId` then, and differs from `audibleId`. It is absent
+  when no hand-off is planned: no one speaking, the pick was the one
+  speaking, the hand-off completed or was taken back (the person spoke,
+  Interrupt, the speaker picked back, the picked one muted or gone), and in
+  every ended snapshot. A client can show "Answers next" on that chip.
+- **A `handoff` notice** is added when a planned hand-off completes: the
+  speaker's turn drained, or was cut when the grace ran out, and the floor
+  passed to the picked participant ("Atlas hands over to Nova"). It is added
+  once. A hand-off taken back adds none. `participantId` and `label` are
+  `to`'s, so a client that reads every notice by those two fields still
+  finds a real participant. Notices carry no free text; a client builds its
+  words from the labels.
+- Notices still share `GROUP_CALL_NOTICES_MAX` (10), newest last.
+- An older phone ignores `nextId`, and it should skip a notice kind it
+  doesn't know. The desktop renderer doesn't show `handoff` notices: its
+  chips already say who is speaking and who answers next.
+- Not added: `answeringId` and `turnMode` (design D2's proposal) stay unbuilt.
+- Design: docs/voice-group-turn-taking.md, D2 (snapshot additions) and the
+  phone build steps.
+
+## 20. Delta 11: the person's goodbye ends the call (#5654)
+
+No shape change. Group legs still have no spoken hang-up of their own (§4).
+At the primary, the coordinator ends the call when the person says goodbye.
+
+- **What counts.** The person's current words must be a clear hang-up under
+  the 1:1 rule (`isHangUp` in `voice-end-call.ts`), for example "Okay,
+  thanks, bye". These words are the scribe's, after D3's echo check. A
+  Dispatcher's words, a relayed reply and catch-up text never count. Words
+  that follow and aren't a goodbye ("bye… actually, wait") cancel it, and so
+  does Interrupt (the person took the floor back). A speech start with no
+  words keeps it.
+- **When it ends.** The call ends once a reply that opened since the
+  person's goodbye has played (its playback drained). Otherwise it ends
+  `GROUP_GOODBYE_CAP_MS` (6 s) after the person's last words. Either way it
+  is `endAll('stopped')`, the same as the red button, so every leg ends,
+  including a paired computer's.
+- **Not in v1.** The 1:1 "hang up anyway?" question for a request still
+  waiting is not asked here. A delegation still being screened (ruling 6)
+  when the call ends is declined with the call, without a question. Approval
+  cards stay where they are; ending the call answers none of them.

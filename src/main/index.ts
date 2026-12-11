@@ -64,6 +64,7 @@ import { getGlobalPluginDataDir } from './services/plugin-storage';
 import { cleanupRetiredPluginData } from './services/retired-plugin-cleanup';
 import { cleanupRemovedBlueprintData } from './services/removed-blueprints-cleanup';
 import { removeSavedChatCliDenylist } from './services/retired-chat-cli-denylist';
+import { archiveSavedDispatcherLead } from './services/retired-dispatcher-lead';
 import * as projectStore from './services/project-store';
 import { initTelemetry, recordAppSession, flushBeforeExit, tel, ATTR } from './telemetry';
 import { installCrashTelemetry } from './telemetry/crash-handlers';
@@ -628,6 +629,8 @@ app.on('ready', async () => {
 
   // The remote chat CLI kill switch is gone (#3515): drop the list older builds saved.
   void removeSavedChatCliDenylist(app.getPath('userData'));
+  // Lead is retired (#5646): move the Lead record and outbox older builds saved into retired-recovery/.
+  void archiveSavedDispatcherLead(app.getPath('userData'));
 
   // Start stale session sweeps (safety net for leaked sessions)
   // Logs main-process stalls of a second or more with what was running (#3230).

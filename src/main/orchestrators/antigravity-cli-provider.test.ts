@@ -7,16 +7,23 @@ vi.mock('../util/process-launch', () => ({
   resolveProcessLaunch: vi.fn((binary: string, args: string[]) => ({ binary, args })),
 }));
 
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({ PATH: '/usr/bin' })),
-  invalidateShellEnvironmentCache: vi.fn(),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({ PATH: '/usr/bin' })),
+    invalidateShellEnvironmentCache: vi.fn(),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 vi.mock('./shared', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./shared')>();
+  const findBinaryInPath = vi.fn((..._args: Parameters<typeof actual.findBinaryInPath>): string => '/home/user/.local/bin/agy');
   return {
     ...actual,
-    findBinaryInPath: vi.fn(() => '/home/user/.local/bin/agy'),
+    findBinaryInPath,
+    // #5511: the availability check's lookup answers as the sync one is mocked to.
+    findBinaryInPathAsync: vi.fn(async (...args: Parameters<typeof actual.findBinaryInPath>) => findBinaryInPath(...args)),
     homePath: vi.fn((...segments: string[]) => `/home/user/${segments.join('/')}`),
     testBinaryOverride: vi.fn(() => undefined),
   };

@@ -13,7 +13,6 @@ import path from 'path';
 import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
-import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
 import * as annexPeers from './annex-peers';
 import * as permissionQueue from './annex-permission-queue';
@@ -1590,211 +1589,60 @@ describe('annex-server', () => {
     });
   });
 
-  describe('remote dispatcher lead and follower parity routes (#4663)', () => {
-    it('serves get-lead, set-lead, take-back, follow-again and queue-for-lead with role checks, validation, secret redaction and mid-request revocation', async () => {
-      const leadMod = await import('./dispatcher-federation-lead');
-      const outboxMod = await import('./dispatcher-lead-outbox');
-      const newsMod = await import('./dispatcher-follower-news');
+  describe('retired Lead parity routes (#5646)', () => {
+    it('keeps get-lead, set-lead, take-back, follow-again and queue-for-lead behind the same checks, answering as a computer with no lead', async () => {
+      const { port } = await startAndPair();
+      const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+        ['GET', '/api/v1/dispatcher/lead', undefined],
+        ['POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' }],
+        ['POST', '/api/v1/dispatcher/lead/take-back', {}],
+        ['POST', '/api/v1/dispatcher/lead/follow-again', {}],
+        ['POST', '/api/v1/dispatcher/lead/outbox', { text: 'Please check builds' }],
+      ];
 
-      const followingState = {
-        available: true,
-        canChoose: true,
-        role: 'follower' as const,
-        lead: { machine: 'fp-lead', name: 'Studio', self: false, online: false, dispatcherOn: true },
-        choices: [
-          { machine: 'fp-self', name: 'Laptop', self: true, online: true, dispatcherOn: true },
-          { machine: 'fp-lead', name: 'Studio', self: false, online: false, dispatcherOn: true },
-        ],
-        confirmedBy: ['Studio'],
-        waitingOn: [],
-        clearedFor: null,
-        changedByName: 'Laptop',
-        changedAt: '2026-12-06T00:00:00.000Z',
-        following: true,
-        tookBack: false,
-        leadLastSeen: '2026-12-06T00:00:00.000Z',
-        outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null },
-        localNews: { count: 0, needsUser: false },
-      };
-
-      let currentLead = { ...followingState };
-      const getLeadSpy = vi.spyOn(leadMod, 'getLeadState').mockImplementation(() => currentLead);
-      const outboxStateSpy = vi.spyOn(outboxMod, 'leadOutboxState').mockReturnValue({
-        waiting: 1,
-        oldestAt: '2026-12-06T00:00:00.000Z',
-        expired: 0,
-        failed: null,
-        held: [{ id: 'h1', machine: 'fp-old', text: 'Held sk-secret1234567890123456', queuedAt: '2026-12-06T00:00:00.000Z' }],
-      });
-      const newsSpy = vi.spyOn(newsMod, 'localNewsState').mockReturnValue({ count: 1, needsUser: true });
-      const chooseSpy = vi.spyOn(leadMod, 'chooseLead').mockResolvedValue({
-        v: 1, lead: 'fp-lead', rev: 2, changedAt: '2026-12-06T00:00:00.000Z', by: 'fp-self',
-      });
-      const takeBackSpy = vi.spyOn(leadMod, 'takeBackFromLead').mockImplementation(async () => {
-        currentLead = { ...currentLead, following: false, tookBack: true };
-      });
-      const followAgainSpy = vi.spyOn(leadMod, 'followLeadAgain').mockImplementation(async () => {
-        currentLead = { ...currentLead, following: true, tookBack: false };
-      });
-      const queueSpy = vi.spyOn(outboxMod, 'queueForLead').mockResolvedValue({ id: 'msg-1' });
-
-      try {
-        const { port } = await startAndPair();
-        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
-          ['GET', '/api/v1/dispatcher/lead', undefined],
-          ['POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' }],
-          ['POST', '/api/v1/dispatcher/lead/take-back', {}],
-          ['POST', '/api/v1/dispatcher/lead/follow-again', {}],
-          ['POST', '/api/v1/dispatcher/lead/outbox', { text: 'Please check builds' }],
-        ];
-
-        // Unpaired -> 401 on all 5 routes
-        for (const [method, route, body] of routes) {
-          asUnpaired();
-          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
-        }
-
-        // Satellite / non-controller -> 403 on all 5 routes
-        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
-        for (const [method, route, body] of routes) {
-          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
-        }
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-
-        // Validation errors -> 400 / 413
-        expect((await request(port, 'GET', '/api/v1/dispatcher/lead?extra=1')).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: '' })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'a@b' })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: null, extra: 1 })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', { extra: 1 })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', { extra: 1 })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 123 })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'a'.repeat(64_001) })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'x'.repeat(400_000) })).status).toBe(413);
-
-        // 1. Get lead: includes outbox & localNews and redacts secrets in held text
-        const getRes = await request(port, 'GET', '/api/v1/dispatcher/lead');
-        expect(getRes.status).toBe(200);
-        expect(getRes.body).not.toContain('sk-secret1234567890123456');
-        expect(JSON.parse(getRes.body)).toMatchObject({
-          lead: expect.objectContaining({ role: 'follower', following: true, localNews: { count: 1, needsUser: true } }),
-        });
-
-        // 2. Set lead (machine or null)
-        const setRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' });
-        expect(setRes.status).toBe(200);
-        expect(chooseSpy).toHaveBeenCalledWith('fp-lead');
-        const clearRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: null });
-        expect(clearRes.status).toBe(200);
-        expect(chooseSpy).toHaveBeenCalledWith(null);
-
-        // 3. Take back
-        const takeRes = await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', {});
-        expect(takeRes.status).toBe(200);
-        expect(takeBackSpy).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(takeRes.body)).toMatchObject({ lead: { following: false, tookBack: true } });
-
-        // Queue while not following -> 409 not_following_lead
-        const notFollowingRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'hello' });
-        expect(notFollowingRes.status).toBe(409);
-        expect(queueSpy).not.toHaveBeenCalled();
-
-        // 4. Follow again
-        const followRes = await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', {});
-        expect(followRes.status).toBe(200);
-        expect(followAgainSpy).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(followRes.body)).toMatchObject({ lead: { following: true, tookBack: false } });
-
-        // 5. Queue for lead (including 64,000 CJK chars ~192 KiB UTF-8, matching local IPC cap)
-        const queueRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'Please check builds' });
-        expect(queueRes.status).toBe(200);
-        expect(queueSpy).toHaveBeenCalledWith('fp-lead', 'Please check builds');
-        expect(JSON.parse(queueRes.body)).toEqual({ id: 'msg-1' });
-
-        const cjkText = '漢'.repeat(64_000);
-        const cjkRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: cjkText });
-        expect(cjkRes.status).toBe(200);
-        expect(queueSpy).toHaveBeenCalledWith('fp-lead', cjkText);
-
-        // 6x JSON-escaped control chars (~384 KiB JSON) also admitted cleanly
-        const escapedText = '\u0001'.repeat(64_000);
-        const escapedRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: escapedText });
-        expect(escapedRes.status).toBe(200);
-        expect(queueSpy).toHaveBeenCalledWith('fp-lead', escapedText);
-
-        // 6. Mid-request revocation after set-lead, take-back and follow-again commits -> 409 committed
-        chooseSpy.mockImplementationOnce(async () => {
-          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-          return { v: 1, lead: 'fp-lead', rev: 3, changedAt: '2026-12-06T00:00:00.000Z', by: 'fp-self' };
-        });
-        const revokedSet = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' });
-        expect(revokedSet.status).toBe(409);
-        expect(JSON.parse(revokedSet.body)).toEqual({
-          error: 'dispatcher_parity_committed_connection_changed',
-          committed: true,
-        });
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-
-        takeBackSpy.mockImplementationOnce(async () => {
-          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-        });
-        const revokedTakeBack = await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', {});
-        expect(revokedTakeBack.status).toBe(409);
-        expect(JSON.parse(revokedTakeBack.body)).toEqual({
-          error: 'dispatcher_parity_committed_connection_changed',
-          committed: true,
-        });
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-
-        followAgainSpy.mockImplementationOnce(async () => {
-          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-        });
-        const revokedFollowAgain = await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', {});
-        expect(revokedFollowAgain.status).toBe(409);
-        expect(JSON.parse(revokedFollowAgain.body)).toEqual({
-          error: 'dispatcher_parity_committed_connection_changed',
-          committed: true,
-        });
-        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-
-        // 7. Real chooseLead non-member refusal maps through to 409 lead_choice_refused and writes nothing
-        chooseSpy.mockRestore();
-        const recordBefore = leadMod.leadRecord();
-        vi.mocked(annexIdentity.getIdentity).mockReturnValue({
-          publicKey: 'fixture',
-          privateKey: 'fixture',
-          fingerprint: '11:22:33:44:55:66',
-          createdAt: '2026-01-01',
-        });
-        vi.mocked(annexPeers.listPeers).mockReturnValue([
-          TEST_CONTROLLER as never,
-          {
-            fingerprint: 'aa:bb:cc:dd:ee:ff',
-            alias: 'Studio',
-            role: 'member',
-            kind: 'desktop',
-            tlsCertificateFingerprint: 'aa:bb:cc:dd:ee:ff',
-            tlsCertificatePem: '-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----',
-            pairedAt: '2026-01-01T00:00:00.000Z',
-            lastSeen: '2026-01-01T00:00:00.000Z',
-          } as never,
-        ]);
-        const nonMemberRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'not-in-network-fp' });
-        expect(nonMemberRes.status).toBe(409);
-        expect(JSON.parse(nonMemberRes.body)).toEqual({
-          error: 'lead_choice_refused',
-          message: 'That computer isn’t in this Annex Network.',
-        });
-        expect(leadMod.leadRecord()).toEqual(recordBefore);
-      } finally {
-        getLeadSpy.mockRestore();
-        outboxStateSpy.mockRestore();
-        newsSpy.mockRestore();
-        chooseSpy.mockRestore();
-        takeBackSpy.mockRestore();
-        followAgainSpy.mockRestore();
-        queueSpy.mockRestore();
+      // Unpaired -> 401 on all 5 routes
+      for (const [method, route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
       }
+
+      // Satellite / non-controller -> 403 on all 5 routes
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of routes) {
+        expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Validation errors -> 400 / 413
+      expect((await request(port, 'GET', '/api/v1/dispatcher/lead?extra=1')).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: '' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'a@b' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: null, extra: 1 })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', { extra: 1 })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', { extra: 1 })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 123 })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'a'.repeat(64_001) })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'x'.repeat(400_000) })).status).toBe(413);
+
+      const peer = { role: 'peer', lead: null, following: false, tookBack: false, available: false, canChoose: false };
+      const getRes = await request(port, 'GET', '/api/v1/dispatcher/lead');
+      expect(getRes.status).toBe(200);
+      expect(JSON.parse(getRes.body)).toMatchObject({ lead: peer });
+      const clearRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: null });
+      expect(clearRes.status).toBe(200);
+      expect(JSON.parse(clearRes.body)).toMatchObject({ lead: peer });
+      const setRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'fp-lead' });
+      expect(setRes.status).toBe(409);
+      expect(JSON.parse(setRes.body)).toMatchObject({ error: 'lead_choice_refused' });
+      const takeRes = await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', {});
+      expect(takeRes.status).toBe(409);
+      expect(JSON.parse(takeRes.body)).toMatchObject({ error: 'not_following_lead' });
+      const followRes = await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', {});
+      expect(followRes.status).toBe(200);
+      expect(JSON.parse(followRes.body)).toMatchObject({ lead: peer });
+      const queueRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: '漢'.repeat(64_000) });
+      expect(queueRes.status).toBe(409);
+      expect(JSON.parse(queueRes.body)).toMatchObject({ error: 'not_following_lead' });
     });
   });
 

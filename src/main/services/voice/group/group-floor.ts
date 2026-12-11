@@ -75,6 +75,8 @@ export class GroupFloor {
   private awaiting = false;
   /** When the person picked someone else while the floor holder was speaking: its turn ends, then the floor passes (#5647). */
   private handOffAt: number | null = null;
+  /** A hand-off that just completed (the speaker's turn ended and the floor passed on), until the caller takes it. */
+  private handedOff: { from: string; to: string } | null = null;
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -88,6 +90,19 @@ export class GroupFloor {
   get handOffPending(): boolean { return this.handOffAt !== null; }
   /** When a pending hand-off's grace runs out (epoch ms), or null with none. The caller arms its timer for this. */
   get handOffDeadline(): number | null { return this.handOffAt === null ? null : this.handOffAt + GROUP_FLOOR_HANDOFF_GRACE_MS; }
+  /**
+   * The planned next speaker (#5640): who the floor passes to once the current
+   * turn ends, while a hand-off is pending. Null with none.
+   */
+  get plannedNext(): string | null {
+    return this.handOffAt !== null && this.addressedId !== null && this.addressedId !== this.audibleId ? this.addressedId : null;
+  }
+  /** The hand-off completed since the last call, once: the speaker's turn ended (drained or cut at the grace) and the floor passed. */
+  takeHandOff(): { from: string; to: string } | null {
+    const done = this.handedOff;
+    this.handedOff = null;
+    return done;
+  }
   isMuted(id: string): boolean { return this.muted.has(id); }
   isWaiting(id: string): boolean { return this.waiting.includes(id); }
   /** Live participants in call order. */
@@ -137,6 +152,7 @@ export class GroupFloor {
   /** The participant's voice finished (its playback drained). The next in line gets the floor, if the exchange has room. */
   drained(id: string): FloorEffects {
     if (this.audibleId !== id) return {};
+    this.noteHandOff();
     this.free();
     return this.next();
   }
@@ -231,6 +247,30 @@ export class GroupFloor {
   }
 
   /**
+   * Phase 3 (#5640): another participant's finished reply was relayed to
+   * this one, so it may answer that, as a new exchange. The relay budget
+   * (GROUP_CALL_RELAY_BUDGET) bounds how many of these follow one another;
+   * the floor's own exchange limit doesn't. Only once the floor is free, and
+   * never over the person: a pick or a name not yet answered, or "Keep
+   * asking" for another participant, stands.
+   */
+  relayTo(id: string): FloorEffects {
+    if (!this.members.includes(id) || this.muted.has(id) || this.audibleId !== null) return {};
+    if (this.pinnedId !== null && this.pinnedId !== id) return {};
+    if ((this.picked || this.named) && this.addressedId !== id) return {};
+    this.addressedId = id;
+    this.picked = false;
+    this.named = false;
+    this.turns = 0;
+    this.firstTurnAt = null;
+    this.awaiting = true;
+    if (!this.waiting.includes(id)) return {};
+    this.dropWaiting(id);
+    this.take(id);
+    return { grant: id };
+  }
+
+  /**
    * Back to auto (Q7): who answers follows names and topics again. Whoever is
    * next now stays next for this exchange; nothing is cut, and a hand-off an
    * earlier pick left waiting is dropped, so the speaker finishes its turn.
@@ -279,6 +319,7 @@ export class GroupFloor {
     if (this.audibleId === id) {
       // Picked over (#5647): the turn finishes, up to the ceiling.
       if (this.handOffExpiredNow()) {
+        this.noteHandOff();
         this.free();
         return false;
       }
@@ -303,6 +344,7 @@ export class GroupFloor {
   handOffExpired(): string | null {
     if (!this.handOffExpiredNow()) return null;
     const id = this.audibleId;
+    this.noteHandOff();
     this.free();
     return id;
   }
@@ -331,6 +373,12 @@ export class GroupFloor {
   /** A hand-off ends once who is next is the one speaking (picked back, or the picked one muted or gone). */
   private settleHandOff(): void {
     if (this.handOffAt !== null && (this.audibleId === null || this.addressedId === this.audibleId)) this.handOffAt = null;
+  }
+
+  /** The speaker's turn ends with a hand-off pending: it completes, from the speaker to who is next. */
+  private noteHandOff(): void {
+    const to = this.plannedNext;
+    if (to !== null && this.audibleId !== null) this.handedOff = { from: this.audibleId, to };
   }
 
   /** Nobody holds the floor; a pending hand-off is over. */

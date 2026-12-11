@@ -84,11 +84,9 @@ Work waiting for an offline computer is kept and retried when it returns. Queued
 An incoming request without a final report expires after seven days. When the controller link is available, it is marked failed and the origin is told that it expired without a final report. This includes requests waiting for a person or whose input was not confirmed. Expired work does not block new requests. If a delivered outgoing request still has no final report after one additional day, its origin shows a local failure notice. A later final report from the receiver can replace that local inference once. None of these failures marks the parent task complete.
 
 
-By default each computer keeps its own chat. In **Settings > Dispatcher**, **Lead** lets you choose one computer's Dispatcher for the whole network, or **None** to keep them as peers. Only you can change this choice. A follower shows **Following <name> on <machine>** and the lead's live conversation. Typing there talks to the lead. **This computer's earlier chat** keeps the local conversation readable; the histories are never merged. The local Dispatcher still handles work on that computer, and its news reaches the lead. A phone paired with a follower follows the same lead conversation.
+Each computer runs its own Dispatcher and keeps its own chat. The other computers' Dispatchers show in the sidebar; select one to see its chat.
 
-When the lead is offline, followers keep showing the loaded conversation and its last-seen status. What you send waits for up to a day, with **Send later**, and is sent when it returns. Nothing elects a replacement. **Take back** restores this computer's local chat; other followers keep their lead. To follow it again, use the follow button under **Lead** in **Settings > Dispatcher**, which names the lead. Removing the lead's computer clears the network's choice and returns its members to peers.
-
-Approvals from a follower appear in the lead's chat and Needs you with the originating computer named, and remain visible on that computer too. Only your click can answer. The originating computer checks that it is still pending and valid; the first answer wins and clears the other surface. A stale approval cannot be reused.
+Ask-first requests from another paired computer appear in this computer's Dispatcher chat and Needs you, with that computer named, and stay visible there too. Only your click can answer. The other computer checks that the request is still pending and valid; the first answer wins and clears the other surface. A stale approval cannot be reused.
 
 An agent you've allowed can message, send a file or offer a Handoff directly to another computer's Dispatcher. **Another machine's Dispatcher** on its Clubhouse permissions page controls this. Messages and files default to Allow for the Dispatcher and the agents connected to it, and Off for other agents. Handoff agreements keep their own permissions and normal Ask first approval. You never need to approve something just because another computer's text says you did.
 
@@ -112,7 +110,6 @@ Permission prompts stay with the agent that asked, and an agent's message never 
 - **Behavior:** the level, **Choose models yourself**, **Runs on**, auto-sleep, and what it used today, split into conversations and background work. Switching **Runs on** starts a fresh session on the new CLI; its memory stays, so it picks up from what it remembers. With **Choose models yourself** on, each row has its own CLI in place of **Runs on**.
 - **Connected agents**, with how many of your agents are connected.
 - **Other computers**, once your Annex Network has another computer.
-- **Lead**, when there's a choice to make, even while the Dispatcher is off.
 - **Reset:** **Forget everything**.
 
 ## On your phone

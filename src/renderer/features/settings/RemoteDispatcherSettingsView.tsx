@@ -422,14 +422,6 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         />
       </SettingsSection>
 
-      <SettingsSection title="Lead">
-        <SettingsField
-          label="Network lead"
-          help={remoteControlReason('app.dispatcher.lead', hostName)}
-          disabled
-        />
-      </SettingsSection>
-
       <SettingsSection title="Reset">
         {enabled && settings && (
           <SettingsField

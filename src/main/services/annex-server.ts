@@ -198,6 +198,7 @@ import { createBonjour, markMdnsStopped, markMdnsUp } from './annex-mdns';
 import { withReachableAs } from './annex-reach';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
+import { createPtyInputPacer, type PtyInputFrame, type PtyInputPacer } from './annex-pty-input-pacer';
 import { CLIPBOARD_IMAGE_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { CONTROL_FRAME_MAX_BYTES, CONTROL_REQUEST_HEADERS, decodeControlBody, type ControlHttpRequest } from '../../shared/annex-control-protocol';
 import * as membership from './annex-network-membership';
@@ -8845,7 +8846,7 @@ async function handleNetworkConnectionsRoute(ctx: AnnexRouteContext): Promise<vo
     // Annex Network membership turned off meanwhile: the answer carries none either.
     const paused = agentCalls.directionSyncPaused();
     const directions = paused ? [] : shared;
-    sendJson(ctx.res, 200, { ...outcome, ...(paused && { directionsPaused: true }), directions, controller: agentCalls.federationControllerForShare(), extra: agentCalls.federationExtraForShare(), epoch: publication.epoch });
+    sendJson(ctx.res, 200, { ...outcome, ...(paused && { directionsPaused: true }), directions, controller: agentCalls.federationControllerForShare(), epoch: publication.epoch });
   }
   else sendJson(ctx.res, outcome.status, { error: outcome.error, message: outcome.message });
 }
@@ -11566,6 +11567,15 @@ class ReverseSubscriber extends EventEmitter {
     if (!this.sink.send(typeof data === 'string' ? data : data.toString())) this.finish(1000, 'subscription_ended', false);
   }
 
+  /** Stop and resume reading this subscription's connection while its terminal input is paced (#3681). */
+  pause(): void {
+    if (this.readyState === WebSocket.OPEN) this.sink.pauseReading?.();
+  }
+
+  resume(): void {
+    this.sink.resumeReading?.();
+  }
+
   /** The heartbeat's ping: the control connection has its own, so this one answers for it. */
   ping(): void {
     if (this.readyState === WebSocket.OPEN) queueMicrotask(() => this.emit('pong'));
@@ -11710,6 +11720,62 @@ interface WsFrameContext { type?: string; agentId?: string; sessionId?: string }
  * code (never its payload or the error text) and answered with an `error` frame:
  * `host_restarting` while a restart is preparing, `internal_error` otherwise.
  */
+/** One input pacer per socket (#3681), made on its first pty:input and closed with the socket. */
+const ptyInputPacers = new WeakMap<WebSocket, PtyInputPacer>();
+
+/**
+ * Writes one paced pty:input frame at its turn, making every check again
+ * immediately before the write with no await in between (#4669, #3681): a frame
+ * whose socket lost its pairing or control, whose shell became another
+ * controller's, or whose terminal is now a different process, while it waited
+ * is not written, and is never written later.
+ */
+function writePacedPtyInput(ws: WebSocket, frame: PtyInputFrame): void {
+  try {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
+      // Nothing else it queued is written either, even before its close arrives.
+      closePtyInputPacer(ws);
+      ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+      return;
+    }
+    if (isOtherControllersShell(ws, frame.agentId)) {
+      sendPtyError(ws, 'pty:input', 'session_not_found', { agentId: frame.agentId });
+      return;
+    }
+    // Pinned to the process it was typed for, as terminal drop pins its reads: input queued
+    // before the terminal restarted never reaches the new session. It is dropped quietly,
+    // as input to a terminal that has ended always was.
+    if (ptyManager.processIdentity(frame.agentId) !== frame.identity) return;
+    if (frame.binary) ptyManager.writeBinary(frame.agentId, frame.data);
+    else ptyManager.write(frame.agentId, frame.data);
+  } catch (err) { // telemetry-exempt: logged by type and code, and answered to the peer, as runWsFrame does
+    const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
+    appLog('core:annex', 'warn', 'WebSocket frame failed', { meta: { type: 'pty:input', code } });
+    sendPtyError(ws, 'pty:input', code, { agentId: frame.agentId }, 'pty:input_refused');
+  }
+}
+
+function ptyInputPacerFor(ws: WebSocket): PtyInputPacer {
+  let pacer = ptyInputPacers.get(ws);
+  if (pacer && !pacer.closed) return pacer;
+  pacer = createPtyInputPacer({
+    write: (frame) => writePacedPtyInput(ws, frame),
+    refuse: (frame) => sendPtyError(ws, 'pty:input', 'pty:input paced queue is full', { agentId: frame.agentId }, 'pty:input_refused'),
+    pause: () => { (ws as { pause?: () => void }).pause?.(); },
+    resume: () => { (ws as { resume?: () => void }).resume?.(); },
+    paced: (summary) => appLog('core:annex', summary.paused || summary.refused > 0 ? 'info' : 'debug', 'Paced remote terminal input', { meta: summary }),
+  });
+  ptyInputPacers.set(ws, pacer);
+  return pacer;
+}
+
+/** The socket closed: drop its waiting input and timer so nothing is written after. */
+function closePtyInputPacer(ws: WebSocket): void {
+  ptyInputPacers.get(ws)?.close();
+  ptyInputPacers.delete(ws);
+}
+
 function runWsFrame(ws: WebSocket, data: string): void {
   const frame: WsFrameContext = {};
   try {
@@ -11871,14 +11937,8 @@ function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}
         sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
         break;
       }
-      // Defense-in-depth recheck (handleWsMessage is synchronous after its entry socketStillPaired check):
-      // confirm live mTLS + controlsThisMachine authorization immediately before each write, with no await in between (#4669).
-      if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
-        if (ws.readyState === WebSocket.OPEN) ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
-        break;
-      }
-      if (binary) ptyManager.writeBinary(agentId, inputData);
-      else ptyManager.write(agentId, inputData);
+      // Paced per socket (#3681): written now if within budget, else in order as it refills.
+      ptyInputPacerFor(ws).submit({ agentId, data: inputData, binary, identity: ptyManager.processIdentity(agentId) });
       break;
     }
 
@@ -12514,6 +12574,7 @@ function startServer(strict = false): Promise<void> {
     // Register close handler before any await so a disconnect during buildSnapshot
     // is handled correctly and never leaves the satellite stuck in locked state.
     ws.on('close', (code) => {
+      closePtyInputPacer(ws);
       heldFrames.delete(ws);
       firstSnapshotWaiters.delete(ws);
       appLog('core:annex', 'info', 'WebSocket client disconnected', {

@@ -250,6 +250,68 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(t.last().audibleId).toBe(b);
   });
 
+  it('#5640: nextId names the picked one while the speaker finishes, and a handoff notice says the floor passed', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[0].session.answer('d1', 'Atlas long answer', 'final');
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    expect(t.last()).toMatchObject({ audibleId: a, addressedId: b, nextId: b });
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(t.last().audibleId).toBe(b);
+    expect(t.last().nextId).toBeUndefined();
+    const handoffs = t.last().notices.filter((n) => n.kind === 'handoff');
+    expect(handoffs).toEqual([expect.objectContaining({ kind: 'handoff', from: a, to: b, participantId: b, label: 'Nova' })]);
+    // Said once: a later change adds no second one.
+    t.call.playbackDrained(b);
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toHaveLength(1);
+  });
+
+  it('#5640: a hand-off cut at the grace is a handoff too; one taken back clears nextId with no notice', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(t.last().nextId).toBeUndefined();
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([expect.objectContaining({ from: a, to: b })]);
+
+    const back = setup();
+    const two = await started(back);
+    back.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    back.call.pickNext(two.b);
+    expect(back.last().nextId).toBe(two.b);
+    back.call.pickNext(two.a);
+    expect(back.last().nextId).toBeUndefined();
+    back.call.playbackDrained(two.a);
+    expect(back.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+
+    const cut = setup();
+    const three = await started(cut);
+    cut.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    cut.call.pickNext(three.b);
+    cut.call.interrupt();
+    expect(cut.last().nextId).toBeUndefined();
+    expect(cut.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+
+    // An ended snapshot never names who answers next, even with a hand-off pending when the call ended.
+    const end = setup();
+    const four = await started(end);
+    end.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    end.call.pickNext(four.b);
+    expect(end.last().nextId).toBe(four.b);
+    await end.call.endAll();
+    expect(end.last().state).toBe('ended');
+    expect(end.last().nextId).toBeUndefined();
+  });
+
   it('#5640 Q7: Keep asking keeps the picked one answering over a name, until a one-turn pick or back to auto', async () => {
     const t = setup();
     const { a, b, sa, sb } = await started(t);
@@ -1740,6 +1802,74 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
     });
   });
 
+  describe('they talk to each other: the one told a reply may answer it, within the budget', () => {
+    /** A Dispatcher speaking up on its own (prompted by a relay, not by a delegation): heard only with the floor. */
+    const speak = (t: { call: GroupCallCoordinator }, leg: string, session: FakeVoiceSession, text: string): void => {
+      session.emit({ type: 'transcript', speaker: 'voice', delta: text });
+      t.call.playbackDrained(leg);
+    };
+
+    it('back and forth after the person, up to four relayed turns, then the floor waits for the person', async () => {
+      const { t, a, b, sa, sb, turn, say } = await relayCall();
+      say('atlas, how is the build');
+      turn(a, sa, 'green, but the cache was cold');
+      expect(t.last().addressedId).toBe(b);
+      speak(t, b, sb, 'I warmed the cache an hour ago');
+      expect(sa.relayed).toHaveLength(1);
+      expect(t.last().addressedId).toBe(a);
+      speak(t, a, sa, 'then the next build should be quick');
+      speak(t, b, sb, 'it should, yes');
+      expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+      // The reply to the fourth relay is heard; it is not relayed, so nobody is handed the floor after it.
+      speak(t, a, sa, 'good');
+      expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+      expect(sa.cancels + sb.cancels).toBe(0);
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'one more thing' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().audibleId).toBeNull();
+      // The person speaks: a new budget, and the back and forth can start again.
+      say('nova, go on');
+      turn(b, sb, 'one more thing');
+      expect(sa.relayed).toHaveLength(3);
+      expect(t.last().addressedId).toBe(a);
+    });
+
+    it('with no relay, the other one speaking up is not heard', async () => {
+      const { t, a, sa, sb, turn } = await relayCall({}, false);
+      turn(a, sa, 'green');
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'I have a thought' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().audibleId).toBeNull();
+    });
+
+    it('the person\'s "Keep asking" stands: the relay goes, the floor does not', async () => {
+      const { t, a, b, sa, sb, turn } = await relayCall();
+      t.call.pickNext(a, 'sticky');
+      turn(a, sa, 'green');
+      expect(sb.relayed).toHaveLength(1);
+      expect(t.last().addressedId).toBe(a);
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'I have a thought' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().participants.find((p) => p.id === b)?.status).not.toBe('speaking');
+    });
+
+    it('a receiver that says nothing: replies waiting in line go after the usual wait', async () => {
+      const { t, a, b, sa, gated } = await relayCall();
+      gated.desk.answer('q1', 'green', 'final');
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'green' });
+      t.call.playbackDrained(a);
+      expect(t.last().addressedId).toBe(b);
+      // Atlas has more to say; Nova was handed the floor, so it waits in line.
+      gated.desk.answer('q2', 'and the deploy is done', 'final');
+      expect(t.last().audibleId).toBeNull();
+      expect(sa.spoken.map((x) => x.text)).not.toContain('and the deploy is done');
+      const wait = t.timers.filter((x) => !x.cleared && x.ms === 6_000).at(-1)!;
+      wait.fn();
+      expect(t.last().audibleId).toBe(a);
+      expect(sa.spoken.map((x) => x.text)).toContain('and the deploy is done');
+    });
+  });
+
   it('a paused listener gets nothing; after it rejoins, its fresh session does', async () => {
     const { a, b, sa, sb, turn, t } = await relayCall();
     sb.end({ reason: 'connection_lost' });
@@ -1772,6 +1902,125 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
     await flush();
     expect(log).toHaveBeenCalledWith(expect.anything(), 'warn', expect.stringContaining('relaying a reply failed'), { meta: { kind: 'Error' } });
     expect(JSON.stringify(log.mock.calls)).not.toContain('private words');
+    expect(t.last().state).toBe('active');
+  });
+});
+
+describe('#5654: the person\'s goodbye ends the whole group call', () => {
+  /** The person says `words` (heard on the scribe, the first leg). */
+  const say = (s: { sa: FakeVoiceSession; sb: FakeVoiceSession }, words: string, utterance = 'u1') => {
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'speech_started', utterance });
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'transcript', speaker: 'person', delta: words, utterance });
+  };
+  /** A cap no other timer in the coordinator uses, so the goodbye's wait is the only timer with it. */
+  const CAP = 4_321;
+  const goodbyeTimers = (t: ReturnType<typeof setup>) => t.timers.filter((x) => x.ms === CAP && !x.cleared);
+
+  it('a goodbye, then a closing reply that plays: every leg closes, voice is freed once, the end is stopped', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'Okay, thanks, bye.');
+    expect(t.last().state).toBe('active');
+    // A Dispatcher's closing reply is heard, and the call stays up while it plays.
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    expect(t.last()).toMatchObject({ state: 'active', audibleId: s.a });
+    t.call.playbackDrained(s.a);
+    // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+    // Already ending: endAll now only waits for that teardown.
+    await t.call.endAll();
+    expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends at the cap when no reply plays', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'goodbye');
+    const [cap] = goodbyeTimers(t);
+    expect(cap).toBeDefined();
+    cap.fn();
+    // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+    await t.call.endAll();
+    expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
+  });
+
+  it('a Dispatcher saying goodbye never ends it', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'atlas, how is the build?');
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Green. Bye for now, goodbye!' });
+    t.call.playbackDrained(s.a);
+    s.sb.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    t.call.playbackDrained(s.b);
+    expect(goodbyeTimers(t)).toEqual([]);
+    expect(t.last().state).toBe('active');
+    expect(s.sa.isClosed || s.sb.isClosed).toBe(false);
+  });
+
+  it('words after the goodbye that are not one keep the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'bye');
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'transcript', speaker: 'person', delta: ', actually wait, one more thing', utterance: 'u1' });
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure, go ahead.' });
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('Interrupt after a goodbye keeps the call; a speech start with no words does not', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'bye');
+    s.sa.emit({ type: 'speech_started', utterance: 'u2' });
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    t.call.interrupt();
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Still here.' });
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('goodbye words that are the heard Dispatcher\'s own reply read back are echo: no goodbye', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'okay thanks bye for now' });
+    expect(t.last().audibleId).toBe(s.a);
+    // The microphone picks up the reply: held by D3, then dropped as echo.
+    s.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    s.sa.emit({ type: 'transcript', speaker: 'person', delta: 'okay thanks bye', utterance: 'u1' });
+    expect(s.sa.cancels).toBe(0);
+    expect(goodbyeTimers(t)).toEqual([]);
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('a goodbye held while a Dispatcher is heard, then confirmed as the person\'s, ends the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green and the tests passed' });
+    s.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'person', delta: 'okay thanks bye', utterance: 'u1' });
+    // Not the reply: the person barges in, and their goodbye counts.
+    expect(s.sa.cancels).toBe(1);
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    t.call.playbackDrained(s.a);
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+  });
+
+  it('a request that is not a goodbye, or a goodbye that is a question, keeps the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'should we hang up?');
+    say(s, "don't hang up yet", 'u2');
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Okay.' });
+    t.call.playbackDrained(s.a);
     expect(t.last().state).toBe('active');
   });
 });

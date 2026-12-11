@@ -31,7 +31,7 @@ import { useChromeStore, SIDEBAR_DEFAULT } from '../chromeStore';
 import { useGroupProjectsNavStore } from '../../features/group-projects/groupProjectsNavStore';
 import { _resetNetworkSidebarForTesting } from './networkSidebarStore';
 import { useAgentDetailsStore } from '../../features/agents/details/detailsStore';
-import { _resetLeadStoreForTesting } from '../../features/dispatcher/leadStore';
+import { _resetRemoteApprovalsForTesting } from '../../features/dispatcher/remoteApprovalRows';
 import { useDispatcherStore } from '../../features/dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../../features/dispatcher/remoteDispatcherSelection';
 import { useDispatcherDebugStore } from '../../features/dispatcher/dispatcherDebug';
@@ -145,7 +145,7 @@ beforeEach(() => {
   useDispatcherHelpersStore.setState({ helpers: [], selected: null });
   useRemoteDispatcherSelection.getState().select(null);
   useChatStore.setState({ agents: {}, live: {} } as never);
-  _resetLeadStoreForTesting();
+  _resetRemoteApprovalsForTesting();
 });
 
 afterEach(() => {
@@ -161,7 +161,7 @@ afterEach(() => {
   useDispatcherHelpersStore.setState({ helpers: [], selected: null });
   useRemoteDispatcherSelection.getState().select(null);
   useChatStore.setState({ agents: {}, live: {} } as never);
-  _resetLeadStoreForTesting();
+  _resetRemoteApprovalsForTesting();
 });
 
 describe('Helper CLI permission requests in local and Annex Needs you (#5261)', () => {
