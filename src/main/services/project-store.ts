@@ -676,9 +676,15 @@ async function writeStoreInner(
 /**
  * What list() last made of projects.json, and which version of the file that
  * was. While the file is still that version, list() answers from here instead
- * of reading, migrating or rewriting it again (#4474).
+ * of reading, migrating or rewriting it again (#4474), up to `until`.
  */
-let listed: { storePath: string; version: string; projects: Project[] } | null = null;
+let listed: { storePath: string; version: string; projects: Project[]; until: number } | null = null;
+
+/**
+ * How long a list whose rewrite failed is served before a read tries again.
+ * Until the rewrite lands, strict reads of that file refuse it (#5615).
+ */
+const REWRITE_RETRY_MS = 30_000;
 
 /** Tells one version of a file from another: a replace, an edit or a permission change. Null when stat can't. */
 async function fileVersion(file: string): Promise<string | null> {
@@ -693,8 +699,8 @@ async function fileVersion(file: string): Promise<string | null> {
 }
 
 /** Keeps its own copy: callers are free to change what list() gave them. */
-function rememberListed(storePath: string, version: string | null, projects: Project[]): void {
-  if (version) listed = { storePath, version, projects: structuredClone(projects) };
+function rememberListed(storePath: string, version: string | null, projects: Project[], until = Infinity): void {
+  if (version) listed = { storePath, version, projects: structuredClone(projects), until };
 }
 
 /**
@@ -706,7 +712,7 @@ function rememberListed(storePath: string, version: string | null, projects: Pro
 async function readProjects(): Promise<Project[]> {
   const file = path.join(getBaseDirPath(), 'projects.json');
   const version = await fileVersion(file);
-  if (version && listed?.storePath === file && listed.version === version) {
+  if (version && listed?.storePath === file && listed.version === version && Date.now() < listed.until) {
     assertRemoteManagementAuthority();
     return structuredClone(listed.projects);
   }
@@ -724,9 +730,9 @@ async function readProjects(): Promise<Project[]> {
     }
     const { projects } = await inRegistryQueue(() => loadStore(false));
     // A rewrite that failed leaves the same file behind. It isn't tried again on
-    // every call: the next change to the list, or to the file, rewrites it.
+    // every call, only after a wait or with the next change to the list or file.
     if (primary.state === 'loaded' && version && await fileVersion(storePath) === version) {
-      rememberListed(storePath, version, projects);
+      rememberListed(storePath, version, projects, Date.now() + REWRITE_RETRY_MS);
     }
     return projects;
   } catch (err) {
