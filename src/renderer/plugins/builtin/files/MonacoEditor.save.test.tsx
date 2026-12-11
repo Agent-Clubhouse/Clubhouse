@@ -111,12 +111,12 @@ function lastEditor(): FakeEditor {
 }
 
 async function renderEditor(props: Partial<React.ComponentProps<typeof MonacoEditor>> = {}) {
-  const onDirtyChange = vi.fn();
+  const onDirtyChange = vi.fn<(dirty: boolean) => void>();
   const onSave = vi.fn();
   const all = { value: 'original', language: 'typescript', filePath: 'a.ts', onSave, onDirtyChange, ...props };
   const utils = render(<MonacoEditor {...all} />);
   await waitFor(() => expect(fake.editors.length).toBeGreaterThan(0));
-  return { ...utils, onDirtyChange: all.onDirtyChange as ReturnType<typeof vi.fn>, onSave: all.onSave };
+  return { ...utils, onDirtyChange: all.onDirtyChange, onSave: all.onSave };
 }
 
 beforeEach(() => {
