@@ -7,8 +7,8 @@
  * - `connectMcp(env)`: a minimal MCP client as the agent the env belongs to.
  * - `raiseAskFirst(window, mcp, ...)`: a real permission request from that
  *   agent (`request_grant`), waiting on the person, and its request id, read
- *   from the app the agent runs in. Answer it through Needs you, the
- *   `agent.answerGrantRequest` API, or another computer's lead chat (#3354).
+ *   from the app the agent runs in. Answer it through Needs you or the
+ *   `agent.answerGrantRequest` API.
  */
 import { expect, type Page } from '@playwright/test';
 import type { ListedMcpTool } from '../test/mcp-target-tools';

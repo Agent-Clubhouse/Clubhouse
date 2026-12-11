@@ -1,9 +1,9 @@
 /**
- * Approvals from other computers in the lead's chat (#3606, S5): three Ask-first
+ * Approvals from other computers in a Dispatcher's chat (#3606, S5): three Ask-first
  * requests from Laptop, of different lengths, answered from the head one after
  * another on Desk, at the default and 820x520 sizes (no 640 here: this job is
  * the CI long pole, #3606). Two real desktops and fake CLIs, CI
- * only, no tokens (the setup is dispatcher-lead-approvals.spec.ts's). The
+ * only, no tokens (the setup is dispatcher-remote-approvals.spec.ts's). The
  * oldest shows with its answers at the bottom of its block; they stay put as
  * requests resolve. See e2e/approval-geometry.ts.
  */
@@ -58,8 +58,6 @@ async function desktop(name: AnnexAppRole) {
   await app.window.evaluate(() => window.clubhouse.dispatcher.setEnabled(true));
   return app;
 }
-const machine = async (page: Page) => (await page.evaluate(() => window.clubhouse.annex.getStatus())).fingerprint!.toLowerCase();
-const lead = (page: Page) => page.evaluate(() => window.clubhouse.dispatcher.getLead());
 const startedAs = async (): Promise<string | null | undefined> => (await fakes!.report('claude').catch((): undefined => undefined))?.env.CLUBHOUSE_AGENT_ID;
 
 /** Wakes a computer's Dispatcher chat from its view, as a person does; resolves with the chat's id. */
@@ -84,7 +82,7 @@ const REQUESTS = [
   { action: 'settings.app.write', target: 'own_project', reason: Array.from({ length: 4 }, () => `I need to change this project's settings ${SENTENCE}.`).join(' ').slice(0, 480) },
 ];
 
-test('the lead’s remote approvals keep Allow and Decline in one place across three requests at two sizes', async () => {
+test('remote approvals keep Allow and Decline in one place across three requests at two sizes', async () => {
   scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'approval-geometry-remote-e2e-'));
   const fixture = path.join(scratch, 'quiet.jsonl');
   const lines = (await fs.promises.readFile(chatFixturePath('claude', 'session-info'), 'utf8')).split('\n').slice(0, 3);
@@ -96,7 +94,6 @@ test('the lead’s remote approvals keep Allow and Decline in one place across t
   await expect.poll(async () => { url = (await there.window.evaluate(() => window.clubhouse.annex.getStatus())).pairingUrl ?? ''; return !!url; }).toBe(true);
   const pairing = new URL(url); pairing.searchParams.delete('host'); pairing.searchParams.append('host', '127.0.0.1');
   expect(await here.window.evaluate((link) => window.clubhouse.annexClient.pairWithLink(link), pairing.toString())).toMatchObject({ success: true });
-  const desk = await machine(here.window);
 
   // Laptop's Dispatcher at work: its chat hands a request to its controller, which the test then acts as.
   await wakeDispatcherChat(there.window);
@@ -106,10 +103,8 @@ test('the lead’s remote approvals keep Allow and Decline in one place across t
   await expect.poll(startedAs, { timeout: 20_000 }).toBe(controllerId);
   const laptopController = await connectMcp((await fakes!.report('claude')).env);
 
-  // Desk leads, and its chat is open.
-  await expect.poll(async () => (await lead(here.window)).canChoose, { timeout: 30_000 }).toBe(true);
-  await here.window.evaluate((id) => window.clubhouse.dispatcher.setLead(id), desk);
-  await expect.poll(async () => (await lead(there.window)).following, { timeout: 30_000 }).toBe(true);
+  // Paired and connected: Desk sees Laptop's Dispatcher.
+  await expect.poll(async () => (await here.window.evaluate(() => window.clubhouse.dispatcher.getPresence())).remotes.length, { timeout: 30_000 }).toBeGreaterThan(0);
   await wakeDispatcherChat(here.window);
 
   const log = new GeometryLog('remote-approvals');

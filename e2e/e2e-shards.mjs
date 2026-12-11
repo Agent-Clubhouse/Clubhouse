@@ -98,8 +98,7 @@ export const ANNEX_SHARDS = {
   ],
   6: [
     'annex-v2/device-list.spec.ts',
-    'annex-v2/dispatcher-lead-approvals.spec.ts',
-    'annex-v2/dispatcher-lead.spec.ts',
+    'annex-v2/dispatcher-remote-approvals.spec.ts',
     'annex-v2/error-handling.spec.ts',
     'annex-v2/network-channel.spec.ts',
     'annex-v2/reverse-chat.spec.ts',

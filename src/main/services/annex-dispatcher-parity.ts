@@ -20,7 +20,10 @@
  */
 import { cleanCardEdit, type AgentCardFields, type AgentCardView } from '../../shared/dispatcher-agent-card';
 import { isDispatcherBehavior, type DispatcherBehavior, type DispatcherBehaviorAuto } from '../../shared/dispatcher-behavior';
-import { LEAD_OUTBOX_HELD_SHOWN, type DispatcherLeadState, type LeadOutboxState } from '../../shared/dispatcher-lead';
+import { peerLeadState } from '../../shared/dispatcher-lead';
+
+const LEAD_RETIRED = 'Lead is no longer available. Each computer runs its own Dispatcher.';
+const NOT_FOLLOWING = 'This computer isn\u2019t following another computer\u2019s Dispatcher.';
 import type { ConnectableAgent } from '../../shared/dispatcher-settings-page';
 import {
   cleanSetupInput,
@@ -41,7 +44,6 @@ import {
   type RemoteConnectableAgentsResponse,
   type RemoteDispatcherCheckBehaviorResponse,
   type RemoteDispatcherLeadResponse,
-  type RemoteDispatcherQueueLeadResponse,
   type RemoteDispatcherSetupState,
   type RemoteDispatcherSetupStateResponse,
   type RemoteDispatcherTeachingResponse,
@@ -63,13 +65,6 @@ export interface AnnexDispatcherParityHostDeps {
   setDispatcherSetupStatus: (status: Exclude<DispatcherSetupStatus, 'pending'>) => Promise<DispatcherState>;
   completeDispatcherSetup: (input: DispatcherSetupInput, options?: { assertCurrent?: () => void }) => Promise<DispatcherState>;
   tryDispatcherPersonality: (req: TryItOutRequest) => Promise<TryItOutResult>;
-  getLeadState: () => DispatcherLeadState | Promise<DispatcherLeadState>;
-  leadOutboxState: (machine: string | null) => LeadOutboxState | Promise<LeadOutboxState>;
-  localNewsState: () => { count: number; needsUser: boolean } | Promise<{ count: number; needsUser: boolean }>;
-  chooseLead: (machine: string | null) => Promise<unknown>;
-  takeBackFromLead: () => Promise<void>;
-  followLeadAgain: () => Promise<void>;
-  queueForLead: (machine: string, text: string) => Promise<{ id: string }>;
 }
 
 function getDefaultDeps(): AnnexDispatcherParityHostDeps {
@@ -86,13 +81,6 @@ function getDefaultDeps(): AnnexDispatcherParityHostDeps {
         : (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input, options)
     ),
     tryDispatcherPersonality: async (req) => (await import('./dispatcher/dispatcher-setup')).tryDispatcherPersonality(req),
-    getLeadState: async () => (await import('./dispatcher-federation-lead')).getLeadState(),
-    leadOutboxState: async (machine) => (await import('./dispatcher-lead-outbox')).leadOutboxState(machine),
-    localNewsState: async () => (await import('./dispatcher-follower-news')).localNewsState(),
-    chooseLead: async (machine) => (await import('./dispatcher-federation-lead')).chooseLead(machine),
-    takeBackFromLead: async () => (await import('./dispatcher-federation-lead')).takeBackFromLead(),
-    followLeadAgain: async () => (await import('./dispatcher-federation-lead')).followLeadAgain(),
-    queueForLead: async (machine, text) => (await import('./dispatcher-lead-outbox')).queueForLead(machine, text),
   };
 }
 
@@ -185,30 +173,6 @@ export function sanitizeDispatcherStateForRemote(state: DispatcherState): Remote
 export function sanitizeTryItOutResultForRemote(result: TryItOutResult): TryItOutResult {
   if (result.ok === true) return { ok: true, text: redactSecretValues(result.text) };
   return { ok: false, error: redactSecretValues(result.error) };
-}
-
-export function sanitizeLeadStateForRemote(state: DispatcherLeadState): { lead: DispatcherLeadState; truncated: boolean } {
-  let truncated = false;
-  let boundedHeld = state.outbox.held;
-  if (boundedHeld !== undefined) {
-    const redacted = boundedHeld.map((item) => ({
-      id: item.id,
-      machine: item.machine,
-      text: redactSecretValues(item.text),
-      queuedAt: item.queuedAt,
-    }));
-    const bounded = boundListForRemote(redacted, LEAD_OUTBOX_HELD_SHOWN, DISPATCHER_PARITY_LIMITS.maxLeadHeldBytes);
-    boundedHeld = bounded.items;
-    truncated = bounded.truncated;
-  }
-  const outbox: LeadOutboxState = {
-    waiting: state.outbox.waiting,
-    oldestAt: state.outbox.oldestAt,
-    expired: state.outbox.expired,
-    failed: state.outbox.failed === null ? null : redactSecretValues(state.outbox.failed),
-    ...(boundedHeld !== undefined && { held: boundedHeld }),
-  };
-  return { lead: { ...state, outbox }, truncated };
 }
 
 /** Bounds a sanitized list by item count and UTF-8 JSON byte budget so responses never exceed the client limit. */
@@ -429,19 +393,18 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     return { status: 200, body };
   }
 
-  async function readLeadView(): Promise<RemoteDispatcherLeadResponse> {
-    const state = await deps.getLeadState();
-    const outbox = await deps.leadOutboxState(state.lead?.machine ?? null);
-    const localNews = await deps.localNewsState();
-    const { lead, truncated } = sanitizeLeadStateForRemote({ ...state, outbox, localNews });
-    return { lead, ...(truncated && { truncated: true }) };
+  /*
+   * Lead is retired (#5646). The routes stay for older controllers and phones:
+   * each answers as an older build answered for a computer with no lead that
+   * can't choose one. Nothing here reads or writes Lead state.
+   */
+  function readLeadView(): RemoteDispatcherLeadResponse {
+    return { lead: peerLeadState() };
   }
 
   async function readLeadForRemote(authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    const body = await readLeadView();
-    if (!authorized()) return revoked();
-    return { status: 200, body };
+    return { status: 200, body: readLeadView() };
   }
 
   async function setLeadForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
@@ -450,56 +413,22 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
       return refuse(400, 'invalid_body');
     }
     const rawMachine = rawBody.machine;
-    let machine: string | null;
-    if (rawMachine === null) {
-      machine = null;
-    } else if (isSafeRemoteDispatcherMachineId(rawMachine)) {
-      machine = rawMachine;
-    } else {
-      return refuse(400, 'invalid_machine');
-    }
-    if (!authorized()) return revoked();
-    try {
-      await deps.chooseLead(machine);
-    } catch (err) {
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? err.message : '';
-      if (message) return refuse(409, 'lead_choice_refused', { message: redactSecretValues(message) });
-      throw err;
-    }
-    if (!authorized()) return committedRevoked();
-    const body = await readLeadView();
-    if (!authorized()) return committedRevoked();
-    return { status: 200, body };
+    if (rawMachine !== null && !isSafeRemoteDispatcherMachineId(rawMachine)) return refuse(400, 'invalid_machine');
+    // No lead is already so; choosing one is refused, as for a computer that can't choose.
+    if (rawMachine !== null) return refuse(409, 'lead_choice_refused', { message: LEAD_RETIRED });
+    return { status: 200, body: readLeadView() };
   }
 
   async function takeBackFromLeadForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
     if (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0) return refuse(400, 'invalid_body');
-    if (!authorized()) return revoked();
-    try {
-      await deps.takeBackFromLead();
-    } catch (err) {
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? err.message : '';
-      if (message) return refuse(409, 'not_following_lead', { message: redactSecretValues(message) });
-      throw err;
-    }
-    if (!authorized()) return committedRevoked();
-    const body = await readLeadView();
-    if (!authorized()) return committedRevoked();
-    return { status: 200, body };
+    return refuse(409, 'not_following_lead', { message: NOT_FOLLOWING });
   }
 
   async function followLeadAgainForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
     if (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0) return refuse(400, 'invalid_body');
-    if (!authorized()) return revoked();
-    await deps.followLeadAgain();
-    if (!authorized()) return committedRevoked();
-    const body = await readLeadView();
-    if (!authorized()) return committedRevoked();
-    return { status: 200, body };
+    return { status: 200, body: readLeadView() };
   }
 
   async function queueForLeadForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
@@ -507,27 +436,8 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     if (!isPlainRecord(rawBody) || Object.keys(rawBody).length !== 1 || typeof rawBody.text !== 'string') {
       return refuse(400, 'invalid_body');
     }
-    const text = rawBody.text;
-    if (text.length > 64_000) return refuse(400, 'invalid_body');
-    const state = await deps.getLeadState();
-    if (!authorized()) return revoked();
-    const lead = state.lead;
-    if (!lead || !state.following) {
-      return refuse(409, 'not_following_lead', { message: 'This computer isn\u2019t following another computer\u2019s Dispatcher.' });
-    }
-    if (!authorized()) return revoked();
-    let queued: { id: string };
-    try {
-      queued = await deps.queueForLead(lead.machine, text);
-    } catch (err) {
-      if (!authorized()) return revoked();
-      const message = err instanceof Error ? err.message : '';
-      if (message) return refuse(409, 'lead_outbox_refused', { message: redactSecretValues(message) });
-      throw err;
-    }
-    if (!authorized()) return committedRevoked();
-    const body: RemoteDispatcherQueueLeadResponse = { id: queued.id };
-    return { status: 200, body };
+    if (rawBody.text.length > 64_000) return refuse(400, 'invalid_body');
+    return refuse(409, 'not_following_lead', { message: NOT_FOLLOWING });
   }
 
   return {

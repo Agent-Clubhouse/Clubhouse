@@ -32,7 +32,6 @@ const world = vi.hoisted(() => ({
   als: undefined as AsyncLocalStorage<Machine> | undefined,
   machines: [] as Machine[],
   deliveries: [] as Array<{ machine: string; agentId: string }>,
-  lead: null as string | null,
 }));
 function here(): Machine {
   const machine = world.als?.getStore();
@@ -56,9 +55,6 @@ vi.mock('./clubhouse-mcp/tools/helper-delivery', () => ({
   },
 }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: here().fingerprint }) }));
-vi.mock('./dispatcher-federation-lead', () => ({
-  leadRole: () => world.lead === null ? 'peer' : world.lead === here().fingerprint ? 'lead' : 'follower',
-}));
 vi.mock('./annex-peers', async (original) => {
   const actual = await original<typeof import('./annex-peers')>();
   return { ...actual, listPeers: () => [...here().peers.values()], getPeer: (fp: string) => here().peers.get(fp) };
@@ -127,7 +123,6 @@ beforeEach(async () => {
   world.als = new AsyncLocalStorage();
   world.machines = [];
   world.deliveries = [];
-  world.lead = null;
   sequence = 0;
   for (const [name, octet] of [['Mac Mini', 'aa'], ['Desk', 'bb'], ['Studio', 'cc']] as const) {
     vi.resetModules();
@@ -150,8 +145,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('remote human approvals without an elected lead (#3696)', () => {
-  it('routes a no-lead peer answer to the host and clears all desktop snapshots', async () => {
+describe('remote human approvals between paired computers (#3696)', () => {
+  it('routes a peer answer to the host and clears all desktop snapshots', async () => {
     const { id, key } = request(host);
     refresh();
     expect(desk.snapshots.find((s) => s.fingerprint === host.fingerprint)?.snapshot.grantRequests).toHaveLength(1);
