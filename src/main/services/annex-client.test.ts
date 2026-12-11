@@ -5889,6 +5889,17 @@ describe('annex-client', () => {
       for (const call of transportCalls) {
         expect(transport.slice(call.index!, call.index! + 200)).toContain('...route.tlsOptions');
       }
+      // The direct route's pin is checked in annex-client.ts only. A new caller elsewhere needs this check extended to its file.
+      const callers: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const file = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(file);
+          else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && fs.readFileSync(file, 'utf8').includes('requestOverRoute(')) callers.push(path.relative(__dirname, file));
+        }
+      };
+      walk(path.join(__dirname, '..'));
+      expect(callers.sort()).toEqual(['annex-client.ts', 'annex-request.ts']);
       const directRoutes = [...source.matchAll(/via: 'direct', host: [^}]*tlsOptions: ([^,}]+)/g)].map((m) => m[1].trim());
       expect(directRoutes.length).toBeGreaterThan(0);
       for (const value of directRoutes) expect(value).toMatch(/^(tlsOptions|pinnedTlsOptionsFor\()/);

@@ -1505,7 +1505,6 @@ export function machineAlias(machine: string): string | undefined {
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-
 function httpGet(host: string, port: number, path: string, signal: AbortSignal): Promise<{ status: number; body: string }> {
   return requestOnce((onResponse) => http.get(`http://${bracketHost(host)}:${port}${path}`, { signal }, onResponse), 10_000, 'timeout');
 }
@@ -3596,7 +3595,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
         signal, requestId,
         // The client retired this request's lease (its route or authority went), and the caller didn't cancel it.
         retirement: () => (!input.signal?.aborted && lease.controller.signal.aborted ? leaseRetirement(lease) : null),
-        clientHeaders: { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
+        clientHeaders: () => ({ [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! }),
       },
     );
     if (signal.aborted || !satelliteRequestCurrent(lease)) {

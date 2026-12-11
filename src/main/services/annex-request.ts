@@ -1,5 +1,7 @@
 /**
- * The Annex client's transport (#4406): the one place it makes an HTTP request.
+ * The Annex client's transport (#4406), on its way to being the one place it makes an HTTP
+ * request: the pre-pairing requests still start theirs in annex-client.ts, and the lint rule that
+ * keeps raw requests here comes with them.
  *
  * - `requestOverRoute` sends a request to a paired computer over the route the
  *   client chose: a direct pinned HTTPS request, or the reverse control link.
@@ -49,8 +51,8 @@ export interface AnnexRequestOptions {
    * route or its authority went): reported instead of `cancelled`.
    */
   retirement: () => ControlErrorCode | null;
-  /** Headers the client adds on a direct request (who it is). */
-  clientHeaders: Record<string, string>;
+  /** Headers that identify this client, built only for the direct route; the control link carries its own. */
+  clientHeaders: () => Record<string, string>;
 }
 
 /** A direct response this large is a bulk transfer: progress on it extends the deadline, as on the control route. */
@@ -130,7 +132,7 @@ function directRequest(route: Extract<AnnexRoute, { via: 'direct' }>, input: Ann
     try {
       const req = request = https.request(`https://${bracketHost(route.host)}:${route.port}${input.path}`, {
         ...route.tlsOptions, method: input.method, timeout: input.timeoutMs, signal,
-        headers: { ...input.headers, ...options.clientHeaders, ...(input.body !== undefined && { 'Content-Length': Buffer.byteLength(input.body) }) },
+        headers: { ...input.headers, ...options.clientHeaders(), ...(input.body !== undefined && { 'Content-Length': Buffer.byteLength(input.body) }) },
       }, (res) => {
         flushed = true;
         awaitAnswer();
