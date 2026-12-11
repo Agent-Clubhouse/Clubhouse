@@ -72,16 +72,22 @@ afterEach(() => {
 });
 
 describe('classifyConsent', () => {
-  // Whole-utterance match for exactly four phrases (case and punctuation aside): a deliberate, narrow policy.
-  it.each(['yes', 'Yes.', 'yeah', 'Yeah!', 'sounds good', 'Sounds good.', 'go ahead', 'Go ahead.'])('%s approves', (text) => {
+  // Whole-utterance match: only the four phrases, with "okay" and "please" beside them (case and punctuation aside).
+  it.each([
+    'yes', 'Yes.', 'yeah', 'Yeah!', 'sounds good', 'Sounds good.', 'go ahead', 'Go ahead.',
+    'yeah, sounds good', 'yes please', 'okay, go ahead', 'yeah yeah', 'okay yes', 'sounds good, go ahead please',
+    'Yes, please.', 'go ahead please', 'yes yes', 'please, go ahead', 'ok, sounds good', 'Okay, okay, yeah.',
+  ])('%s approves', (text) => {
     expect(classifyConsent(text)).toBe('yes');
   });
 
   it.each([
-    'ok', 'Okay!', 'sure', 'alright', 'fine', 'correct', "that's fine", 'please do', 'absolutely', 'go for it', 'yep', 'yup',
-    'do it', 'approve', 'allow it', 'run it', 'proceed', 'yes please', 'sure, go ahead', 'okay, go ahead', 'yeah, sounds good',
-    'yeah that sounds good', 'go ahead please', 'yes yes',
-  ])('%s is not one of the four, so it is not consent', (text) => { expect(classifyConsent(text)).not.toBe('yes'); });
+    'ok', 'Okay!', 'okay', 'please', 'okay please', 'please okay', 'sure', 'alright', 'fine', 'correct', "that's fine", 'please do',
+    'absolutely', 'go for it', 'yep', 'yup', 'do it', 'approve', 'allow it', 'run it', 'proceed', 'sure, go ahead',
+    'yeah that sounds good', 'yes sure', 'okay fine', 'yep, go ahead', 'alright, yes',
+  ])('%s is not made only of the four and okay or please, so it is not consent', (text) => {
+    expect(classifyConsent(text)).not.toBe('yes');
+  });
 
   it.each([['no', true], ['not yet', true], ['no thanks', true], ["don't", true], ['nope, not now', true],
     ['not now, but can you check the CI status?', false], ['no, run the linter instead', false], ['yes', false]] as const)(
@@ -93,10 +99,11 @@ describe('classifyConsent', () => {
     'yeah but not that one', "yes don't", 'okay, hold on', 'uh yes', "I don't think so", 'yes if it is safe', 'actually yes', 'nope',
     // Mixed continuations: a veto anywhere refuses, even after one of the four.
     'sounds good, but...', 'sounds good, but not yet', 'yeah, next', 'go ahead, next one', 'okay, next', "sure, whatever's next",
-    'yes, whatever', 'yeah, skip it', 'go ahead and move on', 'sounds good anyway',
+    'yes, whatever', 'yeah, skip it', 'go ahead and move on', 'sounds good anyway', 'yeah, sounds good, but...',
+    "go ahead, whatever's next", 'okay, no', 'yes please, wait',
   ])('%s is a no or a hedge', (text) => { expect(classifyConsent(text)).toBe('no'); });
 
-  it.each(['yes?', 'Yeah?', 'sounds good?', 'go ahead?', 'is it safe?', 'push to main', 'tell me about the weather', 'yes and also delete the repo', '', 'blue'])('%s does not approve', (text) => {
+  it.each(['yes?', 'Yeah?', 'sounds good?', 'go ahead?', 'yes please?', 'okay, go ahead?', 'is it safe?', 'push to main', 'tell me about the weather', 'yes and also delete the repo', '', 'blue'])('%s does not approve', (text) => {
     expect(classifyConsent(text)).not.toBe('yes');
   });
 

@@ -64,12 +64,16 @@ const UTTERANCE_MAX_CHARS = 300;
 export type ConsentVerdict = 'yes' | 'no' | 'other';
 
 /**
- * The whole utterance must be exactly one of these (punctuation and case
- * aside) to be a yes: a deliberate, narrow policy. "Okay, go ahead",
- * "yes please" and "sure" are not a yes; nor is anything with a veto below
+ * The whole utterance must be made only of these (punctuation and case
+ * aside), at least one of them, optionally with "okay" and "please" in any
+ * order, to be a yes: a deliberate, narrow policy. "Yeah, sounds good" and
+ * "okay, go ahead please" are a yes; "sure", "yep", "okay" alone and
+ * "please" alone are not; nor is anything with another word, a veto below
  * or a question mark.
  */
 export const AFFIRMATIVE_PHRASES: readonly string[] = ['yes', 'yeah', 'sounds good', 'go ahead'];
+/** Words allowed beside an affirmative phrase, never a yes on their own. */
+const AFFIRMATIVE_COMPANIONS: readonly string[] = ['okay', 'ok', 'please'];
 /** Any of these, anywhere, means no approval: negation, hesitation, a question word. */
 export const NEGATION_OR_HEDGE: readonly string[] = [
   'no', 'nope', 'nah', 'not', "don't", 'dont', 'do not', 'never', 'wait', 'hold on', 'hang on', 'stop', 'cancel', 'never mind',
@@ -100,7 +104,19 @@ function matchAt(ws: string[], i: number, phrase: string[]): boolean {
   return phrase.every((w, k) => wordAt(ws, i + k) === w);
 }
 
-/** Local and deterministic: 'yes' only when the whole utterance is one listed affirmative, with no veto and no question. */
+/** Every word is an affirmative phrase or a companion, and at least one is an affirmative phrase. */
+function onlyAffirmatives(ws: string[]): boolean {
+  let affirmed = false;
+  for (let i = 0; i < ws.length;) {
+    const phrase = AFFIRM.find((p) => matchAt(ws, i, p));
+    if (phrase) { affirmed = true; i += phrase.length; continue; }
+    if (AFFIRMATIVE_COMPANIONS.includes(wordAt(ws, i) ?? '')) { i++; continue; }
+    return false;
+  }
+  return affirmed;
+}
+
+/** Local and deterministic: 'yes' only when the whole utterance is listed affirmatives (and companions), with no veto and no question. */
 export function classifyConsent(text: string): ConsentVerdict {
   if (text.length > UTTERANCE_MAX_CHARS) return 'other';
   const ws = words(text);
@@ -112,8 +128,8 @@ export function classifyConsent(text: string): ConsentVerdict {
     if (w.endsWith("n't") || HEDGE.some((p) => matchAt(ws, i, p)) || (base !== w && HEDGE.some((p) => p.length === 1 && p[0] === base))) return 'no';
   }
   if (ws.includes('?')) return 'other';
-  // Whole-utterance match only: nothing before or after the phrase.
-  return AFFIRM.some((p) => p.length === ws.length && matchAt(ws, 0, p)) ? 'yes' : 'other';
+  // Whole-utterance match only: no word outside the phrases and companions.
+  return onlyAffirmatives(ws) ? 'yes' : 'other';
 }
 
 /** A short no made only of negations and fillers ("no", "not yet", "no thanks"): an answer and nothing else. */
