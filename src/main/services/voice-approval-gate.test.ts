@@ -1,6 +1,6 @@
 /**
  * What voice may answer: any agent permission prompt the CLI raised, whatever
- * it does, when it offers allow_once and can be read back exactly. The rest
+ * it does, when it offers allow_once and can be read back in full. The rest
  * falls back to tap for a read-back limit or an unsupported contract, never
  * for what the request would do. The full answer path runs in
  * voice/voice-full-stack.test.ts; binding and settlement in
@@ -117,7 +117,7 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
   });
 
   it.each([
-    // Read-back limits: what can't be said exactly falls back to tap.
+    // Read-back limits: what can't be said in full falls back to tap.
     ['a command with a Cyrillic homoglyph', req('claude-code', 'Bash', { command: 'npm t\u0435st' })],
     ['a command with a zero-width space', req('claude-code', 'Bash', { command: 'npm\u200Btest' })],
     ['a command with a bidi override', req('claude-code', 'Bash', { command: 'npm test \u202Egnp.x' })],
@@ -131,7 +131,8 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
     ['a command with a redirect', req('claude-code', 'Bash', { command: 'ls > files.txt' })],
     ['a command with an underscore (dropped when spoken)', req('claude-code', 'Bash', { command: 'npm run test_unit' })],
     ['a command over two lines', req('claude-code', 'Bash', { command: 'npm test\nnpm run lint' })],
-    ['a command with a secret (redacted)', req('claude-code', 'Bash', { command: 'gh auth ghp_abcdefghijklmnopqrstuvwxyz0123456789' })],
+    // A synthetic key shape with no underscore, so the secret screening (not the character rule) refuses it.
+    ['a command with a secret (redacted)', req('claude-code', 'Bash', { command: `aws configure ${'AKIA' + 'X'.repeat(16)}` })],
     ['a path that cannot be read out as it is', req('claude-code', 'Edit', { file_path: '/repo/src/[id].tsx' })],
     ['a MultiEdit naming a second file', req('claude-code', 'MultiEdit', { file_path: '/repo/a.ts', edits: [{ file_path: '/repo/b.ts', old_string: 'a', new_string: 'b' }] })],
     ['an edit naming both path keys', req('claude-code', 'NotebookEdit', { file_path: '/repo/a.ts', notebook_path: '/repo/b.ipynb' })],
@@ -175,6 +176,12 @@ describe('voiceApprovalKind: eligibility does not depend on what the request doe
     expect(voiceIneligibility(true, r)).not.toBeNull();
   });
 
+  it('the secret screening alone sends a key-shaped command to tap', () => {
+    // The same length and characters without the key shape are said; with it, the command is redacted, so tap.
+    expect(voiceApprovalKind(req('claude-code', 'Bash', { command: `aws configure ${'BKIA' + 'X'.repeat(16)}` }))).toEqual({ kind: 'command', spoken: `aws configure BKIA${'X'.repeat(16)}` });
+    expect(voiceApprovalKind(req('claude-code', 'Bash', { command: `aws configure ${'AKIA' + 'X'.repeat(16)}` }))).toEqual({ tapOnly: 'read-back: the command is too long or not speakable' });
+  });
+
   // Absolute paths are said as POSIX paths; Windows resolves them onto a drive.
   it.skipIf(process.platform === 'win32')("an edit is said by its project path, or in full when it is outside the agent's roots", () => {
     expect(voiceApprovalKind(req('claude-code', 'Edit', { file_path: '/etc/hosts' }))).toEqual({ kind: 'edit', spoken: '/etc/hosts' });
@@ -212,7 +219,7 @@ describe('the question', () => {
     expect(voiceApprovalCode('zzz')).toBe('unknown');
   });
 
-  it('reads back the exact operation and target, whatever it does', () => {
+  it('reads back the operation and its target, whatever it does', () => {
     expect(question('chat', req('claude-code', 'Bash', { command: 'git push origin main' }))).toBe('I want to run git push origin main. Should I allow it?');
     expect(question('chat', req('claude-code', 'mcp__clubhouse__dispose_helper', { helper: 'h' }))).toBe('I want to use mcp clubhouse dispose helper, with helper h. Should I allow it?');
     expect(question('chat', req('claude-code', 'Bash', { command: 'npm test', dangerouslyDisableSandbox: true }))).toBe('I want to run npm test outside the sandbox. Should I allow it?');

@@ -300,7 +300,7 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     expectNoSecretsOut(started, window.send.mock.calls);
   });
 
-  it('an ask that can\'t be read back exactly is never answered by voice: it says a tap is needed, and "approve it" is a queued message', async () => {
+  it('an ask that can\'t be read back in full is never answered by voice: it says a tap is needed, and "approve it" is a queued message', async () => {
     const respond = vi.spyOn(transport, 'respondToPermission');
     const window = appWindow();
     await startCall(window);

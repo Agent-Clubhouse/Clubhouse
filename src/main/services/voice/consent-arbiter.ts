@@ -25,9 +25,10 @@
  *   person; any words in that time void it. The words taken as the answer
  *   are not passed on to the Dispatcher (takeAnsweredDelegation).
  * - The classifier (classifyConsent) is local and deterministic: the whole
- *   utterance must be exactly "yes", "yeah", "sounds good" or "go ahead",
- *   with no negation, hedge, "next" or question. Anything else leaves the
- *   request pending.
+ *   utterance must be made only of "yes", "yeah", "sounds good" and "go
+ *   ahead", optionally with "okay" and "please", with at least one of the
+ *   four, and no negation, hedge, "next" or question. Anything else leaves
+ *   the request pending.
  * - A no or a hedge says LEAVE_LINE and the request stays waiting for a tap.
  *   Voice never denies.
  * - The decision is bound to the request id and its fingerprint; the gate

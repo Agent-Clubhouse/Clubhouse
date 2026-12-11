@@ -455,8 +455,9 @@ export function onVoiceApprovalsChanged(listener: () => void): () => void {
 }
 
 /**
- * Allow exactly the bound request, once. Everything is checked again here; on
- * any difference nothing is answered and 'stale' comes back.
+ * Allow the bound request (the one read back, held to its fingerprint) with
+ * its own allow-once option, once. Everything is checked again here; on any
+ * difference nothing is answered and 'stale' comes back.
  */
 export async function approveByVoice(call: VoiceApprovalCall, binding: VoiceApprovalBinding, evidence: VoiceApprovalEvidence): Promise<VoiceApprovalOutcome> {
   // The receipt: the binding, the decision and its source, then (separately) what came of it. Never the person's words,

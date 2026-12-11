@@ -28,13 +28,13 @@ describe('the disclosure says what Spoken approvals does, for each setting', () 
     expect(bullets).not.toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
   });
 
-  it('on: says plainly that a clear yes picks the allow-once option after a read-back, that it adds no authority, and what can go wrong', () => {
+  it('on: says plainly that a clear yes picks the allow-once option after a read-back, that it adds no new authority, and what can go wrong', () => {
     const bullets = buildVoiceDisclosureBullets(gpt(true));
     expect(bullets).toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toMatch(/^Spoken approvals are on for one-to-one calls with your Dispatcher from this computer:/);
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain("a clear yes on the call picks the waiting permission request's allow-once option, after the operation and its target are read back to you with a check code");
     // No new authority, the turn grant, and one answer is not one operation.
-    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('It adds no authority beyond the option it picks: an option that covers the rest of a turn says so, and one answer can allow more than one operation.');
+    expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain('It adds no new authority beyond the option it picks: an option that covers the rest of a turn says so, and one answer can allow more than one operation.');
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).toContain("The yes is tied to the whole request, including parts that aren't read out.");
     // No claim of a word-for-word copy of the request, and no claim it never grants anything.
     expect(SPOKEN_APPROVALS_ON_DISCLOSURE).not.toMatch(/exact|literal|never creates a grant/i);
