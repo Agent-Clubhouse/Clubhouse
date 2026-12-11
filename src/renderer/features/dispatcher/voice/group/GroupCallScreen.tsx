@@ -12,6 +12,7 @@ import { GroupCallConfirm } from './GroupCallConfirm';
 import { GroupCallView } from './GroupCallView';
 import { groupParticipantAgent } from './group-participant-agent';
 import { groupCall, present, useGroupCallStore } from './groupCallStore';
+import { CALL_NOT_UPDATING } from './group-words';
 
 /** The add list or confirmation, while one is open. Undefined otherwise, so the screen shows as usual. */
 export function useGroupAddPanel(on: boolean): ReactNode | undefined {
@@ -53,14 +54,17 @@ export function GroupCallScreen({ addOn, approvals, levelDeps, reducedMotion }: 
   // One Dispatcher left (#5648): the normal call screen, with its one timer and Add, until another joins.
   // Not while an add is in flight, while main still lists a leg backed out of here (it is still being ended),
   // or while a joined/left notice shows (it expires on its own): the group screen says why first.
+  // Only while it is live: a paused or connecting one keeps the group screen, so Hang up is never shown as Cancel.
   const onCall = snapshot.participants.filter(present);
-  if (snapshot.state === 'active' && onCall.length === 1 && !adding && notices.length === 0) {
+  const live = (p: (typeof onCall)[number]) => p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking' || p.status === 'muted';
+  if (snapshot.state === 'active' && onCall.length === 1 && live(onCall[0]) && !adding && notices.length === 0) {
     const only = onCall[0];
     const transcript: TranscriptLine[] = snapshot.transcript.slice(-TRANSCRIPT_MAX_LINES)
       .map((line) => ({ id: line.id, speaker: line.participantId === null ? 'person' : 'voice', text: line.text }));
     return (
       <VoiceCallOverlay
-        status={only.status === 'connecting' || only.status === 'paused' ? 'connecting' : 'active'}
+        status="active"
+        liveAlert={stale ? CALL_NOT_UPDATING : null}
         agent={only.primary ? agent : null}
         name={only.label}
         remote={streams[only.id] ?? null}

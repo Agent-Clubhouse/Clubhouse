@@ -113,7 +113,7 @@ describe('git-service telemetry', () => {
   it('records the status poll as a histogram and counter, never a span', async () => {
     mockGit((args) => {
       if (args[0] === 'rev-parse' && args[1] === '--is-inside-work-tree') return { stdout: 'true' };
-      if (args[0] === 'status') return { stdout: ' M a.ts\n?? b.ts\n' };
+      if (args[0] === 'status') return { stdout: ' M a.ts\0?? b.ts\0' };
       return { stdout: '' };
     });
     await getGitInfo(DIR);

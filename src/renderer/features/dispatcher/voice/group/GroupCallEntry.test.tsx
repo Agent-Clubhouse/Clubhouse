@@ -307,6 +307,32 @@ describe('in the group call', () => {
     expect(bridge.endAll).toHaveBeenCalled();
   });
 
+  it('the one Dispatcher left says when the call\'s status stops updating', async () => {
+    await upgrade();
+    push(snapshot(2, 'ended'));
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-live-alert')).toBeNull();
+    act(() => { useGroupCallStore.setState({ stale: true }); });
+    expect(screen.getByTestId('voice-call-live-alert')).toHaveTextContent("The call's status isn't updating.");
+  });
+
+  it('the one Dispatcher left while paused keeps the group screen: never a Cancel in place of Hang up', async () => {
+    await upgrade();
+    const two = snapshot(2, 'ended');
+    push({ ...two, participants: [{ ...two.participants[0], status: 'paused', hearsMic: false }, two.participants[1]] });
+    // Even once "Nova left" has gone, a paused lone Dispatcher keeps the group screen.
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
+    expect(group()).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect(screen.getByTestId('group-call-end-all')).toHaveTextContent('Hang up');
+    // Back live: the normal call screen.
+    push(snapshot(3, 'ended'));
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
+    expect(screen.getByTestId('voice-call-hang-up')).toHaveTextContent('Hang up');
+  });
+
   it('a removed agent who is still leaving keeps the group screen until it is gone', async () => {
     await upgrade();
     push(snapshot(2, 'paused'));
@@ -473,9 +499,12 @@ describe('empty, refused and failed', () => {
     await act(async () => { answer({ ok: true, value: { callId: 'live_1', legs: [{ id: 'leg-c', hostId: 'peer:laptop', answerSdp: FAKE_ANSWER }] } }); });
     expect(bridge.endLeg).toHaveBeenCalledWith('leg-c');
     expect(bridge.endAll).not.toHaveBeenCalled();
-    expect(group()).toBeInTheDocument();
     expect(ownTrack().readyState).toBe('live');
     expect(streams.at(-1)!.tracks[0].readyState).toBe('ended');
+    // One Dispatcher is left: once "Nova left" has gone (it expires on its own), the normal call screen (#5648).
+    act(() => { useGroupCallStore.setState({ notices: [] }); });
+    expect(group()).toBeNull();
+    expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
   });
 
   const refused = { ok: false as const, code: 'failed' as const, message: '' };

@@ -57,6 +57,8 @@ export interface VoiceCallOverlayProps {
   onToggleMute?: () => void;
   /** Why the call ended, when it didn't end by the person's own hang-up. */
   endedMessage?: string | null;
+  /** A live call's problem to say under the picture (a group call whose status stopped updating). */
+  liveAlert?: string | null;
   /** Add another agent to this call (experimental group calls). No button without it. */
   onAdd?: () => void;
   /** The list and confirmation for adding one, shown in place of the picture and transcript. */
@@ -72,7 +74,7 @@ export interface VoiceCallOverlayProps {
 }
 
 export function VoiceCallOverlay({
-  status, agent, name, remote, transcript, approvals, gettingReady = false, chime = true, onToggleChime, micLive = false, muted = false, onToggleMute, endedMessage, onAdd, addPanel, onHangUp, onHide, onClose, levelDeps, reducedMotion,
+  status, agent, name, remote, transcript, approvals, gettingReady = false, chime = true, onToggleChime, micLive = false, muted = false, onToggleMute, endedMessage, liveAlert, onAdd, addPanel, onHangUp, onHide, onClose, levelDeps, reducedMotion,
 }: VoiceCallOverlayProps) {
   const systemReduce = usePrefersReducedMotion();
   const reduce = reducedMotion ?? systemReduce;
@@ -153,6 +155,8 @@ export function VoiceCallOverlay({
         >
           <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && status !== 'ended'} reducedMotion={reduce} getLevel={() => level.current} />
         </div>}
+
+        {status !== 'ended' && liveAlert && <p className="text-xs text-ctp-error text-center max-w-md px-7" role="alert" data-testid="voice-call-live-alert">{liveAlert}</p>}
 
         {approvals && <div className="w-full max-w-md px-7" data-testid="voice-call-approvals">{approvals}</div>}
 

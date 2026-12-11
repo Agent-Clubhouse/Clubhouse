@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GROUP_CALL_NO_CAP_S, type GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
+import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
 import { GROUP_DELEGATION_DECLINED, localLegSource, type GroupLegSource } from './group-leg';
 import type { VoiceBackendSession } from '../backend';
@@ -233,6 +234,86 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(a).not.toBe(b);
   });
 
+  it('#5647: picking the other while one speaks doesn\'t cut it off; the picked one\'s reply goes when that turn ends', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas long answer', 'final');
+    expect(t.last().audibleId).toBe(a);
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    expect(sa.cancels).toBe(0);
+    expect(t.last()).toMatchObject({ addressedId: b, audibleId: a });
+    expect(sb.spoken).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last().audibleId).toBe(b);
+  });
+
+  it('#5647: a fully generated long answer is still cut when the grace runs out, with no voice event at all', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    expect(grace).toHaveLength(1);
+    // Picking again doesn't arm a second timer or extend the first.
+    t.call.pickNext(b);
+    expect(t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS)).toEqual(grace);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(sa.cancels).toBe(1);
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last().audibleId).toBe(b);
+    expect(a).not.toBe(b);
+  });
+
+  it('#5647: when the cut speaker no longer has a leg, the grace still passes the floor on to the picked one', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    expect(grace).toHaveLength(1);
+    // The floor still names Atlas as the speaker, but no leg holds it any more.
+    const legs = (t.call as unknown as { legs: Array<{ id: string }> }).legs;
+    legs.splice(legs.findIndex((l) => l.id === a), 1);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last().audibleId).toBe(b);
+  });
+
+  it('#5647: the grace timer is cleared when the turn ends in time, when the person speaks, and when the call ends', async () => {
+    const pending = (t: ReturnType<typeof setup>) => t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    const drainedT = setup();
+    const one = await started(drainedT);
+    drainedT.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    drainedT.call.pickNext(one.b);
+    expect(pending(drainedT)).toHaveLength(1);
+    drainedT.call.playbackDrained(one.a);
+    expect(pending(drainedT)).toHaveLength(0);
+
+    const spokeT = setup();
+    const two = await started(spokeT);
+    spokeT.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    spokeT.call.pickNext(two.b);
+    two.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    // D3: while Atlas is heard, the person's words confirm the barge-in.
+    two.sa.emit({ type: 'transcript', speaker: 'person', delta: 'hold on', utterance: 'u1' });
+    expect(pending(spokeT)).toHaveLength(0);
+
+    const endT = setup();
+    const three = await started(endT);
+    endT.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    endT.call.pickNext(three.b);
+    await endT.call.endAll();
+    expect(pending(endT)).toHaveLength(0);
+  });
+
   it('the picked one answers first; the other\'s reply waits; the person speaking stops whoever is heard', async () => {
     const t = setup();
     const { a, b, sa, sb } = await started(t);
@@ -243,8 +324,10 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(sa.spoken).toEqual([]);
     t.bridged[1].session.answer('d2', 'Nova reply', 'final');
     expect(t.last().audibleId).toBe(b);
-    // The person speaks (heard on the scribe, the first leg): the one heard stops.
+    // The person speaks (heard on the scribe, the first leg): once their words confirm it, the one heard stops.
     sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(sb.cancels).toBe(0);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'wait', utterance: 'u1' });
     expect(sb.cancels).toBe(1);
     expect(t.last().audibleId).toBeNull();
     expect(a).not.toBe(b);
@@ -269,6 +352,115 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(sb.spoken).toEqual([]);
     t.call.setMuted(b, false);
     expect(sb.spoken.map((s) => s.text)).toEqual(['Nova']);
+  });
+});
+
+describe('#5640 D3: echo never barges in', () => {
+  const REPLY = 'the build is green and the tests passed';
+  /** Atlas (call order) is heard saying REPLY. */
+  async function speaking() {
+    const t = setup();
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: REPLY });
+    expect(t.last().audibleId).toBe(s.a);
+    return { t, ...s };
+  }
+  const you = (t: ReturnType<typeof setup>) => t.last().transcript.filter((e) => e.speaker === 'You').map((e) => e.text);
+
+  it('a speech start alone does not cut the heard voice; the person\'s words then do', async () => {
+    const { t, a, sa } = await speaking();
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(sa.cancels).toBe(0);
+    expect(t.last().audibleId).toBe(a);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'stop, ', utterance: 'u1' });
+    expect(sa.cancels).toBe(1);
+    expect(t.last().audibleId).toBeNull();
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'what about the deploy', utterance: 'u1' });
+    expect(you(t)).toEqual(['stop, what about the deploy']);
+  });
+
+  it('words that are the heard reply read back are echo: no cut, not kept, and the rest of that utterance goes too', async () => {
+    const { t, a, sa } = await speaking();
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'The build ', utterance: 'u1' });
+    expect(sa.cancels).toBe(0);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'is gre', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'something else', utterance: 'u1' });
+    expect(sa.cancels).toBe(0);
+    expect(t.last().audibleId).toBe(a);
+    expect(you(t)).toEqual([]);
+    expect(log).toHaveBeenCalledWith(expect.any(String), 'info', expect.stringContaining('echo'), { meta: { kind: 'echo' } });
+    // The person's next utterance is heard as usual.
+    sa.emit({ type: 'speech_started', utterance: 'u2' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'thanks atlas', utterance: 'u2' });
+    expect(sa.cancels).toBe(1);
+    expect(you(t)).toEqual(['thanks atlas']);
+  });
+
+  it('too few words to tell are held, and go ahead once the voice has finished', async () => {
+    const { t, a, sa } = await speaking();
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the tests', utterance: 'u1' });
+    expect(sa.cancels).toBe(0);
+    expect(you(t)).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(you(t)).toEqual(['the tests']);
+    expect(sa.cancels).toBe(0);
+  });
+
+  it('review: words that come after the voice drained are kept, even too few to tell', async () => {
+    const { t, a, sa } = await speaking();
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    t.call.playbackDrained(a);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the tests', utterance: 'u1' });
+    expect(you(t)).toEqual(['the tests']);
+    expect(sa.cancels).toBe(0);
+  });
+
+  it('review: after a hand-off, words are checked against the one heard now, so its own echo never cuts it', async () => {
+    const { t, a, b, sa, sb } = await speaking();
+    t.call.pickNext(b);
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    t.call.playbackDrained(a);
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'the deploy is done and the logs are clean' });
+    expect(t.last().audibleId).toBe(b);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the deploy is', utterance: 'u1' });
+    expect(sb.cancels).toBe(0);
+    expect(t.last().audibleId).toBe(b);
+    expect(you(t)).toEqual([]);
+  });
+
+  it('review: words dropped as echo, and a held start, never keep the call up', async () => {
+    const { t, sa } = await speaking();
+    const quiet = () => t.timers.filter((x) => !x.cleared && x.ms === 5 * 60_000);
+    const first = quiet();
+    expect(first).toHaveLength(1);
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the build is', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'green', utterance: 'u1' });
+    expect(quiet()).toEqual(first);
+    sa.emit({ type: 'speech_started', utterance: 'u2' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'thanks', utterance: 'u2' });
+    expect(first[0].cleared).toBe(true);
+    expect(quiet()).toHaveLength(1);
+  });
+
+  it('review: "wait" barges in even when the heard reply says it', async () => {
+    const t = setup();
+    const { sa } = await started(t);
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'please wait while the tests run' });
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'wait', utterance: 'u1' });
+    expect(sa.cancels).toBe(1);
+    expect(you(t)).toEqual(['wait']);
+  });
+
+  it('with no one heard, a speech start opens the exchange at once, as before', async () => {
+    const t = setup();
+    const { sa } = await started(t);
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the build is green', utterance: 'u1' });
+    expect(you(t)).toEqual(['the build is green']);
   });
 });
 
