@@ -598,7 +598,11 @@ describe('CodexChatDriver', () => {
 
     const sub = { threadId: 'subagent-thread', turnId: 'sub-turn' };
     server.send({ method: 'turn/started', params: { threadId: sub.threadId, turn: { ...fx.turnStartResult.turn, id: 'sub-turn' } } });
+    // Only commentary streams: an answer is held until it completes (#3905).
+    const commentary = (id: string) => ({ type: 'agentMessage', id, text: '', moderation: null, phase: 'commentary', memoryCitation: null, delivery: null, questions: null }) as const;
+    server.send({ method: 'item/started', params: { ...sub, item: commentary('x'), startedAtMs: 1 } });
     server.send({ method: 'item/agentMessage/delta', params: { ...sub, itemId: 'x', delta: 'from sub' } });
+    server.send({ method: 'item/started', params: { threadId: fx.THREAD_ID, turnId: fx.TURN_ID, item: commentary('item-agent-1'), startedAtMs: 1 } });
     server.send(fx.completedTurnNotifications[6]); // agent delta on our thread
     server.send({ method: 'account/rateLimits/updated', params: { rateLimits: fx.rateLimitsResult.rateLimits } });
 
