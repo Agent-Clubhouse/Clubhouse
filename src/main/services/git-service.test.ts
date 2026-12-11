@@ -151,7 +151,7 @@ describe('getGitInfo', () => {
   });
 
   it.each([' M', ' D'])('preserves the first porcelain row status columns (%s), while trimming scalar branch/remote output', async (columns) => {
-    mockGitInfoExec({ 'status --porcelain': `${columns} conflict.txt\n`, 'rev-parse': '  selected\n', remote: '  origin\n' });
+    mockGitInfoExec({ 'status --porcelain': `${columns} conflict.txt\0`, 'rev-parse': '  selected\n', remote: '  origin\n' });
     const info = await getGitInfo(DIR);
     expect(info.status).toEqual([{ path: 'conflict.txt', status: columns.trim(), staged: false }]);
     expect(info.branch).toBe('selected');
@@ -160,7 +160,7 @@ describe('getGitInfo', () => {
 
   it('parses porcelain status — staged, unstaged, untracked', async () => {
     mockGitInfoExec({
-      'status --porcelain': 'M  staged.ts\n M unstaged.ts\n?? new.ts\n',
+      'status --porcelain': 'M  staged.ts\0 M unstaged.ts\0?? new.ts\0',
     });
     const info = await getGitInfo(DIR);
     expect(info.status).toHaveLength(3);
@@ -226,7 +226,7 @@ describe('getGitInfo', () => {
 
   it('parses nested directory paths for modified files', async () => {
     mockGitInfoExec({
-      'status --porcelain': 'M  src/components/Header.tsx\n M src/utils/helpers/format.ts\nA  src/pages/new/Dashboard.tsx\n',
+      'status --porcelain': 'M  src/components/Header.tsx\0 M src/utils/helpers/format.ts\0A  src/pages/new/Dashboard.tsx\0',
     });
     const info = await getGitInfo(DIR);
     expect(info.status).toHaveLength(3);
@@ -235,9 +235,9 @@ describe('getGitInfo', () => {
     expect(info.status[2]).toEqual({ path: 'src/pages/new/Dashboard.tsx', status: 'A', staged: true });
   });
 
-  it('handles renamed files with arrow syntax', async () => {
+  it('handles renamed files: new path first, then the original', async () => {
     mockGitInfoExec({
-      'status --porcelain': 'R  old-name.ts -> new-name.ts\n',
+      'status --porcelain': 'R  new-name.ts\0old-name.ts\0',
     });
     const info = await getGitInfo(DIR);
     expect(info.status).toHaveLength(1);
@@ -248,7 +248,7 @@ describe('getGitInfo', () => {
 
   it('handles mix of staged adds in new dirs and unstaged modifications', async () => {
     mockGitInfoExec({
-      'status --porcelain': 'A  lib/new-module/index.ts\nA  lib/new-module/helper.ts\n M src/app.ts\n?? docs/notes.md\n',
+      'status --porcelain': 'A  lib/new-module/index.ts\0A  lib/new-module/helper.ts\0 M src/app.ts\0?? docs/notes.md\0',
     });
     const info = await getGitInfo(DIR);
     const staged = info.status.filter((f) => f.staged);
@@ -312,6 +312,87 @@ describe('pull', () => {
     const result = await pull(DIR);
     expect(result.ok).toBe(false);
     expect(result.message).toContain('No remote');
+  });
+});
+
+describe('push and pull — which remote, and for how long (#4459)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  /** Remotes `fork` and `origin` (sorted, as git prints them), branch `feature`, and the upstream remote when set. */
+  function mockRemotes(remotes: string, upstream: string | null, branch = 'feature') {
+    mockGitExec((args) => {
+      if (args[0] === 'rev-parse' && args.includes('--abbrev-ref')) return `${branch}\n`;
+      if (args[0] === 'remote') return remotes;
+      if (args[0] === 'config') {
+        if (upstream === null) throw new Error('not set');
+        return `${upstream}\n`;
+      }
+      return '';
+    });
+  }
+  const spawned = (verb: string) => vi.mocked(execFile).mock.calls.filter((call) => (call[1] as string[])[0] === verb);
+
+  it.each([[push, 'push'], [pull, 'pull']] as const)('%o uses origin, not the first remote by name, when no upstream is set', async (operation, verb) => {
+    mockRemotes('fork\norigin\n', null);
+    expect(await operation(DIR)).toMatchObject({ ok: true });
+    expect(spawned(verb).map((call) => call[1])).toEqual([[verb, '--', 'origin', 'feature']]);
+  });
+
+  it.each([[push, 'push'], [pull, 'pull']] as const)('%o uses the branch\'s upstream remote', async (operation, verb) => {
+    mockRemotes('fork\norigin\n', 'fork');
+    expect(await operation(DIR)).toMatchObject({ ok: true });
+    expect(spawned(verb).map((call) => call[1])).toEqual([[verb, '--', 'fork', 'feature']]);
+  });
+
+  it.each([[push, 'push'], [pull, 'pull']] as const)('%o says there is no remote when several exist, none is origin and no upstream is set', async (operation, verb) => {
+    mockRemotes('a\nb\n', null);
+    expect(await operation(DIR)).toMatchObject({ ok: false, message: 'No remote configured' });
+    expect(spawned(verb)).toEqual([]);
+  });
+
+  it.each([[push, 'push'], [pull, 'pull']] as const)('%o refuses a detached HEAD without running', async (operation, verb) => {
+    mockRemotes('origin\n', null, 'HEAD');
+    const beforeEffect = vi.fn();
+    expect(await operation(DIR, beforeEffect)).toMatchObject({ ok: false, message: expect.stringContaining('detached') });
+    expect(beforeEffect).not.toHaveBeenCalled();
+    expect(spawned(verb)).toEqual([]);
+  });
+
+  it.each([[push, 'push'], [pull, 'pull']] as const)('%o runs with a network-length deadline and reads only the branch and remote', async (operation, verb) => {
+    mockRemotes('origin\n', null);
+    await operation(DIR);
+    expect(spawned(verb)[0][2]).toMatchObject({ timeout: 10 * 60_000 });
+    const read = vi.mocked(execFile).mock.calls.map((call) => (call[1] as string[])[0]);
+    for (const heavy of ['status', 'log', 'branch', 'stash']) expect(read).not.toContain(heavy);
+  });
+
+  it('getGitInfo reports the same remote Push uses', async () => {
+    mockGitInfoExec({ 'rev-parse': 'feature\n', remote: 'fork\norigin\n' });
+    expect((await getGitInfo(DIR)).remote).toBe('origin');
+  });
+});
+
+describe('getGitInfo — names git would quote (#4458)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('gives each path exactly, and stages that same string', async () => {
+    mockGitInfoExec({
+      'status --porcelain': '?? my notes.md\0 M docs/\u65e5\u672c.md\0?? a"b.txt\0 M x -> y.txt\0',
+    });
+    const info = await getGitInfo(DIR);
+    expect(info.status.map((f) => f.path)).toEqual(['my notes.md', 'docs/\u65e5\u672c.md', 'a"b.txt', 'x -> y.txt']);
+    mockGitExec(() => '');
+    await stage(DIR, info.status[0].path);
+    expect(vi.mocked(execFile).mock.calls.at(-1)![1]).toEqual(['add', '--', 'my notes.md']);
+  });
+
+  it('reads a rename with spaces in both names: new path first, then the original', async () => {
+    mockGitInfoExec({ 'status --porcelain': 'R  new name.ts\0old name.ts\0' });
+    expect((await getGitInfo(DIR)).status).toEqual([{ path: 'new name.ts', origPath: 'old name.ts', status: 'R', staged: true }]);
   });
 });
 
@@ -532,7 +613,7 @@ describe('getGitInfo — rename parsing', () => {
 
   it('splits rename into path and origPath', async () => {
     mockGitInfoExec({
-      'status --porcelain': 'R  src/old.ts -> src/new.ts\n',
+      'status --porcelain': 'R  src/new.ts\0src/old.ts\0',
     });
     const info = await getGitInfo(DIR);
     expect(info.status[0].path).toBe('src/new.ts');
@@ -543,7 +624,7 @@ describe('getGitInfo — rename parsing', () => {
 
   it('splits copy into path and origPath', async () => {
     mockGitInfoExec({
-      'status --porcelain': 'C  base.ts -> copy.ts\n',
+      'status --porcelain': 'C  copy.ts\0base.ts\0',
     });
     const info = await getGitInfo(DIR);
     expect(info.status[0].path).toBe('copy.ts');
@@ -559,7 +640,7 @@ describe('getGitInfo — conflict detection', () => {
 
   it('sets hasConflicts=true when UU status present', async () => {
     mockGitInfoExec({
-      'status --porcelain': 'UU src/conflict.ts\n M src/ok.ts\n',
+      'status --porcelain': 'UU src/conflict.ts\0 M src/ok.ts\0',
     });
     const info = await getGitInfo(DIR);
     expect(info.hasConflicts).toBe(true);
@@ -568,7 +649,7 @@ describe('getGitInfo — conflict detection', () => {
 
   it('detects AA (both-added) as conflict', async () => {
     mockGitInfoExec({
-      'status --porcelain': 'AA both-added.ts\n',
+      'status --porcelain': 'AA both-added.ts\0',
     });
     const info = await getGitInfo(DIR);
     expect(info.hasConflicts).toBe(true);
@@ -576,7 +657,7 @@ describe('getGitInfo — conflict detection', () => {
 
   it('hasConflicts=false when no conflict codes', async () => {
     mockGitInfoExec({
-      'status --porcelain': 'M  file.ts\n?? new.ts\n',
+      'status --porcelain': 'M  file.ts\0?? new.ts\0',
     });
     const info = await getGitInfo(DIR);
     expect(info.hasConflicts).toBe(false);
@@ -925,7 +1006,7 @@ describe('getGitInfo — command failure resilience', () => {
     });
     expect(await getGitInfo(DIR)).toMatchObject({ hasGit: true, branch: 'main', status: [], statusError: reason });
     const call = vi.mocked(execFile).mock.calls.find(call => (call[1] as string[])[0] === 'status')!;
-    expect(call[1]).toEqual(['status', '--porcelain', '-uall']);
+    expect(call[1]).toEqual(['status', '--porcelain=v1', '-z', '-uall']);
     expect(call[2]).toMatchObject({ timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
   });
 
@@ -985,7 +1066,7 @@ describe('getGitInfo — command failure resilience', () => {
     const conflictCodes = ['DD', 'AU', 'UD', 'UA', 'DU'];
     for (const code of conflictCodes) {
       mockGitInfoExec({
-        'status --porcelain': `${code} conflict-file.ts\n`,
+        'status --porcelain': `${code} conflict-file.ts\0`,
       });
       const info = await getGitInfo(DIR);
       expect(info.hasConflicts).toBe(true);
