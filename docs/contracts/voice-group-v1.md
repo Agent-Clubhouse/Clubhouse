@@ -739,3 +739,22 @@ voiceGroup.add(consentId, offer, relayToken?)
   on either host. Only a refusal's status or a failure's kind is logged.
 
 - Design: docs/voice-group-turn-taking.md, Phase 3 and Q4.
+
+## 19. Delta 10: the person's goodbye ends the call (#5654)
+
+No shape change. Group legs still have no spoken hang-up of their own (§4).
+At the primary, the coordinator ends the call when the person says goodbye.
+
+- **What counts.** The person's current words must be a clear hang-up under
+  the 1:1 rule (`isHangUp` in `voice-end-call.ts`), for example "Okay,
+  thanks, bye". These words are the scribe's, after D3's echo check. A
+  Dispatcher's words, a relayed reply and catch-up text never count. Words
+  that follow and aren't a goodbye ("bye… actually, wait") cancel it.
+- **When it ends.** The call ends once a reply that opened since the
+  person's goodbye has played (its playback drained). Otherwise it ends
+  `GROUP_GOODBYE_CAP_MS` (6 s) after the person's last words. Either way it
+  is `endAll('stopped')`, the same as the red button, so every leg ends,
+  including a paired computer's.
+- **Not in v1.** The 1:1 "hang up anyway?" question for a request still
+  waiting is not asked here. Approval cards stay where they are; ending the
+  call answers none of them.

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_NO_CAP_S, GROUP_CALL_RELAY_BUDGET, GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS, type GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
 import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
-import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
+import { GROUP_GOODBYE_CAP_MS, GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
 import { GROUP_DELEGATION_DECLINED, localLegSource, type GroupLegSource } from './group-leg';
 import type { VoiceBackendSession } from '../backend';
 import { redactLiveText } from '../live-redaction';
@@ -1772,6 +1772,78 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
     await flush();
     expect(log).toHaveBeenCalledWith(expect.anything(), 'warn', expect.stringContaining('relaying a reply failed'), { meta: { kind: 'Error' } });
     expect(JSON.stringify(log.mock.calls)).not.toContain('private words');
+    expect(t.last().state).toBe('active');
+  });
+});
+
+describe('#5654: the person\'s goodbye ends the whole group call', () => {
+  /** The person says `words` (heard on the scribe, the first leg). */
+  const say = (s: { sa: FakeVoiceSession; sb: FakeVoiceSession }, words: string, utterance = 'u1') => {
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'speech_started', utterance });
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'transcript', speaker: 'person', delta: words, utterance });
+  };
+  const goodbyeTimers = (t: ReturnType<typeof setup>) => t.timers.filter((x) => x.ms === GROUP_GOODBYE_CAP_MS && !x.cleared);
+
+  it('ends every leg once the closing reply has played', async () => {
+    const t = setup();
+    const s = await started(t);
+    say(s, 'Okay, thanks, bye.');
+    expect(t.last().state).toBe('active');
+    // A Dispatcher's closing reply is heard, and the call stays up while it plays.
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    expect(t.last()).toMatchObject({ state: 'active', audibleId: s.a });
+    t.call.playbackDrained(s.a);
+    await t.call.endAll();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' });
+    expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends at the cap when no reply plays', async () => {
+    const t = setup();
+    const s = await started(t);
+    say(s, 'goodbye');
+    const [cap] = goodbyeTimers(t);
+    expect(cap).toBeDefined();
+    cap.fn();
+    await t.call.endAll();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' });
+    expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
+  });
+
+  it('a Dispatcher saying goodbye never ends it', async () => {
+    const t = setup();
+    const s = await started(t);
+    say(s, 'atlas, how is the build?');
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Green. Bye for now, goodbye!' });
+    t.call.playbackDrained(s.a);
+    s.sb.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    t.call.playbackDrained(s.b);
+    expect(goodbyeTimers(t)).toEqual([]);
+    expect(t.last().state).toBe('active');
+    expect(s.sa.isClosed || s.sb.isClosed).toBe(false);
+  });
+
+  it('words after the goodbye that are not one keep the call', async () => {
+    const t = setup();
+    const s = await started(t);
+    say(s, 'bye');
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'transcript', speaker: 'person', delta: ', actually wait, one more thing', utterance: 'u1' });
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure, go ahead.' });
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('a request that is not a goodbye, or a goodbye that is a question, keeps the call', async () => {
+    const t = setup();
+    const s = await started(t);
+    say(s, 'should we hang up?');
+    say(s, "don't hang up yet", 'u2');
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Okay.' });
+    t.call.playbackDrained(s.a);
     expect(t.last().state).toBe('active');
   });
 });

@@ -55,8 +55,16 @@ import { GroupLegRefused, screensRemotely } from './group-remote-leg';
 import { VOICE_BROKER_GROUP_DELEGATION_WAIT_MS } from '../../../../shared/voice-broker';
 import { GroupTranscript } from './group-transcript';
 import { groupEchoVerdict } from './group-echo';
+import { isHangUp } from '../voice-end-call';
 
 const NS = 'voice:group';
+
+/**
+ * #5654: after the person's own goodbye, the longest the call waits for the
+ * closing reply to play before every leg ends. Counted from their last words,
+ * so a reply that starts late still gets heard.
+ */
+export const GROUP_GOODBYE_CAP_MS = 6_000;
 
 /** What a refused or failed Add says; the code says why. */
 const ADD_REFUSED_TEXT = 'That Dispatcher could not join the call.';
@@ -431,6 +439,13 @@ export class GroupCallCoordinator {
   private echoUtterance: { utterance?: string } | null = null;
   private settlingSpeech = false;
   private quietTimer: unknown;
+  /**
+   * #5654: the person's current words are a clear goodbye (isHangUp, the 1:1
+   * rule): the call ends once a reply has played, or at GROUP_GOODBYE_CAP_MS.
+   * Only the person's own words (the scribe's, past the echo check) arm it;
+   * a Dispatcher's words or a relayed reply never do.
+   */
+  private goodbyeTimer: unknown;
   /** When the person was last heard (scribe), for settling who may delegate. */
   private personAt = 0;
   private answerWaitTimer: unknown;
@@ -939,6 +954,12 @@ export class GroupCallCoordinator {
     if (this.state !== 'active') return;
     this.transcript.closeVoice(legId);
     const drainedLeg = this.legs.find((l) => l.id === legId);
+    // #5654: a reply heard since the person's goodbye has played: that was the closing reply, so the call ends.
+    if (drainedLeg?.replyOpen && this.goodbyeTimer !== undefined) {
+      this.log(NS, 'info', 'group call: ended by the person\'s goodbye', { meta: { after: 'reply' } });
+      void this.endAll('stopped');
+      return;
+    }
     if (drainedLeg) {
       drainedLeg.replyOpen = false;
       this.relayTurn(drainedLeg);
@@ -1017,6 +1038,7 @@ export class GroupCallCoordinator {
     if (this.capTimer !== undefined) (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
     this.clearKeepalive();
     this.clearQuiet();
+    this.clearGoodbye();
     this.clearAnswerWait();
     this.clearHandOff();
     this.pendingSpeech = null;
@@ -1532,6 +1554,8 @@ export class GroupCallCoordinator {
     }
     this.personText = (this.personText + delta).slice(-PERSON_TEXT_MAX);
     this.personAt = this.now();
+    if (isHangUp(this.personText)) this.armGoodbye();
+    else if (this.personText.trim() !== '') this.clearGoodbye();
     // What the person says after a yes: words wholly within it can be a new request.
     if (this.toldYes) this.toldYes.since = (this.toldYes.since + delta).slice(-PERSON_TEXT_MAX);
     this.armAnswerWait();
@@ -1657,6 +1681,24 @@ export class GroupCallCoordinator {
       this.log(NS, 'info', 'group call ended after a quiet period');
       void this.endAll('idle');
     }, this.deps.quietEndMs ?? VOICE_STANDBY_END_MINUTES * 60_000);
+  }
+
+  /** #5654: (re)start the wait for the closing reply, from the person's latest words. */
+  private armGoodbye(): void {
+    if (this.state !== 'active') return;
+    this.clearGoodbye();
+    this.goodbyeTimer = (this.deps.setTimer ?? setTimeout)(() => {
+      this.goodbyeTimer = undefined;
+      if (this.state !== 'active') return;
+      this.log(NS, 'info', 'group call: ended by the person\'s goodbye', { meta: { after: 'cap' } });
+      void this.endAll('stopped');
+    }, GROUP_GOODBYE_CAP_MS);
+  }
+
+  private clearGoodbye(): void {
+    if (this.goodbyeTimer === undefined) return;
+    (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(this.goodbyeTimer);
+    this.goodbyeTimer = undefined;
   }
 
   private clearQuiet(): void {
