@@ -75,6 +75,7 @@ function mockNoStoreFile() {
     if (s.includes('project-icons')) return true;
     return true; // base dir exists
   });
+  vi.mocked(fsp.readFile).mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
 }
 
 describe('registry mutation evidence', () => {
@@ -90,7 +91,10 @@ describe('registry mutation evidence', () => {
     mockStoreFile(operation === 'migration' ? [project] : { version: 1, projects: [project] });
     if (operation === 'restore') {
       vi.mocked(pathExists).mockImplementation(async (file) => String(file) !== STORE_PATH);
-      vi.mocked(fsp.readFile).mockResolvedValue(JSON.stringify({ version: 1, projects: [project] }));
+      vi.mocked(fsp.readFile).mockImplementation(async (file) => {
+        if (String(file) === STORE_PATH) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return JSON.stringify({ version: 1, projects: [project] });
+      });
     }
     if (operation === 'quarantine') vi.mocked(fsp.readFile).mockResolvedValue('broken');
     let release!: () => void; let entered!: () => void;
@@ -1187,14 +1191,6 @@ describe('filesystem error handling', () => {
     await expect(update('proj_1', { name: 'New' })).rejects.toThrow('EACCES');
   });
 
-  it('readFile throwing non-JSON error returns empty list', async () => {
-    vi.mocked(pathExists).mockResolvedValue(true);
-    vi.mocked(fsp.readFile).mockRejectedValue(new Error('EACCES: permission denied'));
-    vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
-
-    expect(await list()).toEqual([]);
-  });
-
   it('readdir failure in removeIconFile is silently caught', async () => {
     vi.mocked(fsp.readdir).mockRejectedValue(new Error('ENOENT: no such file or directory'));
     vi.mocked(fsp.writeFile).mockResolvedValue(undefined);
@@ -2063,9 +2059,7 @@ describe('Atomic write and backup recovery', () => {
 
     vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
       const s = String(p);
-      if (s === STORE_PATH) {
-        throw new Error('JSON parse error: unexpected token <');
-      }
+      if (s === STORE_PATH) return '<not json>';
       if (s === BACKUP_PATH) {
         return JSON.stringify(goodStore);
       }
@@ -2098,9 +2092,7 @@ describe('Atomic write and backup recovery', () => {
     });
 
     vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p) === STORE_PATH) {
-        throw new Error('JSON parse error: unexpected token < at position 0');
-      }
+      if (String(p) === STORE_PATH) return '<not json>';
       return '';
     });
 
@@ -2129,9 +2121,7 @@ describe('Atomic write and backup recovery', () => {
     });
 
     vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
-      if (String(p) === STORE_PATH) {
-        throw new Error('corrupt');
-      }
+      if (String(p) === STORE_PATH) return 'corrupt';
       return '';
     });
 
@@ -2165,6 +2155,8 @@ describe('Atomic write and backup recovery', () => {
       if (s.includes('project-icons')) return true;
       return false;
     });
+
+    vi.mocked(fsp.readFile).mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
 
     // Now the subsequent write should NOT touch the quarantine file
     await add('/Users/me/recovery-project');
@@ -2302,7 +2294,7 @@ it('retains uncertainty when the registry becomes unreadable after existence is 
   vi.mocked(fsp.readFile).mockRejectedValueOnce(Object.assign(new Error('read failed'), { code: 'EACCES' }));
   vi.mocked(fsp.rename).mockResolvedValue(undefined);
   vi.mocked(fsp.readdir).mockResolvedValue([]);
-  await list();
+  await list().catch((): void => undefined);
   expect(isChatTipProjectReadUncertain()).toBe(true);
 });
 
