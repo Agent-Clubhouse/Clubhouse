@@ -402,7 +402,6 @@ import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import * as http from 'http';
 import { bracketHost, requestOnce, requestOverRoute } from './annex-request';
-import * as net from 'net';
 import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';

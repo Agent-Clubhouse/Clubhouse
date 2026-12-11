@@ -57,7 +57,8 @@ export interface AnnexRequestOptions {
 export const DIRECT_BULK_BYTES = 64 * 1024;
 /**
  * However the answer progresses, a direct request ends this many times its timeout after it was
- * sent (#4406), or later for a large byte limit (see directResponseCapMs): a large body that trickles in past DIRECT_BULK_BYTES can't keep it open for good.
+ * sent (#4406), or later for a large byte limit (see directResponseCapMs): a large body that
+ * trickles in past DIRECT_BULK_BYTES can't keep it open for good.
  */
 export const DIRECT_RESPONSE_CAP_FACTOR = 20;
 /**

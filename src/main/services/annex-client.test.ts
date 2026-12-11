@@ -5846,15 +5846,30 @@ describe('annex-client', () => {
       const fs = await import('fs');
       const path = await import('path');
       const source = fs.readFileSync(path.join(__dirname, 'annex-client.ts'), 'utf8');
-      expect(source).not.toMatch(/rejectUnauthorized:\s*false/);
-      expect(source).not.toMatch(/createTlsClientOptions/);
-      const isComment = (index: number) => /^\s*(\*|\/\/)/.test(source.slice(source.lastIndexOf('\n', index) + 1, index));
-      const calls = [...source.matchAll(/(https\.(get|request)|new WebSocket)\(/g)].filter((m) => !isComment(m.index!));
-      // Five since the bulletin reads moved onto the shared request (#4406); each one left is checked below.
-      expect(calls.length).toBeGreaterThanOrEqual(5);
+      // The client's transport (#4406): its direct request spreads the route's options, which the client pins.
+      const transport = fs.readFileSync(path.join(__dirname, 'annex-request.ts'), 'utf8');
+      const outboundCalls = (text: string) => {
+        const isComment = (index: number) => /^\s*(\*|\/\/)/.test(text.slice(text.lastIndexOf('\n', index) + 1, index));
+        return [...text.matchAll(/(https\.(get|request)|new WebSocket)\(/g)].filter((m) => !isComment(m.index!));
+      };
+      for (const text of [source, transport]) {
+        expect(text).not.toMatch(/rejectUnauthorized:\s*false/);
+        expect(text).not.toMatch(/createTlsClientOptions/);
+      }
+      const calls = outboundCalls(source);
+      // Four since the direct request moved into annex-request.ts (#4406); each one left is checked below.
+      expect(calls.length).toBeGreaterThanOrEqual(4);
       for (const call of calls) {
         expect(source.slice(Math.max(0, call.index! - 700), call.index! + 200)).toContain('...tlsOptions');
       }
+      const transportCalls = outboundCalls(transport);
+      expect(transportCalls.length).toBeGreaterThanOrEqual(1);
+      for (const call of transportCalls) {
+        expect(transport.slice(call.index!, call.index! + 200)).toContain('...route.tlsOptions');
+      }
+      const directRoutes = [...source.matchAll(/via: 'direct', host: [^}]*tlsOptions: ([^,}]+)/g)].map((m) => m[1].trim());
+      expect(directRoutes.length).toBeGreaterThan(0);
+      for (const value of directRoutes) expect(value).toMatch(/^(tlsOptions|pinnedTlsOptionsFor\()/);
       const assignments = [...source.matchAll(/const tlsOptions = ([^;]+);/g)].map((m) => m[1]);
       expect(assignments.length).toBeGreaterThan(0);
       for (const value of assignments) expect(value).toMatch(/^(pinnedTlsOptionsFor|annexTls\.createPinnedTlsClientOptions)\(/);
