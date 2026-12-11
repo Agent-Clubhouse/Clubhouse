@@ -33,7 +33,7 @@ import {
   defaultDispatcherOrchestrator, getDispatcherAgentId, getDispatcherChatAgentId, prepareDispatcherSessionStart, wakeDispatcherController,
 } from './dispatcher-service';
 import { endWaitingRequests, waitingRequests, type WaitingRequests } from './dispatcher-requests';
-import type { ChatEventDataMap } from '../../../shared/chat';
+import type { AgentRuntime, ChatEventDataMap } from '../../../shared/chat';
 import type { StartFreshResult, StartFreshScope } from '../../../shared/dispatcher-types';
 
 export type ClearChatResult =
@@ -45,8 +45,11 @@ export type ClearChatResult =
 export interface ClearChatDeps {
   /** Recheck the controlling human connection before each mutation. */
   assertAuthorized?: () => void;
+  /** Recheck pre-mutation invariants before any irreversible side effect. */
+  assertBeforeMutate?: () => void;
   chatAgentId?: () => string | null;
   isRunning?: (agentId: string) => boolean;
+  getRuntime?: (agentId: string) => AgentRuntime | undefined;
   clearContext?: (agentId: string) => Promise<void>;
   forgetSession?: (dir: string, agentId: string) => Promise<void>;
   prepareStart?: (dir: string, agentId: string) => Promise<void>;
@@ -74,14 +77,24 @@ async function savedProviderOf(dir: string, agentId: string): Promise<string | u
   return (await agentConfig.getDurableConfig(dir, agentId, { forLaunch: true }))?.orchestrator ?? defaultDispatcherOrchestrator();
 }
 
-async function stopAndWait(dir: string, agentId: string, provider: string): Promise<void> {
-  await agentSystem.killAgent(agentId, dir, provider as OrchestratorId, 'user', { waitForExit: true, throwOnFailure: true });
+async function stopAndWait(dir: string, agentId: string, provider: string, beforeStop?: () => void): Promise<void> {
+  await agentSystem.killAgent(agentId, dir, provider as OrchestratorId, 'user', {
+    waitForExit: true,
+    throwOnFailure: true,
+    ...(beforeStop && { beforeStop }),
+  });
 }
 
 /** Stop it on its old provider, and make sure it did: a failed or unfinished stop throws before anything is written. */
 async function stopForProvider(dir: string, agentId: string, provider: string, deps: ClearChatDeps): Promise<void> {
-  deps.assertAuthorized?.();
-  await (deps.stopRunning ?? stopAndWait)(dir, agentId, provider);
+  const beforeStop = (deps.assertAuthorized || deps.assertBeforeMutate)
+    ? () => {
+        deps.assertAuthorized?.();
+        deps.assertBeforeMutate?.();
+      }
+    : undefined;
+  beforeStop?.();
+  await (deps.stopRunning ?? ((d, id, p) => stopAndWait(d, id, p, beforeStop)))(dir, agentId, provider);
   if ((deps.isRunning ?? agentSystem.isAgentRunning)(agentId)) {
     throw new Error('It didn’t stop, so it still runs on its old provider. Try again.');
   }
@@ -103,10 +116,16 @@ export function getClearChatGeneration(): number {
   return clearGeneration;
 }
 
-async function clearRunning(agentId: string): Promise<void> {
-  const runtime = getAgentRuntime(agentId);
+async function clearRunning(agentId: string, deps?: ClearChatDeps): Promise<void> {
+  const runtime = (deps?.getRuntime ?? getAgentRuntime)(agentId);
   if (!runtime) throw new Error('The Dispatcher\'s conversation can\'t be cleared right now.');
-  await runtime.clearContext();
+  const guard = (deps?.assertAuthorized || deps?.assertBeforeMutate)
+    ? () => {
+        deps.assertAuthorized?.();
+        if (!runtime.isSwappingSession?.()) deps.assertBeforeMutate?.();
+      }
+    : undefined;
+  await runtime.clearContext(guard);
   // The runtimes mark this too; marked here as well so every Dispatcher clear (Clear chat, Start fresh)
   // moves the inspector's session start whatever runtime it is on.
   agentRegistry.markConversationStart(agentId);
@@ -140,7 +159,7 @@ async function clearChatOnce(chatId: string, deps: ClearChatDeps): Promise<Clear
     deps.assertAuthorized?.();
     await (deps.prepareStart ?? prepareDispatcherSessionStart)(dir, chatId);
     deps.assertAuthorized?.();
-    await (deps.clearContext ?? clearRunning)(chatId);
+    await (deps.clearContext ?? ((id) => clearRunning(id, deps)))(chatId);
     appLog('core:dispatcher', 'info', 'Dispatcher chat cleared', { meta: { running: true } });
     return { cleared: 'now' };
   }
@@ -150,8 +169,8 @@ async function clearChatOnce(chatId: string, deps: ClearChatDeps): Promise<Clear
   return { cleared: 'next_start' };
 }
 
-/** Why the controller conversation starts fresh: the person asked, or it failed every turn. */
-export type StartFreshReason = 'user' | 'repeated_failures';
+/** Why the controller conversation starts fresh: the person asked, it failed every turn, or it requested bounded recovery. */
+export type StartFreshReason = 'user' | 'repeated_failures' | 'self_recovery';
 
 export interface StartFreshDeps extends ClearChatDeps {
   workAgentId?: () => string | null;
@@ -171,6 +190,12 @@ export interface StartFreshDeps extends ClearChatDeps {
   wakeWork?: () => Promise<void>;
   /** Run with hand-offs to the controller held. */
   holdDeliveries?: <T>(workId: string, fn: () => Promise<T>) => Promise<T>;
+  /** Hold deliveries once across the whole controller recovery (both stale-provider and in-place). */
+  holdInPlace?: boolean;
+  /** Refuse before side effects if any request awaits a controller turn outcome, rather than cancelling it. */
+  preserveRequests?: boolean;
+  /** Optional notification when post-stop wake fails and falls back to `next_start`. */
+  onWakeFailed?: () => void;
 }
 
 /** Loaded here: the delivery module reaches agent-system and the MCP tools. */
@@ -187,6 +212,7 @@ async function startControllerAgain(deps: StartFreshDeps): Promise<'now' | 'next
     return 'now';
   } catch (err) {
     // telemetry-exempt: logged; it stays asleep and its next message starts it on the saved provider
+    deps.onWakeFailed?.();
     appLog('core:dispatcher', 'warn', 'Dispatcher controller stopped for its new provider but did not start again', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });
@@ -197,29 +223,31 @@ async function startControllerAgain(deps: StartFreshDeps): Promise<'now' | 'next
 const WORK_NOTICE: Record<StartFreshReason, string> = {
   user: 'Started fresh. The previous controller session ended and is not resumed again.',
   repeated_failures: 'Started fresh. The previous controller session failed every turn, so Clubhouse stopped resuming it.',
+  self_recovery: 'Started fresh. The controller requested bounded recovery, so the previous session ended and is not resumed again.',
 };
 
 const CHAT_NOTICE: Record<StartFreshReason, string> = {
   user: 'Dispatcher restarted. Memory, agents, connections, Actions and settings are unchanged. Ask again for anything that was in progress.',
   repeated_failures: 'Dispatcher kept failing at its work, so it restarted. '
     + 'Memory, agents, connections, Actions and settings are unchanged. Ask again for anything that was in progress.',
+  self_recovery: 'Dispatcher recovered its controller session. Memory, agents, connections, Actions and settings are unchanged.',
 };
 
 const BOTH_NOTICE = 'Dispatcher restarted and started a new chat. Memory, agents, connections, Actions and settings are unchanged. Ask again for anything that was in progress.';
 
-async function currentWorkSession(dir: string, agentId: string): Promise<string | null> {
-  const live = getAgentRuntime(agentId)?.getNativeSessionId();
+async function currentWorkSession(dir: string, agentId: string, deps?: StartFreshDeps): Promise<string | null> {
+  const live = (deps?.getRuntime ?? getAgentRuntime)(agentId)?.getNativeSessionId();
   if (live) return live;
   return (await agentConfig.getDurableConfig(dir, agentId, { forLaunch: true }))?.lastSessionId ?? null;
 }
 
-async function addRunningNotice(agentId: string, notice: ChatEventDataMap['notice']): Promise<void> {
-  await getAgentRuntime(agentId)?.addNotice?.(notice);
+async function addRunningNotice(agentId: string, notice: ChatEventDataMap['notice'], deps?: StartFreshDeps): Promise<void> {
+  await (deps?.getRuntime ?? getAgentRuntime)(agentId)?.addNotice?.(notice);
 }
 
 /** Say it in the agent's conversation: now when it runs, else when it next starts. */
 async function tell(agentId: string, notice: ChatEventDataMap['notice'], deps: StartFreshDeps): Promise<void> {
-  if ((deps.isRunning ?? agentSystem.isAgentRunning)(agentId)) await (deps.addNotice ?? addRunningNotice)(agentId, notice);
+  if ((deps.isRunning ?? agentSystem.isAgentRunning)(agentId)) await (deps.addNotice ?? ((id, n) => addRunningNotice(id, n, deps)))(agentId, notice);
   else (deps.noteNextStart ?? noteNextStartNotice)(agentId, notice);
 }
 
@@ -229,6 +257,8 @@ async function tell(agentId: string, notice: ChatEventDataMap['notice'], deps: S
  * then starts a new conversation at once, a sleeping one at its next wake.
  */
 export async function startDispatcherWorkFresh(reason: StartFreshReason, deps: StartFreshDeps = {}): Promise<'now' | 'next_start'> {
+  deps.assertAuthorized?.();
+  deps.assertBeforeMutate?.();
   const workId = (deps.workAgentId ?? getDispatcherAgentId)();
   if (!workId) throw new Error('The Dispatcher is not set up yet.');
   return once(workId, () => startWorkFreshOnce(workId, reason, deps));
@@ -236,10 +266,9 @@ export async function startDispatcherWorkFresh(reason: StartFreshReason, deps: S
 
 async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps: StartFreshDeps): Promise<'now' | 'next_start'> {
   const dir = getDispatcherPath();
-  await (deps.verifyPolicy ?? ((d, id) => agentConfig.getDurableConfig(d, id, { forLaunch: true })))(dir, workId);
   const isRunning = deps.isRunning ?? agentSystem.isAgentRunning;
   let quarantined = false;
-  const readSession = () => (deps.workSessionId ?? currentWorkSession)(dir, workId);
+  const readSession = () => (deps.workSessionId ?? ((d, id) => currentWorkSession(d, id, deps)))(dir, workId);
   /** Its conversation quarantined, so no wake resumes it, or its resume id forgotten when there is none. */
   const setAside = async (sessionId: string | null) => {
     deps.assertAuthorized?.();
@@ -249,46 +278,107 @@ async function startWorkFreshOnce(workId: string, reason: StartFreshReason, deps
   };
   const notice: ChatEventDataMap['notice'] = { level: reason === 'user' ? 'info' : 'warn', code: 'started_fresh', message: WORK_NOTICE[reason] };
   let result: 'now' | 'next_start' | null = null;
-  if (isRunning(workId) && await staleProvider(dir, workId, deps)) {
-    // Stopped and started again, so it runs on its saved provider: clearing would keep the old CLI. Hand-offs
-    // wait meanwhile, and nothing is written until it has stopped, so a stop that fails leaves its session,
-    // its resume id and its requests as they were, still on the old provider.
-    const stoppedFrom = await (deps.holdDeliveries ?? holdControllerDeliveries)(workId, async (): Promise<string | null> => {
-      // Read again inside the hold: a wake queued ahead of it may have restarted it on the saved provider already.
-      const stale = isRunning(workId) ? await staleProvider(dir, workId, deps) : null;
-      if (!stale) return null;
-      // Its session is read before the stop, while the runtime still has it, and set aside only after.
+
+  if (deps.holdInPlace) {
+    let stoppedFrom: string | null = null;
+    const heldResult = await (deps.holdDeliveries ?? holdControllerDeliveries)(workId, async (): Promise<'now' | 'next_start' | null> => {
+      const assertPreMutate = () => {
+        deps.assertAuthorized?.();
+        deps.assertBeforeMutate?.();
+      };
+      assertPreMutate();
+      await (deps.verifyPolicy ?? ((d, id) => agentConfig.getDurableConfig(d, id, { forLaunch: true })))(dir, workId);
+      assertPreMutate();
+      const runningNow = isRunning(workId);
+      const stale = runningNow ? await staleProvider(dir, workId, deps) : null;
+      assertPreMutate();
       const sessionId = await readSession();
-      await stopForProvider(dir, workId, stale, deps);
+      assertPreMutate();
+      if (stale) {
+        const waiting = (deps.takeWaiting ?? waitingRequests)();
+        if (deps.preserveRequests && waiting.ids.length > 0) {
+          throw new Error('Controller has waiting requests that cannot be cancelled.');
+        }
+        await stopForProvider(dir, workId, stale, deps);
+        await setAside(sessionId);
+        if (!deps.preserveRequests) {
+          (deps.endWaiting ?? ((w) => { endWaitingRequests('cancelled', w); }))((deps.takeWaiting ?? waitingRequests)());
+        }
+        (deps.noteNextStart ?? noteNextStartNotice)(workId, notice);
+        stoppedFrom = stale;
+        return null;
+      }
+      if (runningNow) {
+        await (deps.prepareStart ?? prepareDispatcherSessionStart)(dir, workId);
+        assertPreMutate();
+        const waiting = (deps.takeWaiting ?? waitingRequests)();
+        if (deps.preserveRequests && waiting.ids.length > 0) {
+          throw new Error('Controller has waiting requests that cannot be cancelled.');
+        }
+        await (deps.clearContext ?? ((id) => clearRunning(id, deps)))(workId);
+        if (sessionId || !(deps.getRuntime ?? getAgentRuntime)(workId)?.getNativeSessionId()) {
+          await setAside(sessionId);
+        }
+        if (!deps.preserveRequests) {
+          (deps.endWaiting ?? ((w) => { endWaitingRequests('cancelled', w); }))(waiting);
+        }
+        await (deps.addNotice ?? ((id, n) => addRunningNotice(id, n, deps)))(workId, notice);
+        return 'now';
+      }
       await setAside(sessionId);
-      // Taken once it has stopped: every request the old conversation took, up to its last moment, ended with it.
-      (deps.endWaiting ?? ((w) => { endWaitingRequests('cancelled', w); }))((deps.takeWaiting ?? waitingRequests)());
       (deps.noteNextStart ?? noteNextStartNotice)(workId, notice);
-      return stale;
+      return 'next_start';
     });
     if (stoppedFrom) {
       // Outside the hold: the start goes through the same delivery queue. A hand-off that waited may have started it already.
       result = await startControllerAgain(deps);
       appLog('core:dispatcher', 'info', 'Dispatcher controller stopped for its new provider', { meta: { from: stoppedFrom, started: result === 'now' } });
-    }
-  }
-  if (!result) {
-    // On its saved provider (or asleep), now or by the time the hold ran: start fresh in place, as always.
-    await setAside(await readSession());
-    if (isRunning(workId)) {
-      deps.assertAuthorized?.();
-      await (deps.prepareStart ?? prepareDispatcherSessionStart)(dir, workId);
-      // Taken first: a hand-off that lands during the clear goes to the new conversation and stays under way.
-      const waiting = (deps.takeWaiting ?? waitingRequests)();
-      deps.assertAuthorized?.();
-      await (deps.clearContext ?? clearRunning)(workId);
-      // Its queue and any open turn went with the old conversation: those requests are told as stopped.
-      (deps.endWaiting ?? ((w) => { endWaitingRequests('cancelled', w); }))(waiting);
-      await (deps.addNotice ?? addRunningNotice)(workId, notice);
-      result = 'now';
     } else {
-      (deps.noteNextStart ?? noteNextStartNotice)(workId, notice);
-      result = 'next_start';
+      result = heldResult!;
+    }
+  } else {
+    await (deps.verifyPolicy ?? ((d, id) => agentConfig.getDurableConfig(d, id, { forLaunch: true })))(dir, workId);
+    if (isRunning(workId) && await staleProvider(dir, workId, deps)) {
+      // Stopped and started again, so it runs on its saved provider: clearing would keep the old CLI. Hand-offs
+      // wait meanwhile, and nothing is written until it has stopped, so a stop that fails leaves its session,
+      // its resume id and its requests as they were, still on the old provider.
+      const stoppedFrom = await (deps.holdDeliveries ?? holdControllerDeliveries)(workId, async (): Promise<string | null> => {
+        // Read again inside the hold: a wake queued ahead of it may have restarted it on the saved provider already.
+        const stale = isRunning(workId) ? await staleProvider(dir, workId, deps) : null;
+        if (!stale) return null;
+        // Its session is read before the stop, while the runtime still has it, and set aside only after.
+        const sessionId = await readSession();
+        await stopForProvider(dir, workId, stale, deps);
+        await setAside(sessionId);
+        // Taken once it has stopped: every request the old conversation took, up to its last moment, ended with it.
+        (deps.endWaiting ?? ((w) => { endWaitingRequests('cancelled', w); }))((deps.takeWaiting ?? waitingRequests)());
+        (deps.noteNextStart ?? noteNextStartNotice)(workId, notice);
+        return stale;
+      });
+      if (stoppedFrom) {
+        // Outside the hold: the start goes through the same delivery queue. A hand-off that waited may have started it already.
+        result = await startControllerAgain(deps);
+        appLog('core:dispatcher', 'info', 'Dispatcher controller stopped for its new provider', { meta: { from: stoppedFrom, started: result === 'now' } });
+      }
+    }
+    if (!result) {
+      // On its saved provider (or asleep), now or by the time the hold ran: start fresh in place, as always.
+      await setAside(await readSession());
+      if (isRunning(workId)) {
+        deps.assertAuthorized?.();
+        await (deps.prepareStart ?? prepareDispatcherSessionStart)(dir, workId);
+        // Taken first: a hand-off that lands during the clear goes to the new conversation and stays under way.
+        const waiting = (deps.takeWaiting ?? waitingRequests)();
+        deps.assertAuthorized?.();
+        await (deps.clearContext ?? ((id) => clearRunning(id, deps)))(workId);
+        // Its queue and any open turn went with the old conversation: those requests are told as stopped.
+        (deps.endWaiting ?? ((w) => { endWaitingRequests('cancelled', w); }))(waiting);
+        await (deps.addNotice ?? ((id, n) => addRunningNotice(id, n, deps)))(workId, notice);
+        result = 'now';
+      } else {
+        (deps.noteNextStart ?? noteNextStartNotice)(workId, notice);
+        result = 'next_start';
+      }
     }
   }
   appLog('core:dispatcher', reason === 'user' ? 'info' : 'warn', 'Dispatcher controller started fresh', { meta: { reason, running: result === 'now', quarantined } });

@@ -96,6 +96,11 @@ import {
   saveDispatcherSetupStatus,
 } from './dispatcher-setup';
 import { onRequestsChanged, requestsUnderWay } from './dispatcher-requests';
+import {
+  getControllerRecoveryStatus,
+  onControllerRecoveryChanged,
+  setControllerRecoveryIdLookup,
+} from './controller-recovery-supervisor';
 
 export {
   getDispatcherPath, getDispatcherChatPath, getDispatcherHelpersPath, getDispatcherNotesPath, getDispatcherNotesArchivePath, getDispatcherMemoryPath,
@@ -211,6 +216,8 @@ export function isDispatcherAgentId(agentId: string | undefined | null): boolean
 }
 // So the tool registry can tell a sleeping Dispatcher target apart (#3108).
 setDispatcherIdLookup(isDispatcherAgentId);
+// So the recovery supervisor resolves self identity from the trusted app boundary (#5187).
+setControllerRecoveryIdLookup(getDispatcherAgentId);
 
 /** The id of the agent the user talks to as the Dispatcher, or null before it was first created. */
 export function getDispatcherChatAgentId(): string | null {
@@ -285,6 +292,7 @@ export function getDispatcherState(): DispatcherState {
   const { enabled, savedOn, reason } = dispatcherEnablement();
   const chatRunning = !!chatConfig && !!agentRegistry.get(chatConfig.id);
   const workRunning = !!config && !!agentRegistry.get(config.id);
+  const controllerRecovery = getControllerRecoveryStatus();
   return {
     enabled,
     flagOn: true,
@@ -306,6 +314,7 @@ export function getDispatcherState(): DispatcherState {
     personality: getDispatcherPersonality(),
     setup: getDispatcherSetup(),
     providerPending: { chat: runningOnOtherProvider(chatConfig), work: runningOnOtherProvider(config) },
+    ...(controllerRecovery.phase !== 'idle' && { controllerRecovery }),
   };
 }
 
@@ -1147,6 +1156,8 @@ function watchChanges(): void {
   agentRegistry.onAuthChange((agentId) => { if (agentId === config?.id || agentId === chatConfig?.id) emitChanged(); }),
   // Its status shows the user's requests still under way (#3220).
   onRequestsChanged(() => emitChanged()),
+  // Controller recovery status transitions reach the UI without rebuilding bindings (#5187).
+  onControllerRecoveryChanged(() => emitChanged()),
   // A change to the Auto mapping can fix or break Behavior's models: check again, and apply at once.
   onHelperRoutingChanged(() => {
     const queuedIn = generation;

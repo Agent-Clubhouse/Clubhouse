@@ -11,12 +11,13 @@ import * as path from 'path';
 const h = vi.hoisted(() => ({ base: '' }));
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => h.base }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(() => undefined) }));
+vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(() => undefined), isChatAgent: () => false }));
 vi.mock('./dispatcher-clear-chat', () => ({ startDispatcherFresh: vi.fn(async () => ({ work: 'now' })) }));
 vi.mock('./dispatcher-service', () => ({ getDispatcherAgentId: () => 'coordinator' }));
 
-import type { ChatEvent, ChatEventDataMap } from '../../../shared/chat';
+import type { AgentRuntime, ChatEvent, ChatEventDataMap } from '../../../shared/chat';
 import { REPEATED_TURN_FAILURES } from '../agent-runtime/stale-session';
+import { getControllerRecoveryStatus } from './controller-recovery-supervisor';
 import {
   _resetDispatcherRequestsForTesting,
   beginRequest,
@@ -88,5 +89,49 @@ describe('Dispatcher controller recovery with the request ledger (#3240, #3260)'
     }
     expect(ids.every((id) => getRequest(id)?.status === 'failed')).toBe(true);
     expect(startFresh).not.toHaveBeenCalled();
+  });
+
+  it('refuses repeated-failure recovery and surfaces pending status when a live controller holds approvals or queued work without a durable fence (#5187)', async () => {
+    const fakeRuntime = {
+      kind: 'chat',
+      agentId: 'coordinator',
+      isRunning: () => true,
+      getSessionId: () => 's',
+      getNativeSessionId: () => 'bad-native',
+      getState: () => 'idle',
+      hasPendingWork: () => false,
+      getPendingWorkDiagnostic: () => ({ state: 'idle', hasTurnId: false, draining: false, queuedCount: 1, pendingTurnsCount: 0, driverId: 'fake' }),
+      getPendingSnapshot: () => ({
+        pendingPermissionIds: ['perm_live_1'],
+        pendingQuestionIds: [],
+        queuedMessages: [{ messageId: 'msg_live_1', source: 'mcp', queuedAt: now - 1000, text: 'hold me' }],
+        hasActiveTurn: false,
+        inFlightToolCount: 0,
+      }),
+      freezeQueueForStop: () => ({
+        snapshot: () => fakeRuntime.getPendingSnapshot(),
+        release: vi.fn(),
+      }),
+      getQueueState: () => ({ queuedMessageIds: ['msg_live_1'], queueStateSeq: 1, queueRemovalSupported: true }),
+    } as unknown as AgentRuntime;
+
+    for (let i = 0; i < REPEATED_TURN_FAILURES; i++) {
+      const eStart = event('turn_started', { trigger: 'prompt' });
+      const eErr = event('error', { code: 'protocol_error', message: 'Request failed', fatal: false });
+      const eEnd = event('turn_ended', { stopReason: 'error' });
+      for (const e of [eStart, eErr, eEnd]) {
+        noteWorkChatEvent(e, {
+          nativeSessionId: () => 'bad-native',
+          startFresh,
+          recoveryDeps: { getRuntime: () => fakeRuntime, isRunning: () => true, now: () => now },
+        });
+      }
+    }
+    await _whenRecoveredForTesting();
+    expect(startFresh).not.toHaveBeenCalled();
+    expect(getControllerRecoveryStatus()).toMatchObject({
+      phase: 'pending',
+      reason: 'unsafe_pending_approvals',
+    });
   });
 });

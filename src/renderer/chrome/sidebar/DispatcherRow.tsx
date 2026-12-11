@@ -14,6 +14,8 @@ import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../sh
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { helperStatusLine, type DispatcherHelperSummary, type HelperOwnershipState } from '../../../shared/helper-ownership';
+import type { ControllerRecoveryPhase } from '../../../shared/controller-recovery';
+import { useDispatcherStore } from '../../features/dispatcher/dispatcherStore';
 
 /**
  * The Dispatcher's pinned row (#2538), above every project and shown with
@@ -181,6 +183,12 @@ function PendingRow({ failed, active, onSelect }: { failed: boolean; active: boo
  * its dot says whether it is running and in a turn, and whether the active
  * run's last turn failed.
  */
+const WORK_RECOVERY_DISPLAY: Record<Exclude<ControllerRecoveryPhase, 'idle'>, { dot: AgentDot; note: string; noteClass: string }> = {
+  pending: { dot: 'needs', note: 'recovery pending', noteClass: 'text-ctp-warning' },
+  recovering: { dot: 'working', note: 'recovering', noteClass: 'text-ctp-info' },
+  failed: { dot: 'error', note: 'recovery failed', noteClass: 'text-ctp-error' },
+};
+
 export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   agentId: string;
   running: boolean;
@@ -192,16 +200,19 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   const inTurn = useChatStore((s) => !!s.agents[agentId]?.turnStartedAt);
   // Only the active run's last turn counts (#3242): errors kept from ended runs are history.
   const failing = useChatStore((s) => activeRunFailing(s.agents[agentId]));
-  const dot: AgentDot = !running ? 'sleeping' : inTurn ? 'working' : failing ? 'error' : 'idle';
+  const recoveryPhase = useDispatcherStore((s) => (s.state?.agentId === agentId ? s.state.controllerRecovery?.phase : undefined));
+  const recovery = recoveryPhase && recoveryPhase !== 'idle' ? WORK_RECOVERY_DISPLAY[recoveryPhase] : undefined;
+  const fallbackDot: AgentDot = !running ? 'sleeping' : inTurn ? 'working' : failing ? 'error' : 'idle';
   return (
     <div role="tree" aria-label={`${DISPATCHER_CONTROLLER_NAME} (debug)`} data-testid="dispatcher-work-row" className="flex-shrink-0 px-1.5 pb-1">
       <GroupRow
         label={DISPATCHER_CONTROLLER_NAME}
         name={DISPATCHER_CONTROLLER_NAME}
         level={CONTROLLER_LEVEL}
-        dot={dot}
+        dot={recovery ? recovery.dot : fallbackDot}
         avatar={<FallbackAvatar name={DISPATCHER_CONTROLLER_NAME} />}
-        note="debug"
+        note={recovery ? recovery.note : 'debug'}
+        noteClass={recovery?.noteClass}
         active={active}
         onSelect={onSelect}
       />

@@ -17,6 +17,12 @@ import { useDispatcherDebugHelpers, useDispatcherDebugScribes } from './dispatch
 import { formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeSpend, formatScribeStatus } from './debug-format';
 import { requestErrorText } from './inspector/inspector-text';
 import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
+import {
+  controllerRecoverySummary,
+  type ControllerRecoveryBlockedBy,
+  type ControllerRecoveryStatus,
+} from '../../../shared/controller-recovery';
+import { useDispatcherStore } from './dispatcherStore';
 
 /**
  * The Dispatcher debug view's read-only chat of its controller (#3188): its
@@ -29,11 +35,48 @@ import { DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
  * each CLI run gets a boundary saying whether it is active or ended; and
  * errors carry their time, with those of an ended run marked as such.
  */
+function blockedDetailParts(blocked: ControllerRecoveryBlockedBy | undefined): string[] {
+  if (!blocked) return [];
+  const parts: string[] = [];
+  if (blocked.pendingApprovals > 0) {
+    parts.push(`${blocked.pendingApprovals} pending ${blocked.pendingApprovals === 1 ? 'approval' : 'approvals'}`);
+  }
+  if (blocked.pendingQuestions > 0) {
+    parts.push(`${blocked.pendingQuestions} open ${blocked.pendingQuestions === 1 ? 'question' : 'questions'}`);
+  }
+  if (blocked.inFlightTools > 0) {
+    parts.push(`${blocked.inFlightTools} in-flight ${blocked.inFlightTools === 1 ? 'tool' : 'tools'}`);
+  }
+  if (blocked.unknownOutcomes > 0) {
+    parts.push(`${blocked.unknownOutcomes} unknown ${blocked.unknownOutcomes === 1 ? 'outcome' : 'outcomes'}`);
+  }
+  if (blocked.waitingRequests > 0) {
+    parts.push(`${blocked.waitingRequests} waiting ${blocked.waitingRequests === 1 ? 'request' : 'requests'}`);
+  }
+  if (blocked.queuedMessages > 0) {
+    parts.push(`${blocked.queuedMessages} queued ${blocked.queuedMessages === 1 ? 'message' : 'messages'}`);
+  }
+  if (blocked.existingPreservedQueue) {
+    parts.push('existing preserved queue');
+  }
+  return parts;
+}
+
+function recoveryToneClass(phase: ControllerRecoveryStatus['phase']): string {
+  switch (phase) {
+    case 'failed': return 'text-ctp-error';
+    case 'pending': return 'text-ctp-warning';
+    case 'recovering': return 'text-ctp-info';
+    default: return 'text-ctp-overlay1';
+  }
+}
+
 export function DispatcherWorkView({ agentId }: { agentId: string }) {
   useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
   const earlier = useEarlierHistory(agentId);
   const stored = useChatState(agentId);
   const loading = useChatLoading(agentId);
+  const recovery = useDispatcherStore((s) => s.state?.controllerRecovery);
   const empty = useMemo(() => createChatViewState(agentId), [agentId]);
   const state = stored ?? empty;
   const activeSince = activeRunSince(stored);
@@ -41,6 +84,8 @@ export function DispatcherWorkView({ agentId }: { agentId: string }) {
   const runs = useMemo(() => ({ list: runList, activeSince }), [runList, activeSince]);
   const fresh = startedFreshNotice(stored);
   const startedAt = state.runs[0]?.startedAt ?? state.sessionStartedAt;
+  const showRecovery = !!recovery && recovery.phase !== 'idle';
+  const blockedParts = showRecovery ? blockedDetailParts(recovery.blockedBy) : [];
   return (
     <div className="h-full flex flex-col bg-ctp-base" data-testid="dispatcher-work-view" data-agent-id={agentId}>
       <div className="flex-shrink-0 px-7 py-2 flex flex-col gap-0.5 text-xs text-ctp-overlay1 border-b border-surface-0">
@@ -56,6 +101,19 @@ export function DispatcherWorkView({ agentId }: { agentId: string }) {
         )}
         {fresh && (
           <p data-testid="dispatcher-work-started-fresh">Started fresh {formatWhen(fresh.ts)}. Earlier sessions are not resumed.</p>
+        )}
+        {showRecovery && (
+          <p
+            data-testid="dispatcher-work-recovery"
+            data-phase={recovery.phase}
+            data-stalled={recovery.stalled ? 'true' : 'false'}
+            role={recovery.phase === 'failed' ? 'alert' : 'status'}
+            className={recoveryToneClass(recovery.phase)}
+          >
+            {controllerRecoverySummary(recovery)}
+            {blockedParts.length > 0 && <> ({blockedParts.join(', ')}).</>}
+            {recovery.nextRetryAt !== undefined && <> Next retry {formatWhen(recovery.nextRetryAt)}.</>}
+          </p>
         )}
       </div>
       <div className="flex-1 min-h-0 flex flex-col">

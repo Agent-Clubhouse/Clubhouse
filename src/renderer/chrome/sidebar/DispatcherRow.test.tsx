@@ -3,11 +3,12 @@ import { render, screen, fireEvent, within } from '@testing-library/react';
 import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './DispatcherRow';
 import type { InspectorControllerHelper } from '../../../shared/dispatcher-inspector';
 import { useDispatcherDebugStore } from '../../features/dispatcher/dispatcherDebug';
+import { useDispatcherStore } from '../../features/dispatcher/dispatcherStore';
 import type { DispatcherHelperSummary } from '../../../shared/helper-ownership';
 import type { RemoteDispatcherPresence } from '../../../shared/dispatcher-presence';
 import { useAgentStore } from '../../stores/agentStore';
 import { useChatStore } from '../../stores/chatStore';
-import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
+import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 
 /** The Dispatcher's chat agent, as the sidebar gets it. */
@@ -65,13 +66,74 @@ describe('the debug controller row (#3220)', () => {
     expect(helpers).toHaveLength(2);
     useDispatcherDebugStore.getState().setOn(false);
   });
-  beforeEach(() => useChatStore.setState({ agents: {} } as never));
+  beforeEach(() => {
+    useChatStore.setState({ agents: {} } as never);
+    useDispatcherStore.setState({ state: null });
+  });
 
   it('shows Sleeping when the controller is asleep, whatever the chat is doing', () => {
     render(<DispatcherWorkRow agentId="coordinator" running={false} active={false} onSelect={() => {}} />);
     expect(screen.getByRole('tree', { name: 'Dispatcher controller (debug)' })).toBeTruthy();
     expect(screen.getByRole('treeitem', { name: 'Dispatcher controller' })).toBeTruthy();
     expect(screen.getByTestId('dispatcher-work-row').querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('sleeping');
+  });
+
+  it('reflects pending, recovering, and failed controller recovery phases from dispatcherStore while preserving fallback when idle or mismatched (#5187)', () => {
+    const workDot = () => screen.getByTestId('dispatcher-work-row').querySelector('[data-dot]')?.getAttribute('data-dot') ?? null;
+    const { rerender } = render(<DispatcherWorkRow agentId="ctrl_1" running active={false} onSelect={() => {}} />);
+    expect(workDot()).toBe('idle');
+    expect(screen.getByTestId('dispatcher-work-row')).toHaveTextContent('debug');
+
+    useDispatcherStore.setState({
+      state: {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        agentId: 'ctrl_1',
+        controllerRecovery: { version: 1, phase: 'pending', reason: 'unsafe_pending_approvals', updatedAt: 1_000 },
+      },
+    });
+    rerender(<DispatcherWorkRow agentId="ctrl_1" running active={false} onSelect={() => {}} />);
+    expect(workDot()).toBe('needs');
+    expect(screen.getByTestId('dispatcher-work-row')).toHaveTextContent('recovery pending');
+
+    useDispatcherStore.setState({
+      state: {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        agentId: 'ctrl_1',
+        controllerRecovery: { version: 1, phase: 'recovering', reason: 'self_requested', updatedAt: 2_000 },
+      },
+    });
+    rerender(<DispatcherWorkRow agentId="ctrl_1" running active={false} onSelect={() => {}} />);
+    expect(workDot()).toBe('working');
+    expect(screen.getByTestId('dispatcher-work-row')).toHaveTextContent('recovering');
+
+    useDispatcherStore.setState({
+      state: {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        agentId: 'ctrl_1',
+        controllerRecovery: { version: 1, phase: 'failed', reason: 'unsafe_no_durable_fence', updatedAt: 3_000 },
+      },
+    });
+    rerender(<DispatcherWorkRow agentId="ctrl_1" running={false} active={false} onSelect={() => {}} />);
+    expect(workDot()).toBe('error');
+    expect(screen.getByTestId('dispatcher-work-row')).toHaveTextContent('recovery failed');
+
+    // Mismatched agentId or idle phase keeps existing fallback intact.
+    useDispatcherStore.setState({
+      state: {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        agentId: 'other_ctrl',
+        controllerRecovery: { version: 1, phase: 'failed', reason: 'recovery_failed', updatedAt: 4_000 },
+      },
+    });
+    rerender(<DispatcherWorkRow agentId="ctrl_1" running active={false} onSelect={() => {}} />);
+    expect(workDot()).toBe('idle');
+    expect(screen.getByTestId('dispatcher-work-row')).toHaveTextContent('debug');
+
+    useDispatcherStore.setState({ state: null });
   });
 });
 
