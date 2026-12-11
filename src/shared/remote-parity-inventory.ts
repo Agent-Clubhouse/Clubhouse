@@ -784,6 +784,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "voice-group:playback-drained": { kind: 'host-only', reason: 'Experimental group voice calls (#5189), behind voiceGroupCalls: the window that owns the call says a participant\'s voice finished playing, so the next queued reply can go.' },
   "voice-group:interrupt": { kind: 'host-only', reason: 'Experimental group voice calls (#5189), behind voiceGroupCalls: the window that owns the call stops whoever is speaking.' },
   "voice-group:pick": { kind: 'host-only', reason: 'Experimental group voice calls (#5189), behind voiceGroupCalls: the window that owns the call picks which Dispatcher it talks to and who speaks next.' },
+  "voice-group:auto": { kind: 'host-only', reason: 'Experimental group voice calls (#5189), behind voiceGroupCalls: the window that owns the call ends a Keep asking pick, so who answers follows names and topics again (#5640 Q7).' },
   "voice-group:mute": { kind: 'host-only', reason: 'Experimental group voice calls (#5189), behind voiceGroupCalls: the window that owns the call mutes or unmutes one participant.' },
   "voice-group:end-leg": { kind: 'host-only', reason: 'Experimental group voice calls (#5189), behind voiceGroupCalls: the window that owns the call ends one participant; the other stays connected.' },
   "voice-group:end-all": { kind: 'host-only', reason: 'Experimental group voice calls (#5189), behind voiceGroupCalls: the window that owns the call ends it for every participant.' },

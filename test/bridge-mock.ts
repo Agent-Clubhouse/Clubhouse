@@ -1097,6 +1097,7 @@ export function createBridgeMock() {
       playbackDrained: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),
       interrupt: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),
       pick: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),
+      auto: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),
       mute: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),
       endLeg: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),
       endAll: async () => ({ ok: false as const, code: 'not_owner' as const, message: '' }),

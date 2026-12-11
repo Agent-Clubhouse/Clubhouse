@@ -131,6 +131,22 @@ describe('group voice IPC', () => {
     expect(backend.last.isClosed).toBe(true);
   });
 
+  it('#5640 Q7: pick with keep keeps that participant; a plain pick or auto ends it; others can\'t', async () => {
+    const { event, started } = await startCall();
+    const legId = started.value!.legs[0].id;
+    const other = createMockHostEvent({ id: 99 });
+    expect(await call(IPC.VOICE_GROUP.PICK, event, legId, true)).toEqual({ ok: true, value: null });
+    expect(coordinator.snapshot()!.pinnedId).toBe(legId);
+    expect(await call(IPC.VOICE_GROUP.AUTO, other)).toMatchObject({ ok: false, code: 'not_owner' });
+    expect(coordinator.snapshot()!.pinnedId).toBe(legId);
+    expect(await call(IPC.VOICE_GROUP.AUTO, event)).toEqual({ ok: true, value: null });
+    expect(coordinator.snapshot()!.pinnedId).toBeUndefined();
+    await call(IPC.VOICE_GROUP.PICK, event, legId, true);
+    expect(await call(IPC.VOICE_GROUP.PICK, event, legId)).toEqual({ ok: true, value: null });
+    expect(coordinator.snapshot()!.pinnedId).toBeUndefined();
+    await expect(Promise.resolve().then(() => call(IPC.VOICE_GROUP.PICK, event, legId, 'yes'))).rejects.toThrow();
+  });
+
   it('the owner\'s page leaving ends the call', async () => {
     const { event } = await startCall();
     (event.sender as unknown as NodeJS.EventEmitter).emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });

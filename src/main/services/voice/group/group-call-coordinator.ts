@@ -42,7 +42,7 @@ import { VOICE_STANDBY_END_MINUTES, isVoiceMediaOffer, type VoiceMediaOffer, typ
 import {
   GROUP_CALL_CATCH_UP_MAX_CHARS, GROUP_CALL_NO_CAP_S, GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_MAX_PARTICIPANTS, GROUP_CALL_NOTICES_MAX,
   GROUP_CALL_SNAPSHOT_KEEPALIVE_MS, GROUP_LOCAL_HOST_ID, type GroupCallNotice,
-  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot,
+  type GroupCallCandidate, type GroupCallErrorCode, type GroupCallStartedView, type GroupCallConsentRequest, type GroupCallEndReason, type GroupCallSnapshot, type GroupPickScope,
   type GroupParticipantStatus, type GroupParticipantView,
 } from '../../../../shared/voice-group';
 import { appLog } from '../../log-service';
@@ -401,6 +401,8 @@ export class GroupCallCoordinator {
   private answerWaitTimer: unknown;
   /** The pending hand-off's grace (#5647): when it runs out, a speaker still holding the floor is cut. */
   private handOffTimer: unknown;
+  /** The kept participant ("Keep asking", Q7) while its leg is paused: kept again when it rejoins. */
+  private keptPaused: string | null = null;
   /** Delegations waiting for the person's words to settle (ruling 6): the name the person said meanwhile, if any. */
   private readonly holds = new Set<DelegationHold>();
   /**
@@ -614,6 +616,7 @@ export class GroupCallCoordinator {
     this.personText = '';
     this.pendingSpeech = null;
     this.echoUtterance = null;
+    this.keptPaused = null;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -769,6 +772,7 @@ export class GroupCallCoordinator {
     this.personText = '';
     this.pendingSpeech = null;
     this.echoUtterance = null;
+    this.keptPaused = null;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -849,12 +853,26 @@ export class GroupCallCoordinator {
     this.emit();
   }
 
-  /** The person picks who they talk to and who speaks next. */
-  pickNext(legId: string): void {
+  /**
+   * The person picks who they talk to and who speaks next. `'turn'` (a click
+   * on Answer next) is for one turn; `'sticky'` ("Keep asking", #5640 Q7)
+   * keeps that participant as who answers until the person picks again or
+   * returns to auto.
+   */
+  pickNext(legId: string, scope: GroupPickScope = 'turn'): void {
     if (this.state !== 'active') return;
     const leg = this.requireLeg(legId);
     if (leg.phase !== 'live') return;
-    this.apply(this.floor.pick(legId));
+    this.keptPaused = null;
+    this.apply(this.floor.pick(legId, scope === 'sticky'));
+    this.emit();
+  }
+
+  /** Back to auto (Q7): who answers follows names and topics again. */
+  autoNext(): void {
+    if (this.state !== 'active') return;
+    this.keptPaused = null;
+    this.apply(this.floor.auto());
     this.emit();
   }
 
@@ -902,6 +920,7 @@ export class GroupCallCoordinator {
     this.clearHandOff();
     this.pendingSpeech = null;
     this.echoUtterance = null;
+    this.keptPaused = null;
     // N3: nothing of this call's decisions outlives it.
     this.endYes();
     for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
@@ -984,6 +1003,7 @@ export class GroupCallCoordinator {
         ...(leg.candidate.agentId && { agentId: leg.candidate.agentId }),
       })),
       addressedId: this.state === 'active' ? this.floor.addressed : null,
+      ...(this.state === 'active' && (this.floor.pinned ?? this.keptPaused) !== null && { pinnedId: (this.floor.pinned ?? this.keptPaused) as string }),
       audibleId: this.state === 'active' ? this.floor.audible : null,
       transcript: this.transcript.view(),
       notices: this.notices.map((n) => ({ ...n })),
@@ -1252,6 +1272,7 @@ export class GroupCallCoordinator {
     leg.wasLive = true;
     leg.meter = this.deps.meter?.({ legId: leg.id, hostId: leg.candidate.hostId, providerId: leg.candidate.providerId }, () => { void this.endAll('idle'); }) ?? undefined;
     this.floor.join(leg.id);
+    if (this.keptPaused === leg.id) { this.keptPaused = null; this.apply(this.floor.restorePin(leg.id)); }
     this.notice('joined', leg);
     this.emit();
     return true;
@@ -1366,9 +1387,11 @@ export class GroupCallCoordinator {
     // The words are kept from the leg they came on (the scribe now), even if the scribe changed since the start.
     held.wordsLeg = leg;
     held.utterance ??= utterance;
-    // Against whoever is heard now (after a hand-off, the new speaker's own echo), else the one heard at the start.
-    const reply = this.legs.find((l) => l.id === (this.floor.audible ?? held.against))?.reply ?? '';
-    const verdict = groupEchoVerdict(held.text, reply);
+    // Against whoever is heard now (after a hand-off, the new speaker's own echo) AND the one heard at the start:
+    // a late tail of the first reply is echo too, so it can't cut the next speaker.
+    const ids = new Set([this.floor.audible ?? held.against, held.against]);
+    const verdicts = this.legs.filter((l) => ids.has(l.id)).map((l) => groupEchoVerdict(held.text, l.reply));
+    const verdict = verdicts.includes('echo') ? 'echo' : verdicts.includes('wait') ? 'wait' : verdicts.length ? 'real' : groupEchoVerdict(held.text, '');
     // Too few to tell, but no one is heard any more (playback drained before the words came): nothing is left to echo.
     if (verdict === 'wait' && this.floor.audible !== null) return false;
     this.pendingSpeech = null;
@@ -1423,6 +1446,7 @@ export class GroupCallCoordinator {
     leg.grace = undefined;
     if (this.state !== 'active' || leg.phase !== 'paused') return;
     leg.phase = 'left';
+    if (this.keptPaused === leg.id) this.keptPaused = null;
     this.notice('left', leg);
     if (leg.primary || this.legs.every((l) => gone(l.phase))) await this.endAll('backend');
     else this.emit();
@@ -1508,6 +1532,9 @@ export class GroupCallCoordinator {
     for (const off of leg.unsubscribe.splice(0)) off();
     gated?.dropHeld();
     this.transcript.closeLeg(leg.id);
+    // Kept through a pause (Q7); leaving for good, or ending, drops it.
+    if (phase === 'paused' && this.state === 'active' && this.floor.pinned === leg.id) this.keptPaused = leg.id;
+    else if (this.keptPaused === leg.id) this.keptPaused = null;
     this.apply(this.floor.leave(leg.id));
     // Chained: ending a paused leg keeps waiting for the stop its pause started.
     const earlier = leg.stopping;

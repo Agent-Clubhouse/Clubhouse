@@ -401,10 +401,11 @@ describe('getFileDiff', () => {
     vi.clearAllMocks();
   });
 
-  it('staged=true reads from index (:file)', async () => {
+  it('staged=true reads from index stage 0 (:0:file)', async () => {
     mockGitExec((args) => {
       if (args[1]?.startsWith('HEAD:')) return 'original content\n';
-      if (args[1]?.startsWith(':')) return 'staged content\n';
+      // Exactly stage 0: a bare `:file.ts` would take a name like `0:notes.txt` as a stage number.
+      if (args[1] === ':0:file.ts') return 'staged content\n';
       return '';
     });
     const diff = await getFileDiff(DIR, 'file.ts', true);
@@ -695,7 +696,7 @@ describe('checkout', () => {
     expect(result.ok).toBe(true);
     expect(vi.mocked(execFile)).toHaveBeenCalledWith(
       'git',
-      ['checkout', 'main'],
+      ['checkout', 'main', '--'],
       expect.objectContaining({ cwd: DIR }),
       expect.any(Function)
     );
@@ -706,6 +707,11 @@ describe('checkout', () => {
     const result = await checkout(DIR, 'nonexistent-branch');
     expect(result.ok).toBe(false);
     expect(result.message).toContain('pathspec');
+  });
+
+  it('says there is no such branch when git finds no branch by that name', async () => {
+    mockGitExecError('fatal: invalid reference: nope\n');
+    expect(await checkout(DIR, 'nope')).toEqual({ ok: false, message: "There's no branch named nope." });
   });
 
   it('returns ok:false with message when checkout fails due to uncommitted changes', async () => {
@@ -720,7 +726,7 @@ describe('checkout', () => {
     await checkout(DIR, 'feature/my-branch');
     const call = vi.mocked(execFile).mock.calls[0];
     expect(call[0]).toBe('git');
-    expect(call[1]).toEqual(['checkout', 'feature/my-branch']);
+    expect(call[1]).toEqual(['checkout', 'feature/my-branch', '--']);
   });
 });
 
@@ -957,7 +963,7 @@ describe('security — input validation', () => {
       await checkout(DIR, 'feature/test;echo-pwned');
       const call = vi.mocked(execFile).mock.calls[0];
       expect(call[0]).toBe('git');
-      expect(call[1]).toEqual(['checkout', 'feature/test;echo-pwned']);
+      expect(call[1]).toEqual(['checkout', 'feature/test;echo-pwned', '--']);
     });
   });
 

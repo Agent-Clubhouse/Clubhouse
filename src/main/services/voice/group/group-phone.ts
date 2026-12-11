@@ -35,7 +35,7 @@ export interface GroupPhonePort {
 }
 
 type Coordinator = Pick<GroupCallCoordinator,
-  'prepareAdd' | 'cancelPrepared' | 'add' | 'snapshot' | 'onSnapshot' | 'pickNext' | 'setMuted' | 'interrupt' | 'playbackDrained' | 'legMediaLost' | 'endLeg' | 'endAll'>;
+  'prepareAdd' | 'cancelPrepared' | 'add' | 'snapshot' | 'onSnapshot' | 'pickNext' | 'autoNext' | 'setMuted' | 'interrupt' | 'playbackDrained' | 'legMediaLost' | 'endLeg' | 'endAll'>;
 
 const DATA_CHANNEL_TEXT = 'That Dispatcher\'s voice needs a connection a phone can\'t make yet.';
 
@@ -64,11 +64,13 @@ export function groupPhonePort(coordinator: () => Coordinator, readHosts: () => 
       return coordinator().add(consentId, offer);
     },
     snapshot: () => coordinator().snapshot(),
-    async control({ action, legId }) {
+    async control({ action, legId, scope }) {
       const call = coordinator();
       const leg = legId ?? '';
       switch (action) {
-        case 'address': call.pickNext(leg); return;
+        // An older phone sends no scope: one turn, as before (#5640 Q7).
+        case 'address': call.pickNext(leg, scope ?? 'turn'); return;
+        case 'auto': call.autoNext(); return;
         case 'mute': call.setMuted(leg, true); return;
         case 'unmute': call.setMuted(leg, false); return;
         case 'interrupt': call.interrupt(); return;

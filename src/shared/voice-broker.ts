@@ -17,7 +17,7 @@
  * only: never SDP, a key, a provider token or a provider's error text.
  */
 import { VOICE_OFFER_MAX_CHARS } from './voice';
-import type { GroupCallErrorCode, GroupCallSnapshot } from './voice-group';
+import { GROUP_PICK_SCOPES, type GroupCallErrorCode, type GroupCallSnapshot, type GroupPickScope } from './voice-group';
 
 /** Longest offer SDP the phone may send. The same limit as the desktop window's. */
 export const VOICE_BROKER_OFFER_MAX_CHARS = VOICE_OFFER_MAX_CHARS;
@@ -227,12 +227,17 @@ export interface VoiceBrokerGroupDelegationAnswer {
 export const VOICE_BROKER_GROUP_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 /** What the phone can ask of its group call (POST …/group/{callId}/control). */
-export const VOICE_BROKER_GROUP_CONTROL_ACTIONS = ['address', 'mute', 'unmute', 'interrupt', 'drained', 'media_lost', 'end_leg', 'end_all'] as const;
+export const VOICE_BROKER_GROUP_CONTROL_ACTIONS = ['address', 'auto', 'mute', 'unmute', 'interrupt', 'drained', 'media_lost', 'end_leg', 'end_all'] as const;
 export type VoiceBrokerGroupControlAction = (typeof VOICE_BROKER_GROUP_CONTROL_ACTIONS)[number];
 /** The actions that name a participant. */
 const CONTROL_NEEDS_LEG: ReadonlySet<string> = new Set(['address', 'mute', 'unmute', 'drained', 'media_lost', 'end_leg']);
 
-export interface VoiceBrokerGroupControl { action: VoiceBrokerGroupControlAction; legId?: string }
+/**
+ * `scope` only with `address` (#5640 Q7): `'turn'` for one turn, `'sticky'`
+ * to keep asking that participant. A missing scope is `'turn'`. `auto`
+ * names no participant: who answers follows names and topics again.
+ */
+export interface VoiceBrokerGroupControl { action: VoiceBrokerGroupControlAction; legId?: string; scope?: GroupPickScope }
 
 /**
  * A group route's refusal from the group call itself (voice-group-v1 §6): a
@@ -285,13 +290,18 @@ export function parseVoiceBrokerGroupAdd(value: unknown): { consentId: string; o
     ? { consentId: v.consentId, offerSdp: v.offerSdp } : null;
 }
 
-/** POST …/group/{callId}/control: { action, legId? }, legId exactly when the action names a participant. */
+/**
+ * POST …/group/{callId}/control: { action, legId?, scope? }, legId exactly
+ * when the action names a participant, scope only with address.
+ */
 export function parseVoiceBrokerGroupControl(value: unknown): VoiceBrokerGroupControl | null {
-  const v = exactKeys(value, ['action'], ['legId']);
+  const v = exactKeys(value, ['action'], ['legId', 'scope']);
   if (!v || !(VOICE_BROKER_GROUP_CONTROL_ACTIONS as readonly unknown[]).includes(v.action)) return null;
   const action = v.action as VoiceBrokerGroupControlAction;
-  if (CONTROL_NEEDS_LEG.has(action)) return groupId(v.legId) ? { action, legId: v.legId } : null;
-  return 'legId' in v ? null : { action };
+  if ('scope' in v && (action !== 'address' || !(GROUP_PICK_SCOPES as readonly unknown[]).includes(v.scope))) return null;
+  if (!CONTROL_NEEDS_LEG.has(action)) return 'legId' in v ? null : { action };
+  if (!groupId(v.legId)) return null;
+  return 'scope' in v ? { action, legId: v.legId, scope: v.scope as GroupPickScope } : { action, legId: v.legId };
 }
 
 /** The verdict body, exactly these two keys, or null. */

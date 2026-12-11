@@ -396,7 +396,7 @@ import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetc
 import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import * as http from 'http';
-import * as net from 'net';
+import { bracketHost, requestOnce, requestOverRoute } from './annex-request';
 import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';
@@ -1555,67 +1555,6 @@ export function machineAlias(machine: string): string | undefined {
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Wrap bare IPv6 literals in brackets so they're valid in a URL authority.
- * mDNS/Bonjour discovery can hand back link-local IPv6 addresses (e.g.
- * `fe80::…`); interpolating one unbracketed makes `new URL()`, http(s).request,
- * and `new WebSocket()` throw `ERR_INVALID_URL`. IPv4 addresses and hostnames
- * pass through unchanged.
- */
-export function bracketHost(host: string): string {
-  return net.isIPv6(host) ? `[${host}]` : host;
-}
-
-/**
- * One request made before a pairing exists, so without requestSatelliteRaw's
- * leases (#4406). It settles once: on the response's end, an error or close on
- * either side, or a deadline for the whole exchange, whichever comes first. A
- * response cut off mid-body ends with 'close' and no 'end'.
- */
-function requestOnce(
-  start: (onResponse: (res: http.IncomingMessage) => void) => http.ClientRequest,
-  deadlineMs: number,
-  timeoutMessage: string,
-  /** Writes and ends the request, once every listener is attached. */
-  send?: (req: http.ClientRequest) => void,
-): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    // Set once the request exists (below), so a start that throws leaves no timer behind.
-    const timer: { deadline?: ReturnType<typeof setTimeout> } = {};
-    let req: http.ClientRequest | undefined;
-    const settle = () => { if (settled) return false; settled = true; clearTimeout(timer.deadline); return true; };
-    const fail = (error: Error) => { if (settle()) { req?.destroy(); reject(error); } };
-    try {
-      req = start((res) => {
-        // Collect raw bytes and decode once — per-chunk string coercion corrupts
-        // multi-byte UTF-8 characters split across chunk boundaries.
-        const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer | string) => { chunks.push(typeof c === 'string' ? Buffer.from(c) : c); });
-        res.on('end', () => { if (settle()) resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }); });
-        res.on('error', fail);
-        res.on('close', () => fail(new Error('Annex response closed before completion.')));
-      });
-    } catch (error) {
-      // telemetry-exempt: passed to the caller. An invalid address or option throws here, before any socket.
-      fail(error instanceof Error ? error : new Error(String(error)));
-      return;
-    }
-    req.on('error', fail);
-    req.on('close', () => fail(new Error('Annex request closed before a response.')));
-    try {
-      send?.(req);
-    } catch (error) {
-      // telemetry-exempt: passed to the caller. A write that throws ends the request here.
-      fail(error instanceof Error ? error : new Error(String(error)));
-      return;
-    }
-    // Armed once there is a request to end.
-    if (settled) return;
-    timer.deadline = setTimeout(() => fail(new Error(timeoutMessage)), deadlineMs);
-    timer.deadline.unref?.();
-  });
-}
 
 function httpGet(host: string, port: number, path: string, signal: AbortSignal): Promise<{ status: number; body: string }> {
   return requestOnce((onResponse) => http.get(`http://${bracketHost(host)}:${port}${path}`, { signal }, onResponse), 10_000, 'timeout');
@@ -3684,27 +3623,6 @@ function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
   } catch { return false; }
 }
 
-/** A direct response this large is a bulk transfer: progress on it extends the deadline, as on the control route. */
-const DIRECT_BULK_BYTES = 64 * 1024;
-/**
- * However the answer progresses, a direct request ends this many times its timeout after it was
- * sent (#4406), or later for a large byte limit (see directResponseCapMs): a large body that
- * trickles in past DIRECT_BULK_BYTES can't keep it open for good.
- */
-export const DIRECT_RESPONSE_CAP_FACTOR = 20;
-/**
- * The slowest link a full-size direct response is still allowed to arrive over, in bytes a
- * second. A request with a large byte limit gets at least that limit's time at this rate, so a
- * 64 MiB file read on a slow link isn't cut at 20 × its 10 s timeout.
- */
-export const DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND = 64 * 1024;
-
-/** A direct request's absolute cap: its timeout times the factor, or its byte limit at the floor rate, whichever is longer. */
-export function directResponseCapMs(timeoutMs: number, maxResponseBytes?: number): number {
-  const byLimit = maxResponseBytes === undefined ? 0 : Math.ceil((maxResponseBytes / DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND) * 1000);
-  return Math.max(timeoutMs * DIRECT_RESPONSE_CAP_FACTOR, byLimit);
-}
-
 async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest): Promise<SatelliteResponse> {
   if (input.signal?.aborted) throw Object.assign(new annexControl.ControlRequestError('cancelled', false, randomUUID()), { message: 'Annex request aborted.' });
   const sat = satelliteFor(fingerprint);
@@ -3727,92 +3645,16 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
   const requestId = randomUUID();
   satelliteRequests.add(lease);
   try {
-    const response = route.via === 'reverse'
-      ? await annexControl.request(key, input, { signal, requestId, timeoutMs: input.timeoutMs, maxResponseBytes: input.maxResponseBytes }).catch((error: unknown) => {
-        // Retiring the lease aborts the request locally; that is the route or its authority going, not a caller's cancel.
-        if (error instanceof annexControl.ControlRequestError && error.code === 'cancelled' && !input.signal?.aborted && lease.controller.signal.aborted) {
-          throw new annexControl.ControlRequestError(leaseRetirement(lease), error.indeterminate, error.requestId);
-        }
-        throw error;
-      })
-      : await new Promise<SatelliteResponse>((resolve, reject) => {
-        let settled = false;
-        // Handed to the socket in full ('finish'), or answered: from then on a request that changes
-        // something may have run there. Before it, a failure proves it didn't (#4406).
-        let flushed = false;
-        // The same errors as the control route, so callers can tell "not sent" from "may have run".
-        // The messages stay as they were; callers and the renderer show them.
-        const typed = (code: annexControl.ControlRequestError['code'], message: string, cause?: unknown) => {
-          const error = new annexControl.ControlRequestError(code, flushed && !['GET', 'HEAD'].includes(input.method), requestId);
-          error.message = message;
-          if (cause !== undefined) Object.assign(error, { cause });
-          return error;
-        };
-        const onAbort = () => fail(typed(input.signal?.aborted ? 'cancelled' : leaseRetirement(lease), 'Annex request aborted.'));
-        // A deadline for the answer, as the control route has, refreshed only by progress on a large
-        // body. The socket's idle timeout restarts on every byte, so alone a trickle never ended. It
-        // starts once the request is sent: sending a large upload stays under the idle timeout.
-        // A fixed cap beside it, never refreshed, long enough for the byte limit on a slow link.
-        let deadline: ReturnType<typeof setTimeout> | undefined;
-        let cap: ReturnType<typeof setTimeout> | undefined;
-        let request: http.ClientRequest | undefined;
-        const stopTimers = () => { clearTimeout(deadline); clearTimeout(cap); };
-        const awaitAnswer = () => {
-          if (deadline || settled) return;
-          const giveUp = () => { fail(typed('timeout', 'Timeout')); request?.destroy(); };
-          deadline = setTimeout(giveUp, input.timeoutMs);
-          deadline.unref?.();
-          cap = setTimeout(giveUp, directResponseCapMs(input.timeoutMs, input.maxResponseBytes));
-          cap.unref?.();
-        };
-        const fail = (error: Error) => {
-          if (!settled) { settled = true; stopTimers(); signal.removeEventListener('abort', onAbort); reject(error); }
-        };
-        const tlsOptions = pinnedTlsOptionsFor(key);
-        signal.addEventListener('abort', onAbort, { once: true });
-        if (signal.aborted) { onAbort(); return; }
-        try {
-          const req = request = https.request(`https://${bracketHost(route.route.host)}:${route.route.port}${input.path}`, {
-            ...tlsOptions, method: input.method, timeout: input.timeoutMs, signal,
-            headers: { ...input.headers, [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())!, ...(input.body !== undefined && { 'Content-Length': Buffer.byteLength(input.body) }) },
-          }, (res) => {
-            flushed = true;
-            awaitAnswer();
-            const chunks: Buffer[] = [];
-            let bytes = 0;
-            res.on('error', (error) => fail(typed('transport_unavailable', error.message, error)));
-            res.on('data', (chunk: Buffer) => {
-              if (settled || signal.aborted) return;
-              bytes += chunk.byteLength;
-              if (input.maxResponseBytes !== undefined && bytes > input.maxResponseBytes) {
-                const error = typed('response_too_large', 'Annex response exceeds its byte limit.');
-                fail(error);
-                req.destroy(error);
-                return;
-              }
-              if (bytes > DIRECT_BULK_BYTES) deadline?.refresh();
-              chunks.push(chunk);
-            });
-            res.on('end', () => {
-              if (settled || signal.aborted) return;
-              settled = true;
-              stopTimers();
-              signal.removeEventListener('abort', onAbort);
-              resolve({ status: res.statusCode ?? 0, headers: res.headers ?? {}, body: Buffer.concat(chunks) });
-            });
-            res.on('close', () => { if (!settled) fail(typed('transport_unavailable', 'Annex response closed before completion.')); });
-          });
-          req.on('finish', () => { flushed = true; awaitAnswer(); });
-          req.on('error', (error) => fail(typed('transport_unavailable', error.message, error)));
-          req.on('timeout', () => { fail(typed('timeout', 'Timeout')); req.destroy(); });
-          if (input.body !== undefined) req.write(input.body);
-          req.end();
-        } catch (error) {
-          stopTimers();
-          signal.removeEventListener('abort', onAbort);
-          throw error;
-        }
-      });
+    const response = await requestOverRoute(
+      route.via === 'direct' ? { via: 'direct', host: route.route.host, port: route.route.port, tlsOptions: pinnedTlsOptionsFor(key) } : { via: 'reverse', fingerprint: key },
+      input,
+      {
+        signal, requestId,
+        // The client retired this request's lease (its route or authority went), and the caller didn't cancel it.
+        retirement: () => (!input.signal?.aborted && lease.controller.signal.aborted ? leaseRetirement(lease) : null),
+        clientHeaders: { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
+      },
+    );
     if (signal.aborted || !satelliteRequestCurrent(lease)) {
       const retired = new annexControl.ControlRequestError(
         input.signal?.aborted ? 'cancelled' : leaseRetirement(lease), !['GET', 'HEAD'].includes(input.method), requestId,
@@ -7556,6 +7398,7 @@ export function stopClient(): void {
 
 /** Test helper: the settle-once reader pairing and discovery use. */
 export const _requestOnceForTesting = requestOnce;
+export { bracketHost, DIRECT_RESPONSE_CAP_FACTOR, DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND, directResponseCapMs } from './annex-request';
 
 /** For testing only: register a connected satellite without a socket. */
 export function _addConnectedSatelliteForTesting(fingerprint: string, snapshot: SatelliteSnapshot | null = null): void {
