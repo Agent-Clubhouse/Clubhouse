@@ -583,7 +583,8 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     expect(first.sendMessage).not.toHaveBeenCalled();
     expect(second!.sendMessage).toHaveBeenCalledOnce();
     await settled(async () => expect((await firstAttempt())?.state).toBe('confirmed'));
-    expect(await lastNotified(gp.id, 'dev')).toBe(p1.seq);
+    // The attempt is confirmed before the notified cursor is written (acknowledge awaits first), so wait for it too.
+    await settled(async () => expect(await lastNotified(gp.id, 'dev')).toBe(p1.seq));
   }), TEST_TIMEOUT_MS);
 
   it('settles in-flight reserved attempt as uncertain on restart, never replays fenced posts, and never hides unfenced lower-seq posts', tracked(async () => {
