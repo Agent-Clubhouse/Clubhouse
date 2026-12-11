@@ -81,6 +81,15 @@ function liveRuntime(ranged: boolean) {
   };
 }
 
+/** For the golden only: the server's command epoch, new on each start, as a fixed word. Every other byte is kept. */
+function withoutEpoch(rows: Array<{ path: string; status: number; body: string }>) {
+  return rows.map((r) => {
+    let epoch: unknown;
+    try { epoch = (JSON.parse(r.body) as { epoch?: unknown }).epoch; } catch { epoch = undefined; }
+    return typeof epoch === 'string' && epoch.length > 0 ? { ...r, body: r.body.split(JSON.stringify(epoch)).join('"EPOCH"') } : r;
+  });
+}
+
 /** The status and exact body of each request. */
 async function bodies(port: number, token: string, agentId: string, paths: string[]): Promise<Array<{ path: string; status: number; body: string }>> {
   const out = [];
@@ -125,7 +134,7 @@ describe('phone chat routes over ranged transcript reads (#4449)', () => {
     ];
     expect(saved.find((r) => r.path === '/chat')!.status).toBe(200);
     expect(JSON.parse(saved.at(-2)!.body).sessionId).toBeNull();
-    await expect(JSON.stringify(saved, null, 1)).toMatchFileSnapshot('./__snapshots__/annex-server-chat-ranged-routes.saved.json');
+    await expect(JSON.stringify(withoutEpoch(saved), null, 1)).toMatchFileSnapshot('./__snapshots__/annex-server-chat-ranged-routes.saved.json');
   }, 30_000);
 
   it('answers a live chat\'s pages and full events with the same bytes as its whole read', async () => {
@@ -141,9 +150,10 @@ describe('phone chat routes over ranged transcript reads (#4449)', () => {
     // The live page carries what only a whole read used to give: pending requests, controls and commands.
     const first = JSON.parse(whole[0].body);
     expect(first).toMatchObject({ sessionId: 's1', readOnly: false, slashCommands: expect.anything(), chatControls: expect.anything() });
-    expect(JSON.stringify(first)).toContain('p-open');
-    expect(JSON.stringify(first)).toContain('q-open');
-    expect(JSON.stringify(first)).not.toContain('"requestId":"p-done"');
-    await expect(JSON.stringify(whole, null, 1)).toMatchFileSnapshot('./__snapshots__/annex-server-chat-ranged-routes.live.json');
+    expect(first.pendingPermissions).toHaveLength(1);
+    expect(JSON.stringify(first.pendingPermissions)).toContain('p-open');
+    expect(first.pendingQuestions).toHaveLength(1);
+    expect(JSON.stringify(first.pendingQuestions)).toContain('q-open');
+    await expect(JSON.stringify(withoutEpoch(whole), null, 1)).toMatchFileSnapshot('./__snapshots__/annex-server-chat-ranged-routes.live.json');
   }, 30_000);
 });
