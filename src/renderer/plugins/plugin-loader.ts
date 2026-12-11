@@ -1384,8 +1384,9 @@ export async function refreshCommunityPlugins(opts?: {
     const validation = validateManifest(rawManifest);
     const existing = store.plugins[id];
 
-    // Runs before the manifest is re-registered below, so the permission check
-    // in hotReloadPlugin still sees the old one. Packs have no code to import.
+    // Runs before the manifest is re-registered below: hotReloadPlugin reads the
+    // new one from disk itself and checks it against the one registered now.
+    // Packs have no code to import.
     if (opts?.reloadActive && source === 'community' && existing?.source === 'community'
       && existing.manifest.kind !== 'pack' && hasActiveContext(id)) {
       try {
