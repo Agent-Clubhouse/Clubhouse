@@ -54,6 +54,19 @@ export function getOrCreateModel(
   return cached;
 }
 
+/**
+ * `text` as the model would hold it: a model drops the BOM and keeps one line
+ * ending, so file text must be compared with its content in this form.
+ */
+function asModelText(model: CachedModel['model'], text: string): string {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?|\n/g, model.getEOL());
+}
+
+/** Whether the model holds something other than `text`, however `text` was written. */
+function differs(cached: CachedModel, text: string): boolean {
+  return cached.model.getValue() !== asModelText(cached.model, text);
+}
+
 export function disposeModel(filePath: string): void {
   const cached = modelCache.get(filePath);
   if (cached) {
@@ -76,7 +89,7 @@ export function disposeAllModels(): void {
  */
 export function disposeCleanModels(): void {
   for (const [filePath, cached] of modelCache) {
-    if (cached.model.getValue() !== cached.savedContent) continue;
+    if (differs(cached, cached.savedContent)) continue;
     cached.model.dispose();
     modelCache.delete(filePath);
   }
@@ -106,7 +119,7 @@ export function getModelContent(filePath: string): string | null {
 export function isModelDirty(filePath: string): boolean {
   const cached = modelCache.get(filePath);
   if (!cached) return false;
-  return cached.model.getValue() !== cached.savedContent;
+  return differs(cached, cached.savedContent);
 }
 
 // ── Editor Component ─────────────────────────────────────────────────
@@ -398,13 +411,16 @@ export function MonacoEditor({
   useEffect(() => {
     const cached = modelCache.get(filePath);
     if (!cached || cached.syncedValue === value) return;
-    const text = cached.model.getValue();
-    if (text !== value) {
-      // Unsaved edits stay, and syncedValue stays behind so a later remount can
-      // take the new content once they are gone. Edits differ from both: a disk
-      // change moves savedContent under an untouched model, and not every save
-      // moves syncedValue.
-      if (text !== cached.syncedValue && text !== cached.savedContent) return;
+    if (cached.model.getValue() !== value) {
+      // Unsaved edits stay, measured from now on against the new content.
+      // syncedValue stays behind so a later remount can take that content once
+      // they are gone. Edits differ from both: a disk change moves savedContent
+      // under an untouched model, and not every save moves syncedValue.
+      if (differs(cached, cached.syncedValue) && differs(cached, cached.savedContent)) {
+        cached.savedContent = value;
+        onDirtyChangeRef.current(differs(cached, value));
+        return;
+      }
       cached.model.setValue(value);
       cached.savedContent = value;
       onDirtyChangeRef.current(false);
