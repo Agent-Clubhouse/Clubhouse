@@ -76,12 +76,44 @@ function validateFilePath(filePath: string): void {
   }
 }
 
+/** One `git status --porcelain=v1 -z` entry: its two status columns, its path and, for a rename or copy, the path it came from. */
+export interface StatusZEntry {
+  x: string;
+  y: string;
+  path: string;
+  origPath?: string;
+}
+
+/**
+ * Parse `git status --porcelain=v1 -z` (#4458). Each entry is `XY path`, ended
+ * by NUL, with no quoting, so a name with spaces, quotes or non-ASCII is
+ * given exactly. A rename or copy is followed by its original path in a field
+ * of its own: the new path comes first.
+ */
+export function parseStatusZ(output: string): StatusZEntry[] {
+  const fields = output.split('\0');
+  const entries: StatusZEntry[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (field.length < 4 || field[2] !== ' ') continue;
+    const x = field[0];
+    const y = field[1];
+    const entry: StatusZEntry = { x, y, path: field.slice(3) };
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      const orig = fields[++i];
+      if (orig) entry.origPath = orig;
+    }
+    entries.push(entry);
+  }
+  return entries;
+}
+
 /** Normalize a repo-relative file path to POSIX separators without leading `./`. */
 function normalizeGitRelPath(filePath: string): string {
   return normalizeSessionConfigPath(filePath);
 }
 
-/** Unquote a C-quoted path produced by `git status --porcelain` (without `-z`). */
+/** Unquote a C-quoted path that git printed without `-z` (the commit file list). */
 function unquotePorcelainPath(rawPath: string): string {
   if (!rawPath.startsWith('"') || !rawPath.endsWith('"') || rawPath.length < 2) return rawPath;
   const inner = rawPath.slice(1, -1);
@@ -573,7 +605,7 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
   const [branchRead, branchesRaw, statusRead, logRaw, remoteRaw, stashRaw] = await Promise.all([
     runResultDetailed(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, undefined, 'status'),
     run(['branch', '--no-color'], dirPath, 'status'),
-    runResultDetailed(['status', '--porcelain', '-uall', ...scopeArgs], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER, literal),
+    runResultDetailed(['status', '--porcelain=v1', '-z', '-uall', ...scopeArgs], dirPath, undefined, 'status', true, NUMSTAT_MAX_BUFFER, literal),
     run(['log', '--oneline', '--format=%H|||%h|||%s|||%an|||%ar', '-20', ...scopeArgs], dirPath, 'status', literal),
     run(['remote'], dirPath, 'status'),
     run(['stash', 'list'], dirPath, 'status'),
@@ -591,36 +623,23 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
 
   let hasConflicts = false;
   const rawStatus: Array<{ entry: GitStatusFile; x: string; y: string; rel: string; origRel?: string }> = [];
-  for (const line of statusRaw.split('\n').filter(Boolean)) {
-    const x = line[0];
-    const y = line[1];
+  for (const row of parseStatusZ(statusRaw)) {
+    const { x, y, path: filePath } = row;
+    let origPath = row.origPath;
     const staged = x !== ' ' && x !== '?';
-    const statusCode = line.slice(0, 2).trim();
-    let filePath = line.slice(3);
-    let origPath: string | undefined;
-
-    // Renames show as "R  old-name -> new-name"
-    if (statusCode.startsWith('R') || statusCode.startsWith('C')) {
-      const arrowIdx = filePath.indexOf(' -> ');
-      if (arrowIdx !== -1) {
-        origPath = filePath.slice(0, arrowIdx);
-        filePath = filePath.slice(arrowIdx + 4);
-      }
-    }
+    const statusCode = `${x}${y}`.trim();
 
     if (pathPrefix) {
       if (!matchesPathPrefix(filePath, pathPrefix)) continue;
       if (origPath && !matchesPathPrefix(origPath, pathPrefix)) origPath = undefined;
     }
 
-    const rel = unquotePorcelainPath(filePath);
-    const origRel = origPath ? unquotePorcelainPath(origPath) : undefined;
     rawStatus.push({
       entry: { path: filePath, status: statusCode, staged, ...(origPath ? { origPath } : {}) },
       x,
       y,
-      rel,
-      origRel,
+      rel: filePath,
+      origRel: origPath,
     });
   }
 
@@ -653,8 +672,8 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
       return { hash, shortHash, subject, author, date };
     });
 
-  // Remote tracking info
-  const remote = remoteRaw.split('\n')[0] || '';
+  // Remote tracking info: the remote Push and Pull use (#4459).
+  const remote = branch ? await chooseRemote(dirPath, remoteRaw, branch, 'status').catch((): null => null) ?? '' : '';
   let ahead = 0;
   let behind = 0;
   if (remote && branch) {
@@ -697,15 +716,34 @@ export async function commit(dirPath: string, message: string): Promise<GitOpRes
   return opRun('commit', ['commit', '-m', message], dirPath);
 }
 
+/**
+ * Push, pull and push-upstream run as long as a transfer needs, up to this
+ * (#4459). A slow link or a large branch takes longer than a local command.
+ */
+const NETWORK_OP_TIMEOUT_MS = 10 * 60_000;
+
+const detachedHead = (verb: string): Attempt<GitOpResult> => ({
+  value: { ok: false, message: `HEAD is detached. Check out a branch to ${verb} it.` },
+  failure: { errorType: 'validation', timedOut: false },
+});
+
+/** The branch and remote Push and Pull use: the branch's upstream remote, else origin, else the only remote (#4459). */
+async function networkTarget(dirPath: string, op: 'push' | 'pull', verb: string): Promise<{ branch: string; remote: string } | Attempt<GitOpResult>> {
+  const branch = (await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, op)) ?? '';
+  if (!branch) return unknownBranch();
+  if (branch === 'HEAD') return detachedHead(verb);
+  validateBranchName(branch);
+  const remote = await resolvePushRemote(dirPath, branch, op);
+  if (!remote) return noRemote();
+  return { branch, remote };
+}
+
 export async function push(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('push', async () => {
-    const info = await readGitInfo(dirPath);
-    if (!info.branch) return unknownBranch();
-    if (!info.remote) return noRemote();
-    validateRemoteName(info.remote);
-    validateBranchName(info.branch);
+    const target = await networkTarget(dirPath, 'push', 'push');
+    if ('value' in target) return target;
     await beforeEffect?.();
-    return runResultDetailed(['push', '--', info.remote, info.branch], dirPath, undefined, 'push');
+    return runResultDetailed(['push', '--', target.remote, target.branch], dirPath, NETWORK_OP_TIMEOUT_MS, 'push');
   });
 }
 
@@ -717,14 +755,12 @@ export async function push(dirPath: string, beforeEffect?: () => Promise<void>):
 export async function pushUpstream(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('push', async () => {
     const branch = (await tryGitExec(['rev-parse', '--abbrev-ref', 'HEAD'], dirPath, 'push')) ?? '';
-    if (!branch || branch === 'HEAD') {
-      return { value: { ok: false, message: 'HEAD is detached. Check out a branch to push it.' }, failure: { errorType: 'validation', timedOut: false } };
-    }
+    if (!branch || branch === 'HEAD') return detachedHead('push');
     validateBranchName(branch);
     const remote = await resolvePushRemote(dirPath, branch);
     if (!remote) return noRemote();
     await beforeEffect?.();
-    return runResultDetailed(['push', '--set-upstream', '--', remote, 'HEAD'], dirPath, 60_000, 'push');
+    return runResultDetailed(['push', '--set-upstream', '--', remote, 'HEAD'], dirPath, NETWORK_OP_TIMEOUT_MS, 'push');
   });
 }
 
@@ -733,12 +769,17 @@ export async function pushUpstream(dirPath: string, beforeEffect?: () => Promise
  * origin, else the only remote. Null when there's none, or several and none
  * of them is origin.
  */
-export async function resolvePushRemote(dirPath: string, branch?: string): Promise<string | null> {
-  const remotes = ((await tryGitExec(['remote'], dirPath, 'pr_info')) ?? '').split('\n').map((r) => r.trim()).filter(Boolean);
+export async function resolvePushRemote(dirPath: string, branch?: string, op: GitOp = 'pr_info'): Promise<string | null> {
+  return chooseRemote(dirPath, (await tryGitExec(['remote'], dirPath, op)) ?? '', branch, op);
+}
+
+/** resolvePushRemote's choice among `git remote`'s output, already read. */
+async function chooseRemote(dirPath: string, remoteOutput: string, branch: string | undefined, op: GitOp): Promise<string | null> {
+  const remotes = remoteOutput.split('\n').map((r) => r.trim()).filter(Boolean);
   if (remotes.length === 0) return null;
   let pick: string | undefined;
-  if (branch && !branch.startsWith('-')) {
-    const upstream = await tryGitExec(['config', '--get', `branch.${branch}.remote`], dirPath, 'pr_info');
+  if (branch && branch !== 'HEAD' && !branch.startsWith('-')) {
+    const upstream = await tryGitExec(['config', '--get', `branch.${branch}.remote`], dirPath, op);
     if (upstream && remotes.includes(upstream)) pick = upstream;
   }
   pick ??= remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : undefined;
@@ -889,13 +930,10 @@ async function readFileDiff(
 
 export async function pull(dirPath: string, beforeEffect?: () => Promise<void>): Promise<GitOpResult> {
   return gitOp('pull', async () => {
-    const info = await readGitInfo(dirPath);
-    if (!info.branch) return unknownBranch();
-    if (!info.remote) return noRemote();
-    validateRemoteName(info.remote);
-    validateBranchName(info.branch);
+    const target = await networkTarget(dirPath, 'pull', 'pull into');
+    if ('value' in target) return target;
     await beforeEffect?.();
-    return runResultDetailed(['pull', '--', info.remote, info.branch], dirPath, undefined, 'pull');
+    return runResultDetailed(['pull', '--', target.remote, target.branch], dirPath, NETWORK_OP_TIMEOUT_MS, 'pull');
   });
 }
 

@@ -110,7 +110,7 @@ describe('a remote voice call', () => {
     expect(state.mode).toBe('standby');
     expect(state.attention).toEqual({ agentId: 'agent_1' });
     host.emit({ type: 'voice.ended', sessionId: 'vs_1', reason: 'lifetime_cap' });
-    expect(host.call.getState()).toMatchObject({ phase: 'idle', error: 'The call reached its time limit.', attention: null });
+    expect(host.call.getState()).toMatchObject({ phase: 'idle', error: 'The call ended after a quiet stretch, or the voice provider ended the session.', attention: null });
     expect(host.call.getState().transcript).toHaveLength(2);
     expect(host.stop).not.toHaveBeenCalled();
     expect(host.live()).toHaveLength(0);
