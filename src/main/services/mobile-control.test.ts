@@ -191,7 +191,7 @@ describe('mobile command receipts', () => {
 });
 
 describe('mobile validation and chat dispatch', () => {
-  // The fixtures are stamped ts 1, so the record has to cover them, as if sent since start (#512).
+  // The fixtures are stamped ts 1, so the record has to cover them, as if sent since start.
   beforeEach(() => _forgetSentPermissionsForTest(0));
   it.each([null, [], { commandId: null }, { version: 2 }, { type: 'shell.exec' }, { text: '' }, { delivery: 'force' }, { freeAgentMode: true }, { text: 'x'.repeat(65537) }])('rejects malformed or escalating input %j', (bad) => {
     const service = new MobileCommandService();
@@ -494,14 +494,14 @@ describe('mobile validation and chat dispatch', () => {
     rt.getPendingPermissionOptions = () => [{ optionId: 'once', kind: 'allow_always' }] as never;
     await expect(executeChatCommand(cmd as any, rt, async () => true, () => {}, undefined, reviewed)).rejects.toMatchObject({ code: 'incomplete_representation' });
   });
-  describe('a small request left pending across a desktop restart (#512)', () => {
+  describe('a small request the record does not cover', () => {
     const options = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
     const stale = () => runtime([event('permission_request', { requestId: 'p', title: 'Write', rawInput: { file_path: '/x' }, options })]);
     const cmd = (optionId: string, reviewedDigest?: string) => ({ ...command(new MobileCommandService(), { type: 'chat.permission', requestId: 'p', optionId }), ...(reviewedDigest && { reviewedDigest }) });
-    // The record starts after the request, as it does when the process restarts.
+    // The record starts after the request.
     beforeEach(() => _forgetSentPermissionsForTest(2));
 
-    it('stays unapprovable while the restarted runtime has no live options for it', async () => {
+    it('stays unapprovable while the runtime has no live options for it', async () => {
       const rt = stale(); rt.getPendingPermissionOptions = () => undefined;
       await expect(executeChatCommand(cmd('once') as any, rt, async () => true)).rejects.toMatchObject({ code: 'incomplete_representation', statusCode: 409 });
       await expect(executeChatCommand(cmd('no') as any, rt, async () => true)).rejects.toMatchObject({ code: 'pending_request_not_found', statusCode: 409 });

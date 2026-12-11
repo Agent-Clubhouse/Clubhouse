@@ -358,9 +358,8 @@ describe('permission requests', () => {
       expect(isIncompletePermission(event)).toBe(false);
     });
 
-    // Was "allows a small one across a restart: no total can ever cut it". The minimal stage
-    // cuts a request of any size, so the record, not the size, has to show it was sent whole (#512).
-    it('refuses a small one across a restart too, since the minimal stage cuts any size (#512)', () => {
+    // Coverage is checked before size, so a small one needs the record too.
+    it('refuses a small one the record does not cover', () => {
       const event = small();
       event.ts = 1000;
       _forgetSentPermissionsForTest(2000);
@@ -369,7 +368,7 @@ describe('permission requests', () => {
       expect(isIncompletePermission(event, [...options, { optionId: 'always', kind: 'allow_always', label: 'Always' }] as never)).toBe(true);
     });
 
-    it('allows a small one the record covers, as before (#512)', () => {
+    it('allows a small one the record covers, as before', () => {
       _forgetSentPermissionsForTest(2000);
       const event = small();
       event.ts = 3000;
@@ -377,24 +376,24 @@ describe('permission requests', () => {
       expect(isIncompletePermission(event, options as never)).toBe(false);
     });
 
-    it('refuses small requests older than a forgotten session, in every session (#512)', () => {
+    it('refuses small requests older than the record covers, in every session', () => {
       _forgetSentPermissionsForTest(Date.now() - 60_000);
       const older = { ...small(), sessionId: 'unrelated', ts: Date.now() - 30_000 };
       expect(isIncompletePermission(older)).toBe(false);
-      // A 257th session makes the record forget the first, so it no longer covers anything older, anywhere.
+      // Past its session limit, the record no longer covers anything older, anywhere.
       for (let i = 0; i < 257; i++) rememberIncomplete({ ...medium(), sessionId: `session_${i}` });
       expect(isIncompletePermission(older)).toBe(true);
       expect(isIncompletePermission({ ...older, sessionId: 'session_256' })).toBe(true);
       expect(isIncompletePermission({ ...small(), sessionId: 'unrelated' })).toBe(false);
     });
 
-    it('refuses small requests older than one a session forgot, in that session only (#512)', () => {
+    it('refuses small requests older than a session\'s record covers, in that session only', () => {
       _forgetSentPermissionsForTest(Date.now() - 60_000);
       const older = { ...small(), sessionId: 'busy', ts: Date.now() - 30_000 };
       expect(isIncompletePermission(older)).toBe(false);
       for (let i = 0; i < 1000; i++) rememberIncomplete({ ...medium(), sessionId: 'busy', data: { ...medium().data, requestId: `busy_${i}` } });
       expect(isIncompletePermission(older)).toBe(false);
-      // The 1001st makes it forget its first, so its own older requests lose cover.
+      // Past its per-session limit, its own older requests lose cover.
       rememberIncomplete({ ...medium(), sessionId: 'busy', data: { ...medium().data, requestId: 'busy_1000' } });
       expect(isIncompletePermission(older)).toBe(true);
       expect(isIncompletePermission({ ...older, sessionId: 'calm' })).toBe(false);
@@ -409,7 +408,7 @@ describe('permission requests', () => {
       return event;
     };
 
-    it('decides by the record on either side of 4 KiB, not by size (#512)', () => {
+    it('decides by the record on either side of 4 KiB, not by size', () => {
       const manyOptions = Array.from({ length: 40 }, (_, i) => ({ optionId: `o${i}`, kind: 'allow_once', label: 'l'.repeat(100) }));
       _forgetSentPermissionsForTest(Date.now() + 60_000);
       expect(isIncompletePermission(sized(4095))).toBe(true);

@@ -251,8 +251,7 @@ export function _forgetSentPermissionsForTest(since = Date.now()): void {
  * what its screen shows, and fails closed: approving needs evidence. `event` must be
  * the original, from the transcript, so its size is the real one, options included.
  * A preview is never evidence of itself. A request of any size is whole only if the
- * record covers it: the minimal stage cuts small ones too (#512), so one left pending
- * across a restart, whose preview nobody remembers, is refused however small it is.
+ * record covers it.
  * `liveOptions` are what the agent would act on: a phone was shown the event's, so
  * if they differ, it hasn't seen what it would be approving.
  */
@@ -260,7 +259,7 @@ export function isIncompletePermission(event: PermissionRequest, liveOptions?: r
   const record = sentIncomplete.get(recordKey(event));
   if (record?.requestIds.has(event.data.requestId) || 'truncated' in event.data) return true;
   if (liveOptions && JSON.stringify(liveOptions) !== JSON.stringify(event.data.options)) return true;
-  // Size alone never shows a phone had it all, since the minimal stage cuts any size: the record must cover it (#512).
+  // The record decides first, at any size; the size cap applies after it.
   if (event.ts < Math.max(recordedSince, record?.since ?? 0)) return true;
   return bytesOf(JSON.stringify(event.data)) > PERMISSION_INPUT_MAX_BYTES;
 }

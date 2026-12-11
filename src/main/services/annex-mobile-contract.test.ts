@@ -1403,7 +1403,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
   beforeEach(() => {
     vi.spyOn(Date, 'now').mockReturnValue(NOW);
     // The fixtures are stamped from NOW, a fixed date, while the record started at the real load time.
-    // Cover them, as if sent since start, so approvals don't depend on today's date (#512).
+    // Cover them, as if sent since start, so approvals don't depend on today's date.
     _forgetSentPermissionsForTest(0);
   });
 
