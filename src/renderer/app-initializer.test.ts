@@ -713,3 +713,31 @@ describe('initApp – project agents are in before plugins start (#5444)', () =>
     expect(mockRendererLog).toHaveBeenCalledWith('core:agents', 'warn', 'Starting plugins before every agent list loaded');
   });
 });
+
+describe('initApp when the project list can\u2019t be read (#4474)', () => {
+  it('finishes start-up and says the projects are still on disk', async () => {
+    vi.useFakeTimers();
+    useToastStore.setState({ toasts: [] });
+    mockLoadProjects.mockRejectedValue(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }));
+    mockInitializePluginSystem.mockResolvedValue(undefined);
+    mockMarkRendererReady.mockClear();
+    mockInitBadgeSideEffects.mockClear();
+    (initUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (initPluginUpdateListener as ReturnType<typeof vi.fn>).mockReturnValue(vi.fn());
+    (window.clubhouse.app.getPendingResumes as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+    try {
+      const cleanup = await initApp();
+      expect(mockInitializePluginSystem).toHaveBeenCalled();
+      expect(mockInitBadgeSideEffects).toHaveBeenCalled();
+      expect(mockMarkRendererReady).toHaveBeenCalled();
+      expect(useToastStore.getState().toasts).toEqual([
+        expect.objectContaining({ type: 'error', message: expect.stringContaining('still on disk'), action: expect.objectContaining({ label: 'Try again' }) }),
+      ]);
+      cleanup();
+    } finally {
+      mockLoadProjects.mockResolvedValue(undefined);
+      useToastStore.setState({ toasts: [] });
+      vi.useRealTimers();
+    }
+  });
+});

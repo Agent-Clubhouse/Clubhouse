@@ -23,6 +23,7 @@ import * as annexClient from '../services/annex-client';
 import * as annexServer from '../services/annex-server';
 import * as annexPeers from '../services/annex-peers';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
+import { assertDesktopChatAnswer } from '../../shared/desktop-mobile-commands';
 import { stringArg, numberArg, objectArg, arrayArg, booleanArg, digestSinceArg, withHostSender, withHostValidatedArgs } from './validation';
 import type { DigestSince } from '../../shared/group-project-types';
 import { parseHostAvailabilityTarget, parseHostAvailabilityChange } from '../../shared/host-availability';
@@ -58,6 +59,9 @@ function sendChecked(satelliteId: string, message: Record<string, unknown>): voi
   const result = annexClient.sendToSatellite(satelliteId, message);
   if (!result.sent) throw new Error(`Could not send to the other computer: ${result.error || 'connection unavailable'}. Reconnect and try again.`);
 }
+
+/** The remote reads requestMobileRead serves; anything else is refused before it is requested. */
+const MOBILE_READ_RESOURCES: ReadonlySet<string> = new Set(['agent-settings', 'create-options', 'dispatcher-settings', 'helper-routing']);
 
 export function registerAnnexClientHandlers(): void {
   ipcMain.handle(IPC.ANNEX_CLIENT.UPDATE_RECOVERY, withHostValidatedArgs([stringArg(), objectArg<UpdateRecoveryAction>({ optional: true })], async (event, fingerprint, action) => {
@@ -295,18 +299,22 @@ export function registerAnnexClientHandlers(): void {
         }
       },
     })],
-    (_event, satelliteId, resource, id, options) => (
-      options !== undefined
+    (_event, satelliteId, resource, id, options) => {
+      if (!MOBILE_READ_RESOURCES.has(resource)) throw new Error('Unsupported remote read');
+      return options !== undefined
         ? annexClient.requestMobileRead(satelliteId, resource, id, options)
-        : annexClient.requestMobileRead(satelliteId, resource, id)
-    ), IPC.ANNEX_CLIENT.MOBILE_READ,
+        : annexClient.requestMobileRead(satelliteId, resource, id);
+    }, IPC.ANNEX_CLIENT.MOBILE_READ,
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.CHAT_ANSWER, withHostValidatedArgs(
     [stringArg(), objectArg()],
-    (_event, satelliteId, command) => annexClient.answerRemoteChatInteraction(satelliteId, command as Record<string, unknown>), IPC.ANNEX_CLIENT.CHAT_ANSWER,
+    (_event, satelliteId, command) => {
+      assertDesktopChatAnswer(command);
+      return annexClient.answerRemoteChatInteraction(satelliteId, command);
+    }, IPC.ANNEX_CLIENT.CHAT_ANSWER,
   ));
   ipcMain.handle(IPC.ANNEX_CLIENT.HELPER_ANSWER, withHostValidatedArgs(
-    [stringArg(), stringArg(), stringArg(), booleanArg({ optional: true })],
+    [stringArg(), stringArg({ maxLength: 256 }), stringArg(), booleanArg({ optional: true })],
     (_event, satelliteId, requestId, answer, force) => {
       if (answer !== 'approve' && answer !== 'decline') throw new Error('Unsupported helper answer');
       return annexClient.answerRemoteHelperRequest(satelliteId, requestId, answer, force);

@@ -19,7 +19,7 @@ export class ScriptedClaudeTransport implements ClaudeTransport {
   emit(body: ClaudeChatEventBody): void { this.queue.push({ ...body, sessionId: this.sessionId, turnId: 0, seq: ++this.seq } as ClaudeChatEvent); }
   async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: [], raw: { claude_code_version: '2.1.300' } }); }
   send(input: ClaudeUserInput): void { this.sent.push(input); }
-  respondToPermission(): void {}
+  respondToPermission(): boolean { return true; }
   async interrupt(): Promise<void> {}
   async setPermissionMode(): Promise<void> {}
   async setModel(): Promise<void> {}

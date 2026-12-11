@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useProjectStore } from '../../stores/projectStore';
 import { useChromeStore } from '../../chrome/chromeStore';
+import { ProjectListUnreadable } from './ProjectListUnreadable';
 
 /**
  * The classic layout's pane when no project is open and no satellite is
@@ -11,6 +12,7 @@ import { useChromeStore } from '../../chrome/chromeStore';
 export function NoProjectView() {
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);
   const projects = useProjectStore((s) => s.projects);
+  const projectsError = useProjectStore((s) => s.projectsError);
   const pickAndAddProject = useProjectStore((s) => s.pickAndAddProject);
   const lastProjectId = useChromeStore((s) => s.lastProjectId);
 
@@ -20,6 +22,10 @@ export function NoProjectView() {
   }, [fallbackProjectId]);
 
   if (!projectsLoaded || projects.length > 0) return <div className="h-full" data-testid="no-project-view" />;
+
+  if (projectsError) {
+    return <div className="h-full" data-testid="no-project-view"><ProjectListUnreadable /></div>;
+  }
 
   return (
     <div className="h-full flex flex-col items-center justify-center p-8 text-center" data-testid="no-project-view">
