@@ -95,6 +95,11 @@ export function App() {
       } else {
         cleanupInit = cleanup;
       }
+    }).catch((err: unknown) => {
+      rendererLog('core:startup', 'error', 'Start-up did not finish', {
+        meta: { errorType: err instanceof Error ? err.name : typeof err },
+      });
+      useToastStore.getState().addToast('Clubhouse didn’t finish starting. Restart it to try again.', 'error');
     });
     const cleanupBridge = initAppEventBridge();
     return () => {
