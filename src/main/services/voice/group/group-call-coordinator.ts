@@ -1379,9 +1379,11 @@ export class GroupCallCoordinator {
     // The words are kept from the leg they came on (the scribe now), even if the scribe changed since the start.
     held.wordsLeg = leg;
     held.utterance ??= utterance;
-    // Against whoever is heard now (after a hand-off, the new speaker's own echo), else the one heard at the start.
-    const reply = this.legs.find((l) => l.id === (this.floor.audible ?? held.against))?.reply ?? '';
-    const verdict = groupEchoVerdict(held.text, reply);
+    // Against whoever is heard now (after a hand-off, the new speaker's own echo) AND the one heard at the start:
+    // a late tail of the first reply is echo too, so it can't cut the next speaker.
+    const ids = new Set([this.floor.audible ?? held.against, held.against]);
+    const verdicts = this.legs.filter((l) => ids.has(l.id)).map((l) => groupEchoVerdict(held.text, l.reply));
+    const verdict = verdicts.includes('echo') ? 'echo' : verdicts.includes('wait') ? 'wait' : verdicts.length ? 'real' : groupEchoVerdict(held.text, '');
     // Too few to tell, but no one is heard any more (playback drained before the words came): nothing is left to echo.
     if (verdict === 'wait' && this.floor.audible !== null) return false;
     this.pendingSpeech = null;

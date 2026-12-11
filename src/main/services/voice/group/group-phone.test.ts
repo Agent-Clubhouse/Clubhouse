@@ -25,7 +25,7 @@ function coordinator() {
     add: vi.fn(async () => ({ callId: 'vb_1', legs: [] })),
     snapshot: vi.fn(() => null),
     onSnapshot: vi.fn((): (() => void) => () => undefined),
-    pickNext: vi.fn(), setMuted: vi.fn(), interrupt: vi.fn(), playbackDrained: vi.fn(),
+    pickNext: vi.fn(), autoNext: vi.fn(), setMuted: vi.fn(), interrupt: vi.fn(), playbackDrained: vi.fn(),
     legMediaLost: vi.fn(async () => undefined), endLeg: vi.fn(async () => undefined), endAll: vi.fn(async () => undefined),
   };
 }
@@ -59,6 +59,9 @@ describe('groupPhonePort', () => {
     const c = coordinator();
     const port = groupPhonePort(() => c, async () => ({ eligible: [], unavailable: [] }));
     await port.control({ action: 'address', legId: 'l2' });
+    await port.control({ action: 'address', legId: 'l2', scope: 'turn' });
+    await port.control({ action: 'address', legId: 'l2', scope: 'sticky' });
+    await port.control({ action: 'auto' });
     await port.control({ action: 'mute', legId: 'l2' });
     await port.control({ action: 'unmute', legId: 'l2' });
     await port.control({ action: 'interrupt' });
@@ -66,7 +69,9 @@ describe('groupPhonePort', () => {
     await port.control({ action: 'media_lost', legId: 'l2' });
     await port.control({ action: 'end_leg', legId: 'l2' });
     await port.control({ action: 'end_all' });
-    expect(c.pickNext).toHaveBeenCalledWith('l2');
+    // An older phone sends no scope: one turn, as before (#5640 Q7).
+    expect(c.pickNext.mock.calls).toEqual([['l2', 'turn'], ['l2', 'turn'], ['l2', 'sticky']]);
+    expect(c.autoNext).toHaveBeenCalledTimes(1);
     expect(c.setMuted.mock.calls).toEqual([['l2', true], ['l2', false]]);
     expect(c.interrupt).toHaveBeenCalledTimes(1);
     expect(c.playbackDrained).toHaveBeenCalledWith('l2');

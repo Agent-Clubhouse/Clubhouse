@@ -481,6 +481,10 @@ export const groupCall = {
   confirmAdd,
   cancelAdd,
   talkTo: (legId: string) => control(() => bridge().pick(legId)),
+  /** "Keep asking" (#5640 Q7): that participant answers every exchange until a new pick or auto. */
+  keepAsking: (legId: string) => control(() => bridge().pick(legId, true)),
+  /** Back to auto: who answers follows names and topics again. */
+  auto: () => control(() => bridge().auto()),
   mute: (legId: string, muted: boolean) => control(() => bridge().mute(legId, muted)),
   remove: (legId: string) => control(() => bridge().endLeg(legId)),
   interrupt: () => control(() => bridge().interrupt()),

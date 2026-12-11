@@ -511,9 +511,14 @@ export function registerVoiceGroupHandlers(): void {
     IPC.VOICE_GROUP.INTERRUPT,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.PICK, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: ID_MAX })],
-    (event, legId) => control(event.sender, (svc) => svc.groupCallCoordinator().pickNext(legId)),
+    [stringArg({ minLength: 1, maxLength: ID_MAX }), booleanArg({ optional: true })],
+    (event, legId, keep) => control(event.sender, (svc) => svc.groupCallCoordinator().pickNext(legId, keep === true ? 'sticky' : 'turn')),
     IPC.VOICE_GROUP.PICK,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.AUTO, withHostValidatedArgs(
+    [],
+    (event) => control(event.sender, (svc) => svc.groupCallCoordinator().autoNext()),
+    IPC.VOICE_GROUP.AUTO,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.MUTE, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: ID_MAX }), booleanArg()],

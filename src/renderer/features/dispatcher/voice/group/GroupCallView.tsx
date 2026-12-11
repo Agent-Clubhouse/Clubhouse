@@ -11,6 +11,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../../shared/types';
 import { Button } from '../../../../components/Button';
+import { PopupMenu, type MenuEntry } from '../../../../components/PopupMenu';
 import { MicIcon, MicOffIcon, PhoneHangUpIcon, PlusIcon } from '../../../agents/chat/icons';
 import { CallControlButton } from '../CallControlButton';
 import { CallIndicator } from '../indicator/CallIndicator';
@@ -18,7 +19,7 @@ import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from '../
 import { useCallScreenFocus } from '../useCallScreenFocus';
 import { VoiceCallTimer } from '../VoiceCallTimer';
 import type { GroupParticipantView, GroupCallSnapshot } from '../../../../../shared/voice-group';
-import { ANSWERS_NEXT, CALL_NOT_UPDATING, STATUS_WORDS } from './group-words';
+import { ANSWERS_EACH_TIME, ANSWERS_NEXT, BACK_TO_AUTO, CALL_NOT_UPDATING, KEEP_ASKING, STATUS_WORDS } from './group-words';
 
 export interface GroupCallViewProps {
   snapshot: GroupCallSnapshot;
@@ -33,6 +34,10 @@ export interface GroupCallViewProps {
   /** Back to the chat; the call goes on. */
   onHide: () => void;
   onTalkTo: (id: string) => void;
+  /** "Keep asking" (#5640 Q7), from a participant's context menu. No menu without it. */
+  onKeepAsking?: (id: string) => void;
+  /** Ends "Keep asking": who answers follows names and topics again. */
+  onAuto?: () => void;
   onMute: (id: string, muted: boolean) => void;
   onRemove: (id: string) => void;
   onInterrupt: () => void;
@@ -55,12 +60,29 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
   const live = p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking' || p.status === 'muted';
   const muted = p.status === 'muted';
   const next = props.snapshot.addressedId === p.id && (p.status === 'listening' || p.status === 'waiting');
+  const kept = props.snapshot.pinnedId === p.id;
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const menuItems: MenuEntry[] = [
+    ...(props.onKeepAsking && live && !muted && !kept ? [{ id: 'keep', label: `${KEEP_ASKING} ${p.label}`, onSelect: () => props.onKeepAsking?.(p.id) }] : []),
+    ...(props.onAuto && props.snapshot.pinnedId !== undefined ? [{ id: 'auto', label: BACK_TO_AUTO, onSelect: () => props.onAuto?.() }] : []),
+  ];
   const level = useRef(0);
   useAudioLevel(props.streams?.[p.id] ?? null, (l) => { level.current = l; }, props.levelDeps);
   // Removing this computer's own Dispatcher ends the call, so it is asked about first.
   const [confirming, setConfirming] = useState(false);
   return (
-    <li className="flex flex-col items-center gap-1.5 min-w-0" data-testid="group-call-participant" data-status={p.status}>
+    <li
+      className="flex flex-col items-center gap-1.5 min-w-0"
+      data-testid="group-call-participant"
+      data-status={p.status}
+      onContextMenu={(e) => {
+        if (!menuItems.length) return;
+        e.preventDefault();
+        // From the keyboard (the menu key, Shift+F10) there is no pointer: open it at the participant.
+        const box = e.currentTarget.getBoundingClientRect();
+        setMenu(e.clientX === 0 && e.clientY === 0 ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : { x: e.clientX, y: e.clientY });
+      }}
+    >
       {/* The status is said in words below; the picture's own region would say it twice.
           As in a 1:1 call, the stage scales with the window: each takes its column's width and a share of the height. */}
       <div
@@ -81,7 +103,7 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
       <span className="text-sm text-ctp-text font-medium text-center break-words">{p.label}</span>
       <span className="text-xs text-ctp-subtext0 text-center">{p.providerLabel}, voice {p.voiceLabel}</span>
       <span className="text-xs text-ctp-subtext1" role="status">
-        {STATUS_WORDS[p.status]}{next ? `, ${ANSWERS_NEXT}` : ''}{p.queued > 0 ? `, ${p.queued} ${p.queued === 1 ? 'reply' : 'replies'} waiting` : ''}
+        {STATUS_WORDS[p.status]}{kept ? `, ${ANSWERS_EACH_TIME}` : next ? `, ${ANSWERS_NEXT}` : ''}{p.queued > 0 ? `, ${p.queued} ${p.queued === 1 ? 'reply' : 'replies'} waiting` : ''}
       </span>
       {confirming ? (
         <div className="flex flex-col items-center gap-1" data-testid="group-call-remove-confirm">
@@ -94,12 +116,17 @@ function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; red
       ) : (
         // One row under the name, never wrapping: the column is at least wide enough for all three.
         <div className="flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap" data-testid="group-call-participant-controls">
-          {live && !muted && props.snapshot.addressedId !== p.id && (
+          {kept && props.onAuto ? (
+            <Button kind="ghost" onClick={props.onAuto}>{BACK_TO_AUTO}</Button>
+          ) : live && !muted && props.snapshot.addressedId !== p.id && (
             <Button kind="ghost" onClick={() => props.onTalkTo(p.id)}>{p.queued > 0 ? 'Let speak' : 'Answer next'}</Button>
           )}
           {live && <Button kind="quiet" aria-label={`${muted ? 'Unmute' : 'Mute'} ${p.label}`} onClick={() => props.onMute(p.id, !muted)}>{muted ? 'Unmute' : 'Mute'}</Button>}
           <Button kind="danger" aria-label={`Remove ${p.label}`} onClick={() => (p.primary ? setConfirming(true) : props.onRemove(p.id))}>Remove</Button>
         </div>
+      )}
+      {menu && (
+        <PopupMenu items={menuItems} position={menu} label={`${p.label} options`} testId="group-call-participant-menu" onClose={() => setMenu(null)} />
       )}
     </li>
   );

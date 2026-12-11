@@ -390,4 +390,47 @@ describe('GroupFloor', () => {
     expect(f.passOn()).toEqual({ grant: 'b' });
     expect(f.audible).toBe('b');
   });
+  it('#5640 Q7: Keep asking keeps the participant as who answers, exchange after exchange, over names and topics', () => {
+    const f = floor();
+    f.pick('b', true);
+    expect(f.pinned).toBe('b');
+    for (let i = 0; i < 3; i++) {
+      f.personSpoke();
+      f.address('a', true);
+      f.address('a');
+      expect(f.addressed).toBe('b');
+      f.request('b');
+      f.drained('b');
+    }
+    expect(f.pinned).toBe('b');
+  });
+
+  it('#5640 Q7: a one-turn pick, back to auto, muting or leaving ends Keep asking', () => {
+    const f = floor();
+    f.pick('b', true);
+    f.pick('a');
+    expect(f.pinned).toBeNull();
+    f.pick('b', true);
+    expect(f.auto()).toEqual({});
+    expect(f.pinned).toBeNull();
+    f.personSpoke();
+    f.address('a', true);
+    expect(f.addressed).toBe('a');
+    f.pick('b', true);
+    f.setMuted('b', true);
+    expect(f.pinned).toBeNull();
+    f.setMuted('b', false);
+    f.pick('b', true);
+    f.leave('b');
+    expect(f.pinned).toBeNull();
+  });
+
+  it('#5640 Q7: back to auto cuts no one, and whoever is next stays next for this exchange', () => {
+    const f = floor();
+    f.pick('b', true);
+    f.request('b');
+    expect(f.auto()).toEqual({});
+    expect(f.audible).toBe('b');
+    expect(f.addressed).toBe('b');
+  });
 });

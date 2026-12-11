@@ -39,6 +39,13 @@ describe('groupEchoVerdict (#5640 D3)', () => {
     expect(groupEchoVerdict('or stop me', reply)).toBe('echo');
   });
 
+  it('reads a bare "hold" as words like any other: only "hold on" is a stop', () => {
+    const reply = 'I will hold the release until the tests pass.';
+    expect(groupEchoVerdict('hold', reply)).toBe('wait');
+    expect(groupEchoVerdict('hold the release', reply)).toBe('echo');
+    expect(groupEchoVerdict('hold on', reply)).toBe('real');
+  });
+
   it('waits on fewer words that are in the reply', () => {
     expect(groupEchoVerdict('the tests', REPLY)).toBe('wait');
     expect(groupEchoVerdict('green', REPLY)).toBe('wait');

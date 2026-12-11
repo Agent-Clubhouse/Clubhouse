@@ -249,6 +249,26 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(t.last().audibleId).toBe(b);
   });
 
+  it('#5640 Q7: Keep asking keeps the picked one answering over a name, until a one-turn pick or back to auto', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    expect(t.last().pinnedId).toBeUndefined();
+    t.call.pickNext(b, 'sticky');
+    expect(t.last()).toMatchObject({ pinnedId: b, addressedId: b });
+    for (const s of [sa, sb]) s.emit({ type: 'speech_started' });
+    for (const s of [sa, sb]) s.emit({ type: 'transcript', speaker: 'person', delta: 'atlas, how is the build?' });
+    expect(t.last()).toMatchObject({ pinnedId: b, addressedId: b });
+    t.call.autoNext();
+    expect(t.last().pinnedId).toBeUndefined();
+    for (const s of [sa, sb]) s.emit({ type: 'speech_started' });
+    for (const s of [sa, sb]) s.emit({ type: 'transcript', speaker: 'person', delta: 'atlas, how is the build?' });
+    expect(t.last().addressedId).toBe(a);
+    t.call.pickNext(b, 'sticky');
+    t.call.pickNext(b);
+    expect(t.last()).toMatchObject({ addressedId: b });
+    expect(t.last().pinnedId).toBeUndefined();
+  });
+
   it('#5647: a fully generated long answer is still cut when the grace runs out, with no voice event at all', async () => {
     const t = setup();
     const { a, b, sa, sb } = await started(t);
@@ -407,6 +427,20 @@ describe('#5640 D3: echo never barges in', () => {
     sb.emit({ type: 'transcript', speaker: 'voice', delta: 'the deploy is done and the logs are clean' });
     expect(t.last().audibleId).toBe(b);
     sa.emit({ type: 'transcript', speaker: 'person', delta: 'the deploy is', utterance: 'u1' });
+    expect(sb.cancels).toBe(0);
+    expect(t.last().audibleId).toBe(b);
+    expect(you(t)).toEqual([]);
+  });
+
+  it('a late tail of the first reply is echo too after a hand-off, so it never cuts the next speaker', async () => {
+    const { t, a, b, sa, sb } = await speaking();
+    t.call.pickNext(b);
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    t.call.playbackDrained(a);
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'the deploy is done and the logs are clean' });
+    expect(t.last().audibleId).toBe(b);
+    // Atlas's reply, not Nova's, picked up late by the microphone.
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'and the tests passed', utterance: 'u1' });
     expect(sb.cancels).toBe(0);
     expect(t.last().audibleId).toBe(b);
     expect(you(t)).toEqual([]);

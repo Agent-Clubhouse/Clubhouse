@@ -13,7 +13,8 @@ function words(text: string): string[] {
 }
 
 /** Words the person says to stop a voice: alone (or two of them), they always barge in, even when the reply has them. */
-const STOP_WORDS = new Set(['stop', 'wait', 'pause', 'cancel', 'enough', 'hold']);
+// Not "hold" alone: replies say it ("hold the release"); only "hold on" is a stop.
+const STOP_WORDS = new Set(['stop', 'wait', 'pause', 'cancel', 'enough']);
 
 /** One or two stop words ("stop", "wait", "hold on", "stop, stop"). */
 function onlyStopWords(said: readonly string[]): boolean {
@@ -26,7 +27,10 @@ function onlyStopWords(said: readonly string[]): boolean {
 
 /**
  * The person's words so far in one utterance, against the heard Dispatcher's
- * current reply:
+ * current reply. Known limit: echo that begins exactly with a stop word the
+ * reply says ("Wait for the build…") reads as 'real' on its first word or two
+ * and barges in; a stop word alone can't be told from the person saying it.
+ * The verdict:
  * - 'real': words that aren't in the reply, so the person is talking, or
  *   only one or two stop words ("stop", "wait", "hold on", "pause",
  *   "cancel", "enough"), which always barge in;
