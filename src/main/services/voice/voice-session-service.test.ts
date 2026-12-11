@@ -668,7 +668,10 @@ describe('the call log at the end of a session', () => {
   let logs: VoiceCallLog[];
   let off: () => void;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    // Logs are handed on with setImmediate. Earlier tests end calls with words and never yield a
+    // macrotask, so their logs are still queued: let them go before this describe starts listening.
+    await new Promise((resolve) => setImmediate(resolve));
     logs = [];
     off = onVoiceCallLog((log) => logs.push(log));
   });
