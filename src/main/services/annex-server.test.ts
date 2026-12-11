@@ -138,6 +138,7 @@ import * as agentSystem from './agent-system';
 import * as _eventReplay from './annex-event-replay';
 import { agentRegistry } from './agent-registry';
 import * as permissionQueue from './annex-permission-queue';
+import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import * as pluginStorage from './plugin-storage';
 import * as fileServiceModule from './file-service';
@@ -4636,6 +4637,109 @@ describe('annex-server', () => {
       );
       expect(res.status).toBe(404);
       expect(JSON.parse(res.body)).toEqual({ error: 'request_not_found' });
+    });
+  });
+
+  describe('Dispatcher helper approval rows (#5685)', () => {
+    const HELPER = 'dispatcher_helper_1';
+    const ROUTE = '/api/v1/mobile/agents/state';
+    let running: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      running = vi.spyOn(mobileDispatcherHelpers, 'runningDispatcherHelperIds').mockResolvedValue([HELPER]);
+    });
+    afterEach(() => {
+      running.mockRestore();
+      for (const p of permissionQueue.listPending()) permissionQueue.resolvePermission(p.requestId, 'deny');
+    });
+    const rows = async (port: number, token: string) => {
+      const res = await request(port, 'GET', ROUTE, undefined, authHeaders(token));
+      expect(res.status).toBe(200);
+      return (JSON.parse(res.body).agents as Array<Record<string, any>>).filter((a) => a.agentId === HELPER);
+    };
+
+    it('advertises the capability and lists a running helper under the fixed label, never its name', async () => {
+      const { port, token } = await startAndPair();
+      const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
+      expect(caps.agentState).toEqual({ version: 1, path: ROUTE, dispatcherHelpers: { version: 1 } });
+      const [row, ...rest] = await rows(port, token);
+      expect(rest).toEqual([]);
+      expect(row).toEqual({
+        agentId: HELPER, projectId: '__dispatcher__', kind: 'durable', status: 'running',
+        controllerHelper: true, agentLabel: 'Dispatcher helper',
+        detailedStatus: null, pendingPermission: false, pendingQuestion: false, lastActivityAt: 0,
+      });
+    });
+
+    it('lists no helper row when no helper is running', async () => {
+      running.mockResolvedValue([]);
+      const { port, token } = await startAndPair();
+      permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' });
+      expect(await rows(port, token)).toEqual([]);
+    });
+
+    it('carries the oldest queued request as a permission_request event', async () => {
+      const { port, token } = await startAndPair();
+      const now = vi.spyOn(Date, 'now');
+      now.mockReturnValue(1_000);
+      const first = permissionQueue.createPermission(HELPER, 'Bash', { command: 'npm test' });
+      now.mockReturnValue(2_000);
+      permissionQueue.createPermission(HELPER, 'Write', { file_path: '/w/a.ts' });
+      now.mockRestore();
+      permissionQueue.createPermission('durable_1', 'Bash', { command: 'other agent' });
+      const [row] = await rows(port, token);
+      expect(row.pendingPermission).toBe(true);
+      expect(row.pendingPermissionEvent).toEqual({
+        v: 2, type: 'permission_request', agentId: HELPER, sessionId: null, seq: 0, ts: 1_000,
+        data: {
+          requestId: first.requestId, title: 'Bash', toolName: 'Bash', rawInput: { command: 'npm test' },
+          options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }, { optionId: 'deny', kind: 'reject_once', label: 'Deny' }],
+        },
+      });
+    });
+
+    it('marks an over-limit request truncated inside rawInput; allow returns 409 and deny settles it', async () => {
+      const { port, token } = await startAndPair();
+      const large = permissionQueue.createPermission(HELPER, 'Write', { file_path: '/w/big.ts', content: 'x'.repeat(70 * 1024) });
+      const [row] = await rows(port, token);
+      const data = row.pendingPermissionEvent.data;
+      expect(data.requestId).toBe(large.requestId);
+      expect(data.rawInput).toMatchObject({ file_path: '/w/big.ts', toolInputTruncated: { originalBytes: expect.any(Number) } });
+      expect(data.rawInput).not.toHaveProperty('content');
+      const post = (decision: string) => request(port, 'POST', `/api/v1/agents/${HELPER}/permission-response`, { requestId: data.requestId, decision }, authHeaders(token));
+      const refused = await post('allow');
+      expect(refused.status).toBe(409);
+      expect(JSON.parse(refused.body)).toEqual({ error: 'incomplete_representation' });
+      expect((await post('deny')).status).toBe(200);
+      await expect(large.decision).resolves.toBe('deny');
+      expect((await rows(port, token))[0]).not.toHaveProperty('pendingPermissionEvent');
+    });
+
+    it('keeps the agentId/requestId binding: another agent gets 403, a settled request 404', async () => {
+      const { port, token } = await startAndPair();
+      const pending = permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' });
+      const { requestId } = (await rows(port, token))[0].pendingPermissionEvent.data;
+      const post = (agentId: string) => request(port, 'POST', `/api/v1/agents/${agentId}/permission-response`, { requestId, decision: 'allow' }, authHeaders(token));
+      const mismatch = await post('durable_1');
+      expect(mismatch.status).toBe(403);
+      expect(JSON.parse(mismatch.body)).toEqual({ error: 'agent_mismatch' });
+      expect((await post(HELPER)).status).toBe(200);
+      await expect(pending.decision).resolves.toBe('allow');
+      const settled = await post(HELPER);
+      expect(settled.status).toBe(404);
+      expect(JSON.parse(settled.body)).toEqual({ error: 'request_not_found' });
+    });
+
+    it('still lists the row and its pending request after the phone reconnects', async () => {
+      const first = await startAndPair();
+      const pending = permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' });
+      const before = (await rows(first.port, first.token))[0];
+      annexServer.stop();
+      const again = await startAndPair();
+      const after = (await rows(again.port, again.token))[0];
+      expect(after).toMatchObject({ agentLabel: 'Dispatcher helper', pendingPermission: true, pendingPermissionEvent: before.pendingPermissionEvent });
+      expect(after.pendingPermissionEvent.data.requestId).toBe(pending.requestId);
+      expect((await request(again.port, 'POST', `/api/v1/agents/${HELPER}/permission-response`, { requestId: pending.requestId, decision: 'deny' }, authHeaders(again.token))).status).toBe(200);
+      await expect(pending.decision).resolves.toBe('deny');
     });
   });
 
