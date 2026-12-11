@@ -695,7 +695,7 @@ describe('checkout', () => {
     expect(result.ok).toBe(true);
     expect(vi.mocked(execFile)).toHaveBeenCalledWith(
       'git',
-      ['checkout', 'main'],
+      ['checkout', 'main', '--'],
       expect.objectContaining({ cwd: DIR }),
       expect.any(Function)
     );
@@ -720,7 +720,7 @@ describe('checkout', () => {
     await checkout(DIR, 'feature/my-branch');
     const call = vi.mocked(execFile).mock.calls[0];
     expect(call[0]).toBe('git');
-    expect(call[1]).toEqual(['checkout', 'feature/my-branch']);
+    expect(call[1]).toEqual(['checkout', 'feature/my-branch', '--']);
   });
 });
 
@@ -957,7 +957,7 @@ describe('security — input validation', () => {
       await checkout(DIR, 'feature/test;echo-pwned');
       const call = vi.mocked(execFile).mock.calls[0];
       expect(call[0]).toBe('git');
-      expect(call[1]).toEqual(['checkout', 'feature/test;echo-pwned']);
+      expect(call[1]).toEqual(['checkout', 'feature/test;echo-pwned', '--']);
     });
   });
 
