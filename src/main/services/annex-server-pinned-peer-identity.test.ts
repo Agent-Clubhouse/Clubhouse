@@ -1102,6 +1102,37 @@ describe('annex-server', () => {
       vi.mocked(membershipMod.noteLocalRemoval).mockReset();
     });
 
+    it('restarts the wait when a device still waiting pairs again near the deadline (#5598)', async () => {
+      await startServer();
+      const retrying = device();
+      const pairedAt = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(pairedAt);
+      expect((await pair(retrying)).status).toBe(200);
+      const againAt = pairedAt + FIRST_CONNECTION_GRACE_MS - 1000;
+      clock.mockReturnValue(againAt);
+      expect((await pair(retrying)).status).toBe(200);
+      // The first pairing's deadline passes: the second one's holds.
+      clock.mockReturnValue(pairedAt + FIRST_CONNECTION_GRACE_MS);
+      annexServer._testing.dropUnconnectedPeers();
+      expect(peers.has(retrying.fingerprint)).toBe(true);
+      // It still never connected: removed the full grace after pairing again.
+      clock.mockReturnValue(againAt + FIRST_CONNECTION_GRACE_MS);
+      annexServer._testing.dropUnconnectedPeers();
+      expect(peers.has(retrying.fingerprint)).toBe(false);
+    });
+
+    it('starts no new wait when a device that has connected pairs again', async () => {
+      await startServer();
+      const connected = device();
+      expect((await pair(connected)).status).toBe(200);
+      expect((await call('GET', '/api/v1/identity', connected)).status).toBe(200);
+      expect((await pair(connected)).status).toBe(200);
+      expect(annexServer._testing.awaitingFirstConnection.has(connected.fingerprint)).toBe(false);
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + FIRST_CONNECTION_GRACE_MS + 60_000);
+      annexServer._testing.dropUnconnectedPeers();
+      expect(peers.has(connected.fingerprint)).toBe(true);
+    });
+
     describe('a control link as the first connection', () => {
       /** The authority the server gave the control connection, and a TLS socket presenting `identity` with `pin`. */
       async function controlAuthority() {
