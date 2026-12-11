@@ -47,6 +47,11 @@ export function remoteVoiceGroupRelayPath(sessionId: string): string {
   return `${remoteVoiceSessionPath(sessionId)}/group/relay`;
 }
 
+/** POST: the offer-the-floor cue for a group leg (VoiceBrokerGroupCue, #5640 D2 hand-off). */
+export function remoteVoiceGroupCuePath(sessionId: string): string {
+  return `${remoteVoiceSessionPath(sessionId)}/group/cue`;
+}
+
 export function remoteVoiceSessionPath(sessionId: string): string {
   return `${REMOTE_VOICE_SESSION_PATH}/${encodeURIComponent(sessionId)}`;
 }
@@ -130,9 +135,15 @@ export type RemoteVoiceEvent =
   | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string }
   /** A group leg's Dispatcher was asked to act: this computer (hosting the group call) answers whether it may. */
   /** `heardChars`: the length of the words that leg's bridge judged; absent from an older computer (then a no). */
-  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string; heardChars?: number };
+  | { type: 'voice.group.delegation'; sessionId: string; delegationId: string; heardChars?: number }
+  /**
+   * #5640 D2 hand-off (voice-group-v1 §21): that leg's Dispatcher offered the
+   * floor after `delegationId`'s final answer; `voiceAt` is where the voice
+   * delta it follows began, in the session's voice characters.
+   */
+  | { type: 'voice.group.offer'; sessionId: string; delegationId: string; voiceAt: number };
 
-export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention', 'voice.group.delegation'] as const;
+export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ending', 'voice.ended', 'voice.attention', 'voice.group.delegation', 'voice.group.offer'] as const;
 export type RemoteVoiceEventType = (typeof REMOTE_VOICE_EVENT_TYPES)[number];
 
 export function isRemoteVoiceEventType(value: unknown): value is RemoteVoiceEventType {
@@ -173,6 +184,10 @@ export function parseRemoteVoiceEvent(type: unknown, payload: unknown): RemoteVo
         type, sessionId, delegationId: p.delegationId,
         ...(typeof p.heardChars === 'number' && Number.isInteger(p.heardChars) && p.heardChars >= 0 && p.heardChars <= 10_000_000 && { heardChars: p.heardChars }),
       };
+    case 'voice.group.offer':
+      // Ids and a whole count only; anything else is no offer.
+      if (!isSafeRemoteVoiceId(p.delegationId) || typeof p.voiceAt !== 'number' || !Number.isSafeInteger(p.voiceAt) || p.voiceAt < 0) return null;
+      return { type, sessionId, delegationId: p.delegationId, voiceAt: p.voiceAt };
   }
   return null;
 }
@@ -320,6 +335,9 @@ export function groupAvailabilityFromCatalog(body: unknown): VoiceBrokerGroupAva
     voice: g.voice, voiceLabel: g.voiceLabel, activePerMin: g.activePerMin as number | null, requiresDataChannel: g.requiresDataChannel,
     // #5639: optional; one that isn't a plain id is dropped, never a refusal.
     ...(typeof g.agentId === 'string' && GROUP_AGENT_ID.test(g.agentId) && { agentId: g.agentId }),
+    // Phase 3 (§18) and the hand-off (§21): optional flags, kept only as exactly `true`.
+    ...(g.relay === true && { relay: true }),
+    ...(g.offerFloor === true && { offerFloor: true as const }),
   };
 }
 
