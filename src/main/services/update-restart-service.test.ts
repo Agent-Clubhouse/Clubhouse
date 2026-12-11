@@ -51,3 +51,21 @@ describe('Linux restart sequencing', () => {
     expect(fake.shutdown).not.toHaveBeenCalled();
   });
 });
+
+describe('update restart without a remote approval', () => {
+  beforeEach(() => { Object.defineProperty(process, 'platform', { value: 'darwin' }); });
+
+  it('closes launches before it records the sessions, so a Restart arriving now leaves the record alone (#5641)', async () => {
+    const order: string[] = [];
+    fake.close.mockImplementation(() => { order.push('close'); });
+    fake.capture.mockImplementationOnce(async () => { order.push('capture'); });
+    fake.shutdown.mockImplementationOnce(async () => { order.push('shutdown'); });
+    try {
+      await applyUpdateRestart({ agentNames: {} });
+      expect(fake.close.mock.calls).toEqual([['restarting']]);
+    } finally {
+      fake.close.mockReset();
+    }
+    expect(order).toEqual(['close', 'capture', 'shutdown']);
+  });
+});
