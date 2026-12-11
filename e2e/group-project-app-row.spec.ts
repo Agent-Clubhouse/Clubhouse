@@ -1,7 +1,7 @@
 /**
  * #3552: the app row's narrow rule for Group Projects. At the default sidebar
  * width only the selected entry shows its label; the others are icons that keep
- * their accessible names. Widening the sidebar shows all three labels.
+ * their accessible names. Widening the sidebar shows both labels.
  */
 import { test, expect, type Page } from '@playwright/test';
 import * as fs from 'fs';
@@ -10,7 +10,6 @@ import { installFakeClis } from './chat-fake-cli';
 
 const ENTRIES = [
   { id: 'canvas', label: 'Canvas' },
-  { id: 'review', label: 'Review' },
   { id: 'group-projects', label: 'Group Projects' },
 ];
 
@@ -42,11 +41,11 @@ async function widenSidebar(window: Page, dx: number) {
   await window.mouse.up();
 }
 
-test('only the selected app row entry shows its label when narrow, and all three when wide', async () => {
+test('only the selected app row entry shows its label when narrow, and both when wide', async () => {
   const fakes = await installFakeClis({});
   const { electronApp, window, userDataDir } = await launchApp({ env: fakes.env });
   try {
-    // Nothing selected: three icons, each still named.
+    // Nothing selected: icons only, each still named.
     await expectOnlyLabelled(window, null);
 
     await window.getByTestId('app-row-group-projects').click();

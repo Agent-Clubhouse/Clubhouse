@@ -21,7 +21,7 @@ export interface CoreAppItem {
   icon: ReactNode;
 }
 
-/** A board above two member nodes, in the stroke style of the Canvas and Review icons. */
+/** A board above two member nodes, in the stroke style of the Canvas icon. */
 export const groupProjectsIcon = (size = 15) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="5" y="3" width="14" height="6" rx="1.5" />

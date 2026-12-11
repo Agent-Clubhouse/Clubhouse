@@ -246,6 +246,22 @@ describe('plugin-loader', () => {
       expect(usePluginStore.getState().modules['lounge']).toBeUndefined();
     });
 
+    it('loads a profile saved with Review enabled without errors or rewriting it (#5495)', async () => {
+      mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
+        if (req.key === 'app-enabled') return ['review'];
+        return undefined;
+      });
+
+      await initializePluginSystem();
+
+      const store = usePluginStore.getState();
+      expect(store.plugins['review']).toBeUndefined();
+      expect(store.modules['review']).toBeUndefined();
+      expect(mockPlugin.storageWrite).not.toHaveBeenCalled();
+      expect(mockPlugin.storageDelete).not.toHaveBeenCalled();
+      expect(logLines().filter((l) => l.level === 'error' || l.level === 'warn')).toEqual([]);
+    });
+
     it('activates safe mode when main reports safe mode active', async () => {
       mockPlugin.isSafeModeActive.mockResolvedValue(true);
 

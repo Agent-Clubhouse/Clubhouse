@@ -35,7 +35,7 @@ import { useGroupProjectsNavStore } from '../features/group-projects/groupProjec
 import { useNetworkSidebarStore, _resetNetworkSidebarForTesting } from './sidebar/networkSidebarStore';
 import { useAgentSettingsPages } from '../features/agents/agentSettingsPages';
 import type { PluginManifest, PluginSource } from '../../shared/plugin-types';
-import type { Agent } from '../../shared/types';
+import type { Agent, AgentDetailedStatus } from '../../shared/types';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
 import { useChromeFlagStore } from './chromeFlag';
@@ -193,11 +193,10 @@ describe('ChromeSidebar', () => {
     expect(useQuickAgentStore.getState().completedAgents.p1 ?? []).toEqual([]);
   });
 
-  it('shows Canvas and Review inline and other app items in the overflow menu', async () => {
+  it('shows Canvas inline and other app items in the overflow menu', async () => {
     registerAppPlugin('canvas', 'Canvas');
-    registerAppPlugin('review', 'Review');
     registerAppPlugin('goobers', 'Goobers');
-    act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'review', 'goobers'] }); });
+    act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'goobers'] }); });
     await renderSidebar(<ChromeSidebar />);
     await act(async () => { fireEvent.click(screen.getByTestId('app-row-canvas')); });
     expect(useUIStore.getState().explorerTab).toBe('plugin:app:canvas');
@@ -288,58 +287,55 @@ describe('ChromeSidebar', () => {
     expect(screen.getByTestId('needs-you-row-b1').getAttribute('data-agent-id')).toBe('b1');
   });
 
-  it('gives the Canvas, Review and Group Projects buttons the app-row test ids', async () => {
+  it('gives the Canvas and Group Projects buttons the app-row test ids', async () => {
     registerAppPlugin('canvas', 'Canvas');
-    registerAppPlugin('review', 'Review');
-    act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'review'] }); });
+    act(() => { usePluginStore.setState({ appEnabled: ['canvas'] }); });
     await renderSidebar(<ChromeSidebar />);
     expect(screen.getByTestId('app-row-canvas')).toBeTruthy();
-    expect(screen.getByTestId('app-row-review')).toBeTruthy();
     expect(screen.getByTestId('app-row-group-projects')).toBeTruthy();
   });
 
   describe('app row (#3544)', () => {
     const row = () => within(screen.getByRole('navigation', { name: 'App views' }));
-    const withCanvasAndReview = () => {
+    const withCanvas = () => {
       registerAppPlugin('canvas', 'Canvas');
-      registerAppPlugin('review', 'Review');
-      usePluginStore.setState({ appEnabled: ['canvas', 'review'] });
+      usePluginStore.setState({ appEnabled: ['canvas'] });
     };
-    const entries = () => ['canvas', 'review', 'group-projects'].map((id) => screen.getByTestId(`app-row-${id}`));
+    const entries = () => ['canvas', 'group-projects'].map((id) => screen.getByTestId(`app-row-${id}`));
 
-    it('puts Group Projects after Canvas and Review, with no plugin at all', async () => {
+    it('keeps Group Projects with no plugin at all', async () => {
       await renderSidebar(<ChromeSidebar />);
       expect(screen.getByTestId('app-row-group-projects')).toBeTruthy();
       expect(screen.queryByLabelText('More app views')).toBeNull();
     });
 
-    it('keeps Canvas, Review and Group Projects in that tab order, then More', async () => {
-      withCanvasAndReview();
+    it('keeps Canvas and Group Projects in that tab order, then More', async () => {
+      withCanvas();
       registerAppPlugin('goobers', 'Goobers');
-      act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'review', 'goobers'] }); });
+      act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'goobers'] }); });
       await renderSidebar(<ChromeSidebar />);
       const buttons = row().getAllByRole('button');
-      expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Canvas', 'Review', 'Group Projects', 'More app views']);
+      expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(['Canvas', 'Group Projects', 'More app views']);
     });
 
     it('never offers Group Projects in More app views', async () => {
-      withCanvasAndReview();
+      withCanvas();
       registerAppPlugin('goobers', 'Goobers');
-      act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'review', 'goobers'] }); });
+      act(() => { usePluginStore.setState({ appEnabled: ['canvas', 'goobers'] }); });
       await renderSidebar(<ChromeSidebar />);
       await act(async () => { fireEvent.click(screen.getByLabelText('More app views')); });
       const items = screen.getAllByRole('menuitem').map((i) => i.textContent);
       expect(items).toEqual(['Goobers']);
     });
 
-    it('stays when Canvas and Review are off', async () => {
+    it('stays when Canvas is off', async () => {
       act(() => { usePluginStore.setState({ appEnabled: [] }); });
       await renderSidebar(<ChromeSidebar />);
       expect(row().getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Group Projects']);
     });
 
     describe('collapse rule', () => {
-      it('is tied to one constant: the sidebar minus its 17px of inset is the row, which needs 352px for all three labels', () => {
+      it('is tied to one constant: the sidebar minus its 17px of inset is the row, and every label shows from 352px of row', () => {
         expect(APP_ROW_SIDEBAR_INSET).toBe(17);
         expect(APP_ROW_LABELS_MIN_INNER).toBe(352);
         expect(APP_ROW_LABELS_MIN_SIDEBAR).toBe(369);
@@ -365,18 +361,16 @@ describe('ChromeSidebar', () => {
         const items = labels.length + (more ? 1 : 0);
         return entries + (more ? MORE : 0) + (items - 1) * GAP;
       };
-      const ROW = ['Canvas', 'Review', 'Group Projects'];
+      const ROW = ['Canvas', 'Group Projects'];
 
-      it('has room for all three labels and More at its threshold, with under 10px to spare', () => {
-        const need = ROW.reduce((sum, l) => sum + labelled(l), 0) + MORE + 3 * GAP;
+      it('has room for every label and More at its threshold', () => {
+        const need = ROW.reduce((sum, l) => sum + labelled(l), 0) + MORE + ROW.length * GAP;
         expect(need).toBeLessThanOrEqual(APP_ROW_LABELS_MIN_INNER);
-        expect(APP_ROW_LABELS_MIN_INNER - need).toBeLessThan(10);
       });
 
-      it('fits two icons, the selected label and More at the minimum width, for Canvas and Review', () => {
+      it('fits an icon, the selected Canvas label and More at the minimum width', () => {
         const inner = SIDEBAR_MIN - APP_ROW_SIDEBAR_INSET;
         expect(rowNeeds(ROW, 'Canvas', true)).toBeLessThanOrEqual(inner);
-        expect(rowNeeds(ROW, 'Review', true)).toBeLessThanOrEqual(inner);
       });
 
       it('fits Group Projects selected at the minimum width with no More, and cuts its label (with a tooltip) when More is there', () => {
@@ -391,9 +385,9 @@ describe('ChromeSidebar', () => {
       ['the minimum width', SIDEBAR_MIN],
       ['one pixel under the threshold', APP_ROW_LABELS_MIN_SIDEBAR - 1],
     ])('at %s (narrow: only the selected entry has its label)', (_name, width) => {
-      beforeEach(() => { useChromeStore.setState({ sidebarWidth: width }); withCanvasAndReview(); });
-      const LABELS = { canvas: 'Canvas', review: 'Review', 'group-projects': 'Group Projects' } as const;
-      const IDS = ['canvas', 'review', 'group-projects'] as const;
+      beforeEach(() => { useChromeStore.setState({ sidebarWidth: width }); withCanvas(); });
+      const LABELS = { canvas: 'Canvas', 'group-projects': 'Group Projects' } as const;
+      const IDS = ['canvas', 'group-projects'] as const;
 
       it('shows only icons when nothing in the row is selected, and every entry keeps its aria-label', async () => {
         await renderSidebar(<ChromeSidebar />);
@@ -433,11 +427,10 @@ describe('ChromeSidebar', () => {
       });
 
       it('keeps the icon-only entries at the shared icon width, and the selected one flexible', async () => {
-        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:review' }); });
+        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:canvas' }); });
         await renderSidebar(<ChromeSidebar />);
-        expect(screen.getByTestId('app-row-canvas').style.width).toBe(`${APP_ROW_ICON_BUTTON_PX}px`);
         expect(screen.getByTestId('app-row-group-projects').style.width).toBe(`${APP_ROW_ICON_BUTTON_PX}px`);
-        expect(screen.getByTestId('app-row-review').style.width).toBe('');
+        expect(screen.getByTestId('app-row-canvas').style.width).toBe('');
       });
 
       it('keeps a selection elsewhere (Settings, the tree) out of the row: all icons', async () => {
@@ -451,14 +444,14 @@ describe('ChromeSidebar', () => {
       ['the threshold', APP_ROW_LABELS_MIN_SIDEBAR],
       ['the maximum width', SIDEBAR_MAX],
     ])('at %s (wide: every entry has its label)', (_name, width) => {
-      beforeEach(() => { useChromeStore.setState({ sidebarWidth: width }); withCanvasAndReview(); });
+      beforeEach(() => { useChromeStore.setState({ sidebarWidth: width }); withCanvas(); });
 
       it('shows each label as text that matches its aria-label, selected or not', async () => {
         for (const explorerTab of ['agents', 'plugin:app:canvas', 'plugin:app:group-projects']) {
           act(() => { useUIStore.setState({ explorerTab }); });
           const { unmount } = await renderSidebar(<ChromeSidebar />);
           entries().forEach((button, i) => {
-            const label = ['Canvas', 'Review', 'Group Projects'][i];
+            const label = ['Canvas', 'Group Projects'][i];
             expect(button).toHaveAttribute('aria-label', label);
             expect(button.textContent).toBe(label);
             expect(button.style.width).toBe('');
@@ -475,9 +468,9 @@ describe('ChromeSidebar', () => {
       });
 
       it('marks the selected entry', async () => {
-        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:review' }); });
+        act(() => { useUIStore.setState({ explorerTab: 'plugin:app:canvas' }); });
         await renderSidebar(<ChromeSidebar />);
-        expect(screen.getByTestId('app-row-review')).toHaveAttribute('aria-current', 'page');
+        expect(screen.getByTestId('app-row-canvas')).toHaveAttribute('aria-current', 'page');
         expect(screen.getByTestId('app-row-group-projects')).toHaveAttribute('data-active', 'false');
       });
     });
@@ -531,25 +524,46 @@ describe('ChromeSidebar', () => {
     });
   });
 
-  it('opens Review from Needs you with Needs you only for that visit, and plainly from the app row', async () => {
-    registerAppPlugin('review', 'Review');
-    act(() => { usePluginStore.setState({ appEnabled: ['review'] }); });
-    await renderSidebar(<ChromeSidebar />);
-    await act(async () => { fireEvent.click(within(screen.getByTestId('needs-you')).getByText('Review')); });
-    expect(useUIStore.getState().explorerTab).toBe('plugin:app:review');
-    expect(useChromeStore.getState().appLaunch).toMatchObject({ id: 'review', params: { needsYouOnly: true } });
-    await act(async () => { fireEvent.click(screen.getByTestId('app-row-review')); });
-    expect(useChromeStore.getState().appLaunch).toMatchObject({ id: 'review', params: {} });
+  describe('a profile saved with Review (#5495)', () => {
+    it('shows no Review entry, no Needs you button and no More menu for it', async () => {
+      act(() => { usePluginStore.setState({ appEnabled: ['review'] }); });
+      await renderSidebar(<ChromeSidebar />);
+      expect(screen.queryByTestId('app-row-review')).toBeNull();
+      expect(screen.queryByLabelText('More app views')).toBeNull();
+      const needs = within(screen.getByTestId('needs-you'));
+      expect(needs.queryByRole('button', { name: 'Review' })).toBeNull();
+      expect(needs.getByTestId('needs-you-row-b1')).toBeTruthy();
+    });
+
+    it('selects no tree row while an app view is open', async () => {
+      act(() => {
+        useAgentStore.setState({ activeAgentId: 'a1' });
+        useUIStore.setState({ explorerTab: 'plugin:app:canvas' });
+      });
+      await renderSidebar(<ChromeSidebar />);
+      expect(screen.getByTestId('agent-item-a1').getAttribute('data-active')).toBe('false');
+    });
   });
 
-  it('selects the agent Review is showing while Review is open', async () => {
-    registerAppPlugin('review', 'Review');
-    act(() => { usePluginStore.setState({ appEnabled: ['review'] }); });
-    act(() => { useUIStore.setState({ explorerTab: 'plugin:app:review' }); });
-    act(() => useChromeStore.getState().setAppViewAgent('a1'));
+  // What Needs you > Review used to step through, for agents with no owner: each is listed here.
+  it('lists every unowned agent the removed Review entry showed: waits, failed tools and errors (#5495)', async () => {
+    const agent = (id: string, status: Agent['status']) => ({ id, projectId: 'p1', name: id, kind: 'durable', status, color: 'indigo' } as Agent);
+    const detailed = (state: AgentDetailedStatus['state'], toolName?: string) => ({ state, toolName, message: state, timestamp: 1 } as AgentDetailedStatus);
+    act(() => {
+      useAgentStore.setState({
+        agents: {
+          perm: agent('perm', 'running'), input: agent('input', 'running'), toolfail: agent('toolfail', 'running'),
+          asleepfail: agent('asleepfail', 'sleeping'), crashed: agent('crashed', 'error'), calm: agent('calm', 'running'),
+        },
+        agentDetailedStatus: {
+          perm: detailed('needs_permission', 'Bash'), input: detailed('waiting_input'), toolfail: detailed('tool_error', 'Bash'),
+          asleepfail: detailed('tool_error', 'Bash'), calm: detailed('idle'),
+        },
+      });
+    });
     await renderSidebar(<ChromeSidebar />);
-    expect(screen.getByTestId('agent-item-a1').getAttribute('data-active')).toBe('true');
-    act(() => useChromeStore.getState().setAppViewAgent(null));
+    const listed = within(screen.getByTestId('needs-you')).getAllByTestId(/^needs-you-row-/).map((row) => row.getAttribute('data-agent-id'));
+    expect(listed.sort()).toEqual(['asleepfail', 'crashed', 'input', 'perm', 'toolfail']);
   });
 
   describe('filter and palette button', () => {

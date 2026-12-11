@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { RETIRED_EXPERIMENTAL_FLAGS, migrateRetiredExplorerTab, stripRetiredPluginIds } from './retired-plugins';
+import { RETIRED_EXPERIMENTAL_FLAGS, isDroppedBuiltin, migrateRetiredExplorerTab, stripRetiredPluginIds } from './retired-plugins';
 
 describe('retired-plugins', () => {
   describe('stripRetiredPluginIds', () => {
@@ -68,6 +68,23 @@ describe('retired-plugins', () => {
 
     it('keeps the tab when a registered plugin owns the retired ID', () => {
       expect(migrateRetiredExplorerTab('plugin:hub', (id) => id === 'hub')).toBe('plugin:hub');
+    });
+  });
+
+  describe('Review, removed with its saved data kept (#5495)', () => {
+    it('sends a Review view to agents', () => {
+      expect(migrateRetiredExplorerTab('plugin:review')).toBe('agents');
+      expect(migrateRetiredExplorerTab('plugin:app:review')).toBe('agents');
+    });
+
+    it('leaves it in a saved enabled list, so nothing on disk is rewritten', () => {
+      expect(stripRetiredPluginIds(['review', 'terminal'])).toEqual({ ids: ['review', 'terminal'], changed: false });
+    });
+
+    it('keeps the view of a registered plugin that uses the id', () => {
+      expect(migrateRetiredExplorerTab('plugin:app:review', (id) => id === 'review')).toBe('plugin:app:review');
+      expect(isDroppedBuiltin('review', (id) => id === 'review')).toBe(false);
+      expect(isDroppedBuiltin('review', () => false)).toBe(true);
     });
   });
 
