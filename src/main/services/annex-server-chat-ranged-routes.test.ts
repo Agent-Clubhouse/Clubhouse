@@ -24,6 +24,7 @@ import * as projectStore from './project-store';
 import * as agentConfigModule from './agent-config';
 import * as permissionQueue from './annex-permission-queue';
 import { registerChatRuntime, clearChatRuntimes } from './agent-runtime';
+import * as transcripts from './agent-runtime/chat-transcript';
 import { appendChatEvent, readChatTranscript, readChatTranscriptEvent, readChatTranscriptPage, resetTranscriptCache, chatTranscriptRoot } from './agent-runtime/chat-transcript';
 import { authHeaders, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
 
@@ -69,11 +70,11 @@ const FULL = ['/chat/events/7?sessionId=s1', '/chat/events/10?sessionId=s1', '/c
 const LIVE_PAGES = ['/chat', '/chat?limit=2', '/chat?limit=3&beforeSeq=9', '/chat?sessionId=s1', '/chat?sessionId=s0'];
 
 /** A chat runtime over the saved transcript, as ChatRuntime reads it; `ranged` adds its ranged reads. */
-function liveRuntime(ranged: boolean) {
+function liveRuntime(ranged: boolean, wholeReads: { count: number }) {
   return {
     kind: 'chat', agentId: AGENT, isRunning: () => true, getState: () => 'waiting_permission', getSessionId: () => 's1',
     getCapabilities: () => CAPS, getQueueState: () => ({ queuedMessageIds: [], queueStateSeq: 0, queueRemovalSupported: false }),
-    readTranscript: async () => ({ events: await readChatTranscript(AGENT, { sessionId: 's1' }) }),
+    readTranscript: async () => { wholeReads.count++; return { events: await readChatTranscript(AGENT, { sessionId: 's1' }) }; },
     ...(ranged && {
       readTranscriptPage: (opts: Parameters<typeof readChatTranscriptPage>[1]) => readChatTranscriptPage(AGENT, { ...opts, sessionId: 's1' }),
       readTranscriptEvent: (sessionId: string, seq: number) => readChatTranscriptEvent(AGENT, { sessionId: 's1', eventSessionId: sessionId, seq }),
@@ -126,12 +127,16 @@ describe('phone chat routes over ranged transcript reads (#4449)', () => {
 
   it('answers a saved session\'s pages and full events with the bytes the whole-read routes gave', async () => {
     const { port, token } = await startAndPair();
+    const whole = vi.spyOn(transcripts, 'readChatTranscript');
     const saved = [
       ...await bodies(port, token, AGENT, PAGES),
       ...await bodies(port, token, AGENT, FULL),
       // No transcript at all: no session, as before.
       ...await bodies(port, token, EMPTY_AGENT, ['/chat', '/chat?limit=1']),
     ];
+    // Only ranged reads answered these.
+    expect(whole).not.toHaveBeenCalled();
+    whole.mockRestore();
     expect(saved.find((r) => r.path === '/chat')!.status).toBe(200);
     expect(JSON.parse(saved.at(-2)!.body).sessionId).toBeNull();
     await expect(JSON.stringify(withoutEpoch(saved), null, 1)).toMatchFileSnapshot('./__snapshots__/annex-server-chat-ranged-routes.saved.json');
@@ -139,13 +144,18 @@ describe('phone chat routes over ranged transcript reads (#4449)', () => {
 
   it('answers a live chat\'s pages and full events with the same bytes as its whole read', async () => {
     const { port, token } = await startAndPair();
+    const wholeReads = { count: 0 };
     const read = async (ranged: boolean) => {
       clearChatRuntimes();
-      registerChatRuntime(liveRuntime(ranged) as never);
+      wholeReads.count = 0;
+      registerChatRuntime(liveRuntime(ranged, wholeReads) as never);
       return [...await bodies(port, token, AGENT, LIVE_PAGES), ...await bodies(port, token, AGENT, FULL.filter((p) => p.includes('sessionId=s1')))];
     };
     const whole = await read(false);
+    expect(wholeReads.count).toBeGreaterThan(0);
     const ranged = await read(true);
+    // Only ranged reads answered the second time.
+    expect(wholeReads.count).toBe(0);
     expect(ranged).toEqual(whole);
     // The live page carries what only a whole read used to give: pending requests, controls and commands.
     const first = JSON.parse(whole[0].body);
