@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { execSync, execFileSync } from 'child_process';
+import { execSync, execFile, execFileSync } from 'child_process';
 import { isDeepStrictEqual } from 'util';
 import { app } from 'electron';
 import { getShellEnvironment } from '../util/shell';
@@ -80,6 +80,83 @@ export function testBinaryOverride(providerId: string): string | undefined {
  * PATHEXT launcher extension instead. Elsewhere any existing file counts.
  */
 export function findBinaryInPath(names: string[], extraPaths: string[]): string {
+  const lookup = startBinaryLookup(names, extraPaths);
+  if ('found' in lookup) return lookup.found;
+  // ── 3. Shell-native lookup (`where` / `which`) — last resort ──
+  // Only reached when the binary isn't in well-known paths or on PATH.
+  // This spawns a login shell which can take 500ms–2s, and blocks the caller:
+  // async paths (availability checks) use findBinaryInPathAsync instead (#5511).
+  for (const name of names) {
+    try {
+      if (lookup.isWin) {
+        const found = firstWindowsLauncher(execSync(`where ${name}`, {
+          encoding: 'utf-8',
+          timeout: 5000,
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        }));
+        if (found) return lookup.accept(found);
+      } else {
+        const shell = process.env.SHELL || '/bin/zsh';
+        const found = lastExistingLine(execFileSync(shell, ['-ilc', `which ${name}`], {
+          encoding: 'utf-8',
+          timeout: 5000,
+        }));
+        if (found) return lookup.accept(found);
+      }
+    } catch {
+      // not found — continue
+    }
+  }
+  throw lookup.notFound();
+}
+
+/**
+ * findBinaryInPath without blocking the main process (#5511): the same cache and the same
+ * well-known-path and PATH tiers, then the `where` / `which` lookup run with execFile, so a
+ * CLI that isn't installed costs a login shell's start time without stalling IPC.
+ */
+export async function findBinaryInPathAsync(names: string[], extraPaths: string[]): Promise<string> {
+  const lookup = startBinaryLookup(names, extraPaths);
+  if ('found' in lookup) return lookup.found;
+  for (const name of names) {
+    try {
+      const found = lookup.isWin
+        ? firstWindowsLauncher(await execFileText('where', [name], { windowsHide: true }))
+        : lastExistingLine(await execFileText(process.env.SHELL || '/bin/zsh', ['-ilc', `which ${name}`], {}));
+      if (found) return lookup.accept(found);
+    } catch {
+      // telemetry-exempt: not found by this name; the next one is tried, then a not-found error is thrown.
+    }
+  }
+  throw lookup.notFound();
+}
+
+/** stdout of a child run with execFile (5 s timeout); rejects when it fails. Started inside the caller's try. */
+function execFileText(file: string, args: string[], opts: { windowsHide?: boolean }): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { encoding: 'utf-8', timeout: 5000, ...opts }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+  });
+}
+
+/** `where` lists every match, which can include the extensionless shell script; take the first launcher. */
+function firstWindowsLauncher(raw: string): string | undefined {
+  return raw.split(/\r?\n/).map((l) => l.trim()).find((l) => l && isWindowsLauncher(l) && fs.existsSync(l));
+}
+
+/** A login shell can print profile noise before `which` answers: the last line is the answer. */
+function lastExistingLine(raw: string): string | undefined {
+  const lines = raw.trim().split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const result = lines.length > 0 ? lines[lines.length - 1].trim() : '';
+  return result && fs.existsSync(result) ? result : undefined;
+}
+
+type BinaryLookup =
+  | { found: string }
+  | { isWin: boolean; accept: (found: string) => string; notFound: () => Error };
+
+/** The cache, then the well-known paths, then a PATH scan; what's left needs the shell lookup. */
+function startBinaryLookup(names: string[], extraPaths: string[]): BinaryLookup {
   const lookupStartMs = Date.now();
   const cacheKey = names[0] || '';
   const isWin = process.platform === 'win32';
@@ -94,7 +171,7 @@ export function findBinaryInPath(names: string[], extraPaths: string[]): string 
     // Verify the cached path still exists (handles uninstalls / path changes)
     if (fs.existsSync(cached.path) && (!isWin || isWindowsLauncher(cached.path))) {
       recordBinaryLookup('cache', lookupStartMs);
-      return cached.path;
+      return { found: cached.path };
     }
     binaryCache.delete(cacheKey);
   }
@@ -109,7 +186,7 @@ export function findBinaryInPath(names: string[], extraPaths: string[]): string 
   // ── 1. Provider-supplied well-known paths — fastest (no shell spawn) ──
   for (const p of extraPaths) {
     const found = launchable(p);
-    if (found) return cacheHit(found);
+    if (found) return { found: cacheHit(found) };
   }
   tier = 'path_scan';
 
@@ -132,45 +209,19 @@ export function findBinaryInPath(names: string[], extraPaths: string[]): string 
   for (const dir of allDirs) {
     for (const name of names) {
       const found = launchable(path.join(dir, name));
-      if (found) return cacheHit(found);
+      if (found) return { found: cacheHit(found) };
     }
   }
 
-  // ── 3. Shell-native lookup (`where` / `which`) — last resort ──
   tier = 'login_shell';
-  // Only reached when the binary isn't in well-known paths or on PATH.
-  // This spawns a login shell which can take 500ms–2s.
-  for (const name of names) {
-    try {
-      if (isWin) {
-        // `where` lists every match, which can include the extensionless
-        // shell script; take the first launcher.
-        const result = execSync(`where ${name}`, {
-          encoding: 'utf-8',
-          timeout: 5000,
-          windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        }).split(/\r?\n/).map((l) => l.trim()).find((l) => l && isWindowsLauncher(l) && fs.existsSync(l));
-        if (result) return cacheHit(result);
-      } else {
-        const shell = process.env.SHELL || '/bin/zsh';
-        const raw = execFileSync(shell, ['-ilc', `which ${name}`], {
-          encoding: 'utf-8',
-          timeout: 5000,
-        }).trim();
-        const lines = raw.split(/\r?\n/).filter(l => l.trim().length > 0);
-        const result = lines.length > 0 ? lines[lines.length - 1].trim() : '';
-        if (result && fs.existsSync(result)) return cacheHit(result);
-      }
-    } catch {
-      // not found — continue
-    }
-  }
-
-  recordBinaryLookup('not_found', lookupStartMs);
-  throw new Error(
-    `Could not find any of [${names.join(', ')}] on PATH. Make sure it is installed.`
-  );
+  return {
+    isWin,
+    accept: cacheHit,
+    notFound: () => {
+      recordBinaryLookup('not_found', lookupStartMs);
+      return new Error(`Could not find any of [${names.join(', ')}] on PATH. Make sure it is installed.`);
+    },
+  };
 }
 
 /**

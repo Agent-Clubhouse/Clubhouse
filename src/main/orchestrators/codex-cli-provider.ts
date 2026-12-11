@@ -374,7 +374,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     const shellEnv = await refreshShellEnvironment();
     let binary: string;
     try {
-      binary = this.findBinary();
+      binary = await this.findBinaryAsync();
     } catch (err: unknown) {
       return {
         available: false,

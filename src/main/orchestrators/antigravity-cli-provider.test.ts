@@ -18,9 +18,12 @@ vi.mock('../util/shell', () => {
 
 vi.mock('./shared', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./shared')>();
+  const findBinaryInPath = vi.fn((..._args: Parameters<typeof actual.findBinaryInPath>): string => '/home/user/.local/bin/agy');
   return {
     ...actual,
-    findBinaryInPath: vi.fn(() => '/home/user/.local/bin/agy'),
+    findBinaryInPath,
+    // #5511: the availability check's lookup answers as the sync one is mocked to.
+    findBinaryInPathAsync: vi.fn(async (...args: Parameters<typeof actual.findBinaryInPath>) => findBinaryInPath(...args)),
     homePath: vi.fn((...segments: string[]) => `/home/user/${segments.join('/')}`),
     testBinaryOverride: vi.fn(() => undefined),
   };

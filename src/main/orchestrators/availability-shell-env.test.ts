@@ -1,7 +1,8 @@
 /**
  * #5511: the CLI availability checks read the login-shell environment without
  * blocking the main process. A slow login shell (a script that sleeps) stands
- * in for a real one, and fake CLIs answer `--version`, so no real CLI runs.
+ * in for a real one, and fake CLIs answer `--version`, so no real CLI runs. It
+ * also answers the `which` lookup for a CLI that isn't installed.
  * While the checks run, a timer must keep firing: on a blocked main process,
  * IPC replies stall the same way.
  */
@@ -12,7 +13,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 
-const SHELL_DELAY_MS = 600;
+// Long enough that a blocked main stands out from a loaded CI runner's own pauses (bound: half of it).
+const SHELL_DELAY_MS = 1000;
 let dir: string;
 let saved: { shell?: string; binaries?: string };
 
@@ -115,5 +117,26 @@ describe.skipIf(process.platform === 'win32')('availability checks read the logi
     // The lookup ran with the environment loaded, from the pre-warm's one read.
     expect(shell.isShellEnvironmentCached()).toBe(true);
     expect(reads()).toBe(1);
+  });
+
+  it('a CLI that is not installed is looked up with a slow login-shell `which` without stalling main', async () => {
+    const shell = await import('../util/shell');
+    const { ClaudeCodeProvider } = await import('./claude-code-provider');
+    // Not on a well-known path or PATH, and no test override: the lookup falls through to `which`.
+    class MissingCliProvider extends ClaudeCodeProvider {
+      protected readonly binaryNames = ['ch-5511-not-installed-cli'];
+      protected getExtraBinaryPaths(): string[] { return []; }
+    }
+    delete process.env.CLUBHOUSE_TEST_CLI_BINARIES;
+    shell.preWarmShellEnvironment();
+    await shell.loadShellEnvironment();
+    expect(reads()).toBe(1);
+
+    const { result, stallMs } = await longestStall(() => new MissingCliProvider().checkAvailability());
+
+    expect(result).toMatchObject({ available: false, error: expect.stringMatching(/Could not find any of \[ch-5511-not-installed-cli\]/) });
+    // The slow shell answered `which` (a second read), and main kept running meanwhile.
+    expect(reads()).toBe(2);
+    expect(stallMs).toBeLessThan(SHELL_DELAY_MS / 2);
   });
 });
