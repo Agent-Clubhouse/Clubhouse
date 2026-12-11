@@ -71,18 +71,19 @@ import {
   type VoiceBrokerGroupAvailability, type VoiceBrokerGroupReason,
   VOICE_BROKER_DELEGATION_ID, VOICE_BROKER_GROUP_DELEGATION_WAIT_MS, VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX,
   parseVoiceBrokerGroupDelegationVerdict, type VoiceBrokerGroupDelegationAnswer,
+  parseVoiceBrokerGroupRelay, type VoiceBrokerGroupRelayAnswer,
   parseVoiceBrokerGroupAdd, parseVoiceBrokerGroupControl, parseVoiceBrokerGroupPrepareAdd, voiceBrokerGroupRefusalStatus,
   type VoiceBrokerGroupControlAnswer, type VoiceBrokerGroupRefusal, type VoiceBrokerGroupResult,
 } from '../../shared/voice-broker';
 import {
-  GROUP_CALL_CONTRACT_VERSION, GROUP_CALL_ERROR_CODES, GROUP_CALL_TRANSCRIPT_MAX,
+  GROUP_CALL_CONTRACT_VERSION, GROUP_CALL_ERROR_CODES, GROUP_CALL_RELAY_FROM_MAX_CHARS, GROUP_CALL_RELAY_MAX_CHARS, GROUP_CALL_TRANSCRIPT_MAX,
   type GroupCallConsentRequest, type GroupCallErrorCode, type GroupCallHosts, type GroupCallSnapshot, type GroupCallStartedView,
 } from '../../shared/voice-group';
 import type { VoiceTranscriptTurn } from '../../shared/voice';
 import { registerVoiceHandover, type VoiceHandoverSource, type VoiceSessionHandover } from './voice/voice-handover';
 import type { GroupPhonePort } from './voice/group/group-phone';
 import { isVoiceGroupCallsEnabled } from './voice/group/group-call-flag';
-import { GROUP_DELEGATION_DECLINED, groupLegInstructions } from './voice/group/group-instructions';
+import { GROUP_DELEGATION_DECLINED, groupLegInstructions, groupRelayInstruction } from './voice/group/group-instructions';
 import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { VoiceBackend, VoiceBackendSession, VoiceEvent } from './voice/backend';
@@ -280,6 +281,13 @@ export interface AnnexVoiceBroker {
    * leg's delegations (ruling 6). Only the caller that started the leg.
    */
   groupDelegation(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerGroupDelegationAnswer>>;
+  /**
+   * POST /api/v1/mobile/voice/session/{id}/group/relay, as body
+   * { sessionId, relay }: the other Dispatcher's finished words for this group
+   * leg's Dispatcher, as background (#5640 phase 3). Only the caller that
+   * started the leg, for the group call it started it for.
+   */
+  groupRelay(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerGroupRelayAnswer>>;
   /** GET /api/v1/mobile/voice/group/hosts?sessionId=, as body { sessionId }: who the phone can add to its call. */
   groupHosts(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallHosts>>;
   /** POST /api/v1/mobile/voice/group/prepare-add { sessionId, hostId }: the confirmation to show. */
@@ -344,6 +352,8 @@ interface Call {
    * spoken hang-up and no opening greeting.
    */
   group: boolean;
+  /** The group call a group leg was started for (its start's `group.callId`); null for a 1:1 call. */
+  groupCallId: string | null;
   /** A group leg's delegations waiting for the hosting computer's verdict (ruling 6), by id. */
   verdicts: Map<string, (proceed: boolean) => void>;
   /** Its backend's provider id, once live. */
@@ -975,6 +985,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       turn: null,
       logged: Promise.resolve(),
       group: parsed.group !== null,
+      groupCallId: parsed.group?.callId ?? null,
       verdicts: new Map(),
       providerId: '',
       handedOver: false,
@@ -1225,6 +1236,40 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const decide = call.verdicts.get(verdict.delegationId);
     decide?.(verdict.proceed);
     return { status: 200, body: { applied: decide !== undefined } };
+  }
+
+  /**
+   * Phase 3 (#5640): the other Dispatcher's finished words reach this group
+   * leg's Dispatcher as fenced background. Only the paired caller that started
+   * this leg (device and pairing, as every owner route), only for the group
+   * call it started it for, and only while live. The text is data: it is
+   * redacted and fenced here again, whatever the sender did, and it can't
+   * approve or ask for anything (ruling 6 screens this leg's delegations at the
+   * hosting computer). Nothing of it is logged.
+   */
+  async function groupRelay(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerGroupRelayAnswer>> {
+    forgetOld();
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const v = plainObject(body);
+    const relay = v && hasKeys(v, ['sessionId', 'relay']) && isSessionId(v.sessionId) ? parseVoiceBrokerGroupRelay(v.relay) : null;
+    if (!v || !relay) return voiceBrokerRefusal('bad_request');
+    const call = liveCallFor(caller, v.sessionId as string);
+    // Another device's or pairing's session, a 1:1 call, or a leg of another group call read alike.
+    if (!call || !call.group || call.groupCallId !== relay.callId) return voiceBrokerRefusal('session_gone');
+    const session = call.session;
+    if (call.state !== 'live' || !session || session.isClosed || typeof session.relayContext !== 'function') return { status: 200, body: { applied: false } };
+    const text = cut(redact(relay.text).trim(), GROUP_CALL_RELAY_MAX_CHARS);
+    const from = cut(redact(relay.from).trim(), GROUP_CALL_RELAY_FROM_MAX_CHARS);
+    if (!text || !from) return { status: 200, body: { applied: false } };
+    let applied = false;
+    try {
+      applied = session.relayContext(groupRelayInstruction(from, text));
+    } catch (err) {
+      // telemetry-exempt: kind only, never the words; the leg goes on.
+      log(NS, 'warn', 'Voice group relay not delivered', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    }
+    return { status: 200, body: { applied } };
   }
 
   // ---- The phone's group call (voice-group-v1 §6) --------------------------------------------
@@ -1667,6 +1712,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       voiceLabel: info.voices.find((v) => v.id === voice)?.label ?? voice,
       activePerMin: info.activePerMin,
       requiresDataChannel: info.requiresDataChannel === true,
+      ...(info.supportsRelay === true && { relay: true }),
       ...(agentId && { agentId }),
     };
   }
@@ -1746,7 +1792,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   return {
-    start: trackedStart, renegotiate, hangUp, groupDelegation, groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
+    start: trackedStart, renegotiate, hangUp, groupDelegation, groupRelay, groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
     liveSessionIds: () => [...calls.values()].filter((c) => c.state === 'live').map((c) => c.id),
   };
 }

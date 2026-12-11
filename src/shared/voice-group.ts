@@ -170,6 +170,13 @@ export function groupRelayLine(first: string, second: string): string {
   return `${first} and ${second} hear each other: what one says is sent, as text, to the other's provider.`;
 }
 
+/** Phase 3 (#5640): a relayed turn's text, at most, after redaction on both hosts. */
+export const GROUP_CALL_RELAY_MAX_CHARS = 2000;
+/** Phase 3: the sender label on a relayed turn, at most. */
+export const GROUP_CALL_RELAY_FROM_MAX_CHARS = 64;
+/** Phase 3: turns relayed in a row with no word from the person, both directions together. Then it waits for the person. */
+export const GROUP_CALL_RELAY_BUDGET = 4;
+
 /** A relay echo older than this, from its confirmation, turns no relay on (#5640 phase 3). */
 export const GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS = 10 * 60_000;
 

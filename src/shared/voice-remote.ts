@@ -42,6 +42,11 @@ export function remoteVoiceGroupDelegationPath(sessionId: string): string {
   return `${remoteVoiceSessionPath(sessionId)}/group/delegation`;
 }
 
+/** POST: the other Dispatcher's finished words for a group leg (VoiceBrokerGroupRelay, #5640 phase 3). */
+export function remoteVoiceGroupRelayPath(sessionId: string): string {
+  return `${remoteVoiceSessionPath(sessionId)}/group/relay`;
+}
+
 export function remoteVoiceSessionPath(sessionId: string): string {
   return `${REMOTE_VOICE_SESSION_PATH}/${encodeURIComponent(sessionId)}`;
 }

@@ -17,7 +17,9 @@
  * only: never SDP, a key, a provider token or a provider's error text.
  */
 import { VOICE_OFFER_MAX_CHARS } from './voice';
-import { GROUP_PICK_SCOPES, type GroupCallErrorCode, type GroupCallSnapshot, type GroupPickScope } from './voice-group';
+import {
+  GROUP_CALL_RELAY_FROM_MAX_CHARS, GROUP_CALL_RELAY_MAX_CHARS, GROUP_PICK_SCOPES, type GroupCallErrorCode, type GroupCallSnapshot, type GroupPickScope,
+} from './voice-group';
 
 /** Longest offer SDP the phone may send. The same limit as the desktop window's. */
 export const VOICE_BROKER_OFFER_MAX_CHARS = VOICE_OFFER_MAX_CHARS;
@@ -309,6 +311,32 @@ export function parseVoiceBrokerGroupControl(value: unknown): VoiceBrokerGroupCo
   return 'scope' in v ? { action, legId: v.legId, scope: v.scope as GroupPickScope } : { action, legId: v.legId };
 }
 
+/**
+ * POST /api/v1/mobile/voice/session/{id}/group/relay body (#5640 phase 3,
+ * voice-group-v1 §18): the other Dispatcher's finished words, from the
+ * computer hosting the group call, for this leg's Dispatcher to hear as
+ * background. `callId` is the group call the leg was started for. All three
+ * are data: the receiving host redacts and fences them again.
+ */
+export interface VoiceBrokerGroupRelay {
+  callId: string;
+  from: string;
+  text: string;
+}
+
+/** POST …/group/relay answer: whether the words reached the leg's Dispatcher. */
+export interface VoiceBrokerGroupRelayAnswer {
+  applied: boolean;
+}
+
+/** The relay body, exactly { callId, from, text } within their bounds, or null. */
+export function parseVoiceBrokerGroupRelay(value: unknown): VoiceBrokerGroupRelay | null {
+  const v = exactKeys(value, ['callId', 'from', 'text']);
+  if (!v || !groupId(v.callId) || typeof v.from !== 'string' || typeof v.text !== 'string') return null;
+  if (!v.from.trim() || v.from.length > GROUP_CALL_RELAY_FROM_MAX_CHARS || !v.text.trim() || v.text.length > GROUP_CALL_RELAY_MAX_CHARS) return null;
+  return { callId: v.callId, from: v.from, text: v.text };
+}
+
 /** The verdict body, exactly these two keys, or null. */
 export function parseVoiceBrokerGroupDelegationVerdict(value: unknown): VoiceBrokerGroupDelegationVerdict | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -501,6 +529,12 @@ export interface VoiceBrokerGroupAvailability {
   voiceLabel: string;
   activePerMin: number | null;
   requiresDataChannel: boolean;
+  /**
+   * Phase 3 (#5640): a group leg here can take the other Dispatcher's words
+   * (POST …/session/{id}/group/relay). Optional and additive: absent from
+   * older hosts, which never get a relay.
+   */
+  relay?: boolean;
   /**
    * This host's Dispatcher chat agent id: the id of its snapshot's
    * `dispatcher.agent` and its key in `agentIcons` and
