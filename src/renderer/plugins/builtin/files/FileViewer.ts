@@ -310,7 +310,6 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
       }
     }
 
-    _fileCache.set(keyOf(relativePath), result);
     return result;
   }, [api, keyOf, checkoutRoot]);
 
@@ -324,8 +323,12 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     let cancelled = false;
     setLoading(true);
 
-    loadFile(activeTab.filePath).then((result) => {
+    loadFile(activeTab.filePath).then((loaded) => {
       if (!cancelled) {
+        // A cancelled activation must not replace the entry a watcher is
+        // reloading. Prefer any newer entry published while this load waited.
+        const result = _fileCache.get(loaded.identity) ?? loaded;
+        _fileCache.set(result.identity, result);
         setLoadedFile(result);
         // Reset preview mode for markdown/svg, unless a line in it was asked for
         if (result.fileType === 'markdown' || result.fileType === 'svg' || result.fileType === 'html') {
@@ -530,13 +533,11 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
           const cached = _fileCache.get(key);
           if (!cached || (cached.fileType !== 'text' && cached.fileType !== 'markdown' && cached.fileType !== 'html')) continue;
 
-          // Unsaved edits now sit on top of a file that changed on disk.
-          if (tab.isDirty) tel.event('clubhouse.editor.save_conflict');
-
           const newContent = await api.files.readFile(filePath);
           if (!isCurrent() || _fileCache.get(key) !== cached) continue;
           // Asked after the read, so edits typed during it count.
-          const unsaved = isModelDirty(key);
+          const unsaved = isModelDirty(key, { ignorePendingReload: !tab.isDirty });
+          if (tab.isDirty) tel.event('clubhouse.editor.save_conflict');
           _savedMtimes.set(key, stat.modifiedAt);
           updateSavedContent(key, newContent);
           // Monaco now shows dirty only when editor content differs from newContent.
