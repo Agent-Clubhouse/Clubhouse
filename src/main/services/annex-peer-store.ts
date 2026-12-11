@@ -11,11 +11,29 @@ import { copySavedPairing, decodeSavedPairing, encodeSavedPairings, freshSavedPa
 
 export const PEER_OBSERVATION_FLUSH_MS = 30_000;
 const PRIVATE_MODE = 0o600;
-const trustSignature = (rows: AnnexPeer[]) => JSON.stringify(rows.map((peer) => ({
-  fingerprint: peer.fingerprint, publicKey: peer.publicKey, role: peer.role, kind: peer.kind,
-  tlsCertificateFingerprint: peer.tlsCertificateFingerprint, tlsCertificatePem: peer.tlsCertificatePem,
-  pairingId: peer.pairingId, pairedAt: peer.pairedAt, networkPending: peer.networkPending, incarnation: savedPairingIncarnation(peer),
-})));
+/**
+ * Every known field's commit class. `trust` changes commit immediately and invalidate the
+ * backup first; `observation` changes are coalesced; `retained` fields are saved as they are.
+ * A field missing here fails to compile; a key unknown at runtime is treated as `trust`.
+ */
+export const PEER_FIELD_CLASS: Record<keyof AnnexPeer, 'trust' | 'observation' | 'retained'> = {
+  fingerprint: 'trust', publicKey: 'trust', role: 'trust', kind: 'trust',
+  tlsCertificateFingerprint: 'trust', tlsCertificatePem: 'trust', pairingId: 'trust', pairedAt: 'trust', networkPending: 'trust',
+  lastSeen: 'observation', knownHosts: 'observation', hostPorts: 'observation', mainPort: 'observation', sharedEndpoints: 'observation',
+  alias: 'retained', icon: 'retained', color: 'retained', typedHost: 'retained', typedHostCert: 'retained', privateHosts: 'retained',
+  announcedReach: 'retained', heldRoutes: 'retained', addedBy: 'retained', client: 'retained',
+};
+const knownPeerField = (key: string): key is keyof AnnexPeer => Object.prototype.hasOwnProperty.call(PEER_FIELD_CLASS, key);
+const TRUST_FIELDS = (Object.keys(PEER_FIELD_CLASS) as (keyof AnnexPeer)[]).filter((key) => PEER_FIELD_CLASS[key] === 'trust');
+const trustSignature = (rows: AnnexPeer[]) => JSON.stringify(rows.map((peer) => {
+  const fields = peer as unknown as Record<string, unknown>;
+  return {
+    ...Object.fromEntries(TRUST_FIELDS.map((key) => [key, fields[key]])),
+    incarnation: savedPairingIncarnation(peer),
+    // Keys from a newer or unknown writer count as trust, compared by value.
+    unknown: Object.keys(fields).filter((key) => !knownPeerField(key) && fields[key] !== undefined).sort().map((key) => [key, fields[key]]),
+  };
+}));
 let current: AnnexPeerStore | undefined;
 let quitHooksInstalled = false;
 
@@ -62,7 +80,7 @@ export function isStrictPeerSnapshotRow(row: AnnexPeer): boolean {
   try { parseTrustedPeers(JSON.stringify([row])); return true; } catch { return false; }
 }
 
-const OBSERVATION_FIELDS = new Set(['lastSeen', 'knownHosts', 'hostPorts', 'mainPort', 'sharedEndpoints']);
+export const OBSERVATION_FIELDS: ReadonlySet<string> = new Set(['lastSeen', 'knownHosts', 'hostPorts', 'mainPort', 'sharedEndpoints']);
 // Compare every other field, including unknown retained fields. Observations
 // cannot bless a new row or hide any identity, authority or user-setting change.
 const retainedRowKey = (row: AnnexPeer) => encodeSavedPairings([copySavedPairing(row, Object.fromEntries(
