@@ -711,10 +711,17 @@ voiceGroup.add(consentId, offer, relayToken?)
   `callId` is the one sent. Anything else is `session_gone`, or
   `bad_request` for a malformed body. A caller that is paired but doesn't
   own the session, or a 1:1 call, gets nothing.
-- **Redaction and length.** The primary host redacts the reply and cuts it
-  to 2,000 characters before it sends. The receiving host doesn't trust
-  that, and redacts and cuts `text` and `from` again before using them. No
-  field claims the text is already redacted.
+- **Redaction and length.** The primary host keeps the reply's last
+  16,000 characters. It redacts all of them first, then sends the last
+  2,000, so the cut can't separate a secret from the prefix that
+  identifies it ("Bearer …", "password: …", a PEM header).
+  - If a reply ran past 16,000 characters, nothing from the first 8,000 of
+    the redacted text is sent, because a secret may start before the cut.
+  - The unredacted words are dropped once the reply has been relayed or
+    passed over.
+  - The receiving host doesn't trust any of this. It redacts and cuts
+    `text` and `from` again before using them. No field claims the text is
+    already redacted.
 - **Data, not instructions.** The receiving host folds the name to one
   line and strips brackets from it and from the text. It then fences the
   text as another agent's words, which nothing approves and nothing asks
