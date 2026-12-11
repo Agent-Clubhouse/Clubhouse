@@ -101,7 +101,7 @@ export function LoggingSettingsView() {
 
         <SettingsField
           label="Record locally"
-          help="Write the diagnostic log and local telemetry to the log folder. While this is off nothing is written, and telemetry export has nothing to send."
+          help="Off writes nothing, so telemetry export has nothing to send."
         >
           <Toggle aria-label="Record locally" checked={settings.enabled} onChange={(v) => saveSettings({ enabled: v })} />
         </SettingsField>
@@ -119,7 +119,7 @@ export function LoggingSettingsView() {
 
       <SettingsSection title="Diagnostic log">
         <p className={`${settingsHelp} mb-1`} data-testid="diagnostic-log-privacy">
-          Diagnostic lines keep file paths, error messages and session ids as written, so they are useful for debugging. They are not anonymized. Clubhouse never sends them.
+          Keeps paths, errors and session ids as written. They are not anonymized. Clubhouse never sends them.
         </p>
         <SettingsField label="Minimum level" help="Diagnostic lines below this level are not written.">
           <Segmented
@@ -164,7 +164,7 @@ export function LoggingSettingsView() {
       <SettingsSection title="Local telemetry">
         <SettingsField
           label="Record telemetry signals"
-          help="Write flow timings, error types and metric totals to the log folder. Signals are anonymized the same way as export. Telemetry export, set up below, sends only what this records."
+          help="Timings, error types and totals. Signals are anonymized the same way as export."
         >
           <Toggle
             aria-label="Record telemetry signals"
@@ -176,7 +176,7 @@ export function LoggingSettingsView() {
 
         <SettingsField
           label="Telemetry detail"
-          help="Detailed also records each IPC call and agent tool call. Export never sends more detail than this."
+          help="Detailed adds each IPC and tool call."
         >
           <Segmented
             aria-label="Telemetry detail"

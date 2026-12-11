@@ -158,7 +158,7 @@ function defaultHelpForKey(key: RemoteAppSettingKey, row: RemoteAppSetting, grou
     return 'Changing network switches or scope may disconnect this device. Read back the settings when reachable; no change is automatically retried.';
   }
   if (group === 'Chat') {
-    return 'Agents on this CLI open in Chat. Choose Terminal to see the CLI’s own screen. Chat needs a supported CLI version; until then agents open in Terminal.';
+    return 'Chat or Terminal for this CLI’s agents.';
   }
   return undefined;
 }
