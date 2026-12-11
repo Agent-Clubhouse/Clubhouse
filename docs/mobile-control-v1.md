@@ -1748,9 +1748,11 @@ Errors use the existing envelope with correlation fields: `error {message, op, s
 | `session_in_use` | `pty:spawn-shell` | The id belongs to an agent, a desktop terminal, or another connection's shell. |
 | `too_many_shells` | `pty:spawn-shell` | The connection already has `maxShellsPerConnection` shells. |
 | *(spawn error text)* | `pty:spawn-shell` | The shell failed to start, for example when the worktree folder is missing. |
-| `internal_error` | `pty:spawn-shell`, `pty:attach` | An unexpected desktop failure. |
+| `internal_error` | any terminal message | An unexpected desktop failure. On `pty:input` the error also has `code: "pty:input_refused"`: the input was dropped and the terminal stays open. |
 | `session_not_found` | `pty:close`, `pty:input`, `pty:resize` | Close: the connection doesn't own this shell. Input/resize: it's another connection's shell. |
 | `pty:input data exceeds 64KB limit` | `pty:input` | `data` is longer than `maxInputLength`. |
+| `invalid_size` | `pty:resize` | `cols` and `rows` are numbers but not whole numbers from 1 to 1000 columns and 1 to 500 rows, at most 250,000 cells in all. The terminal keeps its size. A missing or non-number size is ignored, as before. |
+| `host_restarting` | `pty:input` | The desktop is preparing to restart and takes no new terminal input. The error also has `code: "pty:input_refused"`: the input was dropped and the terminal stays open. Reconnect after it restarts. |
 | `agent_not_terminal` | `pty:attach` | A chat or headless agent. |
 | `agent_not_running` | `pty:attach` | No running PTY by that id, or the id is a shell rather than an agent. |
 | `terminal_unavailable` | `pty:attach` | The terminal's state is too large to send, even the screen alone. The agent keeps running. Don't retry automatically. |
