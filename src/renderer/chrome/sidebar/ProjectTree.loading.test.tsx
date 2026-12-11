@@ -10,7 +10,9 @@ import { useAgentStore } from '../../stores/agentStore';
 import { ProjectTree, type ProjectTreeProps } from './ProjectTree';
 import type { DurableAgentConfig, Project } from '../../../shared/types';
 
-const project = { id: 'slow', name: 'Slow', path: '/src/slow' } as Project;
+// The store remembers which projects it has listed, so each test has its own.
+let projects = 0;
+let project: Project;
 const config = { id: 'lead', name: 'lead', color: 'blue', createdAt: '2026-01-01T00:00:00.000Z' } as DurableAgentConfig;
 
 function Sidebar() {
@@ -18,10 +20,10 @@ function Sidebar() {
   const props: ProjectTreeProps = {
     projects: [project],
     projectIcons: {},
-    agentsByProject: { slow: Object.values(agents) },
+    agentsByProject: { [project.id]: Object.values(agents) },
     detailed: {},
     completedByProject: {},
-    activeProjectId: 'slow',
+    activeProjectId: project.id,
     activeAgentId: null,
     projectScopeId: null,
     selectedCompletedId: null,
@@ -48,9 +50,12 @@ const load = () => useAgentStore.getState().loadDurableAgents(project.id, projec
 
 beforeEach(() => {
   vi.clearAllMocks();
+  projects += 1;
+  project = { id: `slow-${projects}`, name: 'Slow', path: '/src/slow' } as Project;
   useAgentStore.setState({ agents: {}, loadingAgentLists: {} });
   listDurable.mockImplementation(() => new Promise<DurableAgentConfig[]>((resolve, reject) => { answer = resolve; fail = reject; }));
-  getRunningStatuses.mockResolvedValue([]);
+  // Sleeping rows fold away; a running one is on screen.
+  getRunningStatuses.mockResolvedValue(['lead']);
   Object.assign(window.clubhouse.agent, { listDurable, getRunningStatuses, getBackupInfo: vi.fn().mockResolvedValue(null) });
 });
 
@@ -70,9 +75,8 @@ describe('a project whose agents are still loading (#4460)', () => {
   });
 
   it('shows a live agent as running the first time its row appears', async () => {
-    getRunningStatuses.mockResolvedValue(['lead']);
     const seen: Array<{ status?: string; loading: boolean }> = [];
-    const stop = useAgentStore.subscribe((s) => seen.push({ status: s.agents.lead?.status, loading: !!s.loadingAgentLists.slow }));
+    const stop = useAgentStore.subscribe((s) => seen.push({ status: s.agents.lead?.status, loading: !!s.loadingAgentLists[project.id] }));
     const loaded = load();
     answer([config]);
     await loaded;

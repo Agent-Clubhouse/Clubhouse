@@ -155,7 +155,8 @@ export function createCrudSlice(set: SetAgentState, get: GetAgentState): AgentCr
       // rows appear, so a running agent never shows as asleep first (#4460).
       let runningIds: string[] = [];
       try {
-        runningIds = await window.clubhouse.agent.getRunningStatuses(configs.map((config) => config.id));
+        // Spread here, so an answer that isn't a list fails inside the try.
+        runningIds = [...await window.clubhouse.agent.getRunningStatuses(configs.map((config) => config.id))];
         reconciledProjects.add(projectId);
       } catch {
         // Non-fatal — status self-corrects on the next poll tick / hook event.

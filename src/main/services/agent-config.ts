@@ -1839,9 +1839,9 @@ async function settledOrSlow(done: Promise<void>, projectPath: string): Promise<
  * Turns keep the list order, which decides who keeps an agent ID that two
  * projects share. A slow project gives up its place and finishes on its own.
  */
-export function initializeDurableProjects(projects: readonly { path: string }[]): Promise<void> {
+export async function initializeDurableProjects(projects: readonly { path: string }[]): Promise<void> {
   let turn: Promise<void> | undefined;
-  return Promise.all(projects.map((project) => {
+  await Promise.all(projects.map((project) => {
     const done = initializeDurableProject(project.path, turn).catch((err: unknown) => {
       appLog('core:agent-config', 'warn', 'Agent settings need verification before initialization; showing available records without recovery', {
         meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
@@ -1849,7 +1849,7 @@ export function initializeDurableProjects(projects: readonly { path: string }[])
     });
     turn = (turn ?? Promise.resolve()).then(() => settledOrSlow(done, project.path));
     return done;
-  })).then(() => undefined);
+  }));
 }
 
 export async function listDurable(projectPath: string): Promise<DurableAgentConfig[]> {
