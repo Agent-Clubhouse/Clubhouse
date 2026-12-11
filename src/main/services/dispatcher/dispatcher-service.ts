@@ -1187,7 +1187,7 @@ export function initDispatcher(): Promise<void> {
  * Turn the Dispatcher on or off from Settings > Dispatcher or a phone. Resolves
  * with the new state. Off always works. On is refused, with nothing saved, where
  * it couldn't take effect: in the classic layout unless its saved value is
- * already on (#2565).
+ * already on (#2565). On doesn't start the controller (#5687).
  */
 export async function setDispatcherEnabled(on: boolean): Promise<DispatcherState> {
   if (on && getDispatcherSettings().enabled !== true) {
@@ -1196,7 +1196,8 @@ export async function setDispatcherEnabled(on: boolean): Promise<DispatcherState
   if (on !== isDispatcherEnabled()) switchGeneration++;
   await updateSettings((current) => ({ ...current, enabled: on }));
   await enqueue(reconcile);
-  await wakeDispatcherController();
+  // Turning it on makes it available; its controller still waits for real demand (a message, a delivery,
+  // its chat starting or an explicit wake), as after #4368, so the switch alone opens no session (#5687).
   return getDispatcherState();
 }
 
