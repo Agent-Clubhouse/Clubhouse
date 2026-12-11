@@ -145,7 +145,8 @@ describe('the hourly run limit (#4437)', () => {
   it('still holds after a restart, and forgets starts more than an hour old', async () => {
     const h = setup();
     h.engine.start();
-    const action = h.engine.create({ trigger: weekdays9, steps: [notify] }, user);
+    // Far from the times below, so the schedule itself never starts a run here.
+    const action = h.engine.create({ trigger: { ...weekdays9, cron: '0 20 * * 1-5' }, steps: [notify] }, user);
     for (let i = 0; i < MAX_RUNS_PER_HOUR; i++) {
       h.engine.runNow(action.id);
       await flush();
