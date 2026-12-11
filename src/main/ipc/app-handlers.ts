@@ -171,6 +171,8 @@ export function registerAppHandlers(): void {
     async (_event, settings) => {
       await themeService.saveSettings(settings);
       themeChanged(settings.themeId);
+      // Pop-outs re-read the theme on this, as they do after set_theme (#1662).
+      broadcastToAllWindows(IPC.APP.THEME_CHANGED);
       annexServer.broadcastThemeChanged();
     }, IPC.APP.SAVE_THEME,
   ));
