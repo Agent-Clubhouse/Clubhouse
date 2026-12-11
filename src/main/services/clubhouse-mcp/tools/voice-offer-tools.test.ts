@@ -7,6 +7,14 @@ vi.mock('../../dispatcher/dispatcher-settings', async (original) => ({
   ...await original<typeof import('../../dispatcher/dispatcher-settings')>(), isDispatcherEnabled: () => true,
 }));
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
+// The chat's saved grant changes, per agent id: what a person set in its Permissions.
+const grantChanges = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('../../agent-grants-store', async (original) => ({
+  ...await original<typeof import('../../agent-grants-store')>(), getAgentGrantChanges: (id: string) => grantChanges.get(id),
+}));
+// Clubhouse's own Ask first: the request is placed and the call waits for the person.
+const ask = vi.hoisted(() => ({ askFirst: vi.fn() }));
+vi.mock('../ask-first', async (original) => ({ ...await original<typeof import('../ask-first')>(), askFirst: ask.askFirst }));
 
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { setMcpCaller, _resetMcpCallGateForTesting } from '../mcp-call-gate';
@@ -24,6 +32,8 @@ beforeEach(() => {
   setDispatcherChatAgent('chat', true);
   setDispatcherAgent('controller', true);
   bound = vi.fn((ok: boolean) => ok);
+  grantChanges.clear();
+  ask.askFirst.mockReset().mockResolvedValue({ kind: 'asked', text: 'Asked the user first.', created: true });
 });
 afterEach(() => { _resetGroupOfferSourcesForTesting(); });
 
@@ -68,5 +78,32 @@ describe('voice_offer_floor tool', () => {
     setGroupOfferSource('group', () => [leg('chat', false)]);
     await refused();
     expect(new Set(texts)).toEqual(new Set([VOICE_OFFER_REFUSED]));
+  });
+
+  // The CLI's preapproval (DISPATCHER_PREAPPROVED_VISIBLE_TOOLS) skips only the CLI's ask; these run in callTool.
+  it('a person\'s Off for the chat messaging itself refuses through the registry, without asking or binding', async () => {
+    setGroupOfferSource('group', () => [leg()]);
+    grantChanges.set('chat', { changes: [{ action: 'agent.message', target: { kind: 'self' }, mode: 'off' }] });
+    const result = await offer();
+    expect(result.isError).toBe(true);
+    expect(ask.askFirst).not.toHaveBeenCalled();
+    expect(bound).not.toHaveBeenCalled();
+  });
+
+  it('an Ask-first grant still asks the person and waits; nothing answers it and nothing binds', async () => {
+    setGroupOfferSource('group', () => [leg()]);
+    grantChanges.set('chat', { changes: [{ action: 'agent.message', target: { kind: 'self' }, mode: 'ask' }] });
+    const result = await offer();
+    expect(result.isError).toBe(true);
+    expect(ask.askFirst).toHaveBeenCalledTimes(1);
+    expect(ask.askFirst.mock.calls[0].slice(0, 2)).toEqual(['chat', 'voice_offer_floor']);
+    expect(bound).not.toHaveBeenCalled();
+  });
+
+  it('with the default grant the call runs without any ask', async () => {
+    setGroupOfferSource('group', () => [leg()]);
+    expect((await offer()).isError).toBeFalsy();
+    expect(ask.askFirst).not.toHaveBeenCalled();
+    expect(bound).toHaveBeenCalledTimes(1);
   });
 });
