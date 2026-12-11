@@ -250,10 +250,11 @@ describe('fresh git read coalescing', () => {
     expect(held.slice(2).map(h => h.args)).toEqual([['show', ':0:a.txt'], ['show', ':0:a.txt']]);
     held[2].cb(null, 'staged one', '');
     held[3].cb(null, 'staged two', '');
-    expect(await Promise.all(diffs)).toEqual([
-      { original: 'head one', modified: 'staged one' },
-      { original: 'head two', modified: 'staged two' },
-    ]);
+    // The two calls are identical, and each resolves its repository with real realpath calls first,
+    // so which call's read lands in `held` first varies (#5696). Check each side got its own kind.
+    const results = await Promise.all(diffs);
+    expect(results.map(r => r.original).sort()).toEqual(['head one', 'head two']);
+    expect(results.map(r => r.modified).sort()).toEqual(['staged one', 'staged two']);
   });
 
   it('keeps coalesced reads apart when only the ref or the scoped path differs', async () => {
