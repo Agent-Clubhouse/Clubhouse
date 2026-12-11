@@ -6,7 +6,6 @@ import { RemoteAppSettingsPanel } from './RemoteAppSettingsPanel';
 import { RemoteFolderSettings } from './RemoteFolderSettings';
 import { RemoteHostAvailabilityPanel } from './RemoteHostAvailabilityPanel';
 import { RemoteStartupStatusPanel } from './RemoteStartupStatusPanel';
-import { RemoteSoundPackImport } from './RemoteSoundPackImport';
 import { RemotePairingRecoveryPanel } from './RemotePairingRecoveryPanel';
 import { RemoteManagedLibrary } from './RemoteManagedLibrary';
 import { RemoteManagedTemplates } from './RemoteManagedTemplates';
@@ -29,7 +28,6 @@ describe('Paired-computer selector typography (#4742)', () => {
     ['RemoteFolderSettings', () => render(<RemoteFolderSettings />), 'Computer for folder settings', 'Computer'],
     ['RemoteHostAvailabilityPanel', () => render(<RemoteHostAvailabilityPanel />), 'Computer for host availability', 'Computer'],
     ['RemoteStartupStatusPanel', () => render(<RemoteStartupStatusPanel />), 'Computer for startup status', 'Computer'],
-    ['RemoteSoundPackImport', () => render(<RemoteSoundPackImport />), 'Sound import computer', 'Import sound files to a paired computer'],
     ['RemotePairingRecoveryPanel', () => render(<RemotePairingRecoveryPanel />), 'Pairing recovery computer', 'Computer to pair with'],
     ['RemoteManagedLibrary', () => render(<RemoteManagedLibrary host="host-a-12345678" name="Studio" />), 'Library category on Studio', 'Library category on Studio'],
     ['RemoteManagedTemplates', () => render(<RemoteManagedTemplates host="host-a-12345678" name="Studio" />), 'Template on Studio', 'Host template'],

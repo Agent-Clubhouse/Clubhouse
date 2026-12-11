@@ -206,8 +206,6 @@ beforeEach(() => {
     startAtLogin: { supported: true, openAtLogin: false, status: 'disabled' },
   } as never));
   window.clubhouse.annexClient.startupStatus = vi.fn(async () => ({ phase: 'ready', safeMode: false } as never));
-  window.clubhouse.annexClient.soundPackImportCapabilities = vi.fn(async () => ({ supported: true, maxBytes: 1024, maxFiles: 5, extensions: ['.mp3'] } as never));
-  window.clubhouse.annexClient.soundPackImportCatalog = vi.fn(async () => ({ packs: [] } as never));
   window.clubhouse.project.listImports = vi.fn(async () => ({ ok: true as const, value: [] }));
 });
 
@@ -1016,7 +1014,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     logView.unmount();
   });
 
-  it('edits remote theme, default access and deletes user sound packs on the selected host', async () => {
+  it('edits remote theme and default access on the selected host, and offers no sound packs', async () => {
     const rev1 = '1'.repeat(64);
     const rev2 = '2'.repeat(64);
 
@@ -1075,24 +1073,13 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     }));
     orchView.unmount();
 
-    // Sound pack deletion on Notifications & alerts (plugin pack cannot be deleted)
-    window.clubhouse.annexClient.appListSoundPacks = vi.fn(async () => ({
-      packs: [
-        { id: 'retro', name: 'Retro', sounds: { 'agent-done': 'agent-done.mp3' }, source: 'user' as const },
-        { id: 'plugin:chime', name: 'Chime', sounds: { error: 'error.wav' }, source: 'plugin' as const, pluginId: 'chime' },
-      ],
-    }));
-    window.clubhouse.annexClient.appDeleteSoundPack = vi.fn(async () => ({ deleted: true as const, packId: 'retro' }));
-
+    // Notifications & alerts: read-only preferences, no sound pack controls for any host
     useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'notifications' });
     const notifView = render(<MainContentView />);
-    expect(await screen.findByText('Retro')).toBeInTheDocument();
-    expect(screen.getByText('Chime')).toBeInTheDocument();
-    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' });
-    expect(deleteButtons).toHaveLength(1);
-    fireEvent.click(deleteButtons[0]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm delete' }));
-    await waitFor(() => expect(window.clubhouse.annexClient.appDeleteSoundPack).toHaveBeenCalledWith('fp-mini', 'retro'));
+    expect(await screen.findByTestId('remote-notifications-settings')).toBeInTheDocument();
+    expect(screen.getByText('Editing notifications and badges')).toBeInTheDocument();
+    expect(screen.queryByText(/sound pack/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
     notifView.unmount();
 
     // Remote Feedback view: status, host-only connect/disconnect guidance, and held-report release

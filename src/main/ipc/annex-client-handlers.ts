@@ -31,8 +31,6 @@ import type { RemoteActionIntent } from '../../shared/remote-actions';
 import type { HelperSettingsIntent } from '../../shared/remote-helper-settings';
 import type { RemoteFileRequest } from '../../shared/annex-files';
 import { parseRelationshipAction, parseRelationshipAdmission, parseRelationshipSelection } from '../../shared/remote-relationships';
-import { parseSoundPackImport } from '../services/sound-pack-import-model';
-import type { SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import type { LocalTerminalDropIntent, TerminalDropManifest, LocalTerminalDropOperation } from '../../shared/terminal-file-drop';
 import { parseAgentHelperTemplateChange } from '../services/annex-agent-helper-template';
 import { isAgentHelperTemplateTarget, isAgentHelperTemplateAdmission } from '../../shared/remote-agent-helper-template';
@@ -716,11 +714,6 @@ export function registerAnnexClientHandlers(): void {
     }, IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY,
   ));
 
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_LIST_SOUND_PACKS, withHostValidatedArgs(
-    [stringArg()],
-    (_event, satelliteId) => annexClient.requestAppSoundPacks(satelliteId), IPC.ANNEX_CLIENT.APP_LIST_SOUND_PACKS,
-  ));
-
   ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS, withHostValidatedArgs(
     [stringArg()],
     (_event, satelliteId) => annexClient.requestAppUpdateStatus(satelliteId), IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS,
@@ -785,14 +778,6 @@ export function registerAnnexClientHandlers(): void {
       assertParityHumanWindow(event, 'app_parity_human_window_required');
       return annexClient.requestSaveAppSessionSettings(satelliteId, patch);
     }, IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS,
-  ));
-
-  ipcMain.handle(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, withHostValidatedArgs(
-    [stringArg(), stringArg({ maxLength: 100 })],
-    async (event, satelliteId, packId) => {
-      assertParityHumanWindow(event, 'app_parity_human_window_required');
-      return annexClient.requestDeleteAppSoundPack(satelliteId, packId);
-    }, IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK,
   ));
 
   ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, withHostValidatedArgs(
@@ -1572,24 +1557,6 @@ export function registerAnnexClientHandlers(): void {
     }
     throw new Error('folder_setting_invalid');
   }, IPC.ANNEX_CLIENT.FOLDER_SETTINGS));
-  ipcMain.handle(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS, withHostSender(async (event, host: string, action: string, value?: unknown) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('sound_pack_human_window_required');
-    stringArg({ minLength: 1, maxLength: 256 })(host, 'host');
-    if (action === 'capabilities') return annexClient.requestSoundPackImportCapabilities(host);
-    if (action === 'catalog') return annexClient.requestSoundPackImportCatalog(host);
-    if (action === 'review') return annexClient.reviewSoundPackImport(host, parseSoundPackImport(value).input);
-    if (action === 'status') {
-      stringArg({ minLength: 36, maxLength: 36 })(value, 'operation');
-      return annexClient.requestSoundPackImportOutcome(host, value as string);
-    }
-    if (action === 'submit') {
-      if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !['operation', 'admission'].includes(k))) throw new Error('invalid_sound_pack_admission');
-      const commit = value as SoundPackImportCommit;
-      if (!/^[a-f0-9-]{36}$/.test(commit.operation) || !/^[a-f0-9]{64}$/.test(commit.admission)) throw new Error('invalid_sound_pack_admission');
-      return annexClient.submitSoundPackImport(host, commit);
-    }
-    throw new Error('invalid_sound_pack_request');
-  }, IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS));
   ipcMain.handle(IPC.ANNEX_CLIENT.PAIRING_RECOVERY, withHostSender(async (event, fingerprint: unknown, raw: unknown) => {
     const frame = event.senderFrame, window = BrowserWindow.fromWebContents(event.sender), controller = new AbortController();
     const current = () => {

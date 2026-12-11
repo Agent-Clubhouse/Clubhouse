@@ -1,30 +1,16 @@
 # Sound
 
-Sounds live on the **Notifications & alerts** page: open Settings with `⌘,` and pick **Notifications & alerts**, then scroll to **Sounds**.
+Notifications use your operating system's sound. You can turn that sound off for each kind of event.
 
-## Event sounds
+Open Settings with `⌘,`, pick **Notifications & alerts**, then scroll to **Sounds**.
 
-Each event has its own row: the pack its sound comes from (or **System default**), a volume slider, **Preview**, and a switch to turn it off.
+| Switch | The notification it covers |
+|--------|----------------------------|
+| **Agent Finished** | An agent goes idle |
+| **Error** | A tool call fails |
+| **Permission Request** | An agent needs permission |
+| **General Notification** | An agent asks for you |
 
-| Event | Plays when |
-|-------|------------|
-| **Agent Finished** | An agent completes its task |
-| **Error** | An agent hits an error |
-| **Permission Request** | An agent is waiting for your approval |
-| **Permission Granted** and **Permission Denied** | You answer a permission request |
-| **Agent Wake** and **Agent Sleep** | A durable agent wakes or goes to sleep |
-| **Agent Focus** | You switch to an agent |
-| **General Notification** | Any other notification |
+A switch changes only the sound. To stop the notification itself, use the switches under **Notify me when**.
 
-Mix sounds from different packs, or click **Apply to all** on a pack to take every sound from it. **Reset to system sounds** puts every event back on the system default.
-
-## Sound packs
-
-A pack is a folder of audio files, one per event. Supported formats are `.mp3`, `.wav` and `.ogg`. Packs come from two places:
-
-- **Your own.** Put files in `~/.clubhouse/sounds/<pack-name>/`, or click **Import pack…** and pick a folder. You can delete these.
-- **Plugins.** These are marked **From a plugin**, and you can't delete them here.
-
-## Per project
-
-A project can use different sounds. Open its settings, pick **Notifications & alerts**, and use **Sound pack override**. Until you change it, the project uses the global sounds.
+Sound packs are no longer supported. Clubhouse leaves any files in `~/.clubhouse/sounds/` where they are.

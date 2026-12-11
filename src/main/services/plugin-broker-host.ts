@@ -25,7 +25,6 @@ import type { LogLevel } from '../../shared/types';
 import type { PluginPermission } from '../../shared/plugin-types';
 import { pluginDiagNamespace } from '../../shared/telemetry/diag';
 import { appLog } from './log-service';
-import * as soundService from './sound-service';
 import type { PluginBroker, PluginBrokerMethodDefinition } from './plugin-broker';
 
 /** Bare command ID: no `:` so a plugin can never address another plugin's namespace. */
@@ -301,13 +300,11 @@ const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error', 'fata
 
 export interface PluginBrokerHostDeps {
   readonly log?: typeof appLog;
-  readonly listSoundPacks?: () => Promise<Array<{ id: string; name: string; source: string }>>;
 }
 
 /** `broker-main` methods for logging and sounds, mirroring the in-process APIs. */
 export function buildPluginBrokerMainHostStateDefinitions(deps: PluginBrokerHostDeps = {}): HostDefinition[] {
   const log = deps.log ?? appLog;
-  const listSoundPacks = deps.listSoundPacks ?? (() => soundService.getAllSoundPacks());
 
   const definitions: HostDefinition[] = LOG_LEVELS.map((level): HostDefinition => ({
     method: `logging.${level}`,
@@ -334,6 +331,8 @@ export function buildPluginBrokerMainHostStateDefinitions(deps: PluginBrokerHost
     },
   }));
 
+  // Sound packs were removed (#5496). Plugins that declare `sounds` keep loading
+  // and their calls resolve to nothing, as in-process.
   definitions.push(
     {
       method: 'sounds.registerPack',
@@ -343,30 +342,21 @@ export function buildPluginBrokerMainHostStateDefinitions(deps: PluginBrokerHost
         const name = optionalString(asPlainObject(raw).name, PLUGIN_BROKER_HOST_LIMITS.MAX_LABEL_CHARS);
         return name !== undefined ? { name } : {};
       },
-      handler: (ctx, params) => {
-        // As in-process: packs are discovered from the plugin's sounds/ directory;
-        // registration only records the call.
-        const { name } = params as { name?: string };
-        log(pluginDiagNamespace(ctx.pluginId), 'info', `Sound pack registered: ${name || ctx.pluginId}`);
-        return undefined;
-      },
+      handler: () => undefined,
     },
     {
       method: 'sounds.unregisterPack',
       route: 'broker-main',
       permissions: ['sounds'],
       validateParams: noParams,
-      handler: (ctx) => {
-        log(pluginDiagNamespace(ctx.pluginId), 'info', 'Sound pack unregistered');
-        return undefined;
-      },
+      handler: () => undefined,
     },
     {
       method: 'sounds.listPacks',
       route: 'broker-main',
       permissions: ['sounds'],
       validateParams: noParams,
-      handler: async () => (await listSoundPacks()).map((p) => ({ id: p.id, name: p.name, source: p.source })),
+      handler: () => [],
     },
   );
 
