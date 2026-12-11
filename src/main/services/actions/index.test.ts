@@ -17,7 +17,9 @@ const h = vi.hoisted(() => ({
   allowDispatcherSelf: false,
   chatState: undefined as string | undefined,
   hookWaiting: new Set<string>(),
+  queued: new Set<string>(),
 }));
+vi.mock('../annex-permission-queue', () => ({ listPendingForAgent: (id: string) => (h.queued.has(id) ? [{ agentId: id }] : []) }));
 
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events');
@@ -185,6 +187,7 @@ beforeEach(async () => {
   h.sleepSeconds = 0;
   h.chatState = undefined;
   h.hookWaiting.clear();
+  h.queued.clear();
   vi.mocked(powerMonitor.getSystemIdleTime).mockClear();
   vi.mocked(publishAppEvent).mockClear();
   await startActions();
@@ -547,6 +550,10 @@ describe('whether an agent still waits on you (#5482)', () => {
 
   it('reads a terminal agent from its hooks', async () => {
     expect(await afterDelay(() => { h.hookWaiting.add('worker'); })).not.toContain('cancelled');
+  });
+
+  it('reads a terminal agent with a request still held open as waiting', async () => {
+    expect(await afterDelay(() => { h.queued.add('worker'); })).not.toContain('cancelled');
   });
 
   it('reads an answered terminal agent as not waiting', async () => {

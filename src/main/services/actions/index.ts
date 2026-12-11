@@ -39,6 +39,7 @@ import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { isAgentRunning } from '../agent-system';
 import { isHookWaiting, onAppEvent, publishAppEvent } from '../app-event-bus';
 import { getAgentRuntime } from '../agent-runtime';
+import { listPendingForAgent } from '../annex-permission-queue';
 import { knownAgent, knownAgents } from '../app-event-sources';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
 import { parseAgentAddress } from '../../../shared/agent-address';
@@ -133,7 +134,8 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   isWaiting: (id) => {
     const runtime = getAgentRuntime(id);
     // A question routed to a parent agent leaves the turn running: it isn't waiting on you.
-    if (runtime?.kind !== 'chat') return isHookWaiting(id);
+    // A second request can still be held open after the first was answered.
+    if (runtime?.kind !== 'chat') return isHookWaiting(id) || listPendingForAgent(id).length > 0;
     const state = runtime.getState();
     return state === 'waiting_permission' || state === 'waiting_input';
   },
