@@ -22,7 +22,7 @@ import type {
   ModelList,
 } from './types';
 import { findBinaryInPath, testBinaryOverride, testModelProbesDisabled } from './shared';
-import { getShellEnvironment } from '../util/shell';
+import { getShellEnvironment, loadShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import type { ModelProbeContext } from './model-probes';
 import type { PlanQuotaReading } from '../../shared/helper-routing';
@@ -147,6 +147,8 @@ export abstract class BaseProvider implements OrchestratorProvider {
 
   /** Check if the CLI binary is available */
   async checkAvailability(_envOverride?: Record<string, string>): Promise<{ available: boolean; error?: string }> {
+    // The binary lookup reads the shell environment; load it without blocking main first (#5511).
+    await loadShellEnvironment();
     try {
       this.findBinary();
       return { available: true };

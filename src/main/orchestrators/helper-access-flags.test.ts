@@ -25,10 +25,14 @@ vi.mock('child_process', () => ({
   }),
 }));
 
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({ PATH: `${path.join(path.sep, 'usr', 'local', 'bin')}${path.delimiter}${path.join(path.sep, 'usr', 'bin')}` })),
-  invalidateShellEnvironmentCache: vi.fn(),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({ PATH: `${path.join(path.sep, 'usr', 'local', 'bin')}${path.delimiter}${path.join(path.sep, 'usr', 'bin')}` })),
+    invalidateShellEnvironmentCache: vi.fn(),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 import * as fs from 'fs';
 import { ClaudeCodeProvider } from './claude-code-provider';

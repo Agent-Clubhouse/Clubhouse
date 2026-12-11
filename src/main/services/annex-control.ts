@@ -217,6 +217,13 @@ export interface SubscriptionSink {
   send(frame: string): boolean;
   /** The server ended it (closed, revoked, stopping). */
   end(code: ControlEndCode): void;
+  /**
+   * Stop and resume reading this connection while the subscription's terminal
+   * input is paced (#3681). Only this peer's connection waits; reading resumes
+   * when the subscription ends.
+   */
+  pauseReading?(): void;
+  resumeReading?(): void;
 }
 
 /** The server's side of a subscription. */
@@ -260,6 +267,8 @@ interface ServedSubscription {
   ended: boolean;
   principal: AnnexPrincipal;
   sink: SubscriptionSink;
+  /** Reading of the connection is stopped for this subscription's paced input. */
+  readingPaused?: boolean;
 }
 
 /** A handler's response. `complete`: it ended its response; anything else is never sent or remembered as an answer. */
@@ -1133,6 +1142,7 @@ function onSubscribe(link: Link, id: string, snapshotVersions?: SnapshotVersions
   const end = (code: ControlEndCode) => {
     if (served.ended) return;
     served.ended = true;
+    resumeServedReading(link, served);
     if (link.subscription === served) link.subscription = null;
     rawSend(link, { v: 1, type: 'ended', id, code });
   };
@@ -1154,6 +1164,12 @@ function onSubscribe(link: Link, id: string, snapshotVersions?: SnapshotVersions
       return rawSendText(link, text);
     },
     end,
+    pauseReading: () => {
+      if (served.ended || link.closed || served.readingPaused) return;
+      served.readingPaused = true;
+      link.ws.pause();
+    },
+    resumeReading: () => resumeServedReading(link, served),
   };
   served.sink = sink;
   const subscriptionFeatures = ([DELETE_REVIEW_MODE, ANNEX_STREAM_SCOPE_FEATURE] as const).filter(feature => link.features.has(feature));
@@ -1203,11 +1219,19 @@ function onClientFrame(link: Link, message: Extract<ControlMessage, { type: 'cli
 }
 
 /** Stops serving the connection's subscription, if any, without telling the subscriber (it left, or the connection went). */
+/** Reading resumes when a subscription's input no longer needs it stopped, or the subscription ends. */
+function resumeServedReading(link: Link, served: ServedSubscription): void {
+  if (!served.readingPaused) return;
+  served.readingPaused = false;
+  if (!link.closed) link.ws.resume();
+}
+
 function stopServing(link: Link): void {
   const served = link.subscription;
   if (!served) return;
   link.subscription = null;
   served.ended = true;
+  resumeServedReading(link, served);
   link.bulk.cancel(served.id);
   served.handle?.close();
 }

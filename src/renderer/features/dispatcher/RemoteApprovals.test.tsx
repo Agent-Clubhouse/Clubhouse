@@ -5,26 +5,15 @@ import { reviewApprovalView } from '../../../shared/approval-routing';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { DispatcherLeadState } from '../../../shared/dispatcher-lead';
 import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { _resetLeadStoreForTesting, useLeadStore } from './leadStore';
+import { _resetRemoteApprovalsForTesting } from './remoteApprovalRows';
 import { RemoteApprovals, dispatcherNeedsYouLine } from './RemoteApprovals';
 import { describeGrantRequest, type GrantRequest } from '../../../shared/grant-requests';
 import { rendererLog } from '../../plugins/renderer-logger';
 
 vi.mock('../../plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
 
-const LEAD: DispatcherLeadState = {
-  available: true, canChoose: true, role: 'lead', following: false, tookBack: false,
-  lead: { machine: 'desk', name: 'Desk', self: true, online: true, dispatcherOn: true },
-  choices: [
-    { machine: 'desk', name: 'Desk', self: true, online: true, dispatcherOn: true },
-    { machine: 'laptop', name: 'Laptop', self: false, online: true, dispatcherOn: true },
-  ],
-  confirmedBy: ['Laptop'], waitingOn: [], clearedFor: null, changedByName: 'Desk', changedAt: '2026-11-13T10:00:00.000Z',
-  leadLastSeen: null, outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null },
-};
 // The summary as Laptop's snapshot really words it: no agent name, no arguments.
 const SUMMARY = describeGrantRequest({ kind: 'call', actions: ['settings.app.write'], toolName: 'set_app_setting', where: 'the app' });
 const REQUEST = {
@@ -40,17 +29,14 @@ const satellite = (grantRequests: MobileGrantRequest[], state = 'connected') => 
 
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
-  _resetLeadStoreForTesting();
+  _resetRemoteApprovalsForTesting();
   useGrantRequestStore.setState({ requests: {}, reviewing: null });
-  window.clubhouse.dispatcher.getLead = vi.fn(async () => useLeadStore.getState().state!);
   window.clubhouse.dispatcher.answerRemoteApproval = vi.fn(async () => {});
-  useLeadStore.setState({ state: LEAD });
   useAnnexClientStore.setState({ satellites: [satellite([REQUEST])] } as never);
 });
 
-describe('approvals from other computers in the lead’s chat (#3354)', () => {
+describe('approvals from other computers (#3354)', () => {
   it('shows Browser approval on any paired desktop, with full code, expiry and reviewed digest', async () => {
-    useLeadStore.setState({ state: { ...LEAD, role: 'follower' } });
     const expression = 'fetch("/api");' + ' '.repeat(600) + 'document.cookie';
     const request = { ...REQUEST, browserEvaluateReview: { agentId: 'docs', widgetId: 'widget', webContentsId: 42, url: 'https://example.com/', uniqueContextId: 'ctx', expression } };
     useAnnexClientStore.setState({ satellites: [satellite([request])] } as never);
@@ -63,26 +49,24 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
   });
 
   it('logs visibility changes and hidden reasons without request content', async () => {
-    useLeadStore.setState({ state: { ...LEAD, role: 'peer', lead: null } });
     const { rerender } = render(<RemoteApprovals />);
     await act(async () => {});
     expect(rendererLog).toHaveBeenCalledWith('core:dispatcher', 'info', 'Remote approval shown', {
-      meta: { machine: 'laptop', requestId: 'gr_1', reason: 'answerable', role: 'peer' },
+      meta: { machine: 'laptop', requestId: 'gr_1', reason: 'answerable' },
     });
     const count = vi.mocked(rendererLog).mock.calls.length;
     rerender(<RemoteApprovals />);
     expect(rendererLog).toHaveBeenCalledTimes(count);
     act(() => useAnnexClientStore.setState({ satellites: [satellite([REQUEST], 'disconnected')] } as never));
     expect(rendererLog).toHaveBeenLastCalledWith('core:dispatcher', 'info', 'Remote approval hidden', {
-      meta: { machine: 'laptop', requestId: 'gr_1', reason: 'offline', role: 'peer' },
+      meta: { machine: 'laptop', requestId: 'gr_1', reason: 'offline' },
     });
     expect(JSON.stringify(vi.mocked(rendererLog).mock.calls)).not.toContain(REQUEST.reason);
     expect(JSON.stringify(vi.mocked(rendererLog).mock.calls)).not.toContain(REQUEST.arguments);
     expect(JSON.stringify(vi.mocked(rendererLog).mock.calls)).not.toContain(REQUEST.agent.name);
   });
 
-  it('shows an eligible remote request with no elected lead and sends only the clicked answer', async () => {
-    useLeadStore.setState({ state: { ...LEAD, role: 'peer', lead: null } });
+  it('shows an eligible remote request and sends only the clicked answer', async () => {
     render(<RemoteApprovals />);
     await act(async () => {});
     expect(screen.getByTestId('dispatcher-remote-approval')).toHaveTextContent('Laptop:');
@@ -92,7 +76,6 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
   });
 
   it('shows a minimal host-only pending entry without controls or hidden content', async () => {
-    useLeadStore.setState({ state: { ...LEAD, role: 'peer', lead: null } });
     useAnnexClientStore.setState({ satellites: [{
       ...satellite([]),
       snapshot: { grantRequests: [], pendingGrantRequests: [{ hostLabel: 'Mac Mini', requestId: 'private', kind: 'call', createdAt: REQUEST.requestedAt }] },
@@ -160,7 +143,6 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
   });
 
   it('deduplicates a request per host when members or snapshots repeat', async () => {
-    useLeadStore.setState({ state: { ...LEAD, choices: [...LEAD.choices, LEAD.choices[1]] } });
     useAnnexClientStore.setState({ satellites: [satellite([REQUEST, REQUEST])] } as never);
     render(<RemoteApprovals />);
     await act(async () => {});
@@ -199,8 +181,7 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
     expect((await screen.findByTestId('dispatcher-remote-approval-error')).textContent).toContain('already answered');
   });
 
-  it.each(['lead', 'follower', 'peer'] as const)('shows all offered approvals to a %s without a member entry, and answers updates', async (role) => {
-    useLeadStore.setState({ state: { ...LEAD, role, choices: [] } });
+  it('shows all offered approvals without a member entry, and answers updates', async () => {
     useAnnexClientStore.setState({ satellites: [satellite([{ ...REQUEST, update: { version: '1.0.0', workingAgents: [] } }])] } as never);
     render(<NeedsYou items={[]} projectNames={{}} activeAgentId={null} onSelect={vi.fn()} />);
     expect(screen.getByTestId('needs-you')).toBeInTheDocument();
@@ -218,7 +199,6 @@ describe('approvals from other computers in the lead’s chat (#3354)', () => {
     const machine = Array(16).fill('ab').join(':');
     const args = { padding: 'x'.repeat(4500), from: 'b', to: `sensitive@${machine}`, twoWay: true, allow: ['send_file', 'wake_agent'] };
     const padded = { ...REQUEST, requestId: 'actual', actions: ['connection.manage'], toolName: 'connect_agents', arguments: JSON.stringify(args, null, 2) } as MobileGrantRequest;
-    useLeadStore.setState({ state: { ...LEAD, role: 'follower', choices: LEAD.choices.map((c) => c.self ? { ...c, machine } : c) } });
     useAnnexClientStore.setState({ satellites: [satellite([padded])] } as never);
     render(<RemoteApprovals />);
     await act(async () => {});
@@ -414,7 +394,7 @@ describe('a queue of approvals from other computers answers the one acted on (#3
   });
 });
 
-describe('the lead’s Dispatcher row in Needs you (#3354)', () => {
+describe('the Dispatcher row in Needs you (#3354)', () => {
   const remote = (n: number) => Array.from({ length: n }, (_, i) => ({ machine: 'laptop', machineName: 'Laptop', request: { ...REQUEST, requestId: `gr_${i}` } }));
   const local = (n: number) => Array.from({ length: n }, (_, i) => ({
     requestId: `lg_${i}`, kind: 'grant', agentId: 'disp', agentName: 'Rosie', actions: ['device.manage'], where: 'the app', createdAt: '2026-11-13T09:00:00.000Z',

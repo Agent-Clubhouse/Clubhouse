@@ -4,8 +4,6 @@ import type { Agent, SatelliteConnection } from '../../../shared/types';
 
 /** What opening another computer's Dispatcher shows on this one. */
 export type RemoteDispatcherTarget =
-  /** This computer follows that computer's lead: its chat in the follower view. */
-  | { kind: 'lead' }
   /** Its chat, which this computer has from that computer's snapshot, under this computer's namespaced ids. */
   | { kind: 'chat'; agentId: string; chat: Agent }
   /** No chat here yet (not connected from this side, or its Dispatcher is off): its status instead. */
@@ -29,8 +27,7 @@ export function remoteDispatcherChat(machineId: string, satellites: readonly Pee
  * connected, so the answer can never be "do nothing": without a chat, the
  * target is its details.
  */
-export function resolveRemoteDispatcherTarget(machineId: string, satellites: readonly Peer[], leadMachine?: string | null): RemoteDispatcherTarget {
-  if (leadMachine && leadMachine.toLowerCase() === machineId.toLowerCase()) return { kind: 'lead' };
+export function resolveRemoteDispatcherTarget(machineId: string, satellites: readonly Peer[]): RemoteDispatcherTarget {
   const chat = remoteDispatcherChat(machineId, satellites);
   return chat ? { kind: 'chat', agentId: chat.id, chat } : { kind: 'details' };
 }
