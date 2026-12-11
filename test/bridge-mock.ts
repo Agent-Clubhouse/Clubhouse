@@ -1180,7 +1180,7 @@ export function createBridgeMock() {
       // Answers through `status`, so a test that stubs that one covers several rows too.
       statusBatch: async (agents: Array<{ projectPath: string; agentId: string }>) => ({
         ok: true,
-        value: await Promise.all(agents.map((a) => window.clubhouse.managed.status(a.projectPath, a.agentId))),
+        value: await Promise.all(agents.map((a) => (globalThis as unknown as { clubhouse: { managed: { status(p: string, id: string): Promise<unknown> } } }).clubhouse.managed.status(a.projectPath, a.agentId))),
       }),
       isWorking: async () => ({ ok: true, value: false }),
       dismissMigrationNotice: async () => ({ ok: true, value: undefined }),

@@ -220,7 +220,8 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/managed/attribution.ts","sha256":"94cef06093247b5b7fe9cc4d71dda8b2db401b9e00eaafadef7d634ee8701aea"},
     {"file":"src/renderer/features/managed/create-managed-agent.ts","sha256":"0d60426ece854d14b0d33e633f843dd3503165d2186ac19d804bbb9798a88f13"},
     {"file":"src/renderer/features/managed/legacy.ts","sha256":"445cc8de4ca216963944691bf80b92919a9e91c15c48014fd12e44c6a93e3489"},
-    {"file":"src/renderer/features/managed/managedApi.ts","sha256":"f0e1f84d398c52c3e7bfa722680ca4bdc53c9c611f40233d3a505beca8debbea"},
+    {"file":"src/renderer/features/managed/managedApi.ts","sha256":"dfd4b87ef5787e422ba16360aa5ee117a0ecc4167bb036b85f1bca5e5a9637fa"},
+    {"file":"src/renderer/features/managed/managedStatusBatch.ts","sha256":"9b37a081d616c24d0da08c835847459160eaa05e8dac37deab6b8f41a9f56323"},
     {"file":"src/renderer/features/managed/partWriteOutcome.ts","sha256":"a1056e7155ad18f43a9fa01bc8c367ba563cff80e4b100ec44113f268fa4fa97"},
     {"file":"src/renderer/features/managed/parts-ui.tsx","sha256":"51151b18fc82af975350bb91625ebd4c9c1812578775bd2a906439cce7bd4773"},
     {"file":"src/renderer/features/managed/restart.tsx","sha256":"16eb58872c0139e4bf099cd0131ed191198948548d9cd8592da67eaeccdcc8f9"},
@@ -400,7 +401,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"6d626bcfba7cccb92012775cba4bec95c3937b1d86386ca4ec1012f30619bbfc"},
     {"file":"src/main/services/managed-agents/agents.ts","sha256":"7f44dc432feae837668d4a704730c0cfb7671ea2cb27ea65cc9c0cdc3e76ac2d"},
     {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"fe39e7634f80e57342fdcd60c133d35a428b57cda30bbe40b22a185b6601e3a0"},
-    {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"588c20a2873f3a67dc693a8ab81911e1a3d2c20b3576a7beecd0edc0eaf2d1f5"}
+    {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"8df810751b13ea342e3dc646da26ae2b79309393e3a024b68f4ef0ebf4382629"}
   ],
   "deferred": [
     "Per-control labels/backing fields and owner joins outside the generic read catalog and SettingsDefinition families.",
