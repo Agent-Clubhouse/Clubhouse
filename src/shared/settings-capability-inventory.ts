@@ -264,7 +264,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/OrchestratorSettingsView.tsx","sha256":"d3926a96d5592f0185d429c50964234df9c7591f4e8b260d1b0f531475593829"},
     {"file":"src/renderer/features/settings/PairingWizard.tsx","sha256":"dbb4554a6c2892a666e29ed138099c874be009f98955141295791dbe7b8146ea"},
     {"file":"src/renderer/features/settings/PluginDetailSettings.tsx","sha256":"b5a70ce62a8f24d96a1eb70e5a623ad370660bb6ff9d8018ce43f91b8d451ba3"},
-    {"file":"src/renderer/features/settings/PluginListSettings.tsx","sha256":"3735e88180bc7a6387ee1443fe8bf74f0da8f32fb2a9314641d181d648856ea5"},
+    {"file":"src/renderer/features/settings/PluginListSettings.tsx","sha256":"ccd11ec39db1d3f294867361f7692abc0d716aa26ea6a31c1e49ccec322a5413"},
     {"file":"src/renderer/features/settings/PluginMarketplaceDialog.tsx","sha256":"78c41521092e0ba2dbb157e5036ab18af227ce5e3661948a4e4b3c8b19fe1a28"},
     {"file":"src/renderer/features/settings/PluginStatusLines.tsx","sha256":"a09b6c2ab21288d11f2c09db942c3ff41b0135ee70a0986cdcfa75a213bf855a"},
     {"file":"src/renderer/features/settings/ProjectAgentDefaultsSection.tsx","sha256":"ec4eaf0c5f48bafc467981998cb173663eee66ec041a49bc36fec42ff961a8a6"},
