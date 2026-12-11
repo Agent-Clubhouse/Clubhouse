@@ -349,7 +349,10 @@ presence list, is not part of it.
   Every build honours them: Voice is on unless saved false, Azure Voice Live
   is offered whenever Voice is on (a saved `voiceAzureLive` is ignored since
   v1.0; it is never selected for you), and paired calls are off unless saved
-  true. A paired computer sees
+  true. Spoken approvals (`voiceSpokenApprovals`, Settings > Dispatcher > Voice)
+  is its own opt-in, off unless saved true: while off, a call gets no consent
+  arbiter, the approval gate refuses, and the disclosure keeps "Voice never
+  answers approvals". It is host-only and has no paired-computer row. A paired computer sees
   Voice (writable), Allow calls from paired devices (read-only, a permission
   changed only on the host) and Group voice calls (preview-only) through
   `/api/v1/app/settings` (#5643). `voice-control-settings.ts`

@@ -108,7 +108,7 @@ Permission prompts stay with the agent that asked, and an agent's message never 
 
 - **Turn on Dispatcher.** On by default. Turning it off stops it and keeps its folder and memory. It needs the new layout: on the Classic layout it can be turned off, not on.
 - **Identity:** **Set up…** to go through setup again, and its **Name**, **Color**, **Icon**, **Personality** and **What it's told**.
-- **Voice:** the **Voice** switch, the voice provider and the voice. GPT-Live uses `OPENAI_API_KEY` from your environment. Azure Voice Live uses your Azure CLI sign-in. Calls start from the mic button, and the microphone is used only during a call. **Allow calls from paired devices** stays off until you turn it on.
+- **Voice:** the **Voice** switch, the voice provider and the voice. GPT-Live uses `OPENAI_API_KEY` from your environment. Azure Voice Live uses your Azure CLI sign-in. Calls start from the mic button, and the microphone is used only during a call. **Allow calls from paired devices** stays off until you turn it on. **Spoken approvals** also stays off until you turn it on. While it's off, every approval waits for a tap. When it's on, you can say yes to a permission request after it's read back to you. It isn't available for Azure Voice Live.
 - **Behavior:** the level, **Choose models yourself**, **Runs on**, auto-sleep, and what it used today, split into conversations and background work. Switching **Runs on** starts a fresh session on the new CLI; its memory stays, so it picks up from what it remembers. With **Choose models yourself** on, each row has its own CLI in place of **Runs on**.
 - **Connected agents**, with how many of your agents are connected.
 - **Other computers**, once your Annex Network has another computer.

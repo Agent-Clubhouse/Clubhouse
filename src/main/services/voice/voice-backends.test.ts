@@ -14,6 +14,8 @@ vi.mock('../settings-store', () => ({
     save: async (value: T) => { disk.set(file, value); },
   }),
 }));
+// Spoken approvals is read from the saved flags; off here (its own suites cover it).
+vi.mock('./spoken-approvals', () => ({ spokenApprovalsFor: () => false }));
 vi.mock('./voice-credentials', () => ({
   isVoiceEnabled: () => flags.voice,
   isVoiceAzureEnabled: () => flags.voice && flags.azure,

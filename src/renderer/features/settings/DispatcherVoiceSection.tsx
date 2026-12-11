@@ -12,6 +12,7 @@ import {
   AZURE_VOICE_LIVE_PROVIDER_ID,
   VOICE_DISPATCHER_FLAG,
   VOICE_REMOTE_CALLS_FLAG,
+  VOICE_SPOKEN_APPROVALS_FLAG,
   VOICE_SAMPLE_MAX_MS,
   formatVoiceProviderPricing,
   formatVoiceUsage,
@@ -60,6 +61,8 @@ export const VOICE_SWITCH_LABEL = 'Voice';
 export const VOICE_SWITCH_HELP = 'The microphone is used only during a call.';
 export const REMOTE_CALLS_LABEL = 'Allow calls from paired devices';
 export const REMOTE_CALLS_HELP = 'A paired phone or computer can call this Dispatcher. Calls use this computer\'s key. Off by default.';
+export const SPOKEN_APPROVALS_LABEL = 'Spoken approvals';
+export const SPOKEN_APPROVALS_HELP = 'Off by default. When on, you can say yes to a permission request after it is read back to you. Not available for Azure Voice Live.';
 
 function micPath(platform: VoiceMicStatus['platform'] | undefined): string {
   return platform === 'win32' ? 'Settings > Privacy & security > Microphone' : 'System Settings > Privacy & Security > Microphone';
@@ -87,6 +90,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const [usage, setUsage] = useState<VoiceUsageToday | null>(null);
   const [startingShown, setStartingShown] = useState(false);
   const [remoteCalls, setRemoteCalls] = useState(false);
+  const [spokenApprovals, setSpokenApprovals] = useState(false);
   const [flagSaving, setFlagSaving] = useState(false);
   const [flagSaveFailed, setFlagSaveFailed] = useState(false);
   const flagSavePending = useRef(false);
@@ -116,6 +120,8 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       setState(next);
       // A permission: only a saved true counts.
       setRemoteCalls(flags?.[VOICE_REMOTE_CALLS_FLAG] === true);
+      // Its own opt-in: only a saved true counts.
+      setSpokenApprovals(flags?.[VOICE_SPOKEN_APPROVALS_FLAG] === true);
       syncAzureDraft(next);
       setMic(micStatus);
     } catch {
@@ -490,6 +496,14 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           checked={remoteCalls}
           disabled={flagSaving}
           onChange={(on) => void saveFlag(VOICE_REMOTE_CALLS_FLAG, on)}
+        />
+      </SettingsField>
+      <SettingsField label={SPOKEN_APPROVALS_LABEL} help={SPOKEN_APPROVALS_HELP}>
+        <Toggle
+          aria-label={SPOKEN_APPROVALS_LABEL}
+          checked={spokenApprovals}
+          disabled={flagSaving}
+          onChange={(on) => void saveFlag(VOICE_SPOKEN_APPROVALS_FLAG, on)}
         />
       </SettingsField>
       {usage && (

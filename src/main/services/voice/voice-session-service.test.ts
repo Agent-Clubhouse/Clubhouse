@@ -29,8 +29,10 @@ vi.mock('./voice-backends', async () => {
     disclosureContextForBackend: undefined,
   };
 });
-const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
+const flags = vi.hoisted(() => ({ voice: true, disclosure: true, spokenApprovals: true }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice, isVoiceAzureEnabled: () => false }));
+// Spoken approvals: its own opt-in. On here unless a test turns it off; the backend must support it too.
+vi.mock('./spoken-approvals', () => ({ spokenApprovalsFor: (info: { supportsVoiceApprovals?: boolean }) => info.supportsVoiceApprovals === true && flags.spokenApprovals }));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure, sameVoiceDisclosureContext: () => true }));
 // Voice approvals have their own suites (consent-arbiter, voice-full-stack); here only that a call gets one.
 vi.mock('./consent-arbiter', () => ({
@@ -109,6 +111,7 @@ beforeEach(async () => {
   for (const id of Object.keys(savedVoices)) delete savedVoices[id];
   flags.voice = true;
   flags.disclosure = true;
+  flags.spokenApprovals = true;
   live.create.mockReset();
   gptLive.create.mockReset();
   sessions.length = 0;
@@ -163,6 +166,18 @@ describe('startVoiceSession', () => {
     expect(live.create.mock.calls[0]).toHaveLength(2);
   });
 
+  it('with Spoken approvals off (the default), no consent arbiter is made and the voice is told approvals need a tap', async () => {
+    flags.spokenApprovals = false;
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
+    expect(instructions).toContain('Every approval, including a tool or command permission, needs a tap on the call screen\'s approval card or in Needs you. A spoken yes never answers one, so never invite one.');
+    expect(instructions).not.toContain('Should I allow it?');
+    expect(instructions).not.toContain('spoken yes works');
+    expect(bridges[0].options).not.toHaveProperty('consent');
+    expect(bridges[0].options).not.toHaveProperty('consentDelivery');
+  });
+
   it("tells the voice model Clubhouse's rules in the backend's own delegation wording, and uses its standby time", async () => {
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
@@ -175,7 +190,7 @@ describe('startVoiceSession', () => {
     expect(instructions).toContain('That overrides the first-person rule and the rule against reading out code or paths');
     expect(idleTimeoutS).toBe(FAKE_VOICE_INFO.standbyAfterS);
     // The rules are the same for every backend: only the delegation wording differs.
-    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper').replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
+    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper', { spokenApprovals: true }).replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
       .toBe(instructions.replace(FAKE_VOICE_INFO.delegationInstruction, ''));
   });
 

@@ -44,6 +44,14 @@ export const AZURE_VOICE_LIVE_TOKEN_SCOPE = 'https://ai.azure.com/.default';
  */
 export const VOICE_REMOTE_CALLS_FLAG = 'voiceRemoteCalls';
 
+/**
+ * Host setting: "Spoken approvals". Off unless saved true, in every build, and
+ * only counts while VOICE_DISPATCHER_FLAG is on and the provider supports it
+ * (supportsVoiceApprovals). When off, approvals wait for a tap: no consent
+ * arbiter is made for a call, the gate refuses, and the voice is told so.
+ */
+export const VOICE_SPOKEN_APPROVALS_FLAG = 'voiceSpokenApprovals';
+
 /** GPT-Live's key variable, read from the login shell's environment. Only its name lives in code. */
 export const VOICE_KEY_ENV_NAME = 'OPENAI_API_KEY';
 
@@ -401,6 +409,9 @@ export function isVoiceDisclosureBinding(value: unknown): value is VoiceDisclosu
     && typeof v.session === 'string' && DISCLOSURE_SESSION_RE.test(v.session);
 }
 
+/** The disclosure line while Spoken approvals is on. */
+export const SPOKEN_APPROVALS_ON_DISCLOSURE = 'Spoken approvals are on. Voice can allow a permission request only after reading it back to you and hearing your yes, and only for exactly what it read back. Everything else waits for you in Clubhouse.';
+
 /** Inputs needed to build deterministic provider-aware disclosure v3 bullets. */
 export interface VoiceDisclosureNoticeInput {
   provider: string;
@@ -414,6 +425,8 @@ export interface VoiceDisclosureNoticeInput {
   standbyPerMin: number | null;
   standbyAfterS: number;
   supportsVoiceApprovals?: boolean;
+  /** The host's Spoken approvals setting (VOICE_SPOKEN_APPROVALS_FLAG). Missing reads as off. */
+  spokenApprovals?: boolean;
   pairedDevicesUnavailable?: boolean;
 }
 
@@ -447,6 +460,8 @@ export function buildVoiceDisclosureBullets(input: VoiceDisclosureNoticeInput): 
   }
   if (input.supportsVoiceApprovals === false) {
     bullets.push('Voice never answers approvals or permission requests. Spoken approvals are off for this provider; approvals wait for a tap in Clubhouse.');
+  } else if (input.spokenApprovals === true) {
+    bullets.push(SPOKEN_APPROVALS_ON_DISCLOSURE);
   } else {
     bullets.push('Voice never answers approvals or permission requests. Those wait for you in Clubhouse.');
   }

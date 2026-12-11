@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { DispatcherVoiceSection, voiceUnavailable } from './DispatcherVoiceSection';
-import { GPT_LIVE_DESCRIPTOR, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
+import { GPT_LIVE_DESCRIPTOR, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, VOICE_SPOKEN_APPROVALS_FLAG, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
 import { browserSampleDeps, startVoiceSample, type VoiceSampleDeps } from './voice-sample';
 
 const SOURCE = { source: 'env' as const, name: 'OPENAI_API_KEY' };
@@ -211,6 +211,7 @@ describe('DispatcherVoiceSection', () => {
     expect(screen.queryByTestId('voice-list')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Test this voice' })).toBeNull();
     expect(screen.queryByRole('switch', { name: 'Allow calls from paired devices' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Spoken approvals' })).toBeNull();
     fireEvent.click(voice);
     await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ goobers: true, [VOICE_DISPATCHER_FLAG]: true }));
     expect(await screen.findByRole('switch', { name: 'Voice' })).toBeChecked();
@@ -239,6 +240,19 @@ describe('DispatcherVoiceSection', () => {
     await waitFor(() => expect(remote).toHaveAttribute('aria-checked', String(on)));
     fireEvent.click(remote);
     await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ ...saved, [VOICE_REMOTE_CALLS_FLAG]: !on }));
+  });
+
+  it.each([
+    ['missing (the default)', {}, false],
+    ['saved false', { [VOICE_SPOKEN_APPROVALS_FLAG]: false }, false],
+    ['saved true', { [VOICE_SPOKEN_APPROVALS_FLAG]: true }, true],
+  ])('Spoken approvals with its flag %s, off unless turned on separately, and saves the change', async (_name, saved, on) => {
+    const { saveExperimentalSettings } = flags({ ...saved });
+    render(<DispatcherVoiceSection name="Navi" />);
+    const spoken = await screen.findByRole('switch', { name: 'Spoken approvals' });
+    await waitFor(() => expect(spoken).toHaveAttribute('aria-checked', String(on)));
+    fireEvent.click(spoken);
+    await waitFor(() => expect(saveExperimentalSettings).toHaveBeenCalledWith({ ...saved, [VOICE_SPOKEN_APPROVALS_FLAG]: !on }));
   });
 
   it('a switch that fails to save says so and reads back what is saved', async () => {

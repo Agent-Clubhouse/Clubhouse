@@ -99,6 +99,7 @@ import {
   AZURE_VOICE_DISCLOSURE_VERSION,
   AZURE_VOICE_LIVE_PROVIDER_ID,
   AZURE_VOICE_LIVE_TOKEN_SCOPE,
+  SPOKEN_APPROVALS_ON_DISCLOSURE,
   VOICE_AZURE_FLAG,
   VOICE_DISCLOSURE_VERSION,
   VOICE_DISPATCHER_FLAG,
@@ -119,6 +120,7 @@ import {
   fetchAzureCliAccessToken,
 } from '../../util/azure-cli-token';
 import { _resetVoiceSettingsForTesting, readVoiceChoices } from './voice-settings';
+import { spokenApprovalsFor } from './spoken-approvals';
 import {
   _resetVoiceDisclosureForTesting,
   acceptVoiceDisclosure,
@@ -274,6 +276,15 @@ describe('1. Gating: Azure follows Voice only (off means no surface and no write
     expect(voiceSettingsState().providers.map((p) => p.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
     expect(selectedVoiceBackend().info.id).toBe('gpt-live');
     expect(voiceSettingsState().provider).toBe('gpt-live');
+  });
+
+  it('Spoken approvals never applies to Azure Voice Live, even when turned on', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, voiceSpokenApprovals: true };
+    expect(spokenApprovalsFor(azureVoiceLiveBackend.info)).toBe(false);
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const bullets = currentVoiceDisclosureContext().bullets;
+    expect(bullets).toContain('Voice never answers approvals or permission requests. Spoken approvals are off for this provider; approvals wait for a tap in Clubhouse.');
+    expect(bullets).not.toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
   });
 
   it('exposes Azure whenever voiceDispatcher is on', () => {

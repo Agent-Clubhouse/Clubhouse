@@ -30,6 +30,7 @@ import {
   forgetObservedAzureAuthStatus,
   getObservedAzureAuthStatus,
 } from './azure-voice-wiring';
+import { spokenApprovalsFor } from './spoken-approvals';
 import { readVoiceChoices, savedVoiceFor, saveVoiceChoices, type VoiceChoicesUpdate } from './voice-settings';
 import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled, wasAzureTurnedOffInPreview } from './voice-credentials';
 import {
@@ -108,6 +109,7 @@ export function disclosureContextForBackend(info: VoiceBackendInfo): VoiceDisclo
     standbyPerMin: info.standbyPerMin,
     standbyAfterS: info.standbyAfterS,
     supportsVoiceApprovals: info.supportsVoiceApprovals,
+    spokenApprovals: spokenApprovalsFor(info),
     pairedDevicesUnavailable: isAzure,
   }, override);
 }

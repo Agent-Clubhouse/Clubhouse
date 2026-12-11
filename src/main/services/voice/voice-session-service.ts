@@ -26,6 +26,7 @@ import { disclosureContextForBackend, selectedVoice, selectedVoiceBackend } from
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { ConsentArbiter } from './consent-arbiter';
+import { spokenApprovalsFor } from './spoken-approvals';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted, sameVoiceDisclosureContext, type VoiceDisclosureContext } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
@@ -251,9 +252,12 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
       assertConsentStillValid(backend, frozenContext);
     }
+    // Spoken approvals: off unless turned on separately, and only on a backend that supports them.
+    // Read once, so the call's instructions and its consent arbiter agree; the gate checks again on every answer.
+    const spokenApprovals = spokenApprovalsFor(backend.info);
     // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
     const session = await backend.create(media as VoiceMediaOffer, {
-      instructions: voiceInstructions(backend.info, port.displayName()) + background,
+      instructions: voiceInstructions(backend.info, port.displayName(), { spokenApprovals }) + background,
       idleTimeoutS: backend.info.standbyAfterS,
       voice: selectedVoice(backend.info),
     });
@@ -301,8 +305,8 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
         }
       },
     });
-    // Spoken approvals are fail-closed per backend: only enabled when supportsVoiceApprovals === true (off for Azure).
-    const consent = backend.info.supportsVoiceApprovals === true ? new ConsentArbiter(session) : undefined;
+    // Spoken approvals are fail-closed: an arbiter only when Spoken approvals is on and the backend supports them (never Azure).
+    const consent = spokenApprovals ? new ConsentArbiter(session) : undefined;
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
