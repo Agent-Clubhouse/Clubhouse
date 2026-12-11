@@ -269,6 +269,24 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(a).not.toBe(b);
   });
 
+  it('#5647: when the cut speaker no longer has a leg, the grace still passes the floor on to the picked one', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    expect(grace).toHaveLength(1);
+    // The floor still names Atlas as the speaker, but no leg holds it any more.
+    const legs = (t.call as unknown as { legs: Array<{ id: string }> }).legs;
+    legs.splice(legs.findIndex((l) => l.id === a), 1);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last().audibleId).toBe(b);
+  });
+
   it('#5647: the grace timer is cleared when the turn ends in time, when the person speaks, and when the call ends', async () => {
     const pending = (t: ReturnType<typeof setup>) => t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
     const drainedT = setup();

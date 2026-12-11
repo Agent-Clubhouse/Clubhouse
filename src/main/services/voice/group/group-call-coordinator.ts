@@ -1473,6 +1473,12 @@ export class GroupCallCoordinator {
       if (this.state !== 'active') return;
       const cut = this.floor.handOffExpired();
       const leg = cut === null ? undefined : this.legs.find((l) => l.id === cut);
+      if (cut !== null && !leg) {
+        // The floor was freed for a speaker no leg holds any more: still pass it on, so the picked one goes.
+        this.apply(this.floor.passOn());
+        this.emit();
+        return;
+      }
       if (!leg) {
         // Fired early for a newer hand-off: wait out its own grace. Never re-armed at or past a deadline.
         if ((this.floor.handOffDeadline ?? 0) > this.now()) this.syncHandOff();
