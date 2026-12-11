@@ -1404,3 +1404,75 @@ describe('one-voice delegation gating (#5252)', () => {
     expect(live.answers.at(-1)).toEqual({ delegationId: 'act_1', text: 'The build is green.', kind: 'final' });
   });
 });
+
+describe('#5640 D2 hand-off (voice-group-v1 §21): voice_offer_floor binds to the one open turn', () => {
+  async function delegated(id = 'item_1', words = 'is the build green?'): Promise<void> {
+    live.hear(words);
+    live.delegate(id);
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+  }
+
+  it('binds to the open turn mapped to a live delegation; only its real final answer carries the offer', async () => {
+    const bridge = startBridge();
+    await delegated();
+    expect(bridge.offerFloor()).toBe(true);
+    endTurn('The build is green.');
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: 'The build is green.', kind: 'final', offer: true });
+    // After the final answer: nothing left to bind.
+    expect(bridge.offerFloor()).toBe(false);
+  });
+
+  it('sends no more progress lines for the delegation once bound', async () => {
+    const bridge = startBridge();
+    await delegated();
+    expect(bridge.offerFloor()).toBe(true);
+    nowMs = PROGRESS_FIRST_MS;
+    publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
+    expect(ticks()).toEqual([]);
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+  });
+
+  it('the app\'s own final line (no answer yet) carries none', async () => {
+    const bridge = startBridge();
+    await delegated();
+    expect(bridge.offerFloor()).toBe(true);
+    timeouts()[0].fn();
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: NO_ANSWER_LINE, kind: 'final' });
+    endTurn();
+    expect(live.answers.filter((a) => a.offer)).toEqual([]);
+  });
+
+  it('an empty answer, spoken as the no-answer line, carries none', async () => {
+    const bridge = startBridge();
+    await delegated();
+    expect(bridge.offerFloor()).toBe(true);
+    endTurn();
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: NO_ANSWER_LINE, kind: 'final' });
+  });
+
+  it('refuses with no turn open, a typed turn, a system turn, or two open turns', async () => {
+    const bridge = startBridge();
+    expect(bridge.offerFloor()).toBe(false);
+    typedTurn();
+    expect(bridge.offerFloor()).toBe(false);
+    endTurn();
+    otherTurn('system');
+    expect(bridge.offerFloor()).toBe(false);
+    endTurn();
+    otherTurn('mcp');
+    expect(bridge.offerFloor()).toBe(false);
+    endTurn();
+    await delegated();
+    // A second turn opens beside the voice one (a news turn, say): which one the call is about can't be told.
+    publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'system' }, 'system-extra'));
+    expect(bridge.offerFloor()).toBe(false);
+    expect(live.answers.filter((a) => a.offer)).toEqual([]);
+  });
+
+  it('refuses once the bridge has stopped', async () => {
+    const bridge = startBridge();
+    await delegated();
+    await bridge.stop();
+    expect(bridge.offerFloor()).toBe(false);
+  });
+});

@@ -232,6 +232,12 @@ interface Delegation {
   work: string | null;
   /** Says a progress line when the wait is over, even if no new work is reported (a single long tool). */
   tick: unknown;
+  /**
+   * #5640 D2 hand-off: its Dispatcher offered the floor (voice_offer_floor).
+   * No more progress lines are said for it, and only its real final answer
+   * carries the offer to the session; the app's own lines carry none.
+   */
+  offered: boolean;
 }
 
 /**
@@ -371,6 +377,27 @@ export class VoiceDispatcherBridge {
   /** Delegations still waiting on the Dispatcher, oldest first. For tests and status. */
   get pending(): string[] { return this.queue.map((d) => d.id); }
 
+  /**
+   * #5640 D2 hand-off (voice-group-v1 §21), for voice_offer_floor: exactly one
+   * of the Dispatcher's chat turns is open, and it is the turn of one of this
+   * call's live delegations. That delegation's real final answer then carries
+   * the offer, and no more progress lines are said for it. Anything else
+   * (no turn or several open, a system or news turn, the person typing, a
+   * turn whose delegation already got its final answer) is false, alike.
+   */
+  offerFloor(): boolean {
+    if (this.stopped || this.openTurns.size !== 1) return false;
+    const [turnId] = this.openTurns;
+    const d = this.forTurn(turnId);
+    if (!d) return false;
+    d.offered = true;
+    d.work = null;
+    this.clearTimer(d.tick);
+    d.tick = null;
+    this.log(NS, 'info', 'Voice floor offer bound to a delegation', { meta: { delegationId: d.id } });
+    return true;
+  }
+
   get pendingUpdates(): number {
     if (this.stoppedPendingUpdates !== null) return this.stoppedPendingUpdates;
     return this.news.length + this.questions.length + this.unconfirmed.length + this.leftInChat + (this.newsNeedsYou ? 1 : 0) + (this.consentDelivery?.pendingCount() ?? 0);
@@ -474,7 +501,7 @@ export class VoiceDispatcherBridge {
   private start(delegationId: string, request: string): void {
     const d: Delegation = {
       id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null,
-      progress: 0, nextProgressAt: this.now() + PROGRESS_FIRST_MS, work: null, tick: null,
+      progress: 0, nextProgressAt: this.now() + PROGRESS_FIRST_MS, work: null, tick: null, offered: false,
     };
     this.queue.push(d);
     this.log(NS, 'info', 'Voice delegation started', { meta: { delegationId: d.id, requestChars: request.length } });
@@ -602,7 +629,8 @@ export class VoiceDispatcherBridge {
         if (waiting === 'dispatcher') { this.finish(d, NEEDS_YOU_LINE); return; }
         const answer = (d.answer && speakable(d.answer)) || NO_ANSWER_LINE;
         const notice = this.takeFreshWaitingNotice();
-        this.finish(d, notice ? `${answer} ${notice}` : answer);
+        // Only the Dispatcher's own answer carries an offer (§21); NO_ANSWER_LINE in its place carries none.
+        this.finish(d, notice ? `${answer} ${notice}` : answer, answer !== NO_ANSWER_LINE);
         return;
       }
       default:
@@ -622,7 +650,7 @@ export class VoiceDispatcherBridge {
    */
   private progress(turnId: string | undefined, line: string): void {
     const d = this.forTurn(turnId);
-    if (!d || d.progress >= PROGRESS_MAX) return;
+    if (!d || d.offered || d.progress >= PROGRESS_MAX) return;
     // Too soon, or the person is speaking: held for the tick, which says it once they finish.
     if (this.personSpeaking || this.now() < d.nextProgressAt) { d.work = line; return; }
     this.sayProgress(d, line);
@@ -638,6 +666,7 @@ export class VoiceDispatcherBridge {
    * NEEDS_YOU_LINE are never held.
    */
   private sayProgress(d: Delegation, line: string): void {
+    if (d.offered) return;
     const at = this.now();
     if (this.personSpeaking) {
       d.work = line;
@@ -658,7 +687,7 @@ export class VoiceDispatcherBridge {
   private scheduleTick(d: Delegation, delayMs = Math.max(0, d.nextProgressAt - this.now())): void {
     this.clearTimer(d.tick);
     d.tick = null;
-    if (this.stopped || d.turnId === null || d.progress >= PROGRESS_MAX || !this.queue.includes(d)) return;
+    if (this.stopped || d.turnId === null || d.offered || d.progress >= PROGRESS_MAX || !this.queue.includes(d)) return;
     d.tick = this.setTimer(() => this.onTick(d), delayMs);
   }
 
@@ -901,21 +930,23 @@ export class VoiceDispatcherBridge {
    * NEEDS_YOU_LINE), and GPT-Live times its own speech of what is appended
    * with session.commentary.append, so it isn't spoken over them by us.
    */
-  private finish(d: Delegation, line: string): void {
+  private finish(d: Delegation, line: string, ownAnswer = false): void {
     const index = this.queue.indexOf(d);
     if (index < 0) return;
     this.queue.splice(index, 1);
     this.clearTimer(d.timer);
     this.clearTimer(d.tick);
     const said = this.withNews(line);
-    if (this.speak(d, said, 'final')) {
+    // #5640 D2 hand-off: only the delegation's real final answer carries its offer. Any app line lets it lapse.
+    if (this.speak(d, said, 'final', d.offered && ownAnswer)) {
       this.log(NS, 'info', 'Voice answer returned', { meta: { delegationId: d.id, chars: said.length } });
     }
   }
 
-  private speak(d: Delegation, line: string, kind: VoiceAnswerKind): boolean {
+  private speak(d: Delegation, line: string, kind: VoiceAnswerKind, offer = false): boolean {
     try {
-      this.session.answer(d.id, line, kind);
+      if (offer) this.session.answer(d.id, line, kind, { offer: true });
+      else this.session.answer(d.id, line, kind);
       this.spokeSinceSpeech = true;
       this.consent?.sent?.(line);
       return true;
