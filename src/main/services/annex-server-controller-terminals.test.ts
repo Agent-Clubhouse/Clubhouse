@@ -9,6 +9,14 @@ import Bonjour from 'bonjour-service';
 const { mockBroadcastToAllWindows } = vi.hoisted(() => ({ mockBroadcastToAllWindows: vi.fn() }));
 
 // Mocks that differ between the Annex sibling suites; the rest are in annex-server-mocks.
+// The server writes through `import * as fs`, which a spy on this file's default import never reaches:
+// these shared mocks are what both see. They call the real functions unless a test says otherwise.
+vi.mock('fs', async (original) => {
+  const actual = await original<typeof import('fs')>();
+  const writeFileSync = vi.fn(actual.writeFileSync);
+  const unlinkSync = vi.fn(actual.unlinkSync);
+  return { ...actual, writeFileSync, unlinkSync, default: { ...actual, writeFileSync, unlinkSync } };
+});
 vi.mock('./experimental-settings', () => {
   const getSettings = vi.fn((): Record<string, boolean> => ({}));
   const savedSettingsUnreadable = vi.fn(() => false);
@@ -618,7 +626,7 @@ describe('annex-server', () => {
         const b = await connect();
         await spawn(a, { sessionId: 's1', projectId: 'p' });
         vi.mocked(ptyManagerModule.write).mockClear();
-        const writeFile = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+        const writeFile = vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
         try {
           b.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
           expect(ptyManagerModule.write).not.toHaveBeenCalled();
@@ -870,7 +878,7 @@ describe('annex-server', () => {
         await startAndPair();
         const ws = await connect();
         await spawn(ws, { sessionId: 's1', projectId: 'p' });
-        const writeFile = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+        const writeFile = vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
         try {
           fail();
           ws.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
@@ -883,8 +891,8 @@ describe('annex-server', () => {
         await startAndPair();
         const ws = await connect();
         await spawn(ws, { sessionId: 's1', projectId: 'p' });
-        const writeFile = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
-        const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => undefined);
+        const writeFile = vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
+        const unlink = vi.mocked(fs.unlinkSync).mockImplementation(() => undefined);
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
           vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new Error('write failed'); });
