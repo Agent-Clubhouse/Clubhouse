@@ -59,6 +59,7 @@ type ReasoningEffort = NonNullable<NonNullable<Parameters<CopilotSession['setMod
 type SlashCommandInfo = Awaited<ReturnType<CopilotSession['rpc']['commands']['list']>>['commands'][number];
 type UserInputHandler = NonNullable<NonNullable<SessionOptionsBase['interaction']>['onUserInputRequest']>;
 type UserInputRequest = Parameters<UserInputHandler>[0];
+type SandboxState = Extract<SessionEvent, { type: 'session.sandbox_state_changed' }>['data'];
 type UserInputResponse = Awaited<ReturnType<UserInputHandler>>;
 
 type Log = (level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
@@ -352,6 +353,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   private level: PermissionLevel;
   /** What approving a plan returns to. */
   private actingLevel: PermissionLevel = 'ask';
+  private sandbox?: { incarnation: number; revision: number; seen: string };
   private model: string | undefined;
   private provider: CopilotEnvProvider | undefined;
   private readonly providerModels = new Set<string>();
@@ -1172,6 +1174,26 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     this.queue.finish();
   }
 
+  /**
+   * The sandbox the provider says is in force. It names no permission level, so
+   * the level stays: this only says what was reported (#3885).
+   */
+  private noteSandboxState({ incarnation, revision, config, autoApproveBypass }: SandboxState): void {
+    const last = this.sandbox;
+    // A late or repeated report changes nothing.
+    if (last && (incarnation < last.incarnation || (incarnation === last.incarnation && revision <= last.revision))) return;
+    const seen = JSON.stringify([config, autoApproveBypass]);
+    this.sandbox = { incarnation, revision, seen };
+    const shape = (config && typeof config === 'object' && !Array.isArray(config) ? config : {}) as { enabled?: unknown };
+    // Key names only: the policy's values stay out of the log.
+    this.log('info', 'Copilot sandbox state changed', { keys: Object.keys(shape).sort(), incarnation, revision });
+    if (seen === last?.seen) return;
+    const message = shape.enabled === true ? 'Copilot reports its sandbox is on, which can limit what this level allows.'
+      : shape.enabled === false ? 'Copilot reports its sandbox is off.'
+        : 'Copilot reports its sandbox settings changed.';
+    this.push({ type: 'notice', data: { level: 'info', code: 'sandbox_state', message } });
+  }
+
   private onEvent(event: SessionEvent): void {
     // A subagent's own session events (agentId set) don't speak for the session:
     // its idle isn't the turn's, and its model isn't the one the user chose.
@@ -1288,6 +1310,9 @@ export class CopilotSdkChatSession implements ChatDriverSession {
         return;
       case 'session.title_changed':
         this.push({ type: 'session_info', data: { title: event.data.title } });
+        return;
+      case 'session.sandbox_state_changed':
+        if (!fromSubagent) this.noteSandboxState(event.data);
         return;
       case 'session.model_change': {
         if (fromSubagent) return;

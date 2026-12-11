@@ -217,8 +217,8 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
     await this.requireQuery().interrupt();
   }
 
-  async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {
-    await this.requireQuery().setPermissionMode(mode);
+  async setPermissionMode(mode: ClaudePermissionMode): Promise<string | void> {
+    return (await this.requireQuery().setPermissionMode(mode))?.mode;
   }
 
   async setModel(model?: string): Promise<void> {

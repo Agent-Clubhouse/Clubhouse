@@ -907,3 +907,34 @@ describe('Copilot pre-write NonAdmission contract (#5187)', () => {
     await session.close();
   });
 });
+
+describe('Copilot sandbox state reports (#3885)', () => {
+  const state = (revision: number, enabled: boolean, extra: Record<string, unknown> = {}) => ({
+    type: 'session.sandbox_state_changed',
+    data: { incarnation: 1, revision, config: { enabled }, configSource: 'managed', autoApproveBypass: false, disabledForSession: false, sessionOverride: null },
+    ...extra,
+  });
+
+  it('says what the provider reports, skips stale and subagent reports, and leaves the level alone', async () => {
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'full_access' });
+    const drafts: Array<{ type: string; data: any }> = [];
+    const done = (async () => { for await (const d of session.events) drafts.push(d as never); })();
+    const emit = (event: unknown) => (fake.configs[0] as any).events.onEvent(event);
+
+    emit(state(2, true));
+    emit(state(1, false)); // older than the last one
+    emit(state(2, false)); // a repeat of its revision
+    emit(state(3, true)); // newer, nothing different to say
+    emit(state(4, false, { agentId: 'subagent-1' }));
+    emit(state(5, false));
+    await session.close();
+    await done;
+
+    expect(drafts.filter((d) => d.type === 'notice' && d.data.code === 'sandbox_state').map((d) => d.data.message)).toEqual([
+      'Copilot reports its sandbox is on, which can limit what this level allows.',
+      'Copilot reports its sandbox is off.',
+    ]);
+    expect(drafts.filter((d) => d.type === 'mode_changed')).toEqual([]);
+    expect(drafts.filter((d) => d.type === 'protocol_unknown')).toEqual([]);
+  });
+});
