@@ -741,6 +741,73 @@ describe('agent-system', () => {
       } finally { offBad(); off(); }
     });
 
+    describe('one start per agent (#3879)', () => {
+      const wake = (extra: Partial<Parameters<typeof spawnAgent>[0]> = {}) =>
+        spawnAgent({ agentId: 'agent-1', projectPath: '/my/project', cwd: '/my/project', kind: 'durable', ...extra });
+      const holdProcessCreate = () => {
+        let entered!: () => void; let release!: () => void;
+        const atCreate = new Promise<void>((resolve) => { entered = resolve; });
+        const hold = new Promise<void>((resolve) => { release = resolve; });
+        mockPtySpawn.mockImplementationOnce(async () => { entered(); await hold; mockPtyIsRunning.mockReturnValue(true); });
+        return { atCreate, release };
+      };
+
+      it('a second wake while the first is starting shares it: one terminal, both resolve', async () => {
+        const { atCreate, release } = holdProcessCreate();
+        const first = wake();
+        await atCreate;
+        const second = wake();
+        release();
+        await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
+        expect(mockPtySpawn).toHaveBeenCalledOnce();
+      });
+
+      it.each(['darwin', 'win32'])('two wakes in the same tick share one start (%s)', async (hostPlatform) => {
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', { ...platform, value: hostPlatform });
+        try {
+          mockPtySpawn.mockImplementationOnce(async () => { mockPtyIsRunning.mockReturnValue(true); });
+          await expect(Promise.all([wake(), wake()])).resolves.toEqual([undefined, undefined]);
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        } finally { Object.defineProperty(process, 'platform', platform); }
+      });
+
+      it('a failed start fails every wake that shared it, and the next wake starts afresh', async () => {
+        mockPtySpawn.mockImplementationOnce(async () => { throw new Error('pty failed'); });
+        const [first, second] = [wake(), wake()];
+        await expect(first).rejects.toThrow('pty failed');
+        await expect(second).rejects.toThrow('pty failed');
+        expect(mockPtySpawn).toHaveBeenCalledOnce();
+        mockPtySpawn.mockImplementationOnce(async () => { mockPtyIsRunning.mockReturnValue(true); });
+        await expect(wake()).resolves.toBeUndefined();
+        expect(mockPtySpawn).toHaveBeenCalledTimes(2);
+      });
+
+      it('a start with its own mission or checks is refused while one runs, and the running one carries on', async () => {
+        const { atCreate, release } = holdProcessCreate();
+        const first = wake();
+        await atCreate;
+        const onOutcome = vi.fn();
+        await expect(wake({ mission: 'Do the thing' })).rejects.toThrow('already starting');
+        await expect(wake({ onOutcome })).rejects.toThrow('already starting');
+        release();
+        await expect(first).resolves.toBeUndefined();
+        expect(mockPtySpawn).toHaveBeenCalledOnce();
+        expect(onOutcome).not.toHaveBeenCalled();
+      });
+
+      it('another agent starts alongside', async () => {
+        const { atCreate, release } = holdProcessCreate();
+        const first = wake();
+        await atCreate;
+        mockPtySpawn.mockImplementationOnce(async () => undefined);
+        const other = spawnAgent({ agentId: 'agent-2', projectPath: '/my/project', cwd: '/my/project', kind: 'durable' });
+        release();
+        await Promise.all([first, other]);
+        expect(mockPtySpawn).toHaveBeenCalledTimes(2);
+      });
+    });
+
     it('refuses to launch while the app shuts down (#2053)', async () => {
       const { closeLaunches, reopenLaunches, LaunchesClosedError } = await import('./launch-gate');
       closeLaunches('quitting');
