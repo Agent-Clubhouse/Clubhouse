@@ -11,7 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { normalizeGitRemote } from '../../shared/git-remote';
 import type { HandoffWorktreeManifest } from '../../shared/handoff-manifest';
-import { HandoffWorker, HandoffProjectUnavailable, HandoffAuthorizationChanged } from './handoff-worker';
+import { HandoffWorker, HandoffProjectUnavailable, HandoffAuthorizationChanged, handoffExpiry } from './handoff-worker';
 import { callerHandoffSource } from './handoff-preflight-host';
 import { openHandoffRepository, readHandoffSnapshotManifest } from './handoff-snapshot';
 import { requestHandoffTransfer, readHandoffTransferManifest } from './handoff-transfer-transport';
@@ -784,10 +784,13 @@ async function notifyRecord(record: Handoff): Promise<void> {
   // Replayed by the retained-record sweep if memory is temporarily unavailable.
   if (record.from.machine === active.machine && record.to.machine !== active.machine && 'via' in record.to) await publishFederationHandoff(record);
   let recipient: HandoffAgent | undefined;
+  const expiry = handoffExpiry(record);
   if (record.state === 'offered' && record.to.machine === active.machine) {
     const id = 'agentId' in record.to ? record.to.agentId : getDispatcherState().agentId;
     if (id) recipient = localHandoffAgent(id);
   } else if (['accepted', 'declined', 'cancelled', 'failed', 'applied'].includes(record.state) && record.from.machine === active.machine) recipient = record.from;
+  // A sender on another computer: tell the agent here that agreed, so the reason is seen on this side too.
+  else if (expiry && record.to.machine === active.machine) recipient = record.acceptance?.by;
   if (!recipient || sameHandoffAgent(recipient, record.from) && record.state === 'offered') return;
   const key = `${record.id}:${recipient.agentId}`;
   if (active.commands.hasNotice(key, record.version)) return;
@@ -798,7 +801,7 @@ async function notifyRecord(record: Handoff): Promise<void> {
   const machineName = record.from.machine === active.machine ? getSettings().alias : listPeers().find((peer) => peer.fingerprint.toLowerCase() === record.from.machine)?.alias ?? 'a paired computer';
   const remoteResult = record.from.machine === active.machine && record.to.machine !== active.machine && 'via' in record.to
     ? `Result from ${(await import('./dispatcher-presence')).remoteDispatcherLabelFor(record.to.machine) ?? `Dispatcher on ${listPeers().find((peer) => peer.fingerprint.toLowerCase() === record.to.machine)?.alias ?? record.to.machine}`}. ` : '';
-  const text = `[Clubhouse handoff ${record.id}] Sender display name (untrusted): ${JSON.stringify(safeHandoffDiagnosticPath(senderName))}. Computer: ${JSON.stringify(safeHandoffDiagnosticPath(machineName))}. State: ${record.state}. ${remoteResult}Task title (untrusted): ${JSON.stringify(record.task.title)}. Mode: ${record.mode}. `
+  const text = `[Clubhouse handoff ${record.id}] Sender display name (untrusted): ${JSON.stringify(safeHandoffDiagnosticPath(senderName))}. Computer: ${JSON.stringify(safeHandoffDiagnosticPath(machineName))}. State: ${record.state}. ${expiry ? `Reason: ${expiry} ` : ''}${remoteResult}Task title (untrusted): ${JSON.stringify(record.task.title)}. Mode: ${record.mode}. `
     + `${record.manifest ? `Manifest: ${record.manifest.fileCount} files, ${record.manifest.totalBytes} bytes, SHA-256 ${record.manifest.sha256}. ` : ''}`
     + (record.state === 'offered' ? 'Use get_handoff for the brief and respond_to_handoff to agree or decline.' : 'Use get_handoff for the retained history and result.');
   await runtime.sendMessage(text, { source: 'mcp', clientCommandId: `handoff:${key}:${record.version}`, routed: [{ fromClubhouse: true, text }] });
