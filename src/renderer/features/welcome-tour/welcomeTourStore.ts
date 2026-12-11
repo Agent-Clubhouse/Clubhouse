@@ -161,6 +161,8 @@ async function readLastSeenVersion(): Promise<string | null | undefined> {
 export async function startWelcomeTourIfDue(): Promise<boolean> {
   try {
     if (!isNewChromeEnabled()) return false;
+    // With no project list this person can't be told from a new one (#4474).
+    if (useProjectStore.getState().projectsError) return false;
     const [{ state, earlierRun }, lastSeenVersion, currentVersion] = await Promise.all([
       readSaved(),
       readLastSeenVersion(),

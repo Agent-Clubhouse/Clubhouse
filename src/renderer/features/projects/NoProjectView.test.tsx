@@ -6,7 +6,7 @@ import { NoProjectView } from './NoProjectView';
 
 describe('NoProjectView', () => {
   beforeEach(() => {
-    useProjectStore.setState({ projects: [], activeProjectId: null, projectsLoaded: true });
+    useProjectStore.setState({ projects: [], activeProjectId: null, projectsLoaded: true, projectsError: null });
     useChromeStore.setState({ lastProjectId: null });
   });
 
@@ -23,6 +23,16 @@ describe('NoProjectView', () => {
     useProjectStore.setState({ projectsLoaded: false });
     render(<NoProjectView />);
     expect(screen.queryByText('No projects yet')).toBeNull();
+  });
+
+  it('offers to try again, not Add Project, when the list could not be read (#4474)', () => {
+    const loadProjects = vi.fn(async () => {});
+    useProjectStore.setState({ projectsError: 'EACCES', loadProjects });
+    render(<NoProjectView />);
+    expect(screen.queryByText('No projects yet')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('still on disk');
+    fireEvent.click(screen.getByText('Try again'));
+    expect(loadProjects).toHaveBeenCalledOnce();
   });
 
   it('reopens the most recently active project, since there is no Home', () => {

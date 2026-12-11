@@ -145,8 +145,8 @@ describe('ClaudeStreamTransport process lifecycle', () => {
     child.line({ type: 'control_cancel_request', request_id: 'perm-1' });
     await tick();
     expect(events.map((e) => e.kind)).toEqual(['initialized', 'permission_request', 'permission_cancelled']);
-    // A late answer from the user is ignored too.
-    transport.respondToPermission('perm-1', { behavior: 'allow' });
+    // A late answer from the user is ignored too, and reported as not delivered (#4413).
+    expect(transport.respondToPermission('perm-1', { behavior: 'allow' })).toBe(false);
     await tick();
     expect(child.written.filter((m) => m.type === 'control_response')).toEqual([]);
   });

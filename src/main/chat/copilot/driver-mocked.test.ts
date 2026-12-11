@@ -454,6 +454,61 @@ describe('Copilot question/reasoning boundary investigation (#4251)', () => {
   });
 });
 
+describe('Copilot open tool calls (#4486)', () => {
+  async function open() {
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: path.resolve('synthetic'), binaryPath: 'fake', level: 'ask' });
+    const events: ChatEventDraft[] = [];
+    const reading = (async () => { for await (const event of session.events) events.push(event); })();
+    const config = fake.configs[0];
+    const emit = (type: string, data: Record<string, unknown> = {}, agentId?: string) => config.events.onEvent({ type, data, ...(agentId && { agentId }) });
+    const kept = session as unknown as Record<'tools' | 'agents', Map<string, unknown>>;
+    return { session, events, reading, config, emit, kept };
+  }
+
+  it('does not bind a question to a call left open by an interrupted turn', async () => {
+    const { session, events, reading, config, emit, kept } = await open();
+    try {
+      await session.send([{ type: 'text', text: 'first' }], 'prompt');
+      emit('tool.execution_start', { toolCallId: 'stale', toolName: 'ask_user', arguments: {} });
+      emit('abort');
+      emit('session.idle', { aborted: true });
+      expect(kept.tools.size).toBe(0);
+      await session.send([{ type: 'text', text: 'second' }], 'prompt');
+      void config.interaction.onUserInputRequest({ question: 'Which?', allowFreeform: true });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'question')).toBe(true));
+      const question = events.find((event) => event.type === 'question');
+      expect(question?.type === 'question' && question.data.toolCallId).toBeUndefined();
+    } finally { await session.close(); await reading; }
+  });
+
+  it('still reports a subagent call that finishes after the run went idle', async () => {
+    const { session, events, reading, emit, kept } = await open();
+    try {
+      await session.send([{ type: 'text', text: 'go' }], 'prompt');
+      emit('subagent.started', { toolCallId: 'task', agentName: 'helper' }, 'agent-1');
+      emit('tool.execution_start', { toolCallId: 'main', toolName: 'view', arguments: {} });
+      emit('tool.execution_start', { toolCallId: 'sub', toolName: 'view', arguments: {} }, 'agent-1');
+      emit('session.idle');
+      expect([...kept.tools.keys()]).toEqual(['sub']);
+      emit('tool.execution_complete', { toolCallId: 'sub', success: true, result: { content: 'ok' } }, 'agent-1');
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'tool_call_update' && event.data.toolCallId === 'sub')).toBe(true));
+      expect(kept.tools.size).toBe(0);
+    } finally { await session.close(); await reading; }
+  });
+
+  it('remembers only recent subagents', async () => {
+    const { session, events, reading, emit, kept } = await open();
+    try {
+      await session.send([{ type: 'text', text: 'go' }], 'prompt');
+      for (let i = 0; i < 1000; i++) emit('subagent.started', { toolCallId: `task-${i}`, agentName: 'helper' }, `agent-${i}`);
+      expect(kept.agents.size).toBeLessThanOrEqual(256);
+      emit('assistant.message', { messageId: 'late', content: 'done' }, 'agent-999');
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'agent_message')).toBe(true));
+      expect(events.find((event) => event.type === 'agent_message')).toMatchObject({ data: { subagentId: 'task-999' } });
+    } finally { await session.close(); await reading; }
+  });
+});
+
 describe('Copilot replacement creation authority', () => {
   const opts = { agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask' as const };
   it('preserves a rejected guard and cleans up without creating', async () => {
