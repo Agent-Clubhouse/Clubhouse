@@ -171,6 +171,8 @@ export interface GroupCallDeps {
   refresh?: (hostId: string) => Promise<void>;
   /** Override the quiet end (VOICE_STANDBY_END_MINUTES) (tests). */
   quietEndMs?: number;
+  /** #5654: how long after the person's goodbye the call waits for a closing reply. Tests only; GROUP_GOODBYE_CAP_MS otherwise. */
+  goodbyeCapMs?: number;
   /**
    * This computer's Dispatcher is on and running. When it is not, a call
    * with this computer's leg in it ends (the leg has no Dispatcher behind it,
@@ -1692,7 +1694,7 @@ export class GroupCallCoordinator {
       if (this.state !== 'active') return;
       this.log(NS, 'info', 'group call: ended by the person\'s goodbye', { meta: { after: 'cap' } });
       void this.endAll('stopped');
-    }, GROUP_GOODBYE_CAP_MS);
+    }, this.deps.goodbyeCapMs ?? GROUP_GOODBYE_CAP_MS);
   }
 
   private clearGoodbye(): void {
