@@ -121,6 +121,11 @@ function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', observ
   announceEndedPairings(ended);
 }
 
+/** For the explicit Reset, before it changes anything. Throws if a recovery copy can't be saved. */
+export function keepUnreadablePairingCopies(): void {
+  annexPeerStore().keepUnreadableCopies();
+}
+
 /** Only the existing, locally confirmed Reset Annex action may replace unreadable trust. */
 export function resetPeerStore(): void {
   // A reset ends every pairing, not the certificate history: what can be read is recorded first.

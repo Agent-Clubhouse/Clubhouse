@@ -230,7 +230,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/AboutSettingsView.tsx","sha256":"4b2e53b43dbb2fa5acd8e98d33e9f1e06cb6f541642628d950d6e894ed531d47"},
     {"file":"src/renderer/features/settings/AnnexDeviceList.tsx","sha256":"4475e9880eccabf8dbff123b4e4cb0f39abd17dce1641572f03cb898bd4673e7"},
     {"file":"src/renderer/features/settings/AnnexIdentitySection.tsx","sha256":"3db1daf2587bd9d164524d180d83a19245d5af24565a3c9c1d730108da09b097"},
-    {"file":"src/renderer/features/settings/AnnexNetworkSettingsView.tsx","sha256":"d2b2cee3aeb12dea01e956037e64893f31682bd944ba65b01a3d3bd9abda2977"},
+    {"file":"src/renderer/features/settings/AnnexNetworkSettingsView.tsx","sha256":"678c8334b4d230755baf2b6bfbed981804e4cc3747c28a67fc9d37e92fd10cf5"},
     {"file":"src/renderer/features/settings/AnnexPairingQr.tsx","sha256":"739c21b6e9b8bc21bc58a3c9f8562da7adafafe03000446d73fe18be5ab25cfa"},
     {"file":"src/renderer/features/settings/AnnexPeerStatusReport.tsx","sha256":"2abc6f53868f98f102163ec7c3018ad87e76942e46692b24d0e79a2bdd365ebf"},
     {"file":"src/renderer/features/settings/AnnexStatusSection.tsx","sha256":"5c7483c3b6e0b9b10fe77041bc8f606fca2757f2ec90af35db313fa0d8e4e31f"},
