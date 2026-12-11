@@ -110,8 +110,9 @@ export interface GroupUpgradable {
   /** Its words so far, redacted, for the catch-up. */
   turns: () => VoiceTranscriptTurn[];
   /**
-   * Seconds left before the 1:1 call's own time limit ends it (a phone call's
-   * 30 minutes from its first start, voice-broker-v1), or null/absent for none.
+   * Seconds left before the 1:1 call's own time limit ends it, or null/absent
+   * for none. No source sets one today (a phone call has no time limit,
+   * voice-broker-v1 Delta 1).
    * The group call it becomes ends then too, and its confirmation says so.
    */
   remainingS?: () => number | null;
@@ -898,7 +899,7 @@ export class GroupCallCoordinator {
     return this.ending;
   }
 
-  /** Only a call with a limit (a phone's 1:1 lifetime) gets a timer; otherwise none (#5649). */
+  /** Only a call with a limit (a source reporting `remainingS`; none does today) gets a timer; otherwise none (#5649). */
   private armCap(): void {
     this.capTimer = this.capS === null ? undefined : (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
   }

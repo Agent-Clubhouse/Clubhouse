@@ -640,6 +640,21 @@ describe('review of #5405, item 1: the call ends after a quiet period (contract 
     expect(quiet()).toHaveLength(1);
   });
 
+  it('ends as idle in a noisy room: speech starts and blank words on every leg never reset it', async () => {
+    const { t, one, quiet } = await inCall();
+    const first = quiet()[0];
+    for (let i = 0; i < 5; i++) {
+      one.emit({ type: 'speech_started' });
+      one.emit({ type: 'transcript', speaker: 'person', delta: ' ' });
+      t.remote.send('laptop-fp', { type: 'voice.transcript', sessionId: 'vb_1', speaker: 'person', delta: '' });
+    }
+    expect(quiet()).toEqual([first]);
+    t.fire(QUIET);
+    await flush();
+    expect(t.last()).toMatchObject({ state: 'ended', endReason: 'idle' });
+    expect(one.isClosed).toBe(true);
+  });
+
   it('stops with the call', async () => {
     const { t, quiet } = await inCall();
     await t.call.endAll();

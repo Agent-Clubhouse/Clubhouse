@@ -15,7 +15,7 @@ vi.mock('./voice/disclosure', () => ({ isVoiceDisclosureAccepted: () => true }))
 import type { ChatEvent } from '../../shared/chat';
 import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import {
-  VOICE_BROKER_END_REASONS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_REFUSAL_TEXT, VOICE_BROKER_SESSION_ID,
+  VOICE_BROKER_END_REASONS, VOICE_BROKER_NO_LIFETIME_S, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_REFUSAL_TEXT, VOICE_BROKER_SESSION_ID,
   VOICE_BROKER_GROUP_DELEGATION_WAIT_MS, VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX,
   type VoiceBrokerEvent,
 } from '../../shared/voice-broker';
@@ -172,8 +172,9 @@ function setup(over: Partial<AnnexVoiceBrokerDeps> = {}, realBridge = false): En
     newSessionId: () => `vb_${(++ids).toString(16).padStart(32, '0')}`,
     callLog: callLog.log,
     ...over,
-    // The silence timeout is off unless a test sets it, so time can pass in the other tests without pings.
-    limits: { silenceMs: Number.MAX_SAFE_INTEGER, ...over.limits },
+    // The silence timeout and the quiet end are off unless a test sets them, so time can pass in the other
+    // tests without pings or words.
+    limits: { silenceMs: Number.MAX_SAFE_INTEGER, quietEndMs: Number.MAX_SAFE_INTEGER, ...over.limits },
   });
   return { broker, sessions, events, create, flags, auth, port, busy, bridges, callLog, reservation };
 }
@@ -238,12 +239,12 @@ describe('the opening greeting on a phone call', () => {
 });
 
 describe('happy path and events', () => {
-  it('starts with only the offer, answers the SDP answer, a broker id and the lifetime cap', async () => {
+  it('starts with only the offer, answers the SDP answer, a broker id and a far expiresAt (no time limit)', async () => {
     const env = setup();
     const body = await okStart(env);
     expect(body.sessionId).toMatch(VOICE_BROKER_SESSION_ID);
     expect(body.answerSdp).toBe('v=0\r\nanswer-1');
-    expect(body.expiresAt).toBe(new Date(START_MS + VOICE_BROKER_LIMITS.lifetimeMs).toISOString());
+    expect(body.expiresAt).toBe(new Date(START_MS + VOICE_BROKER_NO_LIFETIME_S * 1000).toISOString());
     expect(Object.keys(body).sort()).toEqual(['answerSdp', 'expiresAt', 'sessionId']);
     // The backend gets the offer alone, and the same instructions desktop voice uses.
     expect(env.create).toHaveBeenCalledTimes(1);
@@ -559,17 +560,20 @@ describe('rate limits', () => {
   });
 });
 
-describe('lifetime cap', () => {
-  it('ends the call at the cap with lifetime_cap and closes the backend', async () => {
-    const env = setup();
-    const { sessionId } = await okStart(env);
-    await advance(VOICE_BROKER_LIMITS.lifetimeMs - 1_000);
-    expect(ended(env)).toEqual([]);
-    await advance(1_000);
-    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
-    expect(env.sessions[0].closeCalls).toBe(1);
-    expect(env.bridges[0].stopped).toBe(true);
-    expect(env.busy.check?.()).toBe(false);
+describe('no time limit, and a quiet call ends', () => {
+  const QUIET = 5 * 60_000;
+  const quietEnv = (info: Partial<typeof FAKE_VOICE_INFO> = {}) => {
+    const sessions: FakeVoiceSession[] = [];
+    const backend = fakeVoiceBackend(async () => {
+      const s = new FakeVoiceSession(`quiet_${sessions.length + 1}`, 'v=0\r\nquiet');
+      sessions.push(s);
+      return s;
+    });
+    return { env: setup({ backend: { ...backend, info: { ...FAKE_VOICE_INFO, ...info } }, limits: { quietEndMs: QUIET } }), sessions };
+  };
+
+  it('ends a 1:1 call after 5 minutes with no real activity by default', () => {
+    expect(VOICE_BROKER_LIMITS.quietEndMs).toBe(5 * 60_000);
   });
 
   it('ends a call left in standby too long with lifetime_cap', async () => {
@@ -578,6 +582,91 @@ describe('lifetime cap', () => {
     env.sessions[0].mode('standby');
     await advance(5 * 60_000 + 1_000);
     expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+  });
+
+  describe.each([
+    ['a backend with standby (GPT-Live)', {}],
+    ['a backend with no standby', { standbyAfterS: 0 }],
+  ])('on %s', (_label, info) => {
+    it('lets a talking call go on for hours, past the old 30 minutes', async () => {
+      const { env, sessions } = quietEnv(info);
+      const { sessionId } = await okStart(env);
+      for (let i = 0; i < 45; i++) {
+        await advance(4 * 60_000);
+        sessions[0].hear(`still here ${i}`);
+      }
+      expect(ended(env)).toEqual([]);
+      expect(env.busy.check?.()).toBe(true);
+      await advance(QUIET + 1_000);
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+    });
+
+    it('ends after 5 minutes of noise only: speech starts with no words never reset it', async () => {
+      const { env, sessions } = quietEnv(info);
+      const { sessionId } = await okStart(env);
+      for (let i = 0; i < 4; i++) {
+        await advance(60_000);
+        sessions[0].speechStarted();
+        sessions[0].hear('  ');
+        sessions[0].emit({ type: 'usage', seconds: 60 });
+        sessions[0].mode('active');
+      }
+      await advance(QUIET - 4 * 60_000 - 1_000);
+      expect(ended(env)).toEqual([]);
+      await advance(2_000);
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+    });
+
+    it('counts the 5 minutes from the person\'s last words', async () => {
+      const { env, sessions } = quietEnv(info);
+      const { sessionId } = await okStart(env);
+      await advance(4 * 60_000);
+      sessions[0].speechStarted();
+      sessions[0].hear('what is running?');
+      await advance(QUIET - 1_000);
+      expect(ended(env)).toEqual([]);
+      await advance(2_000);
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+    });
+
+    it('counts a delegation, and the Dispatcher\'s answer to it', async () => {
+      const { env, sessions } = quietEnv(info);
+      await okStart(env);
+      await advance(4 * 60_000);
+      sessions[0].delegate('d1');
+      await advance(4 * 60_000);
+      sessions[0].say('The build finished.');
+      await advance(4 * 60_000);
+      expect(ended(env)).toEqual([]);
+    });
+
+    it('counts the Dispatcher\'s reply to the person\'s words, until the next speech start', async () => {
+      const { env, sessions } = quietEnv(info);
+      const { sessionId } = await okStart(env);
+      sessions[0].hear('read me the summary');
+      await advance(4 * 60_000);
+      sessions[0].say('Here it is.');
+      await advance(4 * 60_000);
+      expect(ended(env)).toEqual([]);
+      // Noise starts an utterance with no words: the reply is over, so more words from the voice don't count.
+      sessions[0].speechStarted();
+      for (let i = 0; i < 2; i++) {
+        await advance(30_000);
+        sessions[0].say('More news.');
+      }
+      await advance(60_000);
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+    });
+
+    it('does not count the Dispatcher\'s unprompted words', async () => {
+      const { env, sessions } = quietEnv(info);
+      const { sessionId } = await okStart(env);
+      for (let i = 0; i < 6; i++) {
+        await advance(60_000);
+        sessions[0].say('An agent finished.');
+      }
+      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
+    });
   });
 });
 
@@ -712,13 +801,13 @@ describe('resume after a network switch', () => {
     expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId: first.sessionId, reason: 'replaced' }]);
     expect(env.sessions[0].closeCalls).toBe(1);
     expect(env.broker.liveSessionIds()).toEqual([second.sessionId]);
-    // A resume inherits the chain's cap; it never extends it.
-    expect(second.expiresAt).toBe(first.expiresAt);
+    // No chain cap: each start reads the same far horizon from its own start.
+    expect(Date.parse(second.expiresAt) - Date.parse(first.expiresAt)).toBe(5 * 60_000);
     // Both calls were bridged to the one Dispatcher port: its chat (and its context) is the same.
     expect(env.port.port.onAsksChanged).toHaveBeenCalledTimes(2);
-    // And the cap still ends the chain on time.
-    await advance(VOICE_BROKER_LIMITS.lifetimeMs - 5 * 60_000);
-    expect(ended(env).at(-1)).toEqual({ type: 'voice.ended', sessionId: second.sessionId, reason: 'lifetime_cap' });
+    // And nothing ends the resumed call on a clock.
+    await advance(60 * 60_000);
+    expect(ended(env).at(-1)).toEqual({ type: 'voice.ended', sessionId: first.sessionId, reason: 'replaced' });
   });
 
   it('is not charged to the start limit, and has its own', async () => {
@@ -819,19 +908,18 @@ describe('resume after a network switch', () => {
     });
   });
 
-  it('says expired, for logs, when the chain has reached its lifetime cap', async () => {
+  it('resumes a live call however long it has run: no chain cap', async () => {
     const env = setup({ limits: { startsPerMinute: 10 } });
     const { sessionId } = await okStart(env);
-    await advance(VOICE_BROKER_LIMITS.lifetimeMs);
-    expect((await env.broker.start(PHONE, startBody({ resumeOf: sessionId }))).body).toEqual({
-      code: 'session_gone', message: VOICE_BROKER_REFUSAL_TEXT.session_gone, reason: 'expired',
-    });
+    await advance(2 * 60 * 60_000);
+    const resumed = await okStart(env, PHONE, { resumeOf: sessionId });
+    expect(resumed.sessionId).not.toBe(sessionId);
   });
 
   it.each([
     ['hung up', async (env: Env, id: string) => { await env.broker.hangUp(PHONE, { sessionId: id }); }],
     ['revoked', async (env: Env) => { env.flags.key = false; await env.broker.recheck(); env.flags.key = true; }],
-    ['capped', async (_env: Env) => { await advance(VOICE_BROKER_LIMITS.lifetimeMs); }],
+    ['ended quiet', async (env: Env) => { env.sessions[0].mode('standby'); await advance(5 * 60_000 + 1_000); }],
   ])('does not resume a call that was %s', async (_label, finish) => {
     const env = setup({ limits: { startsPerMinute: 10 } });
     const { sessionId } = await okStart(env);
@@ -943,7 +1031,7 @@ describe('the call log: one writer, one cleanup per ending', () => {
 
   it.each([
     ['hang-up', async (env: Env, id: string) => { await env.broker.hangUp(PHONE, { sessionId: id }); }],
-    ['the lifetime cap', async () => { await advance(VOICE_BROKER_LIMITS.lifetimeMs); }],
+    ['the quiet end', async (env: Env) => { env.sessions[0].mode('standby'); await advance(5 * 60_000 + 1_000); }],
     ['a provider end', async (env: Env) => { env.sessions[0].end('provider_ended'); }],
     ['revocation', async (env: Env) => { await env.broker.onDeviceRevoked('phone-a'); }],
     ['app quit', async (env: Env) => { await env.broker.dispose(); }],
@@ -1547,7 +1635,7 @@ describe('a broker call and a voice sample never run at once (the shared voice r
     ['dispose', (env) => env.broker.dispose()],
     ['calls turned off in settings', (env) => { env.flags.voice = false; return env.broker.recheck(); }],
     ['the provider ending the session', async (env) => { env.sessions[0].end('provider_ended'); await flush(); }],
-    ['the lifetime cap', () => advance(VOICE_BROKER_LIMITS.lifetimeMs)],
+    ['the quiet end', (env) => { env.sessions[0].mode('standby'); return advance(5 * 60_000 + 1_000); }],
   ])('releases the reservation when the call ends by %s', async (_label, endIt) => {
     const env = setup();
     const { sessionId } = await okStart(env);
@@ -2729,21 +2817,15 @@ describe('a phone adds a Dispatcher to its call (#5189, voice-group-v1 §6)', ()
       expect(groupEvents(env)).toHaveLength(pushed + 2);
     });
 
-    it('B3: the 30 minutes run from the call\'s first start into the group: minute 28 leaves ~120 s, and at 30 the group gets its final snapshot, then lifetime_cap', async () => {
+    it('B3: no time limit carries into the group: the 1:1 call offers no remainingS, and the group call outlasts the old 30 minutes', async () => {
       const { g, env, sessionId } = await upgraded();
-      await advance(VOICE_BROKER_LIMITS.lifetimeMs - 120_000);
-      expect(g.source().remainingS?.(sessionId)).toBe(120);
+      await advance(2 * 60 * 60_000);
+      expect(g.source().remainingS).toBeUndefined();
       await add(env, g, sessionId);
-      expect(g.source().remainingS?.(sessionId) ?? null).toBeNull();
-      await advance(119_000);
+      await advance(2 * 60 * 60_000);
+      expect(g.port.endAll).not.toHaveBeenCalled();
       expect(ended(env)).toEqual([]);
-      await advance(1_000);
-      expect(g.port.endAll).toHaveBeenCalledTimes(1);
-      const types = env.events.map((e) => e.event.type);
-      expect(groupEvents(env).at(-1)?.snapshot.state).toBe('ended');
-      expect(types.lastIndexOf('voice.group.snapshot')).toBeLessThan(types.indexOf('voice.ended'));
-      expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);
-      expect(env.reservation.call).toBe(false);
+      expect(env.reservation.call).toBe(true);
     });
 
     it('B3: the phone\'s call ending waits for its group call to end before letting the voice slot go', async () => {
@@ -2781,13 +2863,9 @@ describe('a phone adds a Dispatcher to its call (#5189, voice-group-v1 §6)', ()
       expect(env.reservation.call).toBe(false);
     });
 
-    it('L2: the group call\'s cap ends the phone\'s call as lifetime_cap, even a fraction of a second before its 30 minutes', async () => {
+    it('L2: the group call\'s own cap still ends the phone\'s call as lifetime_cap', async () => {
       const { g, env, sessionId } = await upgraded();
-      await advance(VOICE_BROKER_LIMITS.lifetimeMs - 120_500);
-      expect(g.source().remainingS?.(sessionId)).toBe(120.5);
       await add(env, g, sessionId);
-      // The group call's cap was floor(120.5) = 120 s: it fires half a second before the call's own deadline.
-      await advance(120_000);
       await g.end('cap');
       await flush();
       expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'lifetime_cap' }]);

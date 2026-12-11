@@ -18,8 +18,8 @@ export const GROUP_CALL_MAX_PARTICIPANTS = 2;
 
 /**
  * A group call has no length limit of its own (#5649); the silence hang-up and
- * the usage meter stay. Only a phone call's 1:1 lifetime (voice-broker-v1)
- * still ends one, as 'cap'. With no limit, `capS` and `remainingS` carry this
+ * the usage meter stay. A phone call's 1:1 lifetime is gone too
+ * (voice-broker-v1 Delta 1), so nothing sets a limit today. With no limit, `capS` and `remainingS` carry this
  * placeholder: a long time, never 0 (which could read as expired), and it
  * never counts down. Clients don't show it. Contract §14.
  */
