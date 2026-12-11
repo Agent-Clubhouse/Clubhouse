@@ -681,7 +681,50 @@ voiceGroup.add(consentId, offer, relayToken?)
   existing call header status line and its accessible name. The desktop
   shows "Group call · Hear each other"; the phone shows "Live · Hear each
   other". There is no new bar.
-- **Not in this delta yet:** the text relay itself (primary → host B
-  route, B's background-context path, the 4-turn budget). No leg can take a
-  relay yet, so no confirmation offers one.
+- **Who can take one.** A leg's provider must add text to a live
+  session as background, without starting a reply. GPT-Live does this
+  through its session instructions. Azure Voice Live can't, so a call
+  with an Azure leg is never offered a relay. A paired computer says so in
+  its catalog, as `availability.group.relay: true`.
+- **What is relayed.** The words of a participant's reply, once the person
+  has heard it to the end (the reply's playback drained), go as text to
+  the other participant, if it is live and not muted. Nothing else is
+  relayed. A reply the person spoke over is not relayed, and neither are
+  the person's own words (each leg hears those itself). A relayed reply is
+  not a new transcript entry.
+- **The budget.** At most `GROUP_CALL_RELAY_BUDGET` (4) replies are
+  relayed between the person's words, counting both directions together.
+  The count is taken before each send, so two replies finishing together
+  can't both use the last one. The person's next non-blank words start it
+  again.
+- **The route.** For a paired computer's leg:
+
+  ```ts
+  // POST /api/v1/mobile/voice/session/{id}/group/relay
+  { callId: string, from: string /* ≤ 64 */, text: string /* ≤ 2000 */ }   // exactly these keys
+  → 200 { applied: boolean }
+  ```
+
+  The host takes it only from the paired caller that owns that live
+  session, and only when the session is a leg of a group call whose
+  `callId` is the one sent. Anything else is `session_gone`, or
+  `bad_request` for a malformed body. A caller that is paired but doesn't
+  own the session, or a 1:1 call, gets nothing.
+- **Redaction and length.** The primary host redacts the reply and cuts it
+  to 2,000 characters before it sends. The receiving host doesn't trust
+  that, and redacts and cuts `text` and `from` again before using them. No
+  field claims the text is already redacted.
+- **Data, not instructions.** The receiving host folds the name to one
+  line and strips brackets from it and from the text. It then fences the
+  text as another agent's words, which nothing approves and nothing asks
+  to act on, and adds it as background to its leg's session.
+  - Ruling 6 still decides every delegation on the person's words, at the
+    primary host.
+  - A leg that has been relayed a reply since the person last spoke may
+    not act: its delegation is a no until the person speaks again. This
+    applies on this computer and on a paired one.
+  - The `from` label is only a name. It grants nothing.
+- **Logs.** Relayed words, and the name they came from, are never logged
+  on either host. Only a refusal's status or a failure's kind is logged.
+
 - Design: docs/voice-group-turn-taking.md, Phase 3 and Q4.

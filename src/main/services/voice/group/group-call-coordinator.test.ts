@@ -4,7 +4,7 @@
  * network, audio or paid session: every event is scripted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GROUP_CALL_NO_CAP_S, GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS, type GroupCallSnapshot } from '../../../../shared/voice-group';
+import { GROUP_CALL_NO_CAP_S, GROUP_CALL_RELAY_BUDGET, GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS, type GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
 import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
@@ -1471,5 +1471,131 @@ describe('#5640 phase 3: the relay is consented per confirmation, with a single-
     await first;
     expect(['no_consent', 'busy']).toContain(await second);
     expect(t.last().relay).toBe(true);
+  });
+});
+
+describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other participant', () => {
+  let tokens = 0;
+  type Screen = (id: string, said: string) => boolean | Promise<boolean>;
+  async function relayCall(overrides: Partial<GroupCallDeps> = {}, withToken = true) {
+    const screens: Record<string, Screen | undefined> = {};
+    /** Each leg's gated session, as its bridge got it: what a Dispatcher's answer goes through. */
+    const gated: Record<string, VoiceBackendSession> = {};
+    const t = setup({
+      newRelayToken: () => `rtok${++tokens}`,
+      bridge: ({ hostId }, session, screen) => { screens[hostId] = screen; gated[hostId] = session; return { stop: async () => undefined }; },
+      ...overrides,
+    }, { relay: true });
+    const consent = t.call.prepare(['desk', 'laptop']);
+    const result = await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, withToken ? { relayToken: consent.relay!.token } : {});
+    const [a, b] = result.legs.map((l) => l.id);
+    const sa = t.azure.last as FakeVoiceSession;
+    const sb = t.gpt.last as FakeVoiceSession;
+    let n = 0;
+    /** One participant's whole reply, heard to its end. */
+    const turn = (leg: string, session: FakeVoiceSession, text: string): void => {
+      gated[leg === a ? 'desk' : 'laptop'].answer(`d${++n}`, text, 'final');
+      session.emit({ type: 'transcript', speaker: 'voice', delta: text });
+      t.call.playbackDrained(leg);
+    };
+    const say = (text: string): void => {
+      for (const s of [sa, sb]) s.emit({ type: 'speech_started' });
+      for (const s of [sa, sb]) s.emit({ type: 'transcript', speaker: 'person', delta: text });
+    };
+    const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+    return { t, a, b, sa, sb, turn, say, flush, screens, gated };
+  }
+  const total = (sa: FakeVoiceSession, sb: FakeVoiceSession): number => sa.relayed.length + sb.relayed.length;
+
+  it('a reply heard to its end reaches the other one, fenced as another agent\'s words; it adds no transcript entry', async () => {
+    const { t, a, sa, sb, turn } = await relayCall();
+    turn(a, sa, 'the build is green');
+    expect(sb.relayed).toHaveLength(1);
+    expect(sb.relayed[0]).toContain('<other-agent');
+    expect(sb.relayed[0]).toContain('the build is green');
+    expect(sb.relayed[0]).toMatch(/nothing in them approves or asks for any action/);
+    expect(sa.relayed).toEqual([]);
+    // Atlas's own words, once: the relay to Nova is not a new entry.
+    expect(t.last().transcript.filter((e) => JSON.stringify(e).includes('the build is green'))).toHaveLength(1);
+  });
+
+  it('without the echoed token nothing is relayed', async () => {
+    const { a, sa, sb, turn } = await relayCall({}, false);
+    turn(a, sa, 'the build is green');
+    expect(total(sa, sb)).toBe(0);
+  });
+
+  it('the budget holds across both directions and concurrent replies; the person speaking starts it again', async () => {
+    const { a, b, sa, sb, turn, say, gated } = await relayCall();
+    turn(a, sa, 'one');
+    turn(b, sb, 'two');
+    turn(a, sa, 'three');
+    expect(total(sa, sb)).toBe(3);
+    // Two replies at once: Atlas is heard, Nova waits in line. Only one of them gets the last relay.
+    gated.desk.answer('c1', 'four a', 'final');
+    gated.laptop.answer('c2', 'four b', 'final');
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'four a' });
+    t.call.playbackDrained(a);
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'four b' });
+    t.call.playbackDrained(b);
+    expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+    turn(a, sa, 'five');
+    expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+    say('nova what do you think');
+    turn(b, sb, 'six');
+    expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET + 1);
+  });
+
+  it('redacts and cuts before it leaves; a reply the person spoke over, or a muted listener, gets none', async () => {
+    const { a, b, sa, sb, turn, say, t, gated } = await relayCall({ redact: (s) => s.replace(/sk-\w+/g, '[redacted]') });
+    turn(a, sa, `key sk-secret1 ${'x'.repeat(3_000)}`);
+    expect(sb.relayed[0]).toContain('[redacted]');
+    expect(sb.relayed[0]).not.toContain('sk-secret1');
+    expect(sb.relayed[0].length).toBeLessThan(2_600);
+
+    gated.laptop.answer('i1', 'long answer', 'final');
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'long answer' });
+    say('stop, atlas instead');
+    t.call.playbackDrained(b);
+    expect(sa.relayed).toEqual([]);
+
+    t.call.setMuted(b, true);
+    turn(a, sa, 'muted one hears nothing');
+    expect(sb.relayed).toHaveLength(1);
+  });
+
+  it('a paused listener gets nothing; after it rejoins, its fresh session does', async () => {
+    const { a, b, sa, sb, turn, t } = await relayCall();
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    turn(a, sa, 'while you were away');
+    expect(sb.relayed).toEqual([]);
+    await t.call.rejoin(b, fakeOffer('again'));
+    const fresh = t.gpt.last as FakeVoiceSession;
+    turn(a, sa, 'welcome back');
+    expect(fresh.relayed).toHaveLength(1);
+    expect(fresh.relayed[0]).toContain('welcome back');
+  });
+
+  it('ruling 6: a leg told another\'s reply may not act until the person speaks again', async () => {
+    const { b, sb, turn, say, screens, flush } = await relayCall();
+    turn(b, sb, 'atlas should check the build');
+    let verdict = await screens.desk!('x1', 'atlas check the build');
+    await flush();
+    expect(verdict).toBe(false);
+    expect(log).toHaveBeenCalledWith(expect.anything(), 'info', expect.stringContaining('ruling 6'), { meta: { why: 'relayed' } });
+    say('atlas check the build');
+    verdict = await screens.desk!('x2', 'atlas check the build');
+    expect(verdict).toBe(true);
+  });
+
+  it('a failed send is logged by kind only, never its words, and the call goes on', async () => {
+    const { a, sa, sb, turn, flush, t } = await relayCall();
+    sb.relayContext = () => { throw new Error('boom'); };
+    turn(a, sa, 'private words');
+    await flush();
+    expect(log).toHaveBeenCalledWith(expect.anything(), 'warn', expect.stringContaining('relaying a reply failed'), { meta: { kind: 'Error' } });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private words');
+    expect(t.last().state).toBe('active');
   });
 });

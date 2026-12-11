@@ -19,7 +19,9 @@ import type { GroupCallCandidate } from '../../../../shared/voice-group';
 import type {
   VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
 } from '../backend';
-import { groupLegInstructions } from './group-instructions';
+import { groupLegInstructions, groupRelayInstruction } from './group-instructions';
+import { relaysRemotely } from './group-remote-leg';
+import type { VoiceBrokerGroupRelay } from '../../../../shared/voice-broker';
 
 /**
  * A VoiceEvent, plus the per-leg utterance id a backend may name the person's
@@ -96,6 +98,7 @@ export function localLegSource(backend: VoiceBackend, settings: LocalLegSettings
     },
     supportsCancelSpeech: info.supportsCancelSpeech === true,
     supportsAnnounce: info.supportsAnnounce,
+    supportsRelay: info.supportsRelay === true,
     requiresDataChannel: info.requiresDataChannel === true,
     groupInstructions: () => `${settings.instructions()}\n${groupLegInstructions()}`,
     open: (media, options) => {
@@ -185,6 +188,19 @@ export class FloorGatedSession implements VoiceBackendSession {
 
   get cancelSpeech(): (() => void) | undefined {
     return this.inner.cancelSpeech ? () => this.inner.cancelSpeech!() : undefined;
+  }
+
+  /**
+   * Phase 3 (#5640): the other Dispatcher's finished words, for this leg's
+   * Dispatcher to hear as background. A paired computer's leg gets them
+   * through its host, which redacts and fences them again; this computer's
+   * own leg gets them fenced here. False when they didn't go.
+   */
+  async relayWords(relay: VoiceBrokerGroupRelay): Promise<boolean> {
+    if (this.dropped || this.inner.isClosed) return false;
+    if (relaysRemotely(this.inner)) return this.inner.relayWords(relay);
+    if (typeof this.inner.relayContext !== 'function') return false;
+    return this.inner.relayContext(groupRelayInstruction(relay.from, relay.text));
   }
 
   /** The floor was granted: let what was held go, in order. */

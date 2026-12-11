@@ -271,6 +271,73 @@ describe('review of #5415: a paired leg\'s verdict reaches the paired-call trans
   });
 });
 
+describe('#5640 phase 3: a reply reaches a paired computer\'s leg through transport.relay (real wiring)', () => {
+  function transportWith(relayOnHost: boolean, relay?: GroupRemoteTransport['relay']): GroupRemoteTransport {
+    return {
+      owner: 7,
+      start: vi.fn(async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 b', expiresAt: '2030-01-01T00:00:00Z' })),
+      stop: vi.fn(async () => undefined),
+      availability: vi.fn(async () => ({
+        ok: true as const,
+        availability: {} as never,
+        group: {
+          version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+          voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false, ...(relayOnHost ? { relay: true } : {}),
+        },
+      })),
+      onEvent: () => () => undefined,
+      answerDelegation: vi.fn(async () => undefined),
+      ...(relay ? { relay } : {}),
+      computers: () => [{ machine: 'laptop', label: 'Laptop', state: 'connected' as const }],
+    };
+  }
+
+  it('offered only when both hosts can take it; then this computer\'s heard reply is sent as { callId, from, text }', async () => {
+    backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live', { supportsRelay: true }));
+    h.backend = backend;
+    _setGroupCallDepsForTesting();
+    const relay = vi.fn(async () => true);
+    try {
+      setGroupRemoteTransport(async () => transportWith(false, relay));
+      await groupCallHosts();
+      expect(groupCallCoordinator().prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']).relay).toBeUndefined();
+      groupCallCoordinator().cancelPrepared();
+
+      setGroupRemoteTransport(async () => transportWith(true, relay));
+      await groupCallHosts();
+      const c = groupCallCoordinator();
+      const consent = c.prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']);
+      expect(consent.relay?.line).toMatch(/hear each other/);
+      const started = await c.start(consent.id, { [LOCAL_GROUP_HOST_ID]: fakeOffer('x'), 'peer:laptop': fakeOffer('y') }, { relayToken: consent.relay!.token });
+      expect(c.snapshot()?.relay).toBe(true);
+      const local = started.legs[0].id;
+      backend.last.emit({ type: 'speech_started' });
+      backend.last.emit({ type: 'transcript', speaker: 'person', delta: 'atlas, how is the build' });
+      backend.last.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green' });
+      c.playbackDrained(local);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(relay).toHaveBeenCalledWith(7, 'vb_1', { callId: started.callId, from: 'Atlas', text: 'the build is green' });
+      await c.endAll();
+    } finally {
+      setGroupRemoteTransport(null);
+    }
+  });
+
+  it('a host that says relay but a transport with no relay: never offered', async () => {
+    backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live', { supportsRelay: true }));
+    h.backend = backend;
+    _setGroupCallDepsForTesting();
+    try {
+      setGroupRemoteTransport(async () => transportWith(true));
+      await groupCallHosts();
+      expect(groupCallCoordinator().prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']).relay).toBeUndefined();
+      groupCallCoordinator().cancelPrepared();
+    } finally {
+      setGroupRemoteTransport(null);
+    }
+  });
+});
+
 describe('review of #5420, B1: the phone\'s way in sees paired computers with no desktop group IPC first', () => {
   it('a transport installed at startup is what the phone port\'s hosts() reads', async () => {
     const transport: GroupRemoteTransport = {
