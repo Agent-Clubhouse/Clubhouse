@@ -109,8 +109,9 @@ export interface GroupUpgradable {
   /** Its words so far, redacted, for the catch-up. */
   turns: () => VoiceTranscriptTurn[];
   /**
-   * Seconds left before the 1:1 call's own time limit ends it (a phone call's
-   * 30 minutes from its first start, voice-broker-v1), or null/absent for none.
+   * Seconds left before the 1:1 call's own time limit ends it, or null/absent
+   * for none. No source sets one today (a phone call has no time limit,
+   * voice-broker-v1 Delta 1).
    * The group call it becomes ends then too, and its confirmation says so.
    */
   remainingS?: () => number | null;
@@ -872,7 +873,7 @@ export class GroupCallCoordinator {
     return this.ending;
   }
 
-  /** Only a call with a limit (a phone's 1:1 lifetime) gets a timer; otherwise none (#5649). */
+  /** Only a call with a limit (a source reporting `remainingS`; none does today) gets a timer; otherwise none (#5649). */
   private armCap(): void {
     this.capTimer = this.capS === null ? undefined : (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
   }
@@ -1254,8 +1255,9 @@ export class GroupCallCoordinator {
 
   private onLegEvent(leg: Leg, event: GroupLegEvent): void {
     if (this.state !== 'active' || leg.phase !== 'live') return;
-    // The call stays up while the person speaks or a request goes to a Dispatcher; agents talking among themselves don't keep it up.
-    if (event.type === 'speech_started' || event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person')) this.armQuiet();
+    // The call stays up while the person says words or a request goes to a Dispatcher. A speech start alone
+    // (background noise fires it), blank words and agents talking among themselves don't keep it up.
+    if (event.type === 'delegation' || (event.type === 'transcript' && event.speaker === 'person' && event.delta.trim() !== '')) this.armQuiet();
     if (event.type === 'mode') leg.meter?.setMode(event.mode);
     // Every live leg hears the person; their words are kept from one of them only (the scribe).
     const scribe = this.scribe() === leg;
@@ -1471,6 +1473,12 @@ export class GroupCallCoordinator {
       if (this.state !== 'active') return;
       const cut = this.floor.handOffExpired();
       const leg = cut === null ? undefined : this.legs.find((l) => l.id === cut);
+      if (cut !== null && !leg) {
+        // The floor was freed for a speaker no leg holds any more: still pass it on, so the picked one goes.
+        this.apply(this.floor.passOn());
+        this.emit();
+        return;
+      }
       if (!leg) {
         // Fired early for a newer hand-off: wait out its own grace. Never re-armed at or past a deadline.
         if ((this.floor.handOffDeadline ?? 0) > this.now()) this.syncHandOff();

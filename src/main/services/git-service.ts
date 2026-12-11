@@ -700,17 +700,19 @@ export async function checkout(dirPath: string, branchName: string): Promise<Git
   });
 }
 
+// Stage, unstage and discard take a file's name as a literal pathspec: a name
+// with `*`, `?`, `[` or a leading `:` means that one file, never a pattern or magic.
 export async function stage(dirPath: string, filePath: string): Promise<GitOpResult> {
   return gitOp('stage', () => {
     validateFilePath(filePath);
-    return runResultDetailed(['add', '--', filePath], dirPath, undefined, 'stage');
+    return runResultDetailed(['add', '--', filePath], dirPath, undefined, 'stage', false, undefined, true);
   });
 }
 
 export async function unstage(dirPath: string, filePath: string): Promise<GitOpResult> {
   return gitOp('unstage', () => {
     validateFilePath(filePath);
-    return runResultDetailed(['reset', 'HEAD', '--', filePath], dirPath, undefined, 'unstage');
+    return runResultDetailed(['reset', 'HEAD', '--', filePath], dirPath, undefined, 'unstage', false, undefined, true);
   });
 }
 
@@ -877,9 +879,10 @@ async function readFileDiff(
 
   let modified = '';
   if (staged) {
-    // Staged version from the index
+    // Staged version from the index. The explicit stage keeps a name like `0:notes.txt`
+    // from being read as stage 0 of `notes.txt`.
     try {
-      modified = await gitExec(['show', `:${target.repoRel}`], target.gitCwd, undefined, 'diff');
+      modified = await gitExec(['show', `:0:${target.repoRel}`], target.gitCwd, undefined, 'diff');
     } catch {
       modified = '';
     }
@@ -960,7 +963,7 @@ export async function discardFile(dirPath: string, filePath: string, isUntracked
         return { value: { ok: false, message: err?.message || 'Failed to delete file' }, failure: { errorType: 'nonzero_exit', timedOut: false } };
       }
     }
-    return runResultDetailed(['restore', '--', filePath], dirPath, undefined, 'discard');
+    return runResultDetailed(['restore', '--', filePath], dirPath, undefined, 'discard', false, undefined, true);
   });
 }
 

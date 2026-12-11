@@ -231,11 +231,12 @@ Implementation notes (desktop, PR 2):
 - After the upgrade the phone's call keeps its attention notices
   (`voice.attention`) and its media still counts for the silence check, so a
   backgrounded phone keeps the call while media flows (voice-broker-v1).
-- The phone's call keeps voice-broker-v1's 30 minutes from its first start:
-  the group call's cap, its confirmation's `capS` and `remainingS` are
-  shortened to what is left of them. With under 30 s left an Add is refused
-  (`not_upgradable`), at prepare-add and again at add. The group call's cap
-  ends the phone's call as `lifetime_cap`.
+- The phone's call has no time limit (voice-broker-v1 Delta 1, 2026-12-11),
+  so the group call's cap, `capS` and `remainingS` are not shortened by it.
+  The coordinator still shortens them for a source that reports a limit
+  (none does), and refuses an Add with under 30 s left (`not_upgradable`).
+  A group call ending with `'cap'` (nothing sends it today) ends the
+  phone's call as `lifetime_cap`.
 - However the call ends (end_all, the cap, the phone hanging up, going quiet
   or being unpaired), the group call ends first (one already ending is
   waited for) and its final `ended`
@@ -467,10 +468,11 @@ GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | '
   from the person and no request to a Dispatcher, or after the primary's own
   leg stayed in provider standby that long. Clients show it like the 1:1
   call's idle end. An older client shows it as a generic end.
-- What keeps the call up (primary only): the person's speech on ANY leg
-  (speech start, or the person's transcribed words) and a delegation to a
-  Dispatcher. Agents' own words do not, so agents talking among themselves
-  can't keep a call alive.
+- What keeps the call up (primary only): the person's transcribed words
+  (non-empty) on ANY leg and a delegation to a Dispatcher. Agents' own words
+  do not, so agents talking among themselves can't keep a call alive.
+  Changed 2026-12-11 (voice-broker-v1 Delta 1): a speech start alone and
+  blank words no longer count, since background noise fires them.
 - Metering: the primary meters its own leg as it meters a 1:1 call (provider,
   pricing mode, rates). That leg's minutes count in "Voice used today". A
   paired computer meters the leg it runs, in its broker, as for a paired 1:1
@@ -517,10 +519,9 @@ No shape change; `GROUP_CALL_CONTRACT_VERSION` stays 1.
   count down. It isn't 0, which an older client could read as expired.
   Clients don't show it. **Phone side to confirm** that an older phone
   handles 86400 safely.
-- A phone-started call still ends at voice-broker-v1's 30-minute 1:1
-  lifetime (§6). For such a call, `capS` and `remainingS` are what's left
-  of that lifetime, as before, and it ends with `endReason: 'cap'`. That's
-  the only use of `'cap'` left.
+- A phone-started call has no 1:1 lifetime either (voice-broker-v1
+  Delta 1, 2026-12-11), so it carries the placeholder too. `'cap'` stays in
+  `GroupCallEndReason` but nothing sends it today.
 - The desktop shows no cap: the confirmation no longer says when the call
   ends, and the call screen has only the one call timer, which counts up.
 
