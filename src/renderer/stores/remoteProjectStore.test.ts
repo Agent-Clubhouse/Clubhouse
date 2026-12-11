@@ -202,8 +202,8 @@ describe('remoteProjectStore', () => {
     it('ignores a removed built-in that an older computer still lists, instead of calling it missing (#5495)', () => {
       useRemoteProjectStore.getState().applySatelliteSnapshot('sat-1', 'Older', makeSnapshot({
         plugins: [
-          { id: 'review', name: 'Review', version: '1.0.0', scope: 'dual', contributes: { tab: { label: 'Review' } } },
-          { id: 'terminal', name: 'Terminal', version: '1.0.0', scope: 'project' },
+          { id: 'review', name: 'Review', version: '1.0.0', scope: 'dual', annexEnabled: false, contributes: { tab: { label: 'Review' } } },
+          { id: 'terminal', name: 'Terminal', version: '1.0.0', scope: 'project', annexEnabled: true },
         ],
       }));
 
