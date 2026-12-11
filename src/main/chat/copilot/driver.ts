@@ -77,7 +77,8 @@ const MODEL_LIST_TIMEOUT_MS = 15_000;
  * under this total (the CLI's own tools included) the runtime sends them all
  * and offers no tool search. Over it, the runtime defers every MCP tool behind
  * its search, all or nothing, as it does for any session: the omission #3615
- * describes comes back. OpenAI-style APIs take at most 128 tools per request;
+ * describes comes back, so the session hides tools to fit (copilotCeilingExclusions,
+ * #3641). OpenAI-style APIs take at most 128 tools per request;
  * this leaves room for tool_search_tool and anything added outside the count.
  */
 export const COPILOT_EAGER_TOOL_CEILING = 120;

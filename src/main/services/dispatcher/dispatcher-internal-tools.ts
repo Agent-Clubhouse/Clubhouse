@@ -39,9 +39,12 @@ export function preapprovedClubhouseToolsFor(kind: string, isDispatcherChat: boo
  *
  * Up to 120 tools in all (COPILOT_EAGER_TOOL_CEILING, the CLI's own included).
  * Above that the runtime defers every MCP tool, as on any session, and the
- * omission comes back. The coordinator has 110 with its connected agents
- * asleep and 117 with one awake; each awake agent adds about 7, and the
- * user's MCP servers count too. The chat has 36. The cost is the whole catalog
+ * omission comes back, so the Copilot driver hides Clubhouse tools outside
+ * DISPATCHER_CORE_TOOLS until the session fits (#3641). The coordinator is
+ * offered 156 Clubhouse tools with no connected agent awake (the real
+ * registrations in the dispatcher-chat-access test setup,
+ * aceec8d0d); each awake agent adds about 7, and the user's MCP servers
+ * and the CLI's own tools count too. The chat has 29. The cost is the whole catalog
  * on every request: about 85 KB of Clubhouse tools for the coordinator and
  * 10 KB for the chat (dispatcher-tools.runtime.qa.ts). This grants nothing:
  * the folder only picks how tools are offered, and every call still goes
