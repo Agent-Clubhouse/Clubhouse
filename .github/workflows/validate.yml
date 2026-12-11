@@ -575,6 +575,8 @@ jobs:
         env:
           CLUBHOUSE_EMIT_MAIN_BUNDLE_FACTS: ${{ runner.temp }}/main-bundle-facts.json
         run: node scripts/ci/package-integration.mjs
+      - name: Verify production renderer chunks
+        run: npm run check:renderer-chunks
       - name: Verify actual packaged Linux runtime and native add-on
         if: runner.os == 'Linux'
         shell: bash

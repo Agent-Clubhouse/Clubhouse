@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import webpack from 'webpack';
@@ -15,8 +15,9 @@ it.each(['renderer', 'main/preload'] as const)('keeps the correct dynamic import
   dirs.push(dir);
   mkdirSync(path.join(dir, 'src'));
   writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { module: 'commonjs', target: 'ES2020' }, include: ['src'] }));
-  writeFileSync(path.join(dir, 'src/index.ts'), 'globalThis.loadFeature = () => import("./lazy");');
-  writeFileSync(path.join(dir, 'src/lazy.ts'), 'export default "feature";');
+  mkdirSync(path.join(dir, 'node_modules/monaco-editor'), { recursive: true });
+  writeFileSync(path.join(dir, 'node_modules/monaco-editor/index.js'), 'export const marker = "MONACO_LAZY_SENTINEL";');
+  writeFileSync(path.join(dir, 'src/index.ts'), 'globalThis.loadFeature = () => import("monaco-editor");');
   const chunks = await new Promise<number>((resolve, reject) => {
     const compiler = webpack({
       context: dir,
@@ -24,7 +25,7 @@ it.each(['renderer', 'main/preload'] as const)('keeps the correct dynamic import
       target: target === 'renderer' ? 'web' : 'node',
       entry: './src/index.ts',
       output: { path: path.join(dir, 'out'), filename: 'index.js' },
-      resolve: { extensions: ['.ts', '.js'], modules: [path.resolve(__dirname, '../node_modules')] },
+      resolve: { alias: { 'monaco-editor': path.join(dir, 'node_modules/monaco-editor/index.js') }, extensions: ['.ts', '.js'], modules: [path.resolve(__dirname, '../node_modules')] },
       resolveLoader: { modules: [path.resolve(__dirname, '../node_modules')] },
       module: { rules: target === 'renderer' ? rendererConfig.module!.rules : rules },
     })!;
@@ -36,4 +37,5 @@ it.each(['renderer', 'main/preload'] as const)('keeps the correct dynamic import
     });
   });
   expect(chunks).toBe(target === 'renderer' ? 2 : 1);
+  expect(readFileSync(path.join(dir, 'out/index.js'), 'utf8').includes('MONACO_LAZY_SENTINEL')).toBe(target !== 'renderer');
 });

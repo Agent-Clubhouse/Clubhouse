@@ -3,7 +3,14 @@ import path from 'node:path';
 
 const root = path.resolve(process.argv[2] ?? `.webpack/${process.arch}/renderer`);
 const entry = path.join(root, 'main_window/index.js');
-const eager = JSON.parse(await readFile(`${entry}.map`, 'utf8'));
+async function facts(file) {
+  const js = await readFile(file, 'utf8');
+  if (!js.length || !js.includes(`sourceMappingURL=${path.basename(file)}.map`)) throw new Error(`Missing JavaScript or source-map link: ${file}`);
+  const map = JSON.parse(await readFile(`${file}.map`, 'utf8'));
+  map.sources = map.sources.map(source => source.replaceAll('\\', '/'));
+  return map;
+}
+const eager = await facts(entry);
 const features = {
   Monaco: /node_modules\/monaco-editor\//,
   Mermaid: /node_modules\/mermaid\//,
@@ -14,8 +21,8 @@ async function walk(dir) {
   for (const file of await readdir(dir, { withFileTypes: true })) {
     const name = path.join(dir, file.name);
     if (file.isDirectory()) await walk(name);
-    else if (name.endsWith('/index.js.map') && name !== `${entry}.map`) {
-      lazy.push(JSON.parse(await readFile(name, 'utf8')));
+    else if (path.basename(name) === 'index.js.map' && name !== `${entry}.map`) {
+      lazy.push(await facts(name.slice(0, -4)));
     }
   }
 }
