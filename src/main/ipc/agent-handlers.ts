@@ -726,9 +726,9 @@ export function registerAgentHandlers(): void {
   ));
 
   ipcMain.handle(IPC.AGENT.KILL_AGENT, withHostValidatedArgs(
-    [stringArg(), stringArg(), booleanArg({ optional: true })],
-    async (_event, agentId, projectPath, waitForExit) => {
-      await agentSystem.killAgent(agentId, projectPath, undefined, 'user', { waitForExit });
+    [stringArg(), stringArg(), booleanArg({ optional: true }), booleanArg({ optional: true })],
+    async (_event, agentId, projectPath, waitForExit, quickAutoExit) => {
+      await agentSystem.killAgent(agentId, projectPath, undefined, 'user', { waitForExit, ...(quickAutoExit && { quickAutoExit: true }) });
     },
     IPC.AGENT.KILL_AGENT,
   ));

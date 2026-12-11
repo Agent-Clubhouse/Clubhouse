@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_DELAY_MINUTES } from '../../shared/actions';
 import { CHAIN_WINDOW_MS, onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
-import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentExit, finishQuickAgentRun, knownQuickAgents, noteQuickAgentStop, noteQuickAgentTurn, noteQuickAgentRuntime, observeQuickAgentRuntimes, peekQuickAgentName, quickRuntimeDisplay, quickRuntimeIsCurrent } from './quick-agent-events';
+import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentExit, finishQuickAgentRun, quickAgentExitOutcome, knownQuickAgents, noteQuickAgentStop, noteQuickAgentTurn, noteQuickAgentRuntime, observeQuickAgentRuntimes, peekQuickAgentName, quickRuntimeDisplay, quickRuntimeIsCurrent } from './quick-agent-events';
 import type { AgentRegistration } from './agent-registry';
 
 let events: AppEvent[];
@@ -114,6 +114,33 @@ describe('quick run completion events', () => {
     finishQuickAgentExit('quick', code);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ outcome, owner: { kind: 'user' } });
+  });
+
+  it.each([
+    [0, undefined, false, 'completed'],
+    [1, undefined, false, 'failed'],
+    [137, undefined, false, 'failed'],
+    [0, 'failed', false, 'failed'],
+    [0, 'interrupted', false, 'cancelled'],
+    [1, undefined, true, 'cancelled'],
+    [0, undefined, true, 'cancelled'],
+  ] as const)('gives other reporters the outcome agent.quick_finished publishes %#', (code, turn, stopped, outcome) => {
+    beginQuickAgentRun(start);
+    if (turn) noteQuickAgentTurn('quick', turn);
+    if (stopped) noteQuickAgentStop('quick');
+    // Asked before the run is finished and after, the answer is the published one.
+    expect(quickAgentExitOutcome('quick', code)).toBe(outcome);
+    finishQuickAgentExit('quick', code);
+    expect(events[0]).toMatchObject({ outcome });
+    expect(quickAgentExitOutcome('quick', code)).toBe(outcome);
+  });
+
+  it('keeps a finished run\'s outcome whatever the exit code, and falls back to the code for an unknown run', () => {
+    const run = beginQuickAgentRun(start);
+    finishQuickAgentRun(run, 'completed');
+    expect(quickAgentExitOutcome('quick', 137)).toBe('completed');
+    expect(quickAgentExitOutcome('unknown', 0)).toBe('completed');
+    expect(quickAgentExitOutcome('unknown', 1)).toBe('failed');
   });
 
   it('keeps the Action chain through a run longer than the ordinary chain window', () => {
