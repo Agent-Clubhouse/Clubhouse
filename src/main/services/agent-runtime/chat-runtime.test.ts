@@ -5707,6 +5707,75 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
       await runtime.stop();
     }
   });
+
+  it('settles an uncertain dispatch after a clear with the generation group project delivery reads (#5187, #5308)', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    const settled = vi.fn();
+    let rejectSend!: (reason: Error) => void;
+    let entered!: () => void;
+    const atSend = new Promise<void>((resolve) => { entered = resolve; });
+    const pendingSend = new Promise<never>((_resolve, reject) => { rejectSend = reject; });
+    try {
+      await runtime.start();
+      expect(runtime.getRuntimeGeneration()).toBe(1);
+      await runtime.clearContext();
+      // Read at reserve time: the same runtime object, but the session the dispatch will use.
+      expect(runtime.getRuntimeGeneration()).toBe(2);
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      await flush();
+      await runtime.sendMessage('group notice', {
+        source: 'group_project',
+        delivery: 'queued',
+        actionQueue: { actionId: 'group-project:gp1', onSettled: settled },
+      });
+      driver.last.send = async () => { entered(); return pendingSend; };
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
+      await atSend;
+      await runtime.stop();
+      rejectSend(new Error('transport closed with receipt unknown'));
+      await flush();
+      expect(settled).toHaveBeenCalledExactlyOnceWith('uncertain', { attemptId: expect.any(String), runtimeGeneration: 2 });
+    } finally {
+      rejectSend?.(new Error('cleanup'));
+      await runtime.stop();
+    }
+  });
+
+  it('keeps reading events while a queued send resumed by a provider-closed permission is still out (#5187, #5261)', async () => {
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    let rejectSend!: (reason: Error) => void;
+    let entered!: () => void;
+    const atSend = new Promise<void>((resolve) => { entered = resolve; });
+    const pendingSend = new Promise<never>((_resolve, reject) => { rejectSend = reject; });
+    try {
+      await runtime.start();
+      driver.last.emit({
+        type: 'permission_request',
+        data: { requestId: 'p-closed', title: 'Closed by provider', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      });
+      await flush();
+      driver.last.emit({ type: 'turn_started', turnId: 'turn-a', data: { trigger: 'prompt' } });
+      await flush();
+      await runtime.sendMessage('held behind the prompt', { source: 'user', delivery: 'queued' });
+      driver.last.emit({ type: 'turn_ended', turnId: 'turn-a', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getState()).toBe('waiting_permission');
+      expect(driver.last.sent).toHaveLength(0);
+      driver.last.send = async () => { entered(); return pendingSend; };
+      // The provider closes the prompt itself: the pump resumes the queue, and the send never settles.
+      driver.last.emit({ type: 'permission_resolved', data: { requestId: 'p-closed', optionId: 'allow', decision: 'allow', by: 'user' } });
+      await atSend;
+      // The pump waited only for the hand-off, so it still reads the next event.
+      driver.last.emit({ type: 'turn_started', turnId: 'turn-b', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getState()).toBe('running');
+    } finally {
+      rejectSend?.(new Error('cleanup'));
+      await runtime.stop();
+    }
+  });
 });
 
 describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#5261)', () => {
