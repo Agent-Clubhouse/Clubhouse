@@ -140,6 +140,7 @@ vi.mock('../services/headless-manager', () => ({
 }));
 
 vi.mock('../services/restart-session-service', () => ({
+  captureAwakeDispatchersForRestart: vi.fn(async () => {}),
   getLiveAgentsForUpdate: vi.fn(() => []),
   loadPendingResume: vi.fn(async () => null),
   captureSessionState: vi.fn(async () => {}),
@@ -196,7 +197,7 @@ import { applyUpdateRestart } from '../services/update-restart-service';
 import { resetAppShutdownForTests } from '../services/app-shutdown';
 import { agentWorkOpen, launchesOpen } from '../services/launch-gate';
 import { whenSpawnsSettled } from '../services/agent-system';
-import { captureSessionState, clearPendingResume, getLiveAgentsForUpdate, markAgentStoppedForUpdate } from '../services/restart-session-service';
+import { captureAwakeDispatchersForRestart, captureSessionState, clearPendingResume, getLiveAgentsForUpdate, markAgentStoppedForUpdate } from '../services/restart-session-service';
 import { getAgentRuntime } from '../services/agent-runtime';
 import type { AgentRuntime } from '../../shared/chat';
 import { UPDATE_AGENT_ACTION_TIMEOUT_MS, type LiveAgentInfo } from '../../shared/types';
@@ -947,6 +948,47 @@ describe('app-handlers', () => {
     await handleHandlers.get(IPC.APP.RESTART)!({});
     expect(app.relaunch).toHaveBeenCalled();
     expect(order).toEqual(['flush', 'exit']);
+  });
+
+  it('RESTART records the awake Dispatchers before the shutdown stops them (#5641)', async () => {
+    const order: string[] = [];
+    vi.mocked(captureAwakeDispatchersForRestart).mockImplementationOnce(async () => { order.push('capture'); });
+    mockFlushAllAgentConfigs.mockImplementationOnce(async () => { order.push('flush'); });
+    vi.mocked(app.exit).mockImplementationOnce(() => { order.push('exit'); });
+    await handleHandlers.get(IPC.APP.RESTART)!({});
+    expect(order).toEqual(['capture', 'flush', 'exit']);
+  });
+
+  it('a second RESTART joins the first instead of recording again after its shutdown (#5641)', async () => {
+    let release!: () => void;
+    const flush = vi.spyOn(telemetry, 'flushBeforeExit').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    try {
+      const first = handleHandlers.get(IPC.APP.RESTART)!({});
+      await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce());
+      const second = handleHandlers.get(IPC.APP.RESTART)!({});
+      release();
+      await Promise.all([first, second]);
+      expect(captureAwakeDispatchersForRestart).toHaveBeenCalledOnce();
+      expect(flush).toHaveBeenCalledOnce();
+      expect(app.relaunch).toHaveBeenCalledOnce();
+    } finally {
+      flush.mockRestore();
+    }
+  });
+
+  it('RESTART clears the record when the relaunch fails', async () => {
+    vi.mocked(app.relaunch).mockImplementationOnce(() => { throw new Error('relaunch failed'); });
+    await expect(handleHandlers.get(IPC.APP.RESTART)!({})).rejects.toThrow('relaunch failed');
+    expect(clearPendingResume).toHaveBeenCalled();
+    expect(app.exit).not.toHaveBeenCalled();
+  });
+
+  it('RESTART still restarts when recording the awake Dispatchers fails', async () => {
+    vi.mocked(captureAwakeDispatchersForRestart).mockRejectedValueOnce(new Error('disk full'));
+    await handleHandlers.get(IPC.APP.RESTART)!({});
+    expect(app.relaunch).toHaveBeenCalled();
+    expect(app.exit).toHaveBeenCalledWith(0);
+    expect(logService.appLog).toHaveBeenCalledWith('core:shutdown', 'error', 'Failed to record the awake Dispatchers: disk full');
   });
 
   it('RESTART still exits when the agent config flush fails', async () => {

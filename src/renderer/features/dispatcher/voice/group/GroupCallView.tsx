@@ -51,11 +51,6 @@ export interface GroupCallViewProps {
   levelDeps?: LevelMeterDeps;
 }
 
-function clock(s: number): string {
-  const m = Math.floor(s / 60);
-  return `${m}:${String(s % 60).padStart(2, '0')}`;
-}
-
 function Participant({ p, reducedMotion, props }: { p: GroupParticipantView; reducedMotion: boolean; props: GroupCallViewProps }) {
   const live = p.status === 'listening' || p.status === 'waiting' || p.status === 'speaking' || p.status === 'muted';
   const muted = p.status === 'muted';
@@ -136,7 +131,6 @@ export function GroupCallView(props: GroupCallViewProps) {
       <div className="flex flex-shrink-0 items-center gap-2 px-7 py-2 border-b border-surface-0">
         <span className="text-sm text-ctp-text font-medium">Group call</span>
         <VoiceCallTimer />
-        <span className="text-xs text-ctp-subtext0 tabular-nums">{clock(snapshot.remainingS)} left</span>
         <span className="flex items-center gap-1.5 text-xs text-ctp-text" role="status" data-testid="voice-call-mic-indicator">
           <span className="w-2 h-2 rounded-full bg-ctp-red" aria-hidden="true" />
           {muted ? 'Microphone on, muted' : 'Microphone on'}

@@ -504,3 +504,22 @@ GroupParticipantView.agentId?: string      // copied from the leg's candidate; i
   drops it from a newer host's block (blocks are rebuilt from known fields);
   an older client ignores the unknown key. A value that isn't a plain id is
   dropped, never a refusal.
+
+## 14. Delta 5: no fixed length cap (#5649)
+
+No shape change; `GROUP_CALL_CONTRACT_VERSION` stays 1.
+
+- The fixed 20-minute group-call cap is removed, with no setting replacing
+  it. The silence hang-up (§12) and the usage meter stay.
+- `GroupCallConsentRequest.capS` and `GroupCallSnapshot.remainingS` stay
+  required numbers. A call with no limit carries the placeholder
+  `GROUP_CALL_NO_CAP_S = 86400` (24 h) in both, and `remainingS` doesn't
+  count down. It isn't 0, which an older client could read as expired.
+  Clients don't show it. **Phone side to confirm** that an older phone
+  handles 86400 safely.
+- A phone-started call still ends at voice-broker-v1's 30-minute 1:1
+  lifetime (§6). For such a call, `capS` and `remainingS` are what's left
+  of that lifetime, as before, and it ends with `endReason: 'cap'`. That's
+  the only use of `'cap'` left.
+- The desktop shows no cap: the confirmation no longer says when the call
+  ends, and the call screen has only the one call timer, which counts up.
