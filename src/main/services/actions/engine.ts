@@ -337,6 +337,11 @@ export class ActionsEngine {
   private running = new Map<string, QueuedRun[]>();
   /** When each agent last started a turn, for the idle re-check. */
   private lastTurnStart = new Map<string, number>();
+  /**
+   * This session's awake/asleep state per agent and online/offline state per device, and since when
+   * (#5501). Unknown after a relaunch, so the first report then restarts a wait, as before.
+   */
+  private stateSince = new Map<string, { value: string; at: number }>();
   /** When each agent's last turn ended in this session: with lastTurnStart, whether it is idle now (#5504). */
   private lastTurnEnd = new Map<string, number>();
   /** Live-only fixed windows. Ordinary events are never replayed after relaunch. */
@@ -1059,6 +1064,7 @@ export class ActionsEngine {
   /** Feed an app event in. Returns nothing; runs start asynchronously. */
   handleEvent(event: AppEvent): void {
     if (!this.started) return;
+    this.noteState(event);
     if (event.type === 'turn.ended') this.lastTurnEnd.set(event.agentId, event.at);
     if (event.type === 'turn.started') {
       this.lastTurnStart.set(event.agentId, event.at);
@@ -1077,6 +1083,43 @@ export class ActionsEngine {
       }
     }
     if (event.type === 'agent.deleted') this.agentDeleted(event.agentId, event.name);
+  }
+
+  private noteState(event: AppEvent): void {
+    const next = event.type === 'agent.awake' || event.type === 'agent.asleep' ? { key: `agent:${event.agentId}`, value: event.type }
+      : event.type === 'device.online' || event.type === 'device.offline' ? { key: `device:${event.device.id}`, value: event.type }
+        : undefined;
+    if (next && this.stateSince.get(next.key)?.value !== next.value) this.stateSince.set(next.key, { value: next.value, at: this.now() });
+  }
+
+  /**
+   * A repeated report of a state that has held since its wait began keeps the first deadline, so
+   * repeats can't postpone the run (#5501). Event-like kinds (turns, errors, posts, git, app and
+   * project events) restart the wait on each one, as a trailing debounce.
+   */
+  private keepsFirstDeadline(action: Action, wait: PersistedWait): boolean {
+    if (action.trigger.kind !== 'event') return false;
+    const kind = action.trigger.event;
+    const heldSince = (key: string, value: string) => {
+      const since = this.stateSince.get(key);
+      return !!since && since.value === value && since.at <= wait.startedAt;
+    };
+    switch (kind) {
+      // A new turn already drops an idle wait. Nothing reports the end of a wait on you, so its
+      // current state decides.
+      case 'agent.idle':
+      case 'agent.waiting':
+        return this.conditionHolds(action, wait);
+      case 'agent.slept':
+      case 'agent.woke':
+        return !!wait.agentId && heldSince(`agent:${wait.agentId}`, kind === 'agent.slept' ? 'agent.asleep' : 'agent.awake')
+          && this.conditionHolds(action, wait);
+      case 'device.online':
+      case 'device.offline':
+        return !!wait.device && heldSince(`device:${wait.device.id}`, kind) && this.conditionHolds(action, wait);
+      default:
+        return false;
+    }
   }
 
   private isIdleAction(actionId: string): boolean {
@@ -1190,6 +1233,7 @@ export class ActionsEngine {
     }
     const now = this.now();
     const existing = this.state.waits.find((w) => w.actionId === action.id && w.agentId === occ.agentId && w.device?.id === occ.device?.id);
+    if (existing && this.keepsFirstDeadline(action, existing)) return;
     const wait: PersistedWait = {
       actionId: action.id,
       ...(occ.agentId && { agentId: occ.agentId }),
@@ -1432,6 +1476,12 @@ export class ActionsEngine {
       : trigger.source.kind === 'project' ? f.agentsInProject?.(trigger.source.projectId) ?? [] : [];
     for (const agentId of agentIds) {
       if (!f.agentExists(agentId) || !this.agentStateHoldsNow(trigger.event, agentId)) continue;
+      // The state holds now: with none seen this session, it counts from now, so a repeated report
+      // keeps this countdown's deadline (#5501) rather than restarting it.
+      if (trigger.event === 'agent.slept' || trigger.event === 'agent.woke') {
+        const key = `agent:${agentId}`;
+        if (!this.stateSince.has(key)) this.stateSince.set(key, { value: trigger.event === 'agent.slept' ? 'agent.asleep' : 'agent.awake', at: this.now() });
+      }
       this.onMatch(action, trigger, { kind: trigger.event, agentId, projectId: f.agentProjectId(agentId), subject: this.agentSubject(agentId) }, []);
     }
   }
