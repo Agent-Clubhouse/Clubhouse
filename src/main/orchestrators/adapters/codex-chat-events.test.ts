@@ -662,6 +662,14 @@ describe('Codex answer moderation (#3905)', () => {
     expect(events[0].data).toEqual({ messageId: 'm1', text: WITHHELD });
   });
 
+  it('withholds a completed answer the turn marked as blocked, even if the item carries no display', () => {
+    const events = mapAll(new CodexChatEventMapper(), [
+      started('final_answer'), delta(TEXT), marker({ mode: 'block', version: 1, reason: { kind: 'cyber' } }), completed(answer(moderated(null))),
+    ]);
+    expect(events).toEqual([{ type: 'agent_message', data: { messageId: 'm1', text: WITHHELD } }]);
+    expect(JSON.stringify(events)).not.toContain(TEXT);
+  });
+
   it('reports the mode and reason kind of a moderated answer, never its text', () => {
     const onModerated = vi.fn();
     const mapper = new CodexChatEventMapper(undefined, onModerated);
