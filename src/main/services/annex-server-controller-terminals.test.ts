@@ -1036,6 +1036,27 @@ describe('annex-server', () => {
         }
       });
 
+      it('drops input queued for a terminal that restarted while it waited: none of it reaches the new session', async () => {
+        const ws = await pacedSocket();
+        vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('pty:1:100');
+        try {
+          for (const data of pasteFrames(2 * 1024 * KIB)) input(ws, data);
+          const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
+          expect(before).toBe(16);
+          // The agent restarts within the queue window: same id, a new process.
+          vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('pty:2:200');
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+          expect(ws.close).not.toHaveBeenCalled();
+          // What is typed to the new session after the restart goes to it.
+          input(ws, 'ls\r');
+          expect(vi.mocked(ptyManagerModule.write).mock.calls.at(-1)).toEqual(['s1', 'ls\r']);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before + 1);
+        } finally {
+          vi.mocked(ptyManagerModule.processIdentity).mockReset();
+        }
+      });
+
       it('clears its timer when the socket closes, so nothing is written after', async () => {
         const ws = await pacedSocket();
         for (const data of pasteFrames(2 * 1024 * KIB)) input(ws, data);

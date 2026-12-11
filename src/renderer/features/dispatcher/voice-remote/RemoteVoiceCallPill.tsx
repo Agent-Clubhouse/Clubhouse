@@ -5,7 +5,8 @@
  *
  * Matches VoiceCallPill's visual treatment: compact cosmic indicator,
  * "<Name> · <Computer>", status, Mute, End (hang up), and Return (expand back to
- * the remote Dispatcher chat it came from).
+ * the remote Dispatcher chat it came from). Something waiting on the person
+ * there shows as words, with no ring on the avatar (#5678).
  */
 import { useEffect, useRef } from 'react';
 import { getAgentColorHex } from '../../../../shared/name-generator';
@@ -92,7 +93,7 @@ function Pill({ onReturn, levelDeps, reducedMotion }: Props) {
         data-ring-color={color}
         aria-hidden="true"
       >
-        <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={call.muted && !ended} reducedMotion={reduce} approvalPending={!ended && !!call.attention} getLevel={() => level.current} />
+        <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={call.muted && !ended} reducedMotion={reduce} getLevel={() => level.current} />
       </div>
 
       <div className="min-w-0 flex flex-col">
@@ -107,6 +108,10 @@ function Pill({ onReturn, levelDeps, reducedMotion }: Props) {
           <span className="text-xs text-ctp-error truncate" role="alert" data-testid="remote-voice-call-pill-ended-message">
             {call.error}
           </span>
+        )}
+        {/* Something there waits on the person (#5678): said in words, as the local pill's "N waiting", not as a ring. */}
+        {!ended && call.attention && (
+          <span className="text-xs text-ctp-text" data-testid="remote-voice-call-pill-waiting">Waiting on you</span>
         )}
       </div>
 

@@ -21,7 +21,7 @@ import type {
   ModelInfo,
   ModelList,
 } from './types';
-import { findBinaryInPath, testBinaryOverride, testModelProbesDisabled } from './shared';
+import { findBinaryInPath, findBinaryInPathAsync, testBinaryOverride, testModelProbesDisabled } from './shared';
 import { getShellEnvironment, loadShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import type { ModelProbeContext } from './model-probes';
@@ -140,6 +140,11 @@ export abstract class BaseProvider implements OrchestratorProvider {
     return testBinaryOverride(this.id) ?? findBinaryInPath(this.binaryNames, this.getExtraBinaryPaths());
   }
 
+  /** findBinary without blocking the main process: a CLI that isn't installed is looked up with execFile (#5511). */
+  protected async findBinaryAsync(): Promise<string> {
+    return testBinaryOverride(this.id) ?? findBinaryInPathAsync(this.binaryNames, this.getExtraBinaryPaths());
+  }
+
   /** Absolute path of the user's installed CLI. Used by chat drivers, which never bundle a binary. */
   getBinaryPath(): string {
     return this.findBinary();
@@ -147,10 +152,11 @@ export abstract class BaseProvider implements OrchestratorProvider {
 
   /** Check if the CLI binary is available */
   async checkAvailability(_envOverride?: Record<string, string>): Promise<{ available: boolean; error?: string }> {
-    // The binary lookup reads the shell environment; load it without blocking main first (#5511).
+    // The binary lookup reads the shell environment; load it without blocking main first, then
+    // look up without a synchronous login shell (#5511).
     await loadShellEnvironment();
     try {
-      this.findBinary();
+      await this.findBinaryAsync();
       return { available: true };
     } catch (err: unknown) {
       return {

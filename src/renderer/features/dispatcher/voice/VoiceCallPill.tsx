@@ -5,7 +5,9 @@
  * colour, the call's status and time, mute, hang-up and expand.
  *
  * Waiting requests only show as a count ("1 waiting"): nothing here answers
- * one. Expand brings back the call screen, where the cards are.
+ * one. Expand brings back the call screen, where the cards are. The avatar
+ * has no ring for them (#5678): the call screen shows none, so the words
+ * carry that state in both places.
  *
  * The avatar sits in the compact cosmic call indicator (#5173), which shows
  * the muted mic at this size too and slows to its Reduce Motion cadence.
@@ -107,7 +109,7 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
         // The pill already announces the call's status and the mute; the indicator's own region would say it twice.
         aria-hidden="true"
       >
-        <CallIndicator agent={agent} name={dispatcherName} status={status} speaking={speaking} muted={muted && !ended} reducedMotion={reduce} approvalPending={!ended && pending > 0} getLevel={() => level.current} />
+        <CallIndicator agent={agent} name={dispatcherName} status={status} speaking={speaking} muted={muted && !ended} reducedMotion={reduce} getLevel={() => level.current} />
       </div>
 
       <div className="min-w-0 flex flex-col">

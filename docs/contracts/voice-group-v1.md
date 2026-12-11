@@ -788,3 +788,25 @@ GroupCallNotice.to?: string         // 'handoff' only: who has the floor now (= 
 - Not added: `answeringId` and `turnMode` (design D2's proposal) stay unbuilt.
 - Design: docs/voice-group-turn-taking.md, D2 (snapshot additions) and the
   phone build steps.
+
+## 20. Delta 11: the person's goodbye ends the call (#5654)
+
+No shape change. Group legs still have no spoken hang-up of their own (§4).
+At the primary, the coordinator ends the call when the person says goodbye.
+
+- **What counts.** The person's current words must be a clear hang-up under
+  the 1:1 rule (`isHangUp` in `voice-end-call.ts`), for example "Okay,
+  thanks, bye". These words are the scribe's, after D3's echo check. A
+  Dispatcher's words, a relayed reply and catch-up text never count. Words
+  that follow and aren't a goodbye ("bye… actually, wait") cancel it, and so
+  does Interrupt (the person took the floor back). A speech start with no
+  words keeps it.
+- **When it ends.** The call ends once a reply that opened since the
+  person's goodbye has played (its playback drained). Otherwise it ends
+  `GROUP_GOODBYE_CAP_MS` (6 s) after the person's last words. Either way it
+  is `endAll('stopped')`, the same as the red button, so every leg ends,
+  including a paired computer's.
+- **Not in v1.** The 1:1 "hang up anyway?" question for a request still
+  waiting is not asked here. A delegation still being screened (ruling 6)
+  when the call ends is declined with the call, without a question. Approval
+  cards stay where they are; ending the call answers none of them.

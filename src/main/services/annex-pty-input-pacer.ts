@@ -19,6 +19,12 @@ export interface PtyInputFrame {
   /** Text, or one character per byte when `binary`. */
   data: string;
   binary: boolean;
+  /**
+   * The terminal's process when the frame arrived (ptyManager.processIdentity).
+   * Opaque here; the writer drops the frame if the terminal is a different
+   * process by its turn.
+   */
+  identity?: string;
 }
 
 export interface PtyInputLimits {
