@@ -20,7 +20,7 @@ vi.mock('fs', async () => {
 
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getSettings } from './experimental-settings';
-import { AZURE_VOICE_LIVE_PROVIDER_ID, GPT_LIVE_DESCRIPTOR, VOICE_SPOKEN_APPROVALS_FLAG, spokenApprovalsFor as spokenApprovalsForFlags } from '../../shared/voice';
+import { AZURE_VOICE_LIVE_PROVIDER_ID, GPT_LIVE_DESCRIPTOR, VOICE_SPOKEN_APPROVALS_FLAG, spokenApprovalsFor as spokenApprovalsForFlags, type VoiceBackendInfo } from '../../shared/voice';
 
 /** What voice-session-service and voice-backends read: the saved flags through experimental-settings. */
 const spokenApprovalsFor = (info: { supportsVoiceApprovals?: boolean }) => spokenApprovalsForFlags(info, getSettings());
@@ -62,7 +62,8 @@ describe.each([true, false])('Spoken approvals, preview-eligible %s', (eligible)
 
   it('never applies to a backend without spoken approvals (Azure Voice Live), even when on', () => {
     saved.text = JSON.stringify({ [VOICE_SPOKEN_APPROVALS_FLAG]: true });
-    expect(spokenApprovalsFor({ ...GPT_LIVE_DESCRIPTOR, id: AZURE_VOICE_LIVE_PROVIDER_ID, supportsVoiceApprovals: false })).toBe(false);
+    const azure: VoiceBackendInfo = { ...GPT_LIVE_DESCRIPTOR, id: AZURE_VOICE_LIVE_PROVIDER_ID, supportsVoiceApprovals: false };
+    expect(spokenApprovalsFor(azure)).toBe(false);
     expect(spokenApprovalsFor({})).toBe(false);
   });
 });
