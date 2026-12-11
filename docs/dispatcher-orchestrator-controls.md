@@ -222,35 +222,34 @@ replacement keeps its original identity/content checks, and restoration of moved
 original bytes and recording an already completed effect remain truthful after a
 revocation. Partial effects are not reported as an all-or-nothing transaction.
 
-## The network lead (#3351)
+## Lead (retired, #5646)
 
-Settings › Dispatcher has **Lead** on a computer that's in an Annex Network with
-at least one other computer. It's None (each computer uses its own Dispatcher,
-as before) or one computer, this one included. Only a person chooses it. No
-tool, grant or controller link reaches it.
+Lead, which let a person choose one computer's Dispatcher for the whole network
+(#3351-#3353), is retired. Every computer runs its own Dispatcher and keeps its
+own chat.
 
-- **One record for the network.** The choice is `{lead, rev, changedAt, by}`
-  (`src/shared/dispatcher-lead.ts`), kept in `dispatcher-lead.json`. It travels
-  as `extra.lead` on the same pinned connection exchange as the controller
-  (`/api/v1/network/connections`, both the request and the answer), and is
-  learned only under the exchange's authenticated pairing, checked again when
-  it's saved, so it can't cross a remove and re-pair. A computer that was off
-  gets it when it reconnects. A change is sent to every connected computer at
-  once, and a computer that takes a newer record passes it on, so it also
-  reaches computers the chooser can't reach.
-- **Which record wins.** The higher `rev`, then the later `changedAt`, then the
-  higher machine id. A choice is always one `rev` past the newest record its
-  computer has seen, so a clock that's ahead or behind can't undo a later
-  choice, and two choices made at once settle on the same result everywhere.
-- **Confirmed.** The page lists which computers have sent back the same record,
-  and which it's still waiting for.
-- **The lead's computer leaves the network.** Each computer that sees the
-  removal writes "no lead" one past the record it had, naming the computer that
-  left, and the page says so. An offline lead stays the lead.
-- **This computer leaves the network.** It forgets the record, so it can't
-  overrule the lead of a network it joins later.
-- Older desktops ignore `extra` and stay peers.
-
+- **Saved state.** At startup `retired-dispatcher-lead.ts` copies
+  `dispatcher-lead.json`, `dispatcher-lead-outbox.json` and the settings store's
+  `.unreadable` and temp copies beside them into a new folder under
+  `retired-recovery/` in the app data folder, byte for byte and without
+  parsing them. Each start that finds them gets its own folder, and nothing
+  there is overwritten or removed. Only after every copy reads back the same
+  is each original moved into that folder as `<name>.moved` with a rename, so
+  anything written after the copy is kept beside it. Otherwise all of them stay,
+  and a move that fails leaves that original in place; the app log records one
+  fixed failure kind. Symlinks and folders with these names are left alone.
+  Nothing is resent from the copies. Later starts with no originals do nothing.
+- **Older computers.** The connection exchange no longer sends `extra`, and an
+  older computer's `extra.lead` is ignored and never stored. News an older
+  follower sends (a `send_message` with a `news` field) is refused with
+  `not_lead`, as any computer that isn't the lead refused it, so it shows in
+  that computer's own chat.
+- **Remote routes.** `GET /api/v1/dispatcher/lead` and its POSTs stay for older
+  controllers and phones, under the same controller checks. They answer as a
+  computer with no lead (`peerLeadState` in `src/shared/dispatcher-lead.ts`):
+  reads and "follow again" return that state, clearing the lead returns it,
+  and choosing a lead, Take back and queuing for the lead are refused with the
+  codes older builds already handle.
 
 ### Requests between controllers
 
@@ -289,81 +288,20 @@ Nothing polls. The snapshot is recomputed on device and connectivity changes, Di
 Messages and files from another machine are tagged "<name> on <machine>" by the receiving computer. This computer's own Dispatcher never gets a machine label.
 
 The controller's memory has one page per known peer, `agents/peer-<hash>.md`. The hash is the first 16 hex digits of the SHA-256 of the lowercased machine-qualified address, so the name is safe on every file system (fingerprints contain colons). The page is titled by the label. Clubhouse writes the card from the link's stable facts (name, machine, address) only when they change, while the Dispatcher is on; the Dispatcher's notes are kept. A page write that doesn't set a title keeps the page's existing heading, so the Dispatcher's own notes write never turns the label into the hashed name. A peer that leaves keeps its page.
-### Following the lead (#3352, #3353)
-
-On a follower, the Dispatcher pane is the lead's chat, through chat across
-desktops (D219): the lead's Dispatcher chat agent from its computer's snapshot,
-under its namespaced id. The header says "Following <name> on <computer>".
-Typing there sends to the lead's chat as a `chat.send`, which the lead shows as
-the person's message.
-
-- **This computer's earlier chat** stays as it was, read-only, one click away
-  in the pane. Nothing is deleted or merged into the lead's chat.
-- **The sidebar row** is the lead's Dispatcher, with its status and its
-  computer's name, dimmed while that computer is offline. Before the lead's
-  Dispatcher is known (no snapshot yet, or it's off there), the row still names
-  the lead's computer.
-- **Lead offline.** Followers stay followers. The pane says "Lead (<computer>)
-  is offline, last seen …", and the lead's chat as last loaded stays readable.
-  What the person types waits on this computer (`dispatcher-lead-outbox.json`,
-  at most 20 messages, a day each) and goes in order when that computer is
-  back. A message keeps its command id while a try's outcome is unknown, so the
-  lead takes it once while it hasn't restarted; after a "not now" refusal the
-  next try is a new command with a new id, since the lead keeps each id's
-  receipt, a refusal included, for an hour. A lead chat asleep there is woken with the message as
-  its first (`agent.start` with `resume`, main only). "Not now" refusals
-  (a new session, busy, waking) are tried again for a minute; any other refusal
-  drops the message and the pane says why. Pending receipts are checked again
-  after five seconds using the same command id, within that bounded retry window.
-  A failed command is terminal because it may already have had a partial effect.
-  Its message, original id and receipt stay in the same capped outbox until the
-  person dismisses the failure notice, while later distinct messages continue.
-  Retained failures count toward the 20-message cap and do not expire automatically.
-  Expired pending messages are counted in the pane until dismissed. A message goes to the computer it was written for, even
-  if the lead changes meanwhile.
-- **Take back** is a button in the pane, and only a person presses it. This
-  computer uses its own Dispatcher chat again (its earlier chat plus new
-  messages). It never travels: other followers and the lead are unchanged.
-  Settings › Dispatcher offers "Follow <lead> again", and a new lead choice
-  follows again by itself. Nothing takes back by itself, however long the lead
-  is offline.
-- **News goes to the lead.** What a follower's triage would show in its own
-  chat now (an agent's question for the person, the answer to a request, a
-  check-in) goes to the lead's controller instead, over the controller link as
-  a `send_message` whose `news` field holds the facts (`kind`, `text`,
-  `fromName`, `request`): controllers talk to controllers, never to a visible
-  chat (#2834). The lead checks the fields, refuses malformed news and news when
-  it isn't the lead, and tells its controller a message rewritten from them,
-  named with the follower's computer as the pinned connection names it
-  ("docs-agent on Laptop"), never as the text says. The controller passes it to
-  the person with `tell_user`, as with any agent's news, and sends an answer
-  back to that computer's Dispatcher.
-- **When the lead can't take it.** While the lead is offline, after Take back,
-  or when it refuses news (at once, or later from the queue), the news shows in
-  this computer's own chat. The follower pane says so ("An update from this
-  computer's Dispatcher is in its own chat…"), with Show for the earlier chat,
-  and says when one needs an answer, which needs Take back. After Take back,
-  Settings › Dispatcher › Lead says what still waits for the lead and what
-  didn't make it.
-- **Phones:** a phone paired with a follower keeps that computer's own
-  Dispatcher chat. A member phone already connects to every computer in the
-  network (D212), so it opens the lead's chat on the lead's computer.
-
 ### Approvals from other computers (#3354, #3654)
 
-On the lead, the Dispatcher chat lists the Ask-first requests waiting on the
-other computers in the network, from each one's snapshot (`grantRequests`),
-oldest first, each as "<computer>: <agent> <what it asks>", with its reason,
-its detail, the call's arguments (the first 4,000 characters) and what allowing
-does. The lead's row in Needs you carries them too, counted with its own. The
-same requests still show on their own computers. A row that was answered shows
+The Dispatcher chat lists the Ask-first requests waiting on the other paired
+computers, from each one's snapshot (`grantRequests`), oldest first, each as
+"<computer>: <agent> <what it asks>", with its reason, its detail, the call's
+arguments (the first 4,000 characters) and what allowing does. The Dispatcher's
+row in Needs you carries them too, counted with its own. The same requests
+still show on their own computers. A row that was answered shows
 "Answered." until that computer's next snapshot drops it.
 
 Every member computer also shows another member's pending connection call
 when one endpoint names an agent on this computer. These requests appear on
-its Dispatcher row in Needs you, attributed to the requesting computer, and
-can be answered alongside the followed lead's chat without taking back. The
-lead keeps its full view. Unrelated requests stay hidden from other members.
+its Dispatcher row in Needs you, attributed to the requesting computer.
+Unrelated requests stay hidden from other members.
 
 Ownership comes only from stored JSON `from`/`to` arguments of
 `connect_agents`, `disconnect_agents` and `set_connection_tools` calls needing
@@ -395,20 +333,20 @@ or row to show them in, so they're answered on their own computers.
 - **Answering.** A person's click sends `grant.answer` to that computer over
   the pinned connection (`answerFollowerApproval`, main only), as Needs you
   there would. Main rechecks membership, pairing, connectivity, the latest
-  authenticated snapshot, `grantRowVisibleTo`, offered answers and whether this
-  computer is the lead or owns an endpoint. Phones gain no new access. That
+  authenticated snapshot, `grantRowVisibleTo` and offered answers. Phones gain
+  no new access. That
   computer applies it only while the request is still
   pending and the answer still offered. B atomically consumes the request: a
-  lead/member race applies exactly once and refuses the later answer as already
-  answered. Every other surface clears with the next snapshot. Answered on its
-  own computer first, it leaves the lead's chat with that computer's next
-  snapshot, and an answer from the lead then is refused with "It was already
-  answered, or it ended, on that computer."
+  race between two surfaces applies exactly once and refuses the later answer
+  as already answered. Every other surface clears with the next snapshot.
+  Answered on its own computer first, it leaves this computer's chat with that
+  computer's next snapshot, and an answer from here then is refused with "It
+  was already answered, or it ended, on that computer."
 - **Only a person.** The only caller is the IPC behind the button. No tool,
-  controller link, message or forwarded news reaches it, and a test scans the
+  controller link or message reaches it, and a test scans the
   source for any other caller.
 - **Left to its computer.** A desktop update's restart choice, and an answer
-  the lead doesn't know, show "Answer on <computer>." An offline computer's
+  this computer doesn't know, show "Answer on <computer>." An offline computer's
   requests aren't listed.
 
 ### Authorized agents reaching another computer's Dispatcher
@@ -447,7 +385,7 @@ sleeping local helper or change any wake grants or connection switches.
 
 Deletion batches and remote-create reviews can be answered by a human UI click on any desktop or phone authorized to answer ordinary grants on the origin. The complete review travels in `deleteReview` or `remoteCreateReview`. The existing `reviewedDigest` binds the answer to that exact review; changed, expired or already answered requests are refused at the origin. Agents, MCP tools, Dispatchers and messages cannot answer. Incomplete or oversized reviews show Answer on the host computer.
 
-Paired desktop approval routing is independent of lead selection, local Dispatcher state and network membership. A connected one-to-one desktop receives the same host-offered approvals. Updates have explicit restart-now/when-idle choices. Self-device management reviews remain visible. Connection reviews bind all stored argument keys, including `two_way` and extra keys, while preserving the host's tool validation. Paired phones receive a one-hop relay of the connected desktop's remote grant queue, labelled by origin; only authenticated human UI clicks enter that relay. Host checks still settle every answer.
+Paired desktop approval routing is independent of local Dispatcher state and network membership. A connected one-to-one desktop receives the same host-offered approvals. Updates have explicit restart-now/when-idle choices. Self-device management reviews remain visible. Connection reviews bind all stored argument keys, including `two_way` and extra keys, while preserving the host's tool validation. Paired phones receive a one-hop relay of the connected desktop's remote grant queue, labelled by origin; only authenticated human UI clicks enter that relay. Host checks still settle every answer.
 
 ## Starting after launch
 

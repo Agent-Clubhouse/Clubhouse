@@ -57,7 +57,7 @@ Its projects and agents stay in the sidebar, dimmed and marked offline. Their ch
 
 ## Dispatchers and handoffs
 
-Each computer's Dispatcher shows in the sidebar, and **Settings > Dispatcher** can make one of them lead for the whole network. See [Dispatcher](#help:agents-dispatcher).
+Each computer's Dispatcher shows in the sidebar. See [Dispatcher](#help:agents-dispatcher).
 
 **Accept handoffs from other computers** is on by default. It lets agents on other computers in your network offer work here. Handoff permissions, and the receiver's agreement, still apply. See [Handoffs](#help:agents-handoffs).
 

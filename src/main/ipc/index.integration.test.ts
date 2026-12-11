@@ -223,9 +223,13 @@ vi.mock('../services/agent-config', () => ({
 }));
 
 // ── Service mocks (process-handlers deps) ──────────────────────────────
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({ PATH: '/usr/bin' })),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({ PATH: '/usr/bin' })),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 vi.mock('../services/plugin-manifest-registry', () => ({
   getAllowedCommands: vi.fn(() => []),

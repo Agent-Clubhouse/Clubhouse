@@ -19,6 +19,10 @@ import { FAKE_ANSWER, FakePeer, FakeStream } from '../__tests__/voice-fakes';
 import type { GroupCallCandidate, GroupCallHosts, GroupCallSnapshot, GroupParticipantStatus } from '../../../../../shared/voice-group';
 import { resetGroupCallStoreForTests, useGroupCallStore } from './groupCallStore';
 
+/** Diagnostics lines from the group call (stray audio, #5640): a count only. */
+const logged = vi.hoisted(() => vi.fn());
+vi.mock('../../../../plugins/renderer-logger', () => ({ rendererLog: logged }));
+
 const CHAT = 'disp_chat';
 const streams: FakeStream[] = [];
 const peers: FakePeer[] = [];
@@ -301,6 +305,8 @@ describe('in the group call', () => {
     fireEvent.click(screen.getByRole('button', { name: 'End call' }));
     expect(bridge.endAll).toHaveBeenCalled();
     expect(group()).toBeNull();
+    // The stray-audio count is logged when the call ends: the number only (no WebAudio here, so none).
+    expect(logged).toHaveBeenCalledWith('voice:group', 'info', 'group call ended: stray audio', { meta: { drops: 0 } });
   });
 
   it('#5648: with the other agent removed, the call goes back to the normal call screen with one timer and Add', async () => {
@@ -364,6 +370,23 @@ describe('in the group call', () => {
     push(snapshot(3, 'left'));
     expect(screen.getAllByTestId('group-call-participant')).toHaveLength(1);
     expect(screen.getByTestId('group-call-notices')).toHaveTextContent('Nova left. The connection was lost.');
+  });
+
+  it('#5640: says nothing for a hand-off notice, even for a participant no longer on the call', async () => {
+    await upgrade();
+    push(snapshot(2, 'speaking', {
+      audibleId: 'leg-b',
+      notices: [
+        { id: 'n10', kind: 'handoff', participantId: 'leg-b', label: 'Nova', at: 1, from: 'leg-a', to: 'leg-b' },
+        { id: 'n11', kind: 'handoff', participantId: 'leg-c', label: 'Vega', at: 2, from: 'leg-a', to: 'leg-c' },
+        // A real departure in the same snapshot is still said.
+        { id: 'n12', kind: 'left', participantId: 'leg-d', label: 'Orion', at: 3 },
+      ],
+    }));
+    const notices = screen.getByTestId('group-call-notices');
+    expect(notices).toHaveTextContent('Orion left');
+    expect(notices).not.toHaveTextContent('Vega');
+    expect(notices).not.toHaveTextContent(/hands over|Nova left/);
   });
 
   it('tells main when a leg\'s connection fails here', async () => {

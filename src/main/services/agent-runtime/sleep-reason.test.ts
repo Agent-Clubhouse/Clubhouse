@@ -10,6 +10,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, 
 
 import { chatSleepInfo, noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './sleep-reason';
 import { IPC } from '../../../shared/ipc-channels';
+import { clearLastSleepReasons, forgetLastSleepReason, lastSleepReason } from './last-sleep-reason';
 
 const AT = new Date('2026-10-18T03:01:06.000Z');
 
@@ -75,6 +76,16 @@ describe('sleep reasons (#2104)', () => {
     await recordSleep('/p', 'a1', info);
     expect(mockUpdateDurableConfig).toHaveBeenCalledWith('/p', 'a1', { lastSleep: info });
     expect(mockBroadcast).toHaveBeenCalledWith(IPC.AGENT.AGENT_SLEEP_REASON, 'a1', info);
+  });
+
+  it('keeps the reason in memory for Actions (#5506), until the agent wakes', async () => {
+    clearLastSleepReasons();
+    await recordSleep('/p', 'a1', { reason: 'idle', at: AT.toISOString(), idleMinutes: 30 });
+    expect(lastSleepReason('a1')).toBe('idle');
+    await recordSleep('/p', 'a1', { reason: 'user', at: AT.toISOString() });
+    expect(lastSleepReason('a1')).toBe('user');
+    forgetLastSleepReason('a1');
+    expect(lastSleepReason('a1')).toBeUndefined();
   });
 
   it('does not throw when saving fails', async () => {

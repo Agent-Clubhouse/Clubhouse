@@ -24,7 +24,6 @@ vi.mock('./annex-agent-calls', async (original) => ({ ...await original<typeof i
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined }));
 vi.mock('./dispatcher-federation-context', () => ({ onFederationTurnInput: vi.fn(), federationTurnOpen: () => false, withFederationInput: vi.fn() }));
 vi.mock('./dispatcher-federation-runtime', () => ({ countFederatedDuplicate: vi.fn(), federatedRequests: () => undefined, receiveFederatedNewsCause: vi.fn(), receiveFederatedRequest: vi.fn() }));
-vi.mock('./dispatcher-follower-news', () => ({ isForwardedNewsCall: () => false, receiveFollowerNews: vi.fn() }));
 
 import { readForController, federationReceiver } from './dispatcher-federation-receiver';
 import { remoteAskOrigin } from './clubhouse-mcp/ask-origin';

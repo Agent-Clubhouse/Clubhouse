@@ -27,67 +27,59 @@ vi.mock('../../hooks/usePopouts', () => ({ usePopouts: () => ({ findAgentPopout:
 import { DispatcherView } from './DispatcherView';
 import { useDispatcherStore } from './dispatcherStore';
 import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
-import { useLeadStore, _resetLeadStoreForTesting } from './leadStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import type { DispatcherLeadState } from '../../../shared/dispatcher-lead';
 
 const id = 'remote||sat||dispatcher';
 const agent = { id, projectId: 'remote||sat||__dispatcher__', name: 'Host Dispatcher', kind: 'durable', status: 'running', executionMode: 'pty', providerRecovery: { version: 1, attemptId: '00000000-0000-4000-8000-000000000001', providerId: 'claude-code', state: 'terminal_ready', observedAt: 1 } } as Agent;
-const follower = { available: true, following: true, role: 'follower', lead: { machine: 'fp1', name: 'Host', online: true }, choices: [], confirmedBy: [], waitingOn: [], outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null }, localNews: { count: 0, needsUser: false } } as unknown as DispatcherLeadState;
 function host(value: Agent, connected = true) {
   useRemoteProjectStore.setState({ remoteAgents: { [value.id]: value } });
   useAnnexClientStore.setState({ satellites: [{ id: 'sat', alias: 'Fixture Host', fingerprint: 'FP1', state: connected ? 'connected' : 'disconnected', snapshot: { dispatcher: { agent: { ...value, id: 'dispatcher', projectId: '__dispatcher__' } } } }] as never });
 }
 beforeEach(() => {
-  terminal.focused = []; _resetLeadStoreForTesting();
-  useLeadStore.setState({ state: null });
+  terminal.focused = [];
   useRemoteDispatcherSelection.getState().select('fp1');
   useAgentStore.setState({ activeAgentId: 'unrelated-project-agent', agents: {} });
   useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, chatAgentId: 'local-chat' });
-  window.clubhouse.dispatcher.getLead = vi.fn(async () => useLeadStore.getState().state!);
   host(agent);
 });
 describe('mounted remote Dispatcher recovery entry points', () => {
   it('keeps the selected controller chat route distinct from recovery PTY routing', () => {
-    useRemoteDispatcherSelection.getState().select('fp1', false, true);
+    useRemoteDispatcherSelection.getState().select('fp1', true);
     render(<DispatcherView />);
     expect(screen.getByTestId('controller-chat')).toBeInTheDocument();
     expect(screen.queryByTestId('recovery-pty')).toBeNull();
   });
-  for (const mode of ['selected', 'followed']) {
-    const select = () => { if (mode === 'followed') { useRemoteDispatcherSelection.getState().select(null); useLeadStore.setState({ state: follower }); } };
-    it(`${mode}: opens the correctly namespaced confirmed PTY despite an unrelated activeAgentId`, () => {
-      select(); render(<DispatcherView />);
-      expect(screen.getByTestId('recovery-pty')).toHaveAttribute('data-agent-id', id);
-      expect(screen.getByTestId('provider-recovery')).toHaveTextContent('Claude Code on Fixture Host');
-      fireEvent.click(screen.getByRole('button', { name: 'Open provider terminal' }));
-      expect(terminal.focused).toEqual([id]);
-      expect(screen.queryByTestId('ordinary-chat')).toBeNull();
+  it(`opens the correctly namespaced confirmed PTY despite an unrelated activeAgentId`, () => {
+    render(<DispatcherView />);
+    expect(screen.getByTestId('recovery-pty')).toHaveAttribute('data-agent-id', id);
+    expect(screen.getByTestId('provider-recovery')).toHaveTextContent('Claude Code on Fixture Host');
+    fireEvent.click(screen.getByRole('button', { name: 'Open provider terminal' }));
+    expect(terminal.focused).toEqual([id]);
+    expect(screen.queryByTestId('ordinary-chat')).toBeNull();
+  });
+  it(`retires the terminal on target change and returns to ordinary chat on actual recovery`, () => {
+    const view = render(<DispatcherView />);
+    act(() => host({ ...agent, executionMode: 'chat', providerRecovery: { ...agent.providerRecovery!, state: 'chat_ready' } }));
+    expect(screen.queryByTestId('recovery-pty')).toBeNull();
+    expect(screen.getByTestId('ordinary-chat')).toHaveAttribute('data-mode', 'chat');
+    view.unmount();
+    host(agent); render(<DispatcherView />);
+    const oldButton = screen.getByRole('button', { name: 'Open provider terminal' });
+    act(() => {
+      useRemoteDispatcherSelection.getState().select('different-host');
+      fireEvent.click(oldButton); // The old DOM is still mounted until React flushes this act.
     });
-    it(`${mode}: retires the terminal on target change and returns to ordinary chat on actual recovery`, () => {
-      select(); const view = render(<DispatcherView />);
-      act(() => host({ ...agent, executionMode: 'chat', providerRecovery: { ...agent.providerRecovery!, state: 'chat_ready' } }));
-      expect(screen.queryByTestId('recovery-pty')).toBeNull();
-      expect(screen.getByTestId('ordinary-chat')).toHaveAttribute('data-mode', 'chat');
-      view.unmount();
-      host(agent); select(); render(<DispatcherView />);
-      const oldButton = screen.getByRole('button', { name: 'Open provider terminal' });
-      act(() => {
-        if (mode === 'selected') useRemoteDispatcherSelection.getState().select('different-host'); else useLeadStore.setState({ state: { ...follower, following: false, lead: null } });
-        fireEvent.click(oldButton); // The old DOM is still mounted until React flushes this act.
-      });
-      expect(screen.queryByTestId('recovery-pty')).toBeNull();
-      expect(terminal.focused).toEqual([]);
-    });
-    it(`${mode}: preserves legacy and disconnected behavior without mounting an unavailable PTY`, () => {
-      select(); host({ ...agent, executionMode: undefined, providerRecovery: undefined });
-      const view = render(<DispatcherView />);
-      expect(screen.getByTestId('ordinary-chat')).toBeInTheDocument(); expect(screen.queryByTestId('recovery-pty')).toBeNull();
-      view.unmount(); select(); host(agent, false); render(<DispatcherView />);
-      expect(screen.queryByTestId('recovery-pty')).toBeNull();
-      expect(screen.getByTestId(mode === 'selected' ? 'ordinary-chat' : 'offline-chat')).toBeInTheDocument();
-    });
-  }
+    expect(screen.queryByTestId('recovery-pty')).toBeNull();
+    expect(terminal.focused).toEqual([]);
+  });
+  it(`preserves legacy and disconnected behavior without mounting an unavailable PTY`, () => {
+    host({ ...agent, executionMode: undefined, providerRecovery: undefined });
+    const view = render(<DispatcherView />);
+    expect(screen.getByTestId('ordinary-chat')).toBeInTheDocument(); expect(screen.queryByTestId('recovery-pty')).toBeNull();
+    view.unmount(); host(agent, false); render(<DispatcherView />);
+    expect(screen.queryByTestId('recovery-pty')).toBeNull();
+    expect(screen.getByTestId('ordinary-chat')).toBeInTheDocument();
+  });
 });

@@ -128,6 +128,7 @@ import {
 import { ActionError } from '../../../shared/actions';
 import { app, powerMonitor } from 'electron';
 import { publishAppEvent } from '../app-event-bus';
+import { clearLastSleepReasons, forgetLastSleepReason, noteLastSleepReason } from '../agent-runtime/last-sleep-reason';
 
 const message = (text: string) => [{ kind: 'message', agentId: 'disp', text }];
 const nightly = { kind: 'schedule', preset: 'daily', cron: '30 3 * * *', missed: 'once' };
@@ -604,5 +605,39 @@ describe('whether an agent still waits on you (#5482)', () => {
 
   it('reads an agent whose process ended as not waiting, whatever was left behind', async () => {
     expect(await afterDelay(() => { h.hookWaiting.add('worker'); h.queued.add('worker'); h.running.delete('worker'); })).toEqual(['cancelled']);
+  });
+});
+
+describe('why an agent went to sleep reaches "goes idle" (#5506)', () => {
+  const idleWorker = { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId: 'worker' }, delayMinutes: 30 } as const;
+
+  async function afterSleep(sleep: () => void) {
+    clearLastSleepReasons();
+    h.known.set('worker', { projectPath: '/p', name: 'worker' });
+    h.running.add('worker');
+    const action = createAction({ trigger: idleWorker, steps: [{ kind: 'notify', text: 'Idle' }] }, { kind: 'user' });
+    publishAppEvent({ type: 'turn.ended', agentId: 'worker', via: 'chat', outcome: 'completed' });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    sleep();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    await flush();
+    return actionHistory(action.id).map((run) => (run as { outcome?: string }).outcome);
+  }
+
+  it('runs after an automatic idle sleep', async () => {
+    expect(await afterSleep(() => { h.running.delete('worker'); noteLastSleepReason('worker', 'idle'); })).toEqual(['done']);
+  });
+
+  it('is cancelled after a stop by the person', async () => {
+    expect(await afterSleep(() => { h.running.delete('worker'); noteLastSleepReason('worker', 'user'); })).toEqual(['cancelled']);
+  });
+
+  it('is cancelled when an earlier idle sleep was followed by a wake and a stop that recorded no reason', async () => {
+    expect(await afterSleep(() => {
+      // An earlier idle sleep, then a wake (agent-system forgets the reason), then a stop that recorded nothing.
+      noteLastSleepReason('worker', 'idle');
+      forgetLastSleepReason('worker');
+      h.running.delete('worker');
+    })).toEqual(['cancelled']);
   });
 });

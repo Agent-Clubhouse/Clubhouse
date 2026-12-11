@@ -49,6 +49,7 @@ import {
 } from '../../../shared/actions';
 import { parseAgentAddress } from '../../../shared/agent-address';
 import type { AnnexDeliveryStatus } from '../../../shared/annex-delivery';
+import type { AgentSleepInfo } from '../../../shared/types';
 import type { AppEvent } from '../app-event-bus';
 import type { ActionQueueSettlement, ActionQueueSettlementMeta } from '../../../shared/chat';
 
@@ -119,6 +120,11 @@ export interface EngineFacts {
   isRunning(agentId: string): boolean;
   /** The agent has asked you something, or for permission, and is still waiting. */
   isWaiting?(agentId: string): boolean;
+  /**
+   * Why a sleeping agent last went to sleep in this app session: `'idle'` is an
+   * automatic idle sleep. Undefined if it is running or it isn't known.
+   */
+  sleepReason?(agentId: string): AgentSleepInfo['reason'] | undefined;
   agentName(agentId: string): string | undefined;
   /** An agent's project, including quick agents. */
   agentProjectId(agentId: string): string | undefined;
@@ -1343,7 +1349,12 @@ export class ActionsEngine {
       case 'device.offline': return !!wait.device && f.deviceOnline?.(wait.device.id) === false;
       case 'agent.slept': return !!agentId && !f.isRunning(agentId);
       case 'agent.woke': return !!agentId && f.isRunning(agentId);
-      case 'agent.idle': return !!agentId && (this.lastTurnStart.get(agentId) ?? 0) <= wait.startedAt;
+      // Still idle: no newer turn, and running or asleep only because it was idle (an automatic idle
+      // sleep keeps e.g. the Dispatcher's idle upkeep). A Stop, another agent's sleep, a crash, an
+      // exit or a deletion ends it; so does a sleep whose reason isn't known, as after a restart (#5506).
+      case 'agent.idle': return !!agentId && f.agentExists(agentId)
+        && (this.lastTurnStart.get(agentId) ?? 0) <= wait.startedAt
+        && (f.isRunning(agentId) || f.sleepReason?.(agentId) === 'idle');
       case 'agent.created': return !!agentId && f.agentExists(agentId);
       case 'agent.deleted': return !!agentId && !f.agentExists(agentId);
       case 'agent.waiting': return !!agentId && f.isWaiting?.(agentId) === true;
@@ -1433,9 +1444,11 @@ export class ActionsEngine {
       case 'agent.woke': return f.isRunning(agentId);
       case 'agent.waiting': return f.isWaiting?.(agentId) === true;
       case 'agent.idle': {
-        // Idle only if a turn ended in this session after the last one started.
+        // #5506's idle: running, or asleep only because it went idle. And only if a turn ended in this
+        // session after the last one started, so an agent asleep since launch arms after its next turn.
         const ended = this.lastTurnEnd.get(agentId);
-        return f.isRunning(agentId) && ended !== undefined && ended >= (this.lastTurnStart.get(agentId) ?? 0);
+        return (f.isRunning(agentId) || f.sleepReason?.(agentId) === 'idle')
+          && ended !== undefined && ended >= (this.lastTurnStart.get(agentId) ?? 0);
       }
       default: return false;
     }
