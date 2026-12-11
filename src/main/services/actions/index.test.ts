@@ -403,6 +403,27 @@ describe('Clubhouse’s own actions (#3040)', () => {
     expect(actionHistory(upkeep.id)).toEqual([]);
   });
 
+  // #4437: builds before the fix dropped the subscription mark on load.
+  it.each([
+    ['unchanged', 20],
+    ['with a new delay', 120],
+  ])('restores a subscription saved without its mark in place, %s', async (_name, delayMinutes) => {
+    const before = ensureAppSubscription('Idle upkeep', { trigger: idle, note: 'tidy up', enabled: true });
+    stopActions();
+    h.saved.actions = (h.saved.actions as Array<Record<string, unknown>>).map(({ subscription: _lost, ...rest }) => rest);
+    const wait = { actionId: before.id, agentId: 'disp', startedAt: Date.now(), dueAt: Date.now() + 20 * 60_000, chain: [], detail: 'idle' };
+    h.saved.state = { nextAt: {}, waits: [wait] };
+    await startActions();
+
+    const after = ensureAppSubscription('Idle upkeep', { trigger: { ...idle, delayMinutes }, note: 'tidy up', enabled: true });
+
+    expect(after.id).toBe(before.id);
+    expect(after.subscription).toBe(true);
+    expect(listAppActions()).toHaveLength(1);
+    // The same definition keeps the wait in progress; a changed one starts over.
+    expect((h.saved.state as { waits: unknown[] }).waits).toEqual(delayMinutes === 20 ? [wait] : []);
+  });
+
   it('ensuring the same definition again changes nothing; a new one replaces it in place', () => {
     const first = ensureAppAction('Upkeep', { trigger: nightly, steps: message('tidy up'), overlap: 'skip', enabled: true });
     const again = ensureAppAction('Upkeep', { trigger: nightly, steps: message('tidy up'), overlap: 'skip', enabled: true });

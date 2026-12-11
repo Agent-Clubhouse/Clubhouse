@@ -1962,8 +1962,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     const pending = this.permissions.get(requestId);
     // A competing answer must be reported as refused, never as a successful response.
     if (!pending || pending.settled) throw new PendingChatRequestError();
-    const release = pending.queueRequestId ? permissionQueue.claimPermission(pending.queueRequestId, this.agentId) : undefined;
-    if (pending.queueRequestId && !release) throw new PendingChatRequestError();
+    const claim = pending.queueRequestId ? permissionQueue.claimPermission(pending.queueRequestId, this.agentId) : undefined;
+    if (claim === 'busy') throw new PendingChatRequestError();
+    // The queue dropped it (cleared or expired) while the provider still waits: answer from chat.
+    if (claim === 'gone') this.detachMirror(pending, 'queue entry gone');
+    const release = typeof claim === 'object' ? claim.release : undefined;
     pending.settled = true;
     const undo = this.answerHere('p', requestId, session);
     try {
@@ -2320,11 +2323,23 @@ export class ChatAgentRuntime implements AgentRuntime {
       timeoutMs: CHAT_PERMISSION_QUEUE_TIMEOUT_MS,
     });
     void decision.then(async (d) => {
-      if (pending.settled || d === 'timeout' || !this.isSameLiveSession(originSession)) return;
+      if (pending.settled) return;
+      // Cleared or expired without a decision: chat can still answer it.
+      if (d === 'timeout') {
+        this.detachMirror(pending, 'no decision from the queue');
+        return;
+      }
+      if (!this.isSameLiveSession(originSession)) return;
       const option = d === 'allow'
         ? options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_session')
         : options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind === 'reject_always') ?? options.find((o) => o.kind === 'cancel_turn');
-      if (!option) return;
+      if (!option) {
+        appLog('core:chat', 'warn', 'No permission option matches the queued decision', {
+          meta: { agentId: this.agentId, requestId: chatRequestId, decision: d, optionKinds: options.map((o) => o.kind) },
+        });
+        this.detachMirror(pending, 'no option matches the decision');
+        return;
+      }
       pending.settled = true;
       broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, { requestId, agentId: this.agentId, decision: d });
       const undo = this.answerHere('p', chatRequestId, originSession);
@@ -2346,12 +2361,30 @@ export class ChatAgentRuntime implements AgentRuntime {
       } catch (err) {
         if (this.isSameLiveSession(originSession)) {
           undo();
-          await this.settleClosedInFlight(chatRequestId, originSession);
+          // Reopen it for chat, unless the provider closed it meanwhile. The decision used up the queue entry.
+          if (!(await this.settleClosedInFlight(chatRequestId, originSession)) && this.isSameLiveSession(originSession)) {
+            pending.queueRequestId = undefined;
+            pending.settled = false;
+          }
         }
         appLog('core:chat', 'warn', 'Applying queued permission decision failed', {
           meta: { agentId: this.agentId, requestId: chatRequestId, error: err instanceof Error ? err.message : String(err) },
         });
       }
+    });
+  }
+
+  /**
+   * The queue can no longer answer this request, though the provider still
+   * waits: leave it to chat and dismiss the desktop prompt for the dead entry.
+   */
+  private detachMirror(pending: PendingPermission, reason: string): void {
+    const { queueRequestId } = pending;
+    if (!queueRequestId) return;
+    pending.queueRequestId = undefined;
+    permissionQueue.cancelPermission(queueRequestId, reason, this.agentId);
+    broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, {
+      requestId: queueRequestId, agentId: this.agentId, decision: 'ask',
     });
   }
 

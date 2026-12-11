@@ -386,7 +386,7 @@ describe('agentStore', () => {
         agentTerminalAt: { ...s.agentTerminalAt, q_wake: 123 },
       }));
 
-      getState().handleHookEvent('q_wake', { kind: 'post_tool', timestamp: 100 });
+      getState().handleHookEvent('q_wake', { kind: 'pre_tool', timestamp: 100 });
 
       expect(getState().agents['q_wake'].status).toBe('running');
       expect(getState().agentTerminalAt['q_wake']).toBeUndefined();
@@ -394,7 +394,7 @@ describe('agentStore', () => {
 
     it('transitions error agent to running on hook event', () => {
       seedAgent({ id: 'a_err', status: 'error', kind: 'durable', errorMessage: 'launch failed' });
-      getState().handleHookEvent('a_err', { kind: 'post_tool', timestamp: 100 });
+      getState().handleHookEvent('a_err', { kind: 'pre_tool', timestamp: 100 });
       expect(getState().agents['a_err'].status).toBe('running');
       expect(getState().agents['a_err'].errorMessage).toBeUndefined();
     });
