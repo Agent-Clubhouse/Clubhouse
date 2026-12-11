@@ -508,6 +508,9 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
   useEffect(() => {
     let active = true;
+    // Separate watch batches can overlap. Only the latest reload of a given
+    // open file may publish its content, mtime or saved baseline.
+    const reloads = new Map<string, symbol>();
     const disposable = api.files.watch('**/*', async (events) => {
       if (!active) return;
       // A remote watch that lost events names the project itself: recheck every open file.
@@ -516,16 +519,19 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
         // 'created' too: saving by rename replaces an open file.
         : events.flatMap(event => event.type === 'deleted' ? [] : tabsForEvent(event.path, api.context.projectPath));
       for (const tab of changed) {
+        if (!active) return;
         const { filePath } = tab;
         const key = keyOf(filePath);
+        const reload = Symbol();
+        reloads.set(key, reload);
+        const isCurrent = () => active && reloads.get(key) === reload;
         try {
           const stat = await api.files.stat(filePath);
-          if (!active) return;
+          if (!isCurrent()) continue;
           const knownMtime = _savedMtimes.get(key);
           // If mtime matches our last save, this is our own write — skip
           if (knownMtime !== undefined && stat.modifiedAt === knownMtime) continue;
 
-          // External change: reload content and update Monaco's saved baseline
           const cached = _fileCache.get(key);
           if (!cached || (cached.fileType !== 'text' && cached.fileType !== 'markdown' && cached.fileType !== 'html')) continue;
 
@@ -533,11 +539,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
           if (tab.isDirty) tel.event('clubhouse.editor.save_conflict');
 
           const newContent = await api.files.readFile(filePath);
-          if (!active) return;
-          // The tab may have closed during the read. Not an identity check: another
-          // change's reload replaces the entry, and this content is the later one.
-          const entry = _fileCache.get(key);
-          if (!entry) continue;
+          if (!isCurrent() || _fileCache.get(key) !== cached) continue;
           // Asked after the read, so edits typed during it count.
           const unsaved = isModelDirty(key);
           _savedMtimes.set(key, stat.modifiedAt);
@@ -545,11 +547,13 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
           // Monaco now shows dirty only when editor content differs from newContent.
           // Handing it the new content would replace unsaved edits and their undo history.
           if (unsaved) continue;
-          const reloaded = { ...entry, content: newContent };
+          const reloaded = { ...cached, content: newContent };
           _fileCache.set(key, reloaded);
           setLoadedFile(current => current?.identity === key ? reloaded : current);
         } catch {
           // File may have been deleted or be temporarily unreadable
+        } finally {
+          if (isCurrent()) reloads.delete(key);
         }
       }
     });

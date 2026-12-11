@@ -171,15 +171,32 @@ describe('FileViewer', () => {
     expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'AS OPENED');
   });
 
-  it('ends on the later content when two changes are read at once', async () => {
+  it('skips the stale read when the earlier stat completes last', async () => {
+    const { api, change } = await openWatched('dir/hello.ts');
+    let finish!: () => void;
+    vi.mocked(api.files.stat).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ size: 5, isFile: true, isDirectory: false, modifiedAt: 2 });
+    }));
+    vi.mocked(api.files.readFile).mockClear();
+    await change('FIRST', '/project/dir/hello.ts');
+    await change('SECOND', '/project/dir/hello.ts');
+    await act(async () => { finish(); });
+    expect(api.files.readFile).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'SECOND');
+  });
+
+  it.each([[0, 1], [1, 0]])('keeps the newer reload when overlapping reads finish in order %i, %i', async (first, last) => {
     const { api, change } = await openWatched('dir/hello.ts');
     const releases: Array<() => void> = [];
     const read = (content: string) => new Promise<string>((resolve) => { releases.push(() => resolve(content)); });
     await change('FIRST', '/project/dir/hello.ts', undefined, () => read('FIRST'));
     await change('SECOND', '/project/dir/hello.ts', undefined, () => read('SECOND'));
     expect(releases).toHaveLength(2);
-    await act(async () => { releases[0](); });
-    await act(async () => { releases[1](); });
+    const { updateSavedContent } = await import('./MonacoEditor');
+    vi.mocked(updateSavedContent).mockClear();
+    await act(async () => { releases[first](); });
+    await act(async () => { releases[last](); });
+    expect(updateSavedContent).toHaveBeenLastCalledWith('/project/dir/hello.ts', 'SECOND');
     expect(api.files.readFile).toHaveBeenLastCalledWith('dir/hello.ts');
     expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'SECOND');
   });
