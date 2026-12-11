@@ -449,7 +449,7 @@ jobs:
           # '1' skips the two webpack chunk guards, which the Linux
           # copilot-sdk-chunk leg then runs (scripts/chunk-guard-enabled.ts, #4725).
           CLUBHOUSE_CHUNK_GUARDS_DELEGATED: ${{ runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' && '1' || '' }}
-        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/${{ matrix.os == 'ubuntu-latest' && 4 || 2 }} --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
+        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || runner.os == 'Linux' && '--config vitest.linux-unit.config.ts' || '' }} --shard=${{ matrix.shard }}/${{ matrix.os == 'ubuntu-latest' && 4 || 2 }} --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -1198,7 +1198,7 @@ jobs:
       - name: Check the glibc floor of native modules
         run: scripts/ci/check-linux-glibc.sh 2.36
 
-  # Nightly Linux V8 coverage merge (#4530). Runs only on schedule after the two
+  # Nightly Linux V8 coverage merge (#4530). Runs only on schedule after the four
   # Linux unit shards finish, merging their Vitest blob reports with built-in
   # `--merge-reports` (reporter-only, no tests rerun) without new caches or
   # expanded token permissions.
