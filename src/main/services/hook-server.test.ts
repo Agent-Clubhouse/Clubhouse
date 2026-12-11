@@ -5,7 +5,7 @@ import { agentRegistry as realRegistry } from './agent-registry';
 import { accessLevelOf } from '../../shared/orchestration-policy';
 import { recentGitCommands, resetGitCommandLog } from './git-command-log';
 import { CopilotCliProvider } from '../orchestrators/copilot-cli-provider';
-import { forgetHookTurn, onAppEvent, type AppEvent } from './app-event-bus';
+import { forgetHookTurn, isHookWaiting, onAppEvent, type AppEvent } from './app-event-bus';
 
 // Track what gets sent to BrowserWindow
 const mockSend = vi.fn();
@@ -671,6 +671,8 @@ describe('hook-server', () => {
 
       const body = JSON.parse(response.body);
       expect(body.hookSpecificOutput.permissionDecision).toBe('deny');
+      // Answered from Clubhouse: the agent no longer waits on the person (#5482).
+      expect(isHookWaiting('agent-1')).toBe(false);
     });
 
     it('returns "ask" fallback when permission times out', async () => {
@@ -694,6 +696,8 @@ describe('hook-server', () => {
 
       const body = JSON.parse(response.body);
       expect(body.hookSpecificOutput.permissionDecision).toBe('ask');
+      // The CLI now asks in its own terminal, so the wait goes on.
+      expect(isHookWaiting('agent-1')).toBe(true);
     });
 
     it('uses "unknown" as tool name when normalized event has no toolName', async () => {
