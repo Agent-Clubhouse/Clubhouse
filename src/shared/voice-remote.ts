@@ -286,6 +286,9 @@ export function availabilityFromCatalog(body: unknown): VoiceBrokerAvailability 
   };
 }
 
+/** What a Dispatcher's agent id in a group block may be (#5639). */
+const GROUP_AGENT_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
 /**
  * The catalog's `availability.group` block (voice-group-v1 §4), rebuilt with
  * only its known fields; unknown reasons are dropped. Null when the host sent
@@ -309,6 +312,8 @@ export function groupAvailabilityFromCatalog(body: unknown): VoiceBrokerGroupAva
     reasons: g.reasons.filter((r): r is VoiceBrokerGroupReason => (VOICE_BROKER_GROUP_REASONS as readonly string[]).includes(r)),
     label: g.label, providerId: g.providerId, providerLabel: g.providerLabel, audioRecipient: g.audioRecipient,
     voice: g.voice, voiceLabel: g.voiceLabel, activePerMin: g.activePerMin as number | null, requiresDataChannel: g.requiresDataChannel,
+    // #5639: optional; one that isn't a plain id is dropped, never a refusal.
+    ...(typeof g.agentId === 'string' && GROUP_AGENT_ID.test(g.agentId) && { agentId: g.agentId }),
   };
 }
 

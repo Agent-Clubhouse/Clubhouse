@@ -476,3 +476,73 @@ GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | '
   paired computer meters the leg it runs, in its broker, as for a paired 1:1
   call.
 
+
+## 13. Delta 4: each Dispatcher's picture (#5639)
+
+Shape (additive and optional; `GROUP_CALL_CONTRACT_VERSION` stays 1):
+
+```ts
+// §4 catalog, host B → primary
+availability.group.agentId?: string        // B's Dispatcher chat agent id, [A-Za-z0-9._:-]{1,128}
+GroupCallCandidate.agentId?: string        // copied from B's block; the primary's own from its Dispatcher chat
+GroupParticipantView.agentId?: string      // copied from the leg's candidate; in every snapshot (desktop IPC and phone push/pull)
+```
+
+- `agentId` is the id the Dispatcher's own host already publishes: its
+  snapshot's `dispatcher.agent.id`, its key in that snapshot's `agentIcons` /
+  `iconRefs.agents`, and `GET /api/v1/icons/agent/{agentId}` on that host. It
+  is not a secret and adds no new route.
+- Read it with `hostId`: for `'this-computer'` the picture is the primary's
+  own Dispatcher icon (the phone has it from the primary's snapshot); for
+  `'peer:<machine>'` it is that computer's icon for `agentId`, from a client's
+  own snapshot of or pairing with that computer. A client without either
+  shows the initials, as today.
+- The primary's desktop renderer finds the paired computer's Dispatcher in
+  its own snapshot of it (`remoteDispatcherChat`, matched by machine), so it
+  shows the picture against older peers too.
+- Backward compatible: an older host sends no `agentId`; an older primary
+  drops it from a newer host's block (blocks are rebuilt from known fields);
+  an older client ignores the unknown key. A value that isn't a plain id is
+  dropped, never a refusal.
+
+## 14. Delta 5: no fixed length cap (#5649)
+
+No shape change; `GROUP_CALL_CONTRACT_VERSION` stays 1.
+
+- The fixed 20-minute group-call cap is removed, with no setting replacing
+  it. The silence hang-up (§12) and the usage meter stay.
+- `GroupCallConsentRequest.capS` and `GroupCallSnapshot.remainingS` stay
+  required numbers. A call with no limit carries the placeholder
+  `GROUP_CALL_NO_CAP_S = 86400` (24 h) in both, and `remainingS` doesn't
+  count down. It isn't 0, which an older client could read as expired.
+  Clients don't show it. **Phone side to confirm** that an older phone
+  handles 86400 safely.
+- A phone-started call still ends at voice-broker-v1's 30-minute 1:1
+  lifetime (§6). For such a call, `capS` and `remainingS` are what's left
+  of that lifetime, as before, and it ends with `endReason: 'cap'`. That's
+  the only use of `'cap'` left.
+- The desktop shows no cap: the confirmation no longer says when the call
+  ends, and the call screen has only the one call timer, which counts up.
+
+## 15. Delta 6: a pick lets the current turn finish (#5647)
+
+No shape change. This is the primary's floor only, so phones and paired
+computers need nothing new.
+
+- The person picking who answers next (`control: address`, the desktop's
+  Answer next or Let speak) while another participant is speaking no
+  longer stops that participant. `addressedId` moves at once, and
+  `audibleId` stays on the speaker until its turn drains.
+- Then the floor goes to the picked participant: its held replies first,
+  ahead of any new reply from the one that was speaking.
+- A turn still going `GROUP_FLOOR_HANDOFF_GRACE_MS` (8 s) after the pick is
+  cut. The primary arms a timer for this, so an answer that has already
+  been fully generated is cut too.
+  - The grace counts from the first pick; picking again never extends it.
+  - The hand-off ends without a cut when the speaker's turn drains, when
+    the person speaks or uses Interrupt, when the speaker is picked back,
+    when the picked participant is muted or leaves, or when the call ends.
+- Unchanged: the person speaking, Interrupt, muting or removing still stop
+  a voice at once.
+- Design: docs/voice-group-turn-taking.md, D1. The client-side fade on a
+  cut is not part of this delta.

@@ -15,7 +15,7 @@ import * as freeAgentSettings from './free-agent-settings';
 import { getDurableConfig } from './agent-config';
 import { isAssistantAgent } from '../../shared/assistant-utils';
 import { isDispatcherChatPath, isDispatcherCoordinatorPath } from './dispatcher/dispatcher-paths';
-import { agentWorkOpen, hasAgentWorkInFlight } from './launch-gate';
+import { agentWorkOpen, hasAgentWorkInFlight, launchesOpen } from './launch-gate';
 
 const SCHEMA_VERSION = 1;
 const STALENESS_THRESHOLD_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -38,12 +38,14 @@ function getStatePath(): string {
 export async function captureSessionState(
   agentNames: Map<string, string>,
   agentMeta?: Map<string, { kind: AgentKind; mission?: string; model?: string; worktreePath?: string; permissionMode?: FreeAgentPermissionMode }>,
+  options: { only?: (agentId: string, reg: AgentRegistration) => boolean } = {},
 ): Promise<void> {
   const all = agentRegistry.getAllRegistrations();
   const sessions: RestartSessionEntry[] = [];
 
   for (const [agentId, reg] of all) {
     if (stoppedForUpdate.has(reg)) continue;
+    if (options.only && !options.only(agentId, reg)) continue;
     if (reg.runtime !== 'pty' && reg.runtime !== 'chat') continue;
     const provider = getProvider(reg.orchestrator);
     if (!provider) continue;
@@ -131,6 +133,11 @@ export async function captureSessionState(
     });
   }
 
+  // A filtered capture with nothing to resume leaves no file behind.
+  if (options.only && sessions.length === 0) {
+    await silentUnlink(getStatePath());
+    return;
+  }
   const statePath = getStatePath();
   await fsp.mkdir(path.dirname(statePath), { recursive: true });
   const state: RestartSessionState = {
@@ -144,6 +151,24 @@ export async function captureSessionState(
   await fsp.writeFile(statePath, JSON.stringify(state, null, 2), 'utf-8');
   appLog('update:session-resume', 'info', `Captured ${state.sessions.length} sessions for resume`, {
     meta: { sessionCount: state.sessions.length, agentIds: state.sessions.map((s) => s.agentId) },
+  });
+}
+
+/**
+ * Before the app restart (Settings > Experimental, a paired computer's
+ * Restart Clubhouse): record the Dispatcher chats that are awake, so the
+ * window wakes them again after the relaunch, as it does after an update
+ * restart (#5641). A sleeping one isn't recorded and stays asleep. Its hidden
+ * controller is never handed to a window; it resumes at its next hand-off.
+ * Nothing is recorded or cleared once launches have closed for a shutdown.
+ */
+export async function captureAwakeDispatchersForRestart(): Promise<void> {
+  // Once a shutdown has begun (another restart, the update restart, a quit) its
+  // agents are stopping: finding none awake must not clear the record it wrote.
+  if (!launchesOpen()) return;
+  return captureSessionState(new Map(), undefined, {
+    only: (agentId, reg) => isDispatcherChatPath(reg.projectPath)
+      && (reg.runtime !== 'chat' || getAgentRuntime(agentId)?.isRunning() === true),
   });
 }
 

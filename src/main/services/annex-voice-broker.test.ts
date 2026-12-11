@@ -2341,6 +2341,14 @@ describe('a group call leg for another computer (#5189, voice-group-v1 §4)', ()
     expect(typeof group.voiceLabel).toBe('string');
   });
 
+  it('#5639: the group block names this host\'s Dispatcher chat agent, for its picture, and leaves it out when there is none', () => {
+    const env = setup({ groupCallsAllowed: () => true, voiceEnabled: () => true, dispatcherName: () => 'Nova', dispatcherId: () => 'controller-1', dispatcherChatId: () => 'chat-1' });
+    const group = (env.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: Record<string, unknown> }).group;
+    expect(group.agentId).toBe('chat-1');
+    const none = setup({ groupCallsAllowed: () => true, voiceEnabled: () => true, dispatcherChatId: () => null });
+    expect((none.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: Record<string, unknown> }).group).not.toHaveProperty('agentId');
+  });
+
   it('the catalog says why a group leg would be refused', () => {
     const off = setup({ groupCallsAllowed: () => false, voiceEnabled: () => true });
     expect((off.broker.availability(PHONE, { capabilities: ['group_call'] }).body as unknown as { group: { enabled: boolean; reasons: string[] } }).group)

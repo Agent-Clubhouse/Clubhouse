@@ -477,6 +477,25 @@ describe('annex-handlers', () => {
     });
   });
 
+  describe.each([
+    ['local', () => handlers.get(IPC.ANNEX.PURGE_SERVER_CONFIG)!({}) as Promise<void>],
+    ['remote', () => getRemoteAnnexSettingsHost().reset({ prepare: async () => {}, check: () => {} })],
+  ])('%s reset', (_route, reset) => {
+    it('stops the server and the client before the saved pairings are reset', async () => {
+      await reset();
+      const resetAt = vi.mocked(annexPeers.resetPeerStore).mock.invocationCallOrder[0];
+      expect(vi.mocked(annexServer.stop).mock.invocationCallOrder[0]).toBeLessThan(resetAt);
+      expect(vi.mocked(annexClient.stopClient).mock.invocationCallOrder[0]).toBeLessThan(resetAt);
+    });
+
+    it('fails, keeping this computer\'s identity and certificate, when the saved pairings cannot be reset', async () => {
+      vi.mocked(annexPeers.resetPeerStore).mockImplementationOnce(() => { throw new Error('not reset'); });
+      await expect(reset()).rejects.toThrow('not reset');
+      expect(annexIdentity.deleteIdentity).not.toHaveBeenCalled();
+      expect(annexTls.deleteCert).not.toHaveBeenCalled();
+    });
+  });
+
   it('a remote reset that is no longer allowed copies and changes nothing', async () => {
     const check = () => { throw new Error('not allowed'); };
     await expect(getRemoteAnnexSettingsHost().reset({ prepare: async () => {}, check })).rejects.toThrow('not allowed');

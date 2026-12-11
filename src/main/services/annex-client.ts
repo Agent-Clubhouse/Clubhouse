@@ -1577,18 +1577,50 @@ export function bracketHost(host: string): string {
   return net.isIPv6(host) ? `[${host}]` : host;
 }
 
-function httpGet(host: string, port: number, path: string, signal: AbortSignal): Promise<{ status: number; body: string }> {
+/**
+ * One request made before a pairing exists, so without requestSatelliteRaw's
+ * leases (#4406). It settles once: on the response's end, an error or close on
+ * either side, or a deadline for the whole exchange, whichever comes first. A
+ * response cut off mid-body ends with 'close' and no 'end'.
+ */
+function requestOnce(
+  start: (onResponse: (res: http.IncomingMessage) => void) => http.ClientRequest,
+  deadlineMs: number,
+  timeoutMessage: string,
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = http.get(`http://${bracketHost(host)}:${port}${path}`, { signal }, (res) => {
-      // Collect raw bytes and decode once — per-chunk string coercion corrupts
-      // multi-byte UTF-8 characters split across chunk boundaries.
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer | string) => { chunks.push(typeof c === 'string' ? Buffer.from(c) : c); });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }));
-    });
-    req.on('error', reject);
-    req.setTimeout(10_000, () => { req.destroy(); reject(new Error('timeout')); });
+    let settled = false;
+    // Set once the request exists (below), so a start that throws leaves no timer behind.
+    const timer: { deadline?: ReturnType<typeof setTimeout> } = {};
+    let req: http.ClientRequest | undefined;
+    const settle = () => { if (settled) return false; settled = true; clearTimeout(timer.deadline); return true; };
+    const fail = (error: Error) => { if (settle()) { req?.destroy(); reject(error); } };
+    try {
+      req = start((res) => {
+        // Collect raw bytes and decode once — per-chunk string coercion corrupts
+        // multi-byte UTF-8 characters split across chunk boundaries.
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer | string) => { chunks.push(typeof c === 'string' ? Buffer.from(c) : c); });
+        res.on('end', () => { if (settle()) resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }); });
+        res.on('error', fail);
+        res.on('close', () => fail(new Error('Annex response closed before completion.')));
+      });
+    } catch (error) {
+      // telemetry-exempt: passed to the caller. An invalid address or option throws here, before any socket.
+      fail(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    req.on('error', fail);
+    req.on('close', () => fail(new Error('Annex request closed before a response.')));
+    // Armed once there is a request to end.
+    if (settled) return;
+    timer.deadline = setTimeout(() => fail(new Error(timeoutMessage)), deadlineMs);
+    timer.deadline.unref?.();
   });
+}
+
+function httpGet(host: string, port: number, path: string, signal: AbortSignal): Promise<{ status: number; body: string }> {
+  return requestOnce((onResponse) => http.get(`http://${bracketHost(host)}:${port}${path}`, { signal }, onResponse), 10_000, 'timeout');
 }
 
 /**
@@ -1771,7 +1803,8 @@ async function identifyService(service: RemoteService, signal: AbortSignal): Pro
 
   // V2 services have a pairingPort in TXT
   const pPort = txt.pairingPort ? parseInt(txt.pairingPort, 10) : service.port;
-  if (!pPort) return null;
+  // A port from the network: anything outside 1-65535 can't be dialed.
+  if (!Number.isInteger(pPort) || pPort < 1 || pPort > 65_535) return null;
 
   try {
     const res = await httpGet(host, pPort, '/api/v1/identity', signal);
@@ -3145,7 +3178,6 @@ export function requestFileRead(fingerprint: string, projectId: string, path: st
  * Fetch group project bulletin digest from a satellite via HTTPS REST.
  */
 export function requestBulletinDigest(fingerprint: string, groupProjectId: string, since?: DigestSince): Promise<unknown[]> {
-  const sat = satellites.get(fingerprint);
   const params = new URLSearchParams();
   // A satellite predating per-channel read state ignores `sinceChannels` and
   // answers with no cutoff — everything unread, the pre-#1555 behaviour —
@@ -3158,71 +3190,18 @@ export function requestBulletinDigest(fingerprint: string, groupProjectId: strin
   }
   for (const [key, value] of Object.entries(encoded.params)) params.set(key, value);
   const qs = params.toString() ? `?${params.toString()}` : '';
-  if (!sat || sat.state !== 'connected') {
-    return reverseControllerReadReady(fingerprint)
-      ? requestReverseArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/digest${qs}`, 'Bulletin digest')
-      : Promise.resolve([]);
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<unknown[]>((resolve) => {
-    const url = satelliteUrl(sat, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/digest${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode !== 200) { drainRefusal(sat, res); resolve([]); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); }
-        catch (err) {
-          appLog('core:annex-client', 'warn', 'Bulletin digest response JSON parse failed', { meta: { fingerprint, error: String(err) } });
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'Bulletin digest request failed', { meta: { fingerprint, error: err.message } });
-      resolve([]);
-    });
-    req.on('timeout', () => { req.destroy(); resolve([]); });
-  });
+  return requestSatelliteArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/digest${qs}`, 'Bulletin digest');
 }
 
 /**
  * Fetch group project bulletin topic messages from a satellite via HTTPS REST.
  */
 export function requestBulletinTopicMessages(fingerprint: string, groupProjectId: string, topic: string, since?: string, limit?: number): Promise<unknown[]> {
-  const sat = satellites.get(fingerprint);
   const params = new URLSearchParams();
   if (since) params.set('since', since);
   if (limit !== undefined) params.set('limit', String(limit));
   const qs = params.toString() ? `?${params.toString()}` : '';
-  if (!sat || sat.state !== 'connected') {
-    return reverseControllerReadReady(fingerprint)
-      ? requestReverseArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}${qs}`, 'Bulletin topic messages')
-      : Promise.resolve([]);
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<unknown[]>((resolve) => {
-    const url = satelliteUrl(sat, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode !== 200) { drainRefusal(sat, res); resolve([]); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); }
-        catch (err) {
-          appLog('core:annex-client', 'warn', 'Bulletin topic messages response JSON parse failed', { meta: { fingerprint, error: String(err) } });
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'Bulletin topic messages request failed', { meta: { fingerprint, error: err.message } });
-      resolve([]);
-    });
-    req.on('timeout', () => { req.destroy(); resolve([]); });
-  });
+  return requestSatelliteArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}${qs}`, 'Bulletin topic messages');
 }
 
 /**
@@ -3256,39 +3235,16 @@ export function requestBulletinAllMessages(
   if (since) params.set('since', since);
   if (limit !== undefined) params.set('limit', String(limit));
   const qs = params.toString() ? `?${params.toString()}` : '';
-
-  const sat = satellites.get(fingerprint);
-  if (!sat || sat.state !== 'connected') {
-    return reverseControllerReadReady(fingerprint)
-      ? requestReverseArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/messages${qs}`, 'Bulletin messages')
-      : Promise.resolve([]);
-  }
-
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<unknown[]>((resolve) => {
-    const url = satelliteUrl(sat, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/messages${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode !== 200) { drainRefusal(sat, res); resolve([]); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); }
-        catch (err) {
-          appLog('core:annex-client', 'warn', 'Bulletin all-messages response JSON parse failed', { meta: { fingerprint, error: String(err) } });
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'Bulletin all-messages request failed', { meta: { fingerprint, error: err.message } });
-      resolve([]);
-    });
-    req.on('timeout', () => { req.destroy(); resolve([]); });
-  });
+  return requestSatelliteArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/messages${qs}`, 'Bulletin messages');
 }
 
-async function requestReverseArray(fingerprint: string, path: string, label: string): Promise<unknown[]> {
+/**
+ * A JSON array read from a satellite, on whichever route it has (#4406): through
+ * requestSatelliteRaw, so it settles, has a deadline and ends with the connection.
+ * Anything but a 200 with JSON is an empty list, as these reads always gave.
+ */
+async function requestSatelliteArray(fingerprint: string, path: string, label: string): Promise<unknown[]> {
+  if (satelliteFor(fingerprint)?.state !== 'connected' && !reverseControllerReadReady(fingerprint)) return [];
   try {
     const response = await requestSatelliteRaw(fingerprint, { method: 'GET', path, timeoutMs: 10_000 });
     if (response.status !== 200) return [];
@@ -3730,6 +3686,9 @@ function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
   } catch { return false; }
 }
 
+/** A direct response this large is a bulk transfer: progress on it extends the deadline, as on the control route. */
+const DIRECT_BULK_BYTES = 64 * 1024;
+
 async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest): Promise<SatelliteResponse> {
   if (input.signal?.aborted) throw Object.assign(new annexControl.ControlRequestError('cancelled', false, randomUUID()), { message: 'Annex request aborted.' });
   const sat = satelliteFor(fingerprint);
@@ -3762,54 +3721,81 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
       })
       : await new Promise<SatelliteResponse>((resolve, reject) => {
         let settled = false;
-        const onAbort = () => fail(new Error('Annex request aborted.'));
+        // Handed to the socket in full ('finish'), or answered: from then on a request that changes
+        // something may have run there. Before it, a failure proves it didn't (#4406).
+        let flushed = false;
+        // The same errors as the control route, so callers can tell "not sent" from "may have run".
+        // The messages stay as they were; callers and the renderer show them.
+        const typed = (code: annexControl.ControlRequestError['code'], message: string, cause?: unknown) => {
+          const error = new annexControl.ControlRequestError(code, flushed && !['GET', 'HEAD'].includes(input.method), requestId);
+          error.message = message;
+          if (cause !== undefined) Object.assign(error, { cause });
+          return error;
+        };
+        const onAbort = () => fail(typed(input.signal?.aborted ? 'cancelled' : leaseRetirement(lease), 'Annex request aborted.'));
+        // A deadline for the answer, as the control route has, refreshed only by progress on a large
+        // body. The socket's idle timeout restarts on every byte, so alone a trickle never ended. It
+        // starts once the request is sent: sending a large upload stays under the idle timeout.
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        let request: http.ClientRequest | undefined;
+        const awaitAnswer = () => {
+          if (deadline || settled) return;
+          deadline = setTimeout(() => { fail(typed('timeout', 'Timeout')); request?.destroy(); }, input.timeoutMs);
+          deadline.unref?.();
+        };
         const fail = (error: Error) => {
-          if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); reject(error); }
+          if (!settled) { settled = true; clearTimeout(deadline); signal.removeEventListener('abort', onAbort); reject(error); }
         };
         const tlsOptions = pinnedTlsOptionsFor(key);
         signal.addEventListener('abort', onAbort, { once: true });
         if (signal.aborted) { onAbort(); return; }
         try {
-          const req = https.request(`https://${bracketHost(route.route.host)}:${route.route.port}${input.path}`, {
+          const req = request = https.request(`https://${bracketHost(route.route.host)}:${route.route.port}${input.path}`, {
             ...tlsOptions, method: input.method, timeout: input.timeoutMs, signal,
             headers: { ...input.headers, [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())!, ...(input.body !== undefined && { 'Content-Length': Buffer.byteLength(input.body) }) },
           }, (res) => {
+            flushed = true;
+            awaitAnswer();
             const chunks: Buffer[] = [];
             let bytes = 0;
-            res.on('error', fail);
+            res.on('error', (error) => fail(typed('transport_unavailable', error.message, error)));
             res.on('data', (chunk: Buffer) => {
               if (settled || signal.aborted) return;
               bytes += chunk.byteLength;
               if (input.maxResponseBytes !== undefined && bytes > input.maxResponseBytes) {
-                const error = new Error('Annex response exceeds its byte limit.');
+                const error = typed('response_too_large', 'Annex response exceeds its byte limit.');
                 fail(error);
                 req.destroy(error);
                 return;
               }
+              if (bytes > DIRECT_BULK_BYTES) deadline?.refresh();
               chunks.push(chunk);
             });
             res.on('end', () => {
               if (settled || signal.aborted) return;
               settled = true;
+              clearTimeout(deadline);
               signal.removeEventListener('abort', onAbort);
               resolve({ status: res.statusCode ?? 0, headers: res.headers ?? {}, body: Buffer.concat(chunks) });
             });
-            res.on('close', () => { if (!settled) fail(new Error('Annex response closed before completion.')); });
+            res.on('close', () => { if (!settled) fail(typed('transport_unavailable', 'Annex response closed before completion.')); });
           });
-          req.on('error', fail);
-          req.on('timeout', () => { fail(new Error('Timeout')); req.destroy(); });
+          req.on('finish', () => { flushed = true; awaitAnswer(); });
+          req.on('error', (error) => fail(typed('transport_unavailable', error.message, error)));
+          req.on('timeout', () => { fail(typed('timeout', 'Timeout')); req.destroy(); });
           if (input.body !== undefined) req.write(input.body);
           req.end();
         } catch (error) {
+          clearTimeout(deadline);
           signal.removeEventListener('abort', onAbort);
           throw error;
         }
       });
     if (signal.aborted || !satelliteRequestCurrent(lease)) {
-      if (route.via === 'reverse') throw new annexControl.ControlRequestError(
+      const retired = new annexControl.ControlRequestError(
         input.signal?.aborted ? 'cancelled' : leaseRetirement(lease), !['GET', 'HEAD'].includes(input.method), requestId,
       );
-      throw new Error('Annex request aborted.');
+      throw route.via === 'reverse' ? retired : Object.assign(retired, { message: 'Annex request aborted.' });
     }
     if (response.headers?.[ANNEX_SERVER_HEADER] !== undefined && lease.trust === controllerReadTrust(key)) {
       const pin = annexPeers.getPeer(key)?.tlsCertificateFingerprint;
@@ -7440,22 +7426,17 @@ async function pairOverTls(target: {
 
 function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions: tls.ConnectionOptions, data: unknown): Promise<{ status: number; body: string }> {
   const json = JSON.stringify(data);
-  return new Promise((resolve, reject) => {
+  return requestOnce((onResponse) => {
     const req = https.request(`https://${bracketHost(host)}:${port}${urlPath}`, {
       ...tlsOptions,
       method: 'POST',
       agent: false,
       headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
-    }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => { chunks.push(c); });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }));
-    });
-    req.on('error', reject);
-    req.setTimeout(10_000, () => { req.destroy(); reject(new Error('Timed out pairing with that computer')); });
+    }, onResponse);
     req.write(json);
     req.end();
-  });
+    return req;
+  }, 10_000, 'Timed out pairing with that computer');
 }
 
 /**
@@ -7593,6 +7574,9 @@ export function stopClient(): void {
   stopDiscovery();
   flushPeerObservations();
 }
+
+/** Test helper: the settle-once reader pairing and discovery use. */
+export const _requestOnceForTesting = requestOnce;
 
 /** For testing only: register a connected satellite without a socket. */
 export function _addConnectedSatelliteForTesting(fingerprint: string, snapshot: SatelliteSnapshot | null = null): void {

@@ -56,6 +56,8 @@ export interface VoiceDispatcherPort {
   available(): boolean;
   /** The name the person gave the Dispatcher (cleaned), or its default name. Read-only; the voice speaks as it. */
   displayName(): string;
+  /** The Dispatcher chat agent's id, for its picture (#5639); null before it exists. Optional for test ports. */
+  chatAgentId?(): string | null;
   /**
    * The personality the person set for the Dispatcher: its preset, and the
    * text it is told (the person's own words for Custom). Read-only; Test this
@@ -148,6 +150,9 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     },
     displayName() {
       return dispatcherDisplayName('chat');
+    },
+    chatAgentId() {
+      return getDispatcherChatAgentId();
     },
     personality() {
       const { preset, text } = getDispatcherPersonality();

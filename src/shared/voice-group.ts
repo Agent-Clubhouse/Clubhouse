@@ -16,8 +16,14 @@ export const VOICE_GROUP_CALLS_FLAG = 'voiceGroupCalls';
 /** First version: at most two Dispatchers in one call. */
 export const GROUP_CALL_MAX_PARTICIPANTS = 2;
 
-/** Default length cap for a whole group call. At the cap every leg ends. */
-export const GROUP_CALL_DEFAULT_CAP_S = 20 * 60;
+/**
+ * A group call has no length limit of its own (#5649); the silence hang-up and
+ * the usage meter stay. Only a phone call's 1:1 lifetime (voice-broker-v1)
+ * still ends one, as 'cap'. With no limit, `capS` and `remainingS` carry this
+ * placeholder: a long time, never 0 (which could read as expired), and it
+ * never counts down. Clients don't show it. Contract §14.
+ */
+export const GROUP_CALL_NO_CAP_S = 24 * 60 * 60;
 
 /** Most transcript entries kept in memory for one call (oldest go first). */
 export const GROUP_CALL_TRANSCRIPT_MAX = 200;
@@ -75,7 +81,7 @@ export function groupPeerMachine(hostId: string): string | null {
  */
 export type GroupParticipantStatus = 'connecting' | 'listening' | 'waiting' | 'speaking' | 'muted' | 'paused' | 'left' | 'ended';
 
-/** Why a group call, or one of its legs, ended. */
+/** Why a group call, or one of its legs, ended. 'cap': the 1:1 call it upgraded reached its own time limit. */
 /** 'idle': nothing from the person (and no request) for VOICE_STANDBY_END_MINUTES, or this computer's leg stayed in standby that long. Contract delta 3. */
 export type GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | 'idle';
 
@@ -101,6 +107,12 @@ export interface GroupCallCandidate {
   phoneJoinable: boolean;
   /** The computer's name, for a paired computer's Dispatcher. Absent for this computer's own. */
   computerLabel?: string;
+  /**
+   * The Dispatcher's chat agent id on its own host (#5639), for its picture:
+   * that host's snapshot `agentIcons[agentId]` or its
+   * `GET /api/v1/icons/agent/{agentId}`. Optional: absent from older hosts.
+   */
+  agentId?: string;
 }
 
 /** Why a host can't be added now. Fixed codes; the renderer words them. */
@@ -131,6 +143,7 @@ export interface GroupCallConsentRequest {
   id: string;
   /** Every destination, including any already on the call. */
   participants: GroupCallCandidate[];
+  /** Seconds until the call's time limit; GROUP_CALL_NO_CAP_S when it has none (#5649). */
   capS: number;
   /** Adding to a live 1:1 call: that call's id, which the group call keeps. */
   upgradeOf?: string;
@@ -164,6 +177,14 @@ export interface GroupParticipantView {
    * heard). False while connecting, paused, left or ended. Contract delta 2.
    */
   hearsMic: boolean;
+  /**
+   * The Dispatcher's chat agent id on its own host (`hostId`), for its
+   * picture (#5639): this computer's snapshot `dispatcher.agent.id` for
+   * 'this-computer'; for a 'peer:' host, the id in that computer's snapshot and
+   * icon route. Optional and additive: absent when the host didn't say. With
+   * none, or no picture there, the initials show.
+   */
+  agentId?: string;
 }
 
 export interface GroupTranscriptEntryView {
@@ -204,7 +225,7 @@ export interface GroupCallSnapshot {
   transcriptDelta?: true;
   /** Joined/left notices, newest last, at most GROUP_CALL_NOTICES_MAX. */
   notices: GroupCallNotice[];
-  /** Seconds left before the cap ends the call. */
+  /** Seconds left before the call's time limit ends it; GROUP_CALL_NO_CAP_S, unchanging, when it has none (#5649). */
   remainingS: number;
 }
 

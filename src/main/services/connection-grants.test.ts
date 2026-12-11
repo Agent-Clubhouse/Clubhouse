@@ -34,7 +34,7 @@ import type { AnnexPeer } from '../../shared/types';
 import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
 import { GroupProjectHostError } from './group-project-host';
 import { freshSavedPairing } from './annex-pairing-incarnation';
-import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
+import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, EVERY_PAIRING, retireAllPairings, retireEndedPairings } from './pairing-bindings';
 import { NEW_AGENT_WIRE_DISABLED_TOOLS } from '../../shared/wire-defaults';
 import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../shared/group-project-permissions';
 
@@ -287,6 +287,19 @@ describe('connections with agents on other machines (#3064)', () => {
       await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true, name: 'Zed' });
       expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === `z@${FAR}`)).toBe(true);
       const next = farPeer(); const ended = retireEndedPairings([peer], [next]); peer = next; announceEndedPairings(ended);
+      await vi.waitFor(() => expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === `z@${FAR}`)).toBe(false));
+      expect(getConnectionDirection(A, far)?.link).toBeTruthy();
+    } finally { _resetPairingBindingsForTesting(); }
+  });
+
+  it('drops the wire when every pairing ended without names (Reset Annex), and keeps the connection saved', async () => {
+    let peer: AnnexPeer | undefined = freshSavedPairing({ fingerprint: FAR, publicKey: 'k', alias: 'Far', pairedAt: '2026-12-01T00:00:00.000Z', role: 'member', kind: 'desktop', tlsCertificateFingerprint: 't' } as AnnexPeer);
+    configurePairingBindings({ peer: (fp) => fp === FAR.toLowerCase() ? peer : undefined, approved: () => true, self: () => 'self', file: () => undefined });
+    try {
+      await connectAcrossMachines('a', `z@${FAR}`, { twoWay: true, name: 'Zed' });
+      expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === `z@${FAR}`)).toBe(true);
+      retireAllPairings(); peer = undefined;
+      announceEndedPairings([EVERY_PAIRING]);
       await vi.waitFor(() => expect(bindingManager.getBindingsForAgent('a').some((b) => b.targetId === `z@${FAR}`)).toBe(false));
       expect(getConnectionDirection(A, far)?.link).toBeTruthy();
     } finally { _resetPairingBindingsForTesting(); }
