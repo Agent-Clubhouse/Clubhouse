@@ -1067,6 +1067,8 @@ export class GroupCallCoordinator {
     }
     // §21: the offer pinned to the reply that drained, taken before anything else changes. Everything below is one step.
     const offer = drainedLeg ? this.takePinnedOffer(drainedLeg) : null;
+    // §21: whom the person picked or named, read before the drain and the relay move the floor (relayTo clears a pick).
+    const personChoice = offer && (this.floor.isPicked || this.floor.isNamed) ? this.floor.addressed : null;
     // An applied offer's target has had its turn: its exchange is no longer the offer's to withdraw.
     if (this.appliedOffer?.target === legId) this.appliedOffer = null;
     let relayedTo: string | null = null;
@@ -1083,7 +1085,7 @@ export class GroupCallCoordinator {
       this.armAnswerWait();
     }
     // §21: then the offer, sharing the relay's budget unit and exchange when the relay went to its target.
-    if (offer && drainedLeg) this.applyOffer(drainedLeg, offer, relayedTo);
+    if (offer && drainedLeg) this.applyOffer(drainedLeg, offer, relayedTo, personChoice);
     this.emit();
   }
 
@@ -2141,7 +2143,7 @@ export class GroupCallCoordinator {
    * §21, at the pinned reply's drain, after the relay (same step): the checks,
    * the budget, the target marked relayed-to, then the floor and the cue.
    */
-  private applyOffer(leg: Leg, offer: LegOffer, relayedTo: string | null): void {
+  private applyOffer(leg: Leg, offer: LegOffer, relayedTo: string | null, personChoice: string | null = null): void {
     const drop = (why: string): void => { this.log(NS, 'info', 'group call: an offer of the floor was dropped', { meta: { why } }); };
     if (this.state !== 'active' || this.callId === null) return;
     if (offer.personSeq !== this.personSeq) { drop('person_spoke'); return; }
@@ -2149,7 +2151,11 @@ export class GroupCallCoordinator {
     if (!target || !this.offersOn() || leg.phase !== 'live' || target.phase !== 'live' || this.floor.isMuted(target.id)) { drop('not_on'); return; }
     // The person comes first: a pick, a name not yet answered or Keep asking for someone else stands.
     const pinned = this.floor.pinned;
-    if ((pinned !== null && pinned !== target.id) || ((this.floor.isPicked || this.floor.isNamed) && this.floor.addressed !== target.id)) { drop('person_choice'); return; }
+    if ((pinned !== null && pinned !== target.id) || ((this.floor.isPicked || this.floor.isNamed) && this.floor.addressed !== target.id)
+      || (personChoice !== null && personChoice !== target.id)) { drop('person_choice'); return; }
+    // The person already chose the target (a pick or a name): the cue still goes, but the exchange is the person's,
+    // so the floor isn't touched and nothing is recorded that an Interrupt or a failed cue could withdraw.
+    const personsExchange = personChoice === target.id;
     if (this.floor.addressed !== target.id && this.floor.audible !== null) { drop('floor_busy'); return; }
     // The budget: the relay's unit for this reply, or one of its own.
     const shared = relayedTo === target.id;
@@ -2163,8 +2169,10 @@ export class GroupCallCoordinator {
       this.log(NS, 'info', 'group call: an offer of the floor applied', { meta: { cue: false } });
       return;
     }
-    if (!shared) this.exchangeSeq += 1;
-    this.apply(this.floor.offerTo(target.id));
+    if (!personsExchange) {
+      if (!shared) this.exchangeSeq += 1;
+      this.apply(this.floor.offerTo(target.id));
+    }
     // Its own reply in line went now: that turn is the target's, and no cue is needed.
     if (this.floor.audible === target.id) {
       this.log(NS, 'info', 'group call: an offer of the floor applied', { meta: { cue: false } });
@@ -2172,7 +2180,7 @@ export class GroupCallCoordinator {
     }
     // If it stays silent, replies waiting in line go after the usual wait.
     this.armAnswerWait();
-    const applied: AppliedOffer = { target: target.id, epoch: target.epoch, token: this.exchangeToken() };
+    const applied: AppliedOffer | null = personsExchange ? null : { target: target.id, epoch: target.epoch, token: this.exchangeToken() };
     this.appliedOffer = applied;
     const gated = target.gated;
     const redact = this.deps.redact ?? ((text: string): string => text);
@@ -2181,7 +2189,7 @@ export class GroupCallCoordinator {
     const failed = (kind: string): void => {
       this.log(NS, 'info', 'group call: the offer\'s cue was not applied', { meta: { kind } });
       // The budget unit and the approval stay spent; nothing is retried. Only this exchange, if still current, is withdrawn.
-      if (this.state === 'active' && this.withdrawApplied(applied)) this.emit();
+      if (applied && this.state === 'active' && this.withdrawApplied(applied)) this.emit();
     };
     if (!gated) { failed('no_session'); return; }
     void gated.cueWords({ callId: this.callId, from }).then(

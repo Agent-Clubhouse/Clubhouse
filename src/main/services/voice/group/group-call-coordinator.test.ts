@@ -2245,6 +2245,44 @@ describe('#5640 D2 hand-off (voice-group-v1 §21): a Dispatcher offers the floor
       expect(t.last().addressedId).toBe(b);
     });
 
+    // Review F1: the person picked the target before the offered reply drained. The relay shares this drain (relayTo clears
+    // the pick), the offer still cues, and neither an Interrupt nor a failed cue may undo the person's pick.
+    it('the person picked the target first: the cue goes, and an Interrupt leaves the target next', async () => {
+      const { t, a, b, sb, approve, offeredAnswer, flush } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      t.call.pickNext(b);
+      t.call.playbackDrained(a);
+      await flush();
+      expect(sb.cued).toHaveLength(1);
+      expect(t.last().addressedId).toBe(b);
+      t.call.interrupt();
+      expect(t.last().addressedId).toBe(b);
+    });
+
+    it('the person picked the target first: a failed cue leaves the target next', async () => {
+      const { t, a, b, sb, approve, offeredAnswer, flush, logged } = await offerCall();
+      sb.cueContext = () => false;
+      await approve();
+      await offeredAnswer();
+      t.call.pickNext(b);
+      t.call.playbackDrained(a);
+      await flush();
+      expect(logged('cue was not applied').at(-1)![3]).toEqual({ meta: { kind: 'not_applied' } });
+      expect(t.last().addressedId).toBe(b);
+    });
+
+    it('the person picked the drained leg itself: the offer is dropped as the person\'s choice', async () => {
+      const { t, a, b, sb, approve, offeredAnswer, dropped } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      t.call.pickNext(b);
+      t.call.pickNext(a);
+      t.call.playbackDrained(a);
+      expect(dropped()).toContain('person_choice');
+      expect(sb.cued).toEqual([]);
+    });
+
     it('a failed cue withdraws its exchange; a late failure after a pick, Keep asking or speech start undoes nothing', async () => {
       for (const later of ['none', 'pick', 'keep', 'speech'] as const) {
         const { t, a, b, sa, sb, approve, offeredAnswer, flush, logged } = await offerCall();
