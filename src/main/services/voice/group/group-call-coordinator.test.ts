@@ -284,6 +284,8 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     spokeT.bridged[0].session.answer('d1', 'Atlas answer', 'final');
     spokeT.call.pickNext(two.b);
     two.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    // D3: while Atlas is heard, the person's words confirm the barge-in.
+    two.sa.emit({ type: 'transcript', speaker: 'person', delta: 'hold on', utterance: 'u1' });
     expect(pending(spokeT)).toHaveLength(0);
 
     const endT = setup();
@@ -304,8 +306,10 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(sa.spoken).toEqual([]);
     t.bridged[1].session.answer('d2', 'Nova reply', 'final');
     expect(t.last().audibleId).toBe(b);
-    // The person speaks (heard on the scribe, the first leg): the one heard stops.
+    // The person speaks (heard on the scribe, the first leg): once their words confirm it, the one heard stops.
     sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(sb.cancels).toBe(0);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'wait', utterance: 'u1' });
     expect(sb.cancels).toBe(1);
     expect(t.last().audibleId).toBeNull();
     expect(a).not.toBe(b);
@@ -330,6 +334,68 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(sb.spoken).toEqual([]);
     t.call.setMuted(b, false);
     expect(sb.spoken.map((s) => s.text)).toEqual(['Nova']);
+  });
+});
+
+describe('#5640 D3: echo never barges in', () => {
+  const REPLY = 'the build is green and the tests passed';
+  /** Atlas (call order) is heard saying REPLY. */
+  async function speaking() {
+    const t = setup();
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: REPLY });
+    expect(t.last().audibleId).toBe(s.a);
+    return { t, ...s };
+  }
+  const you = (t: ReturnType<typeof setup>) => t.last().transcript.filter((e) => e.speaker === 'You').map((e) => e.text);
+
+  it('a speech start alone does not cut the heard voice; the person\'s words then do', async () => {
+    const { t, a, sa } = await speaking();
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(sa.cancels).toBe(0);
+    expect(t.last().audibleId).toBe(a);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'stop, ', utterance: 'u1' });
+    expect(sa.cancels).toBe(1);
+    expect(t.last().audibleId).toBeNull();
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'what about the deploy', utterance: 'u1' });
+    expect(you(t)).toEqual(['stop, what about the deploy']);
+  });
+
+  it('words that are the heard reply read back are echo: no cut, not kept, and the rest of that utterance goes too', async () => {
+    const { t, a, sa } = await speaking();
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'The build ', utterance: 'u1' });
+    expect(sa.cancels).toBe(0);
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'is gre', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'something else', utterance: 'u1' });
+    expect(sa.cancels).toBe(0);
+    expect(t.last().audibleId).toBe(a);
+    expect(you(t)).toEqual([]);
+    expect(log).toHaveBeenCalledWith(expect.any(String), 'info', expect.stringContaining('echo'), { meta: { kind: 'echo' } });
+    // The person's next utterance is heard as usual.
+    sa.emit({ type: 'speech_started', utterance: 'u2' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'thanks atlas', utterance: 'u2' });
+    expect(sa.cancels).toBe(1);
+    expect(you(t)).toEqual(['thanks atlas']);
+  });
+
+  it('too few words to tell are held, and go ahead once the voice has finished', async () => {
+    const { t, a, sa } = await speaking();
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the tests', utterance: 'u1' });
+    expect(sa.cancels).toBe(0);
+    expect(you(t)).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(you(t)).toEqual(['the tests']);
+    expect(sa.cancels).toBe(0);
+  });
+
+  it('with no one heard, a speech start opens the exchange at once, as before', async () => {
+    const t = setup();
+    const { sa } = await started(t);
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'the build is green', utterance: 'u1' });
+    expect(you(t)).toEqual(['the build is green']);
   });
 });
 

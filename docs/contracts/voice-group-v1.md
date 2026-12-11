@@ -546,3 +546,25 @@ computers need nothing new.
   a voice at once.
 - Design: docs/voice-group-turn-taking.md, D1. The client-side fade on a
   cut is not part of this delta.
+
+## 16. Delta 7: echo never barges in (#5640 D3)
+
+No shape change. This is the primary's floor only, so phones and paired
+computers need nothing new.
+
+- While a participant is heard, the scribe's speech start no longer stops
+  it on its own. It is held until the person's transcribed words come,
+  with no fixed window. Then:
+  - words that aren't in the heard participant's current reply confirm
+    it: the voice stops and the exchange opens, as a speech start did
+    before;
+  - 3 or more words that run, in order, inside that reply are echo. They
+    are dropped with the rest of the utterance, never shown or used for
+    routing, and logged by kind only;
+  - fewer words that are in the reply wait. Once no one is heard, they are
+    kept as the person's.
+- With no one heard, a speech start opens the exchange at once, as before.
+- Interrupt, muting and removing still stop a voice at once. This updates
+  §15's "the person speaking still stops a voice at once": the person's
+  words now do.
+- Design: docs/voice-group-turn-taking.md, D3.
