@@ -197,6 +197,17 @@ The chronological replay harness exercises the production reporting and availabi
 
 **One decision.** Routing never runs again for that helper. A wake reuses its saved CLI, model and effort and resumes its session. A quota change, rate limit or failure after the task is delivered never moves it. If a saved model has gone, the wake fails or falls to the CLI default as any agent does, and is reported.
 
+### Quota pools inside one CLI (#5689)
+
+A CLI whose usage reading reports two or more groups of limits (Antigravity's "Gemini Models" and "Claude and GPT models") offers one candidate per group, called a pool. Pools come from the reading's groups, not from a list of CLIs, so any CLI that reports groups gets them. A CLI with no groups, or one, stays a single candidate with its old key and record.
+
+- **Home pool.** The pool the preset model is in keeps the preset cell and the key `<provider>:default`. When that model's pool can't be determined, the CLI stays one candidate, as before.
+- **Other pools.** Key `<provider>:pool:<group>`. Each runs the first model in the CLI's live list that is not hidden, not `default`, offered for presets, and certainly in that pool. A model whose pool can't be determined is never picked. A pool with no such model is not a candidate, and the decision record lists it with `excluded: "no_valid_mapping"`. With no live list there are no other pools. The record of a start on another pool has `routing.source` `{provider:"auto", model:"auto", effort:"cli_default"}` and `resolved.effort` null: the model is Auto's pick, and the CLI chooses the effort.
+- **Ranking.** Pools and CLIs are candidates of the same policy, with the same tiers, pressure and ties. A pool's quota is its own group's windows.
+- **Not used yet.** A pool whose every limit reads 0% with no reset time and no reached limit hasn't been used, so its room is unknown, not 100%. It reads `unknown` with `unknownReason: "not_read"`, ranks in the `unmeasured` tier behind every candidate known to have room, and gets at most one trial start per stale window (15 minutes). Until a new reading shows use, it is then skipped as `quota_incomplete`. It also doesn't count in the CLI's overall reading while another pool has been used.
+- **Per CLI still.** Cooldowns, enablement and the Auto policy settings are the CLI's: a cooling CLI has no pool in the running. The quota stall notice is per CLI too.
+- **Shown.** Settings > Smart routing has a line per pool under the CLI's quota line. The routing description names the pool after the model, and `routing.pool` holds its group name. Each pool is a separate entry in the local decision record's `candidates`, with `pool`. No telemetry attribute is added.
+
 ## Failures
 
 Classified from existing signals: `auth_required`, `account_issue`, `rate_limited`, `isLoginRequiredError` and spawn failures.

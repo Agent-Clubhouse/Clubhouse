@@ -308,6 +308,8 @@ export interface HelperRouting {
   autoBudget?: AutoBudgetReceipt;
   /** Decision-time pacing snapshot: 5-hour-to-weekly ratio (or weekly-only) and end-of-week stranding risk. */
   pacing?: AutoPacingReceipt;
+  /** The plan-limit pool Auto chose inside the provider, when it reports more than one (#5689). */
+  pool?: string;
   skipped?: Record<string, HelperRoutingSkip>;
   /** For quota/reserve skips, which window held each skipped provider back (e.g. `fiveHour` or `weekly`). */
   skippedWindow?: Record<string, QuotaWindowName>;
@@ -348,7 +350,19 @@ export function describeRouting(routing: HelperRouting): string {
   const reserve = routing.autoBudget?.retainedPercent;
   const budget = reserve === undefined ? '' : ` Auto admission reserve: ${reserve}%. Running or outside work may still use more. Burn pace was not measured.`;
   const rule = routing.appliedRule ? ` Rule ${routing.appliedRule.id} preferred ${routing.appliedRule.provider} until ${new Date(routing.appliedRule.endMs).toISOString()}.` : '';
-  return `${what}. ${routingLabel('reason', reason)}.${budget}${rule}`;
+  const pool = routing.pool ? ` (${poolLabel(routing.pool)})` : '';
+  return `${what}${pool}. ${routingLabel('reason', reason)}.${budget}${rule}`;
+}
+
+/** Control characters (C0, DEL, C1) and bidi overrides and isolates (U+202A to U+202E, U+2066 to U+2069), which could reorder the text around a label. */
+function hiddenInLabel(code: number): boolean {
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+}
+
+/** A pool's name as a CLI reported it, made safe to show in one line. */
+export function poolLabel(id: string): string {
+  const printable = [...id].map((c) => (hiddenInLabel(c.charCodeAt(0)) ? ' ' : c)).join('');
+  return printable.replace(/\s+/g, ' ').trim().slice(0, 64);
 }
 
 // ── The settings ─────────────────────────────────────────────────────────
@@ -396,6 +410,8 @@ export type ProviderRoutingView =
     /** Whether its CLI is usable on this computer. Auto skips one that isn't (`cli_unavailable`). Older desktops don't send it. */
     available?: boolean;
     quota: QuotaView;
+    /** Each plan-limit pool, when the CLI reports more than one (#5689). Older desktops don't send it. */
+    pools?: QuotaPoolView[];
     /**
      * Burn-rate projections of `quota`, by window key (quota-pace.ts). Only the
      * phone's GET sends them (#5044), and only for windows that have one.
@@ -693,14 +709,18 @@ export function antigravityAutoQuota(
   now = Date.now(),
   options: AntigravityAutoQuotaOptions = {},
 ): QuotaView {
-  if (provider !== 'antigravity-cli' || quota.state === 'unknown') return quota;
+  // Any reading with grouped buckets is projected the same way, so another CLI that reports pools needs no special case (#5689).
+  if ((provider !== 'antigravity-cli' && !quota.buckets?.length) || quota.state === 'unknown') return quota;
   const asOf = parseFiniteMs(quota.asOf) ?? NaN;
   const allBuckets = quota.buckets ?? [];
   const targetGroup = options.group
     ?? (options.model && allBuckets.length > 0
       ? (options.resolveGroup ? options.resolveGroup(options.model, allBuckets) : antigravityGroupForModel(options.model, allBuckets))
       : undefined);
-  const scopedBuckets = targetGroup ? allBuckets.filter((b) => b.group === targetGroup) : allBuckets;
+  // Across every pool, a pool that hasn't been used yet says nothing about room, so its 0% doesn't count while another pool has a reading.
+  const untried = new Set(poolIds(allBuckets).filter((group) => isUntriedPool(allBuckets, group)));
+  const scopedBuckets = targetGroup ? allBuckets.filter((b) => b.group === targetGroup)
+    : untried.size > 0 && untried.size < poolIds(allBuckets).length ? allBuckets.filter((b) => !untried.has(b.group)) : allBuckets;
 
   const weeklyWindows: QuotaWindow[] = [];
   const fiveHourCandidates: Array<{ usedPercent?: number; resetsAt?: number; limitReached?: true }> = [];
@@ -784,6 +804,51 @@ export function antigravityAutoQuota(
     ...(quota.buckets && { buckets: quota.buckets }),
     ...(unusableFiveHourGroups.length > 0 && { unusableFiveHourGroups }),
   };
+}
+
+// ── Quota pools (#5689) ─────────────────────────────────────────────────
+
+/**
+ * One plan-limit pool inside a CLI: the models that share a group's windows.
+ * A CLI whose reading has no groups is one implicit pool and has no list.
+ */
+export interface QuotaPoolView {
+  /** The CLI's own name for the group. */
+  id: string;
+  /** The reading scoped to this pool's windows. */
+  quota: QuotaView;
+  /** Every window reads 0% with no reset time: the pool hasn't been used yet, so its room is unknown, not plenty. */
+  untried?: true;
+}
+
+function poolIds(buckets: readonly { group: string }[]): string[] {
+  return [...new Set(buckets.map((b) => b.group))];
+}
+
+/** True when every window of `group` reads 0% used with no reset time and no reached limit. */
+export function isUntriedPool(
+  buckets: readonly { group: string; usedPercent: number | null; resetsAt: string | null; limitReached?: boolean }[],
+  group: string,
+): boolean {
+  const own = buckets.filter((b) => b.group === group);
+  return own.length > 0 && own.every((b) => b.usedPercent === 0 && !b.resetsAt && !b.limitReached);
+}
+
+/** `quota` scoped to one pool. An untried pool is `unknown` (`not_read`), whatever its 0% says. */
+export function poolQuota(provider: string, quota: QuotaView, pool: string, now = Date.now()): QuotaPoolView {
+  const scoped = antigravityAutoQuota(provider, quota, now, { group: pool });
+  if (!isUntriedPool(quota.buckets ?? [], pool)) return { id: pool, quota: scoped };
+  const unknown: QuotaView = { ...scoped, state: 'unknown', unknownReason: 'not_read' };
+  delete unknown.limitingWindow;
+  delete unknown.resetsAt;
+  return { id: pool, untried: true, quota: unknown };
+}
+
+/** A CLI's pools, from the groups its reading reports. Empty for a reading with fewer than two groups or none at all. */
+export function quotaPools(provider: string, quota: QuotaView, now = Date.now()): QuotaPoolView[] {
+  if (quota.state === 'unknown') return [];
+  const ids = poolIds(quota.buckets ?? []);
+  return ids.length < 2 ? [] : ids.map((id) => poolQuota(provider, quota, id, now));
 }
 
 /** The least a client waits before fetching again, whatever a provider says, so a 0 can't make it spin. */

@@ -278,6 +278,29 @@ describe('HelperPresetsSection (#2671)', () => {
     expect(text).not.toMatch(/available|reached/i);
   });
 
+  it('shows each plan-limit pool on its own line, and a pool not used yet as unknown (#5689)', async () => {
+    const shown = settings();
+    const claude = shown.providers['claude-code'] as Extract<HelperRoutingSettings['providers'][string], { autoEligible: true }>;
+    claude.pools = [
+      { id: 'Gemini Models', quota: { ...providerQuota, state: 'exhausted', weekly: { usedPercent: 100, resetsAt: null, limitReached: true } } },
+      { id: 'Claude and GPT models', untried: true, quota: { state: 'unknown', unknownReason: 'not_read', source: 'cli_query', asOf: '2027-01-15T08:00:00.000Z' } },
+    ];
+    app().getHelperRouting.mockResolvedValue(shown);
+    render(<HelperPresetsSection />);
+    await screen.findByTestId('helper-presets-claude-code-quota');
+    const lines = screen.getAllByTestId('helper-presets-claude-code-pool').map((line) => line.textContent);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^Gemini Models: Limit reached\. Weekly limit: 100% used\./);
+    expect(lines[1]).toBe('Claude and GPT models: Not used yet, so its room is unknown.');
+    expect(lines[1]).not.toMatch(/available/i);
+  });
+
+  it('shows no pool lines for a CLI with one pool', async () => {
+    render(<HelperPresetsSection />);
+    await screen.findByTestId('helper-presets-claude-code-quota');
+    expect(screen.queryAllByTestId('helper-presets-claude-code-pool')).toHaveLength(0);
+  });
+
   it('reads again while open, when the reading would be new, not sooner than the floor', async () => {
     vi.useFakeTimers();
     try {
