@@ -49,6 +49,11 @@ class FakeSocket extends EventEmitter {
   holdWrites = false;
   private heldWrites: Array<() => void> = [];
   ping() { this.pings++; }
+  /** Reading stopped and resumed, as ws's pause() and resume(). */
+  pauses = 0;
+  resumes = 0;
+  pause() { this.pauses++; }
+  resume() { this.resumes++; }
   drain() { const held = this.heldWrites; this.heldWrites = []; for (const cb of held) cb(); }
   send(data: string | Buffer, cb?: () => void) {
     const binary = Buffer.isBuffer(data);
@@ -2152,6 +2157,36 @@ describe('reverse /ws control frames over a subscription (P5)', () => {
     expect(sub.send({ type: 'pty:input', payload: { agentId: 's1', data: 'ls\r' } })).toBe(true);
     await flush();
     expect(served[0].receive).toHaveBeenCalledWith(JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'ls\r' } }));
+  });
+
+  it('lets the server stop and resume reading only this connection while its terminal input is paced (#3681)', async () => {
+    const { targetWs, requesterWs } = await connected();
+    const sub = control.subscribe(TARGET, noop);
+    await flush();
+    const sink = served[0].sink;
+    sink.pauseReading!();
+    sink.pauseReading!();
+    expect(targetWs.pauses).toBe(1);
+    expect(requesterWs.pauses).toBe(0);
+    sink.resumeReading!();
+    sink.resumeReading!();
+    expect(targetWs.resumes).toBe(1);
+    // Reading never stays stopped after the subscription: the subscriber leaving resumes it.
+    sink.pauseReading!();
+    sub.close();
+    await flush();
+    expect(targetWs.resumes).toBe(2);
+    sink.pauseReading!();
+    expect(targetWs.pauses).toBe(2);
+  });
+
+  it('resumes reading when the server ends a paused subscription', async () => {
+    const { targetWs } = await connected();
+    control.subscribe(TARGET, noop);
+    await flush();
+    served[0].sink.pauseReading!();
+    served[0].sink.end('closed');
+    expect(targetWs.resumes).toBe(1);
   });
 
   it('sends no control frame unless the other side agreed to ws-control, and a target that did not closes on one', async () => {
