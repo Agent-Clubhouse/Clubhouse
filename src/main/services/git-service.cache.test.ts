@@ -59,14 +59,21 @@ describe('fresh git read coalescing', () => {
   });
 
   it('a read after a write queues a fresh run while the pre-write read is pending', async () => {
+    let output = 'old';
+    let releaseFirst: (() => void) | undefined;
+    vi.mocked(execFile).mockImplementation(((_file: string, _args: string[], _opts: unknown, cb: Callback) => {
+      const snapshot = output;
+      if (!releaseFirst) releaseFirst = () => cb(null, `${snapshot}\n`, '');
+      else cb(null, `${snapshot}\n`, '');
+      return {};
+    }) as never);
     const beforeWrite = localRemote();
-    // The output changes after the running query took its snapshot.
+    output = 'fresh';
     const afterWrite = localRemote();
-    callbacks[0].cb(null, 'old\n', '');
+    releaseFirst!();
     expect(await beforeWrite).toBe('old');
-    expect(execFile).toHaveBeenCalledTimes(2);
-    callbacks[1].cb(null, 'fresh\n', '');
     expect(await afterWrite).toBe('fresh');
+    expect(execFile).toHaveBeenCalledTimes(2);
   });
 
   it('queues another fresh run for callers arriving after the follow-up starts', async () => {
