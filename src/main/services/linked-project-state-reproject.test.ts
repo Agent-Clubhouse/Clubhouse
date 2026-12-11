@@ -46,6 +46,9 @@ function start(): void {
     linked,
     links: { groups: () => [group], onChange: () => () => {} },
     self: () => A,
+    // Only the row being pinned is shown here, so the pin's own save and broadcast are the only
+    // ones due: with both shown, the other copy's row is then pinned too, a second, rightful one.
+    listed: (ref) => ref.machine === B,
     projectState: {
       get: getProjectState, ready: isProjectStateReady, reproject: reprojectProjectState,
       onChange: onProjectStateChange, setWriter: setLinkedProjectStateWriter,
