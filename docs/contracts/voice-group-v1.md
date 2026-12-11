@@ -235,7 +235,8 @@ Implementation notes (desktop, PR 2):
   so the group call's cap, `capS` and `remainingS` are not shortened by it.
   The coordinator still shortens them for a source that reports a limit
   (none does), and refuses an Add with under 30 s left (`not_upgradable`).
-  The group call's own cap ends the phone's call as `lifetime_cap`.
+  A group call ending with `'cap'` (nothing sends it today) ends the
+  phone's call as `lifetime_cap`.
 - However the call ends (end_all, the cap, the phone hanging up, going quiet
   or being unpaired), the group call ends first (one already ending is
   waited for) and its final `ended`
@@ -517,9 +518,8 @@ No shape change; `GROUP_CALL_CONTRACT_VERSION` stays 1.
   count down. It isn't 0, which an older client could read as expired.
   Clients don't show it. **Phone side to confirm** that an older phone
   handles 86400 safely.
-- A phone-started call still ends at voice-broker-v1's 30-minute 1:1
-  lifetime (§6). For such a call, `capS` and `remainingS` are what's left
-  of that lifetime, as before, and it ends with `endReason: 'cap'`. That's
-  the only use of `'cap'` left.
+- A phone-started call has no 1:1 lifetime either (voice-broker-v1
+  Delta 1, 2026-12-11), so it carries the placeholder too. `'cap'` stays in
+  `GroupCallEndReason` but nothing sends it today.
 - The desktop shows no cap: the confirmation no longer says when the call
   ends, and the call screen has only the one call timer, which counts up.

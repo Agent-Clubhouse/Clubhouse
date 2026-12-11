@@ -557,7 +557,7 @@ export const VOICE_BROKER_SILENCE_MS = 60_000;
 /**
  * There is no limit on a call's length: a quiet call ends instead. The start
  * answer's `expiresAt` stays on the wire for older phones and reads this far
- * ahead of each start (the same placeholder as a group call's `capS`).
+ * ahead of each start (the same placeholder as GROUP_CALL_NO_CAP_S).
  */
 export const VOICE_BROKER_NO_LIFETIME_S = 24 * 60 * 60;
 

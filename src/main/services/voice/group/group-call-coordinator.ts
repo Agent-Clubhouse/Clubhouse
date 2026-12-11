@@ -871,7 +871,7 @@ export class GroupCallCoordinator {
     return this.ending;
   }
 
-  /** Only a call with a limit (a phone's 1:1 lifetime) gets a timer; otherwise none (#5649). */
+  /** Only a call with a limit (a source reporting `remainingS`; none does today) gets a timer; otherwise none (#5649). */
   private armCap(): void {
     this.capTimer = this.capS === null ? undefined : (this.deps.setTimer ?? setTimeout)(() => { void this.endAll('cap'); }, this.capS * 1000);
   }
