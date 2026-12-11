@@ -1133,8 +1133,14 @@ export const IPC = {
     PLAYBACK_DRAINED: 'voice-group:playback-drained',
     /** Renderer → main: stop whoever is speaking. */
     INTERRUPT: 'voice-group:interrupt',
-    /** Renderer → main: (legId). Talk to that participant; it speaks next. */
+    /**
+     * Renderer → main: (legId, keep?). Talk to that participant; it speaks
+     * next. With keep ("Keep asking", #5640 Q7) it answers every exchange
+     * until the person picks again or goes back to auto.
+     */
     PICK: 'voice-group:pick',
+    /** Renderer → main: back to auto: who answers follows names and topics again (#5640 Q7). */
+    AUTO: 'voice-group:auto',
     /** Renderer → main: (legId, muted). */
     MUTE: 'voice-group:mute',
     /** Renderer → main: (legId). End that participant only. */

@@ -32,7 +32,11 @@ export const voiceGroup = {
       ipcRenderer.invoke(IPC.VOICE_GROUP.REJOIN, String(legId), offerOf(media)),
     playbackDrained: (legId: string): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.PLAYBACK_DRAINED, String(legId)),
     interrupt: (): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.INTERRUPT),
-    pick: (legId: string): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.PICK, String(legId)),
+    /** keep: "Keep asking" (#5640 Q7), until a new pick or auto. */
+    pick: (legId: string, keep?: boolean): Promise<GroupCallResult<null>> =>
+      keep === true ? ipcRenderer.invoke(IPC.VOICE_GROUP.PICK, String(legId), true) : ipcRenderer.invoke(IPC.VOICE_GROUP.PICK, String(legId)),
+    /** Back to auto: who answers follows names and topics again. */
+    auto: (): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.AUTO),
     mute: (legId: string, muted: boolean): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.MUTE, String(legId), muted === true),
     endLeg: (legId: string): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.END_LEG, String(legId)),
     endAll: (): Promise<GroupCallResult<null>> => ipcRenderer.invoke(IPC.VOICE_GROUP.END_ALL),

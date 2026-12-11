@@ -4,7 +4,7 @@
  * network, audio or paid session: every event is scripted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GROUP_CALL_NO_CAP_S, type GroupCallSnapshot } from '../../../../shared/voice-group';
+import { GROUP_CALL_LEAVE_GRACE_MS, GROUP_CALL_NO_CAP_S, type GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
 import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
@@ -249,6 +249,26 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(t.last().audibleId).toBe(b);
   });
 
+  it('#5640 Q7: Keep asking keeps the picked one answering over a name, until a one-turn pick or back to auto', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    expect(t.last().pinnedId).toBeUndefined();
+    t.call.pickNext(b, 'sticky');
+    expect(t.last()).toMatchObject({ pinnedId: b, addressedId: b });
+    for (const s of [sa, sb]) s.emit({ type: 'speech_started' });
+    for (const s of [sa, sb]) s.emit({ type: 'transcript', speaker: 'person', delta: 'atlas, how is the build?' });
+    expect(t.last()).toMatchObject({ pinnedId: b, addressedId: b });
+    t.call.autoNext();
+    expect(t.last().pinnedId).toBeUndefined();
+    for (const s of [sa, sb]) s.emit({ type: 'speech_started' });
+    for (const s of [sa, sb]) s.emit({ type: 'transcript', speaker: 'person', delta: 'atlas, how is the build?' });
+    expect(t.last().addressedId).toBe(a);
+    t.call.pickNext(b, 'sticky');
+    t.call.pickNext(b);
+    expect(t.last()).toMatchObject({ addressedId: b });
+    expect(t.last().pinnedId).toBeUndefined();
+  });
+
   it('#5647: a fully generated long answer is still cut when the grace runs out, with no voice event at all', async () => {
     const t = setup();
     const { a, b, sa, sb } = await started(t);
@@ -430,6 +450,20 @@ describe('#5640 D3: echo never barges in', () => {
     expect(you(t)).toEqual([]);
   });
 
+  it('a late tail of the first reply is echo too after a hand-off, so it never cuts the next speaker', async () => {
+    const { t, a, b, sa, sb } = await speaking();
+    t.call.pickNext(b);
+    sa.emit({ type: 'speech_started', utterance: 'u1' });
+    t.call.playbackDrained(a);
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'the deploy is done and the logs are clean' });
+    expect(t.last().audibleId).toBe(b);
+    // Atlas's reply, not Nova's, picked up late by the microphone.
+    sa.emit({ type: 'transcript', speaker: 'person', delta: 'and the tests passed', utterance: 'u1' });
+    expect(sb.cancels).toBe(0);
+    expect(t.last().audibleId).toBe(b);
+    expect(you(t)).toEqual([]);
+  });
+
   it('review: words dropped as echo, and a held start, never keep the call up', async () => {
     const { t, sa } = await speaking();
     const quiet = () => t.timers.filter((x) => !x.cleared && x.ms === 5 * 60_000);
@@ -513,6 +547,65 @@ describe('disconnects and ending', () => {
     t.call.playbackDrained(a);
     expect(fresh.spoken).toEqual([]);
     expect(status(t).Nova).toBe('waiting');
+  });
+
+  it('#5640 Q7: Keep asking holds through a pause and picks up again on rejoin; a pick meanwhile wins', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    t.call.pickNext(b, 'sticky');
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    expect(status(t).Nova).toBe('paused');
+    // Still shown as kept while it reconnects.
+    expect(t.last().pinnedId).toBe(b);
+    await t.call.rejoin(b, fakeOffer('again'));
+    expect(t.last()).toMatchObject({ pinnedId: b, addressedId: b });
+
+    t.gpt.last.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    t.call.pickNext(a);
+    expect(t.last().pinnedId).toBeUndefined();
+    await t.call.rejoin(b, fakeOffer('third'));
+    expect(t.last().pinnedId).toBeUndefined();
+    expect(t.last().addressedId).toBe(a);
+  });
+
+  it('#5640 Q7 review: back to auto during a pause ends Keep asking; the rejoin brings no pin back', async () => {
+    const t = setup();
+    const { a, b, sb } = await started(t);
+    t.call.pickNext(b, 'sticky');
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    expect(t.last().pinnedId).toBe(b);
+    t.call.autoNext();
+    expect(t.last().pinnedId).toBeUndefined();
+    await t.call.rejoin(b, fakeOffer('again'));
+    expect(t.last().pinnedId).toBeUndefined();
+    expect(t.last().addressedId).toBe(a);
+  });
+
+  it('#5640 Q7 review: a kept participant that leaves after the grace, or is removed while paused, is kept no more', async () => {
+    const t = setup();
+    const { b, sb } = await started(t);
+    t.call.pickNext(b, 'sticky');
+    sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_CALL_LEAVE_GRACE_MS);
+    expect(grace).toHaveLength(1);
+    grace[0].fn();
+    await Promise.resolve();
+    expect(status(t).Nova).toBe('left');
+    expect(t.last().state).toBe('active');
+    expect(t.last().pinnedId).toBeUndefined();
+
+    const t2 = setup();
+    const two = await started(t2);
+    t2.call.pickNext(two.b, 'sticky');
+    two.sb.end({ reason: 'connection_lost' });
+    await Promise.resolve();
+    await t2.call.endLeg(two.b);
+    expect(t2.last().state).toBe('active');
+    expect(t2.last().pinnedId).toBeUndefined();
   });
 
   it('a rejoin is refused when the host\'s voice settings changed since consent', async () => {
