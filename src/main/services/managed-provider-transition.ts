@@ -159,7 +159,10 @@ export async function previewManagedProviderTransition(projectPath: string, agen
   const { managedAgents } = await import('./managed-agents');
   const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent);
   assertReadOnlyLane(projectPath, current.id === provider.id ? agent : { ...agent, contextWindow: undefined }, provider, resolved, root);
-  const instructions = await renderManagedInstructions(projectPath, agent, resolved);
+  // The source was delivered for the CLI it runs on now, and the target is for the one it moves to.
+  // They differ for a helper, which gets a Codex-only note (#3781).
+  const sourceInstructions = await renderManagedInstructions(projectPath, agent, resolved, current.id);
+  const instructions = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const composition = digest(resolved);
   const catalogFiles = [path.join(assetCatalogDir(), 'catalog.json'), ...[...resolved.blocks, ...resolved.skills, ...resolved.mcps].map((p) => path.join(assetCatalogDir(), 'revisions', p.id, `${p.revision}.json`))];
   const catalogEvidence = catalogFiles.map((file) => digest(fileStateSync(file)));
@@ -168,10 +171,10 @@ export async function previewManagedProviderTransition(projectPath: string, agen
     && (agent.providerTransition.composition !== composition || agent.providerTransition.nativeFingerprint !== nativeFingerprint(root, target));
   const blocked = markerStale && !options.reestablishMarker ? 'managed_transition_stale'
     : resolved.missing.length ? 'managed_parts_missing'
-    : source?.text !== instructions ? 'managed_source_conflict'
+    : source?.text !== sourceInstructions ? 'managed_source_conflict'
       : target !== null && target.text !== instructions ? 'managed_target_conflict' : null;
   const launchFingerprint = digest([launchSettingsEvidence(projectPath), nativeSettingsEvidence(root.real)]);
-  const fingerprint = digest({ root, sourceRel, targetRel, source, target, composition, instructions, blocked, launchFingerprint, catalogEvidence });
+  const fingerprint = digest({ root, sourceRel, targetRel, source, target, composition, instructions, ...(sourceInstructions !== instructions && { sourceInstructions }), blocked, launchFingerprint, catalogEvidence });
   return { fingerprint, blocked, markerStale, root, sourcePath, targetPath, source, target, composition, instructions, launchFingerprint, catalogFiles, catalogEvidence };
 }
 
@@ -227,7 +230,7 @@ export async function managedProviderStartGuard(projectPath: string, agent: Dura
   if (launchSettingsEvidence(projectPath) !== settings) return refuse('managed_transition_stale');
   const resolved = await resolveManagedSetup(managedAgents(), agent.managed, agent);
   assertReadOnlyLane(projectPath, agent, provider, resolved, root);
-  const text = await renderManagedInstructions(projectPath, agent, resolved);
+  const text = await renderManagedInstructions(projectPath, agent, resolved, provider.id);
   const targetPath = path.join(root.real, instructionsFileRel(provider));
   const target = await readFile(targetPath);
   if (target?.text !== text || digest(resolved) !== marker.composition || nativeFingerprint(root, target) !== marker.nativeFingerprint) return refuse('managed_transition_stale');

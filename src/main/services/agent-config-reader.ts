@@ -164,7 +164,9 @@ export async function readResolvedAgentConfig({ agent, project: p }: AgentConfig
     // Refuse oversized saved setups before resolving their content.
     if (ids.length > CONFIG_MAX_PARTS) throw new Error(`The setup exceeds the ${CONFIG_MAX_PARTS}-part read limit.`);
     const resolved = await resolveManagedSetup(service, agent.managed, agent);
-    const instructions = await renderManagedInstructions(p.path, agent, resolved, options.provider?.id);
+    // The CLI it starts on, as for a plain agent below: a helper saved with none runs on the project's (#3781).
+    const providerId = options.provider?.id ?? (await resolveOrchestrator(p.path, agent.orchestrator)).id;
+    const instructions = await renderManagedInstructions(p.path, agent, resolved, providerId);
     result.instructions.text = prefix(instructions);
     result.instructions.truncated = Buffer.byteLength(instructions) > CONFIG_TEXT_BYTES;
     const parts = [...resolved.blocks, ...resolved.skills, ...resolved.mcps];
