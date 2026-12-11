@@ -1209,6 +1209,7 @@ export class ActionsEngine {
   /**
    * Whether a delayed trigger's condition still holds when its wait ends. Every
    * event kind is listed: a state is checked again; a moment already happened.
+   * A quiet board needs no check: a new post restarts its wait.
    */
   private conditionHolds(action: Action, wait: PersistedWait): boolean {
     if (action.trigger.kind !== 'event') return false;
@@ -1232,7 +1233,6 @@ export class ActionsEngine {
       case 'group_project.message_posted':
       case 'group_project.member_joined':
       case 'group_project.member_left':
-      // A new post restarts this wait, so one that ends was quiet throughout.
       case 'group_project.board_idle':
       case 'git.commit':
       case 'git.branch_switched':
