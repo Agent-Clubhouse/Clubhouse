@@ -883,12 +883,16 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   const reservedIds = new Set(reserved.postIds);
   const notice: Batch = { messages: candidate.messages.filter((m) => reservedIds.has(m.id)) };
   const liveRuntime = getAgentRuntime(state.agentId);
-  if (!liveRuntime?.isRunning()) {
+  // Revalidate after the reservation write: a session opened meanwhile (a clear, a restart) gets
+  // nothing under this reservation. Its settlements would name the newer generation and be rejected
+  // as stale, leaving the attempt reserved for good. Released unsent, the notice waits as when stopped.
+  const running = !!liveRuntime?.isRunning();
+  if (!liveRuntime || !running || runtimeGenerationFor(state, liveRuntime) !== runtimeGen) {
     await settleDeliveryAttempt({
       attemptId: reserved.attemptId,
       expectedRuntimeGeneration: runtimeGen,
       outcome: 'replaced_unsent',
-      reason: 'runtime_stopped_before_send',
+      reason: running ? 'runtime_generation_changed_before_send' : 'runtime_stopped_before_send',
     }).catch(logReceiptFailure);
     state.asleep = merge(state.asleep, notice);
     count('held_asleep');
