@@ -326,6 +326,29 @@ i. **One transcript after an upgrade.** For a phone call upgraded to a
    ONLY transcript source: the 1:1 turns first, with stable ids, then the
    group's. The phone routes (PR 2) stop sending that session's 1:1
    `voice.transcript` events after the upgrade, so nothing appears twice.
+j. **What the phone sends and plays** (the phone side's answers, 2026-12-11).
+   - The phone never sends a user turn. The primary owns turn detection,
+     dedupe of the person's turns, and every response.
+   - The phone sends only these `control` actions: `address` (with
+     `scope`), `auto`, `mute`, `unmute`, `drained`, `media_lost`,
+     `end_leg` and `end_all`. It doesn't send `interrupt`; the route still
+     takes it.
+   - The phone enables a leg's remote track only while that leg is the
+     snapshot's `audibleId`. So the primary must set `audibleId` before, or
+     as, a leg starts speaking, and clear it promptly once the turn ends.
+     The primary's own guard on what is heard stays authoritative.
+     - Today it does this for answers and announcements: the floor is
+       taken before the text reaches the provider, and the snapshot goes
+       out in the same step.
+     - For a leg's direct reply to the person, it is taken on the reply's
+       first transcript words, which can trail the audio, so the phone may
+       miss the start of that reply. This is a known gap (#5720).
+     - It is cleared on `drained`, a cut, Interrupt, the person's words,
+       mute, or the leg pausing or leaving (and at call end), with the
+       drain watchdog as the backstop.
+   - After `GROUP_CALL_SNAPSHOT_STALE_MS` (10 s) without a snapshot, the
+     phone shows "Reconnecting…" and keeps its last routing until a
+     snapshot arrives. It still pulls, as in 9a.
 
 ## 10. Limits in v1
 
@@ -683,7 +706,8 @@ voiceGroup.add(consentId, offer, relayToken?)
   shows "Group call · Hear each other"; the phone shows "Live · Hear each
   other". There is no new bar.
 - **Who can take one.** A leg's provider must add text to a live
-  session as background, without starting a reply. GPT-Live does this
+  session as background. The receiver may answer it; the floor decides
+  whether it is heard. GPT-Live does this
   through its session instructions. Azure Voice Live can't, so a call
   with an Azure leg is never offered a relay. A paired computer says so in
   its catalog, as `availability.group.relay: true`.
@@ -702,7 +726,7 @@ voiceGroup.add(consentId, offer, relayToken?)
   participant it was sent to is next (`addressedId`), as a new exchange.
   What it says in answer is heard like any other turn, and is relayed back
   in turn while the budget lasts. So the two can go back and forth for at
-  most four relayed turns after the person's last words. After that,
+  most four relays after the person's last words. After that,
   neither is handed the floor, and words from one that isn't next are not
   heard, as before.
   - The person always comes first. A pick or a name not yet answered, or
