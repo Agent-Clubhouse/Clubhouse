@@ -11733,6 +11733,8 @@ function writePacedPtyInput(ws: WebSocket, frame: PtyInputFrame): void {
   try {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
+      // Nothing else it queued is written either, even before its close arrives.
+      closePtyInputPacer(ws);
       ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
       return;
     }

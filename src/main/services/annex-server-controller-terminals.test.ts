@@ -1021,11 +1021,19 @@ describe('annex-server', () => {
         const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
         expect(before).toBe(16);
         // The pairing ends while frames wait; the socket hasn't closed yet.
-        annexServer.revokePeer(TEST_CONTROLLER.fingerprint);
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
-        expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
-        expect(ws.close).toHaveBeenCalled();
+        vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        try {
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+          expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
+          expect(ws.close).toHaveBeenCalledTimes(1);
+          expect(ws.close).toHaveBeenCalledWith(4401, 'peer_not_paired');
+          // Still open as far as the server knows, it never writes them later either.
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+        } finally {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as any);
+        }
       });
 
       it('clears its timer when the socket closes, so nothing is written after', async () => {
