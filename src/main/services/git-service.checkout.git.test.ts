@@ -53,7 +53,7 @@ describe('checkout (real git)', () => {
   });
 
   it('refuses a name that matches a file but no branch, and leaves the file alone', async () => {
-    expect(await checkout(repo, 'notes')).toMatchObject({ ok: false });
+    expect(await checkout(repo, 'notes')).toEqual({ ok: false, message: "There's no branch named notes." });
     expect(read('notes')).toBe('my unsaved work\n');
     expect(git('rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
   });
