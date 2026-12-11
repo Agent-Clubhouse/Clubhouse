@@ -80,7 +80,7 @@ GroupParticipantView { id; hostId; label; providerLabel; voiceLabel; status; que
   hearsMic: boolean }           // DELTA 2 (§11): send the person's mic to this leg
 
 // NEW: joined / left notices, newest last, at most 10.
-GroupCallNotice { id: string; kind: 'joined' | 'left'; participantId: string; label: string; at: number /* epoch ms */ }
+GroupCallNotice { id: string; kind: 'joined' | 'left' /* | 'handoff', §19 */; participantId: string; label: string; at: number /* epoch ms */ }
 
 GroupCallSnapshot {
   callId;                       // after an upgrade: the 1:1 call's id (same call id)
@@ -739,3 +739,38 @@ voiceGroup.add(consentId, offer, relayToken?)
   on either host. Only a refusal's status or a failure's kind is logged.
 
 - Design: docs/voice-group-turn-taking.md, Phase 3 and Q4.
+
+## 19. Delta 10: who answers next, and hand-off notices (#5640 phone step 1)
+
+Additive; `GROUP_CALL_CONTRACT_VERSION` stays 1. Both are view only: they
+change nothing about the floor (§15) and need nothing from a phone.
+
+```ts
+GroupCallSnapshot.nextId?: string   // a participant (leg) id, like audibleId / addressedId / pinnedId
+GroupCallNotice.kind: 'joined' | 'left' | 'handoff'
+GroupCallNotice.from?: string       // 'handoff' only: whose turn ended
+GroupCallNotice.to?: string         // 'handoff' only: who has the floor now (= participantId)
+```
+
+- **`nextId`** is the floor's planned next speaker: present only while a
+  hand-off is pending (§15), that is, the person picked someone else while a
+  participant is speaking, and the floor passes to them when that turn ends.
+  It equals `addressedId` then, and differs from `audibleId`. It is absent
+  when no hand-off is planned: no one speaking, the pick was the one
+  speaking, the hand-off completed or was taken back (the person spoke,
+  Interrupt, the speaker picked back, the picked one muted or gone), and in
+  every ended snapshot. A client can show "Answers next" on that chip.
+- **A `handoff` notice** is added when a planned hand-off completes: the
+  speaker's turn drained, or was cut when the grace ran out, and the floor
+  passed to the picked participant ("Atlas hands over to Nova"). It is added
+  once. A hand-off taken back adds none. `participantId` and `label` are
+  `to`'s, so a client that reads every notice by those two fields still
+  finds a real participant. Notices carry no free text; a client builds its
+  words from the labels.
+- Notices still share `GROUP_CALL_NOTICES_MAX` (10), newest last.
+- An older phone ignores `nextId`, and it should skip a notice kind it
+  doesn't know. The desktop renderer doesn't show `handoff` notices: its
+  chips already say who is speaking and who answers next.
+- Not added: `answeringId` and `turnMode` (design D2's proposal) stay unbuilt.
+- Design: docs/voice-group-turn-taking.md, D2 (snapshot additions) and the
+  phone build steps.

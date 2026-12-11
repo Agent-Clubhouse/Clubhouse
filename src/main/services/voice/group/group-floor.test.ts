@@ -461,4 +461,68 @@ describe('GroupFloor', () => {
     expect(f.audible).toBe('b');
     expect(f.addressed).toBe('b');
   });
+
+  describe('#5640: the planned next speaker and a completed hand-off', () => {
+    it('plannedNext is the picked one while the speaker finishes, and the hand-off completes once when the turn drains', () => {
+      const f = floor();
+      expect(f.plannedNext).toBeNull();
+      f.request('a');
+      expect(f.plannedNext).toBeNull();
+      f.pick('b');
+      expect(f.plannedNext).toBe('b');
+      expect(f.takeHandOff()).toBeNull();
+      f.drained('a');
+      expect(f.plannedNext).toBeNull();
+      expect(f.takeHandOff()).toEqual({ from: 'a', to: 'b' });
+      expect(f.takeHandOff()).toBeNull();
+    });
+
+    it('completes when the grace cuts the speaker, by the timer or by its next voice', () => {
+      let now = 0;
+      const f = floor(() => now);
+      f.request('a');
+      f.pick('b');
+      now = GROUP_FLOOR_HANDOFF_GRACE_MS;
+      expect(f.handOffExpired()).toBe('a');
+      expect(f.takeHandOff()).toEqual({ from: 'a', to: 'b' });
+
+      now = 0;
+      const g = floor(() => now);
+      g.request('a');
+      g.pick('b');
+      now = GROUP_FLOOR_HANDOFF_GRACE_MS;
+      expect(g.heard('a')).toBe(false);
+      expect(g.takeHandOff()).toEqual({ from: 'a', to: 'b' });
+    });
+
+    it('clears with no hand-off when it is taken back: the speaker picked back, the person speaks, Interrupt, or the picked one muted or gone', () => {
+      const cases: Array<(f: GroupFloor) => void> = [
+        (f) => f.pick('a'),
+        (f) => f.personSpoke(),
+        (f) => f.interrupt(),
+        (f) => f.setMuted('b', true),
+        (f) => f.leave('b'),
+        (f) => f.leave('a'),
+      ];
+      for (const end of cases) {
+        const f = floor();
+        f.request('a');
+        f.pick('b');
+        expect(f.plannedNext).toBe('b');
+        end(f);
+        expect(f.plannedNext).toBeNull();
+        if (f.audible === 'a') f.drained('a');
+        expect(f.takeHandOff()).toBeNull();
+      }
+    });
+
+    it('a pick with the floor free plans no hand-off', () => {
+      const f = floor();
+      f.pick('b');
+      expect(f.plannedNext).toBeNull();
+      f.request('b');
+      f.drained('b');
+      expect(f.takeHandOff()).toBeNull();
+    });
+  });
 });
