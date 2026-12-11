@@ -43,7 +43,7 @@ let MAX_BYTES = 32 * 1024 * 1024;
 const ALL = '*';
 const valid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 
-export type BindingStore = 'connection' | 'project-link' | 'lead-outbox' | 'delivery' | 'handoff' | 'federation' | 'group-member' | 'group-copy' | 'group-write';
+export type BindingStore = 'connection' | 'project-link' | 'delivery' | 'handoff' | 'federation' | 'group-member' | 'group-copy' | 'group-write';
 
 interface Ledger {
   version: 1;

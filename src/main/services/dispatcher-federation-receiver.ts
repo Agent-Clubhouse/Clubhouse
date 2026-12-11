@@ -42,7 +42,17 @@ function dispatcherNotReady(dispatcherId: string): 'dispatcher_off' | 'dispatche
   return agentRegistry.get(dispatcherId) ? undefined : 'dispatcher_asleep';
 }
 const notReadyText = (reason: 'dispatcher_off' | 'dispatcher_asleep') => reason === 'dispatcher_off' ? DISPATCHER_OFF_TEXT : DISPATCHER_ASLEEP_TEXT;
-import { isForwardedNewsCall, receiveFollowerNews } from './dispatcher-follower-news';
+
+/**
+ * Lead is retired (#5646). An older build that still follows this computer
+ * sends its news as `send_message` with a `news` field; it's refused as a
+ * computer that isn't the lead always refused it, so that computer shows the
+ * news in its own chat.
+ */
+const notLead = (): AgentToolRunResult => ({
+  content: [{ type: 'text', text: 'This computer’s Dispatcher isn’t the lead, so news goes to its own computer’s chat.' }],
+  isError: true, annexDelivery: { state: 'refused', reason: 'not_lead' },
+});
 
 const pendingWakes = new Map<string, Promise<void>>();
 async function wakeForDemand(id: string): Promise<boolean> {
@@ -97,9 +107,7 @@ export const federationReceiver: DispatcherAgentCallReceiver = {
       const deliver = () => runAgentToolForRemoteCaller(request.tool, request.targetId, `${caller.agentId}@${caller.machineId}`, args);
       return input ? withFederationInput(input, deliver) : deliver();
     };
-    // A follower's news (#3352): checked, named by the authenticated machine only, and told to this controller.
-    const result: AgentToolRunResult = await (isForwardedNewsCall(request.tool, request.args)
-      ? receiveFollowerNews(caller.machineId, request.args.news, (message) => run({ message })) : run(request.args));
+    const result: AgentToolRunResult = request.tool === 'send_message' && request.args.news !== undefined ? notLead() : await run(request.args);
     if (input && result.annexDelivery?.state !== 'retry_later') await federatedRequests()?.finishNews(request.origin.machineId, request.deliveryId);
     return result;
   },

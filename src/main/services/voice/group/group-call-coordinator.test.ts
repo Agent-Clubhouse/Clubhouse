@@ -250,6 +250,58 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(t.last().audibleId).toBe(b);
   });
 
+  it('#5640: nextId names the picked one while the speaker finishes, and a handoff notice says the floor passed', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[0].session.answer('d1', 'Atlas long answer', 'final');
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    expect(t.last()).toMatchObject({ audibleId: a, addressedId: b, nextId: b });
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(t.last().audibleId).toBe(b);
+    expect(t.last().nextId).toBeUndefined();
+    const handoffs = t.last().notices.filter((n) => n.kind === 'handoff');
+    expect(handoffs).toEqual([expect.objectContaining({ kind: 'handoff', from: a, to: b, participantId: b, label: 'Nova' })]);
+    // Said once: a later change adds no second one.
+    t.call.playbackDrained(b);
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toHaveLength(1);
+  });
+
+  it('#5640: a hand-off cut at the grace is a handoff too; one taken back clears nextId with no notice', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(t.last().nextId).toBeUndefined();
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([expect.objectContaining({ from: a, to: b })]);
+
+    const back = setup();
+    const two = await started(back);
+    back.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    back.call.pickNext(two.b);
+    expect(back.last().nextId).toBe(two.b);
+    back.call.pickNext(two.a);
+    expect(back.last().nextId).toBeUndefined();
+    back.call.playbackDrained(two.a);
+    expect(back.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+
+    const cut = setup();
+    const three = await started(cut);
+    cut.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    cut.call.pickNext(three.b);
+    cut.call.interrupt();
+    expect(cut.last().nextId).toBeUndefined();
+    expect(cut.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+  });
+
   it('#5640 Q7: Keep asking keeps the picked one answering over a name, until a one-turn pick or back to auto', async () => {
     const t = setup();
     const { a, b, sa, sb } = await started(t);
@@ -1737,6 +1789,74 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
       t.call.playbackDrained(a);
       expect(fresh.relayed.join('\n')).not.toContain('DEF123456');
       expect(fresh.relayed).toEqual([]);
+    });
+  });
+
+  describe('they talk to each other: the one told a reply may answer it, within the budget', () => {
+    /** A Dispatcher speaking up on its own (prompted by a relay, not by a delegation): heard only with the floor. */
+    const speak = (t: { call: GroupCallCoordinator }, leg: string, session: FakeVoiceSession, text: string): void => {
+      session.emit({ type: 'transcript', speaker: 'voice', delta: text });
+      t.call.playbackDrained(leg);
+    };
+
+    it('back and forth after the person, up to four relayed turns, then the floor waits for the person', async () => {
+      const { t, a, b, sa, sb, turn, say } = await relayCall();
+      say('atlas, how is the build');
+      turn(a, sa, 'green, but the cache was cold');
+      expect(t.last().addressedId).toBe(b);
+      speak(t, b, sb, 'I warmed the cache an hour ago');
+      expect(sa.relayed).toHaveLength(1);
+      expect(t.last().addressedId).toBe(a);
+      speak(t, a, sa, 'then the next build should be quick');
+      speak(t, b, sb, 'it should, yes');
+      expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+      // The reply to the fourth relay is heard; it is not relayed, so nobody is handed the floor after it.
+      speak(t, a, sa, 'good');
+      expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+      expect(sa.cancels + sb.cancels).toBe(0);
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'one more thing' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().audibleId).toBeNull();
+      // The person speaks: a new budget, and the back and forth can start again.
+      say('nova, go on');
+      turn(b, sb, 'one more thing');
+      expect(sa.relayed).toHaveLength(3);
+      expect(t.last().addressedId).toBe(a);
+    });
+
+    it('with no relay, the other one speaking up is not heard', async () => {
+      const { t, a, sa, sb, turn } = await relayCall({}, false);
+      turn(a, sa, 'green');
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'I have a thought' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().audibleId).toBeNull();
+    });
+
+    it('the person\'s "Keep asking" stands: the relay goes, the floor does not', async () => {
+      const { t, a, b, sa, sb, turn } = await relayCall();
+      t.call.pickNext(a, 'sticky');
+      turn(a, sa, 'green');
+      expect(sb.relayed).toHaveLength(1);
+      expect(t.last().addressedId).toBe(a);
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'I have a thought' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().participants.find((p) => p.id === b)?.status).not.toBe('speaking');
+    });
+
+    it('a receiver that says nothing: replies waiting in line go after the usual wait', async () => {
+      const { t, a, b, sa, gated } = await relayCall();
+      gated.desk.answer('q1', 'green', 'final');
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'green' });
+      t.call.playbackDrained(a);
+      expect(t.last().addressedId).toBe(b);
+      // Atlas has more to say; Nova was handed the floor, so it waits in line.
+      gated.desk.answer('q2', 'and the deploy is done', 'final');
+      expect(t.last().audibleId).toBeNull();
+      expect(sa.spoken.map((x) => x.text)).not.toContain('and the deploy is done');
+      const wait = t.timers.filter((x) => !x.cleared && x.ms === 6_000).at(-1)!;
+      wait.fn();
+      expect(t.last().audibleId).toBe(a);
+      expect(sa.spoken.map((x) => x.text)).toContain('and the deploy is done');
     });
   });
 

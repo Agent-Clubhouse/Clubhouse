@@ -39,7 +39,7 @@ export function openDispatcherNavTarget(target: string): void {
  * Show the Dispatcher's view. Its local view does nothing while it's turned off. `work` shows
  * its controller's chat instead, with the debug view on (#3188).
  */
-export function openDispatcher(opts: { work?: boolean; debugTarget?: DispatcherDebugTarget | null; remoteMachine?: string; remoteController?: boolean; local?: boolean; approvalsOnly?: boolean; helper?: string } = {}): void {
+export function openDispatcher(opts: { work?: boolean; debugTarget?: DispatcherDebugTarget | null; remoteMachine?: string; remoteController?: boolean; approvalsOnly?: boolean; helper?: string } = {}): void {
   if (!useDispatcherStore.getState().project && !opts.remoteMachine) return;
   requestLeaveAgentSettings(() => {
     useChromeStore.getState().closeNewAgent();
@@ -57,7 +57,7 @@ export function openDispatcher(opts: { work?: boolean; debugTarget?: DispatcherD
       debugStore.setDebugTarget(null);
       debugStore.setWorkOpen(!!opts.work);
     }
-    useRemoteDispatcherSelection.getState().select(opts.remoteMachine?.toLowerCase() ?? null, !!opts.local, !!opts.remoteController, !!opts.approvalsOnly);
+    useRemoteDispatcherSelection.getState().select(opts.remoteMachine?.toLowerCase() ?? null, !!opts.remoteController, !!opts.approvalsOnly);
     useUIStore.getState().setDispatcherOpen(true);
   });
 }

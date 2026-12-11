@@ -22,7 +22,7 @@ state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
   AGENT_CALL_VERSION, agentDeliveryCapabilities, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardActionsRead, canContinueActionsRead, canContinueProjectRead, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall as receiveAgentCallNative, receiveDirections,
-  remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
+  remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
   forwardGroupAgentCall, forwardWakeAgentCall, wakeCallFollowUpRefusal, forwardDispatcherRead, receiveDispatcherRead,
   groupCallFollowUpRefusal,
@@ -2489,31 +2489,27 @@ describe('controller publication pairing boundaries (#3345)', () => {
   });
 });
 
-describe('more federation state on the same exchange (#3351)', () => {
-  it('sends extra beside the controller, and learns it only under the authenticated pairing, from a computer member', async () => {
+describe('an older build’s lead record on the exchange (#5646)', () => {
+  it('sends no extra, and an older peer’s extra.lead is ignored either way while the controller is still learned', async () => {
     stop();
-    const mine = { lead: { v: 1, lead: null, rev: 0 } };
     const theirs = { lead: { v: 1, lead: 'abc', rev: 2 } };
-    const learnExtra = vi.fn(async () => {});
+    const learn = vi.fn(async () => {});
     const epoch = () => ({ sender: state.peerPairing, receiver: state.pairing });
     respond = (urlPath) => urlPath.endsWith('/connections')
-      ? { status: 200, body: { directions: [], controller: null, extra: theirs, epoch: epoch() } }
+      ? { status: 200, body: { directions: [], controller: { agentId: 'c' }, extra: theirs, epoch: epoch() } }
       : { status: 503, body: {} };
     stop = startAgentCalls({ transport, runTool: async () => ok('unused'), describeLocalAgent: async () => undefined,
-      federation: { local: () => null, learn: async () => {}, extra: { local: () => mine, learn: learnExtra } } });
+      federation: { local: () => null, learn } });
     await syncDirectionsWith(OTHER);
-    expect(posts.find((p) => p.path.endsWith('/connections'))?.body.extra).toEqual(mine);
-    expect(learnExtra).toHaveBeenCalledWith(OTHER, theirs, expect.objectContaining({ epoch: { sender: state.pairing, receiver: state.peerPairing } }));
-    expect(federationExtraForShare()).toEqual(mine);
-    learnExtra.mockClear();
-    await receiveDirections(OTHER, { v: 1, directions: [], extra: theirs, epoch: epoch() });
-    expect(learnExtra).toHaveBeenCalledWith(OTHER, theirs, expect.any(Object));
-    learnExtra.mockClear();
-    // No pairing named, a stale pairing, or not a computer member: not learned.
-    await receiveDirections(OTHER, { v: 1, directions: [], extra: theirs });
-    await receiveDirections(OTHER, { v: 1, directions: [], extra: theirs, epoch: { sender: 'old', receiver: state.pairing } });
-    await receiveDirections(THIRD, { v: 1, directions: [], extra: theirs, epoch: epoch() });
-    expect(learnExtra).not.toHaveBeenCalled();
+    const sent = posts.find((p) => p.path.endsWith('/connections'))?.body;
+    expect(sent).toBeDefined();
+    expect(sent).not.toHaveProperty('extra');
+    // Learned only from `controller`, however many exchanges ran; `extra` never reaches it.
+    expect(learn).toHaveBeenCalled();
+    for (const args of learn.mock.calls as unknown[][]) expect(args.slice(0, 2)).toEqual([OTHER, { agentId: 'c' }]);
+    learn.mockClear();
+    expect(await receiveDirections(OTHER, { v: 1, directions: [], extra: theirs, epoch: epoch() })).toMatchObject({ applied: 0 });
+    expect(learn).not.toHaveBeenCalled();
   });
 });
 

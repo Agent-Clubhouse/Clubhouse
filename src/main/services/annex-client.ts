@@ -302,16 +302,11 @@ import {
 import {
   checkRemoteDispatcherBehavior,
   completeRemoteDispatcherSetup,
-  followRemoteDispatcherLeadAgain,
   listRemoteConnectableAgents,
-  queueRemoteMessageForLead,
   readRemoteAgentCard,
-  readRemoteDispatcherLead,
   readRemoteDispatcherTeaching,
   saveRemoteAgentCard,
-  setRemoteDispatcherLead,
   setRemoteDispatcherSetupStatus,
-  takeBackRemoteDispatcherFromLead,
   tryRemoteDispatcherPersonality,
 } from './annex-dispatcher-parity-client';
 import type { AgentCardFields } from '../../shared/dispatcher-agent-card';
@@ -1489,12 +1484,6 @@ export function isMachineConnected(machine: string): boolean {
 /** The pinned connection's key for `machine`, which the chat routes take. */
 export function satelliteKeyFor(machine: string): string | undefined {
   return satelliteFor(machine)?.fingerprint;
-}
-
-/** That machine's Dispatcher chat agent, from its last snapshot (#3352); undefined while it's off or unknown. */
-export function machineDispatcherAgentId(machine: string): string | undefined {
-  const agent = (satelliteFor(machine)?.snapshot as { dispatcher?: { agent?: { id?: unknown } | null } | null } | null | undefined)?.dispatcher?.agent;
-  return typeof agent?.id === 'string' ? agent.id : undefined;
 }
 
 /** The name this machine knows `machine` by. */
@@ -4519,16 +4508,6 @@ export const remoteDispatcherParity = {
     completeRemoteDispatcherSetup(requestSatelliteRaw, machine, input),
   tryPersonality: (machine: string, req: TryItOutRequest) =>
     tryRemoteDispatcherPersonality(requestSatelliteRaw, machine, req),
-  getLead: (machine: string) =>
-    readRemoteDispatcherLead(requestSatelliteRaw, machine),
-  setLead: (machine: string, leadMachine: string | null) =>
-    setRemoteDispatcherLead(requestSatelliteRaw, machine, leadMachine),
-  takeBack: (machine: string) =>
-    takeBackRemoteDispatcherFromLead(requestSatelliteRaw, machine),
-  followAgain: (machine: string) =>
-    followRemoteDispatcherLeadAgain(requestSatelliteRaw, machine),
-  queueForLead: (machine: string, text: string) =>
-    queueRemoteMessageForLead(requestSatelliteRaw, machine, text),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
@@ -4588,11 +4567,6 @@ export async function requestUpdateRecovery(fingerprint: string, action?: Update
   }
 }
 
-/**
- * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
- * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
- * renderer's chat commands can't start agents.
- */
 /** A host's own refusal of an update command, in the host's fixed wording. */
 export class RemoteAppUpdateRefusal extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = 'RemoteAppUpdateRefusal'; }
@@ -4630,33 +4604,10 @@ export function checkRemoteAppUpdate(fingerprint: string): Promise<unknown> {
   return remoteAppUpdateCommand(fingerprint, 'app.update.check', 'The target computer did not confirm an update check. Check its update status before retrying.');
 }
 
-/** The lead outbox persists this epoch before its one dispatch attempt. */
-export function leadOutboxEpoch(fingerprint: string): Promise<string> {
-  return currentEpoch(fingerprint, true);
-}
-
-/** One POST to the saved host incarnation. Never refresh or replay an ambiguous delivery. */
-export async function sendLeadOutboxCommand(fingerprint: string, command: Record<string, unknown>, commandId: string, epoch: string): Promise<unknown> {
-  if (command.type !== 'chat.send' && command.type !== 'agent.start') throw new Error('Unsupported lead delivery');
-  const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId });
-  const receipt = response.body as import('../../shared/mobile-control').MobileReceipt | null;
-  // An explicit stale-epoch refusal proves this POST did not execute.
-  if (response.status === 409 && receipt?.version === 1 && receipt.status === 'rejected' && receipt.commandId === commandId && receipt.error?.code === 'epoch_mismatch') return receipt;
-  return validLeadReceipt(receipt, commandId, epoch) ? receipt : null;
-}
-
-function validLeadReceipt(value: unknown, commandId: string, epoch: string): value is import('../../shared/mobile-control').MobileReceipt {
-  const receipt = value as import('../../shared/mobile-control').MobileReceipt | null;
-  return receipt?.version === 1 && receipt.commandId === commandId && receipt.epoch === epoch
-    && ['completed', 'pending', 'failed', 'rejected'].includes(receipt.status);
-}
-
-/** Missing or retired receipts are uncertain, never permission to send again. */
-export async function readLeadOutboxReceipt(fingerprint: string, epoch: string, commandId: string): Promise<import('../../shared/mobile-control').MobileReceipt | null> {
-  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/command-receipt?epoch=${encodeURIComponent(epoch)}&commandId=${encodeURIComponent(commandId)}`);
-  return (response.status === 200 || response.status === 202) && validLeadReceipt(response.body, commandId, epoch) ? response.body : null;
-}
-
+/**
+ * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
+ * with `resume`). Main only: the renderer's chat commands can't start agents.
+ */
 export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, message: string, commandId: string): Promise<unknown> {
   return postMobileCommand(fingerprint, { type: 'agent.start', agentId, resume: true, message }, commandId);
 }
@@ -4796,7 +4747,7 @@ function isPlainParseRefusal(body: unknown): boolean {
 }
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
-  // A caller that retries across connections (the lead's outbox, #3353) keeps one id, so the satellite takes it once.
+  // A caller that retries across connections keeps one id, so the satellite takes it once.
   if (command.type === 'agent.spawn' && command.contractVersion === 2) {
     const epoch = command.epoch;
     if (typeof epoch !== 'string' || !epoch || epoch.length > 128 || (/[\s]/.test(epoch) || Array.from(epoch).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) throw new Error('A reviewed host epoch is required for quick-start choices. Reload the form.');

@@ -19,6 +19,10 @@ import { FAKE_ANSWER, FakePeer, FakeStream } from '../__tests__/voice-fakes';
 import type { GroupCallCandidate, GroupCallHosts, GroupCallSnapshot, GroupParticipantStatus } from '../../../../../shared/voice-group';
 import { resetGroupCallStoreForTests, useGroupCallStore } from './groupCallStore';
 
+/** Diagnostics lines from the group call (stray audio, #5640): a count only. */
+const logged = vi.hoisted(() => vi.fn());
+vi.mock('../../../../plugins/renderer-logger', () => ({ rendererLog: logged }));
+
 const CHAT = 'disp_chat';
 const streams: FakeStream[] = [];
 const peers: FakePeer[] = [];
@@ -301,6 +305,8 @@ describe('in the group call', () => {
     fireEvent.click(screen.getByRole('button', { name: 'End call' }));
     expect(bridge.endAll).toHaveBeenCalled();
     expect(group()).toBeNull();
+    // The stray-audio count is logged when the call ends: the number only (no WebAudio here, so none).
+    expect(logged).toHaveBeenCalledWith('voice:group', 'info', 'group call ended: stray audio', { meta: { drops: 0 } });
   });
 
   it('#5648: with the other agent removed, the call goes back to the normal call screen with one timer and Add', async () => {

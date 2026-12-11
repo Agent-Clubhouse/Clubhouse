@@ -22,7 +22,7 @@ import { NeedsYou } from '../../chrome/sidebar/NeedsYou';
 import { useEveryHostNeedsAttention, useLocalNeedsAttention, computerWaitingEntries, waitingEntries } from '../../chrome/sidebar/useNeedsAttention';
 import { useAgentStatuses } from '../agents/agent-status-store';
 import { needsAttentionKey } from '../../chrome/sidebar/treeModel';
-import { _resetLeadStoreForTesting } from './leadStore';
+import { _resetRemoteApprovalsForTesting } from './remoteApprovalRows';
 import { ComputerCallApprovals } from './VoiceCallApprovals';
 
 vi.mock('../../plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
@@ -137,7 +137,7 @@ const shownKeys = (): string[] => {
 
 beforeEach(() => {
   respondPermission.mockClear();
-  _resetLeadStoreForTesting();
+  _resetRemoteApprovalsForTesting();
   useHelperDisposeRequestStore.setState({ requests: {}, reviewing: null } as never);
   usePendingPermissionStore.setState({ byRequestId: {}, selectedTarget: null });
   useChatStore.setState({

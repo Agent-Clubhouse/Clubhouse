@@ -1129,42 +1129,6 @@ describe('annex-client', () => {
       expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader', sender: 'source', receiver: 'recipient', operationId: 'original-operation', requestId: 'original-request' });
       expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
     });
-    it.each(['chat.send', 'agent.start'])('lead outbox posts %s once to its saved epoch without refreshing on refusal', async type => {
-      const refusal = { version: 1, epoch: 'new-epoch', commandId: 'waiting-id', status: 'rejected', error: { code: 'epoch_mismatch' } };
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify(refusal)) });
-      expect(await annexClient.sendLeadOutboxCommand(fingerprint, { type, agentId: 'lead' }, 'waiting-id', 'original-epoch')).toEqual(refusal);
-      expect(annexControl.request).toHaveBeenCalledOnce();
-      const [host, request] = vi.mocked(annexControl.request).mock.calls[0];
-      expect(host).toBe(fingerprint);
-      expect(request).toMatchObject({ method: 'POST', path: '/api/v1/mobile/commands?receiptVersion=1' });
-      expect(JSON.parse(String(request.body))).toEqual({ type, agentId: 'lead', version: 1, epoch: 'original-epoch', commandId: 'waiting-id' });
-    });
-
-    it('lead outbox never replays a POST when its reply is lost', async () => {
-      vi.mocked(annexControl.request).mockRejectedValueOnce(new Error('lost reply'));
-      await expect(annexClient.sendLeadOutboxCommand(fingerprint, { type: 'chat.send', agentId: 'lead' }, 'waiting-id', 'original-epoch')).rejects.toThrow('lost reply');
-      expect(annexControl.request).toHaveBeenCalledOnce();
-    });
-
-    it.each([
-      [200, { version: 1, epoch: 'original-epoch', commandId: 'waiting-id', status: 'completed' }, 'completed'],
-      [202, { version: 1, epoch: 'original-epoch', commandId: 'waiting-id', status: 'pending' }, 'pending'],
-      [200, { version: 1, epoch: 'original-epoch', commandId: 'waiting-id', status: 'failed' }, 'failed'],
-      [409, { version: 1, epoch: 'new-epoch', commandId: 'waiting-id', status: 'rejected', error: { code: 'epoch_mismatch' } }, null],
-      [404, { error: 'receipt_unknown' }, null],
-      [200, { version: 1, epoch: 'original-epoch', commandId: 'different-id', status: 'completed' }, null],
-      [200, { version: 1, epoch: 'new-epoch', commandId: 'waiting-id', status: 'completed' }, null],
-      [200, { version: 2, epoch: 'original-epoch', commandId: 'waiting-id', status: 'completed' }, null],
-    ])('lead receipt lookup stays GET-only for HTTP %s and %j', async (status, receipt, expected) => {
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: status as number, headers: {}, body: Buffer.from(JSON.stringify(receipt)) });
-      const result = await annexClient.readLeadOutboxReceipt(fingerprint, 'original-epoch', 'waiting-id');
-      if (expected === null) expect(result).toBeNull();
-      else expect(result?.status).toBe(expected);
-      expect(annexControl.request).toHaveBeenCalledOnce();
-      expect(vi.mocked(annexControl.request).mock.calls[0][1]).toMatchObject({ method: 'GET', path: '/api/v1/mobile/command-receipt?epoch=original-epoch&commandId=waiting-id' });
-      expect(vi.mocked(annexControl.request).mock.calls[0][1].body).toBeUndefined();
-    });
-
     it('PHONE11 v2 uses the reviewed epoch and original id for exactly one POST even on epoch mismatch', async () => {
       const refusal = { version: 1, epoch: 'replacement', commandId: 'original-id', status: 'rejected', error: { code: 'epoch_mismatch' } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify(refusal)) });

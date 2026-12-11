@@ -688,7 +688,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       'app.helpers.orphaned-helpers',
       'app.smart-selection.provider-rules',
       'app.dispatcher.open-card',
-      'app.dispatcher.lead',
       'app.managed-switch.select',
       'app.usage.provider-summary',
       'app.whats-new.version-history',
