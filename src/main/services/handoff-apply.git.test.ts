@@ -14,6 +14,8 @@ import { HANDOFF_TRANSFER_DEFAULTS, canonicalHandoffManifest } from '../../share
 import { prepareHandoffTransfer } from './handoff-transfer-preparation';
 import { receiveHandoffCommit } from './handoff-git-receive';
 import { applyHandoffSnapshot, handoffApplyPaths, recoverPendingHandoffApply } from './handoff-apply';
+import * as logging from './log-service';
+import { HandoffSnapshotError } from './handoff-snapshot';
 const lifetime = vi.hoisted(() => ({ current: undefined as CheckpointFixtureLifetime | undefined, directory: '' }));
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
@@ -52,6 +54,19 @@ afterEach(async () => {
   });
 });
 afterAll(() => { lifetime.current?.assertRetired(); });
+/** Fails removal of one kind of temporary hooks directory, as a scanner holding it would. */
+function refuseHooksRemoval(prefix: 'empty-hooks-' | 'recovery-hooks-') {
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  const rm = fs.promises.rm;
+  const refused: string[] = [];
+  vi.spyOn(fs.promises, 'rm').mockImplementation(async (...args: Parameters<typeof rm>) => {
+    if (!path.basename(args[0].toString()).startsWith(prefix)) return rm(...args);
+    refused.push(args[0].toString());
+    throw Object.assign(new Error('private detail'), { code: 'EBUSY' });
+  });
+  const reported = (temporary: string) => expect(log).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary, failure: 'busy' } });
+  return { refused, reported };
+}
 async function prepare(mode: 'branch' | 'worktree' = 'worktree') {
   const id = randomUUID(); const bounds = HANDOFF_TRANSFER_DEFAULTS;
   const snapshot = await prepareHandoffTransfer({ worktreeRoot: sender, stagingRoot: staging, handoffId: id, bounds, mode, include: { ignored: ['fixtures/*.bin'] } });
@@ -96,6 +111,33 @@ it('cleans its own fresh worktree after authorization is revoked during copying'
   expect(fs.readFileSync(path.join(receiver, 'public.txt'), 'utf8')).toBe('Receiver original');
 }, 60_000);
 
+it('still returns the published worktree when its temporary hooks directory cannot be removed', async () => {
+  const options = await prepare('branch'); const cleanup = refuseHooksRemoval('empty-hooks-');
+  const result = await applyHandoffSnapshot(options);
+  const paths = handoffApplyPaths(receiver, options.id);
+  expect(result).toMatchObject({ branch: paths.branch, commit: options.snapshot.manifest.repo.base });
+  expect(path.relative(paths.worktree, result.worktree)).toBe('');
+  expect((await git(result.worktree, 'rev-parse', 'HEAD')).stdout.trim()).toBe(result.commit);
+  expect(cleanup.refused).toHaveLength(1);
+  // Left inside staging, which the worker removes once the record is final.
+  expect(path.relative(options.snapshot.root, path.dirname(cleanup.refused[0]))).toBe('');
+  cleanup.reported('apply_hooks');
+}, 60_000); // real Git prepare, receive and apply
+it('keeps the apply error when its temporary hooks directory also cannot be removed', async () => {
+  const options = await prepare(); const paths = handoffApplyPaths(receiver, options.id); const cleanup = refuseHooksRemoval('empty-hooks-');
+  options.authorize = async () => { if (fs.existsSync(path.join(paths.pending, 'public.txt'))) throw new HandoffSnapshotError('source_changed'); };
+  await expect(applyHandoffSnapshot(options)).rejects.toMatchObject({ code: 'source_changed' });
+  expect(fs.existsSync(paths.pending)).toBe(false); expect(fs.existsSync(paths.worktree)).toBe(false);
+  expect(cleanup.refused).toHaveLength(1); cleanup.reported('apply_hooks');
+}, 60_000); // real Git prepare, receive and apply
+it('reports a completed recovery even when its temporary hooks directory cannot be removed', async () => {
+  const options = await prepare(); const paths = handoffApplyPaths(receiver, options.id); fs.mkdirSync(paths.parent, { recursive: true });
+  await git(receiver, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'worktree', 'add', '--no-checkout', '-b', paths.branch, '--', paths.pending, options.snapshot.manifest.repo.base);
+  const cleanup = refuseHooksRemoval('recovery-hooks-');
+  expect(await recoverPendingHandoffApply(receiver, options.id, { projectId: 'registered', stagingId: options.id, worktree: paths.worktree, branch: paths.branch })).toBe('removed');
+  expect(fs.existsSync(paths.pending)).toBe(false);
+  expect(cleanup.refused).toHaveLength(1); cleanup.reported('recovery_hooks');
+}, 60_000); // real Git prepare, receive and recovery
 it('removes only an unpublished checkpoint-owned worktree during crash recovery', async () => {
   const options = await prepare(); const paths = handoffApplyPaths(receiver, options.id); fs.mkdirSync(paths.parent, { recursive: true });
   await git(receiver, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'worktree', 'add', '--no-checkout', '-b', paths.branch, '--', paths.pending, options.snapshot.manifest.repo.base);

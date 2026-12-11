@@ -8,6 +8,7 @@ import type { HandoffService } from './handoff-service';
 import { receiveHandoffSnapshot, HandoffTransferInterrupted, HandoffTransferRefused } from './handoff-transfer-receiver';
 import { receiveHandoffCommit } from './handoff-git-receive';
 import { applyHandoffSnapshot } from './handoff-apply';
+import { removeHandoffTemporary } from './handoff-cleanup';
 import { HandoffSnapshotError, readHandoffSnapshotManifest, verifyHandoffSnapshot } from './handoff-snapshot';
 export class HandoffAuthorizationChanged extends Error {
   constructor() { super('Handoff receiver permissions or connection changed. Selected agents must allow handoff acceptance; Dispatchers must allow waking and messaging them.'); }
@@ -96,7 +97,7 @@ export class HandoffWorker {
       || Date.now() - Math.max(record.updatedAt, progress.at) < ACCEPTED_IDLE_MS) return;
     attempt.step = record.state === 'verifying' ? 'verification' : 'transfer';
     await this.fail(id, attempt, new HandoffExpired(ACCEPTED_EXPIRED));
-    await this.cleanup(id);
+    await removeHandoffTemporary('staging', () => this.cleanup(id));
   }
   async run(id: string): Promise<void> {
     if (this.stopped || this.active.has(id)) return;
@@ -180,7 +181,7 @@ export class HandoffWorker {
         interrupted = error instanceof HandoffTransferInterrupted;
         if (!interrupted && attempt.active) await this.fail(id, attempt, error);
       } finally {
-        if (attempt.active) await (interrupted ? this.expireIfIdle(id, attempt) : this.cleanup(id));
+        if (attempt.active) await (interrupted ? this.expireIfIdle(id, attempt) : removeHandoffTemporary('staging', () => this.cleanup(id)));
       }
     })();
     this.continuations.add(work);
