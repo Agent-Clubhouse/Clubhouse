@@ -1,7 +1,8 @@
 import { PendingChatRequestError } from '../../shared/chat';
 import receiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRuntime, ChatEvent } from '../../shared/chat';
+import { _forgetSentPermissionsForTest } from './annex-chat-bounds';
 import { MobileCommandService, MobileControlError, parseMobileCommand, executeChatCommand, pendingInteractions, MOBILE_COMMAND_TTL_MS, MOBILE_COMMAND_WAIT_MS, chatControls } from './mobile-control';
 
 const command = (service: MobileCommandService, extra = {}) => ({ version: 1, epoch: service.epoch, commandId: 'cmd-1', type: 'chat.send', agentId: 'agent-1', sessionId: 'session-1', text: 'hello', ...extra });
@@ -190,6 +191,8 @@ describe('mobile command receipts', () => {
 });
 
 describe('mobile validation and chat dispatch', () => {
+  // The fixtures are stamped ts 1, so the record has to cover them, as if sent since start.
+  beforeEach(() => _forgetSentPermissionsForTest(0));
   it.each([null, [], { commandId: null }, { version: 2 }, { type: 'shell.exec' }, { text: '' }, { delivery: 'force' }, { freeAgentMode: true }, { text: 'x'.repeat(65537) }])('rejects malformed or escalating input %j', (bad) => {
     const service = new MobileCommandService();
     expect(() => parseMobileCommand(bad === null || Array.isArray(bad) ? bad : { ...command(service), ...bad })).toThrow();
@@ -490,6 +493,43 @@ describe('mobile validation and chat dispatch', () => {
     // The agent would act on options the phone wasn't sent, so what it fetched isn't what it would approve.
     rt.getPendingPermissionOptions = () => [{ optionId: 'once', kind: 'allow_always' }] as never;
     await expect(executeChatCommand(cmd as any, rt, async () => true, () => {}, undefined, reviewed)).rejects.toMatchObject({ code: 'incomplete_representation' });
+  });
+  describe('a small request the record does not cover', () => {
+    const options = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
+    const stale = () => runtime([event('permission_request', { requestId: 'p', title: 'Write', rawInput: { file_path: '/x' }, options })]);
+    const cmd = (optionId: string, reviewedDigest?: string) => ({ ...command(new MobileCommandService(), { type: 'chat.permission', requestId: 'p', optionId }), ...(reviewedDigest && { reviewedDigest }) });
+    // The record starts after the request.
+    beforeEach(() => _forgetSentPermissionsForTest(2));
+
+    it('stays unapprovable while the runtime has no live options for it', async () => {
+      const rt = stale(); rt.getPendingPermissionOptions = () => undefined;
+      await expect(executeChatCommand(cmd('once') as any, rt, async () => true)).rejects.toMatchObject({ code: 'incomplete_representation', statusCode: 409 });
+      await expect(executeChatCommand(cmd('no') as any, rt, async () => true)).rejects.toMatchObject({ code: 'pending_request_not_found', statusCode: 409 });
+      await expect(executeChatCommand(cmd('bogus') as any, rt, async () => true)).rejects.toMatchObject({ code: 'pending_request_not_found', statusCode: 409 });
+      // Even a review can't stand in for a live request.
+      await expect(executeChatCommand(cmd('once', 'sha256:d') as any, rt, async () => true, () => {}, undefined, () => true)).rejects.toMatchObject({ code: 'pending_request_not_found', statusCode: 409 });
+      expect(rt.respondPermission).not.toHaveBeenCalled();
+    });
+
+    it('needs the fetch-whole review to allow when still live, and a deny needs none', async () => {
+      const rt = stale();
+      await expect(executeChatCommand(cmd('once') as any, rt, async () => true)).rejects.toMatchObject({ code: 'incomplete_representation', statusCode: 409 });
+      expect(rt.respondPermission).not.toHaveBeenCalled();
+      expect(await executeChatCommand(cmd('no') as any, rt, async () => true)).toEqual({ answered: true, requestId: 'p' });
+      const reviewed = vi.fn(() => true);
+      expect(await executeChatCommand(cmd('once', 'sha256:d') as any, rt, async () => true, () => {}, undefined, reviewed)).toEqual({ answered: true, requestId: 'p' });
+      expect(reviewed).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ requestId: 'p' }) }), 'sha256:d');
+      expect(vi.mocked(rt.respondPermission).mock.calls).toEqual([['p', 'no'], ['p', 'once']]);
+      // A review of other options than the agent would act on still isn't enough.
+      rt.getPendingPermissionOptions = () => [{ optionId: 'once', kind: 'allow_always' }] as never;
+      await expect(executeChatCommand(cmd('once', 'sha256:d') as any, rt, async () => true, () => {}, undefined, reviewed)).rejects.toMatchObject({ code: 'incomplete_representation' });
+    });
+
+    it('is approvable as before once the record covers it', async () => {
+      _forgetSentPermissionsForTest(0);
+      const rt = stale();
+      expect(await executeChatCommand(cmd('once') as any, rt, async () => true)).toEqual({ answered: true, requestId: 'p' });
+    });
   });
   it('rejects approval already settled while its transcript entry is still pending', async () => {
     const rt = runtime([event('permission_request', { requestId: 'p', options: [{ optionId: 'once', kind: 'allow_once' }] })]);

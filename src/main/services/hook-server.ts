@@ -10,7 +10,7 @@ import { CLI_ROUTE_PREFIX, handleCliRequest } from './cli-endpoint';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { nonceMatches } from '../util/nonce-match';
 import * as annexEventBus from './annex-event-bus';
-import { publishFromHookEvent } from './app-event-bus';
+import { clearHookWait, holdHookWait, publishFromHookEvent } from './app-event-bus';
 import { noteAgentToolCall } from './git-command-log';
 import * as permissionQueue from './annex-permission-queue';
 import { recordHookEvent, recordPermission } from '../telemetry/agent-signals';
@@ -203,6 +203,13 @@ function handlePermissionRequest(
       hookSpecificOutput: { permissionDecision },
     });
     const elapsedMs = Date.now() - startedAt;
+    // A true deadline hands the question to the CLI's own prompt; withdrawal or agent stop before it does not.
+    const handedToCli = result === 'timeout' && elapsedMs >= permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS
+      && registration?.runtime === 'pty' && agentRegistry.get(agentId) === registration;
+    // On 'ask' the CLI puts the question to the person itself, so the wait goes on. A handoff
+    // restores it, in case another request was answered from Clubhouse meanwhile.
+    if (permissionDecision !== 'ask') clearHookWait(agentId);
+    else if (handedToCli) holdHookWait(agentId);
     try {
       res.writeHead(200, {
         'Content-Type': 'application/json',
@@ -239,10 +246,8 @@ function handlePermissionRequest(
     // A hook event now would read as the agent being awake again (#4448).
     if (agentRegistry.get(agentId) !== registration) return;
 
-    // Remove the hook card for every settlement. A true deadline hands off
-    // to the CLI's own prompt; withdrawal/agent-stop before it does not.
-    const terminalPrompt = result === 'timeout' && elapsedMs >= permissionQueue.PERMISSION_QUEUE_TIMEOUT_MS
-      && registration?.runtime === 'pty'
+    // Remove the hook card for every settlement.
+    const terminalPrompt = handedToCli
       ? terminalPromptState.hookTimedOut(agentId).terminalPrompt : terminalPromptState.get(agentId)?.terminalPrompt;
     const resolvedEvent = {
       ...(terminalPrompt && { terminalPrompt }),

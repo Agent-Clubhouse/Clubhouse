@@ -165,6 +165,28 @@ describe('Clubhouse permissions page (#2971)', () => {
     expect(radios('Create agents (Every project)').getByRole('radio', { name: 'Off' })).toBeEnabled();
   });
 
+  it('says an Off row still asks first through a wider row, and leaves it changeable (#4499)', async () => {
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({
+      ...defaultsView(),
+      rows: [
+        row({ action: 'agent.create', target: { kind: 'project', project: 'own' }, mode: 'off', source: 'user', askedBy: 'agent.create@project:any' }),
+        row({ action: 'agent.create', target: { kind: 'project', project: 'any' }, mode: 'ask', source: 'structural' }),
+      ],
+    }));
+    window.clubhouse.agent.setGrant = vi.fn(() => new Promise<AgentGrantsView>(() => {}));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const narrow = await screen.findByRole('radiogroup', { name: 'Create agents (Its project)' });
+    expect(within(narrow).getByRole('radio', { name: 'Off' })).toBeChecked();
+    for (const radio of within(narrow).getAllByRole('radio')) expect(radio).toBeEnabled();
+    expect(screen.getByText('Still asks first through Every project.')).toBeInTheDocument();
+    expect(screen.queryByText(/Allowed by/)).not.toBeInTheDocument();
+
+    fireEvent.click(within(narrow).getByRole('radio', { name: 'Allow' }));
+    expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(PROJECT, 'lead', { action: 'agent.create', target: { kind: 'project', project: 'own' }, mode: 'allow' });
+    // The note is about Off: it doesn't stay beside a newly picked mode while that saves.
+    expect(screen.queryByText(/Still asks first/)).not.toBeInTheDocument();
+  });
+
   it('offers Reset to defaults only with a change, and resets without asking', async () => {
     window.clubhouse.agent.getGrants = vi.fn(async () => withChange(defaultsView(), 'settings.app.read', 'off'));
     render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);

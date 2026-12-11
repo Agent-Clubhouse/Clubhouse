@@ -13,7 +13,7 @@
     "src/main/chat/antigravity/driver.test.ts": 4,
     "src/main/chat/claude/driver.test.ts": 1,
     "src/main/chat/claude/transports.test.ts": 1,
-    "src/main/chat/copilot/driver-mocked.test.ts": 3,
+    "src/main/chat/copilot/driver-mocked.test.ts": 2,
     "src/main/chat/copilot/record-fixtures.test.ts": 3,
     "src/main/chat/fake-model-smoke.test.ts": 2,
     "src/main/ipc/app-handlers.test.ts": 1,

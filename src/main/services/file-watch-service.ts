@@ -38,6 +38,32 @@ const DEBOUNCE_MS = 200;
 const MAX_PENDING_EVENTS = 1000;
 
 /**
+ * Folders whose contents churn during installs, git operations and builds. The
+ * file tree and search already skip them.
+ */
+const NOISE_DIRS = ['node_modules', '.git', '.webpack', 'dist', '.next', '__pycache__'];
+
+/**
+ * Returns whether a native event is churn from one of those folders. `filename`
+ * is relative to the watched directory, so a watch rooted inside such a folder
+ * still reports it, as does a glob that names the folder (a dist folder anywhere,
+ * say). The folder itself being added or removed ('rename') is reported too.
+ */
+export function compileWatchNoiseFilter(glob: string): (eventType: string, filename: string) => boolean {
+  const parts = glob.split(/[\\/]/);
+  const wildcard = parts.findIndex((part) => /[*?{[]/.test(part));
+  const named = wildcard < 0 ? [] : parts.slice(wildcard);
+  const excluded = new Set(NOISE_DIRS.filter((dir) => !named.includes(dir)));
+  return (eventType, filename) => {
+    const segments = filename.split(/[\\/]/);
+    // Not a plain relative name; leave it to the caller's own checks.
+    if (segments.includes('') || segments.includes('..')) return false;
+    return segments.some((segment, i) => excluded.has(segment)
+      && (i < segments.length - 1 || eventType !== 'rename'));
+  };
+}
+
+/**
  * Flush pending events for a watch entry, sending them to the renderer.
  * Clears the debounce timer and the pending events map.
  */
@@ -93,10 +119,11 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
   };
 
   const isMatch = compileWatchGlob(glob);
+  const isNoise = compileWatchNoiseFilter(glob);
 
   try {
     const watcher = fs.watch(baseDir, { recursive: true }, async (eventType, filename) => {
-      if (!filename) return;
+      if (!filename || isNoise(eventType, filename)) return;
 
       const fullPath = path.join(baseDir, filename);
 

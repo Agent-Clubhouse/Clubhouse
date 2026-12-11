@@ -473,8 +473,9 @@ export interface ChatDriverStartOptions extends ExecutionPolicy {
   /**
    * Offer the model every tool on every request instead of behind the CLI's
    * tool search, up to the driver's ceiling (Copilot: 120 tools in all; above
-   * it the CLI's search comes back). Only the Dispatcher's two agents get it
-   * (#3615). Drivers whose CLI has no tool search ignore it.
+   * it the driver hides Clubhouse tools outside the Dispatcher's core set until
+   * the session fits, #3641). Only the Dispatcher's two agents get it (#3615).
+   * Drivers whose CLI has no tool search ignore it.
    */
   loadAllTools?: boolean;
   /**

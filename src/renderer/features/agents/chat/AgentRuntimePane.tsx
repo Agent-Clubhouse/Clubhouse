@@ -5,7 +5,7 @@ import { FOCUS_ACTIVE_TERMINAL_EVENT } from '../AgentTerminal';
 /**
  * Picks the agent pane's view: ChatView for agents running in the chat
  * runtime, the terminal otherwise. With the Chat flag saved off it renders the
- * terminal from the first paint, and loads the chat view only for an agent main
+ * terminal from the first paint, and displays chat only for an agent main
  * says is still live in chat: one started before Chat went off, seen from a
  * window opened after.
  *
@@ -15,7 +15,7 @@ import { FOCUS_ACTIVE_TERMINAL_EVENT } from '../AgentTerminal';
  * during a turn, confirm "Interrupt and switch?" first).
  */
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { isAgentRuntimeInfo, isRuntimeSwitchResult, type AgentRuntimeSwitchResult } from '../../../../shared/agent-runtime-switch';
 import type { AgentRuntimeMode, ChatAgentRuntimeInfo } from '../../../../shared/chat';
@@ -37,13 +37,12 @@ import { useNarrow } from '../pane/useNarrow';
 import { ChangesReview } from '../review/ChangesReview';
 import { useAgentReview } from '../review/useAgentReview';
 import { isNewChromeEnabled } from '../../../chrome/chromeFlag';
-import type { ChatViewContext } from './ChatView';
+import ChatView, { type ChatViewContext } from './ChatView';
 import { isRunningState } from './view-model';
 import { rendererLog } from '../../../plugins/renderer-logger';
 import { recordBreadcrumb } from '../../../telemetry/breadcrumbs';
 import { loadChatFlag, resetChatFlag, useChatFlag } from './chat-flag';
 
-const ChatView = lazy(() => import('./ChatView'));
 
 const SWITCH_LOG_NS = 'ui:chat:switch';
 
@@ -306,9 +305,8 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
     if (chat) return <>
       <RemoteChatContext.Provider value={remoteChatMachine}>
         <div className="flex flex-col h-full"><ProviderRecoveryNotice agent={agent} />
-        <Suspense fallback={<RuntimePending agentName={agent.name} />}>
-          <ChatView agent={agent} context={context} switching={switching} onSwitchToTerminal={canChange ? () => requestSwitch('terminal') : undefined} />
-        </Suspense></div>
+        <ChatView agent={agent} context={context} switching={switching} onSwitchToTerminal={canChange ? () => requestSwitch('terminal') : undefined} />
+        </div>
       </RemoteChatContext.Provider>
       {confirmDialog}
     </>;
@@ -330,9 +328,8 @@ export function AgentRuntimePane({ agent, terminal, canSwitch = true, context = 
     if (!isChatLive(info) && isAgentStarting(agent)) return <RuntimePending agentName={agent.name} />;
     return (
       <>
-        <Suspense fallback={<RuntimePending agentName={agent.name} />}>
-          <ChatView agent={agent} context={context} switching={switching} onSwitchToTerminal={canSwitch ? () => requestSwitch('terminal') : undefined} />
-        </Suspense>
+        <ChatView agent={agent} context={context} switching={switching} onSwitchToTerminal={canSwitch ? () => requestSwitch('terminal') : undefined} />
+
         {confirmDialog}
       </>
     );
