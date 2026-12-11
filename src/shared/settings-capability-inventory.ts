@@ -382,7 +382,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/goobers-service.ts","sha256":"8d97dd1d1f0c58661653c5083a490c679c14ab3ffa7863cd28b0ebc41d2835a7"},
     {"file":"src/main/services/annex-folder-setting-host.ts","sha256":"8fe4ae53876bb4b2f82ec4e3dbefb4804ddc8254fec6936e977f2ae96a7fbf42"},
     {"file":"src/main/services/log-settings.ts","sha256":"a04137fae21e22e07d2ccb1f9d361490bb692472ac27471e9900c5947a0fdfa1"},
-    {"file":"src/main/telemetry/local-control.ts","sha256":"b00355834208b99226f6303170adf9b82bd633b8de94009e55e4e2bbc5c66358"},
+    {"file":"src/main/telemetry/local-control.ts","sha256":"f85cf7ebc56f316708cfec5b9ea81d6166db62dc40c2f2d1f3784d483ef5756f"},
     {"file":"src/main/services/cli-install.ts","sha256":"762d10b03a2b515b95713b1c1afe80f067f0767068b23bdae32f30ff4b326e2a"},
     {"file":"src/main/services/annex-helper-settings-host.ts","sha256":"84e1cceada7f1f045862221ed8bb0d80fcb97d6d13aa49897a6da90175290abe"},
     {"file":"src/main/services/annex-helper-settings.ts","sha256":"bad7b0c30a2aa0b0d8449119d5d38c3a4e2e7bf8a51650caa1b7c79e55d73b06"},
