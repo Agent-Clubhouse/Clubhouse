@@ -529,6 +529,10 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
           const newContent = await api.files.readFile(filePath);
           if (!active) return;
+          // The tab may have closed during the read. Not an identity check: another
+          // change's reload replaces the entry, and this content is the later one.
+          const entry = _fileCache.get(key);
+          if (!entry) continue;
           // Asked after the read, so edits typed during it count.
           const unsaved = isModelDirty(key);
           _savedMtimes.set(key, stat.modifiedAt);
@@ -536,7 +540,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
           // Monaco now shows dirty only when editor content differs from newContent.
           // Handing it the new content would replace unsaved edits and their undo history.
           if (unsaved) continue;
-          const reloaded = { ...cached, content: newContent };
+          const reloaded = { ...entry, content: newContent };
           _fileCache.set(key, reloaded);
           setLoadedFile(current => current?.identity === key ? reloaded : current);
         } catch {
