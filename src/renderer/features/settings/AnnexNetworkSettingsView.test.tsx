@@ -329,11 +329,36 @@ describe('AnnexNetworkSettingsView (#3067)', () => {
     expect(screen.getAllByTestId('annex-device-row')).toHaveLength(2);
   });
 
-  it('resets after confirming', () => {
+  it('resets after confirming, and holds the confirmation until the reset finishes', async () => {
+    let finish!: () => void;
+    purgeServerConfig.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
     setup(ON);
     render(<AnnexNetworkSettingsView />);
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm reset' }));
-    expect(purgeServerConfig).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Confirm reset' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm reset' }));
+    expect(purgeServerConfig).toHaveBeenCalledTimes(1);
+
+    await act(async () => { finish(); });
+    expect(screen.queryByRole('button', { name: 'Confirm reset' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeEnabled();
+    expect(screen.queryByText(/Reset didn.t finish/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the confirmation and says so when the reset fails, without the raw error', async () => {
+    purgeServerConfig.mockRejectedValueOnce(new Error('EACCES /somewhere/private'));
+    setup(ON);
+    const view = render(<AnnexNetworkSettingsView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm reset' }));
+    expect(await screen.findByText(/Reset didn.t finish/)).toHaveAttribute('role', 'alert');
+    expect(view.container).not.toHaveTextContent('EACCES');
+    expect(view.container).not.toHaveTextContent('/somewhere/private');
+    expect(screen.getByRole('button', { name: 'Confirm reset' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText(/Reset didn.t finish/)).not.toBeInTheDocument();
   });
 });
