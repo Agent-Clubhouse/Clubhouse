@@ -72,6 +72,7 @@ import {
   VOICE_BROKER_DELEGATION_ID, VOICE_BROKER_GROUP_DELEGATION_WAIT_MS, VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX,
   parseVoiceBrokerGroupDelegationVerdict, type VoiceBrokerGroupDelegationAnswer,
   parseVoiceBrokerGroupRelay, type VoiceBrokerGroupRelayAnswer,
+  parseVoiceBrokerGroupCue, type VoiceBrokerGroupCueAnswer,
   parseVoiceBrokerGroupAdd, parseVoiceBrokerGroupControl, parseVoiceBrokerGroupPrepareAdd, voiceBrokerGroupRefusalStatus,
   type VoiceBrokerGroupControlAnswer, type VoiceBrokerGroupRefusal, type VoiceBrokerGroupResult,
 } from '../../shared/voice-broker';
@@ -83,10 +84,11 @@ import type { VoiceTranscriptTurn } from '../../shared/voice';
 import { registerVoiceHandover, type VoiceHandoverSource, type VoiceSessionHandover } from './voice/voice-handover';
 import type { GroupPhonePort } from './voice/group/group-phone';
 import { isVoiceGroupCallsEnabled } from './voice/group/group-call-flag';
-import { GROUP_DELEGATION_DECLINED, groupLegInstructions, groupRelayInstruction } from './voice/group/group-instructions';
+import { GROUP_DELEGATION_DECLINED, groupCueInstruction, groupLegInstructions, groupRelayInstruction } from './voice/group/group-instructions';
+import { GroupOfferWatch, setGroupOfferSource, type GroupOfferLeg } from './voice/group/group-offer';
 import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import type { VoiceBackend, VoiceBackendSession } from './voice/backend';
+import type { VoiceAnswerKind, VoiceAnswerOptions, VoiceBackend, VoiceBackendSession } from './voice/backend';
 import { selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
 import { createDispatcherPort, type PersonAsk, type VoiceDispatcherPort } from './voice/dispatcher-port';
@@ -160,6 +162,8 @@ interface BrokerBridge {
   stop(): Promise<void>;
   /** Requests still waiting on their answer: a hang-up asks first while there are any. */
   readonly pending?: readonly string[];
+  /** #5640 D2 hand-off: voice_offer_floor binds to the Dispatcher's one open turn (VoiceDispatcherBridge offerFloor). */
+  offerFloor?(): boolean;
 }
 
 export interface AnnexVoiceBrokerDeps {
@@ -244,6 +248,12 @@ export interface AnnexVoiceBrokerDeps {
    * (voice-handover.ts, as 'phone'); null on dispose. Tests stand in.
    */
   registerHandover?: (source: VoiceHandoverSource | null) => void;
+  /**
+   * Where the broker lists its live group leg with the offer turned on, for
+   * voice_offer_floor (voice/group/group-offer.ts, as 'broker'); null on
+   * dispose. Tests stand in.
+   */
+  registerOfferFloor?: (source: (() => readonly GroupOfferLeg[]) | null) => void;
 }
 
 export interface AnnexVoiceBroker {
@@ -289,6 +299,14 @@ export interface AnnexVoiceBroker {
    * started the leg, for the group call it started it for.
    */
   groupRelay(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerGroupRelayAnswer>>;
+  /**
+   * POST /api/v1/mobile/voice/session/{id}/group/cue, as body { sessionId, cue }:
+   * the other Dispatcher offered this group leg the floor (#5640 D2 hand-off).
+   * The leg gets one fixed cue as session instructions. Only the caller that
+   * started the leg, for its group call, and only when the offer was turned
+   * on at the leg's start. It answers nothing and can't approve anything.
+   */
+  groupCue(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerGroupCueAnswer>>;
   /** GET /api/v1/mobile/voice/group/hosts?sessionId=, as body { sessionId }: who the phone can add to its call. */
   groupHosts(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerGroupResult<GroupCallHosts>>;
   /** POST /api/v1/mobile/voice/group/prepare-add { sessionId, hostId }: the confirmation to show. */
@@ -359,6 +377,15 @@ interface Call {
   verdicts: Map<string, (proceed: boolean) => void>;
   /** Its backend's provider id, once live. */
   providerId: string;
+  /**
+   * #5640 D2 hand-off: a group leg whose start body said `offerFloor: true`.
+   * Only then are voice_offer_floor and …/group/cue turned on for it.
+   */
+  offerFloor: boolean;
+  /** Its voice characters sent and its offer watch (voice-group-v1 §21); null unless offerFloor. */
+  offerWatch: GroupOfferWatch | null;
+  /** The last cueSeq this session took (0 before the first). */
+  cueSeq: number;
   /**
    * This phone's 1:1 call was handed over to this computer's group call
    * (voice-group-v1 §6): the group call holds its session now. The call stays
@@ -432,18 +459,20 @@ interface StartBody {
   resumeOf: string | null;
   /** The caller said it can show the provider reason (the `provider_reason` capability). */
   providerReason: boolean;
-  /** A group leg, with its catch-up. */
-  group: { callId: string; catchUp: string } | null;
+  /** A group leg, with its catch-up, and whether the offer of the floor is on for it (§21). */
+  group: { callId: string; catchUp: string; offerFloor: boolean } | null;
 }
 
 /** The start's `group` field, or a refusal. */
-function parseGroup(value: unknown): { callId: string; catchUp: string } | 'bad_request' {
+function parseGroup(value: unknown): { callId: string; catchUp: string; offerFloor: boolean } | 'bad_request' {
   const g = plainObject(value);
-  if (!g || !hasKeys(g, ['version', 'callId'], ['catchUp'])) return 'bad_request';
+  if (!g || !hasKeys(g, ['version', 'callId'], ['catchUp', 'offerFloor'])) return 'bad_request';
+  // §21: exactly `true` when present.
+  if (g.offerFloor !== undefined && g.offerFloor !== true) return 'bad_request';
   if (typeof g.version !== 'number' || !Number.isInteger(g.version) || g.version < 1 || g.version > GROUP_CALL_CONTRACT_VERSION) return 'bad_request';
   if (typeof g.callId !== 'string' || !VOICE_BROKER_GROUP_CALL_ID.test(g.callId)) return 'bad_request';
   if (g.catchUp !== undefined && (typeof g.catchUp !== 'string' || g.catchUp.length > VOICE_BROKER_GROUP_CATCH_UP_MAX_CHARS)) return 'bad_request';
-  return { callId: g.callId, catchUp: typeof g.catchUp === 'string' ? g.catchUp : '' };
+  return { callId: g.callId, catchUp: typeof g.catchUp === 'string' ? g.catchUp : '', offerFloor: g.offerFloor === true };
 }
 
 /** Whether a capability list names `provider_reason`. Unknown tokens are ignored. */
@@ -620,6 +649,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     });
     return {
       get pending() { return bridge.pending; },
+      offerFloor: () => bridge.offerFloor(),
       stop: () => {
         // The bridge counts what was left unsaid before the notices stop listening.
         const stopped = bridge.stop();
@@ -970,6 +1000,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       groupCallId: parsed.group?.callId ?? null,
       verdicts: new Map(),
       providerId: '',
+      offerFloor: parsed.group?.offerFloor === true,
+      offerWatch: parsed.group?.offerFloor === true ? new GroupOfferWatch(now) : null,
+      cueSeq: 0,
       handedOver: false,
       said: [],
       saidSeq: 0,
@@ -1097,8 +1130,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // Every ending stops it, so a late or stray playbackDrained does nothing.
       call.offs.push(() => endCall.stop());
       // A group leg can't hang the call up by voice: the person ends it on the hosting computer.
+      // §21: with the offer on, the bridge's answers and announcements reach the session through the offer watch.
       call.bridge = createBridge(
-        live, port, liveBackend, call.group ? () => false : (id, request) => endCall.delegated(id, request),
+        call.offerWatch ? watchedSession(live, call.offerWatch) : live, port, liveBackend, call.group ? () => false : (id, request) => endCall.delegated(id, request),
         call.group ? (id, words) => askHost(call, live, id, words.length) : undefined,
       );
       // An ended leg's waiting delegations are declined (nothing is said: the session is gone).
@@ -1116,8 +1150,18 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
           if (delta) {
             hear(call, speaker, delta);
             send(call, { type: 'voice.transcript', sessionId: call.id, speaker, delta });
+            // §21: counted only as sent, after the cut; the offer goes right after the delta it follows, on the same stream.
+            const watch = call.offerWatch;
+            if (watch && speaker === 'voice') {
+              const pin = watch.voiceSent(delta.length);
+              if (pin) {
+                log(NS, 'info', 'Group leg offered the floor');
+                send(call, { type: 'voice.group.offer', sessionId: call.id, delegationId: pin.delegationId, voiceAt: pin.voiceAt });
+              }
+            } else if (watch && delta.trim()) watch.personSpoke();
           }
         } else if (event.type === 'speech_started' || event.type === 'delegation') {
+          if (event.type === 'speech_started') call.offerWatch?.personSpoke();
           flushTurn(call);
         } else if (event.type === 'mode') {
           call.meter?.setMode(event.mode);
@@ -1178,6 +1222,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       if (call.state === 'live' && !session.isClosed) {
         try {
           session.answer(delegationId, GROUP_DELEGATION_DECLINED, 'final');
+          // §21: meant to be silent; it stops an offer's watch, but no offer waits behind it.
+          call.offerWatch?.handedOver('silent');
         } catch {
           // telemetry-exempt: the session ended meanwhile; nothing waits on a closed session.
         }
@@ -1251,8 +1297,101 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       // telemetry-exempt: kind only, never the words; the leg goes on.
       log(NS, 'warn', 'Voice group relay not delivered', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     }
+    // §21: a relay handed to the session stops an offer's watch.
+    call.offerWatch?.handedOver('silent');
     return { status: 200, body: { applied } };
   }
+
+  /**
+   * #5640 D2 hand-off (voice-group-v1 §21): the other Dispatcher offered this
+   * group leg the floor. The same checks as …/group/relay (the paired caller
+   * that owns the live session, a group leg of this callId), and for this
+   * route only, the offer turned on at the leg's start; anything else is
+   * session_gone, or bad_request for a malformed body. A cueSeq not above the
+   * last one this session took, or a leg speaking now, is applied: false. The
+   * label is redacted, cut and fenced here again; nothing else carries text,
+   * and nothing of it is logged.
+   */
+  async function groupCue(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerGroupCueAnswer>> {
+    forgetOld();
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const v = plainObject(body);
+    const cue = v && hasKeys(v, ['sessionId', 'cue']) && isSessionId(v.sessionId) ? parseVoiceBrokerGroupCue(v.cue) : null;
+    if (!v || !cue) return voiceBrokerRefusal('bad_request');
+    const call = liveCallFor(caller, v.sessionId as string);
+    // Another device's or pairing's session, a 1:1 call, a leg of another group call, or one started without the offer read alike.
+    if (!call || !call.group || call.groupCallId !== cue.callId || !call.offerFloor || !call.offerWatch) return voiceBrokerRefusal('session_gone');
+    const refuse = (kind: string): { status: 200; body: VoiceBrokerGroupCueAnswer } => {
+      log(NS, 'info', 'Voice group cue not applied', { meta: { kind } });
+      return { status: 200, body: { applied: false } };
+    };
+    // Repeated, older or out of order: the session keeps only the last one it took.
+    if (cue.cueSeq <= call.cueSeq) return refuse('stale_seq');
+    call.cueSeq = cue.cueSeq;
+    const session = call.session;
+    if (call.state !== 'live' || !session || session.isClosed || typeof session.cueContext !== 'function') return refuse('no_session');
+    if (call.offerWatch.speaking) return refuse('speaking');
+    const from = cut(redact(cue.from).trim(), GROUP_CALL_RELAY_FROM_MAX_CHARS);
+    if (!from) return refuse('no_label');
+    let applied = false;
+    try {
+      applied = session.cueContext(groupCueInstruction(from));
+    } catch (err) {
+      // telemetry-exempt: kind only, never the label; the leg goes on.
+      log(NS, 'warn', 'Voice group cue not delivered', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    }
+    call.offerWatch.handedOver('silent');
+    log(NS, 'info', 'Voice group cue handled', { meta: { applied } });
+    return { status: 200, body: { applied } };
+  }
+
+  /**
+   * §21: the session as a group leg's bridge sees it when the offer is on:
+   * the same session, but each answer or announcement it takes is told to
+   * the offer watch as it is handed over, with the offered delegation's
+   * final answer named.
+   */
+  function watchedSession(session: VoiceBackendSession, watch: GroupOfferWatch): VoiceBackendSession {
+    const announce = session.announce;
+    return {
+      get id() { return session.id; },
+      get answerSdp() { return session.answerSdp; },
+      get isClosed() { return session.isClosed; },
+      attach: () => session.attach(),
+      onEvent: (listener) => session.onEvent(listener),
+      onClosed: (listener) => session.onClosed(listener),
+      answer: (delegationId: string, text: string, kind: VoiceAnswerKind, options?: VoiceAnswerOptions) => {
+        session.answer(delegationId, text, kind);
+        watch.handedOver('spoken', options?.offer && kind === 'final' ? delegationId : undefined);
+      },
+      ...(announce && {
+        announce: (text: string) => {
+          announce.call(session, text);
+          watch.handedOver('spoken');
+        },
+      }),
+      ...(session.promptStart && { promptStart: (instruction: string, spoken?: string) => session.promptStart?.(instruction, spoken) }),
+      ...(session.cancelSpeech && { cancelSpeech: () => session.cancelSpeech?.() }),
+      ...(session.updateInstructions && { updateInstructions: (text: string) => session.updateInstructions?.(text) === true }),
+      ...(session.relayContext && { relayContext: (text: string) => session.relayContext?.(text) === true }),
+      ...(session.cueContext && { cueContext: (text: string) => session.cueContext?.(text) === true }),
+      close: () => session.close(),
+    };
+  }
+
+  /** §21: the one live group leg here with the offer on, for voice_offer_floor; none otherwise. */
+  function offerLegs(): GroupOfferLeg[] {
+    const legs: GroupOfferLeg[] = [];
+    for (const call of calls.values()) {
+      const bridge = call.bridge;
+      if (call.state !== 'live' || !call.group || !call.offerFloor || !bridge || typeof bridge.offerFloor !== 'function') continue;
+      legs.push({ dispatcherId: () => dispatcherChatId(), offerFloor: () => call.state === 'live' && call.bridge === bridge && bridge.offerFloor!() });
+    }
+    return legs;
+  }
+  const registerOfferFloor = deps.registerOfferFloor ?? ((source: (() => readonly GroupOfferLeg[]) | null) => setGroupOfferSource('broker', source));
+  registerOfferFloor(offerLegs);
 
   // ---- The phone's group call (voice-group-v1 §6) --------------------------------------------
 
@@ -1695,6 +1834,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       activePerMin: info.activePerMin,
       requiresDataChannel: info.requiresDataChannel === true,
       ...(info.supportsRelay === true && { relay: true }),
+      // §21: this computer's provider takes the offer-the-floor cue as session instructions.
+      ...(info.supportsCue === true && { offerFloor: true as const }),
       ...(agentId && { agentId }),
     };
   }
@@ -1753,6 +1894,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     } finally {
       registerBusy(null);
       registerHandover(null);
+      registerOfferFloor(null);
       phoneConsent = null;
       calls.clear();
       // Whatever a start stuck past dispose still holds: the broker is gone, so the shared reservation is too.
@@ -1774,7 +1916,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   return {
-    start: trackedStart, renegotiate, hangUp, groupDelegation, groupRelay, groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
+    start: trackedStart, renegotiate, hangUp, groupDelegation, groupRelay, groupCue, groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
     liveSessionIds: () => [...calls.values()].filter((c) => c.state === 'live').map((c) => c.id),
   };
 }
