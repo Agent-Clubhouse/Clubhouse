@@ -94,7 +94,7 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
 
 vi.mock('https', async (importOriginal) => {
   const actual = await importOriginal<typeof import('https')>();
-  return { ...actual, get: vi.fn() };
+  return { ...actual, request: vi.fn() };
 });
 
 // A real headless xterm, with the constructor wrapped so tests can read the
@@ -153,8 +153,8 @@ function forwardedSeq(): number {
 /** Hold the next /buffer fetch until `respond` is called. */
 function deferBufferFetch() {
   let reply: ((body: string) => void) | null = null;
-  vi.mocked(https.get).mockImplementation(((_url: string, _opts: unknown, cb: (res: unknown) => void) => {
-    const req = Object.assign(new EventEmitter(), { destroy: vi.fn() });
+  vi.mocked(https.request).mockImplementation(((_url: string, _opts: unknown, cb: (res: unknown) => void) => {
+    const req = Object.assign(new EventEmitter(), { destroy: vi.fn(), write: vi.fn(), end: vi.fn() });
     reply = (body) => {
       const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: { [ANNEX_BUFFER_HEADERS.seq]: '5' }, resume: vi.fn() });
       cb(res);
@@ -162,7 +162,7 @@ function deferBufferFetch() {
       res.emit('end');
     };
     return req;
-  }) as unknown as typeof https.get);
+  }) as unknown as typeof https.request);
   return { respond: (body: string) => reply!(body) };
 }
 
@@ -170,7 +170,7 @@ describe('remote terminal mirrors are disposed when they end (#4349)', () => {
   beforeEach(() => {
     stopClient();
     headlessTerminal.disposeAll();
-    vi.mocked(https.get).mockReset();
+    vi.mocked(https.request).mockReset();
     vi.mocked(broadcastToAllWindows).mockClear();
     _addConnectedSatelliteForTesting(SAT);
   });
