@@ -6,6 +6,7 @@ import { CHAIN_WINDOW_MS, onAppEvent, resetAppEventBus } from '../app-event-bus'
 import { beginQuickAgentRun, clearQuickAgentRuns, finishQuickAgentRun } from '../quick-agent-events';
 import { createStepRunner, type StepDeps } from './steps';
 import { createGrantRights } from './rights';
+import type { Grant } from '../../../shared/agent-grants';
 import { sanitizeActions } from './actions-store';
 import {
   ActionsEngine,
@@ -2852,5 +2853,259 @@ describe('a delayed "waits on you" (#5482)', () => {
     await flush();
     expect(after.stepCalls).toHaveLength(still ? 1 : 0);
     expect(after.saved.state.waits).toEqual([]);
+  });
+});
+
+// #3672: board watchers owned by a member, and who reads any board watcher's runs.
+describe('group board watchers and their readers (#3672)', () => {
+  type Mode = 'allow' | 'ask' | 'off';
+  const gp1 = { kind: 'group_project', groupProjectId: 'gp1' } as const;
+  const posted = { type: 'group_project.message_posted', groupProjectId: 'gp1', topic: 'general' } as const;
+  const watch = (extra: Record<string, unknown> = {}) => ({ kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId: 'gp1' }, ...extra }) as Action['trigger'];
+  const pm = { kind: 'agent', agentId: 'pm' } as const;
+  const other = { kind: 'agent', agentId: 'other' } as const;
+  const disp = { kind: 'dispatcher' } as const;
+
+  function board(opts: Partial<Setup> = {}) {
+    const access = {
+      members: new Set(['pm']),
+      read: { pm: 'allow', other: 'allow', disp: 'off' } as Record<string, Mode>,
+      byId: new Set<string>(),
+      onHost: true,
+    };
+    const rights = createGrantRights({
+      agentName: (id) => id, parentOf: () => undefined, isConnected: () => false, agentProjectId: () => 'p1',
+      dispatcherAgentId: () => 'disp', canStartAgents: () => false, agentAccess: () => 'ask',
+      agentProjectPath: () => '/p1', projectPath: () => '/p1',
+      grantsOf: (id) => [
+        { action: 'user.notify', target: { kind: 'app' }, mode: 'allow' },
+        ...(access.read[id] && access.read[id] !== 'off' ? [{ action: 'group_project.read', target: { kind: 'group_project', role: 'member' }, mode: access.read[id] }] : []),
+        ...(access.byId.has(id) ? [{ action: 'group_project.read', target: { kind: 'group_project', id: 'gp1' }, mode: 'allow' }] : []),
+      ] as Grant[],
+      groupProject: (id) => (access.onHost && id === 'gp1' ? { members: access.members, actions: true, deliver: true, wake: false, projectIds: new Set(['p1']) } : undefined),
+    });
+    const h = setup({ rights, dispatcher: 'disp', ...opts });
+    h.engine.start();
+    return { ...h, access, read: (id: string, reader?: Action['owner']) => h.engine.history(id, reader) };
+  }
+
+  it('shows an Admin-made (group-owned) watcher’s runs only to readers who may read the board now', async () => {
+    const h = board();
+    const action = h.engine.create({ trigger: watch(), steps: [{ kind: 'group_post', topic: 'general', text: 'seen' }] }, gp1);
+    h.event(posted);
+    await flush();
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'done' }]);
+    // A member holding read on the host, and people, see it.
+    expect(h.read(action.id, pm)).toHaveLength(1);
+    expect(h.read(action.id, { kind: 'user' })).toHaveLength(1);
+    // Negative controls: not a member (even with read Allow), Ask first, Off, off the host.
+    expect(h.read(action.id, other)).toEqual([]);
+    h.access.read.pm = 'ask';
+    expect(h.read(action.id, pm)).toEqual([]);
+    h.access.read.pm = 'off';
+    expect(h.read(action.id, pm)).toEqual([]);
+    h.access.read.pm = 'allow';
+    h.access.onHost = false;
+    expect(h.read(action.id, pm)).toEqual([]);
+    h.access.onHost = true;
+    // A by-id read grant is not membership.
+    h.access.byId.add('other');
+    expect(h.read(action.id, other)).toEqual([]);
+    // The Dispatcher: refused unbound even with a by-id grant; seen once it is a bound member with read.
+    h.access.byId.add('disp');
+    expect(h.read(action.id, disp)).toEqual([]);
+    h.access.members.add('disp');
+    h.access.read.disp = 'allow';
+    expect(h.read(action.id, disp)).toHaveLength(1);
+    // Nothing deleted: the stored run is unchanged throughout.
+    expect(h.history(action.id)).toHaveLength(1);
+  });
+
+  it('keeps a watcher’s runs hidden after it is deleted, and ordinary deleted history visible', async () => {
+    const h = board();
+    const watcher = h.engine.create({ trigger: watch(), steps: [{ kind: 'group_post', topic: 'general', text: 'seen' }] }, gp1);
+    const plain = h.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' } }, steps: [notify] }, { kind: 'user' });
+    h.event(posted);
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await flush();
+    h.engine.remove(watcher.id);
+    h.engine.remove(plain.id);
+    // Its board can't be known any more, so no agent reader sees it; people still do.
+    expect(h.read(watcher.id, pm)).toEqual([]);
+    expect(h.read(watcher.id, other)).toEqual([]);
+    expect(h.read(watcher.id, { kind: 'user' })).toHaveLength(1);
+    expect(h.read(plain.id, other)).toHaveLength(1);
+  });
+
+  it('removes a watcher the reader may not see from the causes of a run it set off', async () => {
+    const h = board();
+    const watcher = h.engine.create({ trigger: watch(), steps: [{ kind: 'group_post', topic: 'general', text: 'seen' }] }, gp1);
+    const after = h.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' } }, steps: [notify] }, { kind: 'user' });
+    h.event({ type: 'agent.asleep', agentId: 'lead', chain: [watcher.id] });
+    await flush();
+    expect(h.read(after.id, pm)).toMatchObject([{ chain: [watcher.id] }]);
+    expect(h.read(after.id, other)).toMatchObject([{ chain: [] }]);
+    expect(h.history(after.id)).toMatchObject([{ chain: [watcher.id] }]);
+  });
+
+  it('a member’s watcher runs while it may read the board, and leaves nothing new once it may not', async () => {
+    const h = board();
+    const action = h.engine.create({ trigger: watch(), steps: [notify] }, pm);
+    h.event(posted);
+    await flush();
+    expect(h.read(action.id, pm)).toHaveLength(1);
+    const lastFired = h.saved.state.lastFiredDate?.[action.id];
+    h.access.members.delete('pm');
+    h.event(posted);
+    await flush();
+    expect(h.history(action.id)).toHaveLength(1);
+    expect(h.saved.state.lastFiredDate?.[action.id]).toBe(lastFired);
+    expect(h.engine.get(action.id)?.runsUsed ?? 0).toBe(1);
+    // What it recorded stays, readable again only with access.
+    expect(h.read(action.id, pm)).toEqual([]);
+    h.access.members.add('pm');
+    expect(h.read(action.id, pm)).toHaveLength(1);
+  });
+
+  it('runNow on a refused watch records only a redacted skip, which no agent reader sees', async () => {
+    const h = board();
+    const action = h.engine.create({ trigger: watch(), steps: [notify] }, pm);
+    h.access.read.pm = 'off';
+    h.engine.runNow(action.id);
+    await flush();
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'skipped', trigger: { kind: 'manual', agentIds: [] } }]);
+    expect(h.stepCalls).toHaveLength(0);
+    expect(h.read(action.id, pm)).toEqual([]);
+    h.access.members.add('other');
+    expect(h.read(action.id, other)).toEqual([]);
+    // The Dispatcher may read the board here, so only the empty list stands between it and the row.
+    h.access.members.add('disp');
+    h.access.read.disp = 'allow';
+    expect(h.read(action.id, disp)).toEqual([]);
+    expect(h.read(action.id, { kind: 'user' })).toHaveLength(1);
+    // A person gets the row as recorded: redacted, naming no source.
+    expect(h.read(action.id, { kind: 'user' })[0]).toMatchObject({ outcome: 'skipped', trigger: { kind: 'manual', agentIds: [] }, steps: [] });
+    expect(h.read(action.id, { kind: 'user' })[0].trigger).not.toHaveProperty('detail');
+  });
+
+  it('a refusal while a delayed wait or a coalesced batch is open ends it with no run or record', async () => {
+    const h = board();
+    const delayed = h.engine.create({ trigger: watch({ delaySeconds: 30 }), steps: [notify] }, pm);
+    const batched = h.engine.create({ trigger: watch({ coalesceSeconds: 30 }), steps: [notify] }, pm);
+    h.event(posted);
+    await flush();
+    expect(h.saved.state.waits.map((w) => w.actionId)).toEqual([delayed.id]);
+    h.access.read.pm = 'off';
+    await h.clock.advance(31_000);
+    expect(h.history(delayed.id)).toEqual([]);
+    expect(h.history(batched.id)).toEqual([]);
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.stepCalls).toHaveLength(0);
+  });
+
+  it('board idle: no wait while refused, a read in flight is dropped, and access returning arms only at the next post', async () => {
+    let answer!: (at: number | null) => void;
+    const lookups: string[] = [];
+    const h = board({ boardLatestActivity: (id) => { lookups.push(id); return new Promise((resolve) => { answer = resolve; }); } });
+    const idle = { kind: 'event', event: 'group_project.board_idle', source: { kind: 'group_project', groupProjectId: 'gp1' }, delaySeconds: 10 } as Action['trigger'];
+    const action = h.engine.create({ trigger: idle, steps: [notify] }, pm);
+    expect(lookups).toHaveLength(1);
+    // Revoked while the board's activity is being read; a refused post meanwhile ends that read.
+    h.access.read.pm = 'off';
+    h.event(posted);
+    h.access.read.pm = 'allow';
+    answer(START);
+    await flush();
+    expect(h.saved.state.waits).toEqual([]);
+    // Access is back, but nothing resumes by itself.
+    await h.clock.advance(60_000);
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.history(action.id)).toEqual([]);
+    expect(h.saved.state.idleFiredAt?.[action.id]).toBeUndefined();
+    // The next post starts the quiet stretch again.
+    h.event(posted);
+    expect(h.saved.state.waits.map((w) => w.actionId)).toEqual([action.id]);
+    await h.clock.advance(10_000);
+    expect(h.history(action.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  describe('a person\'s watcher', () => {
+    const person = { kind: 'user' } as const;
+
+    it('runs on a board hosted here, and its runs read as any watcher\'s', async () => {
+      const h = board();
+      const action = h.engine.create({ trigger: watch(), steps: [notify] }, person);
+      h.event(posted);
+      await flush();
+      expect(h.history(action.id)).toMatchObject([{ outcome: 'done' }]);
+      expect(h.read(action.id, person)).toHaveLength(1);
+      expect(h.read(action.id, pm)).toHaveLength(1);
+      // Not a member, a by-id grant, Ask first, or an unbound Dispatcher: nothing.
+      h.access.byId.add('other');
+      expect(h.read(action.id, other)).toEqual([]);
+      expect(h.read(action.id, disp)).toEqual([]);
+      h.access.read.pm = 'ask';
+      expect(h.read(action.id, pm)).toEqual([]);
+    });
+
+    it('is made, edited and turned on only by a person, never with an agent\'s or the Dispatcher\'s authority', async () => {
+      const h = board();
+      const action = h.engine.create({ trigger: watch(), steps: [notify] }, person);
+      const plain = h.engine.create({ trigger: weekdays9, steps: [notify] }, person);
+      const refusal = 'Only a person can change a watcher a person set up on a group board.';
+      for (const author of [disp, pm, other, { kind: 'group_project', groupProjectId: 'gp1' } as const]) {
+        expect(() => h.engine.update(action.id, { trigger: watch(), steps: [notify], name: 'x' }, author)).toThrow(refusal);
+        // Nor can it turn a person's other Action into one.
+        expect(() => h.engine.update(plain.id, { trigger: watch(), steps: [notify] }, author)).toThrow(refusal);
+      }
+      expect(h.engine.get(plain.id)?.trigger).toMatchObject({ kind: 'schedule' });
+      h.engine.setEnabled(action.id, false, disp);
+      expect(() => h.engine.setEnabled(action.id, true, disp)).toThrow(refusal);
+      expect(h.engine.get(action.id)?.enabled).toBe(false);
+      // A person can.
+      h.engine.setEnabled(action.id, true);
+      h.engine.update(action.id, { trigger: watch(), steps: [notify], name: 'Mine' });
+      expect(h.engine.get(action.id)).toMatchObject({ enabled: true, name: 'Mine' });
+      // Clubhouse never owns one.
+      expect(() => h.engine.create({ trigger: watch(), steps: [notify] }, { kind: 'app' })).toThrow('Only that group project can own an Action watching its board.');
+    });
+
+    it('stops when its group is gone from this computer, keeping what it recorded', async () => {
+      const h = board();
+      const action = h.engine.create({ trigger: watch(), steps: [notify] }, person);
+      const delayed = h.engine.create({ trigger: watch({ delaySeconds: 30 }), steps: [notify] }, person);
+      h.event(posted);
+      await flush();
+      expect(h.history(action.id)).toHaveLength(1);
+      expect(h.saved.state.waits.map((w) => w.actionId)).toEqual([delayed.id]);
+      // Deleted (or moved off this host): nothing new from a post, or from a wait already open.
+      h.access.onHost = false;
+      h.event(posted);
+      await h.clock.advance(31_000);
+      expect(h.history(action.id)).toHaveLength(1);
+      expect(h.history(delayed.id)).toEqual([]);
+      expect(h.saved.state.waits).toEqual([]);
+      expect(h.stepCalls).toHaveLength(1);
+      // Nothing cascades: the watchers and their history stay, and it can't be turned back on.
+      expect(h.engine.get(action.id)).toBeDefined();
+      expect(h.read(action.id, person)).toHaveLength(1);
+      h.engine.setEnabled(action.id, false);
+      expect(() => h.engine.setEnabled(action.id, true)).toThrow('That group project isn\u2019t on this computer.');
+    });
+  });
+
+  it('a topic filter still applies, and a refused watcher leaves nothing even in its topic', async () => {
+    const h = board();
+    const action = h.engine.create({ trigger: { kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId: 'gp1', topic: 'release' } } as Action['trigger'], steps: [notify] }, pm);
+    h.event(posted);
+    await flush();
+    expect(h.history(action.id)).toEqual([]);
+    h.event({ ...posted, topic: 'release' });
+    await flush();
+    expect(h.history(action.id)).toHaveLength(1);
+    h.access.read.pm = 'ask';
+    h.event({ ...posted, topic: 'release' });
+    await flush();
+    expect(h.history(action.id)).toHaveLength(1);
   });
 });

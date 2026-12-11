@@ -169,7 +169,13 @@ export function createGrantRights(facts: RightsFacts): ActionRights {
 
     checkSource(owner: ActionOwner, trigger: ActionTrigger): string | null {
       if (trigger.kind === 'event' && trigger.source.kind === 'agent' && parseAgentAddress(trigger.source.agentId).machine) return 'Remote event sources are unavailable in Actions.';
-      if (trigger.kind === 'event' && trigger.source.kind === 'group_project' && owner.kind !== 'group_project') return 'Only that group project can own an Action watching its board.';
+      // A member agent or the Dispatcher may watch its own board with group_project.read (#3672). A person may
+      // watch a board as Settings shows it: a group project hosted on this computer. Its author must be a person
+      // (the engine checks), and a group deleted or moved off this computer stops it here. Clubhouse never may.
+      if (trigger.kind === 'event' && trigger.source.kind === 'group_project') {
+        if (owner.kind === 'app') return 'Only that group project can own an Action watching its board.';
+        if (owner.kind === 'user') return facts.groupProject?.(trigger.source.groupProjectId) ? null : 'That group project isn\u2019t on this computer.';
+      }
       if (owner.kind === 'user' || owner.kind === 'app') return null;
       if (owner.kind === 'group_project') {
         const group = facts.groupProject?.(owner.groupProjectId);
@@ -182,7 +188,12 @@ export function createGrantRights(facts: RightsFacts): ActionRights {
       const id = ownerId(owner);
       if (!id) return `${ownerName(owner)} can\u2019t watch that.`;
       const source = trigger.source;
-      if (source.kind === 'group_project') return 'This action cannot watch that group project.';
+      if (source.kind === 'group_project') {
+        // As the board read tools: a current member on the group's host, holding group_project.read (Ask first is no).
+        // A by-id grant alone, or a Dispatcher that isn't bound as a member, is refused here.
+        if (!facts.groupProject?.(source.groupProjectId)?.members.has(id)) return `${ownerName(owner)} can\u2019t watch that group project\u2019s board.`;
+        return holds(owner, 'group_project.read', { kind: 'group_project', groupRole: 'member', groupProjectId: source.groupProjectId }, 'on that group project');
+      }
       if (source.kind === 'device') return holds(owner, 'device.read', { kind: 'app' }, 'to watch devices');
       if (source.kind === 'any') return holds(owner, 'agent.watch', { kind: 'app' }, 'to watch activity across readable agents');
       if (source.kind === 'agent') return holds(owner, 'agent.read', agentTarget(id, source.agentId), 'on that agent');
