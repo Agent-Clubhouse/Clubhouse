@@ -3699,9 +3699,22 @@ function fixedUpdateRecoveryRequest(input: SatelliteRequest): boolean {
 const DIRECT_BULK_BYTES = 64 * 1024;
 /**
  * However the answer progresses, a direct request ends this many times its timeout after it was
- * sent (#4406): a large body that trickles in past DIRECT_BULK_BYTES can't keep it open for good.
+ * sent (#4406), or later for a large byte limit (see directResponseCapMs): a large body that
+ * trickles in past DIRECT_BULK_BYTES can't keep it open for good.
  */
 export const DIRECT_RESPONSE_CAP_FACTOR = 20;
+/**
+ * The slowest link a full-size direct response is still allowed to arrive over, in bytes a
+ * second. A request with a large byte limit gets at least that limit's time at this rate, so a
+ * 64 MiB file read on a slow link isn't cut at 20 × its 10 s timeout.
+ */
+export const DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND = 64 * 1024;
+
+/** A direct request's absolute cap: its timeout times the factor, or its byte limit at the floor rate, whichever is longer. */
+export function directResponseCapMs(timeoutMs: number, maxResponseBytes?: number): number {
+  const byLimit = maxResponseBytes === undefined ? 0 : Math.ceil((maxResponseBytes / DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND) * 1000);
+  return Math.max(timeoutMs * DIRECT_RESPONSE_CAP_FACTOR, byLimit);
+}
 
 async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest): Promise<SatelliteResponse> {
   if (input.signal?.aborted) throw Object.assign(new annexControl.ControlRequestError('cancelled', false, randomUUID()), { message: 'Annex request aborted.' });
@@ -3750,7 +3763,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
         // A deadline for the answer, as the control route has, refreshed only by progress on a large
         // body. The socket's idle timeout restarts on every byte, so alone a trickle never ended. It
         // starts once the request is sent: sending a large upload stays under the idle timeout.
-        // A fixed cap beside it, never refreshed.
+        // A fixed cap beside it, never refreshed, long enough for the byte limit on a slow link.
         let deadline: ReturnType<typeof setTimeout> | undefined;
         let cap: ReturnType<typeof setTimeout> | undefined;
         let request: http.ClientRequest | undefined;
@@ -3760,7 +3773,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
           const giveUp = () => { fail(typed('timeout', 'Timeout')); request?.destroy(); };
           deadline = setTimeout(giveUp, input.timeoutMs);
           deadline.unref?.();
-          cap = setTimeout(giveUp, input.timeoutMs * DIRECT_RESPONSE_CAP_FACTOR);
+          cap = setTimeout(giveUp, directResponseCapMs(input.timeoutMs, input.maxResponseBytes));
           cap.unref?.();
         };
         const fail = (error: Error) => {

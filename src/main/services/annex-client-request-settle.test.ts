@@ -112,6 +112,7 @@ import * as annexTls from './annex-tls';
 import * as annexSettings from './annex-settings';
 import { ControlRequestError } from './annex-control';
 import { GROUP_PROJECT_WRITE_PATH } from '../../shared/group-project-network';
+import { ANNEX_FILE_LIMITS } from '../../shared/annex-files';
 
 const LOCAL_IDENTITY = { publicKey: 'local-pub-key', privateKey: 'local-priv-key', fingerprint: 'aa:bb:cc:dd', createdAt: '2026-01-01T00:00:00.000Z' };
 const SAT_FP = 'dd:04:dd:04';
@@ -243,31 +244,79 @@ describe('a direct group write tells "not sent" from "may have run" (#4406)', ()
   });
 });
 
+/**
+ * Starts a direct request whose large body keeps trickling, steps fake time in `stepMs` with real
+ * time between for bytes to arrive and refresh the deadline, and returns how it ended and when.
+ */
+async function trickleUntilCut(start: () => Promise<unknown>, stepMs: number, limitMs: number) {
+  let trickle: ReturnType<typeof setInterval> | undefined;
+  let sent = 0;
+  handle = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/octet-stream' });
+    res.write(Buffer.alloc(70 * 1024));
+    trickle = setInterval(() => { res.write('.'); sent += 1; }, 2);
+    res.on('close', () => clearInterval(trickle));
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const outcome = start().then(() => 'resolved', (error: unknown) => error);
+  await arrived;
+  let settled: unknown = 'pending';
+  void outcome.then((value) => { settled = value; });
+  // setInterval isn't faked here, so this waits real time until the trickle has sent a few more
+  // bytes, however slow the machine, plus a moment for them to arrive.
+  const realWait = (ms: number) => new Promise<void>((resolve) => { const t = setInterval(() => { clearInterval(t); resolve(); }, ms); });
+  const awaitBytes = async () => {
+    const from = sent;
+    for (let tries = 0; sent < from + 3 && tries < 500; tries += 1) await realWait(2);
+    await realWait(5);
+  };
+  let elapsed = 0;
+  while (elapsed < limitMs && settled === 'pending') {
+    await awaitBytes();
+    await vi.advanceTimersByTimeAsync(stepMs);
+    elapsed += stepMs;
+  }
+  vi.useRealTimers();
+  clearInterval(trickle);
+  return { error: await within(outcome, 500), elapsed };
+}
+
 describe('a direct response has an absolute cap (#4406)', () => {
   it('a large body that keeps trickling is cut at its cap, though each piece extends the deadline', async () => {
-    let trickle: ReturnType<typeof setInterval> | undefined;
-    handle = (_req, res) => {
-      res.writeHead(200, { 'content-type': 'application/octet-stream' });
-      res.write(Buffer.alloc(70 * 1024));
-      trickle = setInterval(() => res.write('.'), 2);
-      res.on('close', () => clearInterval(trickle));
-    };
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const outcome = annexClient.requestGroupProjectGet(SAT_FP, 'gp-1').then(() => 'resolved', (error: unknown) => error);
-    await arrived;
-    let settled: unknown = 'pending';
-    void outcome.then((value) => { settled = value; });
-    // setInterval isn't faked here, so this waits real time for the trickle to send a byte.
-    const realWait = (ms: number) => new Promise<void>((resolve) => { const t = setInterval(() => { clearInterval(t); resolve(); }, ms); });
-    // 30 s timeout: steps of 10 s, with real time between for a byte to arrive and refresh the deadline.
-    for (let elapsed = 0; elapsed < 30_000 * (annexClient.DIRECT_RESPONSE_CAP_FACTOR + 1) && settled === 'pending'; elapsed += 10_000) {
-      await realWait(5);
-      await vi.advanceTimersByTimeAsync(10_000);
-      if (elapsed === 60_000) expect(settled).toBe('pending'); // past the 30 s deadline: progress kept it alive
-    }
-    vi.useRealTimers();
-    clearInterval(trickle);
-    expect(await within(outcome, 500)).toMatchObject({ code: 'timeout', message: 'Timeout' });
+    // 30 s timeout, small byte limit: steps of 10 s keep the deadline fed; the cap is 20 × 30 s.
+    const cap = 30_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR;
+    const { error, elapsed } = await trickleUntilCut(() => annexClient.requestGroupProjectGet(SAT_FP, 'gp-1'), 10_000, cap * 2);
+    expect(error).toMatchObject({ code: 'timeout', message: 'Timeout' });
+    expect(elapsed).toBeGreaterThan(30_000); // past the deadline: progress kept it alive
+    expect(elapsed).toBeGreaterThanOrEqual(cap); // cut at the cap, within a step
+    expect(elapsed).toBeLessThanOrEqual(cap + 10_000);
+  });
+
+  it('a file read with a large byte limit is not cut at 20 × its timeout on a slow link', async () => {
+    // 10 s timeout, 64 MiB limit: the cap is the limit at the floor rate, well past 200 s.
+    const cap = annexClient.directResponseCapMs(10_000, ANNEX_FILE_LIMITS.reviewBytes);
+    expect(cap).toBeGreaterThan(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    const step = 5_000; // under the 10 s deadline, so the trickle keeps feeding it
+    const { error, elapsed } = await trickleUntilCut(() => annexClient.requestFileRead(SAT_FP, 'p1', 'big.bin'), step, cap * 2);
+    expect(error).toMatchObject({ code: 'timeout', message: 'Timeout' });
+    expect(elapsed).toBeGreaterThan(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    expect(elapsed).toBeGreaterThanOrEqual(cap);
+    expect(elapsed).toBeLessThanOrEqual(cap + step);
+  }, 30_000); // ~200 steps, each waiting real time for trickled bytes; slow on a loaded machine
+});
+
+describe('a direct response cap leaves room for its byte limit on a slow link (#4406)', () => {
+  it('a small limit keeps the timeout-based cap', () => {
+    expect(annexClient.directResponseCapMs(10_000, 4096)).toBe(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    expect(annexClient.directResponseCapMs(10_000)).toBe(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+  });
+
+  it('a large limit gets the time to arrive at the floor rate', () => {
+    const limit = 64 * 1024 * 1024; // a full-size file read, with a 10 s timeout
+    const cap = annexClient.directResponseCapMs(10_000, limit);
+    expect(cap).toBe(1024 * 1000); // 64 MiB at 64 KiB/s
+    expect(cap).toBeGreaterThan(10_000 * annexClient.DIRECT_RESPONSE_CAP_FACTOR);
+    expect(limit / (cap / 1000)).toBe(annexClient.DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND);
   });
 });
 
