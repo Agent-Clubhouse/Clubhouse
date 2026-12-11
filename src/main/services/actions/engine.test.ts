@@ -810,9 +810,9 @@ describe('seconds debounce', () => {
     h.engine.start();
     // An event-like kind: each one restarts the wait (#5501 keeps state-like kinds' first deadline).
     const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId: 'lead' }, delaySeconds: 30 }, steps: [notify] }, user);
-    h.event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     await h.clock.advance(20_000);
-    h.event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     expect(h.saved.state.waits[0].dueAt).toBe(START + 50_000);
     h.engine.stop();
     const restored = setup({ actions: h.saved.actions, state: h.saved.state, start: START + 40_000 });
@@ -846,10 +846,10 @@ describe('seconds debounce', () => {
     const h = setup({ running: new Set(['lead', 'pm']) });
     h.engine.start();
     h.engine.create({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'project', projectId: 'p1' }, delaySeconds: 30 }, steps: [notify] }, user);
-    h.event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     await h.clock.advance(10_000);
-    h.event({ type: 'turn.ended', agentId: 'pm', outcome: 'done' });
-    h.event({ type: 'turn.started', agentId: 'lead' });
+    h.event({ type: 'turn.ended', agentId: 'pm', via: 'chat', outcome: 'completed' });
+    h.event({ type: 'turn.started', agentId: 'lead', via: 'chat' });
     await h.clock.advance(30_000);
     expect(h.stepCalls).toHaveLength(1);
     expect(h.stepCalls[0].ctx.trigger?.detail).toContain('pm');
@@ -2187,9 +2187,9 @@ describe('waits and re-checks', () => {
     const { engine, event, clock, history } = setup();
     engine.start();
     const a = engine.create({ trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
-    event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
+    event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     await clock.advance(20 * MIN);
-    event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
+    event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     await clock.advance(20 * MIN);
     expect(history(a.id)).toHaveLength(0);
     await clock.advance(11 * MIN);
