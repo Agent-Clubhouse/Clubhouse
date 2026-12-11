@@ -344,7 +344,8 @@ describe('ProjectRail store subscriptions', () => {
     const getAgentColorHex = vi.spyOn(nameGenerator, 'getAgentColorHex');
     const rendered = () => getAgentColorHex.mock.calls.map(([color]) => color);
     render(<ProjectRail />);
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    // Flush the mount's effects, so only later renders are counted.
+    await act(async () => {});
     getAgentColorHex.mockClear();
 
     // The rail re-renders for these; no icon's props change.
