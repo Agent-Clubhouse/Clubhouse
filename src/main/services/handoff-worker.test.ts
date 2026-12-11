@@ -8,6 +8,7 @@ import { HANDOFF_TRANSFER_DEFAULTS, type HandoffWorktreeManifest } from '../../s
 import { HandoffWorker, HandoffProjectUnavailable, type HandoffWorkerOptions } from './handoff-worker';
 import { HandoffSnapshotError } from './handoff-snapshot';
 import { HandoffTransferInterrupted } from './handoff-transfer-receiver';
+import * as logging from './log-service';
 let root: string;
 const machine = Array(16).fill('ab').join(':'); const sender = { machine: Array(16).fill('cd').join(':'), agentId: 'sender' }; const target = { machine, agentId: 'receiver' };
 beforeEach(async () => { root = await fs.promises.realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-worker-'))); });
@@ -38,6 +39,16 @@ it('automatically transfers, independently verifies, stages, wakes and records t
   expect(f.current()).toMatchObject({ state: 'applied', result: { agent: target, branch: 'handoff/test', commit: f.manifest.repo.base } });
   expect(f.order).toEqual(['transferring', 'transferring', 'verifying', 'scan-history', 'applying', 'move-complete-tree', 'wake', 'applied']);
   expect(f.options.sync).toHaveBeenCalledWith(f.id); expect(f.options.wake).toHaveBeenCalledTimes(1);
+});
+it.each(['applied', 'failed'] as const)('keeps the %s outcome and reports it when removing staging fails', async (outcome) => {
+  const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+  const f = fixture();
+  if (outcome === 'failed') vi.mocked(f.options.apply!).mockRejectedValue(new HandoffSnapshotError('git_failed'));
+  const remove = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(Object.assign(new Error('private detail'), { code: 'EBUSY' }));
+  await f.worker.run(f.id);
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(f.current().state).toBe(outcome);
+  expect(log).toHaveBeenCalledWith('core:handoff', 'warn', 'Handoff temporary cleanup failed', { meta: { temporary: 'staging', failure: 'busy' } });
 });
 it('does not apply or wake after a receiver-side hash or secret failure', async () => {
   const f = fixture(); vi.mocked(f.options.receive!).mockRejectedValue(new HandoffSnapshotError('secret_blocked', 'fixture.txt'));
