@@ -134,7 +134,7 @@ export function UsageSettingsView() {
       )}
 
       <p className={`${settingsHelp} mt-4`}>
-        Covers chat, headless and terminal runs. Terminal runs are read from Claude Code and Codex session files; Copilot and Antigravity terminal runs aren’t covered. Input includes cached input.
+        Copilot and Antigravity terminal runs aren’t counted. Input includes cached input.
       </p>
     </SettingsPage>
   );

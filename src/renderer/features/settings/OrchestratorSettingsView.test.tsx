@@ -452,7 +452,7 @@ describe('OrchestratorSettingsView', () => {
       it('says what the rich content setting lets paired phones do', async () => {
         setChatFlag(true);
         await renderSettled(<OrchestratorSettingsView />);
-        expect(await screen.findByText(/paired phones \(Clubhouse Go\) can also read any file your user account can read on this computer, up to a size limit/)).toBeInTheDocument();
+        expect(await screen.findByText(/While on, paired phones can read any file you can\./)).toBeInTheDocument();
       });
     });
 
