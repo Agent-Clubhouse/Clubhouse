@@ -481,15 +481,30 @@ export function registerAppHandlers(): void {
   ));
 
   // --- App Restart ---
-  const restartApp = async () => {
-    // Before the shutdown stops them: the Dispatchers awake now wake again after the relaunch (#5641).
-    await captureAwakeDispatchersForRestart().catch((err) => {
-      appLog('core:shutdown', 'error', `Failed to record the awake Dispatchers: ${err instanceof Error ? err.message : String(err)}`);
-    });
-    await runAppShutdown('restart');
-    await flushBeforeExit();
-    app.relaunch();
-    app.exit(0);
+  // One restart at a time: another click or a remote retry joins it (#5641).
+  let restarting: Promise<void> | null = null;
+  const restartApp = (): Promise<void> => {
+    restarting ??= (async () => {
+      try {
+        // Before the shutdown stops them: the Dispatchers awake now wake again after the relaunch (#5641).
+        await captureAwakeDispatchersForRestart().catch((err) => {
+          appLog('core:shutdown', 'error', `Failed to record the awake Dispatchers: ${err instanceof Error ? err.message : String(err)}`);
+        });
+        await runAppShutdown('restart');
+        await flushBeforeExit();
+        try {
+          app.relaunch();
+        } catch (err) {
+          // No relaunch: nothing should resume from this record at a later start.
+          await clearPendingResume();
+          throw err;
+        }
+        app.exit(0);
+      } finally {
+        restarting = null;
+      }
+    })();
+    return restarting;
   };
   setRemoteAppRestartHost(restartApp);
   ipcMain.handle(IPC.APP.RESTART, withHostSender(restartApp, IPC.APP.RESTART));

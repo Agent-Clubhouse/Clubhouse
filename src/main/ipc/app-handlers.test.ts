@@ -954,6 +954,30 @@ describe('app-handlers', () => {
     expect(order).toEqual(['capture', 'flush', 'exit']);
   });
 
+  it('a second RESTART joins the first instead of recording again after its shutdown (#5641)', async () => {
+    let release!: () => void;
+    const flush = vi.spyOn(telemetry, 'flushBeforeExit').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    try {
+      const first = handleHandlers.get(IPC.APP.RESTART)!({});
+      await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce());
+      const second = handleHandlers.get(IPC.APP.RESTART)!({});
+      release();
+      await Promise.all([first, second]);
+      expect(captureAwakeDispatchersForRestart).toHaveBeenCalledOnce();
+      expect(flush).toHaveBeenCalledOnce();
+      expect(app.relaunch).toHaveBeenCalledOnce();
+    } finally {
+      flush.mockRestore();
+    }
+  });
+
+  it('RESTART clears the record when the relaunch fails', async () => {
+    vi.mocked(app.relaunch).mockImplementationOnce(() => { throw new Error('relaunch failed'); });
+    await expect(handleHandlers.get(IPC.APP.RESTART)!({})).rejects.toThrow('relaunch failed');
+    expect(clearPendingResume).toHaveBeenCalled();
+    expect(app.exit).not.toHaveBeenCalled();
+  });
+
   it('RESTART still restarts when recording the awake Dispatchers fails', async () => {
     vi.mocked(captureAwakeDispatchersForRestart).mockRejectedValueOnce(new Error('disk full'));
     await handleHandlers.get(IPC.APP.RESTART)!({});

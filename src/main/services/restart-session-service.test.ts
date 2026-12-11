@@ -72,7 +72,7 @@ import { getDurableConfig } from './agent-config';
 import * as headlessManager from './headless-manager';
 import { getAgentRuntime } from './agent-runtime';
 import type { AgentRuntime } from '../../shared/chat';
-import { runAgentWork } from './launch-gate';
+import { closeLaunches, reopenLaunches, runAgentWork } from './launch-gate';
 import { getDispatcherChatPath, getDispatcherPath } from './dispatcher/dispatcher-paths';
 
 describe('restart-session-service', () => {
@@ -414,6 +414,53 @@ describe('restart-session-service', () => {
       await captureAwakeDispatchersForRestart();
 
       expect(fs.existsSync(statePath)).toBe(false);
+    });
+
+    it('leaves the record alone once a shutdown has closed launches', async () => {
+      // The first restart (or the update restart) wrote this, then stopped its agents.
+      const written = JSON.stringify({ version: 1, capturedAt: new Date().toISOString(), appVersion: '0.38.0', sessions: [{ agentId: 'chat', projectPath: getDispatcherChatPath(), resumeStrategy: 'auto' }] });
+      await fsp.writeFile(statePath, written);
+      agentRegistry.register('chat', { projectPath: getDispatcherChatPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(false));
+      closeLaunches('restarting');
+      try {
+        await captureAwakeDispatchersForRestart();
+      } finally {
+        reopenLaunches();
+      }
+
+      expect(await fsp.readFile(statePath, 'utf-8')).toBe(written);
+    });
+
+    it('records nothing once a shutdown has closed launches, even with a Dispatcher still awake', async () => {
+      agentRegistry.register('chat', { projectPath: getDispatcherChatPath(), orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(true));
+      closeLaunches('quitting');
+      try {
+        await captureAwakeDispatchersForRestart();
+      } finally {
+        reopenLaunches();
+      }
+
+      expect(fs.existsSync(statePath)).toBe(false);
+    });
+
+    it('keeps an update restart\'s record when a Restart arrives during its shutdown', async () => {
+      agentRegistry.register('project', { projectPath: '/projects/club', orchestrator: 'claude-code', runtime: 'chat' });
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(true));
+      await captureSessionState(new Map([['project', 'packing-pm']]));
+      const written = await fsp.readFile(statePath, 'utf-8');
+      // The update restart's shutdown closes launches and stops the agent.
+      closeLaunches('restarting');
+      vi.mocked(getAgentRuntime).mockReturnValue(awake(false));
+      try {
+        await captureAwakeDispatchersForRestart();
+      } finally {
+        reopenLaunches();
+      }
+
+      expect(await fsp.readFile(statePath, 'utf-8')).toBe(written);
+      expect(JSON.parse(written).sessions).toEqual([expect.objectContaining({ agentId: 'project' })]);
     });
   });
 
