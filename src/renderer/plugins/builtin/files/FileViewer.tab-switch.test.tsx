@@ -75,12 +75,16 @@ const KEY = fileKey('/project', 'a.ts');
 /** The viewer over a fake disk, with unsaved edits typed into a.ts. */
 async function editOpenFile() {
   const disk: Record<string, string> = { 'a.ts': 'AS OPENED', 'b.ts': 'OTHER FILE' };
+  let report = () => {};
   const api = createMockAPI({
     files: {
       ...createMockAPI().files,
       readFile: vi.fn(async (path: string) => disk[path]),
       stat: vi.fn(async () => ({ size: 10, isDirectory: false, isFile: true, modifiedAt: 1 })),
-      watch: vi.fn(() => ({ dispose: () => {} })),
+      watch: vi.fn((_glob: string, listener: (events: Array<{ type: 'modified'; path: string }>) => void) => {
+        report = () => listener([{ type: 'modified', path: 'a.ts' }]);
+        return { dispose: () => {} };
+      }),
     },
     context: { mode: 'project', projectId: 'p1', projectPath: '/project' },
   });
@@ -88,14 +92,12 @@ async function editOpenFile() {
   /** Open or return to a tab, and wait until its editor shows. */
   const show = async (path: string) => {
     const before = fake.editors.length;
-    vi.mocked(api.files.readFile).mockClear();
     act(() => { fileState.openTab(path, { preview: false }); });
-    await waitFor(() => expect(api.files.readFile).toHaveBeenCalledWith(path));
     await waitFor(() => expect(fake.editors.length).toBeGreaterThan(before));
   };
   await show('a.ts');
   act(() => fake.editors[fake.editors.length - 1].type('MY UNSAVED EDIT'));
-  return { api, disk, show };
+  return { api, disk, show, reportChange: () => act(async () => { report(); }) };
 }
 
 function expectDraftKept() {
@@ -105,9 +107,13 @@ function expectDraftKept() {
 }
 
 it('keeps unsaved edits across switching away, a change on disk, and switching back', async () => {
-  const { disk, show } = await editOpenFile();
+  const { api, disk, show, reportChange } = await editOpenFile();
   await show('b.ts');
   disk['a.ts'] = 'CHANGED ON DISK';
+  vi.mocked(api.files.readFile).mockClear();
+  // The watch reads the new content into the viewer's cache, which the tab is shown from.
+  await reportChange();
+  expect(api.files.readFile).toHaveBeenCalledWith('a.ts');
   await show('a.ts');
   expectDraftKept();
 });
