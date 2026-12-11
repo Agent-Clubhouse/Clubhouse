@@ -476,3 +476,31 @@ GroupCallEndReason = 'stopped' | 'cap' | 'backend' | 'turned_off' | 'failed' | '
   paired computer meters the leg it runs, in its broker, as for a paired 1:1
   call.
 
+
+## 13. Delta 4: each Dispatcher's picture (#5639)
+
+Shape (additive and optional; `GROUP_CALL_CONTRACT_VERSION` stays 1):
+
+```ts
+// §4 catalog, host B → primary
+availability.group.agentId?: string        // B's Dispatcher chat agent id, [A-Za-z0-9._:-]{1,128}
+GroupCallCandidate.agentId?: string        // copied from B's block; the primary's own from its Dispatcher chat
+GroupParticipantView.agentId?: string      // copied from the leg's candidate; in every snapshot (desktop IPC and phone push/pull)
+```
+
+- `agentId` is the id the Dispatcher's own host already publishes: its
+  snapshot's `dispatcher.agent.id`, its key in that snapshot's `agentIcons` /
+  `iconRefs.agents`, and `GET /api/v1/icons/agent/{agentId}` on that host. It
+  is not a secret and adds no new route.
+- Read it with `hostId`: for `'this-computer'` the picture is the primary's
+  own Dispatcher icon (the phone has it from the primary's snapshot); for
+  `'peer:<machine>'` it is that computer's icon for `agentId`, from a client's
+  own snapshot of or pairing with that computer. A client without either
+  shows the initials, as today.
+- The primary's desktop renderer finds the paired computer's Dispatcher in
+  its own snapshot of it (`remoteDispatcherChat`, matched by machine), so it
+  shows the picture against older peers too.
+- Backward compatible: an older host sends no `agentId`; an older primary
+  drops it from a newer host's block (blocks are rebuilt from known fields);
+  an older client ignores the unknown key. A value that isn't a plain id is
+  dropped, never a refusal.
