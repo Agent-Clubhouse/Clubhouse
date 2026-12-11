@@ -1,6 +1,7 @@
 /**
  * The largest terminal size a remote computer is asked to use (#4409), shared by the
- * desktop that sends the request and the computer that checks it. Whole cells only.
+ * desktop that sends the request and the computer that checks it. Whole cells only;
+ * the other computer may refuse sizes beyond these.
  */
 export const REMOTE_PTY_MAX_COLS = 1000;
 export const REMOTE_PTY_MAX_ROWS = 500;
