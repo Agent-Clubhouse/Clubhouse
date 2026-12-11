@@ -12,6 +12,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, 
 
 import type { ChatEvent } from '../../../shared/chat';
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
+import type { ServerNotification } from '../../orchestrators/adapters/codex-protocol';
 import { buildChatPage } from '../annex-chat-pages';
 import { onChatEvent, onChatRedaction, type ChatRedaction } from './chat-event-bus';
 import { ChatAgentRuntime } from './chat-runtime';
@@ -31,12 +32,13 @@ const block = { mode: 'block' as const, version: 1, reason: { kind: 'cyber' as c
 describe('Codex answer blocked after it streamed (#3905)', () => {
   it('leaves no streamed text in the saved transcript or a page rebuilt from it', async () => {
     const mapper = new CodexChatEventMapper();
-    const drafts = ([
+    const notifications: ServerNotification[] = [
       { method: 'item/started', params: { ...at, item: { ...answer(''), moderation: null }, startedAtMs: 1 } },
       { method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: 'the moderated ' } },
       { method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: 'answer' } },
       { method: 'item/completed', params: { ...at, completedAtMs: 2, item: { ...answer('the moderated answer'), moderation: { moderated: true, promptWellbeingResults: null, display: block } } } },
-    ] as const).flatMap((notification) => mapper.mapNotification(notification));
+    ];
+    const drafts = notifications.flatMap((notification) => mapper.mapNotification(notification));
     const driver = new FakeChatDriver('codex_app_server', 'codex-cli');
     const runtime = new ChatAgentRuntime({
       agentId: 'agent-1', provider: 'codex-cli', driverId: driver.id, cwd: '/repo', level: 'ask', idleTimeoutMs: 0, onEnded: vi.fn(),

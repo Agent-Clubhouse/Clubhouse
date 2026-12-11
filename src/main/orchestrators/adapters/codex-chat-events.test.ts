@@ -32,7 +32,9 @@ describe('CodexChatEventMapper', () => {
       'turn_started',
       // userMessage started/completed: recorded by the runtime, not re-emitted
       'agent_thought_chunk',
-      'agent_message',        // held until it completes: Codex moderates answers only then
+      'agent_message_chunk',
+      'agent_message_chunk',
+      'agent_message',
       'plan',
       'tool_call',            // npm test
       'tool_call_update',     // output delta
@@ -57,7 +59,11 @@ describe('CodexChatEventMapper', () => {
 
   it('carries message ids and leaves turn ids to the runtime', () => {
     const events = mapAll(mapper, fx.completedTurnNotifications);
-    expect(events.filter((e) => e.type === 'agent_message_chunk')).toEqual([]);
+    const chunks = events.filter((e) => e.type === 'agent_message_chunk');
+    expect(chunks.map((e) => e.data)).toEqual([
+      { messageId: 'item-agent-1', text: 'Running ' },
+      { messageId: 'item-agent-1', text: 'the tests.' },
+    ]);
     expect(events.every((e) => e.turnId === undefined)).toBe(true);
     expect(events.find((e) => e.type === 'turn_started')?.data).toEqual({ trigger: 'prompt', nativeTurnId: fx.TURN_ID });
     expect(events.find((e) => e.type === 'agent_message')?.data).toEqual({ messageId: 'item-agent-1', text: 'Running the tests.' });
