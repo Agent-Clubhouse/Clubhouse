@@ -269,6 +269,7 @@
         {
           "payload": {
             "agentId": "shell_1",
+            "code": "pty:input_refused",
             "message": "host_restarting",
             "op": "pty:input"
           },

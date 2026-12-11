@@ -827,7 +827,8 @@ describe('annex-server', () => {
         vi.mocked(appLog).mockClear();
         vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new AgentWorkClosedError(); });
         expect(() => ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'secret-input\r' } }))).not.toThrow();
-        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'host_restarting', op: 'pty:input', agentId: 's1' } }]);
+        // code marks it as a refused input, so a client keeps the terminal open.
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'host_restarting', op: 'pty:input', code: 'pty:input_refused', agentId: 's1' } }]);
         const logged = vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'WebSocket frame failed');
         expect(logged).toEqual([['core:annex', 'warn', 'WebSocket frame failed', { meta: { type: 'pty:input', code: 'host_restarting' } }]]);
       });
@@ -844,6 +845,17 @@ describe('annex-server', () => {
         // The socket keeps working.
         ws.emit('message', JSON.stringify({ type: 'pty:resize', payload: { agentId: 's1', cols: 100, rows: 30 } }));
         expect(ptyManagerModule.resize).toHaveBeenLastCalledWith('s1', 100, 30);
+      });
+
+      it('marks a failed pty:input as a refused input, and the shell keeps taking input', async () => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new Error('write failed'); });
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'a' } }));
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'internal_error', op: 'pty:input', code: 'pty:input_refused', agentId: 's1' } }]);
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'b' } }));
+        expect(ptyManagerModule.write).toHaveBeenLastCalledWith('s1', 'b');
       });
     });
 

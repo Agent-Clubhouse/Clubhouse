@@ -2696,8 +2696,8 @@ async function resolveShellCwd(project: { path: string }, agentId?: string): Pro
   return null;
 }
 
-function sendPtyError(ws: WebSocket, op: string, message: string, target: { sessionId?: string; agentId?: string }): void {
-  safeSend(ws, JSON.stringify({ type: 'error', payload: { message, op, ...target } }));
+function sendPtyError(ws: WebSocket, op: string, message: string, target: { sessionId?: string; agentId?: string }, code?: string): void {
+  safeSend(ws, JSON.stringify({ type: 'error', payload: { message, op, ...(code !== undefined && { code }), ...target } }));
 }
 
 /**
@@ -11715,10 +11715,12 @@ function runWsFrame(ws: WebSocket, data: string): void {
     const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
     appLog('core:annex', 'warn', 'WebSocket frame failed', { meta: { type: frame.type, code } });
     if (frame.type === undefined) return;
+    // A failed pty:input carries `code: 'pty:input_refused'`, so a client that keeps its
+    // terminal on a refused input (as for the size limit) keeps it here too.
     sendPtyError(ws, frame.type, code, {
       ...(frame.sessionId !== undefined && { sessionId: frame.sessionId }),
       ...(frame.agentId !== undefined && { agentId: frame.agentId }),
-    });
+    }, frame.type === 'pty:input' ? 'pty:input_refused' : undefined);
   }
 }
 
