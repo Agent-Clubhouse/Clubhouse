@@ -54,9 +54,9 @@ describe('graduated flags', () => {
 
   it.each([
     ['missing', {}, true],
-    ['saved false', { [VOICE_AZURE_FLAG]: false }, false],
+    ['saved false (ignored)', { [VOICE_AZURE_FLAG]: false }, true],
     ['saved true', { [VOICE_AZURE_FLAG]: true }, true],
-  ])('Azure Voice Live with its flag %s, and never without voice', (_name, saved, on) => {
+  ])('Azure Voice Live with its old flag %s, and never without voice', (_name, saved, on) => {
     h.flags = saved;
     expect(isVoiceAzureEnabled()).toBe(on);
     h.flags = { ...saved, [VOICE_DISPATCHER_FLAG]: false };

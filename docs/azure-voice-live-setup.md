@@ -1,8 +1,8 @@
-# Azure Voice Live voice backend (behind `voiceAzureLive`)
+# Azure Voice Live voice backend
 
 `src/main/services/voice/azure-voice-live-backend.ts` adds Azure Voice Live as a `VoiceBackend` (#5080, originally #5194). It is for people whose accounts are Microsoft or Copilot only. The Dispatcher keeps running on its CLI, and the voice comes from the person's own Azure subscription, billed by Azure. Azure Voice Live is a cloud service, so it works the same on macOS, Windows and Linux.
 
-`src/main/services/voice/azure-voice-wiring.ts` wires this backend behind its own flag (`voiceAzureLive`, requiring `voiceDispatcher` too). Both left Experimental for v1.0: a missing key means on, a saved false stays off, in every build. On only offers Azure as a provider choice; GPT-Live stays the default provider, and Clubhouse never selects Azure, creates or changes Azure resources, or calls Azure until you choose it and start a call and `src/main/services/voice/voice-data-port.ts` supplies the per-call desktop WebRTC data channel. The adapter itself still **fails closed**: `create()` refuses with `not_supported` before any credential is fetched or any connection is opened whenever no per-call data port is supplied (including paired-device / phone v1 calls, which remain unavailable in this preview). The wiring exposes only two voices from the adapter's catalog: `en-US-AvaNeural` (default) and `en-US-Harper:MAI-Voice-2-Flash`.
+`src/main/services/voice/azure-voice-wiring.ts` offers this backend whenever Voice (`voiceDispatcher`) is on. Voice left Experimental for v1.0: a missing key means on, a saved false stays off, in every build. The old `voiceAzureLive` switch is gone and a saved value is ignored, so a leftover false can't hide Azure. Offered only makes Azure a provider choice; GPT-Live stays the default provider, and Clubhouse never selects Azure, creates or changes Azure resources, or calls Azure until you choose it and start a call and `src/main/services/voice/voice-data-port.ts` supplies the per-call desktop WebRTC data channel. The adapter itself still **fails closed**: `create()` refuses with `not_supported` before any credential is fetched or any connection is opened whenever no per-call data port is supplied (including paired-device / phone v1 calls, which remain unavailable in this preview). The wiring exposes only two voices from the adapter's catalog: `en-US-AvaNeural` (default) and `en-US-Harper:MAI-Voice-2-Flash`.
 
 ## Microsoft's catalog vs. what this adapter supports
 
@@ -177,7 +177,7 @@ The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.tes
    - Because Voice Live documents no standby mode, `voice-session-service.ts` enables a Clubhouse-side inactivity timer on `VoiceUsageMeter` reusing `VOICE_STANDBY_END_MINUTES` (5 quiet minutes), reset on `speech_started`, `transcript`, and `delegation` events, ending quiet Azure calls with `reason: 'idle'`.
    - `VoiceKeySource` includes `{ source: 'entra', command: 'az login' }`, with distinct UI states for `"Azure CLI not found"` vs `"Needs sign-in"`.
 3. **Settings, Entra credential provider, error mapping, and `voice:azure` log namespace (`azure-voice-wiring.ts`, `azure-cli-token.ts`, `voice-handlers.ts`).**
-   - Gated behind its own flag `voiceAzureLive` (graduated: on unless saved false, requiring `voiceDispatcher` too). Offered is not selected: GPT-Live stays the default.
+   - Offered whenever `voiceDispatcher` is on; a saved `voiceAzureLive` is ignored since v1.0. Offered is not selected: GPT-Live stays the default.
    - Entra-only via `az account get-access-token --scope https://ai.azure.com/.default --output json` resolved through Clubhouse's existing CLI PATH/login-shell helpers (and safe fixed-args `az.cmd` on Windows). No API keys or automatic fallback to legacy scopes.
    - `voice-handlers.ts` maps `AzureVoiceLiveError` codes cleanly to fixed user-facing messages and `src/shared/log-namespaces.ts` registers `voice:azure`.
 4. **Provider-aware disclosure & D1/D2 defaults (`disclosure.ts`, `voice-session-service.ts`, `annex-voice-broker.ts`).**
@@ -264,7 +264,7 @@ validation; they cannot be inferred from ARM GET or configuration status.
    - `supportsVoiceApprovals: false` on Azure; `voice-session-service.ts` fails closed and never creates `ConsentArbiter` for Azure. Relay frames and transcripts can never confer approval or consent.
    - Utterance-to-delegation correlation remains a provider protocol limitation (no causal user-input `item_id` on Azure function calls); no heuristic correlation is added.
 7. **Feature gating & paired-device calls — implemented.**
-   - Gated behind its own `voiceAzureLive` flag (requires `voiceDispatcher` too); saved off means Azure appears nowhere and nothing is written.
+   - Gated behind `voiceDispatcher`; with Voice off, Azure appears nowhere and nothing is written.
    - Paired-device (phone) calls remain unavailable for Azure: the broker reports `availability.voice.enabled: false` (reusing `calls_from_devices_off`, no wire change) and declines `POST /session` with `failed` (502) before any credential request, while the adapter itself independently fails closed with `not_supported` when called without a data port.
 
 ## Open checks (need a live resource; nothing here has been run against Azure)

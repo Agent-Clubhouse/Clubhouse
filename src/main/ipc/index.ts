@@ -39,9 +39,6 @@ import { refreshInstalledCli } from '../services/cli-install';
 import { registerBuiltinProviders, getAllProviders } from '../orchestrators';
 import { registerBuiltinChatDrivers } from '../services/agent-runtime/builtin-chat-drivers';
 import { autoDetectDefaults } from '../services/orchestrator-settings';
-import { getSettings as getExperimentalSettings } from '../services/experimental-settings';
-import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../shared/providers/antigravity';
-import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import * as logService from '../services/log-service';
 import { runStartupRetention } from '../telemetry/local-control';
 import { registerDefaultBroadcastPolicies } from '../util/ipc-broadcast-policies';
@@ -53,10 +50,11 @@ import { registerLegacyPatchPreviewHandlers } from './legacy-patch-preview-handl
 
 export function registerAllHandlers(): void {
   enableSettingsAudit();
-  // Register orchestrator providers before anything else. Antigravity is listed
-  // unless its graduated flag is saved false (read once at startup). Listed is
-  // not on: the CLI stays off until the person turns it on in Agents & CLIs.
-  const antigravity = isGraduatedFlagOn(getExperimentalSettings(), ANTIGRAVITY_EXPERIMENTAL_FLAG);
+  // Register orchestrator providers before anything else. Antigravity is always
+  // listed (v1.0): a saved antigravityProvider came from a preview switch that no
+  // longer exists, so it is ignored. Listed is not on: the CLI stays off until the
+  // person turns it on in Agents & CLIs, and first-run detection never does.
+  const antigravity = true;
   registerBuiltinProviders({ antigravity });
   // Chat drivers only make chat available; the experimental Chat flag still decides.
   // Antigravity's driver exists only with its provider (#3797).

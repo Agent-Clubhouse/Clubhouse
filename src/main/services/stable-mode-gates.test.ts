@@ -179,9 +179,10 @@ describe('the preview-only list', () => {
 });
 
 /**
- * v1.0 graduation of voice, Azure Voice Live, calls from paired devices and the
- * Antigravity CLI listing: the same answer in a stable build and with Preview on,
- * from the real store. Group voice calls stay preview-only.
+ * v1.0 graduation of voice, Azure Voice Live and calls from paired devices: the
+ * same answer in a stable build and with Preview on, from the real store. A saved
+ * voiceAzureLive or antigravityProvider is ignored (Antigravity's listing is
+ * covered in experimental-settings.antigravity.test). Group voice calls stay preview-only.
  */
 describe.each([
   ['a packaged stable build with Preview off', false],
@@ -193,36 +194,40 @@ describe.each([
     relaunch();
     expect(isPreviewEligible()).toBe(previewChannel);
   };
-  /** The exact read ipc/index.ts makes at startup to list Antigravity CLI. */
-  const antigravityListed = () => isGraduatedFlagOn(getSettings(), ANTIGRAVITY_EXPERIMENTAL_FLAG);
 
-  it('with no file: voice on, Azure offered, Antigravity listed, paired calls off, and nothing is written', () => {
+  it('with no file: voice on, Azure offered, paired calls off, and nothing is written', () => {
     launch(null);
-    expect([isVoiceEnabled(), isVoiceAzureEnabled(), antigravityListed(), isRemoteVoiceCallsAllowed()]).toEqual([true, true, true, false]);
+    expect([isVoiceEnabled(), isVoiceAzureEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([true, true, false]);
     expect(fs.existsSync(path.join(h.userData, EXPERIMENTAL_FILE))).toBe(false);
   });
 
   it('with the keys missing from a saved file: the same', () => {
     launch({ themeGradients: true });
-    expect([isVoiceEnabled(), isVoiceAzureEnabled(), antigravityListed(), isRemoteVoiceCallsAllowed()]).toEqual([true, true, true, false]);
+    expect([isVoiceEnabled(), isVoiceAzureEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([true, true, false]);
   });
 
-  it('with each saved false: off, and the saved false is kept on disk', () => {
+  it('with each saved false: voice and paired calls off, and every saved false is kept on disk', () => {
     const saved = { [VOICE_DISPATCHER_FLAG]: false, [VOICE_AZURE_FLAG]: false, [VOICE_REMOTE_CALLS_FLAG]: false, [ANTIGRAVITY_EXPERIMENTAL_FLAG]: false };
     launch(saved);
-    expect([isVoiceEnabled(), isVoiceAzureEnabled(), antigravityListed(), isRemoteVoiceCallsAllowed()]).toEqual([false, false, false, false]);
+    expect([isVoiceEnabled(), isVoiceAzureEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([false, false, false]);
     expect(getStoredSettings()).toMatchObject(saved);
     expect(JSON.parse(bytes(EXPERIMENTAL_FILE))).toEqual(saved);
   });
 
   it('with voice saved false only: Azure needs voice, so it is off too', () => {
     launch({ [VOICE_DISPATCHER_FLAG]: false });
-    expect([isVoiceEnabled(), isVoiceAzureEnabled(), antigravityListed()]).toEqual([false, false, true]);
+    expect([isVoiceEnabled(), isVoiceAzureEnabled()]).toEqual([false, false]);
+  });
+
+  it('a leftover voiceAzureLive false is ignored: Azure is still offered while voice is on', () => {
+    launch({ [VOICE_AZURE_FLAG]: false });
+    expect([isVoiceEnabled(), isVoiceAzureEnabled()]).toEqual([true, true]);
+    expect(getStoredSettings()).toEqual({ [VOICE_AZURE_FLAG]: false });
   });
 
   it('with each saved true: on, and paired calls only now', () => {
     launch({ [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true, [VOICE_REMOTE_CALLS_FLAG]: true, [ANTIGRAVITY_EXPERIMENTAL_FLAG]: true });
-    expect([isVoiceEnabled(), isVoiceAzureEnabled(), antigravityListed(), isRemoteVoiceCallsAllowed()]).toEqual([true, true, true, true]);
+    expect([isVoiceEnabled(), isVoiceAzureEnabled(), isRemoteVoiceCallsAllowed()]).toEqual([true, true, true]);
     expect(getSettings()).toMatchObject({ [VOICE_REMOTE_CALLS_FLAG]: true, [ANTIGRAVITY_EXPERIMENTAL_FLAG]: true });
   });
 

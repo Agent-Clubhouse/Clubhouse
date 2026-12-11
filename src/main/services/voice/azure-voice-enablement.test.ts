@@ -186,11 +186,10 @@ beforeEach(async () => {
   _resetVoiceDataPortsForTesting();
 });
 
-describe('1. Own experimental toggle gating (off means no surface and no writes)', () => {
+describe('1. Gating: Azure follows Voice only (off means no surface and no writes)', () => {
   it.each([
     ['both off', false, false],
-    ['voiceDispatcher on, voiceAzureLive off', true, false],
-    ['voiceDispatcher off, voiceAzureLive on', false, true],
+    ['voiceDispatcher off, old voiceAzureLive on', false, true],
   ])('hides Azure everywhere and refuses writes when %s', async (_label, voiceOn, azureOn) => {
     h.flags = { [VOICE_DISPATCHER_FLAG]: voiceOn, [VOICE_AZURE_FLAG]: azureOn };
     expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live']);
@@ -230,14 +229,16 @@ describe('1. Own experimental toggle gating (off means no surface and no writes)
     expect(JSON.stringify([...h.disk.values()])).not.toContain(AZURE_VOICE_LIVE_PROVIDER_ID);
   });
 
-  it('keeps Azure hidden when voiceAzureLive is saved false, with voice on by default', () => {
+  it('ignores a leftover voiceAzureLive false: Azure is still offered, never selected', () => {
     h.flags = { [VOICE_AZURE_FLAG]: false };
-    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live']);
-    expect(voiceSettingsState().providers.map((p) => p.id)).toEqual(['gpt-live']);
+    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+    expect(voiceSettingsState().providers.map((p) => p.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+    expect(selectedVoiceBackend().info.id).toBe('gpt-live');
+    expect(voiceSettingsState().provider).toBe('gpt-live');
   });
 
-  it('exposes Azure only when both voiceDispatcher and voiceAzureLive are on', () => {
-    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+  it('exposes Azure whenever voiceDispatcher is on', () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true };
     expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
     const state = voiceSettingsState();
     expect(state.providers.map((p) => p.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
@@ -677,7 +678,7 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     }
   });
 
-  it('cancels an in-flight Azure start when voiceAzureLive turns off (startingProviderId), without cancelling GPT-Live', async () => {
+  it('cancels an in-flight Azure start when Voice turns off (startingProviderId); a leftover voiceAzureLive false cancels nothing', async () => {
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
     await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
     await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
@@ -697,8 +698,11 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     const azureStarting = startVoiceSession(OFFER_NO_PORT);
     await vi.waitFor(() => expect(releaseAzureCreate).toBeDefined());
 
-    // Turn off voiceAzureLive while voiceDispatcher remains ON, then notify settings changed.
+    // A saved voiceAzureLive false is ignored since v1.0, so it doesn't cancel the start.
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: false };
+    await onVoiceSettingsChanged();
+    // Turning Voice off does, then notify settings changed.
+    h.flags = { [VOICE_DISPATCHER_FLAG]: false };
     await onVoiceSettingsChanged();
     releaseAzureCreate(pendingAzure);
 
@@ -707,7 +711,7 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     expect((err as VoiceServiceError).code).toBe('cancelled');
     expect(pendingAzure.closeCalls).toBe(1);
 
-    // Conversely, turning off voiceAzureLive while a GPT-Live start is in flight does NOT cancel GPT-Live.
+    // A leftover voiceAzureLive false while a GPT-Live start is in flight does NOT cancel GPT-Live either.
     _setVoiceBackendForTesting(undefined);
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
     await saveVoiceSettingsChoice({ provider: 'gpt-live' });

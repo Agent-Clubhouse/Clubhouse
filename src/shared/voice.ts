@@ -17,9 +17,10 @@
 export const VOICE_DISPATCHER_FLAG = 'voiceDispatcher';
 
 /**
- * Offers Azure Voice Live as a voice provider (requires voiceDispatcher too).
- * Graduated the same way: missing means offered, a saved false hides it. Being
- * offered never selects it: GPT-Live stays the default provider.
+ * The old preview switch for Azure Voice Live. Since v1.0 the saved value is
+ * ignored: Azure is offered whenever voiceDispatcher is on, so a leftover false
+ * can't hide it with no switch to undo. Offered never selects it: GPT-Live stays
+ * the default provider. Kept for older readers of the remote settings rows.
  */
 export const VOICE_AZURE_FLAG = 'voiceAzureLive';
 

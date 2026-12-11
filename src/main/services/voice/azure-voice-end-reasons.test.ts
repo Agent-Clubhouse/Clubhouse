@@ -392,7 +392,7 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
   it('4. flag-off records "turned_off", flushes final words, and shows the turned_off message', async () => {
     const { call, liveSession, host } = await startWiredAzureCall('azvl_flagoff');
     liveSession.hear('before flag off');
-    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: false };
+    h.flags = { [VOICE_DISPATCHER_FLAG]: false };
     await onVoiceSettingsChanged();
     await flushImmediate();
 

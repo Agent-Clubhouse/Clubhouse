@@ -24,35 +24,27 @@ vi.mock('fs', async () => {
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getSettings, getStoredSettings } from './experimental-settings';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../shared/providers/antigravity';
-import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 
 /**
- * Antigravity CLI is listed when this reads on at startup (ipc/index.ts reads
- * isGraduatedFlagOn(getSettings(), flag)). It graduated for v1.0: listed unless
- * saved false, in every build. Listed is not on: the CLI stays off until the
- * person turns it on in Agents & CLIs, and first-run detection never does.
+ * Antigravity CLI is always listed since v1.0 (ipc/index.ts registers it without
+ * reading this flag; index.integration.test covers that). A saved
+ * antigravityProvider came from a preview switch that no longer exists, so it is
+ * ignored but kept as saved, in every build: nothing is rewritten or dropped.
  */
-const listed = () => isGraduatedFlagOn(getSettings(), ANTIGRAVITY_EXPERIMENTAL_FLAG);
-
-describe.each([true, false])('the graduated Antigravity CLI listing flag, preview-eligible %s', (eligible) => {
+describe.each([true, false])('the old Antigravity CLI listing flag, preview-eligible %s', (eligible) => {
   beforeEach(() => {
     resetAllSettingsStoresForTests();
     previewEligible.value = eligible;
   });
 
-  it('is listed when never saved', () => {
+  it.each([true, false])('keeps a saved %s as saved', (value) => {
+    saved.text = JSON.stringify({ [ANTIGRAVITY_EXPERIMENTAL_FLAG]: value });
+    expect(getStoredSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(value);
+    expect(getSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(value);
+  });
+
+  it('adds nothing when never saved', () => {
     saved.text = '{}';
-    expect(listed()).toBe(true);
-  });
-
-  it('is listed when saved on', () => {
-    saved.text = JSON.stringify({ [ANTIGRAVITY_EXPERIMENTAL_FLAG]: true });
-    expect(listed()).toBe(true);
-  });
-
-  it('stays hidden when saved off, and the saved value is kept', () => {
-    saved.text = JSON.stringify({ [ANTIGRAVITY_EXPERIMENTAL_FLAG]: false });
-    expect(listed()).toBe(false);
-    expect(getStoredSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(false);
+    expect(getStoredSettings()).not.toHaveProperty(ANTIGRAVITY_EXPERIMENTAL_FLAG);
   });
 });

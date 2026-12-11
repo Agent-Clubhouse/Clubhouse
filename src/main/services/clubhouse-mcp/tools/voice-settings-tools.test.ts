@@ -92,9 +92,9 @@ afterEach(async () => {
   removeTestTempDirSync(h.dir);
 });
 
-/** Voice on; Azure Voice Live saved off unless asked for, so each test says which providers it offers. */
+/** Voice on. Azure Voice Live is offered with it; a saved voiceAzureLive is ignored since v1.0. */
 async function voiceOn(extra: Record<string, boolean> = {}) {
-  await saveSettings({ voiceDispatcher: true, voiceAzureLive: false, ...extra });
+  await saveSettings({ voiceDispatcher: true, ...extra });
   vi.clearAllMocks();
 }
 
@@ -131,10 +131,14 @@ describe('get_voice_settings', () => {
     expect(settings.providers.find((p) => p.id === 'azure-voice-live')).toMatchObject({ selected: false });
   });
 
-  it('reads a saved false as off in a build without Preview too', async () => {
+  it('reads a saved voice false as off in a build without Preview too, and ignores a leftover Azure false', async () => {
     await saveSettings({ voiceDispatcher: false, voiceAzureLive: false });
     h.eligible = false;
-    expect(body(await get())).toMatchObject({ enabled: false, available_in_this_build: true, flags: { voice: false, azure_voice_live: false, paired_calls: false } });
+    expect(body(await get())).toMatchObject({ enabled: false, available_in_this_build: true, flags: { voice: false, azure_voice_live: true, paired_calls: false } });
+    await voiceOn({ voiceAzureLive: false });
+    const settings = body(await get());
+    expect(settings).toMatchObject({ enabled: true, provider: 'gpt-live', flags: { voice: true, azure_voice_live: true } });
+    expect(settings.providers.map((p) => p.id)).toEqual(['gpt-live', 'azure-voice-live']);
   });
 
   it('never returns a key, token or endpoint, and takes no arguments', async () => {
@@ -247,9 +251,8 @@ describe('update_voice_settings', () => {
       expect(message(result)).toContain('enabled: true');
     }
     await voiceOn();
-    // A provider the build doesn't offer, and one that is behind a flag that is off.
-    expect(message(await update({ provider: 'nope' }))).toMatch(/isn't available\. Available: gpt-live\./);
-    expect(message(await update({ provider: 'azure-voice-live' }))).toMatch(/isn't available\. Available: gpt-live\./);
+    // A provider the build doesn't offer.
+    expect(message(await update({ provider: 'nope' }))).toMatch(/isn't available\. Available: gpt-live, azure-voice-live\./);
     // A voice of another provider.
     expect(message(await update({ voice: 'en-US-AvaNeural' }))).toMatch(/GPT-Live has no voice "en-US-AvaNeural"\. Its voices: .*marin/);
     // Paired calls on a provider that can't take them.
@@ -420,22 +423,20 @@ describe('Azure nonsecret voice configuration', () => {
     });
   });
 
-  it('keeps Azure configuration behind the existing flags and write grant', async () => {
-    await voiceOn();
-    expect((await update({ azure_endpoint: ENDPOINT }, 'dispatcher')).isError).toBe(true);
+  it('keeps Azure configuration behind Voice and the write grant', async () => {
     await saveSettings({ voiceDispatcher: false, voiceAzureLive: true });
     expect((await update({ azure_endpoint: ENDPOINT }, 'dispatcher')).isError).toBe(true);
-    await voiceOn({ voiceAzureLive: true });
+    await voiceOn();
     expect((await update(AZURE_UPDATE)).isError).toBe(true);
     expect(readVoiceChoices()).toEqual({ provider: '', voices: {} });
     expect(listGrantRequests()).toEqual([]);
   });
 
-  it('revalidates Azure flags before consuming an approval and writes nothing if they changed', async () => {
-    await voiceOn({ voiceAzureLive: true });
+  it('revalidates Voice before consuming an approval and writes nothing if it changed', async () => {
+    await voiceOn();
     expect(message(await update(AZURE_UPDATE, 'dispatcher'))).toContain('Needs you');
     takeGrantRequest(listGrantRequests()[0].requestId, true);
-    await saveSettings({ voiceAzureLive: false });
+    await saveSettings({ voiceDispatcher: false });
     expect((await update(AZURE_UPDATE, 'dispatcher')).isError).toBe(true);
     expect(readVoiceChoices()).toEqual({ provider: '', voices: {} });
   });

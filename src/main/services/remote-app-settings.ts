@@ -77,6 +77,13 @@ const DEFAULT_OFF_FLAGS: readonly string[] = [VOICE_REMOTE_CALLS_FLAG];
 const HOST_ONLY_FLAGS: Readonly<Record<string, string>> = {
   [VOICE_REMOTE_CALLS_FLAG]: 'It lets paired devices call this host, so it changes only on the host.',
 };
+/**
+ * Flags from removed preview switches that v1.0 ignores: always on, whatever is
+ * saved, so nothing can strand a person with no switch. Rows stay for older clients.
+ */
+const IGNORED_FLAGS: Readonly<Record<string, string>> = {
+  antigravityProvider: 'Antigravity CLI is always listed now. Turn it on or off in Agents & CLIs on that computer.',
+};
 /** Voice keys whose change ends or shows calls at once, as the local save does. */
 const VOICE_FOLLOW_UP_FLAGS: readonly string[] = [VOICE_DISPATCHER_FLAG, VOICE_GROUP_CALLS_FLAG];
 
@@ -120,9 +127,10 @@ function projection(key: RemoteAppSettingKey, context = readContext()): RemoteAp
   const resolved = key.startsWith('annex.')
     ? (context.annex() as unknown as Record<string, boolean | string>)[field] ?? (field === 'networkEnabled' || field === 'acceptHandoffs' ? true : field === 'loopbackOnly' ? false : '')
     : PREVIEW_ONLY_EXPERIMENTAL_FLAGS.includes(field) ? !previewOff && context.flags()[field] === true
+      : IGNORED_FLAGS[field] ? true
       : DEFAULT_OFF_FLAGS.includes(field) ? !experimental.savedSettingsUnreadable(context.primary()) && context.flags()[field] === true
         : !experimental.savedSettingsUnreadable(context.primary()) && isGraduatedFlagOn(context.flags(), field);
-  const hostOnly = key.startsWith('experimental.') ? HOST_ONLY_FLAGS[field] : undefined;
+  const hostOnly = key.startsWith('experimental.') ? HOST_ONLY_FLAGS[field] ?? IGNORED_FLAGS[field] : undefined;
   const definition = REMOTE_APP_SETTING_DEFINITIONS.find((d) => d.key === key)!;
   const effective = definition.kind === 'boolean' ? resolved === true : typeof resolved === 'string' ? resolved : '';
   return { key, revision, stored: unreadable ? null : stored as boolean | string | null, effective,

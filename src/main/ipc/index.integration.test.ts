@@ -500,6 +500,11 @@ describe('registerAllHandlers — integration', () => {
     expect(policiesOrder).toBeLessThan(firstHandleOrder);
   });
 
+  it('always lists Antigravity CLI: a saved antigravityProvider is ignored since v1.0', () => {
+    // Listed is not on: the CLI stays off until the person turns it on in Agents & CLIs.
+    expect(registerBuiltinProviders).toHaveBeenCalledWith({ antigravity: true });
+  });
+
   it('starts the hook server after IPC handler registration', () => {
     const handleOrders = vi.mocked(ipcMain.handle).mock.invocationCallOrder;
     const lastHandleOrder = handleOrders[handleOrders.length - 1];

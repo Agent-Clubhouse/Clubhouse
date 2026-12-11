@@ -1166,8 +1166,9 @@ export const DISPATCHER_DEBUG_FLAG = 'dispatcherDebug';
  * Experimental features that count only in preview-eligible builds, where the
  * Experimental settings page is shown. Elsewhere they read as off and stay saved,
  * so a stable build never runs a feature it offers no way to turn off.
- * Graduated flags (`chat`, `richChatContent`, `themeGradients`, and for v1.0 voice, Azure Voice
- * Live, calls from paired devices and the Antigravity CLI) aren't here: every build honours them as saved.
+ * Graduated flags (`chat`, `richChatContent`, `themeGradients`, and for v1.0 voice and calls
+ * from paired devices) aren't here: every build honours them as saved. The old
+ * `voiceAzureLive` and `antigravityProvider` switches aren't either: v1.0 ignores them.
  */
 export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
   'goobers',

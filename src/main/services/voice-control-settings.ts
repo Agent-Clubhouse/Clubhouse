@@ -8,7 +8,7 @@
  * microphone or answers an approval. Endpoint/tenant readback is status only.
  * Changes go through the same stores and follow-ups as Settings does.
  */
-import { AZURE_VOICE_LIVE_PROVIDER_ID, VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, normalizeAzureTenantId, normalizeAzureVoiceEndpoint } from '../../shared/voice';
+import { AZURE_VOICE_LIVE_PROVIDER_ID, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, normalizeAzureTenantId, normalizeAzureVoiceEndpoint } from '../../shared/voice';
 import { IPC } from '../../shared/ipc-channels';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { settingsChanged } from '../telemetry/feature-events';
@@ -50,7 +50,7 @@ export interface VoiceControlReadback {
   enabled: boolean;
   /** Kept for older readers. Voice left Experimental for v1.0, so every build has it: always true. */
   available_in_this_build: boolean;
-  /** As saved, read the way each is honoured: voice and Azure on unless saved off; paired calls only when saved on. */
+  /** Read the way each is honoured: voice on unless saved off; Azure always offered (with voice); paired calls only when saved on. */
   flags: { voice: boolean; azure_voice_live: boolean; paired_calls: boolean };
   dispatcher_enabled: boolean;
   provider: string;
@@ -77,7 +77,8 @@ export function readVoiceControlSettings(): VoiceControlReadback {
     available_in_this_build: true,
     flags: {
       voice: isGraduatedFlagOn(flags, VOICE_DISPATCHER_FLAG),
-      azure_voice_live: isGraduatedFlagOn(flags, VOICE_AZURE_FLAG),
+      // Kept for older readers. A saved voiceAzureLive came from a removed preview switch and is ignored.
+      azure_voice_live: true,
       paired_calls: flags[VOICE_REMOTE_CALLS_FLAG] === true,
     },
     dispatcher_enabled: dispatcherEnablement().enabled,
@@ -168,7 +169,6 @@ export function validateVoiceControlChange(args: Record<string, unknown>): Voice
   const provider = state.providers.find((p) => p.id === providerId);
   if (change.azure_endpoint !== undefined || change.azure_tenant_id !== undefined) {
     if (!enabledAfter) throw new VoiceControlError(offMessage('Azure configuration', change.enabled));
-    if (!state.flags.azure_voice_live) throw new VoiceControlError('Azure Voice Live is turned off on this computer, so its configuration can\'t be changed.');
   }
   if (change.provider !== undefined || change.voice !== undefined) {
     if (!enabledAfter) throw new VoiceControlError(offMessage('the provider or voice', change.enabled));

@@ -23,8 +23,7 @@ import { inspect } from 'util';
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { appLog } from '../log-service';
 import { getSettings as getExperimentalSettings, isGraduatedFeatureOn } from '../experimental-settings';
-import { isGraduatedFlagOn } from '../../../shared/graduated-flags';
-import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, VOICE_REMOTE_CALLS_FLAG, type VoiceKeyStatus } from '../../../shared/voice';
+import { VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, VOICE_REMOTE_CALLS_FLAG, type VoiceKeyStatus } from '../../../shared/voice';
 
 const NS = 'voice:credentials';
 const REDACTED = '[redacted]';
@@ -44,7 +43,6 @@ let rechecked: { key: VoiceApiKey | null } | undefined;
 
 // Read by name below (voice code has no computed member reads); these stop compiling if the shared names change.
 const _FLAG_READ = 'voiceDispatcher' satisfies typeof VOICE_DISPATCHER_FLAG;
-const _AZURE_FLAG_READ = 'voiceAzureLive' satisfies typeof VOICE_AZURE_FLAG;
 const _KEY_READ = 'OPENAI_API_KEY' satisfies typeof VOICE_KEY_ENV_NAME;
 
 /** Voice (graduated): on unless saved off, in every build; off while the saved flags can't be read. */
@@ -53,11 +51,12 @@ export function isVoiceEnabled(): boolean {
 }
 
 /**
- * Azure Voice Live is offered ONLY when voice is on and voiceAzureLive isn't saved off.
+ * Azure Voice Live is offered whenever voice is on (v1.0). A saved voiceAzureLive
+ * came from a preview switch that no longer exists, so it is ignored either way.
  * Offered is not chosen: the default provider stays GPT-Live (voice-backends).
  */
 export function isVoiceAzureEnabled(): boolean {
-  return isVoiceEnabled() && isGraduatedFlagOn(getExperimentalSettings(), VOICE_AZURE_FLAG);
+  return isVoiceEnabled();
 }
 
 const _REMOTE_CALLS_READ = 'voiceRemoteCalls' satisfies typeof VOICE_REMOTE_CALLS_FLAG;

@@ -467,12 +467,15 @@ describe('voice rows for a paired computer (#5643), after the v1.0 graduation', 
     expect(getStoredSettings().voiceGroupCalls).toBe(false);
   });
 
-  it('keeps listing the Antigravity CLI row as graduated: on unless saved false, in any build', () => {
+  it('keeps the Antigravity CLI row for older clients: always listed and read-only, a saved false ignored, in any build', async () => {
     state.preview = false;
-    expect(row('experimental.antigravityProvider')).toMatchObject({ stored: null, effective: true, writable: true });
+    const reason = expect.stringContaining('Agents & CLIs');
+    expect(row('experimental.antigravityProvider')).toMatchObject({ stored: null, effective: true, writable: false, reason });
     fs.writeFileSync(file(), JSON.stringify({ antigravityProvider: false }));
     resetAllSettingsStoresForTests();
-    expect(row('experimental.antigravityProvider')).toMatchObject({ stored: false, effective: false });
+    expect(row('experimental.antigravityProvider')).toMatchObject({ stored: false, effective: true, writable: false, reason });
+    await expect(patchRemoteAppSettings(edit('experimental.antigravityProvider', true), () => {})).rejects.toMatchObject({ code: 'setting_unavailable' });
+    expect(getStoredSettings().antigravityProvider).toBe(false);
   });
 });
 

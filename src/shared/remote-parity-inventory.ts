@@ -805,7 +805,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "voice:get-usage": { kind: 'host-only', reason: 'Experimental voice: today\'s voice minutes and estimated cost on this computer, for display beside the voice controls.' },
   "voice:get-settings": { kind: 'host-only', reason: 'Experimental voice: this computer\'s voice providers, whether each key was found here, their voices and the saved choice, for Dispatcher settings > Voice on this computer.' },
   "voice:save-choice": { kind: 'host-only', reason: 'Experimental voice: saves this computer\'s voice provider and voice (ids only). Voice calls run on this computer, with its key and microphone.' },
-  "voice:save-azure-config": { kind: 'host-only', reason: 'Experimental voice: saves this computer\'s non-secret Azure Foundry resource endpoint when both voiceDispatcher and voiceAzureLive are enabled. Paired-device Azure calls are unavailable in this PR.' },
+  "voice:save-azure-config": { kind: 'host-only', reason: 'Voice: saves this computer\'s non-secret Azure Foundry resource endpoint while voiceDispatcher is on. Paired-device Azure calls are unavailable.' },
   "voice:data-port-open": { kind: 'host-only', reason: 'Experimental voice: notifies main that this window\'s per-call WebRTC data channel opened. Bound to this window and call only.' },
   "voice:data-port-frame": { kind: 'host-only', reason: 'Experimental voice: relays one ordered text frame from this window\'s per-call WebRTC data channel to main, sender/window/session checked.' },
   "voice:data-port-ack": { kind: 'host-only', reason: 'Experimental voice: acknowledges an outbound data-channel frame for per-call backpressure in this window.' },

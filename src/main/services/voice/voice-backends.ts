@@ -3,9 +3,10 @@
  * the session service asks here and knows the result only as a VoiceBackend.
  *
  * - GPT-Live is always the primary backend.
- * - Azure Voice Live is registered and selectable ONLY when BOTH
- *   `voiceDispatcher` and `voiceAzureLive` are on. When either is off, Azure
- *   appears nowhere and no Azure setting or choice can be written.
+ * - Azure Voice Live is registered and selectable whenever `voiceDispatcher`
+ *   is on (a saved `voiceAzureLive` is ignored since v1.0). Offered is not
+ *   selected: GPT-Live stays the default. With voice off, Azure appears nowhere
+ *   and no Azure setting or choice can be written.
  * - Like #5222, while `voiceDispatcher` is off, saving a provider/voice choice
  *   is refused and writes nothing.
  */
@@ -212,7 +213,7 @@ export async function saveVoiceSettingsUpdate(update: VoiceChoicesUpdate): Promi
 
 /**
  * Save the non-secret Azure Foundry resource endpoint. Refused (writes nothing)
- * unless both voiceDispatcher and voiceAzureLive are enabled.
+ * unless voiceDispatcher is on.
  */
 export async function saveAzureVoiceSettingsConfig(update: VoiceAzureConfigUpdate): Promise<VoiceSettingsState> {
   if (!isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off on this computer.');

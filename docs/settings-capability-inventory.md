@@ -341,13 +341,15 @@ presence list, is not part of it.
   and `azure_tenant_id` (GUID). Omitted fields preserve saved values; `""` clears
   only that field. Endpoint, tenant, provider and voice save together in one
   audited store write; endpoint/tenant audit values are omitted. Azure config
-  requires both Voice and Azure Voice Live enabled. Ask first retains the exact
+  requires Voice on. Ask first retains the exact
   nonsecret arguments and authorization is rechecked in the write queue.
   A change never authenticates, manages Azure resources, tests or starts
   a call, opens the microphone or answers an approval. Provider, voice and
   paired calls need Voice on; paired calls need a provider that can take them.
-  Every build honours them: Voice and Azure Voice Live are on unless saved
-  false, and paired calls are off unless saved true. A paired computer sees
+  Every build honours them: Voice is on unless saved false, Azure Voice Live
+  is offered whenever Voice is on (a saved `voiceAzureLive` is ignored since
+  v1.0; it is never selected for you), and paired calls are off unless saved
+  true. A paired computer sees
   Voice (writable), Allow calls from paired devices (read-only, a permission
   changed only on the host) and Group voice calls (preview-only) through
   `/api/v1/app/settings` (#5643). `voice-control-settings.ts`

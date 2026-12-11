@@ -106,8 +106,8 @@ export interface ProviderDescriptor {
   features: ProviderFeatureDeclarations;
   /**
    * Opt-in only: never enabled by first-run detection, so it is only ever
-   * chosen explicitly. Antigravity's listing flag graduated for v1.0 (listed
-   * unless saved off); this still keeps Clubhouse from turning it on.
+   * chosen explicitly. Antigravity is always listed since v1.0; this still
+   * keeps Clubhouse from turning it on.
    */
   experimental?: true;
 }
@@ -245,7 +245,7 @@ const COPILOT_CLI = {
 const ANTIGRAVITY_DOCS = 'https://antigravity.google/docs';
 
 /**
- * Antigravity CLI (#3785): listed unless its graduated flag is saved off, and
+ * Antigravity CLI (#3785): always listed (its old preview flag is ignored), and
  * off until its provider toggle is turned on. Values are deliberately conservative:
  * - Access has no Auto level. `--mode auto` needs the terminal sandbox, a
  *   minimum version per platform and a non-business account, none of which
