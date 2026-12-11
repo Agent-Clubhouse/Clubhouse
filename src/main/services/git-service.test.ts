@@ -208,7 +208,7 @@ describe('getGitInfo', () => {
       if (argsStr.includes('--is-inside-work-tree')) return 'true\n';
       if (argsStr.includes('status')) {
         expect(args).toContain('-uall');
-        return '?? src/new-folder/index.ts\n?? src/new-folder/utils.ts\n?? src/new-folder/types.ts\n';
+        return '?? src/new-folder/index.ts\0?? src/new-folder/utils.ts\0?? src/new-folder/types.ts\0';
       }
       if (argsStr.includes('rev-parse')) return 'main\n';
       if (argsStr.includes('branch --no-color')) return '* main\n';
