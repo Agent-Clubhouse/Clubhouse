@@ -25,7 +25,11 @@ vi.mock('../util/process-launch', () => ({
 }));
 
 vi.mock('child_process', () => ({
-  execFile: vi.fn(),
+  // A callback (the async binary lookup's `which`, #5511) answers "not found"; promisified calls pass none.
+  execFile: vi.fn((...args: unknown[]) => {
+    const cb = args[args.length - 1];
+    if (typeof cb === 'function') cb(new Error('not found'), '', '');
+  }),
   execSync: vi.fn(() => { throw new Error('not found'); }),
 }));
 

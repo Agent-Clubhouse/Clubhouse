@@ -169,7 +169,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
     const shellEnv = await refreshShellEnvironment();
     let binary: string;
     try {
-      binary = this.findBinary();
+      binary = await this.findBinaryAsync();
     } catch (err: unknown) {
       return { available: false, error: err instanceof Error ? err.message : `Could not find ${this.displayName}` };
     }
