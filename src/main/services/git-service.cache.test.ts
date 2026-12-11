@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'child_process';
 import * as fs from 'fs';
+import * as path from 'path';
 import * as git from './git-service';
 import { publishAppEvent } from './app-event-bus';
 
@@ -118,7 +119,7 @@ describe('git query cache', () => {
     immediate();
     await localRemote();
     expect((await git.discardFile(DIR, 'new.txt', true)).ok).toBe(true);
-    expect(fs.promises.unlink).toHaveBeenCalledWith(`${DIR}/new.txt`);
+    expect(fs.promises.unlink).toHaveBeenCalledWith(path.join(DIR, 'new.txt'));
     await localRemote();
     expect(execFile).toHaveBeenCalledTimes(2);
   });
