@@ -2673,6 +2673,22 @@ describe('ChatAgentRuntime stop during start (#2087)', () => {
       expect(level()).toBe('standard');
     });
 
+    it('records the level in effect when the provider kept another one (#3885)', async () => {
+      const driver = new FakeChatDriver();
+      const { runtime } = makeRuntime(driver);
+      await runtime.start();
+      const level = () => accessLevelOf(agentRegistry.get('agent-1')?.launchAccess);
+      await runtime.setLevel('ask');
+      driver.last.setLevel = (async () => 'ask') as never;
+      await runtime.setLevel('full_access');
+      expect(level()).toBe('standard');
+
+      // The refused level is not remembered as the user's ceiling.
+      driver.last.emit({ type: 'mode_changed', data: { level: 'full_access' } });
+      await flush();
+      expect(level()).toBe('standard');
+    });
+
     it('keeps the old level when a raise fails', async () => {
       const driver = new FakeChatDriver();
       const { runtime } = makeRuntime(driver);

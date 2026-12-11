@@ -353,6 +353,23 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     await expect(s.setLevel('full_access')).rejects.toThrow(/restarting/);
   });
 
+  it('records the mode the CLI says is in effect when it keeps another one (#3885)', async () => {
+    const s = await start({ env: { FAKE_CLAUDE_REFUSE_MODE: 'auto' } });
+    await s.setLevel('plan');
+    await expect(s.setLevel('auto')).resolves.toBe('plan');
+    const notice = await drafts.waitFor('notice', (d) => d.data.code === 'level_not_applied');
+    expect(notice.data.message).toBe("Claude didn't switch to Auto. It's in Plan.");
+    expect(drafts.of('mode_changed').map((d) => d.data)).toEqual([{ level: 'plan', nativeMode: 'plan' }]);
+  });
+
+  it('claims no native mode when the CLI names none (#3885)', async () => {
+    const s = await start({ env: { FAKE_CLAUDE_OMIT_MODE: '1' } });
+    await expect(s.setLevel('plan')).resolves.toBeUndefined();
+    await drafts.waitFor('mode_changed');
+    expect(drafts.of('mode_changed')[0].data).toEqual({ level: 'plan' });
+    expect(drafts.of('notice').filter((d) => d.data.code === 'level_not_applied')).toEqual([]);
+  });
+
   it('offers the model menu with each model\'s effort levels, and reports the applied model and effort (#2091)', async () => {
     await start();
     const menu = await drafts.waitFor('session_info', (d) => !!d.data.models);
@@ -1237,6 +1254,21 @@ describe('ClaudeChatDriverSession mapping (scripted transport)', () => {
     expect(drafts.of('workspace_changed').map((d) => d.data)).toEqual([{ reason: 'vcs', vcsKind: 'commit', branch: 'fix/x' }]);
     expect(drafts.of('protocol_unknown')).toHaveLength(0);
     expect(drafts.of('turn_started')).toHaveLength(0);
+  });
+
+  it('ignores an older permission answer that arrives after a newer one (#3885)', async () => {
+    const answers: Array<(mode: string) => void> = [];
+    const { session, drafts } = await scripted({}, (t) => {
+      t.setPermissionMode = () => new Promise<string>((resolve) => { answers.push(resolve); });
+    });
+    const older = session.setLevel('auto');
+    const newer = session.setLevel('plan');
+    answers[1]('plan');
+    await newer;
+    answers[0]('auto');
+    await older;
+    await settle();
+    expect(drafts.of('mode_changed').map((d) => d.data)).toEqual([{ level: 'plan', nativeMode: 'plan' }]);
   });
 
   it('maps system/status permission mode changes', async () => {
