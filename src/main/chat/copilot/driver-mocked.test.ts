@@ -25,7 +25,8 @@ vi.mock('./sdk-loader', () => ({
     },
   }),
 }));
-import { COPILOT_EAGER_TOOL_CEILING, CopilotSdkChatDriver } from './driver';
+import { COPILOT_EAGER_TOOL_CEILING, CopilotSdkChatDriver, copilotCeilingExclusions } from './driver';
+import { DISPATCHER_CORE_TOOLS, isDispatcherCoreTool } from '../../services/dispatcher/dispatcher-internal-tools';
 
 const sdkSession = () => ({
   sessionId: 'fake-session',
@@ -314,9 +315,9 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     expect(warned()[0][2]).toEqual({ agentId: 'fixture', total: COPILOT_EAGER_TOOL_CEILING + 1, ceiling: COPILOT_EAGER_TOOL_CEILING });
     expect(JSON.stringify(warned())).not.toContain('secret_tool');
     expect(String(warned()[0][1])).toContain('#3641');
-    fake.configs[0].events.onEvent({ type: 'session.idle', data: {} });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(getCurrentMetadata).not.toHaveBeenCalled();
+    // It keeps checking, since a sleep can bring the count back down (#3641), but says so once.
+    count = COPILOT_EAGER_TOOL_CEILING + 2;
+    await idle();
     expect(warned()).toHaveLength(1);
     await session.close();
   });
@@ -381,6 +382,197 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     expect(usage.map((u) => [u.scope, u.coverage])).toEqual([['turn', 'inclusive'], ['session', 'inclusive']]);
     expect(usage[0].tokens).toMatchObject({ input: 150, output: 15, cachedInput: 0, total: 165 });
     expect(usage[0].tokens).not.toHaveProperty('reasoning');
+  });
+});
+
+/**
+ * A fake runtime catalog for #3641: the CLI's own tools, the user's MCP server
+ * and the Clubhouse bridge, with the session's exclusions applied the way the
+ * runtime applies tools.excludedTools (`mcp:<model-facing name>`).
+ */
+function fakeCatalog(opts: { own?: number; user?: number; clubhouse: string[] }) {
+  const own = Array.from({ length: opts.own ?? 20 }, (_, i) => ({ name: `builtin_${i}`, description: 'd' }));
+  const user = Array.from({ length: opts.user ?? 0 }, (_, i) => ({ name: `mine-tool_${i}`, description: 'd', mcpServerName: 'mine', mcpToolName: `tool_${i}` }));
+  const state = { clubhouse: [...opts.clubhouse], excluded: [] as string[] };
+  const clubhouse = () => state.clubhouse.map((bare) => ({ name: `clubhouse-${bare}`, description: 'd', mcpServerName: 'clubhouse', mcpToolName: bare }));
+  const all = () => [...own, ...user, ...clubhouse()];
+  const visible = () => all().filter((t) => !state.excluded.includes(`mcp:${t.name}`));
+  const getCurrentMetadata = vi.fn(async () => {
+    const tools = visible();
+    // Over the ceiling the runtime defers every MCP tool and adds its search.
+    return { tools: tools.length > COPILOT_EAGER_TOOL_CEILING ? [...tools.map((t) => ('mcpServerName' in t ? { ...t, deferLoading: true } : t)), { name: 'tool_search_tool', description: 's' }] : tools };
+  });
+  const update = vi.fn(async (params: { tools?: { excludedTools?: string[] } }) => { state.excluded = [...(params.tools?.excludedTools ?? [])]; return {}; });
+  /** What the model gets up front: every visible tool at or under the ceiling, none of the MCP ones over it. */
+  const upFront = () => {
+    const tools = visible();
+    return tools.length > COPILOT_EAGER_TOOL_CEILING ? tools.filter((t) => !('mcpServerName' in t)).map((t) => t.name) : tools.map((t) => t.name);
+  };
+  return { state, all, visible, upFront, getCurrentMetadata, update };
+}
+
+/** Wire tools as tool-registry buildToolName names them, for a connected agent. */
+const wires = (agent: string) => ['send_message', 'read_output', 'get_status', 'sleep_agent', 'check_connectivity', 'read_card', 'set_model'].map((s) => `clubhouse__${agent}_1_0__${s}`);
+/** Clubhouse tools outside the core set. */
+const extras = (n: number) => Array.from({ length: n }, (_, i) => `extra_tool_${String(i).padStart(3, '0')}`);
+const CORE = [...DISPATCHER_CORE_TOOLS];
+
+describe('Copilot Dispatcher above the eager-tool ceiling (#3641)', () => {
+  it('pins the Dispatcher\'s core tools and counts every connection tool as core', () => {
+    expect([...DISPATCHER_CORE_TOOLS].sort()).toEqual([
+      'answer_helper_question', 'connect_agents', 'create_managed_agent', 'delete_agents', 'disconnect_agents', 'dispose_helper', 'hand_off',
+      'inspect_helper', 'list_abilities', 'list_agents', 'list_connections', 'list_helpers', 'list_pending_approvals', 'list_projects',
+      'notify_user', 'read_memory', 'search_memory', 'sleep_helper', 'start_helper', 'start_work', 'tell_user', 'voice_call_context',
+      'wake_helper', 'write_memory',
+    ]);
+    for (const wire of [...wires('worker'), 'group__g_1__post_message', 'browser__b1__navigate', 'terminal__t1__run']) expect(isDispatcherCoreTool(wire)).toBe(true);
+    for (const other of ['list_settings', 'update_agent', 'clubhouse__not_a_wire', 'run_action']) expect(isDispatcherCoreTool(other)).toBe(false);
+  });
+
+  it('hides nothing at or under the ceiling', () => {
+    for (const n of [0, 1, COPILOT_EAGER_TOOL_CEILING - 1, COPILOT_EAGER_TOOL_CEILING]) {
+      const catalog = fakeCatalog({ own: 0, clubhouse: extras(n) });
+      expect(copilotCeilingExclusions(catalog.all())).toEqual({ total: n, exclude: [], fits: true });
+    }
+    // tool_search_tool doesn't count toward it.
+    const atCeiling = fakeCatalog({ own: 0, clubhouse: extras(COPILOT_EAGER_TOOL_CEILING) }).all();
+    expect(copilotCeilingExclusions([...atCeiling, { name: 'tool_search_tool' }]).exclude).toEqual([]);
+  });
+
+  it('hides exactly the overflow, only from non-core Clubhouse tools, never core, user or CLI tools', () => {
+    for (const over of [1, 7, 30]) {
+      const catalog = fakeCatalog({ own: 20, user: 15, clubhouse: [...CORE, ...wires('a'), ...wires('b'), ...extras(COPILOT_EAGER_TOOL_CEILING - 20 - 15 - CORE.length - 14 + over)] });
+      const { total, exclude, fits } = copilotCeilingExclusions(catalog.all());
+      expect(total).toBe(COPILOT_EAGER_TOOL_CEILING + over);
+      expect(fits).toBe(true);
+      expect(exclude).toHaveLength(over);
+      for (const name of exclude) expect(name).toMatch(/^clubhouse-extra_tool_\d{3}$/);
+      // The most recently listed go first, so the same catalog always hides the same tools.
+      expect(exclude).toEqual(copilotCeilingExclusions(catalog.all()).exclude);
+    }
+  });
+
+  it('says it can\'t fit when hiding every non-core Clubhouse tool is not enough', () => {
+    const catalog = fakeCatalog({ own: 20, user: 100, clubhouse: [...CORE, ...extras(5)] });
+    const { total, exclude, fits } = copilotCeilingExclusions(catalog.all());
+    expect(total).toBe(20 + 100 + CORE.length + 5);
+    expect(fits).toBe(false);
+    expect(exclude.map((n) => n.replace('clubhouse-', '')).sort()).toEqual(extras(5));
+  });
+
+  const start = async (catalog: ReturnType<typeof fakeCatalog>, opts: { loadAllTools?: boolean; defaults?: Record<string, unknown> } = {}) => {
+    fake.create.mockImplementationOnce(async (config) => {
+      fake.configs.push(config);
+      const s = sdkSession();
+      return { ...s, rpc: { ...s.rpc, tools: { getCurrentMetadata: catalog.getCurrentMetadata }, options: { update: catalog.update } } };
+    });
+    const log = vi.fn();
+    const session = await new CopilotSdkChatDriver({ log, ...(opts.defaults && { sessionDefaults: opts.defaults }) })
+      .start({ agentId: 'dispatcher', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'fake', level: 'ask', loadAllTools: opts.loadAllTools ?? true });
+    const emit = async (type: string) => {
+      fake.configs[0].events.onEvent({ type, data: {} });
+      await vi.waitFor(() => expect(catalog.getCurrentMetadata).toHaveBeenCalled());
+      // Let the fit's RPCs settle.
+      for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+    };
+    return { session, log, emit };
+  };
+  const coreNames = (catalog: ReturnType<typeof fakeCatalog>) => catalog.all().filter((t) => 'mcpToolName' in t && isDispatcherCoreTool(String(t.mcpToolName))).map((t) => t.name);
+
+  it('keeps every core Dispatcher tool up front with more than 120 tools loaded, and offers the rest when a sleep makes room', async () => {
+    // 20 CLI tools, 10 of the user's, the core set, one awake agent's wire tools and enough other Clubhouse tools to cross.
+    const catalog = fakeCatalog({ own: 20, user: 10, clubhouse: [...CORE, ...wires('w1'), ...extras(COPILOT_EAGER_TOOL_CEILING - 20 - 10 - CORE.length - 7 + 9)] });
+    expect(catalog.all()).toHaveLength(COPILOT_EAGER_TOOL_CEILING + 9);
+    // Before the fit, the defect: every Clubhouse tool behind search.
+    expect(catalog.upFront()).not.toContain('clubhouse-create_managed_agent');
+
+    const { session, log, emit } = await start(catalog);
+    await emit('session.mcp_server_tools_loaded');
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    for (const name of coreNames(catalog)) expect(catalog.upFront()).toContain(name);
+    expect(catalog.upFront()).toContain('clubhouse-create_managed_agent');
+    expect(catalog.upFront()).toContain('clubhouse-start_work');
+    expect(catalog.upFront().filter((n) => n.startsWith('mine-'))).toHaveLength(10);
+    expect(catalog.state.excluded).toHaveLength(9);
+    for (const entry of catalog.state.excluded) expect(entry).toMatch(/^mcp:clubhouse-extra_tool_/);
+
+    // A second agent wakes: 7 more wire tools, and the runtime says its tools changed.
+    catalog.state.clubhouse.push(...wires('w2'));
+    await emit('session.tools_updated');
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    for (const name of coreNames(catalog)) expect(catalog.upFront()).toContain(name);
+    expect(catalog.upFront().filter((n) => n.endsWith('__send_message'))).toHaveLength(2);
+    expect(catalog.state.excluded).toHaveLength(16);
+
+    // Both sleep: room again, so nothing stays hidden that needn't be.
+    catalog.state.clubhouse = catalog.state.clubhouse.filter((n) => !n.includes('__'));
+    await emit('session.idle');
+    expect(catalog.state.excluded).toHaveLength(2);
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    expect(log.mock.calls.filter(([level]) => level === 'warn')).toEqual([]);
+    // Counts only in the log, never a tool name.
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/extra_tool|mine-tool/);
+    await session.close();
+  });
+
+  it('never duplicates a tool or hides one twice across repeated changes', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(100)] });
+    const { session, emit } = await start(catalog);
+    for (const type of ['session.idle', 'session.tools_updated', 'session.idle', 'session.mcp_server_tools_loaded']) {
+      await emit(type);
+      const names = catalog.visible().map((t) => t.name);
+      expect(new Set(names).size).toBe(names.length);
+      expect(new Set(catalog.state.excluded).size).toBe(catalog.state.excluded.length);
+      expect(names).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    }
+    // An unchanged list asks the runtime for nothing more.
+    const updates = catalog.update.mock.calls.length;
+    await emit('session.idle');
+    expect(catalog.update.mock.calls.length).toBe(updates);
+    await session.close();
+  });
+
+  it('changes nothing at or under the ceiling, and nothing for a start that doesn\'t load every tool', async () => {
+    const at = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(COPILOT_EAGER_TOOL_CEILING - 20 - CORE.length)] });
+    const first = await start(at);
+    await first.emit('session.idle');
+    await first.emit('session.tools_updated');
+    expect(at.update).not.toHaveBeenCalled();
+    expect(at.upFront()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    await first.session.close();
+
+    const over = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(200)] });
+    const other = await start(over, { loadAllTools: false });
+    fake.configs[1].events.onEvent({ type: 'session.idle', data: {} });
+    fake.configs[1].events.onEvent({ type: 'session.tools_updated', data: {} });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(over.getCurrentMetadata).not.toHaveBeenCalled();
+    expect(over.update).not.toHaveBeenCalled();
+    await other.session.close();
+  });
+
+  it('keeps the exclusions the session started with under its own', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(110)] });
+    const { session, emit } = await start(catalog, { defaults: { tools: { excludedTools: ['builtin:web_fetch'] } } });
+    await emit('session.idle');
+    expect(catalog.state.excluded[0]).toBe('builtin:web_fetch');
+    expect(catalog.state.excluded.slice(1).every((e) => e.startsWith('mcp:clubhouse-extra_tool_'))).toBe(true);
+    await session.close();
+  });
+
+  it('falls back to the runtime\'s search, saying so once, when the runtime refuses to hide tools', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(110)] });
+    catalog.update.mockRejectedValue(new Error('session.options.update is not supported'));
+    const { session, log, emit } = await start(catalog);
+    await emit('session.idle');
+    catalog.state.clubhouse.push('extra_more');
+    await emit('session.idle');
+    const warns = log.mock.calls.filter(([level]) => level === 'warn');
+    expect(warns.map(([, message]) => String(message))).toEqual([
+      expect.stringContaining('refused'),
+      expect.stringContaining('tool search is back'),
+    ]);
+    await session.close();
   });
 });
 

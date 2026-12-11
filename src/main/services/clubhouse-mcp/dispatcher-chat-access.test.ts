@@ -53,6 +53,8 @@ import { callerGrants } from './grant-check';
 import * as durableConfig from '../agent-config';
 import { agentRegistry } from '../agent-registry';
 import { DISPATCHER_CHAT_INSTRUCTIONS } from '../dispatcher/dispatcher-service';
+import { DISPATCHER_CORE_TOOLS, isDispatcherCoreTool } from '../dispatcher/dispatcher-internal-tools';
+import { bindingManager } from './binding-manager';
 
 /**
  * The Dispatcher's chat (#3036) reads, and hands work to the Dispatcher; it
@@ -214,6 +216,21 @@ describe('the Dispatcher', () => {
     expect(names('chat')).not.toContain('write_memory');
     setMcpCaller('ordinary', PROJECT, {});
     expect(names('ordinary')).not.toContain('write_memory');
+  });
+
+  it('is offered every one of its core tools, and its connection tools all count as core (#3641)', () => {
+    const offered = new Set([...names('dispatcher'), ...names('chat')]);
+    expect([...DISPATCHER_CORE_TOOLS].filter((tool) => !offered.has(tool))).toEqual([]);
+    // Over the Copilot ceiling only tools outside the core set are hidden: the core set must leave room.
+    expect(names('dispatcher').filter(isDispatcherCoreTool).length).toBeLessThan(40);
+    bindingManager.bind('dispatcher', { targetId: 'worker-3641', targetKind: 'agent', label: 'worker', targetName: 'worker' });
+    try {
+      const wires = names('dispatcher').filter((tool) => tool.includes('__'));
+      expect(wires.length).toBeGreaterThan(0);
+      expect(wires.filter((tool) => !isDispatcherCoreTool(tool))).toEqual([]);
+    } finally {
+      bindingManager.unbind('dispatcher', 'worker-3641');
+    }
   });
 
   it('is not offered tell_user once it is tracked as the chat instead', () => {
