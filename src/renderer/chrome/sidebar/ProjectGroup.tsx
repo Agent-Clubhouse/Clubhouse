@@ -14,6 +14,7 @@ import { Tooltip } from '../../components/Tooltip';
 import { TruncatedLabel } from '../../components/TruncatedLabel';
 import { markdownToPlainText } from '../../utils/safe-markdown';
 import { OtherProjectParentLine } from '../../features/agents/helpers/OtherProjectParentLine';
+import { useAgentStore } from '../../stores/agentStore';
 
 /**
  * One project in the sidebar tree: a header (chevron, square, name, roll-up,
@@ -197,6 +198,8 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
     sortedByRecent, inSection, onSetInactive, onAgentReorderHint, agentMachine, machines, extraMenuItems,
   } = props;
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  // This project's saved agents haven't arrived yet (#4460).
+  const loadingAgents = useAgentStore((s) => !!s.loadingAgentLists[project.id]);
   const armRefocus = useRefocusAfterMove();
   const projectKey = `project:${project.id}`;
   const label = project.displayName || project.name;
@@ -601,8 +604,8 @@ export const ProjectGroup = React.memo(function ProjectGroup(props: ProjectGroup
             </>
           )}
 
-          {agents.length === 0 && completed.length === 0 && (
-            <div className="h-[26px] flex items-center text-xs text-ctp-overlay0" style={{ paddingLeft: ROW_INDENT }}>No agents yet</div>
+          {(loadingAgents || (agents.length === 0 && completed.length === 0)) && (
+            <div className="h-[26px] flex items-center text-xs text-ctp-overlay0" style={{ paddingLeft: ROW_INDENT }}>{loadingAgents ? 'Loading agents…' : 'No agents yet'}</div>
           )}
         </div>
       )}

@@ -113,6 +113,8 @@ function AgentListInner() {
 
   const isRemote = activeProjectId ? isRemoteProjectId(activeProjectId) : false;
   const agents = isRemote ? remoteAgents : localAgents;
+  // The project's saved agents haven't arrived yet (#4460).
+  const loadingAgents = useAgentStore((s) => !!activeProjectId && !!s.loadingAgentLists[activeProjectId]);
   const activeProject = useMemo(() => {
     if (!activeProjectId) return undefined;
     if (isRemote) {
@@ -790,7 +792,8 @@ function AgentListInner() {
           </div>
         )}
 
-        {durableAgents.length === 0 && quickAgents.length === 0 && completedAgents.length === 0 && (
+        {loadingAgents && <p role="status" className="px-3 py-2 text-xs text-ctp-overlay1">Loading agents…</p>}
+        {!loadingAgents && durableAgents.length === 0 && quickAgents.length === 0 && completedAgents.length === 0 && (
           <EmptyState
             title="No agents yet"
             description='Click + Agent to create a durable agent, or use the dropdown for a quick agent.'
