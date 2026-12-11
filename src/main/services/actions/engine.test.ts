@@ -2880,7 +2880,9 @@ describe('a delayed "goes idle" ends when the agent stops, not when it idle-slee
     expect(after.saved.state.waits).toEqual([]);
   });
 
-  it('keeps the Dispatcher\u2019s long-idle upkeep: it still runs after the Dispatcher idle-sleeps', async () => {
+  // The real long-idle upkeep subscription, owned by the app. App-owned runs are hidden from history
+  // (runOnce never writes them), so the run is read from the step it sends and the wait's observations.
+  async function dispatcherUpkeep(reason: AgentSleepInfo['reason']) {
     const sleepReasons = new Map<string, AgentSleepInfo['reason']>();
     const h = setup({
       dispatcher: 'disp',
@@ -2897,10 +2899,27 @@ describe('a delayed "goes idle" ends when the agent stops, not when it idle-slee
     // The default 30-minute auto-sleep comes well before the 120-minute upkeep.
     await h.clock.advance(30 * MIN);
     h.running.delete('disp');
-    sleepReasons.set('disp', 'idle');
+    sleepReasons.set('disp', reason);
     h.event({ type: 'agent.asleep', agentId: 'disp' });
     await h.clock.advance(90 * MIN);
-    expect(h.history(upkeep.id)).toMatchObject([{ outcome: 'done' }]);
+    const waits = vi.mocked(h.hooks.observe).mock.calls.flatMap(([o]) => (o.actionId === upkeep.id && o.type === 'wait' ? [o.what] : []));
+    return { ...h, upkeep, waits };
+  }
+
+  it('keeps the Dispatcher\u2019s long-idle upkeep: it still runs after the Dispatcher idle-sleeps', async () => {
+    const h = await dispatcherUpkeep('idle');
+    expect(h.waits).toEqual(['started', 'fired']);
+    expect(h.stepCalls.filter((c) => c.ctx.action.id === h.upkeep.id).map((c) => c.step)).toEqual([
+      { kind: 'message', agentId: 'disp', text: expect.any(String) },
+    ]);
+    // Hidden: an app-owned run never shows in history.
+    expect(h.history(h.upkeep.id)).toEqual([]);
+  });
+
+  it('the same upkeep does not run after the person puts the Dispatcher to sleep', async () => {
+    const h = await dispatcherUpkeep('user');
+    expect(h.waits).toEqual(['started', 'cancelled']);
+    expect(h.stepCalls).toEqual([]);
   });
 });
 
