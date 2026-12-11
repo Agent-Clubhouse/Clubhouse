@@ -690,6 +690,102 @@ describe('templates', () => {
   });
 });
 
+describe('what a push did not leave on an agent can be pushed again (#4434)', () => {
+  const at = (agentId: string) => ({ projectPath: '/p', agentId });
+  const empty = { blocks: [], skills: [], mcps: [] };
+  const asDispatcher = <T>(fn: () => T) => withSettingsSurface('dispatcher', 'dispatcher-1', fn);
+  const modelTemplate = (...ids: string[]) => user(() => service.saveTemplate({ name: 'Models', description: '', setup: empty, settings: { model: 'opus' } })).then((t) => {
+    for (const id of ids) Object.assign(agent(id, { templateId: t.id }), { model: 'opus' });
+    return t;
+  });
+
+  it('applies it to the agent that failed, and rewrites no other', async () => {
+    const skill = (name: string) => user(() => service.createPart({ name, content: { kind: 'skill', skillName: 'deploy', files: [{ path: 'SKILL.md', content: `# ${name}` }] } }));
+    const one = await skill('One');
+    const two = await skill('Two');
+    const t = await user(() => service.saveTemplate({ name: 'Team', description: '', setup: empty, settings: {} }));
+    agent('a', { templateId: t.id });
+    agent('b', { skills: [one.id], templateId: t.id });
+    agent('c', { templateId: t.id });
+    const next = { setup: { blocks: [], skills: [two.id], mcps: [] }, settings: {} };
+    const all = [at('a'), at('b'), at('c')];
+    const first = await user(() => service.pushTemplate(t.id, next, all));
+    expect(first.map((r) => [r.agentId, !!r.failed])).toEqual([['a', false], ['b', true], ['c', false]]);
+    // The template is saved all the same (D28).
+    expect((await user(() => service.getTemplate(t.id))).setup.skills).toEqual([two.id]);
+    // The person clears b's clash, and turns the new skill off on a.
+    agents.get('b')!.managed!.skills = [];
+    agents.get('a')!.managed!.skills = [];
+
+    const preview = await user(() => service.previewTemplatePush(t.id, next));
+    expect(preview.changes).toEqual([{ kind: 'add', part: 'skill', id: two.id, name: 'Two' }]);
+    expect(preview.targets.map((x) => [x.agentId, x.applicable])).toEqual([['a', 0], ['b', 1], ['c', 0]]);
+    const again = await user(() => service.pushTemplate(t.id, next, all));
+    expect(again.map((r) => [r.agentId, r.changed])).toEqual([['a', false], ['b', true], ['c', false]]);
+    expect(agents.get('b')!.managed!.skills).toEqual([two.id]);
+    expect(agents.get('a')!.managed!.skills).toEqual([]);
+    expect((await user(() => service.previewTemplatePush(t.id, next))).changes).toEqual([]);
+  });
+
+  it('offers only the settings when the setup was saved and they were not, also after a restart', async () => {
+    const t = await modelTemplate('a', 'b');
+    const next = { setup: { blocks: [BUILTIN_BLOCK_IDS.identity], skills: [], mcps: [] }, settings: { model: 'sonnet' } };
+    await user(() => service.pushTemplate(t.id, next, [at('a'), at('b')]));
+    // a's settings were applied and reported; b's never were.
+    agents.get('a')!.model = 'sonnet';
+    await user(() => service.settleTemplatePush(t.id, [at('a')]));
+    // The person later puts a back on the old model: that is a's own choice.
+    agents.get('a')!.model = 'opus';
+
+    const restarted = serviceAt(root);
+    await restarted.ensureBuiltins();
+    const preview = await user(() => restarted.previewTemplatePush(t.id, next));
+    expect(preview.changes).toEqual([{ kind: 'setting', key: 'model', from: 'opus', to: 'sonnet' }]);
+    expect(preview.targets.map((x) => [x.agentId, x.applicable])).toEqual([['a', 0], ['b', 1]]);
+    const again = await user(() => restarted.pushTemplate(t.id, next, [at('a'), at('b')]));
+    expect(again.map((r) => [r.agentId, r.changed, r.settings])).toEqual([['a', false, {}], ['b', true, { model: 'sonnet' }]]);
+    await user(() => restarted.settleTemplatePush(t.id, [at('b')]));
+    expect((await user(() => restarted.previewTemplatePush(t.id, next))).changes).toEqual([]);
+  });
+
+  it('keeps it for an agent the caller held back, until the template says something else', async () => {
+    const t = await modelTemplate('b');
+    const next = { setup: empty, settings: { model: 'sonnet' } };
+    await user(() => service.pushTemplate(t.id, next, [], { deferred: [at('b')] }));
+    expect((await user(() => service.previewTemplatePush(t.id, next))).targets).toMatchObject([{ agentId: 'b', applicable: 1 }]);
+    // Saved without applying: the newer model replaces the one b missed.
+    const later = { setup: empty, settings: { model: 'haiku' } };
+    await user(() => service.saveTemplate({ id: t.id, name: 'Models', description: '', ...later }));
+    expect((await user(() => service.previewTemplatePush(t.id, later))).changes).toEqual([]);
+  });
+
+  it('never gives an agent\'s push what a person\'s push chose', async () => {
+    const t = await modelTemplate('b');
+    const next = { setup: empty, settings: { model: 'sonnet' } };
+    await user(() => service.pushTemplate(t.id, next, [], { deferred: [at('b')] }));
+    expect((await asDispatcher(() => service.previewTemplatePush(t.id, next))).changes).toEqual([]);
+    const [result] = await asDispatcher(() => service.pushTemplate(t.id, next, [at('b')]));
+    expect(result).toMatchObject({ changed: false, settings: {} });
+    // The Dispatcher's push left the person's retry in place.
+    expect((await user(() => service.previewTemplatePush(t.id, next))).targets).toMatchObject([{ agentId: 'b', applicable: 1 }]);
+  });
+
+  it('takes a permission away again when it was not taken away the first time', async () => {
+    const msg = { action: 'agent.message' as const, target: { kind: 'connected' as const } };
+    const t = await user(() => service.saveTemplate({ name: 'Perms', description: '', setup: empty, settings: { grants: [{ ...msg, mode: 'off' }] } }));
+    agent('a', { templateId: t.id });
+    await updateAgentGrantChanges('a', () => ({ changes: [], template: [{ ...msg, mode: 'off' }] }));
+    try {
+      const next = { setup: empty, settings: {} };
+      await user(() => service.pushTemplate(t.id, next, [at('a')]));
+      const [again] = await user(() => service.pushTemplate(t.id, next, [at('a')]));
+      expect(again.settings.grants).toEqual([{ ...msg, mode: null }]);
+    } finally {
+      await updateAgentGrantChanges('a', () => undefined);
+    }
+  });
+});
+
 describe('managed helpers (#2899)', () => {
   it('fences helper template-choice publication after queued preparation retires the human pairing', async () => {
     await service.setHelperTemplateChoice(false);

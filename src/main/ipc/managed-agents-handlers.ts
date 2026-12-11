@@ -233,11 +233,15 @@ export function registerManagedAgentsHandlers(): void {
     (_e, id, next, targets) => result(async (): Promise<{ failed: Array<{ agentId: string; message: string }> }> => {
       const results = await s().pushTemplate(id, next, targets);
       const failed: Array<{ agentId: string; message: string }> = [];
+      const applied: Array<{ projectPath: string; agentId: string }> = [];
       for (const t of results) {
         if (t.failed) { failed.push({ agentId: t.agentId, message: t.failed }); continue; }
-        try { await applyManagedSettings(t.projectPath, t.agentId, t.settings); }
-        catch (err) { failed.push({ agentId: t.agentId, message: err instanceof Error ? err.message : String(err) }); }
+        try {
+          await applyManagedSettings(t.projectPath, t.agentId, t.settings);
+          if (Object.keys(t.settings).length > 0) applied.push({ projectPath: t.projectPath, agentId: t.agentId });
+        } catch (err) { failed.push({ agentId: t.agentId, message: err instanceof Error ? err.message : String(err) }); }
       }
+      await s().settleTemplatePush(id, applied);
       return { failed };
     }), IPC.MANAGED.PUSH_TEMPLATE,
   ));

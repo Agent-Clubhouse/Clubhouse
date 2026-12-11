@@ -353,7 +353,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/types.ts","sha256":"9d7c0ec3b26596ba3529cbbb62f00f293f80612c6840f5a6f43ac6a39ebdc7ea"},
     {"file":"src/shared/managed-agents-types.ts","sha256":"21725b4324d3f3c063c89e5f01b9001e881cad2cad128c47e572a7f16b2404f7"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"6db909bc2ecb8b46426a0bf4ffaf55e0b722164fa9d0c8097bafa80af50ed957"},
-    {"file":"src/main/services/managed-template-source.ts","sha256":"bda9cdb76700f1744259caf6c20f5699a39afbb66f80c4f19e211da50fbb0634"},
+    {"file":"src/main/services/managed-template-source.ts","sha256":"fbd9b0406ab554f3525baac53cc3888171b773b2fe2d47852c34e18bcd3a8bc8"},
     {"file":"src/main/services/managed-settings.ts","sha256":"8cb86bf19ccbaac233759ca9d9fabdc836cf10dc66c5cb22d8d76d00f04f3758"},
     {"file":"src/main/ipc/settings-handlers.ts","sha256":"eb58762ed42cfcbb02dd92a63a21008b4911dae7a63415c41aea696322c440bb"},
     {"file":"src/shared/remote-agent-app-defaults.ts","sha256":"d603024cac3a051cdb29236e028d0caf3dd7e75d5dd40f2b11a009622afb52ab"},
@@ -397,8 +397,8 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/dispatcher/dispatcher-forget.ts","sha256":"c40356be0602e9b68945197cf604a555c832f0f5542978877f89a7a70f1909b8"},
     {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"6d626bcfba7cccb92012775cba4bec95c3937b1d86386ca4ec1012f30619bbfc"},
     {"file":"src/main/services/managed-agents/agents.ts","sha256":"7f44dc432feae837668d4a704730c0cfb7671ea2cb27ea65cc9c0cdc3e76ac2d"},
-    {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"fe39e7634f80e57342fdcd60c133d35a428b57cda30bbe40b22a185b6601e3a0"},
-    {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"8df810751b13ea342e3dc646da26ae2b79309393e3a024b68f4ef0ebf4382629"}
+    {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"5e7c444dc8ca5579ddd2538ca6c10e34c906271ef8be1f1ef5acfe898f1bd050"},
+    {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"a5c53f7f970d68ae05804f48f29f5f7ac7fafb8e5642a8319970b2341930d7d9"}
   ],
   "deferred": [
     "Per-control labels/backing fields and owner joins outside the generic read catalog and SettingsDefinition families.",
