@@ -38,6 +38,26 @@ import { startWelcomeTourIfDue } from './features/welcome-tour/welcomeTourStore'
 // ─── Settings Loading ───────────────────────────────────────────────────────
 
 /**
+ * A project list that can't be read says so, and start-up goes on without it:
+ * plugins, listeners and resumes don't depend on it (#4474).
+ */
+async function loadProjectsOrSayWhy(): Promise<void> {
+  try {
+    await useProjectStore.getState().loadProjects();
+  } catch (err) {
+    rendererLog('core:project-store', 'error', 'Could not load the project list', {
+      meta: { error: err instanceof Error ? err.message : String(err) },
+    });
+    useToastStore.getState().addToast(
+      'Couldn’t read the project list. Your projects are still on disk.',
+      'error',
+      { label: 'Try again', onClick: () => { void loadProjectsOrSayWhy(); } },
+      'project-list-unreadable',
+    );
+  }
+}
+
+/**
  * Start every settings load. Startup waits for `settingsLoaded`.
  *
  * CLI availability is not part of it (#5444): the checks start as soon as the
@@ -56,7 +76,7 @@ function loadAllSettings(): { settingsLoaded: Promise<unknown>; availabilityChec
     });
   // All store loads are independent — run them in parallel.
   const settingsLoaded = Promise.all([
-    useProjectStore.getState().loadProjects(),
+    loadProjectsOrSayWhy(),
     useNotificationStore.getState().loadSettings(),
     useThemeStore.getState().loadTheme(),
     orchestratorsLoaded,
