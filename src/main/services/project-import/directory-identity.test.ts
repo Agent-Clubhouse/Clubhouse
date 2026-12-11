@@ -914,15 +914,35 @@ describe('repository import provenance beside projects.json (#4523)', () => {
     await expect(projectStore.reserveRepositoryImport(at('done-0'), randomUUID(), 'dispatcher', finished)).rejects.toThrow(/already belongs/);
   });
 
-  it('moves retired entries first, then the oldest finished ones', async () => {
+  function writeRegistry(retired: number): Array<{ destination: string; importId: string; agentId: string; retiredBy?: string }> {
     const entries = Array.from({ length: 32 }, (_, i) => ({ destination: at(`old-${i}`), importId: randomUUID(), agentId: 'dispatcher',
-      ...(i === 5 && { retiredBy: randomUUID() }) }));
+      ...(i === retired && { retiredBy: randomUUID() }) }));
     fs.mkdirSync(temp.base, { recursive: true });
     fs.writeFileSync(registry(), JSON.stringify({ version: 1, projects: [], repositoryImports: entries }));
-    await projectStore.reserveRepositoryImport(at('new-1'), randomUUID(), 'dispatcher', finished);
-    await projectStore.reserveRepositoryImport(at('new-2'), randomUUID(), 'dispatcher', finished);
+    return entries;
+  }
+
+  it('moves retired entries first, then the oldest finished ones', async () => {
+    const entries = writeRegistry(5);
+    // The ledger removed the retired import's receipt, which it does only after the retirement completed.
+    const outcome = (importId: string) => (importId === entries[5].importId ? undefined : 'finished' as const);
+    await projectStore.reserveRepositoryImport(at('new-1'), randomUUID(), 'dispatcher', outcome);
+    await projectStore.reserveRepositoryImport(at('new-2'), randomUUID(), 'dispatcher', outcome);
     expect(onDisk(provenance())).toEqual([entries[5].importId, entries[0].importId]);
     expect(onDisk(registry())).toHaveLength(32);
+  });
+
+  it('keeps a retirement the ledger has not finished in projects.json, so reviewing it again still reconciles', async () => {
+    const entries = writeRegistry(0);
+    const pending = entries[0];
+    const outcome = (importId: string) => (importId === pending.importId ? 'retirable' as const : 'finished' as const);
+    await projectStore.reserveRepositoryImport(at('new-1'), randomUUID(), 'dispatcher', outcome);
+    expect(onDisk(provenance())).toEqual([entries[1].importId]);
+    expect(onDisk(registry())).toContain(pending.importId);
+    const scope = { importId: pending.importId, agentId: pending.agentId, destination: pending.destination };
+    await expect(projectStore.reviewRepositoryImportRetirement(scope)).resolves.toMatchObject({ membership: { retiredBy: pending.retiredBy } });
+    const review = { ...scope, id: pending.retiredBy!, outcome: { phase: 'failed' as const } };
+    await expect(projectStore.retireRepositoryImport(review, async () => () => {}, () => {})).resolves.toBeUndefined();
   });
 
   it('never moves a live or still-retirable import: full of those, a new import is refused and nothing moves', async () => {

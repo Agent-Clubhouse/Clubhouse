@@ -301,8 +301,8 @@ export class ProjectImportService {
         compactRetiredReceipts(current);
       });
       const outcomes = new Map(reserved.receipts.map((r) => [r.id, importOutcome(r)]));
-      // An import the ledger doesn't know stays in projects.json, like a live one.
-      await this.deps.reserveMembership(destination, receipt.id, agentId, (importId) => outcomes.get(importId) ?? 'live');
+      // Undefined for an import the ledger doesn't know; the registry decides what that means (#4523).
+      await this.deps.reserveMembership(destination, receipt.id, agentId, (importId) => outcomes.get(importId));
       const controller = new AbortController();
       this.running.set(receipt.id, { controller, receipt });
       const assertCurrent = async () => { await this.assertPlanCurrent(plan); await decision.assertCurrent(); };

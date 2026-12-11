@@ -171,9 +171,15 @@ and changes nothing.
 
 The project registry (`projects.json`) keeps at most 32 import entries, the bound
 every build reads. When it is full, the oldest retired entries, then the oldest
-finished ones, move to `project-import-provenance.json` beside it. Live imports and
-stopped attempts that can still be retired stay in `projects.json`, so retirement
-still finds them. The provenance file is written first and `projects.json` second;
+finished ones, move to `project-import-provenance.json` beside it. A retired entry
+moves only once the import history's retirement completed. Live imports, stopped
+attempts that can still be retired, and retirements still being recorded stay in
+`projects.json`, so retirement still finds them. An older build doesn't read the
+provenance file: on it, adding a project at a moved import's destination counts it
+as ordinary; after upgrading again, the import provenance applies. Like
+`projects.json`, the provenance file is replaced by rename without an explicit
+flush, and a copy left by a crash between the two writes still uses one of its 4096
+entries. The provenance file is written first and `projects.json` second;
 a crash between them leaves an entry in both, which reads as one. A missing or
 unreadable provenance file means no provenance for the entries in it; the registry
 itself still loads, and an unreadable file is never overwritten. Only one import runs

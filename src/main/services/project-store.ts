@@ -863,9 +863,10 @@ export async function projectImportMembership(project: Project): Promise<'ordina
 }
 
 /**
- * How the import ledger sees an import with registry provenance. Only a `finished` one (and any
- * retired one) may leave projects.json: a live import and one that can still be retired stay,
- * because retirement reads projects.json alone.
+ * How the import ledger sees an import with registry provenance, or undefined when the ledger has
+ * no receipt for it. Only a `finished` import may leave projects.json: a live import and one whose
+ * retirement can still run or reconcile (`retirable`) stay, because retirement reads projects.json
+ * alone.
  */
 export type RepositoryImportOutcome = 'live' | 'retirable' | 'finished';
 
@@ -917,7 +918,7 @@ function allImportMemberships(main: RepositoryImportMembership[] | undefined, mo
  */
 export async function reserveRepositoryImport(
   destination: string, importId: string, agentId: string,
-  outcome: (importId: string) => RepositoryImportOutcome,
+  outcome: (importId: string) => RepositoryImportOutcome | undefined,
 ): Promise<void> {
   await registryMutation(() => {
     const run = async () => {
@@ -934,9 +935,17 @@ export async function reserveRepositoryImport(
       let kept = entries;
       const excess = entries.length + 1 - REPOSITORY_IMPORT_MAX;
       if (excess > 0) {
+        // A retired entry moves once its ledger retirement completed ('finished'), or when the ledger
+        // no longer has its receipt: the ledger removes only receipts whose retirement completed. While
+        // the ledger's retirement is pending it stays, so reviewing it again can reconcile it. An unknown
+        // entry that isn't retired stays, like a live one.
+        const movable = (entry: RepositoryImportMembership) => {
+          const known = outcome(entry.importId);
+          return known === 'finished' || (entry.retiredBy !== undefined && known === undefined);
+        };
         const move = [
-          ...entries.filter((entry) => entry.retiredBy),
-          ...entries.filter((entry) => !entry.retiredBy && outcome(entry.importId) === 'finished'),
+          ...entries.filter((entry) => entry.retiredBy && movable(entry)),
+          ...entries.filter((entry) => !entry.retiredBy && movable(entry)),
         ].slice(0, excess);
         const stored = provenance.entries.filter((entry) => !move.some((m) => m.importId === entry.importId));
         if (move.length < excess || !provenance.readable || stored.length + move.length > IMPORT_PROVENANCE_MAX) {
