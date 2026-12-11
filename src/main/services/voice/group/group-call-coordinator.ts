@@ -388,6 +388,8 @@ export class GroupCallCoordinator {
   /** When the person was last heard (scribe), for settling who may delegate. */
   private personAt = 0;
   private answerWaitTimer: unknown;
+  /** The pending hand-off's grace (#5647): when it runs out, a speaker still holding the floor is cut. */
+  private handOffTimer: unknown;
   /** Delegations waiting for the person's words to settle (ruling 6): the name the person said meanwhile, if any. */
   private readonly holds = new Set<DelegationHold>();
   /**
@@ -882,6 +884,7 @@ export class GroupCallCoordinator {
     this.clearKeepalive();
     this.clearQuiet();
     this.clearAnswerWait();
+    this.clearHandOff();
     // N3: nothing of this call's decisions outlives it.
     this.endYes();
     for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
@@ -1452,6 +1455,36 @@ export class GroupCallCoordinator {
     if ((this.watchdog?.legId ?? null) !== audible) this.armWatchdog(audible);
   }
 
+  /**
+   * Keeps the hand-off timer in step with the floor (#5647): armed once for a
+   * pending hand-off (repeated picks don't re-arm it), cleared as soon as the
+   * floor has none (the turn drained, the person spoke, Interrupt, mute,
+   * leave, the speaker picked back) and when the call ends.
+   */
+  private syncHandOff(): void {
+    const deadline = this.state === 'active' ? this.floor.handOffDeadline : null;
+    if (deadline === null) { this.clearHandOff(); return; }
+    if (this.handOffTimer !== undefined) return;
+    this.handOffTimer = (this.deps.setTimer ?? setTimeout)(() => {
+      this.handOffTimer = undefined;
+      if (this.state !== 'active') return;
+      const cut = this.floor.handOffExpired();
+      const leg = cut === null ? undefined : this.legs.find((l) => l.id === cut);
+      if (!leg) {
+        // Fired early for a newer hand-off: wait out its own grace. Never re-armed at or past a deadline.
+        if ((this.floor.handOffDeadline ?? 0) > this.now()) this.syncHandOff();
+        return;
+      }
+      this.cut(leg);
+    }, Math.max(0, deadline - this.now()));
+  }
+
+  private clearHandOff(): void {
+    if (this.handOffTimer === undefined) return;
+    (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(this.handOffTimer);
+    this.handOffTimer = undefined;
+  }
+
   private apply(effects: FloorEffects): void {
     if (effects.cancel !== undefined) {
       const leg = this.legs.find((l) => l.id === effects.cancel);
@@ -1465,6 +1498,7 @@ export class GroupCallCoordinator {
       // Granted with nothing to say (what it held was dropped): pass the floor on.
       if (held === 0) this.apply(this.floor.drained(effects.grant));
     }
+    this.syncHandOff();
   }
 
   private requireLeg(legId: string): Leg {
@@ -1491,6 +1525,8 @@ export class GroupCallCoordinator {
 
   /** Something changed: a new seq, then the snapshot goes out. */
   private emit(): void {
+    // Every change goes out through here: the hand-off timer follows the floor (#5647).
+    this.syncHandOff();
     if (this.state !== 'idle' && this.callId !== null) this.seq++;
     this.send();
   }

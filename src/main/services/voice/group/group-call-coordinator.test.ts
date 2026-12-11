@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GROUP_CALL_NO_CAP_S, type GroupCallSnapshot } from '../../../../shared/voice-group';
 import { FakeVoiceBackend, fakeInfo, fakeOffer, type FakeVoiceSession } from '../../../../../test/fake-voice-backend';
+import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
 import { GROUP_DELEGATION_DECLINED, localLegSource, type GroupLegSource } from './group-leg';
 import type { VoiceBackendSession } from '../backend';
@@ -212,6 +213,66 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
     expect(t.last()).toMatchObject({ addressedId: b, audibleId: b });
     expect(a).not.toBe(b);
+  });
+
+  it('#5647: picking the other while one speaks doesn\'t cut it off; the picked one\'s reply goes when that turn ends', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas long answer', 'final');
+    expect(t.last().audibleId).toBe(a);
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    expect(sa.cancels).toBe(0);
+    expect(t.last()).toMatchObject({ addressedId: b, audibleId: a });
+    expect(sb.spoken).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last().audibleId).toBe(b);
+  });
+
+  it('#5647: a fully generated long answer is still cut when the grace runs out, with no voice event at all', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    expect(grace).toHaveLength(1);
+    // Picking again doesn't arm a second timer or extend the first.
+    t.call.pickNext(b);
+    expect(t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS)).toEqual(grace);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(sa.cancels).toBe(1);
+    expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
+    expect(t.last().audibleId).toBe(b);
+    expect(a).not.toBe(b);
+  });
+
+  it('#5647: the grace timer is cleared when the turn ends in time, when the person speaks, and when the call ends', async () => {
+    const pending = (t: ReturnType<typeof setup>) => t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    const drainedT = setup();
+    const one = await started(drainedT);
+    drainedT.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    drainedT.call.pickNext(one.b);
+    expect(pending(drainedT)).toHaveLength(1);
+    drainedT.call.playbackDrained(one.a);
+    expect(pending(drainedT)).toHaveLength(0);
+
+    const spokeT = setup();
+    const two = await started(spokeT);
+    spokeT.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    spokeT.call.pickNext(two.b);
+    two.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(pending(spokeT)).toHaveLength(0);
+
+    const endT = setup();
+    const three = await started(endT);
+    endT.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    endT.call.pickNext(three.b);
+    await endT.call.endAll();
+    expect(pending(endT)).toHaveLength(0);
   });
 
   it('the picked one answers first; the other\'s reply waits; the person speaking stops whoever is heard', async () => {
