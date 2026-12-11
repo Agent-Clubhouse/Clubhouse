@@ -53,6 +53,8 @@ interface Channel {
   member: NetworkMember | null;
   /** Closed for a reason only a new pairing or an update changes, so it isn't dialed again. */
   final?: boolean;
+  /** When its hello arrived (outgoing): a channel that then stays up a heartbeat has proved itself. */
+  helloAt?: number;
 }
 
 /** What one member last told this machine. */
@@ -438,17 +440,21 @@ function dial(fingerprint: string, host: string, port: number, tlsOptions: tls.C
   ws.on('open', () => sendHello(ch));
   ws.on('unexpected-response', (_req, res) => {
     appLog('core:annex', 'info', 'A paired computer did not open the Annex Network channel', { meta: { fingerprint, status: res.statusCode } });
-    // Refused (not paired there, or no such route): only a new pairing or an update changes that.
+    // An answer about this device (401: not paired there) that dialing again can't change. A build
+    // without /network destroys the socket instead of answering, so that close is retried.
     if (!res.statusCode || res.statusCode < 500) ch.final = true;
     try { ws.terminate(); } catch { /* telemetry-exempt: refused upgrade */ }
   });
   return ch;
 }
 
-/** A kept channel's peer answered: the next drop starts the backoff again. */
+/**
+ * A kept channel's peer said hello. The server says it before reading anything
+ * of ours, so this alone proves little: the backoff starts again only if the
+ * channel then stays up a whole heartbeat.
+ */
 function answered(ch: Channel): void {
-  const entry = kept.get(ch.fingerprint);
-  if (entry?.ch === ch) entry.attempt = 0;
+  ch.helloAt = Date.now();
 }
 
 /** A kept channel closed by itself: dial again after a backoff, unless dialing can't help. */
@@ -456,6 +462,7 @@ function outgoingClosed(ch: Channel, code: number, reason: string): void {
   const entry = kept.get(ch.fingerprint);
   if (!entry || entry.ch !== ch) return;
   entry.ch = null;
+  if (ch.helloAt !== undefined && Date.now() - ch.helloAt >= HEARTBEAT_MS) entry.attempt = 0;
   if (ch.final || isFinalClose(code, reason)) {
     kept.delete(ch.fingerprint);
     appLog('core:annex', 'info', 'Annex Network channel refused; waiting for the next connection to dial it', { meta: { fingerprint: ch.fingerprint, code } });

@@ -99,11 +99,38 @@ describe('the kept outgoing membership channel (#4477)', () => {
       waits.push(waited);
     }
     expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+    // Up a whole heartbeat after its hello: it has proved itself, so the next drop waits 1 s.
     last().accept();
     last().deliver(hello);
+    await vi.advanceTimersByTimeAsync(30_000);
     last().terminate();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(made()).toHaveLength(9);
+  });
+
+  it('keeps backing off when each dial says hello and is then refused (the server says hello first)', async () => {
+    keep();
+    const waits: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      const s = last();
+      s.accept();
+      s.deliver(hello);
+      s.readyState = 3;
+      s.emit('close', NETWORK_CLOSE_NOT_MEMBERSHIP, Buffer.from('membership_only'));
+      const before = made().length;
+      let waited = 0;
+      while (made().length === before) { await vi.advanceTimersByTimeAsync(500); waited += 500; }
+      waits.push(waited);
+    }
+    expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+  });
+
+  it('a dial that closes while still connecting is dialed again', async () => {
+    keep();
+    expect(last().readyState).toBe(0);
+    last().terminate();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(made()).toHaveLength(2);
   });
 
   it('is not dialed again after closeFor, including when a dial was waiting', async () => {
