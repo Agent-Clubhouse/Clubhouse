@@ -163,8 +163,9 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     await this.control({ subtype: 'interrupt' });
   }
 
-  async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {
-    await this.control({ subtype: 'set_permission_mode', mode });
+  async setPermissionMode(mode: ClaudePermissionMode): Promise<string | void> {
+    const { mode: inEffect } = await this.control({ subtype: 'set_permission_mode', mode });
+    if (typeof inEffect === 'string' && inEffect) return inEffect;
   }
 
   async setModel(model?: string): Promise<void> {

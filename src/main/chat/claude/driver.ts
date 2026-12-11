@@ -555,6 +555,7 @@ interface ToolInfo { name: string; input: Obj; parentToolCallId?: string }
 export class ClaudeChatDriverSession implements ChatDriverSession {
   readonly capabilities: ChatCapabilities;
   private readonly queue = new AsyncQueue<ChatEventDraft>();
+  /** The tool calls still waiting for their result. */
   private readonly tools = new Map<string, ToolInfo>();
   private readonly pendingPermissions = new Map<string, ClaudePermissionUpdate[]>();
   /** The tool call each pending permission is for: requestId → toolCallId. */
@@ -563,7 +564,7 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   private readonly pendingQuestions = new Map<string, Obj>();
   /** Subagent names from task_started; later task_* messages don't repeat them. */
   private readonly subagentNames = new Map<string, string>();
-  /** Tools already reported running (from tool_progress), and tools that finished, so progress never reopens one. */
+  /** Open tools already reported running (from tool_progress), and tools that finished this turn, so progress never reopens one. */
   private readonly runningTools = new Set<string>();
   private readonly finishedTools = new Set<string>();
   private turn = 0;
@@ -573,6 +574,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
   /** The transport reported its session ended; set before the driver closes its own turn and requests. */
   private transportEnded = false;
   private level: PermissionLevel;
+  /** Permission mode requests made, and the newest one answered (#3885). */
+  private levelRequests = 0;
+  private levelAnswered = 0;
   private model: string | undefined;
   private effort: string | undefined;
   /**
@@ -910,12 +914,29 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.push({ type: 'question_resolved', data: { requestId, answers } }, true);
   }
 
-  async setLevel(level: PermissionLevel): Promise<void> {
+  async setLevel(level: PermissionLevel): Promise<PermissionLevel | void> {
     if (!this.capabilities.liveLevels.includes(level)) {
       throw new Error(`Claude can't switch to ${level} without restarting the session`);
     }
-    await this.transport.setPermissionMode(claudeModeFromLevel(level));
-    this.changeLevel(level, claudeModeFromLevel(level));
+    const request = ++this.levelRequests;
+    const asked = claudeModeFromLevel(level);
+    const reported = await this.transport.setPermissionMode(asked);
+    // An older request answered after a newer one says nothing about now.
+    if (request < this.levelAnswered) return this.level;
+    this.levelAnswered = request;
+    // No mode named: show what was asked for, with no native mode to vouch for it.
+    if (!reported) {
+      this.changeLevel(level);
+      return;
+    }
+    const inEffect = reported === asked ? level : levelFromClaudeMode(reported);
+    this.changeLevel(inEffect, reported);
+    if (inEffect === level) return;
+    this.push({
+      type: 'notice',
+      data: { level: 'info', code: 'level_not_applied', message: `Claude didn't switch to ${PERMISSION_LEVEL_LABELS[level]}. It's in ${PERMISSION_LEVEL_LABELS[inEffect]}.` },
+    });
+    return inEffect;
   }
 
   async setModel(modelId: string, effort?: string | null): Promise<void> {
@@ -1060,10 +1081,10 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
     this.push({ type: 'turn_started', data: { trigger } }, true);
   }
 
-  private changeLevel(level: PermissionLevel, nativeMode: string): void {
+  private changeLevel(level: PermissionLevel, nativeMode?: string): void {
     if (level === this.level) return;
     this.level = level;
-    this.push({ type: 'mode_changed', data: { level, nativeMode } });
+    this.push({ type: 'mode_changed', data: { level, ...(nativeMode && { nativeMode }) } });
   }
 
   private async drain(): Promise<void> {
@@ -1182,6 +1203,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
       case 'tool_call_update': {
         this.finishedTools.add(ev.toolCallId);
         const tool = this.tools.get(ev.toolCallId) ?? { name: ev.name, input: {} };
+        // The result is a call's last update: its input (a whole file, for Write) isn't needed again (#4486).
+        this.tools.delete(ev.toolCallId);
+        this.runningTools.delete(ev.toolCallId);
         this.push({
           type: 'tool_call_update',
           data: {
@@ -1268,6 +1292,8 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         }
         this.push({ type: 'turn_ended', data: { stopReason, durationMs: ev.durationMs, usage: t, costUsd: turnCost } }, true);
         this.turnRunning = false;
+        // Finished calls are no longer in `tools`, so later progress can't reopen one.
+        this.finishedTools.clear();
         // turn_ended settles a compaction row; a later status frame starts a new one.
         this.compacting = false;
         this.interrupting = false;

@@ -892,3 +892,75 @@ describe('extractBaseDir', () => {
     warnSpy.mockRestore();
   });
 });
+
+describe('dependency, git and build folders (#1696)', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'file-watch-noise-'));
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    stopAllWatches();
+    vi.useRealTimers();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Watch `parts` under tmpDir, deliver the events, and return what the window got. */
+  async function delivered(
+    parts: string[],
+    events: Array<['rename' | 'change', string]>,
+  ): Promise<Array<{ type: string; path: string }>> {
+    const sender = makeSender();
+    startWatch('noise', path.join(tmpDir, ...parts), sender as unknown as Electron.WebContents);
+    for (const [eventType, filename] of events) await fireEvent(eventType, filename);
+    await vi.advanceTimersByTimeAsync(200);
+    return sentEvents(sender);
+  }
+
+  const modified = (name: string) => ({ type: 'modified', path: path.join(tmpDir, name) });
+
+  it('sends nothing for files inside excluded folders and still sends normal files', async () => {
+    const got = await delivered(['**', '*'], [
+      ['change', 'node_modules/pkg/index.js'],
+      ['rename', 'node_modules/pkg/added.js'],
+      ['change', 'packages/a/node_modules/pkg/index.js'],
+      ['change', 'dist/app.js'],
+      ['change', '.webpack/main/index.js'],
+      ['change', 'pkg/__pycache__/mod.pyc'],
+      ['change', 'src/distance.ts'],
+      ['change', 'src/a.ts'],
+    ]);
+
+    expect(got).toEqual([modified('src/distance.ts'), modified('src/a.ts')]);
+  });
+
+  it('excludes .git from a glob that would match hidden folders, but not .github', async () => {
+    const got = await delivered(['**', '.*', '**'], [
+      ['change', '.git/index'],
+      ['change', '.next/cache/data'],
+      ['change', '.github/workflows/ci.yml'],
+    ]);
+
+    expect(got).toEqual([modified('.github/workflows/ci.yml')]);
+  });
+
+  it('reports an excluded folder being added or removed, but not changes to its contents', async () => {
+    const got = await delivered(['**', '*'], [
+      ['change', 'node_modules'],
+      ['rename', 'dist'],
+    ]);
+
+    expect(got).toEqual([{ type: 'deleted', path: path.join(tmpDir, 'dist') }]);
+  });
+
+  it('still watches an excluded folder that the glob names', async () => {
+    fs.mkdirSync(path.join(tmpDir, '.git'));
+
+    expect(await delivered(['.git', '*'], [['change', 'HEAD']])).toEqual([modified('.git/HEAD')]);
+    stopAllWatches();
+    expect(await delivered(['**', 'dist', '**'], [['change', 'packages/a/dist/index.js']]))
+      .toEqual([modified('packages/a/dist/index.js')]);
+  });
+});

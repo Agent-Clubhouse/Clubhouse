@@ -117,6 +117,8 @@ export interface EngineFacts {
   deviceOnline?(deviceId: string): boolean | undefined;
   agentExists(agentId: string): boolean;
   isRunning(agentId: string): boolean;
+  /** The agent has asked you something, or for permission, and is still waiting. */
+  isWaiting?(agentId: string): boolean;
   agentName(agentId: string): string | undefined;
   /** An agent's project, including quick agents. */
   agentProjectId(agentId: string): string | undefined;
@@ -1235,12 +1237,19 @@ export class ActionsEngine {
     }, chain);
   }
 
-  /** Whether a delayed trigger's condition still holds when its wait ends. */
+  /**
+   * Whether a delayed trigger's condition still holds when its wait ends. Every
+   * event kind is listed, so a new one has to choose. The rest fire on what
+   * happened. Of those, group membership, project add or remove and branch
+   * switch also leave a state that can be undone, and are not checked again yet
+   * (#5482). A quiet board needs no check: a new post restarts its wait.
+   */
   private conditionHolds(action: Action, wait: PersistedWait): boolean {
     if (action.trigger.kind !== 'event') return false;
     const f = this.deps.facts;
     const agentId = wait.agentId;
-    switch (action.trigger.event) {
+    const kind = action.trigger.event;
+    switch (kind) {
       case 'device.online': return !!wait.device && f.deviceOnline?.(wait.device.id) === true;
       case 'device.offline': return !!wait.device && f.deviceOnline?.(wait.device.id) === false;
       case 'agent.slept': return !!agentId && !f.isRunning(agentId);
@@ -1248,8 +1257,29 @@ export class ActionsEngine {
       case 'agent.idle': return !!agentId && (this.lastTurnStart.get(agentId) ?? 0) <= wait.startedAt;
       case 'agent.created': return !!agentId && f.agentExists(agentId);
       case 'agent.deleted': return !!agentId && !f.agentExists(agentId);
-      default: return true;
+      case 'agent.waiting': return !!agentId && f.isWaiting?.(agentId) === true;
+      case 'agent.turn_ended':
+      case 'agent.turn_failed':
+      case 'agent.error':
+      case 'agent.compacted':
+      case 'agent.quick_finished':
+      case 'helper.finished':
+      case 'group_project.message_posted':
+      case 'group_project.member_joined':
+      case 'group_project.member_left':
+      case 'group_project.board_idle':
+      case 'git.commit':
+      case 'git.branch_switched':
+      case 'git.remote_updated':
+      case 'app.started':
+      case 'app.returned':
+      case 'project.added':
+      case 'project.removed':
+        return true;
     }
+    // Without strictNullChecks a missing case would fall through unnoticed; this makes it a type error.
+    const unhandled: never = kind;
+    return unhandled;
   }
 
   private finishWait(wait: PersistedWait, atLaunch = false): void {

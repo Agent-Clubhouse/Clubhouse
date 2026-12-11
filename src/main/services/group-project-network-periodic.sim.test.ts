@@ -45,7 +45,16 @@ async function startOnB(members: string[] = [A.fp]) {
     });
   });
   const sent = (path: string) => post.mock.calls.filter((call) => call[1] === path);
-  return { link, post, answer, sent };
+  const catchUps = vi.spyOn(B.host!.groupProjectHost, 'flushOutbox');
+  const expiries = vi.spyOn(B.host!.groupProjectHost, 'expireOutbox');
+  /** Everything the passes so far started has finished, and the service has noted it. */
+  const settled = async () => {
+    await Promise.allSettled([...catchUps.mock.results, ...expiries.mock.results].map((result) => result.value));
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  /** A pass skips a computer still being caught up, so the next one must not be run before this one has finished. */
+  const finishedPass = async () => { await pass(); await settled(); };
+  return { link, post, answer, sent, settled, finishedPass };
 }
 
 /** One periodic pass, run as B. */
@@ -65,9 +74,9 @@ describe('network group projects: the periodic pass (#4435)', () => {
     expect((await post(id, 'queued')).pending).toBeDefined();
     expect(await hostBodies(id)).toEqual([]);
 
-    await pass();
+    await b.finishedPass();
 
-    await vi.waitFor(async () => expect(await hostBodies(id)).toEqual(['queued']));
+    expect(await hostBodies(id)).toEqual(['queued']);
     expect((await copy(id)).network).toMatchObject({ waitingWrites: 0 });
   });
 
@@ -79,13 +88,13 @@ describe('network group projects: the periodic pass (#4435)', () => {
     const changed = vi.fn();
     B.registry!.groupProjectRegistry.onChange(changed);
 
-    await pass();
-    await vi.waitFor(() => expect(b.sent(GROUP_PROJECT_SYNC_PATH)).toHaveLength(1));
+    await b.finishedPass();
+    expect(b.sent(GROUP_PROJECT_SYNC_PATH)).toHaveLength(1);
     expect(changed).not.toHaveBeenCalled();
 
     await as(A, (h) => h.groupProjectHost.post(id, 'lead', 'work', 'done, over to you'));
-    await pass();
-    await vi.waitFor(async () => expect((await as(B, (h) => h.groupProjectHost.readTopic(id, 'work'))).map((m) => m.body)).toEqual(['done, over to you']));
+    await b.finishedPass();
+    expect((await as(B, (h) => h.groupProjectHost.readTopic(id, 'work'))).map((m) => m.body)).toEqual(['done, over to you']);
   });
 
   it('refuses a write that has waited more than a day while its host is still away', async () => {
@@ -93,15 +102,15 @@ describe('network group projects: the periodic pass (#4435)', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
     const b = await startOnB();
     expect((await post(id, 'old')).pending).toBeDefined();
-    await pass();
+    await b.finishedPass();
     expect((await copy(id)).network).toMatchObject({ waitingWrites: 1, refusals: [] });
 
     vi.setSystemTime(Date.now() + 25 * 60 * MINUTE);
-    await pass();
+    await b.finishedPass();
 
-    await vi.waitFor(async () => expect((await copy(id)).network).toMatchObject({
+    expect((await copy(id)).network).toMatchObject({
       waitingWrites: 0, refusals: [{ op: 'post', reason: 'It waited more than a day for Desk.' }],
-    }));
+    });
     expect(b.post).not.toHaveBeenCalled();
   });
 
@@ -113,11 +122,10 @@ describe('network group projects: the periodic pass (#4435)', () => {
     b.post.mockImplementationOnce(async () => { throw new Error('reply lost'); });
     await expect(post(id, 'unknown')).rejects.toMatchObject({ code: 'outcome_unknown' });
 
-    await pass();
-    await vi.waitFor(() => expect(b.sent(GROUP_PROJECT_SYNC_PATH)).toHaveLength(1));
-    await pass();
-    await vi.waitFor(() => expect(b.sent(GROUP_PROJECT_SYNC_PATH)).toHaveLength(2));
+    await b.finishedPass();
+    await b.finishedPass();
 
+    expect(b.sent(GROUP_PROJECT_SYNC_PATH)).toHaveLength(2);
     expect(b.sent(GROUP_PROJECT_WRITE_PATH)).toHaveLength(1);
   });
 
@@ -130,21 +138,22 @@ describe('network group projects: the periodic pass (#4435)', () => {
     vi.mocked(appLog).mockClear();
     const failures = () => vi.mocked(appLog).mock.calls.filter((call) => call[2] === 'Network group projects: catching up failed');
     let fail!: () => void;
-    b.post.mockImplementationOnce(() => new Promise<Answer>((_resolve, reject) => { fail = () => reject(new Error('timed out')); }));
+    const asked = new Promise<void>((asking) => {
+      b.post.mockImplementationOnce(() => new Promise<Answer>((_resolve, reject) => { fail = () => reject(new Error('timed out')); asking(); }));
+    });
 
     await pass();
-    await vi.waitFor(() => expect(b.post).toHaveBeenCalledTimes(1));
+    await asked;
     await pass();
     await pass();
     expect(b.post).toHaveBeenCalledTimes(1);
 
     b.post.mockImplementation(async () => ({ status: 404, body: {} }));
     fail();
-    await vi.waitFor(() => expect(failures()).toHaveLength(1));
-    await new Promise((resolve) => setImmediate(resolve));
-    await pass();
-    await vi.waitFor(() => expect(b.post).toHaveBeenCalledTimes(2));
-    await new Promise((resolve) => setImmediate(resolve));
+    await b.settled();
+    expect(failures()).toHaveLength(1);
+    await b.finishedPass();
+    expect(b.post).toHaveBeenCalledTimes(2);
     expect(failures()).toHaveLength(1);
 
     expect(vi.getTimerCount()).toBe(1);

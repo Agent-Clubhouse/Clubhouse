@@ -99,6 +99,9 @@ import { HumanPairingLifetimes } from './annex-human-pairing';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, parseAnnexClientInfo, serializeAnnexClientHeader, type AnnexClientInfo } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { annexLinkId, annexTransport, observeInboundEventSocket, type AnnexLiveLink } from './annex-link-status';
+import { AgentWorkClosedError } from './launch-gate';
+import { classifyConnectionError } from '../../shared/annex-problems';
+import { isSupportedRemotePtySize } from '../../shared/terminal-geometry';
 import { readSelectedDispatcherDetails } from './selected-dispatcher-details';
 import { isSelectedDispatcherActionsQuery, isSelectedDispatcherConnectionsQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteDetailsQuery } from '../../shared/remote-details-query';
@@ -485,6 +488,8 @@ let currentPinIssuedAt = 0;
 let pinRotationTimer: ReturnType<typeof setTimeout> | null = null;
 /** How long a PIN can be used, and how long after it was used or replaced it is still recognised. */
 const PIN_TTL_MS = 10 * 60 * 1000;
+/** How long a peer paired by PIN has to connect for the first time, counted from when it paired (#4410). */
+const FIRST_CONNECTION_GRACE_MS = 10 * 60 * 1000;
 /**
  * Wrong PINs from any address, across PINs, before pairing is paused for the whole
  * install, on top of the per-address limit. Only a successful pairing or the person
@@ -1328,7 +1333,7 @@ function checkPin(pin: string, now = Date.now()): PinCheck {
   return { kind: 'wrong' };
 }
 
-/** Drop peers paired by PIN that never connected while their PIN was live: the answer to their pairing was lost. */
+/** Drop peers paired by PIN that never connected within FIRST_CONNECTION_GRACE_MS of pairing: the answer to their pairing was lost. */
 function dropUnconnectedPeers(now = Date.now()): void {
   for (const [fingerprint, deadline] of awaitingFirstConnection) {
     if (deadline > now) continue;
@@ -2691,8 +2696,8 @@ async function resolveShellCwd(project: { path: string }, agentId?: string): Pro
   return null;
 }
 
-function sendPtyError(ws: WebSocket, op: string, message: string, target: { sessionId?: string; agentId?: string }): void {
-  safeSend(ws, JSON.stringify({ type: 'error', payload: { message, op, ...target } }));
+function sendPtyError(ws: WebSocket, op: string, message: string, target: { sessionId?: string; agentId?: string }, code?: string): void {
+  safeSend(ws, JSON.stringify({ type: 'error', payload: { message, op, ...(code !== undefined && { code }), ...target } }));
 }
 
 /**
@@ -3600,7 +3605,7 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
     const pinDeadline = currentPinIssuedAt + PIN_TTL_MS;
     spentPins.push({ pin: currentPin, expiresAt: pinDeadline, fingerprint, certFingerprint, response });
     // Only an entry this pairing created is dropped if it never connects; an existing one is never removed this way.
-    if (!previous) awaitingFirstConnection.set(fingerprint, pinDeadline);
+    if (!previous) awaitingFirstConnection.set(fingerprint, Date.now() + FIRST_CONNECTION_GRACE_MS);
     rotatePin('used');
   }
   pairReply(200, response);
@@ -11529,6 +11534,8 @@ const controlInboundAuthority: annexControl.InboundAuthority = {
     const caller = directCaller(socket);
     const result = caller ? authorizeControlLink(caller, authorizerDeps) : refuse(401, 'unauthorized');
     if (isRefusal(result)) return { ok: false, status: result.status, error: result.error, message: result.message };
+    // An accepted control link is a first connection too: a member may connect only this way (#4410).
+    awaitingFirstConnection.delete(result.fingerprint);
     return { ok: true, fingerprint: result.fingerprint, pin: result.principal.pin };
   },
   stillAllowed: (fingerprint, pin) => !!tlsServer && authorizeControlLink({ fingerprint, pin, via: 'direct' }, authorizerDeps).ok,
@@ -11608,7 +11615,7 @@ function subscribeReverse(principal: AnnexPrincipal, sink: annexControl.Subscrip
     close: () => subscriber.finish(1000, 'unsubscribed', false),
     // The same /ws handler a direct socket's frames go to, for this virtual client (P5). It checks the
     // subscriber again (socketStillPaired, as reverse), the mTLS control gate, sizes and shell ownership.
-    receive: (frame) => { if (subscriber.readyState === WebSocket.OPEN) handleWsMessage(ws, frame); },
+    receive: (frame) => { if (subscriber.readyState === WebSocket.OPEN) runWsFrame(ws, frame); },
   };
 }
 
@@ -11691,7 +11698,33 @@ function socketStillPaired(ws: WebSocket): boolean {
   return !!fingerprint && authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps).ok;
 }
 
-function handleWsMessage(ws: WebSocket, data: string): void {
+/** What a frame named, for the reply and log when its handler throws. */
+interface WsFrameContext { type?: string; agentId?: string; sessionId?: string }
+
+/**
+ * Runs one frame from a paired peer (#4409), for a direct /ws socket and a reverse
+ * subscription alike. If its handler throws, the frame is logged by type and a fixed
+ * code (never its payload or the error text) and answered with an `error` frame:
+ * `host_restarting` while a restart is preparing, `internal_error` otherwise.
+ */
+function runWsFrame(ws: WebSocket, data: string): void {
+  const frame: WsFrameContext = {};
+  try {
+    handleWsMessage(ws, data, frame);
+  } catch (err) { // telemetry-exempt: logged by type and code, and answered to the peer
+    const code = err instanceof AgentWorkClosedError ? err.code : 'internal_error';
+    appLog('core:annex', 'warn', 'WebSocket frame failed', { meta: { type: frame.type, code } });
+    if (frame.type === undefined) return;
+    // A failed pty:input carries `code: 'pty:input_refused'`, so a client that keeps its
+    // terminal on a refused input (as for the size limit) keeps it here too.
+    sendPtyError(ws, frame.type, code, {
+      ...(frame.sessionId !== undefined && { sessionId: frame.sessionId }),
+      ...(frame.agentId !== undefined && { agentId: frame.agentId }),
+    }, frame.type === 'pty:input' ? 'pty:input_refused' : undefined);
+  }
+}
+
+function handleWsMessage(ws: WebSocket, data: string, frame: WsFrameContext = {}): void {
   if (!socketStillPaired(ws)) {
     if (wsAuthTypes.get(ws) === 'mtls' && ws.readyState === WebSocket.OPEN) {
       ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
@@ -11712,6 +11745,7 @@ function handleWsMessage(ws: WebSocket, data: string): void {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
   const type = msg.type;
+  if (typeof type === 'string') frame.type = type.slice(0, 64);
   // Optional, authenticated capability handshake. One identity per socket; no resource mutation.
   if (type === 'telemetry:hello') {
     if (wsAuthTypes.get(ws) !== 'mtls') return;
@@ -11808,6 +11842,10 @@ function handleWsMessage(ws: WebSocket, data: string): void {
   }
 
   const payload = msg.payload || {};
+  if (typeof type === 'string' && type.startsWith('pty:') && typeof payload === 'object') {
+    if (typeof payload.agentId === 'string') frame.agentId = payload.agentId;
+    if (typeof payload.sessionId === 'string') frame.sessionId = payload.sessionId;
+  }
   const traceparent = wsTraceparent(type, msg.tc);
   const handshake = isMtls ? wsTelemetryHandshakes.get(ws) : undefined;
   if (handshake && traceparent) rememberAnnexIncidentPhone(wsTelemetryPeerServices.get(ws) ?? '', handshake.peerServiceInstanceId, handshake.connectionId);
@@ -11848,6 +11886,11 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       if (!agentId || typeof cols !== 'number' || typeof rows !== 'number') break;
       if (isOtherControllersShell(ws, agentId)) {
         sendPtyError(ws, 'pty:resize', 'session_not_found', { agentId });
+        break;
+      }
+      // Whole cells within the remote limits; otherwise the terminal keeps its size.
+      if (!isSupportedRemotePtySize({ cols, rows })) {
+        sendPtyError(ws, 'pty:resize', 'invalid_size', { agentId });
         break;
       }
       ptyManager.resize(agentId, cols, rows);
@@ -12395,6 +12438,11 @@ function startServer(strict = false): Promise<void> {
     const snapshotOffer = snapshotVersionsFromQuery(urlObj.searchParams);
     const selected = negotiateSnapshotVersion(snapshotOffer);
     websocketServer.handleUpgrade(req, socket, head, (ws) => {
+      // The owner's one error listener, before any early close: a receive or close fault is
+      // logged here by class, and the 'close' handlers do the cleanup.
+      ws.on('error', (err) => {
+        appLog('core:annex', 'debug', 'Annex WebSocket error', { meta: { code: classifyConnectionError(err) } });
+      });
       if (selected === null) {
         ws.send(JSON.stringify({ type: 'snapshot:incompatible', payload: SNAPSHOT_VERSIONS }));
         ws.close(1002, 'incompatible_snapshot_version');
@@ -12491,7 +12539,7 @@ function startServer(strict = false): Promise<void> {
     // its virtual client gets no path into the /ws handlers at all.
     if (!reverseSockets.has(ws)) {
       ws.on('message', (data) => {
-        handleWsMessage(ws, data.toString());
+        runWsFrame(ws, data.toString());
       });
     }
 

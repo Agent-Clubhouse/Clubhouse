@@ -174,6 +174,8 @@ export class CopilotCliProvider extends BaseProvider implements HookCapable, Hea
       postEndMarkerDelayMs: 300,
       quiescenceMs: 200,
       quiescencePollMs: 50,
+      // Its userPromptSubmitted hook confirms submission; a repaint alone does not.
+      confirmSubmit: { firstWaitMs: 1500, finalWaitMs: 5000 },
     };
   }
 

@@ -2061,8 +2061,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     // setLevel is the user's choice (chat level menu, Annex), the only thing
     // allowed to lift the record above the spawn cap.
     this.recordLevel(level, 'lower');
-    await session.setLevel(level);
-    this.recordLevel(level, 'user');
+    const inEffect = (await session.setLevel(level)) || level;
+    // A level the provider didn't apply isn't remembered as the user's ceiling (#3885).
+    const rank = (l: PermissionLevel) => FIVE_LEVELS.indexOf(fiveLevelOf(launchAccessForChatLevel(l)));
+    this.recordLevel(rank(inEffect) < rank(level) ? inEffect : level, 'user');
+    if (inEffect !== level && this.session === session) this.recordLevel(inEffect, 'report');
   }
 
   /**

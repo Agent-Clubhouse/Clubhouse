@@ -1,5 +1,6 @@
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
 import { boundChatEvent } from '../annex-chat-bounds';
+import { buildChatPage } from '../annex-chat-pages';
 import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from '../dispatcher-federation-context';
 import * as localCausalWork from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
@@ -2716,6 +2717,25 @@ describe('ChatAgentRuntime stop during start (#2087)', () => {
       expect(level()).toBe('standard');
     });
 
+    it('records the level in effect when the provider kept another one (#3885)', async () => {
+      // Spawned at ask, so only a level the user chose could lift a later report above it.
+      agentRegistry.register('agent-1', { projectPath: '/repo', orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.setLaunchCap('agent-1', { freeAgentMode: false, permissionMode: 'auto' });
+      const driver = new FakeChatDriver();
+      const { runtime } = makeRuntime(driver);
+      await runtime.start();
+      const level = () => accessLevelOf(agentRegistry.get('agent-1')?.launchAccess);
+      await runtime.setLevel('ask');
+      driver.last.setLevel = (async () => 'ask') as never;
+      await runtime.setLevel('full_access');
+      expect(level()).toBe('standard');
+
+      // The refused level is not remembered as the user's ceiling.
+      driver.last.emit({ type: 'mode_changed', data: { level: 'full_access' } });
+      await flush();
+      expect(level()).toBe('standard');
+    });
+
     it('keeps the old level when a raise fails', async () => {
       const driver = new FakeChatDriver();
       const { runtime } = makeRuntime(driver);
@@ -4215,6 +4235,38 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
       expect(runtime.listPendingPermissions().map((p) => p.requestId)).toEqual([
         'p-clean-sub', 'p-unowned-reuse', 'p-collided', 'p-after-t1', 'p-in-t2-before-tool',
       ]);
+    } finally {
+      await runtime.stop();
+    }
+  });
+});
+
+describe('Codex answer moderated only once it completes (#3905)', () => {
+  it('persists and pages none of the streamed text', async () => {
+    const at = { threadId: 'fixture-thread', turnId: 'fixture-turn' };
+    const answer = (text: string) => ({ type: 'agentMessage' as const, id: 'm1', text, phase: 'final_answer' as const, memoryCitation: null, delivery: null, questions: null });
+    const mapper = new CodexChatEventMapper();
+    const drafts = ([
+      { method: 'item/started', params: { ...at, item: { ...answer(''), moderation: null }, startedAtMs: 1 } },
+      { method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: 'the moderated ' } },
+      { method: 'item/agentMessage/delta', params: { ...at, itemId: 'm1', delta: 'answer' } },
+      { method: 'item/completed', params: { ...at, completedAtMs: 2, item: { ...answer('the moderated answer'), moderation: {
+        moderated: true, promptWellbeingResults: null, display: { mode: 'block', version: 1, reason: { kind: 'cyber' } },
+      } } } },
+    ] as const).flatMap((notification) => mapper.mapNotification(notification));
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      driver.last.emit({ type: 'turn_started', turnId: 'fixture-turn', data: { trigger: 'prompt' } });
+      for (const draft of drafts) driver.last.emit(draft);
+      await flush();
+      const page = buildChatPage({ metadata: { version: 1 }, eligible: [...transcript], limit: 2000, pendingPermissions: [], pendingQuestions: [] });
+      for (const kept of [transcript, page]) {
+        expect(JSON.stringify(kept)).toContain('Codex withheld this message.');
+        expect(JSON.stringify(kept)).not.toContain('the moderated');
+        expect(JSON.stringify(kept)).not.toContain('agent_message_chunk');
+      }
     } finally {
       await runtime.stop();
     }
