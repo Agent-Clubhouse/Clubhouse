@@ -246,6 +246,7 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   const commitReadNow = focus.kind === 'commit' && commitRead?.hash === focus.hash ? commitRead : null;
   const commitFiles = commitReadNow?.files ?? null;
   const commitUnreadable = !!commitReadNow?.unreadable;
+  const commitReading = focus.kind === 'commit' && !commitReadNow;
 
   const loadBranchDiff = useCallback(async (p: string): Promise<Diff | null> => {
     const r = await git.branchFilePatch(p, undefined);
@@ -464,7 +465,8 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
           {commitUnreadable && (
             <p className="text-xs text-ctp-error" role="alert">Couldn’t read this commit’s files.</p>
           )}
-          {shown.length === 0 && !commitUnreadable && (
+          {commitReading && <p className="text-xs text-ctp-overlay1">Reading this commit…</p>}
+          {shown.length === 0 && !commitUnreadable && !commitReading && (
             <p className="text-xs text-ctp-overlay1">
               {focus.kind === 'uncommitted' ? 'Nothing uncommitted.' : branch && !branch.available ? 'Changes need the agent to work in a git repository.' : `Nothing changed on this branch since it left ${base}.`}
             </p>

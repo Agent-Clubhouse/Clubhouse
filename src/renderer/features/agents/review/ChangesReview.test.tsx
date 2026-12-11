@@ -190,6 +190,15 @@ describe('ChangesReview', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('says it is reading a newly focused commit instead of calling the branch unchanged', async () => {
+    git.showCommit = vi.fn(() => new Promise<never>(() => {}));
+    renderReview();
+    fireEvent.click(await screen.findByTestId('review-commit-row'));
+    await waitFor(() => expect(git.showCommit).toHaveBeenCalledWith('/w', 'abc123'));
+    expect(screen.getByText('Reading this commit\u2026')).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing changed on this branch/)).not.toBeInTheDocument();
+  });
+
   it('confirms before discarding an uncommitted file', async () => {
     renderReview();
     fireEvent.click(await screen.findByRole('button', { name: 'Uncommitted' }));
