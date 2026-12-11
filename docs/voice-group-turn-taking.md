@@ -173,6 +173,72 @@ hands-on test hit are listed below with the decision for each.
 - Ruling 6 still applies to actions: one Dispatcher talking to another
   never authorizes an action. Only the person's words do.
 
+## Phone side (Go note, 2026-12-11)
+
+Input from the phone orchestrator, folded in here. Where it changes a
+decision above, that decision now reads as follows.
+
+- **Who sends "respond now" (D2).** Whoever holds the leg's data channel.
+  On a phone-carried call that's the phone:
+  - the primary sends `group/respond { participantId, turnId }`;
+  - the phone sends `response.create` on that leg only and acknowledges
+    with the turnId.
+  On a desktop-carried call it is the desktop. A leg whose provider can't
+  be triggered from the client (today's `provider_needs_data_channel` on
+  a phone) stays on manual addressing, and only that chip says so.
+- **User turns.** The phone reports each finished person turn with
+  `group/userTurn { turnId, legId, itemId, finalTranscript? }`,
+  deduplicated by turnId.
+  - Routing source of truth: the scribe, which is the primary's leg as in
+    delta 2.
+  - When the primary's leg isn't live, the first final for that turnId is
+    used.
+- **Tiebreak bound** (Go's question): 1.2 s after the person stops, the
+  same for every provider pair. When unsure, the primary answers.
+  Latency is never a factor, so a faster provider can't starve the other.
+- **One generating leg at a time.** This rule goes in the contract. The
+  phone also drops audio from any leg that isn't the answering one, as a
+  safety net, and counts each drop for diagnostics. The desktop renderer
+  already plays only `audibleId`, so it adds the same count.
+- **Snapshot additions** (proposed, all optional, current fields
+  unchanged):
+  - `turnMode: 'auto' | 'manual'`;
+  - `answeringId`;
+  - `nextId?` (a planned hand-off, so a chip can say "Answers next");
+  - `pinnedId?` (the override);
+  - a `handoff` notice kind ("Atlas hands over to Nova").
+- **Override scope.** `group/address { participantId, scope: 'turn' |
+  'sticky' }`.
+  - A missing `scope` (older phones) is treated as `'sticky'`, today's
+    behavior.
+  - `participantId: null` returns the call to auto.
+  - See Q7 for the desktop.
+- **Echo** (D3): confirmed. B never hears A's audio, and A's words reach B
+  only as text through the primary (catch-up, or a per-turn relay in
+  phase 3). Never mix A's audio into B's uplink.
+- **Phase 3 on the phone.** The same mechanism as a hand-off: the primary
+  relays A's final text to B, then sends `group/respond` for B.
+  - The cap on consecutive turns with only Dispatchers speaking stands.
+  - The silence hang-up counts only the person's speech (delta 3,
+    already).
+  - Consent: see Q4.
+- **Cost.** `create_response: false` removes today's wasted second answer.
+  Input audio is billed on both legs either way.
+- **Phone build steps**, each behind the Group calls setting:
+  1. view only: `answeringId`, `nextId`, the `handoff` notice;
+  2. the "Ask X" scope override, with the old-phone fallback;
+  3. `userTurn`, `respond` and the stray-audio guard (needs the host);
+  4. phase 3.
+
+**Related follow-ups** from the same note, not part of #5640:
+- #5655 picture: `agentId` is accepted. Go wants a later, additive,
+  optional relay of the peer's icon through the primary, because phones
+  often aren't paired with the peer. Not built.
+- #5657 cap: the phone currently requires `capS` and reads a missing
+  `remainingS` as 0. The desktop keeps sending both (86400 is fine).
+  Making them optional waits until Go's decode change is in the composed
+  build.
+
 ## Build order
 
 1. #5647: finished turns plus fade (D1). Primary-only, no wire change.
@@ -185,15 +251,29 @@ hands-on test hit are listed below with the decision for each.
 
 - Q1. Grace before fading a long turn after a hand-off: 8 s, or "end of
   current sentence" from the transcript?
-- Q2. Phone: does iOS voice processing keep both legs' played audio in its
-  echo reference? Go to confirm. (Phone-side note pending from the Go
-  orchestrator.)
+- Q2. ANSWERED (Go, 2026-12-11): yes. The phone keeps one shared WebRTC
+  audio device module for every leg, so the echo reference is everything
+  it plays, on both legs. Still to verify on a device for each audio route,
+  with speaker as the hard case. The phone must never make a per-leg audio
+  unit. See "Phone side" below.
 - Q3. Cost: run the not-chosen leg on transcription-only input (text into
   its session) to stop double input-audio billing? It trades away
   voice-native context.
 - Q4. Phase 3 consent: one line in the Add confirmation, or a per-call
-  choice there? Is it on by default when both computers allow it?
+  choice there? Is it on by default when both computers allow it? The
+  orchestrator's proposed default and Go's note differ:
+  - orchestrator default: one line in Add, on when both computers allow it;
+  - Go: a bump of the group disclosure version (re-consent through
+    `consent_changed`) and a separate switch under Group calls, off by
+    default.
+  Needs the user's call.
 - Q5. Should the "didn't answer" and "is muted" lines be spoken by the
   primary's leg, or shown in text only?
 - Q6. GPT-Live `create_response: false` support: verify before building
   D2 on that backend.
+- Q7. Override scope on the desktop. The phone proposes "Ask X" for the
+  next answer only (`scope: "turn"`) and a long press for "Keep asking X"
+  (`scope: "sticky"`). Should the desktop's Answer next stay turn-only
+  (D2), or also get a sticky form for parity? Proposed: turn-only on
+  click, plus a sticky choice in the chip's context menu, so the two
+  clients match.
