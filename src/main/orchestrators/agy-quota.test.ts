@@ -82,7 +82,7 @@ it('keeps all usage buckets when another group has no reset times (#5541)', () =
   const view = classifyQuota(reading.windows, now);
   expect(view).toMatchObject({ state: 'known', asOf: new Date(now).toISOString() });
   expect(view.buckets?.[2]).toMatchObject({ usedPercent: 4, resetsAt: null });
-  expect(antigravityAutoQuota('antigravity-cli', view, now, { group: 'Models 1' }))
+  expect(antigravityAutoQuota('antigravity-cli', { ...view, source: 'cli_query' }, now, { group: 'Models 1' }))
     .toMatchObject({ state: 'known', weekly: { usedPercent: 4, resetsAt: null }, fiveHour: null });
 });
 
