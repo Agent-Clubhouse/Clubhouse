@@ -877,9 +877,10 @@ async function readFileDiff(
 
   let modified = '';
   if (staged) {
-    // Staged version from the index
+    // Staged version from the index. The explicit stage keeps a name like `0:notes.txt`
+    // from being read as stage 0 of `notes.txt`.
     try {
-      modified = await gitExec(['show', `:${target.repoRel}`], target.gitCwd, undefined, 'diff');
+      modified = await gitExec(['show', `:0:${target.repoRel}`], target.gitCwd, undefined, 'diff');
     } catch {
       modified = '';
     }

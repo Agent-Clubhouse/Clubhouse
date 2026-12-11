@@ -28,6 +28,8 @@ const NON_ASCII = 'docs/日本.md';
 // A double quote and '>' aren't allowed in a Windows file name.
 const QUOTED = process.platform === 'win32' ? null : 'a"b.txt';
 const ARROW = process.platform === 'win32' ? null : 'x -> y.txt';
+// A name the index lookup `:<path>` would read as a stage number (':' isn't allowed on Windows).
+const STAGE_LIKE = process.platform === 'win32' ? null : '0:notes.txt';
 // Names a pathspec would read as a pattern or magic. Windows allows only '[' of these.
 const LITERAL_NAMES = process.platform === 'win32' ? ['[ab].txt'] : ['[ab].txt', '*.md', 'a?.txt', ':colon.txt'];
 // What those patterns would match instead.
@@ -72,6 +74,20 @@ describe('Git panel paths and remotes (real git)', () => {
     git(literal, 'commit', '-q', '-m', 'first');
     for (const file of [...LITERAL_NAMES, ...DECOYS]) write(literal, file, 'v2\n');
 
+    if (STAGE_LIKE) {
+      const staged = folder('stage-like');
+      fs.mkdirSync(staged);
+      git(staged, 'init', '-q', '-b', 'main');
+      git(staged, 'config', 'core.autocrlf', 'false');
+      write(staged, STAGE_LIKE, 'stage-like v1\n');
+      write(staged, 'notes.txt', 'notes v1\n');
+      git(staged, 'add', '-A');
+      git(staged, 'commit', '-q', '-m', 'first');
+      write(staged, STAGE_LIKE, 'stage-like v2\n');
+      write(staged, 'notes.txt', 'notes v2\n');
+      git(staged, 'add', '-A');
+    }
+
     const names = folder('names');
     fs.mkdirSync(names);
     git(names, 'init', '-q', '-b', 'main');
@@ -101,6 +117,12 @@ describe('Git panel paths and remotes (real git)', () => {
       else process.env[key] = savedEnv[key];
     }
     removeTestTempDirSync(root);
+  });
+
+  it.skipIf(!STAGE_LIKE)('diffs a staged name like 0:notes.txt against that file, not notes.txt', async () => {
+    const dir = folder('stage-like');
+    expect(await getFileDiff(dir, STAGE_LIKE!, true)).toMatchObject({ original: 'stage-like v1\n', modified: 'stage-like v2\n' });
+    expect(await getFileDiff(dir, 'notes.txt', true)).toMatchObject({ original: 'notes v1\n', modified: 'notes v2\n' });
   });
 
   it('stages, unstages and discards a name that looks like a pattern as that one file', async () => {
