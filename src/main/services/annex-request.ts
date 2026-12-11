@@ -68,9 +68,13 @@ export const DIRECT_RESPONSE_CAP_FACTOR = 20;
  */
 export const DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND = 64 * 1024;
 
-/** A direct request's absolute cap: its timeout times the factor, or its byte limit at the floor rate, whichever is longer. */
+/**
+ * A direct request's absolute cap: its timeout times the factor, or its byte limit at the floor
+ * rate, whichever is longer. A missing, non-finite or non-positive limit adds nothing.
+ */
 export function directResponseCapMs(timeoutMs: number, maxResponseBytes?: number): number {
-  const byLimit = maxResponseBytes === undefined ? 0 : Math.ceil((maxResponseBytes / DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND) * 1000);
+  const usable = maxResponseBytes !== undefined && Number.isFinite(maxResponseBytes) && maxResponseBytes > 0;
+  const byLimit = usable ? Math.ceil((maxResponseBytes / DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND) * 1000) : 0;
   return Math.max(timeoutMs * DIRECT_RESPONSE_CAP_FACTOR, byLimit);
 }
 
