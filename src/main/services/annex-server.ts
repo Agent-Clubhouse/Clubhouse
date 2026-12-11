@@ -144,10 +144,11 @@ import type { CompletedQuickAgent, HelperDeleteChoice, Project } from '../../sha
 import { HelperSettingsError } from './annex-helper-settings';
 import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { onAppEvent } from './app-event-bus';
-import { MobileCommandService, MobileControlError, chatControls, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
+import { MobileCommandService, MobileControlError, chatControls, chatControlsOf, executeChatCommand, pendingInteractions, MOBILE_COMMAND_MAX_ENTRIES, MOBILE_COMMAND_TTL_MS } from './mobile-control';
 import { FULL_EVENT_MAX_BYTES, findFullEvent, forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 import { isRevertRunning } from './agent-runtime/checkpoint-tracker';
-import { readChatTranscript, listChatSessions } from './agent-runtime/chat-transcript';
+import { readChatTranscriptPage, readChatTranscriptEvent, listChatSessions } from './agent-runtime/chat-transcript';
+import { chatSessionFold, pendingOf } from '../../shared/chat/session-folds';
 import { isGraduatedFeatureOn } from './experimental-settings';
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { readMobileChatContent } from './annex-chat-content';
@@ -9275,17 +9276,23 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
       && (!(quickRead || admittedDesktopRead) || desktopDetailsAuthorized(ctx));
     const historyBinding = !quickRead && !trackedQuickAgents.has(agentId) && durable && admittedDesktopRead && admittedLive
       ? captureRemoteSessionHistoryBinding({ agent: durable.config, project: durable.project }, runtime!, readAuthorized) : undefined;
+    // A ranged read (#4449): the newest page (or the page before beforeSeq), and for a live session its folds.
+    const shownOne = (e: ChatEvent) => phoneChatEvents(agentId, [e])[0] ?? null;
+    const ranged = quickRead ? undefined : live && runtime.readTranscriptPage ? await runtime.readTranscriptPage({ beforeSeq, limit, shown: shownOne, whole: true })
+      : live ? undefined : await readChatTranscriptPage(agentId, { sessionId: requestedSession, beforeSeq, limit, shown: shownOne });
     const events = quickRead ? (await runtime!.readTranscript({ passive: true, tail: 2001 })).events ?? []
-      : live ? (await runtime.readTranscript()).events ?? [] : await readChatTranscript(agentId, { sessionId: requestedSession });
+      : ranged ? [] : (await runtime!.readTranscript()).events ?? [];
     if (!readAuthorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     // Refuse before any downstream reader can fall back to global discovery.
     if (admittedLive && !sameLiveRead() || quickRead && !quickRead.current()) { sendJson(ctx.res, 409, { error: 'chat_read_changed' }); return; }
-    const sessionId = requestedSession ?? (live ? liveSessionId : events[events.length - 1]?.sessionId);
+    const sessionId = requestedSession ?? (live ? liveSessionId : ranged ? (ranged.lastSeq !== undefined ? ranged.sessionId ?? undefined : undefined) : events[events.length - 1]?.sessionId);
     live = live && getAgentRuntime(agentId) === runtime && runtime.isRunning() && runtime.getSessionId?.() === sessionId;
     const current = events.filter((e) => e.sessionId === sessionId);
+    const rangedHere = ranged?.sessionId === sessionId ? ranged : undefined;
+    const fold = rangedHere?.fold ?? chatSessionFold();
     // The Dispatcher's chat comes as its group chat shows it (#3043); the cursor and what's pending still read it all.
-    const shown = phoneChatEvents(agentId, current);
-    const eligible = beforeSeq === undefined ? shown : shown.filter((e) => e.seq < beforeSeq);
+    const shown = ranged ? rangedHere?.events ?? [] : phoneChatEvents(agentId, current);
+    const eligible = beforeSeq === undefined || ranged ? shown : shown.filter((e) => e.seq < beforeSeq);
     // The agent's folders (#2457): relative paths resolve against the first. Older phones
     // link only absolute paths under them; `contentAnyPath` says any readable path is served (#2478).
     const richContent = isGraduatedFeatureOn(RICH_CHAT_CONTENT_FLAG);
@@ -9296,7 +9303,7 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
       sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return;
     }
     if (admittedLive && !sameLiveRead() || quickRead && !quickRead.current()) { sendJson(ctx.res, 409, { error: 'chat_read_changed' }); return; }
-    const pending = live ? pendingInteractions(current) : { pendingPermissions: [], pendingQuestions: [] };
+    const pending = live ? (ranged ? pendingOf(fold.pending) : pendingInteractions(current)) : { pendingPermissions: [], pendingQuestions: [] };
     const page = buildChatPage({
       eligible,
       limit,
@@ -9311,15 +9318,15 @@ async function handleMobileChatRoute(ctx: AnnexRouteContext, match: RegExpMatchA
         displayRunId: live && admittedDesktopRead ? admittedDisplayId ?? null : null,
         ...(historyBinding && { historyBinding: historyBinding.value }),
         state: live ? runtime.getState() : 'sleeping', capabilities: live ? runtime.getCapabilities?.() ?? null : null,
-        lastSeq: current[current.length - 1]?.seq ?? 0,
+        lastSeq: ranged ? rangedHere?.lastSeq ?? 0 : current[current.length - 1]?.seq ?? 0,
         contentRoots,
         contentAnyPath: richContent && !quickRead,
         ...(live ? runtime.getQueueState?.() ?? { queuedMessageIds: [], queueStateSeq: 0, queueRemovalSupported: false }
           : { queuedMessageIds: [], queueStateSeq: 0, queueRemovalSupported: false }),
         // The composer's level, model and effort pills, for chat.setLevel / chat.setModel (#2462).
-        chatControls: live ? chatControls(current, runtime.getCapabilities?.()) : null,
+        chatControls: live ? (ranged ? chatControlsOf(fold.controls, runtime.getCapabilities?.()) : chatControls(current, runtime.getCapabilities?.())) : null,
         // The composer's / menu; a page may not reach back to the session's commands_available.
-        slashCommands: live ? latestSlashCommands(current) : null,
+        slashCommands: live ? latestSlashCommands(ranged ? (fold.commands ? [fold.commands] : []) : current) : null,
       },
     });
     if (page.stage !== 'whole') recordChatPageOverflow(page.stage);
@@ -9642,8 +9649,9 @@ async function handleMobileFullEventRoute(ctx: AnnexRouteContext, match: RegExpM
     }
     const runtime = getAgentRuntime(agentId);
     const live = runtime?.kind === 'chat' && runtime.isRunning() && runtime.getSessionId?.() === sessionId;
-    const events = live ? (await runtime.readTranscript()).events ?? [] : await readChatTranscript(agentId, { sessionId });
-    const found = findFullEvent(events, sessionId, seq);
+    // Only the blocks that can hold this seq (#4449), the same first match findFullEvent takes.
+    const found = live && runtime.readTranscriptEvent ? await runtime.readTranscriptEvent(sessionId, seq)
+      : live ? findFullEvent((await runtime.readTranscript()).events ?? [], sessionId, seq) : await readChatTranscriptEvent(agentId, { sessionId, eventSessionId: sessionId, seq });
     // An event the Dispatcher's group chat doesn't show isn't there for a phone either (#3043).
     const event = found ? phoneChatEvent(found) : undefined;
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
