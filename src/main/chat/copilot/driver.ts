@@ -3,7 +3,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import type { CopilotClient, CopilotSession, ElicitationContext, ElicitationResult, ExitPlanModeRequest, ExitPlanModeResult, MCPServerConfig, MessageOptions, PermissionRequest, PermissionRequestResult, SessionOptionsBase, SessionEvent } from '@microsoft/copilot-sdk';
+import type { CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationResult, ExitPlanModeRequest, ExitPlanModeResult, MCPServerConfig, MessageOptions, PermissionRequest, PermissionRequestResult, SessionOptionsBase, SessionEvent } from '@microsoft/copilot-sdk';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
 import { COMPACTION_STARTED, type ChatEventDraft, type ChatMcpServerStatus, type ChatQuestionAnswers, type ContentBlock, type MessageDelivery, type TokenUsage } from '../../../shared/chat/events';
 import {
@@ -45,6 +45,7 @@ import { loadCopilotSdk } from './sdk-loader';
 import { copilotTierEntry, type CopilotTierEntry } from '../../../shared/context-window';
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
 import { reportedCopilotSkillNames } from '../../../shared/chat/provider-inventory';
+import { isDispatcherCoreTool } from '../../services/dispatcher/dispatcher-internal-tools';
 
 export interface CopilotChatStartOptions extends ChatDriverStartOptions {
   /** Main-process replacement authority, rechecked after the SDK handshake. */
@@ -80,6 +81,38 @@ const MODEL_LIST_TIMEOUT_MS = 15_000;
  * this leaves room for tool_search_tool and anything added outside the count.
  */
 export const COPILOT_EAGER_TOOL_CEILING = 120;
+
+/** The Clubhouse bridge's key among a session's MCP servers (chat-spawn mcpHttpEndpoints). */
+const CLUBHOUSE_MCP_SERVER = 'clubhouse';
+
+type CopilotToolEntry = Pick<CurrentToolMetadata, 'name' | 'mcpServerName' | 'mcpToolName'>;
+
+/**
+ * Which Clubhouse tools a start that loads every tool hides so the session
+ * fits the ceiling (#3641), by the runtime's model-facing name. Over the
+ * ceiling the runtime defers every MCP tool, and its search leaves out tools
+ * already loaded (#3615), so the Dispatcher loses its own tools. Hiding a few
+ * of the rest keeps them all offered up front instead.
+ *
+ * Only Clubhouse tools outside the core set (isDispatcherCoreTool) are hidden,
+ * the most recently registered first; the user's own MCP servers and the CLI's
+ * tools never are. At or under the ceiling nothing is. `fits` is false when
+ * hiding every such tool still isn't enough, and the runtime's search comes back.
+ * Every tool keeps its MCP path, so its approval is unchanged.
+ */
+export function copilotCeilingExclusions(
+  tools: readonly CopilotToolEntry[],
+  ceiling = COPILOT_EAGER_TOOL_CEILING,
+): { total: number; exclude: string[]; fits: boolean } {
+  // The list holds tool_search_tool once search is back; the ceiling counts the rest.
+  const counted = tools.filter((t) => t.name !== 'tool_search_tool');
+  const over = counted.length - ceiling;
+  if (over <= 0) return { total: counted.length, exclude: [], fits: true };
+  const spare = counted
+    .filter((t) => t.mcpServerName === CLUBHOUSE_MCP_SERVER && !isDispatcherCoreTool(t.mcpToolName ?? t.name.replace(/^clubhouse-/, '')))
+    .reverse();
+  return { total: counted.length, exclude: spare.slice(0, over).map((t) => t.name), fits: spare.length >= over };
+}
 
 const LOGIN_MESSAGE = 'Not logged in to Copilot. Run copilot and use /login.';
 const LOGIN_HINT = 'Run copilot and use /login';
@@ -312,6 +345,16 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   private skillsReported = '';
   /** A start that loads every tool has said it went over the ceiling (#3615). */
   private ceilingReported = false;
+  /** Clubhouse tools this session hides to fit the ceiling (#3641), by model-facing name. */
+  private ceilingHidden: string[] = [];
+  /** The tool list after the last fit: the next fit runs only when it changes. */
+  private ceilingSeen: string | undefined;
+  /** Fits run one at a time. */
+  private ceilingWork: Promise<void> = Promise.resolve();
+  /** The runtime refused to change the session's exclusions; the old ceiling behaviour stands. */
+  private ceilingCannotHide = false;
+  /** The exclusions the session started with, kept under ours. */
+  private baseExcludedTools: string[] = [];
   private turn = 0;
   private turnRunning = false;
   private interrupting = false;
@@ -392,6 +435,8 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       },
       ...this.overrides,
     };
+    const excluded = config.tools?.excludedTools;
+    this.baseExcludedTools = !excluded ? [] : 'toArray' in excluded ? excluded.toArray() : [...excluded];
     const resumeId = this.opts.resumeNativeSessionId;
     if (resumeId) {
       try {
@@ -452,6 +497,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     });
     void this.loadModels();
     this.commandsLoaded = this.loadCommands();
+    void this.fitToolCeiling();
   }
 
   /** What the composer offers: Copilot's own command list, less the commands that change access. */
@@ -480,28 +526,84 @@ export class CopilotSdkChatSession implements ChatDriverSession {
   }
 
   /**
-   * Once per session, say when a start that loads every tool has more than the
-   * ceiling, so the runtime's search is back and #3615's omission with it.
-   * Counts only: no tool names. Checked after each turn, as a wake adds tools.
+   * Keep a start that loads every tool at or under the ceiling (#3641): when
+   * the session's tools go over it, hide Clubhouse tools outside the core set
+   * until they fit (copilotCeilingExclusions), and show them again when there
+   * is room. Runs after the session opens, after each turn and when the
+   * runtime's tools change, as a connected agent waking adds tools. Nothing
+   * changes at or under the ceiling. Once per session, says when even that
+   * isn't enough, so the runtime's search is back. Counts only: no tool names.
    */
-  private async checkToolCeiling(): Promise<void> {
-    if (!this.opts.loadAllTools || this.ceilingReported || !this.sdk) return;
-    let tools: Awaited<ReturnType<CopilotSession['rpc']['tools']['getCurrentMetadata']>>['tools'];
-    try {
-      ({ tools } = await this.sdk.rpc.tools.getCurrentMetadata());
-    } catch {
-      // telemetry-exempt: a diagnostic only; the next turn checks again.
-      return;
+  private fitToolCeiling(): Promise<void> {
+    if (!this.opts.loadAllTools) return Promise.resolve();
+    this.ceilingWork = this.ceilingWork.then(() => this.fitToolCeilingOnce()).catch((err: unknown) => {
+      this.log('warn', 'Could not fit the session\'s tools to the ceiling (#3641)', { agentId: this.opts.agentId, error: err instanceof Error ? err.message : String(err) });
+    });
+    return this.ceilingWork;
+  }
+
+  private async fitToolCeilingOnce(): Promise<void> {
+    const sdk = this.sdk;
+    if (!sdk || this.isClosed()) return;
+    const read = async (): Promise<CopilotToolEntry[] | undefined> => {
+      try {
+        return (await sdk.rpc.tools.getCurrentMetadata()).tools ?? [];
+      } catch {
+        // telemetry-exempt: the next turn checks again.
+        return undefined;
+      }
+    };
+    const seen = (tools: readonly CopilotToolEntry[]) => tools.map((t) => t.name).filter((n) => n !== 'tool_search_tool').sort().join('\n');
+    let tools = await read();
+    if (!tools || seen(tools) === this.ceilingSeen) return;
+    // Something changed: start again from every tool.
+    if (this.ceilingHidden.length) {
+      if (!await this.hideForCeiling(sdk, [])) return;
+      tools = await read();
+      if (!tools) return;
     }
-    // The list holds tool_search_tool once search is back; the ceiling counts the rest.
-    const total = tools?.filter((t) => t.name !== 'tool_search_tool').length ?? 0;
-    if (total <= COPILOT_EAGER_TOOL_CEILING || this.ceilingReported) return;
+    const { total, exclude, fits: fitsByHiding } = copilotCeilingExclusions(tools);
+    let fits = fitsByHiding;
+    if (exclude.length) {
+      if (!this.ceilingCannotHide && await this.hideForCeiling(sdk, exclude)) {
+        this.log('info', 'Hid Clubhouse tools outside the Dispatcher\'s core set to stay within the ceiling (#3641)', {
+          agentId: this.opts.agentId,
+          total,
+          hidden: exclude.length,
+          ceiling: COPILOT_EAGER_TOOL_CEILING,
+        });
+        tools = await read() ?? tools.filter((t) => !exclude.includes(t.name));
+      } else {
+        fits = false;
+      }
+    }
+    this.ceilingSeen = seen(tools);
+    if (fits || this.ceilingReported) return;
     this.ceilingReported = true;
     this.log('warn', 'More tools than the ceiling for loading every tool; tool search is back (#3615, #3641)', {
       agentId: this.opts.agentId,
       total,
       ceiling: COPILOT_EAGER_TOOL_CEILING,
     });
+  }
+
+  /**
+   * Replace the Clubhouse tools this session hides, keeping the exclusions it
+   * started with. False, said once, when the runtime refuses: from then on the
+   * session hides nothing more, as before #3641.
+   */
+  private async hideForCeiling(sdk: CopilotSession, names: string[]): Promise<boolean> {
+    try {
+      await sdk.rpc.options.update({ tools: { excludedTools: [...this.baseExcludedTools, ...names.map((n) => `mcp:${n}`)] } });
+    } catch (err) {
+      if (!this.ceilingCannotHide) {
+        this.log('warn', 'Copilot refused to change the session\'s hidden tools (#3641)', { agentId: this.opts.agentId, error: err instanceof Error ? err.message : String(err) });
+      }
+      this.ceilingCannotHide = true;
+      return false;
+    }
+    this.ceilingHidden = names;
+    return true;
   }
 
   /** The model menu. It needs a real login, so it's best-effort and never holds a start up. */
@@ -1100,7 +1202,7 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       case 'session.idle':
         if (fromSubagent) return;
         this.endTurn(event.data.aborted || this.interrupting ? 'cancelled' : 'end_turn');
-        void this.checkToolCeiling();
+        void this.fitToolCeiling();
         return;
       case 'abort':
         this.interrupting = true;
@@ -1195,6 +1297,10 @@ export class CopilotSdkChatSession implements ChatDriverSession {
         this.push({ type: 'session_info', data: { providerInventory: inventory } });
         return;
       }
+      case 'session.tools_updated':
+      case 'session.mcp_server_tools_loaded':
+        if (!fromSubagent) void this.fitToolCeiling();
+        return;
       case 'session.mcp_servers_loaded': {
         if (fromSubagent) return;
         // Repeats before every turn; report changes only.

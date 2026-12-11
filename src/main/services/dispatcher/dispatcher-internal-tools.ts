@@ -50,3 +50,54 @@ export function preapprovedClubhouseToolsFor(kind: string, isDispatcherChat: boo
 export function loadsAllToolsUpFront(kind: string, isDispatcherFolder: boolean): boolean {
   return kind === 'durable' && isDispatcherFolder;
 }
+
+/**
+ * The Dispatcher's core Clubhouse tools, by bare name (#3641, #3615): the
+ * ones it must always be able to call, whatever else is loaded. Its handoff
+ * tools, the tools it orients itself with, creating, starting, sleeping and
+ * removing agents and helpers, its connections, telling the user, and the
+ * approvals waiting on it.
+ *
+ * Over the Copilot ceiling the Copilot driver hides other Clubhouse tools
+ * from the session until the total fits, so these stay offered up front.
+ * Choosing them grants nothing: each call still goes through Clubhouse's group
+ * and grant check and the CLI's own ask, exactly as before. The pinned list is
+ * in dispatcher-internal-tools.test.ts, which also checks each name is a real
+ * Dispatcher tool.
+ */
+export const DISPATCHER_CORE_TOOLS: ReadonlySet<string> = new Set([
+  ...DISPATCHER_INTERNAL_TOOLS,
+  'list_abilities',
+  'list_agents',
+  'list_projects',
+  'read_memory',
+  'write_memory',
+  'search_memory',
+  'create_managed_agent',
+  'delete_agents',
+  'start_helper',
+  'list_helpers',
+  'inspect_helper',
+  'answer_helper_question',
+  'sleep_helper',
+  'wake_helper',
+  'hand_off',
+  'dispose_helper',
+  'notify_user',
+  'connect_agents',
+  'disconnect_agents',
+  'list_connections',
+  'list_pending_approvals',
+]);
+
+/**
+ * A connection's own tool (send_message, wake_agent, read_output…), as
+ * tool-registry buildToolName names it: `<prefix>__<target key>__<tool>`.
+ * Every one of them is core: they are how the Dispatcher reaches its agents.
+ */
+const WIRE_TOOL_NAME = /^(?:clubhouse|browser|terminal|group)__[a-zA-Z0-9_]+__[a-zA-Z_]+$/;
+
+/** Whether a Clubhouse tool, by its bare MCP name, is one the Dispatcher always keeps (#3641). */
+export function isDispatcherCoreTool(name: string): boolean {
+  return DISPATCHER_CORE_TOOLS.has(name) || WIRE_TOOL_NAME.test(name);
+}
