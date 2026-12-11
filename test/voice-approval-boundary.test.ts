@@ -42,6 +42,8 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/voice-remote',
   // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.
   'src/shared/voice-call-log',
+  // Voice left Experimental for v1.0 (on unless saved false): one pure function over the saved flags.
+  'src/shared/graduated-flags',
   'src/main/services/log-service',
   'src/main/services/experimental-settings',
   'src/main/util/shell',

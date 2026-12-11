@@ -87,6 +87,7 @@ import { removedProfileStateDirs } from './provider-profiles-removed';
 import { noteKillRequest, recordSleep, sleepInfoForExit, takeKillRequest, terminalStartFailure } from './agent-runtime/sleep-reason';
 import { broadcastAgentExit, onAgentExit } from './agent-exit-broadcast';
 import { noteAgentStarting, noteAgentAwake, noteAgentWakeFailed } from './agent-display-state';
+import { forgetLastSleepReason } from './agent-runtime/last-sleep-reason';
 import { sessionCaptureFor, trackSessionCapture, noteSessionCaptureFailure, noteSessionCaptureOutcome } from './session-capture-barrier';
 import { assertLaunchesOpen } from './launch-gate';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -377,6 +378,8 @@ export function spawnAccess(
 /** The agent is up: tell windows, and the app event bus (#2950). */
 function announceAwake(agentId: string): void {
   noteAgentAwake(agentId);
+  // Awake: an earlier sleep's reason no longer says why it isn't running (#5506).
+  forgetLastSleepReason(agentId);
   broadcastToAllWindows(IPC.AGENT.AGENT_AWOKE, agentId);
   publishAppEvent({ type: 'agent.awake', agentId });
 }
@@ -807,6 +810,9 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       withErrorType('orchestrator_unknown', () => resolveOrchestrator(params.projectPath, params.orchestrator)),
     );
     facts.orchestrator = provider.id;
+    if (provider.id === 'antigravity-cli' && orchestratorSettings.isAntigravityHeldOff()) {
+      throw tagError(new Error('Antigravity CLI is off. Turn it on in Settings > Agents & CLIs to start this agent.'), 'preflight_failed');
+    }
     if (assertReadOnlyManaged && provider.id !== firstConfig?.providerTransition?.provider) throw new MobileControlError('managed_transition_stale');
     if (!params.orchestrator) {
       // An agent with no CLI of its own runs on its project's "Agents run on" (#2975).

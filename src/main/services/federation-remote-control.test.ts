@@ -26,7 +26,6 @@ vi.mock('./annex-agent-calls', () => ({
 vi.mock('./dispatcher-federation', () => ({ onFederationControllersChanged: () => () => {}, remoteFederationController: () => (state.controller ? { agentId: state.controller } : undefined) }));
 vi.mock('./dispatcher-federation-policy', async (original) => ({ ...await original<typeof import('./dispatcher-federation-policy')>(), federationDirection: () => ({}), federationMessageDirection: () => undefined }));
 vi.mock('./dispatcher/dispatcher-service', () => ({ onDispatcherChanged: () => () => {}, getDispatcherAgentId: () => 'receiving-controller', isDispatcherEnabled: () => true }));
-vi.mock('./dispatcher-follower-news', () => ({ isForwardedNewsCall: () => false, receiveFollowerNews: vi.fn() }));
 
 import { federationReceiver } from './dispatcher-federation-receiver';
 import { takeOwnDispatcherControl } from './federation-own-control';

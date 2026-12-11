@@ -19,6 +19,7 @@ vi.mock('../telemetry/control', () => ({ setEnabled: vi.fn() }));
 vi.mock('./safe-mode', () => ({ isSafeModeActive: () => state.safeMode }));
 vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn() }));
 vi.mock('../telemetry/facade', () => ({ tel: { count: vi.fn(), event: vi.fn() } }));
+vi.mock('../ipc/app-handlers', () => ({ runExperimentalSettingsFollowUps: vi.fn(async () => undefined) }));
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getStoredSettings, setStoredFlag } from './experimental-settings';
 import { patchRemoteAppSettings, readRemoteAppSettings, remoteAppSettingsFence, remoteAppSettingsReply, RemoteAppSettingsError } from './remote-app-settings';
@@ -417,3 +418,64 @@ describe('a CLI\'s Chat or Terminal default from a controller (#4668)', () => {
     expect(fs.existsSync(runtimeFile())).toBe(false);
   });
 });
+
+describe('voice rows for a paired computer (#5643), after the v1.0 graduation', () => {
+  const row = (key: RemoteAppSettingKey) => readRemoteAppSettings().catalog!.find((setting) => setting.key === key)!;
+  const edit = (key: RemoteAppSettingKey, value: boolean) => ({ version: 1, key, value, expectedRevision: row(key).revision });
+
+  it.each([
+    ['missing', null, { voice: true, remote: false }],
+    ['saved false', { voiceDispatcher: false, voiceRemoteCalls: false }, { voice: false, remote: false }],
+    ['saved true', { voiceDispatcher: true, voiceRemoteCalls: true }, { voice: true, remote: true }],
+  ] as const)('agree with the host\'s own readers with the flags %s, in a stable build and with Preview on', async (_name, saved, expected) => {
+    const { isRemoteVoiceCallsAllowed, isVoiceEnabled } = await import('./voice/voice-credentials');
+    if (saved) fs.writeFileSync(file(), JSON.stringify(saved));
+    for (const preview of [false, true]) {
+      state.preview = preview;
+      resetAllSettingsStoresForTests();
+      expect(row('experimental.voiceDispatcher')).toMatchObject({ effective: expected.voice, source: saved ? 'saved' : 'default', writable: true });
+      expect(row('experimental.voiceRemoteCalls')).toMatchObject({ effective: expected.remote, writable: false, reason: expect.stringContaining('only on the host') });
+      expect(isVoiceEnabled()).toBe(expected.voice);
+      expect(isRemoteVoiceCallsAllowed()).toBe(expected.remote);
+    }
+  });
+
+  it('turns voice off and on from the paired computer in a stable build, running the same follow-ups as a local save', async () => {
+    const { runExperimentalSettingsFollowUps } = await import('../ipc/app-handlers');
+    state.preview = false;
+    await patchRemoteAppSettings(edit('experimental.voiceDispatcher', false), () => {});
+    expect(getStoredSettings().voiceDispatcher).toBe(false);
+    expect(row('experimental.voiceDispatcher')).toMatchObject({ stored: false, effective: false });
+    expect(runExperimentalSettingsFollowUps).toHaveBeenCalledTimes(1);
+    await patchRemoteAppSettings(edit('experimental.voiceDispatcher', true), () => {});
+    expect(row('experimental.voiceDispatcher')).toMatchObject({ stored: true, effective: true });
+  });
+
+  it('never grants calls from paired devices from a paired computer', async () => {
+    await expect(patchRemoteAppSettings(edit('experimental.voiceRemoteCalls', true), () => {})).rejects.toMatchObject({ code: 'setting_unavailable' });
+    expect(getStoredSettings().voiceRemoteCalls).toBeUndefined();
+  });
+
+  it('keeps group voice calls preview-only, exactly as before', async () => {
+    fs.writeFileSync(file(), JSON.stringify({ voiceGroupCalls: true }));
+    state.preview = false;
+    expect(row('experimental.voiceGroupCalls')).toMatchObject({ stored: true, effective: false, writable: false, reason: 'This host build is not eligible for experimental features.' });
+    await expect(patchRemoteAppSettings(edit('experimental.voiceGroupCalls', false), () => {})).rejects.toMatchObject({ code: 'setting_unavailable' });
+    state.preview = true;
+    expect(row('experimental.voiceGroupCalls')).toMatchObject({ stored: true, effective: true, writable: true });
+    await patchRemoteAppSettings(edit('experimental.voiceGroupCalls', false), () => {});
+    expect(getStoredSettings().voiceGroupCalls).toBe(false);
+  });
+
+  it('keeps the Antigravity CLI row for older clients: always listed and read-only, a saved false ignored, in any build', async () => {
+    state.preview = false;
+    const reason = expect.stringContaining('Agents & CLIs');
+    expect(row('experimental.antigravityProvider')).toMatchObject({ stored: null, effective: true, writable: false, reason });
+    fs.writeFileSync(file(), JSON.stringify({ antigravityProvider: false }));
+    resetAllSettingsStoresForTests();
+    expect(row('experimental.antigravityProvider')).toMatchObject({ stored: false, effective: true, writable: false, reason });
+    await expect(patchRemoteAppSettings(edit('experimental.antigravityProvider', true), () => {})).rejects.toMatchObject({ code: 'setting_unavailable' });
+    expect(getStoredSettings().antigravityProvider).toBe(false);
+  });
+});
+

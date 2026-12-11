@@ -41,7 +41,7 @@ import { useKeyboardShortcutsStore } from '../stores/keyboardShortcutsStore';
 import { useChromeFlagStore } from './chromeFlag';
 import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
 import { useAgentDetailsStore } from '../features/agents/details/detailsStore';
-import { useLeadStore, _resetLeadStoreForTesting } from '../features/dispatcher/leadStore';
+import { _resetRemoteApprovalsForTesting } from '../features/dispatcher/remoteApprovalRows';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispatcherSelection';
 import { useDispatcherDebugStore } from '../features/dispatcher/dispatcherDebug';
@@ -1326,7 +1326,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   };
   beforeEach(() => { useUIStore.setState({ dispatcherOpen: false }); useRemoteDispatcherSelection.getState().select(null); });
   afterEach(() => {
-      cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF); _resetLeadStoreForTesting(); });
+      cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF); _resetRemoteApprovalsForTesting(); });
 
   it('has no row while the Dispatcher is off', async () => {
     act(() => { useAgentStore.setState((s) => ({ agents: { ...s.agents, disp: dispatcher } })); });
@@ -1361,7 +1361,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
 
   const remotePresence = (over: Record<string, unknown> = {}) => ({ machineId: 'fp1', machineName: 'Mini', address: 'work@fp1', dispatcherName: 'Tael', label: 'Tael on Mini', state: 'online', link: { state: 'active' }, ...over });
   const satelliteFor = (chat: Agent | null, over: Record<string, unknown> = {}) => ({ id: 's1', alias: 'Mini', state: 'connected', fingerprint: 'fp1', icon: '', color: 'blue', host: 'h', mainPort: 1, pairingPort: 2, snapshot: chat ? { dispatcher: { agent: chat } } : null, lastError: null, ...over } as never);
-  const leadState = (machine: string, following: boolean) => ({ available: true, following, role: 'follower', lead: { machine, name: 'Mini', self: false, online: true }, choices: [], outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null }, localNews: { count: 0, needsUser: false } } as never);
   const levelOf = (row: HTMLElement) => ({ level: row.getAttribute('aria-level'), pad: row.style.paddingLeft });
 
   it.each([false, true])('opens the actual remote Dispatcher from Needs you with local enabled=%s', async (enabled) => {
@@ -1458,7 +1457,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
     turnOn();
     const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();
     const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence()] } as never);
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
     // This computer holds no connection to Mini: the row is still a target, and opens what is known.
     act(() => { useAnnexClientStore.setState({ satellites: [] }); });
     await renderSidebar(<><ChromeSidebar /><DispatcherView /></>);
@@ -1473,105 +1471,21 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
     await act(async () => useAnnexClientStore.setState({ satellites: [satelliteFor(chat)] }));
     expect(screen.queryByTestId('remote-dispatcher-details')).toBeNull();
     expect(target).toHaveAttribute('aria-current', 'true');
-    presence.mockRestore(); getLead.mockRestore(); wake.mockRestore();
+    presence.mockRestore(); wake.mockRestore();
   });
 
-  it('keeps a followed lead beside this computer’s Dispatcher, and selecting it shows the follower view', async () => {
-    turnOn();
-    const chat = agent('remote-chat', DISPATCHER_PROJECT_ID, { name: 'Tael' });
-    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(chat)] }); });
-    act(() => { useLeadStore.setState({ state: leadState('fp1', true) }); });
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
-    const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence()] } as never);
-    await renderSidebar(<><ChromeSidebar /><DispatcherView /></>);
-    const remote = await screen.findByTestId('remote-dispatcher-row');
-    expect(screen.getByTestId('dispatcher-row')).toHaveTextContent('Dispatcher');
-    expect(screen.getByTestId('dispatcher-group')).toContainElement(remote);
-    const local = within(screen.getByTestId('dispatcher-row')).getByTestId('agent-item-disp');
-    await act(async () => { fireEvent.click(remote); });
-    expect(remote).toHaveClass('bg-surface-0', 'text-ctp-text');
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    await act(async () => { fireEvent.click(screen.getByTestId('follower-earlier-toggle')); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('earlier chat');
-    expect(remote).not.toHaveAttribute('aria-current');
-    expect(local).toHaveAttribute('data-active', 'true');
-    await act(async () => { fireEvent.click(remote); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    expect(remote).toHaveAttribute('aria-current', 'true');
-    await act(async () => { fireEvent.click(local); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('earlier chat');
-    await act(async () => { fireEvent.click(screen.getByTestId('follower-earlier-toggle')); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    expect(remote).toHaveAttribute('aria-current', 'true');
-    await act(async () => { fireEvent.click(local); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('earlier chat');
-    expect(local).toHaveAttribute('data-active', 'true');
-    presence.mockRestore(); getLead.mockRestore();
-  });
-
-  it('goes back to this computer’s own Dispatcher on Take back, after the lead row was clicked directly', async () => {
-    turnOn();
-    const chat = agent('remote-chat', DISPATCHER_PROJECT_ID, { name: 'Tael' });
-    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(chat)] }); });
-    act(() => { useLeadStore.setState({ state: leadState('fp1', true) }); });
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
-    const takeBack = vi.spyOn(window.clubhouse.dispatcher, 'takeBack').mockImplementation(async () => { act(() => { useLeadStore.setState({ state: leadState('fp1', false) }); }); return undefined as never; });
-    const wake = vi.spyOn(window.clubhouse.dispatcher, 'wake').mockResolvedValue();
-    const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence()] } as never);
-    await renderSidebar(<><ChromeSidebar /><DispatcherView /></>);
-    const remote = await screen.findByTestId('remote-dispatcher-row');
-    await act(async () => { fireEvent.click(remote); });
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    wake.mockClear();
-    await act(async () => { fireEvent.click(screen.getByTestId('follower-take-back')); });
-    await waitFor(() => expect(screen.queryByTestId('follower-dispatcher-view')).toBeNull());
-    expect(screen.queryByTestId('remote-dispatcher-details')).toBeNull();
-    expect(remote).not.toHaveAttribute('aria-current');
-    expect(within(screen.getByTestId('dispatcher-row')).getByTestId('agent-item-disp')).toHaveAttribute('data-active', 'true');
-    expect(useRemoteDispatcherSelection.getState().machine).toBeNull();
-    // Returning to the local surface is navigation, not an explicit runtime action.
-    expect(wake).not.toHaveBeenCalled();
-    presence.mockRestore(); getLead.mockRestore(); takeBack.mockRestore(); wake.mockRestore();
-  });
-
-  it('keeps the followed lead’s icon on its row', async () => {
+  it('keeps another computer’s Dispatcher icon on its row', async () => {
     turnOn();
     const chat = agent('remote-chat', DISPATCHER_PROJECT_ID, { name: 'Tael', icon: 'tael.png' });
     act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(chat)] }); });
     act(() => { useRemoteProjectStore.setState({ remoteAgentIcons: { [namespacedAgentId('s1', chat.id)]: 'data:image/png;base64,BBBB' } }); });
-    act(() => { useLeadStore.setState({ state: leadState('fp1', true) }); });
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
     const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence()] } as never);
     await renderSidebar(<ChromeSidebar />);
     const avatar = await screen.findByTestId('remote-dispatcher-avatar');
     expect(avatar.querySelector('img')).toHaveAttribute('src', 'data:image/png;base64,BBBB');
     expect(within(screen.getByTestId('remote-dispatcher-row')).queryByTestId('dispatcher-avatar-fallback')).toBeNull();
-    presence.mockRestore(); getLead.mockRestore();
+    presence.mockRestore();
     act(() => { useRemoteProjectStore.setState({ remoteAgentIcons: {} }); });
-  });
-
-  it('keeps the followed lead row selected when its snapshot clears offline', async () => {
-    turnOn();
-    const machine = 'fp-offline';
-    const chat = agent('remote-chat', DISPATCHER_PROJECT_ID, { name: 'Tael', executionMode: 'chat' });
-    const id = namespacedAgentId('s1', chat.id);
-    act(() => { useRemoteProjectStore.setState({ remoteAgents: { [id]: { ...chat, id, projectId: namespacedProjectId('s1', DISPATCHER_PROJECT_ID) } } }); });
-    act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(chat, { fingerprint: machine })] }); });
-    act(() => { useLeadStore.setState({ state: leadState(machine, false) }); });
-    const getLead = vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
-    const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [remotePresence({ machineId: machine, address: 'work@fp-offline' })] } as never);
-    await renderSidebar(<><ChromeSidebar /><DispatcherView /></>);
-    const row = await screen.findByTestId('remote-dispatcher-row');
-    await act(async () => { fireEvent.click(row); });
-    expect(useRemoteDispatcherSelection.getState().machine).toBe(machine);
-    act(() => useLeadStore.setState({ state: leadState(machine, true) }));
-    expect(screen.getByTestId('follower-heading')).toHaveTextContent('Following Tael on Mini');
-    act(() => useAnnexClientStore.setState((state) => ({ satellites: state.satellites.map((sat) => ({ ...sat, state: 'disconnected' as const, snapshot: null })) })));
-    expect(screen.getByTestId('follower-offline-input')).toBeInTheDocument();
-    expect(row).toHaveAttribute('aria-current', 'true');
-    expect(row).toHaveClass('bg-surface-0', 'text-ctp-text');
-    expect(within(screen.getByTestId('dispatcher-row')).getByTestId('agent-item-disp')).toHaveAttribute('data-active', 'false');
-    presence.mockRestore(); getLead.mockRestore();
   });
 
   describe('debug view (#3188)', () => {
@@ -1753,12 +1667,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   it('puts an involved member’s remote request in Needs you, attributed to its origin (#3654)', async () => {
     turnOn();
     const machine = Array(16).fill('ab').join(':');
-    const state = { ...leadState('fp1', true) as object, role: 'follower', choices: [
-      { machine, name: 'Desk', self: true, online: true, dispatcherOn: true },
-      { machine: 'fp1', name: 'Mini', self: false, online: true, dispatcherOn: true },
-    ] };
-    act(() => { useLeadStore.setState({ state: state as never }); });
-    vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
     const request = { requestId: 'gr_connection', kind: 'call', agent: { agentId: 'd', name: 'Dispatcher B' }, actions: ['connection.manage'], toolName: 'connect_agents', arguments: JSON.stringify({ from: 'd', to: `a@${machine}` }), summary: 'Wants to connect agents.', requestedAt: '2026-11-17T10:00:00Z', answers: ['allow_once', 'decline'] };
     act(() => { useAnnexClientStore.setState({ satellites: [satelliteFor(null, { snapshot: { grantRequests: [request] } })] }); });
     await renderSidebar(<ChromeSidebar />);
@@ -1784,15 +1692,6 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   it('opens answer controls for remote grants even while this computer’s Dispatcher chat is sleeping', async () => {
     turnOn();
     act(() => { useGrantRequestStore.setState({ requests: {}, reviewing: null }); });
-    const state = {
-      ...leadState('fp1', false) as object, role: 'peer', lead: null,
-      choices: [
-        { machine: 'self', name: 'Desk', self: true, online: true, dispatcherOn: true },
-        { machine: 'fp1', name: 'Mini', self: false, online: true, dispatcherOn: true },
-      ],
-    };
-    act(() => { useLeadStore.setState({ state: state as never }); });
-    vi.spyOn(window.clubhouse.dispatcher, 'getLead').mockImplementation(async () => useLeadStore.getState().state!);
     const request = {
       requestId: 'sleeping-remote-grant', kind: 'call', projectId: 'remote-project',
       agent: { agentId: 'remote-requester', name: 'Remote requester' },

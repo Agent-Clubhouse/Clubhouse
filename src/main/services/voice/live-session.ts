@@ -179,7 +179,7 @@ function upstreamDetail(body: string, key: VoiceApiKey): string {
 export async function createLiveSession(offerSdp: unknown, options: LiveSessionOptions, deps: LiveSessionDeps = {}): Promise<LiveSession> {
   const log = deps.log ?? appLog;
   const enabled = (deps.isEnabled ?? isVoiceEnabled)();
-  if (!enabled) throw new LiveSessionError('off', 'Voice is turned off in Experimental settings.');
+  if (!enabled) throw new LiveSessionError('off', 'Voice is turned off in Dispatcher settings.');
   const key = (deps.resolveKey ?? resolveVoiceKey)();
   if (!key) throw new LiveSessionError('no_key', 'OPENAI_API_KEY was not found. Set it in your shell, then choose Check again.');
   if (typeof offerSdp !== 'string' || !offerSdp.startsWith('v=0') || offerSdp.length > OFFER_MAX_CHARS) {

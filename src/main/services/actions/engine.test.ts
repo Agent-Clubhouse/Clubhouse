@@ -8,6 +8,8 @@ import { createStepRunner, type StepDeps } from './steps';
 import { createGrantRights } from './rights';
 import type { Grant } from '../../../shared/agent-grants';
 import { sanitizeActions } from './actions-store';
+import { backgroundActionSpecs, UPKEEP_IDLE_ACTION } from '../dispatcher/dispatcher-background-plan';
+import type { AgentSleepInfo } from '../../../shared/types';
 import {
   ActionsEngine,
   MAX_QUEUED_RUNS,
@@ -806,10 +808,11 @@ describe('seconds debounce', () => {
   it('restarts on a matching event and survives restart using the persisted deadline', async () => {
     const h = setup();
     h.engine.start();
-    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delaySeconds: 30 }, steps: [notify] }, user);
-    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    // An event-like kind: each one restarts the wait (#5501 keeps state-like kinds' first deadline).
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId: 'lead' }, delaySeconds: 30 }, steps: [notify] }, user);
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     await h.clock.advance(20_000);
-    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     expect(h.saved.state.waits[0].dueAt).toBe(START + 50_000);
     h.engine.stop();
     const restored = setup({ actions: h.saved.actions, state: h.saved.state, start: START + 40_000 });
@@ -840,13 +843,13 @@ describe('seconds debounce', () => {
   });
 
   it('keeps independent per-agent seconds waits and cancels idle waits on a new turn', async () => {
-    const h = setup();
+    const h = setup({ running: new Set(['lead', 'pm']) });
     h.engine.start();
     h.engine.create({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'project', projectId: 'p1' }, delaySeconds: 30 }, steps: [notify] }, user);
-    h.event({ type: 'turn.ended', agentId: 'lead', outcome: 'done' });
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     await h.clock.advance(10_000);
-    h.event({ type: 'turn.ended', agentId: 'pm', outcome: 'done' });
-    h.event({ type: 'turn.started', agentId: 'lead' });
+    h.event({ type: 'turn.ended', agentId: 'pm', via: 'chat', outcome: 'completed' });
+    h.event({ type: 'turn.started', agentId: 'lead', via: 'chat' });
     await h.clock.advance(30_000);
     expect(h.stepCalls).toHaveLength(1);
     expect(h.stepCalls[0].ctx.trigger?.detail).toContain('pm');
@@ -2180,13 +2183,13 @@ describe('waits and re-checks', () => {
     expect(history(a.id)).toMatchObject([{ outcome: 'cancelled' }]);
   });
 
-  it('restarts the wait on the next matching event', async () => {
+  it('restarts the wait on the next matching event of an event-like kind', async () => {
     const { engine, event, clock, history } = setup();
     engine.start();
-    const a = engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
-    event({ type: 'agent.asleep', agentId: 'lead' });
+    const a = engine.create({ trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
+    event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     await clock.advance(20 * MIN);
-    event({ type: 'agent.asleep', agentId: 'lead' });
+    event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
     await clock.advance(20 * MIN);
     expect(history(a.id)).toHaveLength(0);
     await clock.advance(11 * MIN);
@@ -2206,7 +2209,7 @@ describe('waits and re-checks', () => {
   });
 
   it('goes idle: a new turn cancels quietly, and the next turn end starts again', async () => {
-    const { engine, event, clock, history } = setup();
+    const { engine, event, clock, history } = setup({ running: new Set(['lead']) });
     engine.start();
     const a = engine.create({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
     event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
@@ -2574,7 +2577,8 @@ describe('observations (for telemetry)', () => {
   });
 
   it('reports a delayed event trigger, its wait and its cancellation with the event kind', async () => {
-    const { engine, event, clock, hooks, running } = setup();
+    // Running when created, so no countdown starts until the sleep is reported (#5504).
+    const { engine, event, clock, hooks, running } = setup({ running: new Set(['lead']) });
     engine.start();
     const a = engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
     event({ type: 'agent.asleep', agentId: 'lead' });
@@ -2814,6 +2818,273 @@ describe('remote message targets (local triggers)', () => {
     expect(h.history(action.id)[0].steps[0]).toMatchObject({ remoteDelivery: { state: 'delivered' }, detail: expect.stringContaining('accepted by the remote runtime') });
     current = { ...receipt, state: 'indeterminate', updatedAt: '3' };
     expect(h.history(action.id)[0]).toMatchObject({ outcome: 'failed', steps: [{ remoteDelivery: { state: 'indeterminate' } }] });
+  });
+});
+
+describe('repeated reports of one state keep the first deadline (#5501)', () => {
+  it('a repeated "waits on you" does not postpone the run while the agent keeps waiting', async () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 5 }, steps: [notify] }, user);
+    for (let i = 0; i < 4; i++) {
+      h.event({ type: 'agent.waiting', agentId: 'lead', via: 'chat', reason: 'question' });
+      await h.clock.advance(MIN);
+    }
+    expect(h.stepCalls).toHaveLength(0);
+    await h.clock.advance(MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done', trigger: { at: START } }]);
+  });
+
+  it('a repeated sleep report keeps the deadline; waking and sleeping again starts over', async () => {
+    const h = setup();
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await h.clock.advance(20 * MIN);
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await h.clock.advance(10 * MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done', trigger: { at: START } }]);
+
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await h.clock.advance(10 * MIN);
+    h.event({ type: 'agent.awake', agentId: 'lead' });
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    await h.clock.advance(25 * MIN);
+    expect(h.history(a.id)).toHaveLength(1);
+    await h.clock.advance(5 * MIN);
+    expect(h.history(a.id)).toHaveLength(2);
+  });
+
+  it('a repeated online report keeps the device\u2019s deadline', async () => {
+    const devices = new Map<string, boolean | undefined>([['phone-1', true]]);
+    const h = setup({ devices });
+    h.engine.start();
+    const device = { id: 'phone-1', kind: 'phone', name: 'Phone' } as const;
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'device.online', source: { kind: 'device' }, delaySeconds: 120 }, steps: [notify] }, user);
+    h.event({ type: 'device.online', device });
+    await h.clock.advance(MIN);
+    h.event({ type: 'device.online', device });
+    await h.clock.advance(MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('after a relaunch the first report restarts a saved wait, as before', async () => {
+    const before = setup();
+    before.engine.start();
+    const a = before.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
+    before.event({ type: 'agent.asleep', agentId: 'lead' });
+    before.engine.stop();
+    const after = setup({ start: START + 10 * MIN, actions: before.saved.actions, state: before.saved.state });
+    after.engine.start();
+    after.event({ type: 'agent.asleep', agentId: 'lead' });
+    expect(after.saved.state.waits).toMatchObject([{ actionId: a.id, dueAt: START + 40 * MIN }]);
+  });
+});
+
+describe('a delayed Action on a state that already holds starts its countdown (#5504)', () => {
+  const waits = { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 5 } as const;
+  const inProject = { agentsInProject: (p: string) => (p === 'p1' ? ['lead', 'pm'] : ['other']) };
+
+  it('starts when created while the agent is already waiting on you', async () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: waits, steps: [notify] }, user);
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, agentId: 'lead', dueAt: START + 5 * MIN }]);
+    await h.clock.advance(5 * MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+    // Once for the stretch: nothing more without a new report.
+    await h.clock.advance(60 * MIN);
+    expect(h.history(a.id)).toHaveLength(1);
+  });
+
+  it('does nothing when created while the state does not hold', () => {
+    const h = setup();
+    h.engine.start();
+    h.engine.create({ trigger: waits, steps: [notify] }, user);
+    expect(h.saved.state.waits).toEqual([]);
+  });
+
+  it('starts when turned back on while the state holds, and not on other edits', () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    const a = h.engine.create({ trigger: waits, steps: [notify], enabled: false }, user);
+    expect(h.saved.state.waits).toEqual([]);
+    h.engine.setEnabled(a.id, true);
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, agentId: 'lead' }]);
+    h.engine.setEnabled(a.id, true);
+    expect(h.saved.state.waits).toHaveLength(1);
+  });
+
+  it('starts "goes idle" only for a running agent whose last turn ended this session', async () => {
+    const h = setup({ running: new Set(['lead', 'pm']), facts: inProject });
+    h.engine.start();
+    h.event({ type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' });
+    h.event({ type: 'turn.ended', agentId: 'pm', via: 'chat', outcome: 'completed' });
+    await h.clock.advance(1000);
+    h.event({ type: 'turn.started', agentId: 'pm', via: 'chat' });
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'project', projectId: 'p1' }, delayMinutes: 30 }, steps: [notify] }, user);
+    expect(h.saved.state.waits.map((w) => [w.actionId, w.agentId])).toEqual([[a.id, 'lead']]);
+  });
+
+  it('starts "goes idle" for an agent asleep only because it went idle (#5506\u2019s rule), and runs at the deadline', async () => {
+    const reasons = new Map<string, AgentSleepInfo['reason']>([['lead', 'idle'], ['pm', 'user'], ['other', 'idle']]);
+    const h = setup({ running: new Set(['lead', 'pm', 'other']), facts: { sleepReason: (id) => reasons.get(id) } });
+    h.engine.start();
+    // lead and pm finish a turn this session, then sleep: lead because it went idle, pm because the person stopped it.
+    for (const id of ['lead', 'pm']) h.event({ type: 'turn.ended', agentId: id, via: 'chat', outcome: 'completed' });
+    for (const id of ['lead', 'pm', 'other']) { h.running.delete(id); h.event({ type: 'agent.asleep', agentId: id }); }
+    const idleOf = (agentId: string) => h.engine.create({ trigger: { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId }, delayMinutes: 30 }, steps: [notify] }, user);
+    const lead = idleOf('lead');
+    idleOf('pm');
+    // other has no turn ended this session (as if asleep since launch): it arms after its next turn.
+    idleOf('other');
+    expect(h.saved.state.waits.map((w) => [w.actionId, w.agentId])).toEqual([[lead.id, 'lead']]);
+    await h.clock.advance(30 * MIN);
+    expect(h.history(lead.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('with #5501: a repeated report keeps the deadline a create-time countdown set', async () => {
+    // Asleep since launch: no sleep was reported this session before the Action was made.
+    const h = setup();
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 }, steps: [notify] }, user);
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, agentId: 'lead', dueAt: START + 30 * MIN }]);
+    await h.clock.advance(10 * MIN);
+    h.event({ type: 'agent.asleep', agentId: 'lead' });
+    expect(h.saved.state.waits).toMatchObject([{ actionId: a.id, agentId: 'lead', dueAt: START + 30 * MIN }]);
+    await h.clock.advance(20 * MIN);
+    expect(h.history(a.id)).toMatchObject([{ outcome: 'done' }]);
+  });
+
+  it('starts one countdown per agent in the project that is in the state', () => {
+    const h = setup({ running: new Set(['pm']), facts: inProject });
+    h.engine.start();
+    const a = h.engine.create({ trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'project', projectId: 'p1' }, delayMinutes: 30 }, steps: [notify] }, user);
+    expect(h.saved.state.waits.map((w) => [w.actionId, w.agentId])).toEqual([[a.id, 'lead']]);
+  });
+
+  it('does not start countdowns at app start', async () => {
+    const before = setup();
+    before.engine.start();
+    before.engine.create({ trigger: waits, steps: [notify] }, user);
+    before.engine.stop();
+    const after = setup({ start: START + MIN, actions: before.saved.actions, state: before.saved.state, waiting: new Set(['lead']) });
+    after.engine.start();
+    await flush();
+    expect(after.saved.state.waits).toEqual([]);
+  });
+
+  it('leaves undelayed and grouped Actions alone', () => {
+    const h = setup({ waiting: new Set(['lead']) });
+    h.engine.start();
+    h.engine.create({ trigger: { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'lead' } }, steps: [notify] }, user);
+    h.engine.create({ trigger: { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'lead' }, coalesceSeconds: 30 }, steps: [notify] }, user);
+    expect(h.saved.state.waits).toEqual([]);
+    expect(h.stepCalls).toHaveLength(0);
+  });
+});
+
+describe('a delayed "goes idle" ends when the agent stops, not when it idle-sleeps (#5506)', () => {
+  const trigger = { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId: 'lead' }, delayMinutes: 30 } as const;
+  const ended = { type: 'turn.ended', agentId: 'lead', via: 'chat', outcome: 'completed' } as const;
+
+  function armed() {
+    const sleepReasons = new Map<string, AgentSleepInfo['reason']>();
+    const h = setup({ running: new Set(['lead']), facts: { sleepReason: (id) => sleepReasons.get(id) } });
+    h.engine.start();
+    const action = h.engine.create({ trigger, steps: [notify] }, user);
+    h.event(ended);
+    const sleep = (reason: AgentSleepInfo['reason']) => {
+      h.running.delete('lead');
+      sleepReasons.set('lead', reason);
+      h.event({ type: 'agent.asleep', agentId: 'lead' });
+    };
+    return { ...h, action, sleep };
+  }
+
+  it('runs for an agent that is still running at the end of the wait', async () => {
+    const h = armed();
+    await h.clock.advance(30 * MIN);
+    expect(h.stepCalls).toHaveLength(1);
+  });
+
+  it('runs for an agent that went to sleep automatically because it was idle', async () => {
+    const h = armed();
+    await h.clock.advance(10 * MIN);
+    h.sleep('idle');
+    await h.clock.advance(20 * MIN);
+    expect(h.stepCalls).toHaveLength(1);
+  });
+
+  it.each(['user', 'agent', 'crashed', 'exited'] as const)('does not run for an agent that went to sleep with reason %s', async (reason) => {
+    const h = armed();
+    await h.clock.advance(10 * MIN);
+    h.sleep(reason);
+    await h.clock.advance(20 * MIN);
+    expect(h.stepCalls).toHaveLength(0);
+    expect(h.history(h.action.id)).toMatchObject([{ outcome: 'cancelled' }]);
+  });
+
+  it('does not run for an agent that was deleted during the wait', async () => {
+    const h = armed();
+    await h.clock.advance(10 * MIN);
+    h.running.delete('lead');
+    delete h.agents.lead;
+    await h.clock.advance(20 * MIN);
+    expect(h.stepCalls).toHaveLength(0);
+  });
+
+  it.each([false, true])('after a restart, runs a saved wait only for an agent that is running again (running: %s)', async (running) => {
+    const before = armed();
+    before.engine.stop();
+    // Nothing is known about why it slept in the new session.
+    const after = setup({ start: START + 40 * MIN, actions: before.saved.actions, state: before.saved.state, running: new Set(running ? ['lead'] : []) });
+    after.engine.start();
+    await flush();
+    expect(after.stepCalls).toHaveLength(running ? 1 : 0);
+    expect(after.saved.state.waits).toEqual([]);
+  });
+
+  // The real long-idle upkeep subscription, owned by the app. App-owned runs are hidden from history
+  // (runOnce never writes them), so the run is read from the step it sends and the wait's observations.
+  async function dispatcherUpkeep(reason: AgentSleepInfo['reason']) {
+    const sleepReasons = new Map<string, AgentSleepInfo['reason']>();
+    const h = setup({
+      dispatcher: 'disp',
+      agents: { disp: { name: 'Dispatcher', projectId: 'p1' } },
+      running: new Set(['disp']),
+      facts: { sleepReason: (id) => sleepReasons.get(id) },
+    });
+    h.engine.start();
+    const plan: Parameters<typeof backgroundActionSpecs>[0] = { models: { chat: 'medium', work: 'medium' }, checkIns: 'none', upkeep: 'nightly_and_long_idle' };
+    const spec = backgroundActionSpecs(plan, 'disp').find((s) => s.name === UPKEEP_IDLE_ACTION)!;
+    expect(spec.input.trigger).toMatchObject({ event: 'agent.idle', delayMinutes: 120 });
+    const upkeep = h.engine.subscribe({ ...spec.input, name: spec.name, enabled: true }, { kind: 'app' });
+    h.event({ type: 'turn.ended', agentId: 'disp', via: 'chat', outcome: 'completed' });
+    // The default 30-minute auto-sleep comes well before the 120-minute upkeep.
+    await h.clock.advance(30 * MIN);
+    h.running.delete('disp');
+    sleepReasons.set('disp', reason);
+    h.event({ type: 'agent.asleep', agentId: 'disp' });
+    await h.clock.advance(90 * MIN);
+    const waits = vi.mocked(h.hooks.observe).mock.calls.flatMap(([o]) => (o.actionId === upkeep.id && o.type === 'wait' ? [o.what] : []));
+    return { ...h, upkeep, waits };
+  }
+
+  it('keeps the Dispatcher\u2019s long-idle upkeep: it still runs after the Dispatcher idle-sleeps', async () => {
+    const h = await dispatcherUpkeep('idle');
+    expect(h.waits).toEqual(['started', 'fired']);
+    expect(h.stepCalls.filter((c) => c.ctx.action.id === h.upkeep.id).map((c) => c.step)).toEqual([
+      { kind: 'message', agentId: 'disp', text: expect.any(String) },
+    ]);
+    // Hidden: an app-owned run never shows in history.
+    expect(h.history(h.upkeep.id)).toEqual([]);
+  });
+
+  it('the same upkeep does not run after the person puts the Dispatcher to sleep', async () => {
+    const h = await dispatcherUpkeep('user');
+    expect(h.waits).toEqual(['started', 'cancelled']);
+    expect(h.stepCalls).toEqual([]);
   });
 });
 

@@ -17,6 +17,7 @@ import {
   AZURE_VOICE_LIVE_PROVIDER_ID,
   VOICE_STANDBY_END_MINUTES,
   resolveVoicePricingMode,
+  spokenApprovalsFor,
   type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceSessionEnding, type VoiceUsageToday,
 } from '../../../shared/voice';
 import { appLog } from '../log-service';
@@ -26,6 +27,7 @@ import { disclosureContextForBackend, selectedVoice, selectedVoiceBackend } from
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { ConsentArbiter } from './consent-arbiter';
+import { getSettings as getExperimentalSettings } from '../experimental-settings';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { VoiceQuietActivity } from './quiet-activity';
 import { isVoiceDisclosureAccepted, sameVoiceDisclosureContext, type VoiceDisclosureContext } from './disclosure';
@@ -199,7 +201,7 @@ function providerFlagEnabled(providerId: string): boolean {
  */
 function assertConsentStillValid(frozenBackend: VoiceBackend, frozenContext: VoiceDisclosureContext | undefined): void {
   if (!backendOverride && !providerFlagEnabled(frozenBackend.info.id)) {
-    throw new VoiceServiceError('off', 'Voice is turned off in Experimental settings.');
+    throw new VoiceServiceError('off', 'Voice is turned off in Dispatcher settings.');
   }
   if (!isVoiceDisclosureAccepted(frozenContext)) {
     throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
@@ -252,9 +254,12 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
       assertConsentStillValid(backend, frozenContext);
     }
+    // Spoken approvals: off unless turned on separately, and only on a backend that supports them.
+    // Read once, so the call's instructions and its consent arbiter agree; the gate checks again on every answer.
+    const spokenApprovals = spokenApprovalsFor(backend.info, getExperimentalSettings());
     // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
     const session = await backend.create(media as VoiceMediaOffer, {
-      instructions: voiceInstructions(backend.info, port.displayName()) + background,
+      instructions: voiceInstructions(backend.info, port.displayName(), { spokenApprovals }) + background,
       idleTimeoutS: backend.info.standbyAfterS,
       voice: selectedVoice(backend.info),
     });
@@ -302,8 +307,8 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
         }
       },
     });
-    // Spoken approvals are fail-closed per backend: only enabled when supportsVoiceApprovals === true (off for Azure).
-    const consent = backend.info.supportsVoiceApprovals === true ? new ConsentArbiter(session) : undefined;
+    // Spoken approvals are fail-closed: an arbiter only when Spoken approvals is on and the backend supports them (never Azure).
+    const consent = spokenApprovals ? new ConsentArbiter(session) : undefined;
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,

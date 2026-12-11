@@ -431,7 +431,7 @@ export function registerVoiceHandlers(): void {
   // SECURITY: voice:prepare must never be broker-eligible. Only the app window itself (withHostSender) may call it.
   ipcMain.handle(IPC.VOICE.PREPARE, withHostSender(
     async (event): Promise<VoicePrepareResult> => {
-      if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' };
+      if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Dispatcher settings.' };
       const { context, requiresDataChannel } = await resolveCurrentContext();
       if (context && !context.intendedHost) {
         return { ok: false, code: 'off', message: 'Set your Azure resource endpoint in Dispatcher settings > Voice before starting Azure Voice Live.' };

@@ -19,6 +19,8 @@ import {
 } from '../../../../../shared/voice-group';
 import { GroupLegSetupError, openGroupLegMedia, type GroupLegMedia } from './group-leg-media';
 import { groupMediaRoutes } from './group-media-route';
+import { createStrayAudioCounter, type StrayAudioCounter } from './group-stray-audio';
+import { rendererLog } from '../../../../plugins/renderer-logger';
 import {
   ADD_CALL_LOST, ADD_SETUP_FAILED, ADD_UNSAFE_ENDED, CANDIDATES_FAILED, GROUP_ENDED_WORDS, couldNotJoinWords, joinedWords, leftWords, lostWords, refusalWords, stillOnWords,
 } from './group-words';
@@ -71,6 +73,8 @@ interface Call {
   said: Set<string>;
   staleTimer: ReturnType<typeof setTimeout> | null;
   drain: { legId: string; stream: MediaStream; watch: PlaybackDrainWatch; heard: string } | null;
+  /** Voices heard arriving from a leg that wasn't played (#5640), counted for diagnostics only. */
+  stray: StrayAudioCounter;
   off: () => void;
 }
 
@@ -318,7 +322,7 @@ function lost(legId: string): void {
 /** The call is a group call now. */
 function enter(callId: string, adoptedId: string): void {
   const current: Call = {
-    callId, adoptedId, media: new Map(), statuses: new Map(), joined: new Set(), said: new Set(), staleTimer: null, drain: null, off: () => undefined,
+    callId, adoptedId, media: new Map(), statuses: new Map(), joined: new Set(), said: new Set(), staleTimer: null, drain: null, stray: createStrayAudioCounter(), off: () => undefined,
   };
   // This computer's Dispatcher was on the call already: it doesn't "join".
   current.statuses.set(adoptedId, 'listening');
@@ -360,6 +364,8 @@ function apply(snapshot: GroupCallSnapshot): void {
   for (const n of snapshot.notices) {
     if (c.said.has(n.id)) continue;
     c.said.add(n.id);
+    // Hand-off notices (#5640) are for the phone's chip today; the desktop shows who speaks from the statuses.
+    if (n.kind === 'handoff') continue;
     if (!get().dropped.includes(n.participantId) && !snapshot.participants.some((p) => p.id === n.participantId)) say(n.kind === 'joined' ? joinedWords(n.label) : leftWords(n.label));
   }
   set({ snapshot });
@@ -415,7 +421,9 @@ function route(): void {
     else c.media.get(p.id)?.setRoute(r);
     const stream = streamOf(c, p.id);
     if (stream) streams[p.id] = stream;
+    c.stray.update(p.id, stream, r.play);
   }
+  for (const legId of c.media.keys()) if (!routes[legId]) c.stray.remove(legId);
   // A leg held here that the snapshot doesn't list is sent nothing and not heard.
   const silent = { sendMic: false, play: false };
   for (const [legId, media] of c.media) if (!routes[legId]) media.setRoute(silent);
@@ -454,6 +462,8 @@ function finish(message: string | null, tellMain: boolean): void {
   stranded = add.step === 'confirm' && add.busy && !add.sent ? attempt : 0;
   attempt++;
   stopWatching(c);
+  // Diagnostics only: how often a voice arrived that the floor hadn't given the turn (never played). A count, nothing else.
+  rendererLog('voice:group', 'info', 'group call ended: stray audio', { meta: { drops: c.stray.drops() } });
   if (tellMain) void Promise.resolve(bridge().endAll()).catch((): void => undefined);
   for (const media of c.media.values()) media.close();
   // Whatever the legs said, the window's own call lets its microphone go (nothing to do if it already has).
@@ -471,6 +481,7 @@ async function control(run: () => Promise<GroupCallResult<unknown>>): Promise<vo
 function stopWatching(c: Call): void {
   c.off();
   c.drain?.watch.stop();
+  c.stray.stop();
   if (c.staleTimer !== null) clearTimeout(c.staleTimer);
   for (const timer of noticeTimers) clearTimeout(timer);
   noticeTimers.clear();

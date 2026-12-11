@@ -213,6 +213,20 @@ export default tseslint.config(
     rules: { 'clubhouse-annex/ws-handler-safe-send': 'error' },
   },
   {
+    // The Annex client's requests go through its transport module, annex-request.ts (#4406).
+    // A named import of request/get from http(s) is caught by the client's TLS source check.
+    files: ['src/main/services/annex-client*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-properties': ['error',
+        { object: 'https', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'https', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'http', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'http', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+      ],
+    },
+  },
+  {
     files: [
       '**/*.test.ts',
       '**/*.test.tsx',

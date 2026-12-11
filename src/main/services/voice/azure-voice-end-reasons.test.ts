@@ -40,6 +40,7 @@ vi.mock('../preview-eligible', () => ({ isPreviewEligible: () => true }));
 vi.mock('../experimental-settings', () => ({
   getSettings: () => h.flags,
   isExperimentalFlagEnabled: (key: string) => h.flags[key] === true,
+  isGraduatedFeatureOn: (key: string) => h.flags[key] !== false,
 }));
 vi.mock('../settings-store', () => ({
   createSettingsStore: <T>(file: string, defaults: T, migrate?: (raw: Record<string, unknown>) => T) => ({
@@ -391,7 +392,7 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
   it('4. flag-off records "turned_off", flushes final words, and shows the turned_off message', async () => {
     const { call, liveSession, host } = await startWiredAzureCall('azvl_flagoff');
     liveSession.hear('before flag off');
-    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: false };
+    h.flags = { [VOICE_DISPATCHER_FLAG]: false };
     await onVoiceSettingsChanged();
     await flushImmediate();
 

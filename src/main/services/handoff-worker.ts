@@ -58,6 +58,8 @@ interface Attempt { active: boolean; step: AttemptStep }
 export class HandoffWorker {
   private readonly active = new Map<string, Attempt>();
   private readonly cleanups = new Set<Promise<void>>();
+  // Sweeps revisit every terminal record. Warn once per failure class for this worker.
+  private readonly sweepWarnings = new Set<string>();
   private readonly continuations = new Set<Promise<void>>();
   /** When each handoff last got anywhere since it was first given a turn, and the most bytes it has held. */
   private readonly progress = new Map<string, { at: number; bytes: number }>();
@@ -78,7 +80,7 @@ export class HandoffWorker {
     const parent = await this.options.stagingRoot();
     const stat = await fs.promises.lstat(parent);
     if (!stat.isDirectory() || stat.isSymbolicLink() || !path.isAbsolute(parent) || path.relative(parent, await fs.promises.realpath(parent)) !== '') throw new HandoffSnapshotError('invalid_staging');
-    await fs.promises.rm(path.join(parent, id), { recursive: true, force: true });
+    await fs.promises.rm(path.join(parent, id), { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
   }
   private async fail(id: string, attempt: Attempt, error: unknown): Promise<void> {
     const record = this.options.records().find((value) => value.id === id);
@@ -202,7 +204,7 @@ export class HandoffWorker {
         this.progress.delete(record.id);
         const running = this.active.get(record.id); if (running) running.active = false;
         // One folder that can't be removed must not end the sweep: the next sweep tries it again (#5613).
-        await removeHandoffTemporary('staging', () => this.cleanup(record.id));
+        await removeHandoffTemporary('staging', () => this.cleanup(record.id), this.sweepWarnings);
       } else void this.run(record.id);
     }
   }

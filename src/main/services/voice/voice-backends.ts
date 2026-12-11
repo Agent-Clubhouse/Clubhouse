@@ -3,9 +3,10 @@
  * the session service asks here and knows the result only as a VoiceBackend.
  *
  * - GPT-Live is always the primary backend.
- * - Azure Voice Live is registered and selectable ONLY when BOTH
- *   `voiceDispatcher` and `voiceAzureLive` are on. When either is off, Azure
- *   appears nowhere and no Azure setting or choice can be written.
+ * - Azure Voice Live is registered and selectable whenever `voiceDispatcher`
+ *   is on (a saved `voiceAzureLive` is ignored since v1.0). Offered is not
+ *   selected: GPT-Live stays the default. With voice off, Azure appears nowhere
+ *   and no Azure setting or choice can be written.
  * - Like #5222, while `voiceDispatcher` is off, saving a provider/voice choice
  *   is refused and writes nothing.
  */
@@ -14,6 +15,7 @@ import {
   azureVoiceEndpointHost,
   resolveVoice,
   resolveVoicePricingMode,
+  spokenApprovalsFor,
   type VoiceAzureAuthStatus,
   type VoiceAzureConfigUpdate,
   type VoiceBackendInfo,
@@ -29,8 +31,9 @@ import {
   forgetObservedAzureAuthStatus,
   getObservedAzureAuthStatus,
 } from './azure-voice-wiring';
+import { getSettings as getExperimentalSettings } from '../experimental-settings';
 import { readVoiceChoices, savedVoiceFor, saveVoiceChoices, type VoiceChoicesUpdate } from './voice-settings';
-import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled } from './voice-credentials';
+import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled, wasAzureTurnedOffInPreview } from './voice-credentials';
 import {
   buildVoiceDisclosureContext,
   invalidatePendingVoiceDisclosures,
@@ -62,11 +65,19 @@ export function availableVoiceBackends(): readonly VoiceBackend[] {
   return isVoiceAzureEnabled() ? WITH_AZURE : GPT_ONLY;
 }
 
-/** The chosen backend if it is currently available, otherwise the first available one (GPT-Live). */
+/**
+ * The chosen backend if it is currently available, otherwise the first available one (GPT-Live).
+ * SPEND GUARD: an Azure choice saved in preview on a host that then turned the old
+ * Azure switch off doesn't count (GPT-Live is used) until the person picks Azure
+ * again, which records providerChoiceVersion. Neither the old flag nor the saved
+ * provider is rewritten.
+ */
 export function selectedVoiceBackend(): VoiceBackend {
   const available = availableVoiceBackends();
-  const chosen = readVoiceChoices().provider;
-  return available.find((b) => b.info.id === chosen) ?? available[0];
+  const choices = readVoiceChoices();
+  const found = available.find((b) => b.info.id === choices.provider);
+  if (found?.info.id === AZURE_VOICE_LIVE_PROVIDER_ID && !choices.providerChoiceVersion && wasAzureTurnedOffInPreview()) return available[0];
+  return found ?? available[0];
 }
 
 /** The voice a new session with this backend uses: the saved choice if still offered, otherwise its default. */
@@ -99,6 +110,7 @@ export function disclosureContextForBackend(info: VoiceBackendInfo): VoiceDisclo
     standbyPerMin: info.standbyPerMin,
     standbyAfterS: info.standbyAfterS,
     supportsVoiceApprovals: info.supportsVoiceApprovals,
+    spokenApprovals: spokenApprovalsFor(info, getExperimentalSettings()),
     pairedDevicesUnavailable: isAzure,
   }, override);
 }
@@ -188,7 +200,7 @@ export async function saveVoiceSettingsChoice(update: VoiceChoiceUpdate): Promis
 /** Save nonsecret choices/configuration atomically, without reading credentials or checking sign-in. */
 export async function saveVoiceSettingsUpdate(update: VoiceChoicesUpdate): Promise<void> {
   // With Voice off nothing is written: the choice waits until the person turns it on.
-  if (!isVoiceEnabled()) throw new Error('Voice is turned off in Experimental settings.');
+  if (!isVoiceEnabled()) throw new Error('Voice is turned off in Dispatcher settings.');
   const previousProvider = selectedVoiceBackend().info.id;
   const provider = update.provider ?? previousProvider;
   const backend = availableVoiceBackends().find((b) => b.info.id === provider);
@@ -197,7 +209,7 @@ export async function saveVoiceSettingsUpdate(update: VoiceChoicesUpdate): Promi
     throw new Error(`${backend.info.label} has no voice with that name.`);
   }
   const configChanged = update.azureEndpoint !== undefined || update.azureTenantId !== undefined;
-  if (configChanged && !isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off in Experimental settings.');
+  if (configChanged && !isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off on this computer.');
   const previousTenant = readVoiceChoices().azureTenantId;
   const saved = await saveVoiceChoices({
     ...update,
@@ -212,10 +224,10 @@ export async function saveVoiceSettingsUpdate(update: VoiceChoicesUpdate): Promi
 
 /**
  * Save the non-secret Azure Foundry resource endpoint. Refused (writes nothing)
- * unless both voiceDispatcher and voiceAzureLive are enabled.
+ * unless voiceDispatcher is on.
  */
 export async function saveAzureVoiceSettingsConfig(update: VoiceAzureConfigUpdate): Promise<VoiceSettingsState> {
-  if (!isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off in Experimental settings.');
+  if (!isVoiceAzureEnabled()) throw new Error('Azure Voice Live is turned off on this computer.');
   await saveVoiceSettingsUpdate({ azureEndpoint: update.endpoint, azureTenantId: update.tenantId });
   return voiceSettingsState();
 }

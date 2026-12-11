@@ -389,9 +389,9 @@ describe('the window\'s voice call', () => {
     await talk();
     expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder[0]);
     fireEvent.click(screen.getByTestId('voice-call-hang-up'));
-    prepare.mockResolvedValueOnce({ ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' });
+    prepare.mockResolvedValueOnce({ ok: false, code: 'off', message: 'Voice is turned off in Dispatcher settings.' });
     fireEvent.click(screen.getByTestId('voice-call-button'));
-    expect(await screen.findByTestId('voice-call-ended-message')).toHaveTextContent('Voice is turned off in Experimental settings.');
+    expect(await screen.findByTestId('voice-call-ended-message')).toHaveTextContent('Voice is turned off in Dispatcher settings.');
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(startSession).toHaveBeenCalledTimes(1);
   });
@@ -533,14 +533,15 @@ describe('the call pill (#5158)', () => {
     expect(stopSession).not.toHaveBeenCalled();
   });
 
-  it('mounts the compact cosmic indicator (#5173) at 56px, naming the approval waiting', async () => {
+  it('mounts the compact cosmic indicator (#5173) at 56px; the approval waiting is in the pill\'s words, not on the indicator (#5678)', async () => {
     await away();
     const ring = screen.getByTestId('voice-call-pill-ring');
     expect(ring).toHaveClass('w-14', 'h-14');
     const indicator = within(ring).getByTestId('cosmic-indicator');
     expect(indicator).toHaveAttribute('data-state', 'listen');
     // Hidden from assistive tech: the pill owns the call's announcements.
-    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent('Voice call: listening. Something needs you in Clubhouse.');
+    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent(/^Voice call: listening$/);
+    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 waiting');
   });
 
   it('announces through the pill\'s own regions only: the indicator\'s is hidden, a mute or a speak/listen flip changes at most one', async () => {

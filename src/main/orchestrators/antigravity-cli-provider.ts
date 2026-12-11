@@ -29,7 +29,7 @@ import { MODEL_LIST_TTL_MS, BaseProvider } from './base-provider';
 import type { ModelProbeContext } from './model-probes';
 import { homePath } from './shared';
 import { assertExecutionPolicy } from '../../shared/execution-policy';
-import { getShellEnvironment, invalidateShellEnvironmentCache } from '../util/shell';
+import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import { antigravityEffortError, ANTIGRAVITY_PATHS, ANTIGRAVITY_PROVIDER_ID } from '../../shared/providers/antigravity';
 import { probeAgyModels } from './antigravity/models';
@@ -77,7 +77,7 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
   readonly id = ANTIGRAVITY_PROVIDER_ID;
   readonly displayName = 'Antigravity CLI';
   readonly shortName = 'AGY';
-  readonly badge = 'Experimental';
+  readonly badge = 'Beta';
 
   readonly conventions: OrchestratorConventions = {
     configDir: ANTIGRAVITY_PATHS.configDir,
@@ -165,15 +165,16 @@ export class AntigravityCliProvider extends BaseProvider implements HookCapable,
 
   /** Finds the binary and checks that `agy --version` runs. */
   async checkAvailability(envOverride?: Record<string, string>): Promise<{ available: boolean; error?: string; version?: string }> {
+    // A fresh shell environment, read without blocking main and shared with other checks (#5511).
+    const shellEnv = await refreshShellEnvironment();
     let binary: string;
     try {
-      binary = this.findBinary();
+      binary = await this.findBinaryAsync();
     } catch (err: unknown) {
       return { available: false, error: err instanceof Error ? err.message : `Could not find ${this.displayName}` };
     }
-    invalidateShellEnvironmentCache();
     try {
-      const env = { ...getShellEnvironment(), ...envOverride };
+      const env = { ...shellEnv, ...envOverride };
       const launch = resolveProcessLaunch(binary, ['--version'], env);
       const stdout = await runForOutput(launch.binary, launch.args, { env, windowsVerbatimArguments: launch.windowsVerbatimArguments });
       const version = parseAgyVersion(stdout);

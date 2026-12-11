@@ -152,7 +152,7 @@ describe('LoggingSettingsView', () => {
       expect(claimsAnonymized(sectionText('Diagnostic log'))).toBe(false);
       expect(claimsAnonymized(sectionText('Namespaces'))).toBe(false);
       expect(claimsAnonymized(screen.getByText(/never sends the log folder/).textContent)).toBe(false);
-      expect(claimsAnonymized(screen.getByText(/Write the diagnostic log and local telemetry/).textContent)).toBe(false);
+      expect(claimsAnonymized(screen.getByText(/Off writes nothing, so telemetry export has nothing to send/).textContent)).toBe(false);
       expect(screen.getAllByText(/anonymized the same way as export/)).toHaveLength(1);
     });
 

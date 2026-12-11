@@ -39,6 +39,7 @@ import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { isAgentRunning } from '../agent-system';
 import { isHookWaiting, onAppEvent, publishAppEvent } from '../app-event-bus';
 import { getAgentRuntime } from '../agent-runtime';
+import { lastSleepReason } from '../agent-runtime/last-sleep-reason';
 import { listPendingForAgent } from '../annex-permission-queue';
 import { knownAgent, knownAgents } from '../app-event-sources';
 import { bindingManager } from '../clubhouse-mcp/binding-manager';
@@ -131,6 +132,7 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
   // The Dispatcher counts as an agent here, so its subscriptions can message it (#3042).
   agentExists: (id) => !!knownAgent(id) || isDispatcherAgentId(id),
   isRunning: (id) => isAgentRunning(id),
+  sleepReason: (id) => isAgentRunning(id) ? undefined : lastSleepReason(id),
   isWaiting: (id) => {
     const runtime = getAgentRuntime(id);
     // A question routed to a parent agent leaves the turn running: it isn't waiting on you.
@@ -146,6 +148,7 @@ const facts: EngineFacts & { parentOf(id: string): string | undefined; agentWork
     const a = knownAgent(id);
     return a ? projectIdForPath(a.projectPath) : undefined;
   },
+  agentsInProject: (projectId) => [...knownAgents().keys()].filter((id) => facts.agentProjectId(id) === projectId),
   projectName: (id) => {
     const p = projectById(id);
     return p ? projectLabel(p) : undefined;

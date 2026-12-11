@@ -8,11 +8,9 @@
  * - POST /api/v1/dispatcher/setup/status
  * - POST /api/v1/dispatcher/setup/complete
  * - POST /api/v1/dispatcher/setup/try-personality
- * - GET /api/v1/dispatcher/lead
- * - POST /api/v1/dispatcher/lead
- * - POST /api/v1/dispatcher/lead/take-back
- * - POST /api/v1/dispatcher/lead/follow-again
- * - POST /api/v1/dispatcher/lead/outbox
+ * - GET /api/v1/dispatcher/lead, and its POSTs (lead, take-back, follow-again,
+ *   outbox): Lead is retired (#5646). They stay for older readers and answer
+ *   as a computer with no lead (annex-dispatcher-parity.ts).
  */
 import type { AgentCardFields, AgentCardView } from './dispatcher-agent-card';
 import { isDispatcherBehavior, type DispatcherBehavior, type DispatcherBehaviorAuto, type DispatcherBehaviorState } from './dispatcher-behavior';
@@ -33,7 +31,6 @@ export const DISPATCHER_PARITY_LIMITS = {
   maxSetupBodyBytes: ICON_DATA_URL_MAX_LENGTH + 32 * 1024,
   maxListItems: 500,
   maxListPayloadBytes: 448 * 1024,
-  maxLeadHeldBytes: 400 * 1024,
   maxResponseBytes: 512 * 1024,
 } as const;
 
@@ -42,10 +39,6 @@ export const REMOTE_DISPATCHER_TEACHING_PATH = '/api/v1/dispatcher/teaching';
 export const REMOTE_DISPATCHER_SETUP_STATUS_PATH = '/api/v1/dispatcher/setup/status';
 export const REMOTE_DISPATCHER_SETUP_COMPLETE_PATH = '/api/v1/dispatcher/setup/complete';
 export const REMOTE_DISPATCHER_TRY_PERSONALITY_PATH = '/api/v1/dispatcher/setup/try-personality';
-export const REMOTE_DISPATCHER_LEAD_PATH = '/api/v1/dispatcher/lead';
-export const REMOTE_DISPATCHER_LEAD_TAKE_BACK_PATH = '/api/v1/dispatcher/lead/take-back';
-export const REMOTE_DISPATCHER_LEAD_FOLLOW_AGAIN_PATH = '/api/v1/dispatcher/lead/follow-again';
-export const REMOTE_DISPATCHER_LEAD_OUTBOX_PATH = '/api/v1/dispatcher/lead/outbox';
 
 const SAFE_DISPATCHER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
@@ -257,10 +250,6 @@ export interface RemoteDispatcherLeadResponse {
   truncated?: boolean;
 }
 
-export interface RemoteDispatcherQueueLeadResponse {
-  id: string;
-}
-
 export function isRemoteDispatcherTryPersonalityResponse(value: unknown): value is RemoteDispatcherTryPersonalityResponse {
   if (!isPlainRecord(value) || !isPlainRecord(value.result)) return false;
   if (value.result.ok === true) return typeof value.result.text === 'string';
@@ -318,8 +307,4 @@ export function isRemoteDispatcherLeadResponse(value: unknown): value is RemoteD
   if (!isLeadOutboxState(l.outbox)) return false;
   if (!isPlainRecord(l.localNews) || typeof l.localNews.count !== 'number' || typeof l.localNews.needsUser !== 'boolean') return false;
   return true;
-}
-
-export function isRemoteDispatcherQueueLeadResponse(value: unknown): value is RemoteDispatcherQueueLeadResponse {
-  return isPlainRecord(value) && typeof value.id === 'string' && value.id.length > 0;
 }

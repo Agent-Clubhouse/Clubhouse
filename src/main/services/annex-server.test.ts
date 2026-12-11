@@ -6576,7 +6576,7 @@ describe('annex-server', () => {
       const ws = Object.assign(new EventEmitter(), {
         readyState: 1, sent: [] as any[], bufferedAmount: 0,
         send(data: string, cb?: () => void) { this.sent.push(JSON.parse(data)); if (cb) queueMicrotask(cb); },
-        ping: vi.fn(), terminate: vi.fn(),
+        ping: vi.fn(), terminate: vi.fn(), pause: vi.fn(), resume: vi.fn(),
         close: vi.fn(function (this: { readyState: number }) { this.readyState = 3; }),
       });
       annexControl._attachForTesting(ws as never, machine, pin, 'out');
@@ -9469,6 +9469,23 @@ describe('annex-server', () => {
           expect(ptyManagerModule.killShell).toHaveBeenCalledWith('revoke-shell');
           expect(annexServer._testing.shellOwners.has('revoke-shell')).toBe(false);
         }, 15_000);
+
+        it('paces a large paste over the subscription: intact and in order, pausing and resuming only this connection (#3681)', async () => {
+          const sub = await ready();
+          sub.client({ type: 'pty:spawn-shell', payload: { sessionId: 'paste-shell', projectId: 'p' } });
+          await vi.waitFor(() => expect(sub.frames().some(f => f.type === 'pty:spawn-shell:ack')).toBe(true));
+          vi.mocked(ptyManagerModule.write).mockClear();
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+          try {
+            const frames = Array.from({ length: 64 }, (_, n) => `<${n}>`.padEnd(64 * 1024, 'p'));
+            for (const data of frames) sub.client({ type: 'pty:input', payload: { agentId: 'paste-shell', data } });
+            expect(sub.ws.pause).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(sub.ws.resume).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(ptyManagerModule.write).mock.calls.map(c => c[1]).join('')).toBe(frames.join(''));
+            expect(sub.ws.close).not.toHaveBeenCalled();
+          } finally { vi.useRealTimers(); }
+        }, 15_000); // pairs, then waits for the reverse subscription's snapshot and a shell spawn before the paced writes
 
         it('a client frame whose handler throws is answered and never escapes the subscription (#4409)', async () => {
           const sub = await ready();

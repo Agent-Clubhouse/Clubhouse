@@ -55,8 +55,16 @@ import { GroupLegRefused, screensRemotely } from './group-remote-leg';
 import { VOICE_BROKER_GROUP_DELEGATION_WAIT_MS } from '../../../../shared/voice-broker';
 import { GroupTranscript } from './group-transcript';
 import { groupEchoVerdict } from './group-echo';
+import { isHangUp } from '../voice-end-call';
 
 const NS = 'voice:group';
+
+/**
+ * #5654: after the person's own goodbye, the longest the call waits for the
+ * closing reply to play before every leg ends. Counted from their last words,
+ * so a reply that starts late still gets heard.
+ */
+export const GROUP_GOODBYE_CAP_MS = 6_000;
 
 /** What a refused or failed Add says; the code says why. */
 const ADD_REFUSED_TEXT = 'That Dispatcher could not join the call.';
@@ -163,6 +171,8 @@ export interface GroupCallDeps {
   refresh?: (hostId: string) => Promise<void>;
   /** Override the quiet end (VOICE_STANDBY_END_MINUTES) (tests). */
   quietEndMs?: number;
+  /** #5654: how long after the person's goodbye the call waits for a closing reply. Tests only; GROUP_GOODBYE_CAP_MS otherwise. */
+  goodbyeCapMs?: number;
   /**
    * This computer's Dispatcher is on and running. When it is not, a call
    * with this computer's leg in it ends (the leg has no Dispatcher behind it,
@@ -250,6 +260,10 @@ interface Leg {
   replyOpen: boolean;
   /** Phase 3: that reply was relayed already, or will not be (the person spoke over it). */
   replyRelayed?: boolean;
+  /** Phase 3: that reply's words as heard, unredacted, while a relay is on: at most RELAY_RAW_MAX, emptied once used. */
+  relayRaw?: string;
+  /** Phase 3: relayRaw lost its start (the reply ran past RELAY_RAW_MAX). */
+  relayRawCut?: boolean;
 }
 
 /** Per leg: its id and media answer, or failed when that leg could not connect. */
@@ -262,6 +276,19 @@ const defaultId = (): string => `g${Date.now().toString(36)}${(++idCounter).toSt
 
 /** Most of the person's current words, and of a reply, kept for choosing who answers. */
 const PERSON_TEXT_MAX = 2_000;
+/**
+ * Phase 3: most of a reply kept for its relay. The whole of it is redacted
+ * before the last GROUP_CALL_RELAY_MAX_CHARS are taken, so the relay's cut
+ * can't split a secret its redaction knows by a prefix ("Bearer …",
+ * "password: …", a PEM header).
+ */
+const RELAY_RAW_MAX = 16_000;
+/**
+ * Phase 3: a reply longer than RELAY_RAW_MAX lost its start, perhaps inside
+ * a secret whose prefix is gone. Nothing within this many characters of that
+ * cut is relayed (more than a PEM-encoded 8192-bit private key's body).
+ */
+const RELAY_CUT_GUARD = 8_000;
 /** Shorter words don't count toward a topic. */
 const TOPIC_WORD_MIN = 4;
 
@@ -414,6 +441,15 @@ export class GroupCallCoordinator {
   private echoUtterance: { utterance?: string } | null = null;
   private settlingSpeech = false;
   private quietTimer: unknown;
+  /**
+   * #5654: the person's current words are a clear goodbye (isHangUp, the 1:1
+   * rule): the call ends once a reply has played, or at GROUP_GOODBYE_CAP_MS.
+   * Only the person's own words (the scribe's, past the echo check) arm it;
+   * a Dispatcher's words or a relayed reply never do. Their next words that
+   * aren't a goodbye, or Interrupt, clear it; a speech start with no words
+   * keeps it.
+   */
+  private goodbyeTimer: unknown;
   /** When the person was last heard (scribe), for settling who may delegate. */
   private personAt = 0;
   private answerWaitTimer: unknown;
@@ -922,17 +958,33 @@ export class GroupCallCoordinator {
     if (this.state !== 'active') return;
     this.transcript.closeVoice(legId);
     const drainedLeg = this.legs.find((l) => l.id === legId);
+    // #5654: a reply heard since the person's goodbye has played: that was the closing reply, so the call ends.
+    // First, before any relay: nothing is relayed after a goodbye.
+    if (drainedLeg?.replyOpen && this.goodbyeTimer !== undefined) {
+      this.log(NS, 'info', 'group call: ended by the person\'s goodbye', { meta: { after: 'reply' } });
+      void this.endAll('stopped');
+      return;
+    }
+    let relayedTo: string | null = null;
     if (drainedLeg) {
       drainedLeg.replyOpen = false;
-      this.relayTurn(drainedLeg);
+      relayedTo = this.relayTurn(drainedLeg);
     }
     this.apply(this.floor.drained(legId));
+    // Phase 3: the one told that reply may answer it, as a floor turn of its own (the budget bounds these).
+    if (relayedTo !== null) {
+      this.apply(this.floor.relayTo(relayedTo));
+      // If it says nothing, replies waiting in line go after the usual wait.
+      this.armAnswerWait();
+    }
     this.emit();
   }
 
-  /** The person interrupts whoever is speaking. Replies in line stay there. */
+  /** The person interrupts whoever is speaking. Replies in line stay there. A goodbye waiting to end the call no longer does (#5654). */
   interrupt(): void {
     if (this.state !== 'active') return;
+    // The person took the floor back: the call goes on.
+    this.clearGoodbye();
     this.apply(this.floor.interrupt());
     this.emit();
   }
@@ -1000,6 +1052,7 @@ export class GroupCallCoordinator {
     if (this.capTimer !== undefined) (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
     this.clearKeepalive();
     this.clearQuiet();
+    this.clearGoodbye();
     this.clearAnswerWait();
     this.clearHandOff();
     this.pendingSpeech = null;
@@ -1008,7 +1061,7 @@ export class GroupCallCoordinator {
     this.relayHosts = null;
     // N3: nothing of this call's decisions outlives it.
     this.endYes();
-    for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); }
+    for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); leg.relayRaw = ''; }
     // Transient by default: the call's words go with the call, at once, not after teardown.
     this.transcript.clear();
     // The slot is held until the legs have stopped and every open still in flight has settled
@@ -1091,6 +1144,7 @@ export class GroupCallCoordinator {
       ...(this.state === 'active' && this.relayOn() && { relay: true as const }),
       ...(this.state === 'active' && (this.floor.pinned ?? this.keptPaused) !== null && { pinnedId: (this.floor.pinned ?? this.keptPaused) as string }),
       audibleId: this.state === 'active' ? this.floor.audible : null,
+      ...(this.state === 'active' && this.floor.plannedNext !== null && { nextId: this.floor.plannedNext as string }),
       transcript: this.transcript.view(),
       notices: this.notices.map((n) => ({ ...n })),
       remainingS: this.state !== 'active' ? 0 : this.capS === null ? GROUP_CALL_NO_CAP_S : Math.max(0, Math.ceil(this.capS - elapsed)),
@@ -1210,28 +1264,36 @@ export class GroupCallCoordinator {
     return indexOfWords(words(yes.since), words(said)) < 0;
   }
 
-  /** Nothing of the last yes binds any more: the call ended or a new one began. */
   /**
    * Phase 3: a reply the person heard to its end goes, as text, to the other
    * participant, when the person confirmed they hear each other and only
-   * those two are on the call. Redacted and cut here; the receiving host
-   * redacts and fences it again. At most GROUP_CALL_RELAY_BUDGET replies,
+   * those two are on the call. The whole reply kept (RELAY_RAW_MAX) is
+   * redacted here, then its last GROUP_CALL_RELAY_MAX_CHARS go; the
+   * receiving host redacts and fences it again. At most GROUP_CALL_RELAY_BUDGET replies,
    * both directions together, between the person's words: the count is taken
    * before the send, so concurrent replies can't both get the last one.
-   * Never logged with its words.
+   * Never logged with its words. Returns the leg it was sent to, or null.
    */
-  private relayTurn(leg: Leg): void {
-    if (leg.replyRelayed !== false) return;
+  private relayTurn(leg: Leg): string | null {
+    const raw = leg.relayRaw ?? '';
+    const rawCut = leg.relayRawCut === true;
+    // Its unredacted words are not held past this point, relayed or not.
+    leg.relayRaw = '';
+    leg.relayRawCut = false;
+    if (leg.replyRelayed !== false) return null;
     leg.replyRelayed = true;
-    if (!this.relayOn() || this.relayed >= GROUP_CALL_RELAY_BUDGET) return;
+    if (!this.relayOn() || this.relayed >= GROUP_CALL_RELAY_BUDGET) return null;
     const callId = this.callId;
     const target = this.legs.find((l) => l !== leg && l.phase === 'live' && !this.floor.isMuted(l.id));
     const gated = target?.gated;
     const redact = this.deps.redact ?? ((text: string): string => text);
-    // A reply longer than what is kept starts mid-word: that fragment (perhaps of a secret the redaction would not know) is dropped.
-    const kept = leg.reply.length >= PERSON_TEXT_MAX ? leg.reply.replace(/^\S*\s*/, '') : leg.reply;
-    const text = redact(kept).trim().slice(0, GROUP_CALL_RELAY_MAX_CHARS);
-    if (!target || !gated || callId === null || text === '') return;
+    // Redact first, then cut: a cut can no longer part a secret from the prefix its redaction knows it by.
+    const redacted = redact(raw);
+    const start = Math.max(rawCut ? RELAY_CUT_GUARD : 0, redacted.length - GROUP_CALL_RELAY_MAX_CHARS);
+    // Starting mid-text, the first (partial) word goes: it reads as noise. Already redacted, so this is for sense, not safety.
+    const tail = redacted.slice(start);
+    const text = (start > 0 ? tail.replace(/^\S*\s*/, '') : tail).trim();
+    if (!target || !gated || callId === null || text === '') return null;
     this.relayed += 1;
     this.relayedAt.set(target.id, this.personSeq);
     const from = leg.candidate.label.slice(0, GROUP_CALL_RELAY_FROM_MAX_CHARS);
@@ -1242,8 +1304,18 @@ export class GroupCallCoordinator {
         this.log(NS, 'warn', 'group call: relaying a reply failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
       },
     );
+    return target.id;
   }
 
+  /** Phase 3: a heard reply's words, kept for its relay, bounded to the last RELAY_RAW_MAX. */
+  private keepForRelay(leg: Leg, delta: string): void {
+    const raw = (leg.relayRaw ?? '') + delta;
+    if (raw.length <= RELAY_RAW_MAX) { leg.relayRaw = raw; return; }
+    leg.relayRaw = raw.slice(-RELAY_RAW_MAX);
+    leg.relayRawCut = true;
+  }
+
+  /** Nothing of the last yes binds any more: the call ended or a new one began. */
   private endYes(): void {
     this.toldYes = null;
     this.relayed = 0;
@@ -1457,8 +1529,11 @@ export class GroupCallCoordinator {
             leg.gated?.cancelSpeech?.();
             return;
           }
-          if (!leg.replyOpen) { leg.reply = ''; leg.replyOpen = true; leg.replyRelayed = false; }
+          // A reply that opens with no relay on is kept, if the relay turns on mid-way, only from then: a cut start.
+          if (!leg.replyOpen) { leg.reply = ''; leg.replyOpen = true; leg.replyRelayed = false; leg.relayRaw = ''; leg.relayRawCut = this.relayHosts === null; }
           leg.reply = (leg.reply + event.delta).slice(-PERSON_TEXT_MAX);
+          if (this.relayHosts !== null) this.keepForRelay(leg, event.delta);
+          else { leg.relayRaw = ''; leg.relayRawCut = true; }
           this.transcript.voiceWords(leg.id, leg.candidate.label, event.delta);
           this.armWatchdog(leg.id);
         }
@@ -1475,7 +1550,7 @@ export class GroupCallCoordinator {
     this.apply(this.floor.personSpoke());
     for (const l of this.legs) {
       // Phase 3: a reply the person spoke over is not relayed (they took the floor; the other hears them instead).
-      if (l.replyOpen) l.replyRelayed = true;
+      if (l.replyOpen) { l.replyRelayed = true; l.relayRaw = ''; l.relayRawCut = false; }
       l.replyOpen = false;
     }
     this.transcript.personStarted(leg.id, utterance);
@@ -1495,6 +1570,8 @@ export class GroupCallCoordinator {
     }
     this.personText = (this.personText + delta).slice(-PERSON_TEXT_MAX);
     this.personAt = this.now();
+    if (isHangUp(this.personText)) this.armGoodbye();
+    else if (this.personText.trim() !== '') this.clearGoodbye();
     // What the person says after a yes: words wholly within it can be a new request.
     if (this.toldYes) this.toldYes.since = (this.toldYes.since + delta).slice(-PERSON_TEXT_MAX);
     this.armAnswerWait();
@@ -1591,9 +1668,17 @@ export class GroupCallCoordinator {
     leg.grace = undefined;
   }
 
-  private notice(kind: GroupCallNotice['kind'], leg: Leg): void {
+  private notice(kind: 'joined' | 'left', leg: Leg): void {
     if (this.state !== 'active') return;
     this.notices.push({ id: `n${++this.noticeCount}`, kind, participantId: leg.id, label: leg.candidate.label, at: this.now() });
+    if (this.notices.length > GROUP_CALL_NOTICES_MAX) this.notices.splice(0, this.notices.length - GROUP_CALL_NOTICES_MAX);
+  }
+
+  /** #5640: the floor passed from one participant to another through a planned hand-off. */
+  private handOffNotice(from: string, to: string): void {
+    const leg = this.legs.find((l) => l.id === to);
+    if (this.state !== 'active' || !leg) return;
+    this.notices.push({ id: `n${++this.noticeCount}`, kind: 'handoff', participantId: to, label: leg.candidate.label, at: this.now(), from, to });
     if (this.notices.length > GROUP_CALL_NOTICES_MAX) this.notices.splice(0, this.notices.length - GROUP_CALL_NOTICES_MAX);
   }
 
@@ -1620,6 +1705,24 @@ export class GroupCallCoordinator {
       this.log(NS, 'info', 'group call ended after a quiet period');
       void this.endAll('idle');
     }, this.deps.quietEndMs ?? VOICE_STANDBY_END_MINUTES * 60_000);
+  }
+
+  /** #5654: (re)start the wait for the closing reply, from the person's latest words. */
+  private armGoodbye(): void {
+    if (this.state !== 'active') return;
+    this.clearGoodbye();
+    this.goodbyeTimer = (this.deps.setTimer ?? setTimeout)(() => {
+      this.goodbyeTimer = undefined;
+      if (this.state !== 'active') return;
+      this.log(NS, 'info', 'group call: ended by the person\'s goodbye', { meta: { after: 'cap' } });
+      void this.endAll('stopped');
+    }, this.deps.goodbyeCapMs ?? GROUP_GOODBYE_CAP_MS);
+  }
+
+  private clearGoodbye(): void {
+    if (this.goodbyeTimer === undefined) return;
+    (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(this.goodbyeTimer);
+    this.goodbyeTimer = undefined;
   }
 
   private clearQuiet(): void {
@@ -1654,6 +1757,9 @@ export class GroupCallCoordinator {
     // A leg that was live (or paused) and is ended now has left the call. One that left already isn't told again.
     if (phase === 'ended' && leg.wasLive && (before === 'live' || before === 'paused' || before === 'connecting')) this.notice('left', leg);
     leg.phase = phase;
+    // Its reply's unredacted words are not held past its session.
+    leg.relayRaw = '';
+    leg.relayRawCut = false;
     if (phase === 'paused' && this.state === 'active') {
       leg.grace = (this.deps.setTimer ?? setTimeout)(() => { void this.leaveAfterGrace(leg); }, this.deps.leaveGraceMs ?? GROUP_CALL_LEAVE_GRACE_MS);
     }
@@ -1714,6 +1820,9 @@ export class GroupCallCoordinator {
    * leave, the speaker picked back) and when the call ends.
    */
   private syncHandOff(): void {
+    // A hand-off that just completed is said once (#5640).
+    const done = this.floor.takeHandOff();
+    if (done) this.handOffNotice(done.from, done.to);
     const deadline = this.state === 'active' ? this.floor.handOffDeadline : null;
     if (deadline === null) { this.clearHandOff(); return; }
     if (this.handOffTimer !== undefined) return;

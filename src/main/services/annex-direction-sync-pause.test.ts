@@ -1,6 +1,6 @@
 /**
  * Connection directions while Annex Network membership (`networkEnabled`) is
- * off here: the exchange still runs for the controller and lead, carries no
+ * off here: the exchange still runs for the controller, carries no
  * directions either way, applies none, and doesn't hold back queued calls.
  * Synthetic peers only; the mode is a test flag, never a saved setting.
  */
@@ -42,14 +42,14 @@ let connectedListener: ((machine: string) => void) | null = null;
 let respond: (urlPath: string, body: Record<string, unknown>) => { status: number; body: unknown };
 let describeHook: (id: string) => void = () => {};
 const ran: Array<{ tool: string; targetId: string }> = [];
-/** What federation learned from the other computer: the controller and the lead. */
-const learned: Array<{ kind: 'controller' | 'lead'; machine: string; raw: unknown }> = [];
+/** What federation learned from the other computer: its controller. An older build's `extra` (its lead) is never learned (#5646). */
+const learned: Array<{ kind: 'controller'; machine: string; raw: unknown }> = [];
 const federation = {
   local: () => ({ controller: 'self-controller' }),
   learn: async (machine: string, raw: unknown) => { learned.push({ kind: 'controller', machine, raw }); },
-  extra: { local: () => ({ lead: 'self-lead' }), learn: async (machine: string, raw: unknown) => { learned.push({ kind: 'lead', machine, raw }); } },
 };
 const THEIR_CONTROLLER = { controller: 'their-controller' };
+/** An older build still sends its lead record as `extra`; it is ignored. */
 const THEIR_LEAD = { lead: 'their-lead' };
 
 const transport: AgentCallTransport = {
@@ -134,20 +134,21 @@ describe('membership off', () => {
     expect(getConnectionDirection(here, there)).toEqual(before);
   });
 
-  it('still publishes and learns the controller and lead on its own exchange', async () => {
+  it('still publishes and learns the controller on its own exchange, and sends no lead', async () => {
     respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()], { federated: true }) : delivered(body));
     expect(await syncDirectionsOutcome(OTHER)).toBe('paused');
     const request = posts.find((p) => p.path === CONNECTIONS)!;
-    expect(request.body).toMatchObject({ directions: [], controller: { controller: 'self-controller' }, extra: { lead: 'self-lead' }, epoch: expect.objectContaining({ sender: 'self-epoch' }) });
-    expect(learned).toEqual([{ kind: 'controller', machine: OTHER, raw: THEIR_CONTROLLER }, { kind: 'lead', machine: OTHER, raw: THEIR_LEAD }]);
+    expect(request.body).toMatchObject({ directions: [], controller: { controller: 'self-controller' }, epoch: expect.objectContaining({ sender: 'self-epoch' }) });
+    expect(request.body).not.toHaveProperty('extra');
+    expect(learned).toEqual([{ kind: 'controller', machine: OTHER, raw: THEIR_CONTROLLER }]);
     expect(getConnectionDirection(there, { agentId: 'receiver' })).toBeUndefined();
   });
 
-  it('still learns the controller and lead from a request it receives', async () => {
+  it('still learns the controller from a request it receives, ignoring an older build\'s lead', async () => {
     const publication = captureControllerPublication(OTHER);
     const result = await receiveDirections(OTHER, { v: AGENT_CALL_VERSION, directions: [theirDirection()], controller: THEIR_CONTROLLER, extra: THEIR_LEAD, epoch: { sender: 'peer-epoch', receiver: 'self-epoch' } }, Date.now(), publication);
     expect(result).toEqual({ applied: 0, directionsPaused: true });
-    expect(learned).toEqual([{ kind: 'controller', machine: OTHER, raw: THEIR_CONTROLLER }, { kind: 'lead', machine: OTHER, raw: THEIR_LEAD }]);
+    expect(learned).toEqual([{ kind: 'controller', machine: OTHER, raw: THEIR_CONTROLLER }]);
     expect(getConnectionDirection(there, { agentId: 'receiver' })).toBeUndefined();
   });
 
@@ -324,10 +325,10 @@ describe('membership turned off while a received direction waits for the store',
     return running;
   }
 
-  it('a write asked for while on is not made once off; the controller and lead are still learned', async () => {
+  it('a write asked for while on is not made once off; the controller is still learned', async () => {
     const result = await whileQueued(() => receiveDirections(OTHER, request(), Date.now(), captureControllerPublication(OTHER)), () => { state.membership = false; });
     expect(result).toEqual({ applied: 0, directionsPaused: true });
-    expect(learned).toEqual([{ kind: 'controller', machine: OTHER, raw: THEIR_CONTROLLER }, { kind: 'lead', machine: OTHER, raw: THEIR_LEAD }]);
+    expect(learned).toEqual([{ kind: 'controller', machine: OTHER, raw: THEIR_CONTROLLER }]);
     expect(getConnectionDirection(there, receiver)).toBeUndefined();
     // Nothing of it was saved: read back from disk, only the write that held the lock is there.
     resetAllSettingsStoresForTests();
@@ -339,7 +340,7 @@ describe('membership turned off while a received direction waits for the store',
     respond = (urlPath, body) => (urlPath === CONNECTIONS ? answer([theirDirection()], { federated: true }) : delivered(body));
     const outcome = await whileQueued(() => syncDirectionsOutcome(OTHER), () => { state.membership = false; });
     expect(outcome).toBe('paused');
-    expect(learned.map((l) => l.kind)).toEqual(['controller', 'lead']);
+    expect(learned.map((l) => l.kind)).toEqual(['controller']);
     expect(getConnectionDirection(there, receiver)).toBeUndefined();
   });
 

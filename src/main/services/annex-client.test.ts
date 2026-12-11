@@ -1129,42 +1129,6 @@ describe('annex-client', () => {
       expect(Object.fromEntries(new URL(input.path, 'https://fixture').searchParams)).toEqual({ callerId: 'reader', sender: 'source', receiver: 'recipient', operationId: 'original-operation', requestId: 'original-request' });
       expect(annexControl.request).toHaveBeenCalledOnce(); expect(https.request).not.toHaveBeenCalled();
     });
-    it.each(['chat.send', 'agent.start'])('lead outbox posts %s once to its saved epoch without refreshing on refusal', async type => {
-      const refusal = { version: 1, epoch: 'new-epoch', commandId: 'waiting-id', status: 'rejected', error: { code: 'epoch_mismatch' } };
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify(refusal)) });
-      expect(await annexClient.sendLeadOutboxCommand(fingerprint, { type, agentId: 'lead' }, 'waiting-id', 'original-epoch')).toEqual(refusal);
-      expect(annexControl.request).toHaveBeenCalledOnce();
-      const [host, request] = vi.mocked(annexControl.request).mock.calls[0];
-      expect(host).toBe(fingerprint);
-      expect(request).toMatchObject({ method: 'POST', path: '/api/v1/mobile/commands?receiptVersion=1' });
-      expect(JSON.parse(String(request.body))).toEqual({ type, agentId: 'lead', version: 1, epoch: 'original-epoch', commandId: 'waiting-id' });
-    });
-
-    it('lead outbox never replays a POST when its reply is lost', async () => {
-      vi.mocked(annexControl.request).mockRejectedValueOnce(new Error('lost reply'));
-      await expect(annexClient.sendLeadOutboxCommand(fingerprint, { type: 'chat.send', agentId: 'lead' }, 'waiting-id', 'original-epoch')).rejects.toThrow('lost reply');
-      expect(annexControl.request).toHaveBeenCalledOnce();
-    });
-
-    it.each([
-      [200, { version: 1, epoch: 'original-epoch', commandId: 'waiting-id', status: 'completed' }, 'completed'],
-      [202, { version: 1, epoch: 'original-epoch', commandId: 'waiting-id', status: 'pending' }, 'pending'],
-      [200, { version: 1, epoch: 'original-epoch', commandId: 'waiting-id', status: 'failed' }, 'failed'],
-      [409, { version: 1, epoch: 'new-epoch', commandId: 'waiting-id', status: 'rejected', error: { code: 'epoch_mismatch' } }, null],
-      [404, { error: 'receipt_unknown' }, null],
-      [200, { version: 1, epoch: 'original-epoch', commandId: 'different-id', status: 'completed' }, null],
-      [200, { version: 1, epoch: 'new-epoch', commandId: 'waiting-id', status: 'completed' }, null],
-      [200, { version: 2, epoch: 'original-epoch', commandId: 'waiting-id', status: 'completed' }, null],
-    ])('lead receipt lookup stays GET-only for HTTP %s and %j', async (status, receipt, expected) => {
-      vi.mocked(annexControl.request).mockResolvedValueOnce({ status: status as number, headers: {}, body: Buffer.from(JSON.stringify(receipt)) });
-      const result = await annexClient.readLeadOutboxReceipt(fingerprint, 'original-epoch', 'waiting-id');
-      if (expected === null) expect(result).toBeNull();
-      else expect(result?.status).toBe(expected);
-      expect(annexControl.request).toHaveBeenCalledOnce();
-      expect(vi.mocked(annexControl.request).mock.calls[0][1]).toMatchObject({ method: 'GET', path: '/api/v1/mobile/command-receipt?epoch=original-epoch&commandId=waiting-id' });
-      expect(vi.mocked(annexControl.request).mock.calls[0][1].body).toBeUndefined();
-    });
-
     it('PHONE11 v2 uses the reviewed epoch and original id for exactly one POST even on epoch mismatch', async () => {
       const refusal = { version: 1, epoch: 'replacement', commandId: 'original-id', status: 'rejected', error: { code: 'epoch_mismatch' } };
       vi.mocked(annexControl.request).mockResolvedValueOnce({ status: 409, headers: {}, body: Buffer.from(JSON.stringify(refusal)) });
@@ -4941,7 +4905,7 @@ describe('annex-client', () => {
       let timeoutCb: (() => void) | null = null;
       let errorCb: ((err: Error) => void) | null = null;
 
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, _cb: any) => {
+      vi.mocked(https.request).mockImplementation((_url: any, _opts: any, _cb: any) => {
         const req = {
           on: vi.fn().mockImplementation((event: string, cb: any) => {
             if (event === 'timeout') timeoutCb = cb;
@@ -4949,6 +4913,8 @@ describe('annex-client', () => {
             return req;
           }),
           destroy: vi.fn(),
+          write: vi.fn(),
+          end: vi.fn(),
         };
         return req as any;
       });
@@ -4972,7 +4938,7 @@ describe('annex-client', () => {
       let errorCb: ((err: Error) => void) | null = null;
       let timeoutCb: (() => void) | null = null;
 
-      vi.mocked(https.get).mockImplementation((_url: any, _opts: any, _cb: any) => {
+      vi.mocked(https.request).mockImplementation((_url: any, _opts: any, _cb: any) => {
         const req = {
           on: vi.fn().mockImplementation((event: string, cb: any) => {
             if (event === 'error') errorCb = cb;
@@ -4980,6 +4946,8 @@ describe('annex-client', () => {
             return req;
           }),
           destroy: vi.fn(),
+          write: vi.fn(),
+          end: vi.fn(),
         };
         return req as any;
       });
@@ -5825,6 +5793,23 @@ describe('annex-client', () => {
       expect(annexClient.getSatellite(FP)).toMatchObject({ needsPairing: true, lastError: expect.stringMatching(/no longer paired/) });
     });
 
+    it('notes a 401 refusal on a direct buffer read through the shared request (#4406)', async () => {
+      await discover();
+      sockets[0].handlers.open();
+      vi.mocked(https.request).mockImplementationOnce(((_url: string, _options: unknown, cb: any) => {
+        const req = Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn(), write: vi.fn(), end: () => {
+          const res = Object.assign(new EventEmitter(), { statusCode: 401, headers: {} });
+          cb(res);
+          res.emit('data', Buffer.from(JSON.stringify({ error: 'needs_pairing', message: 'x' })));
+          res.emit('end');
+        } });
+        return req;
+      }) as any);
+      await annexClient.requestPtyBufferSnapshot(FP, 'agent-401');
+      expect(https.get).not.toHaveBeenCalled();
+      expect(annexClient.getSatellite(FP)).toMatchObject({ needsPairing: true });
+    });
+
     it('never moves a connected satellite to an address discovery announces', async () => {
       await discover('192.168.1.50');
       sockets[0].handlers.open();
@@ -5856,17 +5841,33 @@ describe('annex-client', () => {
         expect(text).not.toMatch(/rejectUnauthorized:\s*false/);
         expect(text).not.toMatch(/createTlsClientOptions/);
       }
+      // Requests start only in the transport module (#4406; the lint rule bans http(s).get/request here):
+      // no annex-client*.ts file imports http or https except for types.
+      for (const name of fs.readdirSync(__dirname).filter((f) => /^annex-client.*\.ts$/.test(f) && !/\.test\.ts$/.test(f))) {
+        expect(fs.readFileSync(path.join(__dirname, name), 'utf8'), name).not.toMatch(/^import (?!type )[^;]*from ['"](node:)?https?['"]/m);
+      }
       const calls = outboundCalls(source);
-      // Four since the direct request moved into annex-request.ts (#4406); each one left is checked below.
-      expect(calls.length).toBeGreaterThanOrEqual(4);
+      // Only the socket is left (#4406): every request is made in annex-request.ts. It is checked below.
+      expect(calls.length).toBeGreaterThanOrEqual(1);
       for (const call of calls) {
         expect(source.slice(Math.max(0, call.index! - 700), call.index! + 200)).toContain('...tlsOptions');
       }
       const transportCalls = outboundCalls(transport);
-      expect(transportCalls.length).toBeGreaterThanOrEqual(1);
+      expect(transportCalls.length).toBeGreaterThanOrEqual(2); // the routed request and the pairing post
       for (const call of transportCalls) {
-        expect(transport.slice(call.index!, call.index! + 200)).toContain('...route.tlsOptions');
+        expect(transport.slice(call.index!, call.index! + 200)).toMatch(/\.\.\.(route\.)?tlsOptions,/);
       }
+      // The pins handed to requestOverRoute and pinnedPost are checked in annex-client.ts only. A new caller elsewhere needs this check extended to its file.
+      const callers: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const file = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(file);
+          else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && /\b(requestOverRoute|pinnedPost)\(/.test(fs.readFileSync(file, 'utf8'))) callers.push(path.relative(__dirname, file));
+        }
+      };
+      walk(path.join(__dirname, '..'));
+      expect(callers.sort()).toEqual(['annex-client.ts', 'annex-request.ts']);
       const directRoutes = [...source.matchAll(/via: 'direct', host: [^}]*tlsOptions: ([^,}]+)/g)].map((m) => m[1].trim());
       expect(directRoutes.length).toBeGreaterThan(0);
       for (const value of directRoutes) expect(value).toMatch(/^(tlsOptions|pinnedTlsOptionsFor\()/);

@@ -1,5 +1,6 @@
 /**
- * Voice approvals on a live call (experimental, behind voiceDispatcher).
+ * Voice approvals on a live call, behind voiceDispatcher and its own opt-in,
+ * Spoken approvals (voiceSpokenApprovals, off unless saved true).
  *
  * The one place a voice call can allow anything. Only the voice consent
  * arbiter (voice/consent-arbiter.ts) imports this module, and it calls
@@ -32,6 +33,8 @@ import { getAgentRuntime, listChatRuntimes } from './agent-runtime';
 import { ChatAgentRuntime, type PendingPermissionRequest } from './agent-runtime/chat-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { getSettings as getExperimentalSettings } from './experimental-settings';
+import { isGraduatedFlagOn } from '../../shared/graduated-flags';
+import { VOICE_DISPATCHER_FLAG, VOICE_SPOKEN_APPROVALS_FLAG } from '../../shared/voice';
 import { appLog } from './log-service';
 import { redactLiveText } from './voice/live-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';
@@ -264,14 +267,21 @@ export interface VoiceTapNotice { key: string; line: string }
 
 /** Every local tap-only request, described without tool names, arguments, ids or grant slugs (person-asks.ts). */
 export function listVoiceTapNotices(): VoiceTapNotice[] {
-  if (!voiceFlagOn() || openCalls.size === 0) return [];
+  if (!spokenApprovalsAllowed() || openCalls.size === 0) return [];
   // A chat request the voice may ask about gets its question instead of a tap notice.
   return listPersonAsks((agentId, request) => voiceIneligibility(true, request, agentRoots(agentId)) === null)
     .map(({ key, line }) => ({ key, line }));
 }
 
-function voiceFlagOn(): boolean {
-  return getExperimentalSettings().voiceDispatcher === true;
+const _SPOKEN_APPROVALS_READ = 'voiceSpokenApprovals' satisfies typeof VOICE_SPOKEN_APPROVALS_FLAG;
+
+/**
+ * Voice on (graduated: on unless saved off) AND Spoken approvals on (only a saved true).
+ * Checked here as well as where a call is wired, so nothing answers by voice while it is off.
+ */
+function spokenApprovalsAllowed(): boolean {
+  const flags = getExperimentalSettings();
+  return isGraduatedFlagOn(flags, VOICE_DISPATCHER_FLAG) && flags.voiceSpokenApprovals === true;
 }
 
 /** Calls that may approve by voice, by voice session id. Opened and closed only by the arbiter. */
@@ -302,7 +312,7 @@ function chatRuntimes(): ChatAgentRuntime[] {
 
 /** Every voice-approvable request on this computer, oldest first. Empty when voice approvals are off. */
 export function listVoiceApprovals(): VoiceApprovalItem[] {
-  if (!voiceFlagOn() || openCalls.size === 0) return [];
+  if (!spokenApprovalsAllowed() || openCalls.size === 0) return [];
   const items: VoiceApprovalItem[] = [];
   for (const runtime of chatRuntimes()) {
     const roots = agentRoots(runtime.agentId);
@@ -349,7 +359,7 @@ export function voiceUtteranceForLog(utterance: string): string {
  * any difference nothing is answered and 'stale' comes back.
  */
 export async function approveByVoice(call: VoiceApprovalCall, binding: VoiceApprovalBinding, evidence: VoiceApprovalEvidence): Promise<VoiceApprovalOutcome> {
-  if (!voiceFlagOn() || !openCalls.has(call.sessionId)) return 'off';
+  if (!spokenApprovalsAllowed() || !openCalls.has(call.sessionId)) return 'off';
   const current = listVoiceApprovals()[0];
   if (!current || current.agentId !== binding.agentId || current.requestId !== binding.requestId || current.fingerprint !== binding.fingerprint) return 'stale';
   const runtime = getAgentRuntime(binding.agentId);

@@ -26,30 +26,25 @@ import { getSettings, getStoredSettings } from './experimental-settings';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../shared/providers/antigravity';
 
 /**
- * The Antigravity provider registers only when this flag reads true from
- * getSettings() at startup (ipc/index.ts). The flag is preview-only.
+ * Antigravity CLI is always listed since v1.0 (ipc/index.ts registers it without
+ * reading this flag; index.integration.test covers that). A saved
+ * antigravityProvider came from a preview switch that no longer exists, so it is
+ * ignored but kept as saved, in every build: nothing is rewritten or dropped.
  */
-describe('the Antigravity experimental flag', () => {
+describe.each([true, false])('the old Antigravity CLI listing flag, preview-eligible %s', (eligible) => {
   beforeEach(() => {
     resetAllSettingsStoresForTests();
+    previewEligible.value = eligible;
   });
 
-  it('is off when never saved', () => {
+  it.each([true, false])('keeps a saved %s as saved', (value) => {
+    saved.text = JSON.stringify({ [ANTIGRAVITY_EXPERIMENTAL_FLAG]: value });
+    expect(getStoredSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(value);
+    expect(getSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(value);
+  });
+
+  it('adds nothing when never saved', () => {
     saved.text = '{}';
-    previewEligible.value = true;
-    expect(getSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBeUndefined();
-  });
-
-  it('is on in a preview-eligible build when saved on', () => {
-    saved.text = JSON.stringify({ [ANTIGRAVITY_EXPERIMENTAL_FLAG]: true });
-    previewEligible.value = true;
-    expect(getSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(true);
-  });
-
-  it('reads as off in a stable build even when saved on, and the saved value is kept', () => {
-    saved.text = JSON.stringify({ [ANTIGRAVITY_EXPERIMENTAL_FLAG]: true });
-    previewEligible.value = false;
-    expect(getSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBeUndefined();
-    expect(getStoredSettings()[ANTIGRAVITY_EXPERIMENTAL_FLAG]).toBe(true);
+    expect(getStoredSettings()).not.toHaveProperty(ANTIGRAVITY_EXPERIMENTAL_FLAG);
   });
 });

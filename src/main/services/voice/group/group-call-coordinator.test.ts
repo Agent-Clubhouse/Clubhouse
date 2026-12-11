@@ -10,6 +10,7 @@ import { GROUP_FLOOR_HANDOFF_GRACE_MS } from './group-floor';
 import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type GroupCallDeps } from './group-call-coordinator';
 import { GROUP_DELEGATION_DECLINED, localLegSource, type GroupLegSource } from './group-leg';
 import type { VoiceBackendSession } from '../backend';
+import { redactLiveText } from '../live-redaction';
 
 const log = vi.fn();
 
@@ -247,6 +248,68 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     t.call.playbackDrained(a);
     expect(sb.spoken.map((s) => s.text)).toEqual(['Nova answer']);
     expect(t.last().audibleId).toBe(b);
+  });
+
+  it('#5640: nextId names the picked one while the speaker finishes, and a handoff notice says the floor passed', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[0].session.answer('d1', 'Atlas long answer', 'final');
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    expect(t.last()).toMatchObject({ audibleId: a, addressedId: b, nextId: b });
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(t.last().audibleId).toBe(b);
+    expect(t.last().nextId).toBeUndefined();
+    const handoffs = t.last().notices.filter((n) => n.kind === 'handoff');
+    expect(handoffs).toEqual([expect.objectContaining({ kind: 'handoff', from: a, to: b, participantId: b, label: 'Nova' })]);
+    // Said once: a later change adds no second one.
+    t.call.playbackDrained(b);
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toHaveLength(1);
+  });
+
+  it('#5640: a hand-off cut at the grace is a handoff too; one taken back clears nextId with no notice', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(t.last().nextId).toBeUndefined();
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([expect.objectContaining({ from: a, to: b })]);
+
+    const back = setup();
+    const two = await started(back);
+    back.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    back.call.pickNext(two.b);
+    expect(back.last().nextId).toBe(two.b);
+    back.call.pickNext(two.a);
+    expect(back.last().nextId).toBeUndefined();
+    back.call.playbackDrained(two.a);
+    expect(back.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+
+    const cut = setup();
+    const three = await started(cut);
+    cut.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    cut.call.pickNext(three.b);
+    cut.call.interrupt();
+    expect(cut.last().nextId).toBeUndefined();
+    expect(cut.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+
+    // An ended snapshot never names who answers next, even with a hand-off pending when the call ended.
+    const end = setup();
+    const four = await started(end);
+    end.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    end.call.pickNext(four.b);
+    expect(end.last().nextId).toBe(four.b);
+    await end.call.endAll();
+    expect(end.last().state).toBe('ended');
+    expect(end.last().nextId).toBeUndefined();
   });
 
   it('#5640 Q7: Keep asking keeps the picked one answering over a name, until a one-turn pick or back to auto', async () => {
@@ -1628,7 +1691,7 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
 
   it('redacts and cuts before it leaves; a reply the person spoke over, or a muted listener, gets none', async () => {
     const { a, b, sa, sb, turn, say, t, gated } = await relayCall({ redact: (s) => s.replace(/sk-\w+/g, '[redacted]') });
-    // Longer than what is kept: the start is cut, mid-word (here mid-secret); that fragment is dropped, the rest redacted.
+    // The whole reply is redacted before its last 2,000 characters are taken: no secret, and no part of one, goes.
     turn(a, sa, `start sk-abcdefghij ${'y'.repeat(1_975)} key sk-secret1`);
     expect(sb.relayed[0]).toContain('key [redacted]');
     expect(sb.relayed[0]).not.toContain('sk-secret1');
@@ -1644,6 +1707,167 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
     t.call.setMuted(b, true);
     turn(a, sa, 'muted one hears nothing');
     expect(sb.relayed).toHaveLength(1);
+  });
+
+  describe('redact the whole reply, then cut (a cut never parts a secret from its prefix)', () => {
+    const real = { redact: (text: string) => redactLiveText(text) };
+
+    it('a cut landing inside "Authorization: Bearer <token>": the token is never relayed', async () => {
+      const { a, sa, sb, turn } = await relayCall(real);
+      const secret = 'Authorization: Bearer abcDEF123456tokenvalue\n';
+      // Sized so the last 2,000 characters start inside "Authorization: Bea|rer": the old cut's split.
+      const reply = `Some context. ${secret}${'z'.repeat(2_000 - (secret.length - 'Authorization: Bea'.length))}`;
+      expect(reply.slice(-2_000).startsWith('rer abcDEF')).toBe(true);
+      turn(a, sa, reply);
+      expect(sb.relayed).toHaveLength(1);
+      expect(sb.relayed[0]).not.toContain('abcDEF123456tokenvalue');
+      expect(sb.relayed[0]).not.toContain('DEF123456');
+      expect(sb.relayed[0]).toContain('zzzz');
+    });
+
+    it('a cut landing inside a PEM header: no part of the key is relayed', async () => {
+      const { a, sa, sb, turn } = await relayCall(real);
+      const header = '-----BEGIN PRIVATE KEY-----\n';
+      const pem = `${header}MIIEv${'A'.repeat(1_500)}QKEYTAIL\n-----END PRIVATE KEY-----\n`;
+      const reply = `Here is the key. ${pem}${'w'.repeat(2_000 - (pem.length - 10))}`;
+      expect(reply.slice(-2_000).startsWith(header.slice(10))).toBe(true);
+      turn(a, sa, reply);
+      expect(sb.relayed).toHaveLength(1);
+      expect(sb.relayed[0]).not.toContain('QKEYTAIL');
+      expect(sb.relayed[0]).not.toContain('AAAAAAAAAA');
+      expect(sb.relayed[0]).not.toContain('MIIEv');
+      expect(sb.relayed[0]).toContain('wwww');
+    });
+
+    it('the kept reply is bounded (16,000 characters), and what the bound cut is never relayed', async () => {
+      const seen: number[] = [];
+      const { a, sa, sb, gated, t } = await relayCall({ redact: (text: string) => { seen.push(text.length); return redactLiveText(text); } });
+      gated.desk.answer('long', 'long', 'final');
+      for (let i = 0; i < 50; i++) sa.emit({ type: 'transcript', speaker: 'voice', delta: `${'q'.repeat(999)} ` });
+      t.call.playbackDrained(a);
+      expect(Math.max(...seen)).toBeLessThanOrEqual(16_000);
+      expect(sb.relayed).toHaveLength(1);
+      expect(sb.relayed[0]).toContain('qqqq');
+    });
+
+    /** A private key whose header the 16,000 bound cut off: its body fragment, then `secrets`, then `tail`. */
+    const cutKey = (lines: number, tail: string) => {
+      const secrets = Array.from({ length: lines }, () => `password: ${'p'.repeat(1_000)}`).join('\n');
+      const after = `\n-----END PRIVATE KEY-----\n${secrets}\n${tail}`;
+      const fragment = 16_000 - after.length;
+      return { fragment, reply: `-----BEGIN PRIVATE KEY-----\n${'K'.repeat(fragment + 3_000)}${after}` };
+    };
+
+    it('the bound cuts inside a long key body (no prefix left): the 8,000 guard keeps that fragment out', async () => {
+      const { a, sa, sb, gated, t } = await relayCall(real);
+      const { fragment, reply } = cutKey(8, 'end words');
+      // Just under the guard: what is left of the body is up to 8,000 characters, and the rest redacts down to little.
+      expect(fragment).toBeGreaterThan(7_500);
+      expect(fragment).toBeLessThan(8_000);
+      gated.desk.answer('pem', 'pem', 'final');
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: reply });
+      t.call.playbackDrained(a);
+      expect(sb.relayed.join('\n')).not.toContain('KKKK');
+      expect(sb.relayed.join('\n')).not.toContain('pppp');
+    });
+
+    it('positive control: the same shape with plenty said after it still relays its redacted tail', async () => {
+      const { a, sa, sb, gated, t } = await relayCall(real);
+      const { fragment, reply } = cutKey(2, `${'word '.repeat(2_000)}end words`);
+      expect(fragment).toBeGreaterThan(0);
+      gated.desk.answer('pem', 'pem', 'final');
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: reply });
+      t.call.playbackDrained(a);
+      expect(sb.relayed).toHaveLength(1);
+      expect(sb.relayed[0]).toContain('word word end words');
+      expect(sb.relayed[0]).not.toContain('KKKK');
+      expect(sb.relayed[0]).not.toContain('pppp');
+    });
+
+    it('a reply already open when the relay turns on is kept only from then: a cut start, guarded', async () => {
+      const { t, a, b, sa, gated } = await relayCall(real, false);
+      await t.call.endLeg(b);
+      gated.desk.answer('open', 'open', 'final');
+      // The secret's prefix is said before the relay is on...
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Context first. Authorization: Bearer ' });
+      const again = t.call.prepareAdd('laptop');
+      await t.call.add(again.id, fakeOffer('laptop2'), again.relay!.token);
+      expect(t.last().relay).toBe(true);
+      const fresh = t.gpt.last as FakeVoiceSession;
+      // ...and its value after: on its own, no redaction knows it.
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'abcDEF123456tokenvalue\nand the rest of the answer.' });
+      t.call.playbackDrained(a);
+      expect(fresh.relayed.join('\n')).not.toContain('DEF123456');
+      expect(fresh.relayed).toEqual([]);
+    });
+  });
+
+  describe('they talk to each other: the one told a reply may answer it, within the budget', () => {
+    /** A Dispatcher speaking up on its own (prompted by a relay, not by a delegation): heard only with the floor. */
+    const speak = (t: { call: GroupCallCoordinator }, leg: string, session: FakeVoiceSession, text: string): void => {
+      session.emit({ type: 'transcript', speaker: 'voice', delta: text });
+      t.call.playbackDrained(leg);
+    };
+
+    it('back and forth after the person, up to four relayed turns, then the floor waits for the person', async () => {
+      const { t, a, b, sa, sb, turn, say } = await relayCall();
+      say('atlas, how is the build');
+      turn(a, sa, 'green, but the cache was cold');
+      expect(t.last().addressedId).toBe(b);
+      speak(t, b, sb, 'I warmed the cache an hour ago');
+      expect(sa.relayed).toHaveLength(1);
+      expect(t.last().addressedId).toBe(a);
+      speak(t, a, sa, 'then the next build should be quick');
+      speak(t, b, sb, 'it should, yes');
+      expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+      // The reply to the fourth relay is heard; it is not relayed, so nobody is handed the floor after it.
+      speak(t, a, sa, 'good');
+      expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+      expect(sa.cancels + sb.cancels).toBe(0);
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'one more thing' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().audibleId).toBeNull();
+      // The person speaks: a new budget, and the back and forth can start again.
+      say('nova, go on');
+      turn(b, sb, 'one more thing');
+      expect(sa.relayed).toHaveLength(3);
+      expect(t.last().addressedId).toBe(a);
+    });
+
+    it('with no relay, the other one speaking up is not heard', async () => {
+      const { t, a, sa, sb, turn } = await relayCall({}, false);
+      turn(a, sa, 'green');
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'I have a thought' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().audibleId).toBeNull();
+    });
+
+    it('the person\'s "Keep asking" stands: the relay goes, the floor does not', async () => {
+      const { t, a, b, sa, sb, turn } = await relayCall();
+      t.call.pickNext(a, 'sticky');
+      turn(a, sa, 'green');
+      expect(sb.relayed).toHaveLength(1);
+      expect(t.last().addressedId).toBe(a);
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'I have a thought' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().participants.find((p) => p.id === b)?.status).not.toBe('speaking');
+    });
+
+    it('a receiver that says nothing: replies waiting in line go after the usual wait', async () => {
+      const { t, a, b, sa, gated } = await relayCall();
+      gated.desk.answer('q1', 'green', 'final');
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'green' });
+      t.call.playbackDrained(a);
+      expect(t.last().addressedId).toBe(b);
+      // Atlas has more to say; Nova was handed the floor, so it waits in line.
+      gated.desk.answer('q2', 'and the deploy is done', 'final');
+      expect(t.last().audibleId).toBeNull();
+      expect(sa.spoken.map((x) => x.text)).not.toContain('and the deploy is done');
+      const wait = t.timers.filter((x) => !x.cleared && x.ms === 6_000).at(-1)!;
+      wait.fn();
+      expect(t.last().audibleId).toBe(a);
+      expect(sa.spoken.map((x) => x.text)).toContain('and the deploy is done');
+    });
   });
 
   it('a paused listener gets nothing; after it rejoins, its fresh session does', async () => {
@@ -1678,6 +1902,125 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
     await flush();
     expect(log).toHaveBeenCalledWith(expect.anything(), 'warn', expect.stringContaining('relaying a reply failed'), { meta: { kind: 'Error' } });
     expect(JSON.stringify(log.mock.calls)).not.toContain('private words');
+    expect(t.last().state).toBe('active');
+  });
+});
+
+describe('#5654: the person\'s goodbye ends the whole group call', () => {
+  /** The person says `words` (heard on the scribe, the first leg). */
+  const say = (s: { sa: FakeVoiceSession; sb: FakeVoiceSession }, words: string, utterance = 'u1') => {
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'speech_started', utterance });
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'transcript', speaker: 'person', delta: words, utterance });
+  };
+  /** A cap no other timer in the coordinator uses, so the goodbye's wait is the only timer with it. */
+  const CAP = 4_321;
+  const goodbyeTimers = (t: ReturnType<typeof setup>) => t.timers.filter((x) => x.ms === CAP && !x.cleared);
+
+  it('a goodbye, then a closing reply that plays: every leg closes, voice is freed once, the end is stopped', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'Okay, thanks, bye.');
+    expect(t.last().state).toBe('active');
+    // A Dispatcher's closing reply is heard, and the call stays up while it plays.
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    expect(t.last()).toMatchObject({ state: 'active', audibleId: s.a });
+    t.call.playbackDrained(s.a);
+    // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+    // Already ending: endAll now only waits for that teardown.
+    await t.call.endAll();
+    expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends at the cap when no reply plays', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'goodbye');
+    const [cap] = goodbyeTimers(t);
+    expect(cap).toBeDefined();
+    cap.fn();
+    // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+    await t.call.endAll();
+    expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
+  });
+
+  it('a Dispatcher saying goodbye never ends it', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'atlas, how is the build?');
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Green. Bye for now, goodbye!' });
+    t.call.playbackDrained(s.a);
+    s.sb.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    t.call.playbackDrained(s.b);
+    expect(goodbyeTimers(t)).toEqual([]);
+    expect(t.last().state).toBe('active');
+    expect(s.sa.isClosed || s.sb.isClosed).toBe(false);
+  });
+
+  it('words after the goodbye that are not one keep the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'bye');
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'transcript', speaker: 'person', delta: ', actually wait, one more thing', utterance: 'u1' });
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure, go ahead.' });
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('Interrupt after a goodbye keeps the call; a speech start with no words does not', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'bye');
+    s.sa.emit({ type: 'speech_started', utterance: 'u2' });
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    t.call.interrupt();
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Still here.' });
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('goodbye words that are the heard Dispatcher\'s own reply read back are echo: no goodbye', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'okay thanks bye for now' });
+    expect(t.last().audibleId).toBe(s.a);
+    // The microphone picks up the reply: held by D3, then dropped as echo.
+    s.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    s.sa.emit({ type: 'transcript', speaker: 'person', delta: 'okay thanks bye', utterance: 'u1' });
+    expect(s.sa.cancels).toBe(0);
+    expect(goodbyeTimers(t)).toEqual([]);
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('a goodbye held while a Dispatcher is heard, then confirmed as the person\'s, ends the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green and the tests passed' });
+    s.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'person', delta: 'okay thanks bye', utterance: 'u1' });
+    // Not the reply: the person barges in, and their goodbye counts.
+    expect(s.sa.cancels).toBe(1);
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    t.call.playbackDrained(s.a);
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+  });
+
+  it('a request that is not a goodbye, or a goodbye that is a question, keeps the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'should we hang up?');
+    say(s, "don't hang up yet", 'u2');
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Okay.' });
+    t.call.playbackDrained(s.a);
     expect(t.last().state).toBe('active');
   });
 });

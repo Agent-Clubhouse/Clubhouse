@@ -349,8 +349,10 @@ vi.mock('../orchestrators', () => ({
 // Per-orchestrator hook server gating. Defaults to enabled so existing
 // injection assertions hold; individual tests override it to exercise the gate.
 const mockIsHookServerEnabled = vi.fn(() => true);
+const mockAntigravityHeldOff = vi.fn(() => false);
 vi.mock('./orchestrator-settings', () => ({
   isHookServerEnabled: (...args: unknown[]) => mockIsHookServerEnabled(...(args as [])),
+  isAntigravityHeldOff: () => mockAntigravityHeldOff(),
 }));
 
 // The project's free-agent permission mode: skip-all, the shipped default.
@@ -405,6 +407,7 @@ import { onAgentInputReady } from './agent-input-ready';
 import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { resolveProjectMcpServers } from './agent-mcp-servers';
 import { onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
+import { lastSleepReason, noteLastSleepReason } from './agent-runtime/last-sleep-reason';
 import { beginQuickAgentRun, clearQuickAgentRuns, knownQuickAgents, noteQuickAgentTurn, quickAgentExitOutcome, quickRuntimeDisplay, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 
 /** Give a mock provider the SessionCapable surface, with the real CLIs' "resume <uuid>" pattern. */
@@ -1345,6 +1348,21 @@ describe('agent-system', () => {
       ).rejects.toThrowError('OPENAI_API_KEY is not set');
     });
 
+    it('never starts Antigravity CLI while a preview opt-out holds it off (v1.0)', async () => {
+      const { id } = mockProvider;
+      Object.assign(mockProvider, { id: 'antigravity-cli' });
+      mockAntigravityHeldOff.mockReturnValue(true);
+      try {
+        await expect(spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable' }))
+          .rejects.toThrowError('Antigravity CLI is off. Turn it on in Settings > Agents & CLIs to start this agent.');
+        expect(mockProvider.checkAvailability).not.toHaveBeenCalled();
+        expect(mockProvider.buildSpawnCommand).not.toHaveBeenCalled();
+      } finally {
+        mockAntigravityHeldOff.mockReturnValue(false);
+        Object.assign(mockProvider, { id });
+      }
+    });
+
     it('counts a failed pre-flight as a spawn with error.type preflight_failed', async () => {
       const count = vi.fn();
       setProducingRuntime({
@@ -1584,6 +1602,17 @@ describe('agent-system', () => {
         kind: 'durable',
       });
       expect(mockBroadcastToAllWindows).toHaveBeenCalledWith('agent:agent-awoke', 'agent-1');
+    });
+
+    it('forgets the last sleep reason once the agent is up (#5506)', async () => {
+      noteLastSleepReason('agent-1', 'idle');
+      await spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project',
+        kind: 'durable',
+      });
+      expect(lastSleepReason('agent-1')).toBeUndefined();
     });
 
     it('does not broadcast AGENT_AWOKE when spawn fails', async () => {

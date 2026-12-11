@@ -302,16 +302,11 @@ import {
 import {
   checkRemoteDispatcherBehavior,
   completeRemoteDispatcherSetup,
-  followRemoteDispatcherLeadAgain,
   listRemoteConnectableAgents,
-  queueRemoteMessageForLead,
   readRemoteAgentCard,
-  readRemoteDispatcherLead,
   readRemoteDispatcherTeaching,
   saveRemoteAgentCard,
-  setRemoteDispatcherLead,
   setRemoteDispatcherSetupStatus,
-  takeBackRemoteDispatcherFromLead,
   tryRemoteDispatcherPersonality,
 } from './annex-dispatcher-parity-client';
 import type { AgentCardFields } from '../../shared/dispatcher-agent-card';
@@ -395,13 +390,12 @@ import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, t
  * peer list. Manages per-satellite state machines and mTLS WebSocket connections.
  * Stores snapshots per satellite and forwards events to the renderer via IPC.
  */
-import * as https from 'https';
 import type { PermissionResolveOutcome } from '../../shared/permission-types';
 import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconState } from './remote-icon-fetch';
-import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
+import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
-import * as http from 'http';
-import { bracketHost, requestOnce, requestOverRoute } from './annex-request';
+import type * as http from 'http';
+import { bracketHost, pinnedPost, plainGet, requestOnce, requestOverRoute } from './annex-request';
 import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';
@@ -1188,44 +1182,22 @@ function headerInt(res: Pick<http.IncomingMessage, 'headers'>, name: string): nu
   return Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
-/** An icon through the satellite's authenticated icon route, as a data URL. */
+/**
+ * An icon through the satellite's authenticated icon route, as a data URL. It goes by the client's
+ * one request (#4406), which takes the stream's route: direct while connected, else the control link.
+ */
 function fetchSatelliteIcon(sat: SatelliteConnectionInternal, stream: SatelliteStream | undefined, kind: IconKind, id: string): Promise<IconFetchResult> {
   if (!stream || !satelliteStreamCurrent(sat, stream)) return Promise.resolve({ status: 'failed' });
-  if (stream.via === 'reverse') {
-    return requestSatelliteRaw(sat.fingerprint, {
-      method: 'GET', path: `/api/v1/icons/${kind}/${encodeURIComponent(id)}`, timeoutMs: 10_000, maxResponseBytes: REMOTE_ICON_MAX_BYTES,
-    }).then((response): IconFetchResult => {
-      if (response.status === 404) return { status: 'missing' };
-      const type = String(response.headers['content-type'] ?? '');
-      if (response.status !== 200 || !type.startsWith('image/')) return { status: 'failed' };
-      return { status: 'ok', dataUrl: `data:${type};base64,${response.body.toString('base64')}` };
-    }).catch((error): IconFetchResult => {
-      appLog('core:annex-client', 'warn', 'Reverse icon request failed', { meta: { fingerprint: sat.fingerprint, error: String(error) } });
-      return { status: 'failed' };
-    });
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-  return new Promise<IconFetchResult>((resolve) => {
-    let settled = false;
-    const once = (result: IconFetchResult) => { if (!settled) { settled = true; resolve(result); } };
-    const req = https.get(satelliteUrl(sat, `/api/v1/icons/${kind}/${encodeURIComponent(id)}`), { ...tlsOptions, timeout: 10_000 }, (res) => {
-      if (res.statusCode === 404) { res.resume(); once({ status: 'missing' }); return; }
-      if (res.statusCode !== 200) { drainRefusal(sat, res); once({ status: 'failed' }); return; }
-      const type = String(res.headers['content-type'] ?? '');
-      if (!type.startsWith('image/')) { res.resume(); once({ status: 'failed' }); return; }
-      const chunks: Buffer[] = [];
-      let size = 0;
-      res.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > REMOTE_ICON_MAX_BYTES) { res.destroy(); once({ status: 'failed' }); return; }
-        chunks.push(chunk);
-      });
-      res.on('end', () => once({ status: 'ok', dataUrl: `data:${type};base64,${Buffer.concat(chunks).toString('base64')}` }));
-      res.on('error', () => once({ status: 'failed' }));
-      res.on('close', () => once({ status: 'failed' }));
-    });
-    req.on('error', () => once({ status: 'failed' }));
-    req.on('timeout', () => { req.destroy(); once({ status: 'failed' }); });
+  return requestSatelliteRaw(sat.fingerprint, {
+    method: 'GET', path: `/api/v1/icons/${kind}/${encodeURIComponent(id)}`, timeoutMs: 10_000, maxResponseBytes: REMOTE_ICON_MAX_BYTES,
+  }).then((response): IconFetchResult => {
+    if (response.status === 404) return { status: 'missing' };
+    const type = String(response.headers['content-type'] ?? '');
+    if (response.status !== 200 || !type.startsWith('image/')) return { status: 'failed' };
+    return { status: 'ok', dataUrl: `data:${type};base64,${response.body.toString('base64')}` };
+  }).catch((error): IconFetchResult => {
+    appLog('core:annex-client', 'warn', 'Icon request failed', { meta: { fingerprint: sat.fingerprint, via: stream.via, error: String(error) } });
+    return { status: 'failed' };
   });
 }
 
@@ -1246,59 +1218,22 @@ function fetchSatelliteLeftOutIcons(sat: SatelliteConnectionInternal): void {
   );
 }
 
+/** The agent's terminal buffer, by the client's one request (#4406): direct while connected, else the control link. */
 function fetchSatelliteBuffer(sat: SatelliteConnectionInternal, agentId: string): Promise<SatelliteBuffer | null> {
-  if (sat.state !== 'connected' && reverseControllerReadReady(sat.fingerprint)) {
-    return requestSatelliteRaw(sat.fingerprint, {
-      method: 'GET', path: `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`, timeoutMs: 5000,
-    }).then((response): SatelliteBuffer | null => {
-      if (response.status === 503) return { data: '', unavailable: true };
-      if (response.status !== 200) return null;
-      const cols = headerInt(response, ANNEX_BUFFER_HEADERS.cols), rows = headerInt(response, ANNEX_BUFFER_HEADERS.rows);
-      return { data: response.body.toString('utf8'), seq: headerInt(response, ANNEX_BUFFER_HEADERS.seq),
-        ...(cols && rows && { cols, rows }),
-      };
-    }).catch((error): null => {
-      appLog('core:annex-client', 'warn', 'Reverse agent buffer request failed', { meta: { fingerprint: sat.fingerprint, agentId, error: String(error) } });
-      return null;
-    });
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-  const satelliteId = sat.id;
-
-  return new Promise<SatelliteBuffer | null>((resolve) => {
-    let resolved = false;
-    const once = (val: SatelliteBuffer | null) => { if (!resolved) { resolved = true; resolve(val); } };
-    const url = satelliteUrl(sat, `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`);
-    const req = https.get(url, { ...tlsOptions, timeout: 5000 }, (res) => {
-      if (res.statusCode === 503) {
-        res.resume();
-        once({ data: '', unavailable: true });
-        return;
-      }
-      if (res.statusCode !== 200) {
-        drainRefusal(sat, res);
-        once(null);
-        return;
-      }
-      const cols = headerInt(res, ANNEX_BUFFER_HEADERS.cols);
-      const rows = headerInt(res, ANNEX_BUFFER_HEADERS.rows);
-      const meta = {
-        seq: headerInt(res, ANNEX_BUFFER_HEADERS.seq),
-        ...(cols && rows && { cols, rows }),
-      };
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => once({ data: Buffer.concat(chunks).toString('utf-8'), ...meta }));
-      // A connection reset mid-body ends with 'close' and no 'end'. Without
-      // this the shared seed would never settle.
-      res.on('error', () => once(null));
-      res.on('close', () => once(null));
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'Agent buffer fetch failed', { meta: { satelliteId, agentId, error: err.message } });
-      once(null);
-    });
-    req.on('timeout', () => { req.destroy(); once(null); });
+  return requestSatelliteRaw(sat.fingerprint, {
+    // The host sends at most a frame's worth (annex-server's readBoundedPtyBuffer), so more is refused here.
+    // The limit also sets the cap: 8 MiB at the floor rate, about 128 s, rather than 20 × 5 s.
+    method: 'GET', path: `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`, timeoutMs: 5000, maxResponseBytes: ANNEX_FRAME_MAX_BYTES,
+  }).then((response): SatelliteBuffer | null => {
+    if (response.status === 503) return { data: '', unavailable: true };
+    if (response.status !== 200) return null;
+    const cols = headerInt(response, ANNEX_BUFFER_HEADERS.cols), rows = headerInt(response, ANNEX_BUFFER_HEADERS.rows);
+    return { data: response.body.toString('utf8'), seq: headerInt(response, ANNEX_BUFFER_HEADERS.seq),
+      ...(cols && rows && { cols, rows }),
+    };
+  }).catch((error): null => {
+    appLog('core:annex-client', 'warn', 'Agent buffer request failed', { meta: { satelliteId: sat.id, fingerprint: sat.fingerprint, agentId, error: String(error) } });
+    return null;
   });
 }
 
@@ -1551,12 +1486,6 @@ export function satelliteKeyFor(machine: string): string | undefined {
   return satelliteFor(machine)?.fingerprint;
 }
 
-/** That machine's Dispatcher chat agent, from its last snapshot (#3352); undefined while it's off or unknown. */
-export function machineDispatcherAgentId(machine: string): string | undefined {
-  const agent = (satelliteFor(machine)?.snapshot as { dispatcher?: { agent?: { id?: unknown } | null } | null } | null | undefined)?.dispatcher?.agent;
-  return typeof agent?.id === 'string' ? agent.id : undefined;
-}
-
 /** The name this machine knows `machine` by. */
 export function machineAlias(machine: string): string | undefined {
   return satelliteFor(machine)?.alias || undefined;
@@ -1566,9 +1495,8 @@ export function machineAlias(machine: string): string | undefined {
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-
 function httpGet(host: string, port: number, path: string, signal: AbortSignal): Promise<{ status: number; body: string }> {
-  return requestOnce((onResponse) => http.get(`http://${bracketHost(host)}:${port}${path}`, { signal }, onResponse), 10_000, 'timeout');
+  return plainGet(host, port, path, signal, 10_000, 'timeout');
 }
 
 /**
@@ -1697,12 +1625,6 @@ function noteRestRefusal(sat: SatelliteConnectionInternal, status: number | unde
   try { code = (JSON.parse(text) as { error?: unknown }).error; } catch { /* telemetry-exempt: not JSON, so not a pairing refusal */ }
   const refusal = needsPairingRefusalFor(code);
   if (refusal) markNeedsPairing(sat, refusal);
-}
-
-/** Drains a non-200 REST answer, noting a pairing refusal. */
-function drainRefusal(sat: SatelliteConnectionInternal, res: http.IncomingMessage): void {
-  if (res.statusCode !== 401) { res.resume(); return; }
-  void readSmallBody(res).then((text) => noteRestRefusal(sat, res.statusCode, text));
 }
 
 function readSmallBody(res: http.IncomingMessage): Promise<string> {
@@ -3663,7 +3585,7 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
         signal, requestId,
         // The client retired this request's lease (its route or authority went), and the caller didn't cancel it.
         retirement: () => (!input.signal?.aborted && lease.controller.signal.aborted ? leaseRetirement(lease) : null),
-        clientHeaders: { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
+        clientHeaders: () => ({ [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! }),
       },
     );
     if (signal.aborted || !satelliteRequestCurrent(lease)) {
@@ -4586,16 +4508,6 @@ export const remoteDispatcherParity = {
     completeRemoteDispatcherSetup(requestSatelliteRaw, machine, input),
   tryPersonality: (machine: string, req: TryItOutRequest) =>
     tryRemoteDispatcherPersonality(requestSatelliteRaw, machine, req),
-  getLead: (machine: string) =>
-    readRemoteDispatcherLead(requestSatelliteRaw, machine),
-  setLead: (machine: string, leadMachine: string | null) =>
-    setRemoteDispatcherLead(requestSatelliteRaw, machine, leadMachine),
-  takeBack: (machine: string) =>
-    takeBackRemoteDispatcherFromLead(requestSatelliteRaw, machine),
-  followAgain: (machine: string) =>
-    followRemoteDispatcherLeadAgain(requestSatelliteRaw, machine),
-  queueForLead: (machine: string, text: string) =>
-    queueRemoteMessageForLead(requestSatelliteRaw, machine, text),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
@@ -4655,11 +4567,6 @@ export async function requestUpdateRecovery(fingerprint: string, action?: Update
   }
 }
 
-/**
- * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
- * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
- * renderer's chat commands can't start agents.
- */
 /** A host's own refusal of an update command, in the host's fixed wording. */
 export class RemoteAppUpdateRefusal extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = 'RemoteAppUpdateRefusal'; }
@@ -4697,33 +4604,10 @@ export function checkRemoteAppUpdate(fingerprint: string): Promise<unknown> {
   return remoteAppUpdateCommand(fingerprint, 'app.update.check', 'The target computer did not confirm an update check. Check its update status before retrying.');
 }
 
-/** The lead outbox persists this epoch before its one dispatch attempt. */
-export function leadOutboxEpoch(fingerprint: string): Promise<string> {
-  return currentEpoch(fingerprint, true);
-}
-
-/** One POST to the saved host incarnation. Never refresh or replay an ambiguous delivery. */
-export async function sendLeadOutboxCommand(fingerprint: string, command: Record<string, unknown>, commandId: string, epoch: string): Promise<unknown> {
-  if (command.type !== 'chat.send' && command.type !== 'agent.start') throw new Error('Unsupported lead delivery');
-  const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId });
-  const receipt = response.body as import('../../shared/mobile-control').MobileReceipt | null;
-  // An explicit stale-epoch refusal proves this POST did not execute.
-  if (response.status === 409 && receipt?.version === 1 && receipt.status === 'rejected' && receipt.commandId === commandId && receipt.error?.code === 'epoch_mismatch') return receipt;
-  return validLeadReceipt(receipt, commandId, epoch) ? receipt : null;
-}
-
-function validLeadReceipt(value: unknown, commandId: string, epoch: string): value is import('../../shared/mobile-control').MobileReceipt {
-  const receipt = value as import('../../shared/mobile-control').MobileReceipt | null;
-  return receipt?.version === 1 && receipt.commandId === commandId && receipt.epoch === epoch
-    && ['completed', 'pending', 'failed', 'rejected'].includes(receipt.status);
-}
-
-/** Missing or retired receipts are uncertain, never permission to send again. */
-export async function readLeadOutboxReceipt(fingerprint: string, epoch: string, commandId: string): Promise<import('../../shared/mobile-control').MobileReceipt | null> {
-  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/command-receipt?epoch=${encodeURIComponent(epoch)}&commandId=${encodeURIComponent(commandId)}`);
-  return (response.status === 200 || response.status === 202) && validLeadReceipt(response.body, commandId, epoch) ? response.body : null;
-}
-
+/**
+ * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
+ * with `resume`). Main only: the renderer's chat commands can't start agents.
+ */
 export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, message: string, commandId: string): Promise<unknown> {
   return postMobileCommand(fingerprint, { type: 'agent.start', agentId, resume: true, message }, commandId);
 }
@@ -4863,7 +4747,7 @@ function isPlainParseRefusal(body: unknown): boolean {
 }
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
-  // A caller that retries across connections (the lead's outbox, #3353) keeps one id, so the satellite takes it once.
+  // A caller that retries across connections keeps one id, so the satellite takes it once.
   if (command.type === 'agent.spawn' && command.contractVersion === 2) {
     const epoch = command.epoch;
     if (typeof epoch !== 'string' || !epoch || epoch.length > 128 || (/[\s]/.test(epoch) || Array.from(epoch).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) throw new Error('A reviewed host epoch is required for quick-start choices. Reload the form.');
@@ -7300,13 +7184,8 @@ async function pairOverTls(target: {
 }
 
 function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions: tls.ConnectionOptions, data: unknown): Promise<{ status: number; body: string }> {
-  const json = JSON.stringify(data);
-  return requestOnce((onResponse) => https.request(`https://${bracketHost(host)}:${port}${urlPath}`, {
-    ...tlsOptions,
-    method: 'POST',
-    agent: false,
-    headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
-  }, onResponse), 10_000, 'Timed out pairing with that computer', (req) => { req.write(json); req.end(); });
+  return pinnedPost(host, port, urlPath, tlsOptions, JSON.stringify(data),
+    { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! }, 10_000, 'Timed out pairing with that computer');
 }
 
 /**
