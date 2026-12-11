@@ -4,6 +4,10 @@ import { FileViewer, clearFileCache, fileKey } from './FileViewer';
 import { disposeAllModels, getModelContent, isModelDirty } from './MonacoEditor';
 import { fileState } from './state';
 import { createMockAPI } from '../../testing';
+import { useChromeFlagStore } from '../../../chrome/chromeFlag';
+import { useChromeStore } from '../../../chrome/chromeStore';
+import { useProjectStore } from '../../../stores/projectStore';
+import { useAgentStore } from '../../../stores/agentStore';
 
 // The real FileViewer and MonacoEditor over a small stateful Monaco fake.
 const fake = vi.hoisted(() => ({ editors: [] as Array<{ type: (text: string) => void }> }));
@@ -62,31 +66,77 @@ beforeEach(() => {
   fake.editors.length = 0;
 });
 
-it('keeps unsaved edits across switching away, a change on disk, and switching back', async () => {
+afterEach(() => {
+  useChromeFlagStore.setState({ enabled: false });
+});
+
+const KEY = fileKey('/project', 'a.ts');
+
+/** The viewer over a fake disk, with unsaved edits typed into a.ts. */
+async function editOpenFile() {
   const disk: Record<string, string> = { 'a.ts': 'AS OPENED', 'b.ts': 'OTHER FILE' };
   const api = createMockAPI({
     files: {
       ...createMockAPI().files,
       readFile: vi.fn(async (path: string) => disk[path]),
       stat: vi.fn(async () => ({ size: 10, isDirectory: false, isFile: true, modifiedAt: 1 })),
+      watch: vi.fn(() => ({ dispose: () => {} })),
     },
-    context: { mode: 'project', projectId: 'test-project', projectPath: '/project' },
+    context: { mode: 'project', projectId: 'p1', projectPath: '/project' },
   });
   render(<FileViewer api={api} />);
-
-  const show = async (path: string, editors: number) => {
+  /** Open or return to a tab, and wait until its editor shows. */
+  const show = async (path: string) => {
+    const before = fake.editors.length;
+    vi.mocked(api.files.readFile).mockClear();
     act(() => { fileState.openTab(path, { preview: false }); });
-    await waitFor(() => expect(fake.editors).toHaveLength(editors));
+    await waitFor(() => expect(api.files.readFile).toHaveBeenCalledWith(path));
+    await waitFor(() => expect(fake.editors.length).toBeGreaterThan(before));
   };
-  await show('a.ts', 1);
-  act(() => fake.editors[0].type('MY UNSAVED EDIT'));
-  await show('b.ts', 2);
-  disk['a.ts'] = 'CHANGED ON DISK';
-  await show('a.ts', 3);
+  await show('a.ts');
+  act(() => fake.editors[fake.editors.length - 1].type('MY UNSAVED EDIT'));
+  return { api, disk, show };
+}
 
-  expect(api.files.readFile).toHaveBeenLastCalledWith('a.ts');
-  const key = fileKey('/project', 'a.ts');
-  expect(getModelContent(key)).toBe('MY UNSAVED EDIT');
-  expect(isModelDirty(key)).toBe(true);
+function expectDraftKept() {
+  expect(getModelContent(KEY)).toBe('MY UNSAVED EDIT');
+  expect(isModelDirty(KEY)).toBe(true);
   expect(fileState.getTabByPath('a.ts')!.isDirty).toBe(true);
+}
+
+it('keeps unsaved edits across switching away, a change on disk, and switching back', async () => {
+  const { disk, show } = await editOpenFile();
+  await show('b.ts');
+  disk['a.ts'] = 'CHANGED ON DISK';
+  await show('a.ts');
+  expectDraftKept();
+});
+
+it('keeps unsaved edits across switching checkout scope and back', async () => {
+  window.clubhouse.file = {
+    ...window.clubhouse.file,
+    watchStart: vi.fn(async () => {}),
+    watchStop: vi.fn(async () => {}),
+    onWatchEvent: vi.fn(),
+    offWatchEvent: vi.fn(),
+  } as never;
+  useChromeFlagStore.setState({ enabled: true });
+  useProjectStore.setState({ projects: [{ id: 'p1', name: 'fixture', path: '/project' }] as never, activeProjectId: 'p1' });
+  useAgentStore.setState({
+    agents: { a1: { id: 'a1', projectId: 'p1', name: 'agent', kind: 'durable', status: 'running', color: 'blue', worktreePath: '/elsewhere/wt' } as never },
+    activeAgentId: 'a1',
+  });
+  useChromeStore.setState({ projectScopeId: 'p1' });
+  const { api, disk } = await editOpenFile();
+
+  // Select the agent: its worktree has its own set of tabs.
+  act(() => useChromeStore.setState({ projectScopeId: null }));
+  await waitFor(() => expect(fileState.getTabByPath('a.ts')).toBeUndefined());
+  disk['a.ts'] = 'CHANGED ON DISK';
+  const before = fake.editors.length;
+  vi.mocked(api.files.readFile).mockClear();
+  act(() => useChromeStore.setState({ projectScopeId: 'p1' }));
+  await waitFor(() => expect(api.files.readFile).toHaveBeenCalledWith('a.ts'));
+  await waitFor(() => expect(fake.editors.length).toBeGreaterThan(before));
+  expectDraftKept();
 });
