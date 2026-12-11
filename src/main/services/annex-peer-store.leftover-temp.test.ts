@@ -15,7 +15,8 @@ const FOREIGN_PID = process.pid === 999999 ? 999998 : 999999;
 let directory: string;
 let file: string;
 const peer = (fingerprint = 'fixture-peer'): AnnexPeer => ({ fingerprint, publicKey: `public-${fingerprint}`,
-  role: 'member', kind: 'desktop', pairedAt: '2026-11-30T00:00:00.000Z' });
+  alias: 'Fixture', icon: 'computer', color: 'indigo', role: 'member', kind: 'desktop',
+  pairedAt: '2026-11-30T00:00:00.000Z', lastSeen: '2026-11-30T00:00:00.000Z' });
 
 function place(name: string, ageMs: number): string {
   const target = path.join(directory, name);
