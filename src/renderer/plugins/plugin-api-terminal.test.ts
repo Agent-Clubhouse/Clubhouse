@@ -70,6 +70,12 @@ describe('plugin-api-terminal', () => {
       expect(window.clubhouse.pty.resize).toHaveBeenCalledWith('plugin:terminal:shell-1', 80, 24);
     });
 
+    it('resize() does not apply the remote size limits to a local shell', () => {
+      const api = createTerminalAPI(localCtx);
+      api.resize('shell-1', 1400, 600);
+      expect(window.clubhouse.pty.resize).toHaveBeenCalledWith('plugin:terminal:shell-1', 1400, 600);
+    });
+
     it('onData() subscribes to local pty.onData', () => {
       const api = createTerminalAPI(localCtx);
       const cb = vi.fn();
@@ -110,6 +116,20 @@ describe('plugin-api-terminal', () => {
         80,
         24,
       );
+    });
+
+    it('resize() requests no more than the remote size limits (#5603)', () => {
+      const api = createTerminalAPI(remoteCtx);
+      api.resize('shell-1', 1400, 600);
+      expect(window.clubhouse.annexClient.ptyResize).toHaveBeenCalledExactlyOnceWith('sat-123', 'plugin:terminal:shell-1', 1000, 250);
+    });
+
+    it('resize() requests nothing for a size that is not a whole, positive pair', () => {
+      const api = createTerminalAPI(remoteCtx);
+      api.resize('shell-1', 80.5, 24);
+      api.resize('shell-1', 0, 24);
+      api.resize('shell-1', 80, Number.NaN);
+      expect(window.clubhouse.annexClient.ptyResize).not.toHaveBeenCalled();
     });
 
     it('getBuffer() routes through annexClient.ptyGetBuffer', async () => {
