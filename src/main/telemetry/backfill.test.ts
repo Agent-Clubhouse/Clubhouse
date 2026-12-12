@@ -25,7 +25,7 @@ vi.mock('./bootstrap', () => ({
   bindReplayDestination: (id: string) => {
     if (!generations.has(id)) generations.set(id, {});
     const generation = generations.get(id);
-    return { generation, runtime: {}, isCurrent: () => generations.get(id) === generation, release: () => {} };
+    return { generation, runtime: destinationRuntime, isCurrent: () => generations.get(id) === generation, release: () => {} };
   },
   // The Azure probe: a test event, which updates health when it gets through.
   sendTestEvent: vi.fn(async (destination: string) => {
@@ -43,10 +43,8 @@ vi.mock('./bootstrap', () => ({
 }));
 vi.mock('./local-control', () => ({ getLogDir: () => state.dir }));
 const azure = vi.hoisted(() => ({ health: {} as Record<string, { lastSuccessAt?: number; lastFailureAt?: number }>, queued: [0] as number[], probeOk: false }));
-vi.mock('./facade', () => {
-  const runtime = { destinationHealth: () => ({ ...azure.health, ...azureProbe.health }) };
-  return { getRuntime: () => runtime };
-});
+const destinationRuntime = vi.hoisted(() => ({ destinationHealth: () => ({ ...azure.health, ...azureProbe.health }) }));
+vi.mock('./facade', () => ({ getRuntime: () => destinationRuntime }));
 vi.mock('./offline', () => ({ getOfflineDir: () => '/offline', countOfflineItems: async () => (azure.queued.length > 1 ? azure.queued.shift()! : azure.queued[0]) }));
 const salt = vi.hoisted(() => ({ since: 0 as number | undefined }));
 vi.mock('./local-salt', () => ({ localSaltSince: () => salt.since }));

@@ -52,7 +52,7 @@ type Kind = 'span' | 'log' | 'metric';
 type Progress = NonNullable<TelemetryDestinationEntry['backfillProgress']>;
 
 /** Per destination: when it was turned on, and once a send started, the window's start (a resume keeps it). */
-const enabledAt = new Map<string, { until: number; from?: number; generation: object; binding?: ReplayDestinationBinding }>();
+const enabledAt = new Map<string, { until: number; from?: number; generation: object; binding: ReplayDestinationBinding }>();
 type RunningBackfill = { abort: AbortController; status: BackfillStatus; binding: ReplayDestinationBinding };
 const running = new Map<string, RunningBackfill>();
 const latestRun = new Map<string, RunningBackfill>();
@@ -70,8 +70,16 @@ export function noteDestinationEnabled(destinationId: string, kind: string, at =
   binding.release();
   if (!current) return;
   const generation = invalidateDestination(destinationId);
+  // Retain the originating runtime even before Send. Rebind the same runtime
+  // under the new offer generation so retirement also expires unstarted offers.
+  const offerBinding = bindReplayDestination(destinationId);
+  if (!offerBinding || offerBinding.runtime !== binding.runtime || offerBinding.generation !== generation) {
+    offerBinding?.release();
+    dismissBackfill(destinationId);
+    return;
+  }
   enabledAt.get(destinationId)?.binding?.release();
-  enabledAt.set(destinationId, { until: at, generation });
+  enabledAt.set(destinationId, { until: at, generation, binding: offerBinding });
   finished.delete(destinationId);
 }
 
@@ -267,7 +275,7 @@ function floorFor(destinationId: string): number {
 export async function getBackfillOffer(destinationId: string): Promise<BackfillOffer | null> {
   const pending = enabledAt.get(destinationId);
   if (!pending || running.has(destinationId)) return null;
-  if (pending.generation !== destinationGeneration(destinationId) || (pending.binding && !pending.binding.isCurrent())) {
+  if (pending.generation !== destinationGeneration(destinationId) || !pending.binding.isCurrent()) {
     dismissBackfill(destinationId);
     return null;
   }
@@ -275,7 +283,7 @@ export async function getBackfillOffer(destinationId: string): Promise<BackfillO
   if (floor >= pending.until) return null;
   const files = await historyFiles(floor, pending.until);
   if (enabledAt.get(destinationId) !== pending || pending.generation !== destinationGeneration(destinationId)
-    || (pending.binding && !pending.binding.isCurrent())) return null;
+    || !pending.binding.isCurrent()) return null;
   if (files.length === 0) return null;
   const oldest = Math.max(floor, Math.min(...files.map((f) => f.startMs)));
   if (oldest >= pending.until) return null;
@@ -350,13 +358,11 @@ export async function startBackfill(
   if (!pending) return { ok: false, reason: 'no_offer' };
   if (running.has(destinationId)) return { ok: false, reason: 'already_running' };
   precondition?.check();
-  if (pending.generation !== destinationGeneration(destinationId) || (pending.binding && !pending.binding.isCurrent())) {
+  if (pending.generation !== destinationGeneration(destinationId) || !pending.binding.isCurrent()) {
     dismissBackfill(destinationId);
     return { ok: false, reason: 'no_offer' };
   }
-  const binding = pending.binding ?? bindReplayDestination(destinationId);
-  if (!binding) return { ok: false, reason: 'not_enabled' };
-  pending.binding = binding;
+  const binding = pending.binding;
   const azure = entryOf(destinationId)?.kind === 'azure';
   // Claimed before the first wait, so a second start (a double click) is refused.
   const abort = new AbortController();
