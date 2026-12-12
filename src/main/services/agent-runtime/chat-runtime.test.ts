@@ -1001,22 +1001,43 @@ describe('generic coalesced submission ownership (#5187)', () => {
       expect(driver.sessions).toHaveLength(1);
       expect(arrivalSettled).toBe(false);
       expect(old.sent).toHaveLength(1);
+      // A fresh delivery after the refusal must wait on the same unsettled boundary, not
+      // find the shared publication reference cleared while the original waiter stays blocked.
+      let enteredFresh!: () => void;
+      const freshEntry = own(new Promise<void>((resolve) => { enteredFresh = resolve; }));
+      let freshSettled = false;
+      const fresh = own(runtime.sendMessage('synthetic fresh delivery after refusal', {
+        source: 'user', beforeInput: () => { assertLive(); enteredFresh(); },
+      }));
+      void fresh.then(() => { freshSettled = true; });
+      await requireEntry(freshEntry, fresh, 'Synthetic fresh delivery after the refused close', assertLive, cancelled);
+      await flush();
+      expect(arrivalSettled).toBe(false);
+      expect(freshSettled).toBe(false);
+      expect(old.sent).toHaveLength(1);
+      expect(old.sent.map((item) => item.content)).toEqual([[{ type: 'text', text: 'synthetic first input' }]]);
       append.release();
       await valueOf(publication);
       const later = await valueOf(sending);
-      // Only now does the boundary settle and the arrival take its normal disposition on the same session.
+      const freshResult = await valueOf(fresh);
+      // Only now does the boundary settle and both arrivals take their normal disposition, in order, on the same session.
       expect(later.delivery).toBe('prompt');
+      expect(freshResult.delivery).toBe('prompt');
       expect(old.sent.map((item) => item.content)).toEqual([
         [{ type: 'text', text: 'synthetic first input' }], [{ type: 'text', text: 'synthetic concurrent remote' }],
+        [{ type: 'text', text: 'synthetic fresh delivery after refusal' }],
       ]);
       expect(driver.sessions).toHaveLength(1);
+      // Only the first input belongs to the refused turn; neither later input was folded into it.
       expect(runtime.getTurnInputs('synthetic-refused-turn').map((input) => input.messageId)).toEqual([first.messageId]);
       old.emit({ type: 'turn_started', turnId: 'synthetic-after-refusal-turn', data: { trigger: 'prompt' } });
       await flush();
-      expect(runtime.getTurnInputs('synthetic-after-refusal-turn').map((input) => input.messageId)).toEqual([later.messageId]);
+      expect(runtime.getTurnInputs('synthetic-refused-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+      expect(runtime.getTurnInputs('synthetic-after-refusal-turn').map((input) => input.messageId)).not.toContain(first.messageId);
       old.emit({ type: 'turn_ended', turnId: 'synthetic-after-refusal-turn', data: { stopReason: 'end_turn' } });
       await flush();
-      expect(runtime.hasPendingWork()).toBe(false);
+      // Two prompts folded into one start leave one reservation recorded; nothing is held in the queue.
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
     } finally { await cleanup(); }
   });
 
