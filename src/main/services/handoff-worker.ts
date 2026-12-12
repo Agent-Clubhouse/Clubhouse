@@ -52,7 +52,7 @@ export interface HandoffWorkerOptions {
   acquire?: typeof receiveHandoffCommit;
   apply?: typeof applyHandoffSnapshot;
 }
-interface Attempt { active: boolean; step: AttemptStep }
+interface Attempt { active: boolean; step: AttemptStep; cancel(): void }
 
 /** Receiver-owned continuation. Acceptance is the last user gate; every side effect rechecks it. */
 export class HandoffWorker {
@@ -101,24 +101,34 @@ export class HandoffWorker {
     await this.fail(id, attempt, new HandoffExpired(ACCEPTED_EXPIRED));
     await removeHandoffTemporary('staging', () => this.cleanup(id));
   }
+  private trackContinuation(work: Promise<void>): void {
+    this.continuations.add(work);
+    void work.then(() => this.continuations.delete(work), () => this.continuations.delete(work));
+  }
   async run(id: string): Promise<void> {
     if (this.stopped || this.active.has(id)) return;
     // Waiting for one of the two slots is not a stall: its idle time starts again at its next turn.
     if (this.active.size >= 2) { this.progress.delete(id); return; }
     const original = this.options.records().find((value) => value.id === id);
     if (!original || original.to.machine !== this.options.machine || !original.acceptance || !['accepted', 'transferring', 'verifying'].includes(original.state)) return;
-    const attempt: Attempt = { active: true, step: 'verification' }; this.active.set(id, attempt);
     const progress = this.progress.get(id) ?? { at: Date.now(), bytes: original.progress?.bytesDone ?? 0 };
     this.progress.set(id, progress);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let expire!: () => void;
-    const expired = new Promise<void>((resolve) => {
-      expire = () => {
+    let release!: () => void;
+    const expired = new Promise<void>((resolve) => { release = resolve; });
+    const attempt: Attempt = {
+      active: true, step: 'verification',
+      cancel() { attempt.active = false; clearTimeout(timer); release(); },
+    };
+    this.active.set(id, attempt);
+    const expire = () => {
+      if (attempt.active) {
         attempt.active = false;
-        void this.fail(id, attempt, new HandoffExpired(STEP_EXPIRED[attempt.step])).catch(() => {}); // telemetry-exempt: durable storage reports failures at its own boundary
-        resolve();
-      };
-    });
+        // The original work can finish before this separate failure write.
+        this.trackContinuation(this.fail(id, attempt, new HandoffExpired(STEP_EXPIRED[attempt.step])));
+      }
+      release();
+    };
     /** Restarts the step's idle limit: at each passed checkpoint and each progress report. */
     const touch = () => {
       if (!attempt.active) return;
@@ -187,8 +197,7 @@ export class HandoffWorker {
         if (attempt.active) await (interrupted ? this.expireIfIdle(id, attempt) : removeHandoffTemporary('staging', () => this.cleanup(id)));
       }
     })();
-    this.continuations.add(work);
-    void work.then(() => this.continuations.delete(work), () => this.continuations.delete(work));
+    this.trackContinuation(work);
     try { await Promise.race([work, expired]); }
     catch { /* telemetry-exempt: background continuation never exposes private diagnostics; retained state is inspected through get_handoff */ }
     finally {
@@ -212,7 +221,7 @@ export class HandoffWorker {
   async stop(): Promise<void> {
     this.stopped = true;
     // Invalidate continuations before awaiting: stopped attempts cannot start another cleanup.
-    for (const attempt of this.active.values()) attempt.active = false;
+    for (const attempt of this.active.values()) attempt.cancel();
     this.active.clear();
     // A terminal state can be visible while advance's changed callback is still
     // pruning storage. Those continuations outlive the attempt's invalidation.
