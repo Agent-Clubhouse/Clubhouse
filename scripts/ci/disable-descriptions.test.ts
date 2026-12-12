@@ -1,8 +1,9 @@
 import * as path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { ESLint, Linter } from 'eslint';
 import { describe, expect, it } from 'vitest';
 import { requireDisableDescription } from '../../eslint-rules/require-disable-description.mjs';
-import { assertCompletedDisableAudit, createAuditReport, listAuditFiles, verifyDisableDescriptions } from './audit-disable-descriptions.mjs';
+import { assertCompletedDisableAudit, auditDisableDescriptions, createAuditReport, listAuditFiles, verifyDisableDescriptions } from './audit-disable-descriptions.mjs';
 import { startDisableAudit } from './run-disable-audit';
 
 const root = path.resolve(__dirname, '../..');
@@ -116,7 +117,7 @@ describe('ESLint disable descriptions', () => {
   it('rejects incomplete reports and reports containing actionable failures', () => {
     expect(() => assertCompletedDisableAudit({})).toThrow();
     expect(() => assertCompletedDisableAudit(createAuditReport())).toThrow(/did not complete/);
-    const clean = { ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1 } };
+    const clean = { ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1 }, timing: { phase: 'done', candidateIndex: 0, elapsedMs: 0 } };
     expect(() => assertCompletedDisableAudit(clean)).not.toThrow();
     for (const key of ['missing', 'fatal', 'errors'] as const) {
       expect(() => assertCompletedDisableAudit({ ...clean, [key]: [{ file: 'probe.ts', line: 1, message: 'planted failure' }] }))
@@ -125,19 +126,50 @@ describe('ESLint disable descriptions', () => {
     expect(() => assertCompletedDisableAudit({ ...clean, candidateCount: 10_001 })).toThrow(/file counts/);
     expect(() => assertCompletedDisableAudit({ ...clean, totalBytes: 128 * 1024 * 1024 + 1 })).toThrow(/total bytes/);
     expect(() => assertCompletedDisableAudit({ ...clean, auditedCount: 1, candidateCount: 1 })).toThrow(/configCalls/);
+    expect(() => assertCompletedDisableAudit({ ...clean, spent: { ...clean.spent, readMs: NaN } })).toThrow(/readMs/);
+    expect(() => assertCompletedDisableAudit({ ...clean, timing: { ...clean.timing, phase: 'verify' } })).toThrow(/final timing/);
+  });
+
+  it('publishes the phase before real ESLint work and keeps completed totals separate', async () => {
+    const report = createAuditReport();
+    const snapshots: typeof report[] = [];
+    await auditDisableDescriptions(root, report, ['scripts/ci/disable-descriptions.test.ts'], (partial: typeof report) => {
+      snapshots.push(structuredClone(partial));
+    });
+    expect(snapshots.map(partial => partial.timing.phase)).toEqual(['setup', 'ignore', 'read', 'config', 'verify', 'finalize']);
+    const verifying = snapshots.find(partial => partial.timing.phase === 'verify')!;
+    expect(verifying.spent.configCalls).toBe(1);
+    expect(verifying.spent.verifyCalls).toBe(0);
+    expect(verifying.auditedCount).toBe(0);
+    expect(snapshots.every(partial => partial.spent.complete === 0)).toBe(true);
+    assertCompletedDisableAudit(report);
+    expect(report.spent.ignoreCalls).toBe(1);
+    expect(report.spent.readCalls).toBe(1);
+    expect(report.spent.verifyCalls).toBe(1);
+    expect(report.timing.elapsedMs).toBeGreaterThanOrEqual(
+      report.spent.setupMs + report.spent.ignoreMs + report.spent.readMs + report.spent.configMs + report.spent.verifyMs,
+    );
   });
 
   it('audits tracked linted source even when a directive would disable the guard itself', async ({ signal, onTestFinished }) => {
     let run: ReturnType<typeof startDisableAudit> | undefined;
+    let discoveryMs: number | undefined;
+    let discoveryComplete = false;
     onTestFinished(async () => {
       // Reap even after timeout; the parent retains progress from completed files
       // and prints complete=0 without relying on a killed child's finally.
       try { await run?.stop(); } finally {
-        console.log(run?.diagnostic() ?? 'disable-audit config_calls=0 config_ms=0 verify_calls=0 verify_ms=0 complete=0');
+        console.log(`${run?.diagnostic() ?? 'disable-audit complete=0 report_source=none'} discovery_ms=${discoveryMs === undefined ? 'na' : Math.round(discoveryMs)} discovery_complete=${discoveryComplete ? 1 : 0}`);
       }
     });
     // Discovery, startup and verification all use the existing 15 s case budget.
-    run = startDisableAudit(listAuditFiles(root), { cwd: root, signal });
+    const discoveryStart = performance.now();
+    let files: string[];
+    try {
+      files = listAuditFiles(root);
+      discoveryComplete = true;
+    } finally { discoveryMs = performance.now() - discoveryStart; }
+    run = startDisableAudit(files, { cwd: root, signal });
     await run.result;
   });
 });
