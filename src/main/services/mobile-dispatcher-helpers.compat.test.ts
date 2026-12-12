@@ -4,7 +4,7 @@ import './__fixtures__/annex-server-mocks';
 import type * as http from 'http';
 import type { AnnexPeer } from '../../shared/types';
 import { EventEmitter } from 'events';
-import fixture from '../../../test/fixtures/annex-mobile/dispatcher-helper-permissions-v1.json';
+import fixture from '../../../test/fixtures/annex-mobile-compat/dispatcher-helper-permissions-v1.json';
 import capabilitiesFixture from '../../../test/fixtures/annex-mobile/capabilities.json';
 
 vi.mock('./project-store', async original => ({
