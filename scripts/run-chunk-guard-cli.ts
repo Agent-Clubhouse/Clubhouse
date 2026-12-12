@@ -39,6 +39,8 @@ export async function runChunkGuardProcess(script: string, args: string[], optio
   // The CLIs build under os.tmpdir(). A stopped CLI can't remove its own output,
   // so it gets a folder that is removed here.
   const scratch = mkdtempSync(path.join(tmpdir(), 'clubhouse-chunk-guard-'));
+  let result: { stdout: string; stderr: string } | undefined;
+  let failure: unknown;
   try {
     const childEnv: NodeJS.ProcessEnv = { ...env, TMPDIR: scratch, TEMP: scratch, TMP: scratch };
     delete childEnv.NODE_V8_COVERAGE;
@@ -93,8 +95,9 @@ export async function runChunkGuardProcess(script: string, args: string[], optio
     process.once('exit', onExit);
     if (signal?.aborted) onAbort();
 
-    let code: number | null;
-    let killedBy: NodeJS.Signals | null;
+    let code: number | null = null;
+    let killedBy: NodeJS.Signals | null = null;
+    let childError: unknown;
     try {
       [code, killedBy] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve, reject) => {
         rejectJoin = reject;
@@ -105,6 +108,8 @@ export async function runChunkGuardProcess(script: string, args: string[], optio
         });
         child.once('close', (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
       });
+    } catch (err) {
+      childError = err;
     } finally {
       clearTimeout(deadline);
       clearTimeout(joinTimer);
@@ -112,6 +117,11 @@ export async function runChunkGuardProcess(script: string, args: string[], optio
       signal?.removeEventListener('abort', onAbort);
       process.removeListener('exit', onExit);
       killTree();
+    }
+    // Join even when the child failed. Report afterwards, so a termination
+    // failure never replaces a pending exception from inside a finally block.
+    let joinError: unknown;
+    try {
       // close joins the direct child and its output streams. POSIX groups can
       // outlive that child even with all pipes closed, so join the group too.
       if (posix && child.pid !== undefined) {
@@ -126,17 +136,28 @@ export async function runChunkGuardProcess(script: string, args: string[], optio
           await new Promise(resolve => setTimeout(resolve, 20));
         }
       }
+    } catch (err) {
+      joinError = err;
     }
-
     const output = `\n--- stderr ---\n${stderr}\n--- stdout ---\n${stdout}`;
+    if (joinError) throw new Error(`${script} ${stopped ?? 'termination failed'}: ${String(joinError)}; child exit ${code} (${killedBy ?? 'no signal'})${childError ? `; child failure: ${String(childError)}` : ''}${output}`);
+    if (childError) throw childError;
     if (stopped || code !== 0) {
       const outcome = stopped ?? (killedBy ? `was killed by ${killedBy}` : `exited with code ${code}`);
       throw new Error(`${script} ${outcome}${output}`);
     }
-    return { stdout, stderr };
-  } finally {
-    rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    result = { stdout, stderr };
+  } catch (err) {
+    failure = err;
   }
+  try {
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (err) {
+    if (failure) throw new Error(`${String(failure)}; scratch cleanup failed: ${String(err)}`);
+    throw err;
+  }
+  if (failure) throw failure;
+  return result!;
 }
 
 /** Preserve the individual guard CLI's report contract on the shared supervisor. */

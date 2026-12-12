@@ -66,6 +66,30 @@ describe('runChunkGuardCli', () => {
     expect(existsSync(readFileSync(path.join(dir, 'scratch.txt'), 'utf8'))).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')('retains the child diagnostic and removes scratch when the group join also fails', async () => {
+    const dir = standIn(
+      "writeFileSync('state.json', JSON.stringify({ pid: process.pid, scratch: tmpdir() }));",
+      "console.error('planted compiler failure');",
+      'process.exitCode = 1;',
+    );
+    const kill = process.kill.bind(process);
+    const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal === 0 && existsSync(path.join(dir, 'state.json'))) {
+        const state = JSON.parse(readFileSync(path.join(dir, 'state.json'), 'utf8')) as { pid: number };
+        if (pid === -state.pid) throw Object.assign(new Error('join permission denied'), { code: 'EPERM' });
+      }
+      return kill(pid, signal);
+    });
+    try {
+      await expect(runChunkGuardCli('guard.mjs', { cwd: dir }))
+        .rejects.toThrow(/join permission denied; child exit 1[\s\S]*planted compiler failure/);
+      const state = JSON.parse(readFileSync(path.join(dir, 'state.json'), 'utf8')) as { scratch: string };
+      expect(existsSync(state.scratch)).toBe(false);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it.each(['', "console.log('built');"])('rejects a zero exit without a report (%j)', async line => {
     await expect(runChunkGuardCli('guard.mjs', { cwd: standIn(line) })).rejects.toThrow(/printed no JSON report/);
   });
@@ -158,5 +182,5 @@ describe.skipIf(process.platform === 'win32')('shared preparation process group'
       abort.abort();
       await result.catch(() => {});
     }
-  }, 30_000);
+  }, 30_000); // real 10 s deadline, readiness barrier and bounded group join on a loaded runner
 });

@@ -153,7 +153,7 @@ describe('facts a guard can’t trust', () => {
       expect(result.stderr).toContain('checkout/config/input identity mismatch');
       expect(result.stdout).not.toContain('own build');
     }
-  }, 20_000);
+  }, 20_000); // four fresh Node CLIs per identity on a loaded Windows runner
 
   it.each(['webpack.main.config.ts', 'src/main/index.ts'])('independently rejects stale facts after the checkout input %s changes', relative => {
     const file = path.join(fixtureRoot(cleanFile), relative);
@@ -220,7 +220,7 @@ describe('one shared production main preparation', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Prepared shared production main bundle facts:');
     expect(readFacts(file, expectedBundleIdentity(app)).groups.main.length).toBeGreaterThan(0);
-  }, 45_000);
+  }, 45_000); // tiny production compile plus supervisor/child startup; the subprocess is capped at 30 s
 
   it('builds once without inheriting a facts file, reusable by the SDK and telemetry guards', async () => {
     const file = path.join(dir, 'shared.json');

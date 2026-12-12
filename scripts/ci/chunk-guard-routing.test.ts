@@ -133,7 +133,7 @@ describe('chunk guard wiring in Validate', () => {
   ] as const)('executes the actual %s guard step with one preparation and no silent fallback', async (_route, prepare, seed, outcome, status, calls) => {
     const job = workflowJob('copilot-sdk-chunk');
     const step = job.slice(job.indexOf('      - id: chunk-guards'));
-    const script = /        run: \|\n([\s\S]*?)\n      # Named/.exec(step)?.[1];
+    const script = / {8}run: \|\n([\s\S]*?)\n {6}# Named/.exec(step)?.[1];
     expect(script).toBeDefined();
     const dir = await mkdtemp(path.join(os.tmpdir(), 'shared-main-route-'));
     try {
