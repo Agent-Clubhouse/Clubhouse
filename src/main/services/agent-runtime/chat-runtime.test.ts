@@ -1,10 +1,10 @@
 import { CodexChatEventMapper } from '../../orchestrators/adapters/codex-chat-events';
 import { boundChatEvent } from '../annex-chat-bounds';
 import { buildChatPage } from '../annex-chat-pages';
-import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from '../dispatcher-federation-context';
+import { federationTurnInputs, federationAncestryKnown, requireKnownFederationTurnInputs, startFederationTurnTracking, withFederationInput } from '../dispatcher-federation-context';
 import * as localCausalWork from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
-import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll, onTestFinished } from 'vitest';
 import { chatControls } from '../mobile-control';
 import type { ChatEvent, ChatCapabilities, ChatSendReceipt } from '../../../shared/chat';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat';
@@ -32,7 +32,7 @@ import { ChatAgentRuntime, ChatStartCancelledError, MAX_CONTROL_EVENTS } from '.
 import { appendChatEvent } from './chat-transcript';
 import { FakeChatDriver } from './fake-chat-driver';
 import { registerConcealedTools } from './concealed-tools';
-import { registerChatRuntime, clearChatRuntimes, isChatAgent } from './index';
+import { registerChatRuntime, unregisterChatRuntime, clearChatRuntimes, isChatAgent } from './index';
 import { onChatEvent, removeAllChatEventListeners } from './chat-event-bus';
 import { _forgetSentPermissionsForTest, isIncompletePermission } from '../annex-chat-bounds';
 import * as permissionQueue from '../annex-permission-queue';
@@ -42,6 +42,7 @@ import { appLog } from '../log-service';
 import { closeAgentWork, hasAgentWorkInFlight, reopenLaunches } from '../launch-gate';
 import { ActionsEngine, type EngineState } from '../actions/engine';
 import { createStepRunner } from '../actions/steps';
+import { deliverHelperUpdate, _resetHelperDeliveryForTesting } from '../clubhouse-mcp/tools/helper-delivery';
 import type { Action, ActionRun } from '../../../shared/actions';
 
 /** Let queued microtasks and the runtime's emit chain settle. */
@@ -75,6 +76,1606 @@ function makeRuntime(driver: FakeChatDriver, extra: Partial<ConstructorParameter
 }
 
 const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
+
+describe('generic coalesced submission ownership (#5187)', () => {
+  const nativeQueue = { ...MINIMAL_CHAT_CAPABILITIES, steer: true, queue: 'native' as const, interrupt: true };
+  const notice = '[Clubhouse] Synthetic approval notification for synthetic-call.';
+  const remote = { id: 'synthetic-remote', cause: { rootId: 'synthetic-root', depth: 1 } } as FederatedRequest;
+
+  function expectDelivery(driver: FakeChatDriver, texts: string[], turns: Array<[string, string]>, writes = texts) {
+    expect(driver.last.sent.map((item) => item.content)).toEqual(writes.map((text) => [{ type: 'text', text }]));
+    const messages = transcript.filter((event) => event.type === 'user_message');
+    expect(messages.map((event) => event.data.content)).toEqual(texts.map((text) => [{ type: 'text', text }]));
+    expect(new Set(messages.map((event) => event.data.messageId)).size).toBe(texts.length);
+    expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended')
+      .map((event) => [event.type, event.turnId])).toEqual(turns);
+  }
+
+  async function setup(now?: () => number) {
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', nativeQueue);
+    const { runtime } = makeRuntime(driver, now ? { now } : {});
+    const stopTracking = startFederationTurnTracking(runtime.agentId);
+    let live = true;
+    let cancel!: () => void;
+    const cancelled = new Promise<{ kind: 'rejected'; error: Error }>((resolve) => {
+      cancel = () => resolve({ kind: 'rejected', error: new Error('Synthetic test cleanup cancelled its pending wait') });
+    });
+    function own<T>(operation: Promise<T>): Observed<T> {
+      return Promise.race([observe(operation), cancelled]);
+    }
+    const releases = new Set<() => void>();
+    const restorers = new Set<() => void>();
+    const assertLive = () => { if (!live) throw new Error('Synthetic test already finished'); };
+    // Provenance is in memory here; no causal checkpoint or approval is replayed.
+    const activation = vi.spyOn(localCausalWork, 'activateLocalCausalInput').mockImplementation(async () => {
+      assertLive(); return async () => {};
+    });
+    let closing: Promise<void> | undefined;
+    let stopFailed = false;
+    let stopFailure: unknown;
+    const cleanup = () => {
+      if (closing) return closing;
+      live = false;
+      cancel();
+      for (const release of releases) release();
+      // Restore shared resources before any await, even if stop later rejects.
+      _resetHelperDeliveryForTesting();
+      unregisterChatRuntime(runtime.agentId, runtime);
+      stopTracking();
+      activation.mockRestore();
+      for (const restore of restorers) restore();
+      // Report a stop failure from the finish hook, without replacing the
+      // original assertion/send failure when cleanup runs in a finally block.
+      closing = runtime.stop().catch((error: unknown) => { stopFailed = true; stopFailure = error; });
+      return closing;
+    };
+    // Also releases a suspended no-entry test when the runner finishes it.
+    onTestFinished(async () => { await cleanup(); if (stopFailed) throw stopFailure; });
+    try {
+      await valueOf(own(runtime.start()));
+      assertLive();
+      registerChatRuntime(runtime);
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
+    function gate() {
+      let resolve!: () => void;
+      let released = false;
+      const held = new Promise<void>((done) => { resolve = done; });
+      const release = () => { if (!released) { released = true; resolve(); } };
+      releases.add(release);
+      return { release, wait: async () => { await valueOf(own(held)); assertLive(); } };
+    }
+    return { driver, runtime, activation, gate, cleanup, assertLive, own, cancelled, restoreOnCleanup: (restore: () => void) => { restorers.add(restore); } };
+  }
+
+  function holdTurnAppend(test: Awaited<ReturnType<typeof setup>>, type: 'turn_started' | 'turn_ended', turnId: string) {
+    const held = test.gate();
+    let entered!: () => void;
+    const entry = test.own(new Promise<void>((resolve) => { entered = resolve; }));
+    const append = vi.mocked(appendChatEvent);
+    const original = append.getMockImplementation();
+    if (!original) throw new Error('Synthetic transcript append implementation is missing');
+    append.mockImplementation(async (event) => {
+      test.assertLive();
+      if (event.type === type && event.turnId === turnId) { entered(); await held.wait(); }
+      test.assertLive();
+      await original(event);
+    });
+    test.restoreOnCleanup(() => { append.mockImplementation(original); });
+    return { entry, release: held.release };
+  }
+
+  type Observed<T> = Promise<{ kind: 'resolved'; value: T } | { kind: 'rejected'; error: unknown }>;
+
+  // Attach rejection handling at creation, before any wait for barrier entry.
+  function observe<T>(operation: Promise<T>): Observed<T> {
+    return operation.then((value) => ({ kind: 'resolved' as const, value }), (error: unknown) => ({ kind: 'rejected' as const, error }));
+  }
+
+  async function requireEntry<T>(entry: Observed<void>, settled: Observed<T>, label: string, assertLive: () => void, cancelled: Observed<never>) {
+    const result = await Promise.race([entry.then((outcome) => outcome.kind === 'resolved' ? { kind: 'entered' as const } : outcome), settled, cancelled]);
+    if (result.kind === 'rejected') throw result.error;
+    assertLive();
+    if (result.kind !== 'entered') throw new Error(`${label} settled without entering its activation barrier`);
+  }
+
+  async function valueOf<T>(settled: Observed<T>) {
+    const result = await settled;
+    if (result.kind === 'rejected') throw result.error;
+    return result.value;
+  }
+
+  it.each(['remote', 'action'] as const)('sends later idle %s input exactly once when modeled coalescence retained no provenance', async (source) => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      // Model two accepted writes before the runtime observes one provider start.
+      // An MCP source alone is not federation provenance, so causalPending is false.
+      await runtime.sendMessage('synthetic remote message', { source: 'mcp' });
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic remote message' }], [{ type: 'text', text: notice }],
+      ]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getState()).toBe('idle');
+      // Stale generic debt by itself does not force causalPending or block this send.
+      const later = source === 'remote'
+        ? await withFederationInput(remote, () => runtime.sendMessage('synthetic later input', {
+          source: 'mcp', taskId: 'synthetic-later-task', submit: false, delivery: 'queued',
+          routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic later input' }],
+        }))
+        : await runtime.sendMessage('synthetic later input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action' } });
+      expect(later).toMatchObject({ delivery: 'prompt' });
+      await flush();
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic remote message' }], [{ type: 'text', text: notice }],
+        [{ type: 'text', text: 'synthetic later input' }],
+      ]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      expectDelivery(driver, ['synthetic remote message', notice, 'synthetic later input'], [
+        ['turn_started', 'synthetic-shared'], ['turn_ended', 'synthetic-shared'],
+      ]);
+    } finally { await cleanup(); }
+  });
+
+  it('picks up a later remote exactly once after an initial turn drains a held remote alongside a helper notice', async () => {
+    const { driver, runtime, activation, gate, cleanup, assertLive, own, cancelled, restoreOnCleanup } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    let drainDone!: () => void;
+    let drainFailed!: (error: unknown) => void;
+    const drainSettlement = own(new Promise<void>((resolve, reject) => { drainDone = resolve; drainFailed = reject; }));
+    let nativeRunning = false;
+    let nativeTurn = 0;
+    const modes: Array<{ text: string; requested: string; actual: string }> = [];
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, requested) => {
+      assertLive();
+      const text = content.map((block) => block.type === 'text' ? block.text : '').join('');
+      const actual = nativeRunning ? requested : 'prompt';
+      modes.push({ text, requested, actual });
+      if (!nativeRunning) {
+        nativeRunning = true;
+        driver.last.emit({ type: 'turn_started', turnId: `synthetic-native-${++nativeTurn}`, data: { trigger: 'prompt' } });
+      }
+      const result = await send(content, actual);
+      assertLive();
+      return result;
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const initial = await runtime.sendMessage('synthetic initial input', { source: 'user' });
+      await flush();
+      expect(runtime.getState()).toBe('running');
+      const queued = await withFederationInput(remote, () => runtime.sendMessage('synthetic queued remote', {
+        source: 'mcp', taskId: 'synthetic-queued-task', submit: false, delivery: 'queued',
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic queued remote' }],
+      }));
+      expect(queued.delivery).toBe('queued');
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([queued.messageId]);
+      expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic initial input' }], delivery: 'prompt' }]);
+      // Observe the existing bounded drain operation itself, including a
+      // return that drops/skips the item and never calls driver.send.
+      const seam = runtime as unknown as { drainQueue: () => Promise<void> };
+      const drain = seam.drainQueue.bind(runtime);
+      const drainSpy = vi.spyOn(seam, 'drainQueue').mockImplementationOnce(async () => {
+        try { await drain(); drainDone(); }
+        catch (error) { drainFailed(error); throw error; }
+      });
+      restoreOnCleanup(() => drainSpy.mockRestore());
+      activation.mockImplementationOnce(async () => { entered(); await held.wait(); return async () => {}; });
+      nativeRunning = false;
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-native-1', data: { stopReason: 'end_turn' } });
+      await requireEntry(entry, drainSettlement, 'Queued remote drain', assertLive, cancelled);
+      expect(runtime.getState()).toBe('idle');
+      expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
+      held.release();
+      await valueOf(drainSettlement);
+      await flush();
+      // Unlike the direct-idle case, draining makes the notice request steer.
+      // Claude is already idle, so its actual delivery is prompt, with no new
+      // generic reservation for that steer. The fake groups these writes in
+      // one turn, but generic observations do not prove their membership.
+      expect(modes).toEqual([
+        { text: 'synthetic initial input', requested: 'prompt', actual: 'prompt' },
+        { text: notice, requested: 'steer', actual: 'prompt' },
+        { text: 'synthetic queued remote', requested: 'prompt', actual: 'prompt' },
+      ]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      nativeRunning = false;
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-native-2', data: { stopReason: 'end_turn' } });
+      await flush();
+      const later = await withFederationInput({ ...remote, id: 'synthetic-later-remote' }, () => runtime.sendMessage('synthetic later input', {
+        source: 'mcp', taskId: 'synthetic-later-task', submit: false, delivery: 'queued',
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic later input' }],
+      }));
+      await flush();
+      expect(later.delivery).toBe('prompt');
+      expect(modes[3]).toEqual({ text: 'synthetic later input', requested: 'prompt', actual: 'prompt' });
+      expectDelivery(driver, ['synthetic initial input', 'synthetic queued remote', notice, 'synthetic later input'], [
+        ['turn_started', 'synthetic-native-1'], ['turn_ended', 'synthetic-native-1'],
+        ['turn_started', 'synthetic-native-2'], ['turn_ended', 'synthetic-native-2'],
+        ['turn_started', 'synthetic-native-3'],
+      ], ['synthetic initial input', notice, 'synthetic queued remote', 'synthetic later input']);
+      expect(new Set([initial.messageId, queued.messageId, later.messageId]).size).toBe(3);
+      for (const id of [initial.messageId, queued.messageId, later.messageId]) {
+        expect(transcript.filter((event) => event.type === 'user_message' && event.data.messageId === id)).toHaveLength(1);
+      }
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { held.release(); await cleanup(); }
+  });
+
+  it.each(['remote', 'action'] as const)('dispatches later idle %s input after a notification starts a turn during remote activation', async (source) => {
+    const { driver, runtime, activation, gate, cleanup, assertLive, own, cancelled, restoreOnCleanup } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const atActivation = own(new Promise<void>((resolve) => { entered = resolve; }));
+    activation.mockImplementationOnce(async () => { entered(); await held.wait(); return async () => {}; });
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      const actual = await send(content, delivery);
+      assertLive();
+      // Claude's send begins the idle turn itself, before returning. Its
+      // later prompt write can join that turn without another start event.
+      if (driver.last.sent.length === 1) driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared', data: { trigger: 'prompt' } });
+      return actual;
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    const first = own(withFederationInput(remote, () => runtime.sendMessage('synthetic remote message', {
+      source: 'mcp', taskId: 'synthetic-first-task', submit: false, delivery: 'queued',
+      routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic remote message' }],
+    })));
+    try {
+      await requireEntry(atActivation, first, 'Direct idle remote send', assertLive, cancelled);
+      // Reservation exists, but prepareFederationInputs has not yet run.
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
+      await flush();
+      expect(runtime.getState()).toBe('running');
+      held.release();
+      const initial = await valueOf(first);
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: notice }], [{ type: 'text', text: 'synthetic remote message' }],
+      ]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getState()).toBe('idle');
+      // No intervening provider turn or unrelated turn-end wakes this input.
+      const later = source === 'remote'
+        ? await withFederationInput({ ...remote, id: 'synthetic-later-remote' }, () => runtime.sendMessage('synthetic later input', {
+          source: 'mcp', taskId: 'synthetic-later-task', submit: false, delivery: 'queued',
+          routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic later input' }],
+        }))
+        : await runtime.sendMessage('synthetic later input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action' } });
+      await flush();
+      expect.soft(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: notice }], [{ type: 'text', text: 'synthetic remote message' }],
+        [{ type: 'text', text: 'synthetic later input' }],
+      ]);
+      expect.soft(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      // Admission resumed, but no receipt proves that the remaining generic
+      // reservation was consumed. Keep it and the new accepted input pending.
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(2);
+      expect(transcript.filter((event) => event.type === 'turn_started').map((event) => event.turnId)).toEqual(['synthetic-shared']);
+      expect(transcript.filter((event) => event.type === 'turn_ended').map((event) => event.turnId)).toEqual(['synthetic-shared']);
+      for (const id of [initial.messageId, later.messageId]) {
+        expect(transcript.filter((event) => event.type === 'user_message' && event.data.messageId === id)).toHaveLength(1);
+      }
+      expect(later.messageId).not.toBe(initial.messageId);
+      const messages = transcript.filter((event) => event.type === 'user_message');
+      expect(messages.map((event) => event.data.content)).toEqual([notice, 'synthetic remote message', 'synthetic later input']
+        .map((text) => [{ type: 'text', text }]));
+      expect(new Set(messages.map((event) => event.data.messageId)).size).toBe(3);
+    } finally { held.release(); await cleanup(); await first; }
+  });
+
+  it('does not strand idle queued input when coalesced generic debt survives a later causal turn', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('synthetic remote message', { source: 'mcp' });
+      expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
+      expect(driver.last.sent).toHaveLength(2);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared', data: { stopReason: 'end_turn' } });
+      await flush();
+      // A real causal input, not a fabricated empty turn-end used to unstick the queue.
+      await withFederationInput(remote, () => runtime.sendMessage('synthetic causal work', { source: 'mcp' }));
+      expect(driver.last.sent).toHaveLength(3);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-causal', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-causal', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getState()).toBe('idle');
+      const result = await runtime.sendMessage('synthetic later input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action' } });
+      await flush();
+      expect.soft(result.delivery).toBe('prompt');
+      expect.soft(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic remote message' }], [{ type: 'text', text: notice }],
+        [{ type: 'text', text: 'synthetic causal work' }], [{ type: 'text', text: 'synthetic later input' }],
+      ]);
+      expect.soft(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(2);
+      // The failing write oracle above must not hide duplicate transcript IDs or boundaries.
+      const messages = transcript.filter((event) => event.type === 'user_message');
+      expect(messages).toHaveLength(4);
+      expect(new Set(messages.map((event) => event.data.messageId)).size).toBe(4);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended')
+        .map((event) => [event.type, event.turnId])).toEqual([
+          ['turn_started', 'synthetic-shared'], ['turn_ended', 'synthetic-shared'],
+          ['turn_started', 'synthetic-causal'], ['turn_ended', 'synthetic-causal'],
+        ]);
+    } finally { await cleanup(); }
+  });
+
+  it('holds an approval notice behind a tracked remote input instead of assuming two accepted native writes', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      await withFederationInput(remote, () => runtime.sendMessage('synthetic tracked remote', { source: 'mcp' }));
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
+      expect(driver.last.sent).toHaveLength(1);
+      const queuedIds = runtime.getQueueState().queuedMessageIds;
+      expect(queuedIds).toHaveLength(1);
+      const queuedId = queuedIds[0];
+      expect(transcript.filter((event) => event.type === 'user_message' && event.data.messageId === queuedId)).toHaveLength(1);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-remote-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-remote-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic tracked remote' }], [{ type: 'text', text: notice }],
+      ]);
+      expect(transcript.flatMap((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(queuedId)
+        ? [event.data.transition.status] : [])).toEqual(['queued', 'dispatching', 'delivered']);
+      // A dispatch acknowledgement is not a provider turn or execution receipt.
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-notice-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-notice-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.hasPendingWork()).toBe(false);
+      expect(await runtime.sendMessage('synthetic later input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action' } })).toMatchObject({ delivery: 'prompt' });
+      expect(driver.last.sent).toHaveLength(3);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      expectDelivery(driver, ['synthetic tracked remote', notice, 'synthetic later input'], [
+        ['turn_started', 'synthetic-remote-turn'], ['turn_ended', 'synthetic-remote-turn'],
+        ['turn_started', 'synthetic-notice-turn'], ['turn_ended', 'synthetic-notice-turn'],
+      ]);
+    } finally { await cleanup(); }
+  });
+
+  it.each([false, true])('keeps remote provenance off a local pre-start turn (retained context: %s)', async (retained) => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const texts: string[] = [];
+      const turns: Array<[string, string]> = [];
+      if (retained) {
+        await withFederationInput({ ...remote, id: 'synthetic-previous-cause' }, () => runtime.sendMessage('synthetic previous input', { source: 'mcp' }));
+        driver.last.emit({ type: 'turn_started', turnId: 'synthetic-previous-turn', data: { trigger: 'prompt' } });
+        driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-previous-turn', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-previous-cause']);
+        texts.push('synthetic previous input');
+        turns.push(['turn_started', 'synthetic-previous-turn'], ['turn_ended', 'synthetic-previous-turn']);
+      }
+      const local = await runtime.sendMessage('synthetic local input', { source: 'user' });
+      const queued = await withFederationInput(remote, () => runtime.sendMessage('synthetic next remote', {
+        source: 'mcp', taskId: 'synthetic-next-task', submit: false, delivery: 'queued',
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic next remote' }],
+      }));
+      expect(queued.delivery).toBe('queued');
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([queued.messageId]);
+      expect(driver.last.sent).toHaveLength(retained ? 2 : 1);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-local-turn').map((input) => input.messageId)).toEqual([local.messageId]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([queued.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-local-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      expect(driver.last.sent).toHaveLength(retained ? 3 : 2);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-next-remote-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-next-remote-turn').map((input) => input.messageId)).toEqual([queued.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-next-remote-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(transcript.flatMap((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(queued.messageId)
+        ? [event.data.transition.status] : [])).toEqual(['queued', 'dispatching', 'delivered']);
+      texts.push('synthetic local input', 'synthetic next remote');
+      turns.push(['turn_started', 'synthetic-local-turn'], ['turn_ended', 'synthetic-local-turn'],
+        ['turn_started', 'synthetic-next-remote-turn'], ['turn_ended', 'synthetic-next-remote-turn']);
+      expectDelivery(driver, texts, turns);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('preserves active causal inputs when a steer joins their running generic turn', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const first = await withFederationInput(remote, () => runtime.sendMessage('synthetic first causal input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-causal-active', data: { trigger: 'prompt' } });
+      await flush();
+      const second = await withFederationInput({ ...remote, id: 'synthetic-steer' }, () => runtime.sendMessage('synthetic causal steer', { source: 'mcp', delivery: 'steer' }));
+      expect(second.delivery).toBe('steer');
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote', 'synthetic-steer']);
+      expect(runtime.getTurnInputs('synthetic-causal-active').map((input) => input.messageId)).toEqual([first.messageId, second.messageId]);
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic first causal input' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic causal steer' }], delivery: 'steer' },
+      ]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-causal-active', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('does not release accepted causal input on an unrelated generic system turn', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const accepted = await withFederationInput(remote, () => runtime.sendMessage('synthetic causal input awaiting start', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-provider-work', data: { trigger: 'system' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-provider-work')).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-provider-work', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
+      expect(driver.last.sent).toHaveLength(1);
+      expect(runtime.getQueueState().queuedMessageIds).toHaveLength(1);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-input-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-input-turn').map((input) => input.messageId)).toEqual([accepted.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-input-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic causal input awaiting start' }], [{ type: 'text', text: notice }],
+      ]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { await cleanup(); }
+  });
+
+  it('keeps a system steer on its turn and preserves awaiting causal input across the system-end drain', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const prior = await withFederationInput({ ...remote, id: 'synthetic-prior' }, () => runtime.sendMessage('synthetic prior', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-prior-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-prior-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      const awaiting = await withFederationInput(remote, () => runtime.sendMessage('synthetic awaiting remote', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-system-turn', data: { trigger: 'system' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      const steer = await withFederationInput({ ...remote, id: 'synthetic-system-steer' }, () => runtime.sendMessage('synthetic system steer', { source: 'mcp', delivery: 'steer' }));
+      expect(steer.delivery).toBe('steer');
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-system-steer']);
+      expect(runtime.getTurnInputs('synthetic-system-turn').map((input) => input.messageId)).toEqual([steer.messageId]);
+      const local = await runtime.sendMessage('synthetic queued local', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-local-action' } });
+      expect(local.delivery).toBe('queued');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(3);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([local.messageId]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-prior', 'synthetic-remote']);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-awaiting-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-awaiting-turn').map((input) => input.messageId)).toEqual([awaiting.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-awaiting-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(4);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-local-turn').map((input) => input.messageId)).toEqual([local.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-local-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-prior-turn').map((input) => input.messageId)).toEqual([prior.messageId]);
+      expect(runtime.hasPendingWork()).toBe(false);
+      expect(transcript.flatMap((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(local.messageId)
+        ? [event.data.transition.status] : [])).toEqual(['queued', 'dispatching', 'delivered']);
+      expectDelivery(driver, ['synthetic prior', 'synthetic awaiting remote', 'synthetic system steer', 'synthetic queued local'], [
+        ['turn_started', 'synthetic-prior-turn'], ['turn_ended', 'synthetic-prior-turn'],
+        ['turn_started', 'synthetic-system-turn'], ['turn_ended', 'synthetic-system-turn'],
+        ['turn_started', 'synthetic-awaiting-turn'], ['turn_ended', 'synthetic-awaiting-turn'],
+        ['turn_started', 'synthetic-local-turn'], ['turn_ended', 'synthetic-local-turn'],
+      ]);
+    } finally { await cleanup(); }
+  });
+
+  it('attributes an idle prompt confirmed as steer only to the matching system turn', async () => {
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      if (content.some((block) => block.type === 'text' && block.text === 'synthetic delayed steer')) {
+        entered();
+        await held.wait();
+        return send(content, 'steer');
+      }
+      return send(content, delivery);
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const sending = own(withFederationInput(remote, () => runtime.sendMessage('synthetic delayed steer', { source: 'mcp' })));
+      await requireEntry(entry, sending, 'Synthetic delayed steer', assertLive, cancelled);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-system-turn', data: { trigger: 'system' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      held.release();
+      const steered = await valueOf(sending);
+      expect(steered.delivery).toBe('steer');
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-system-turn').map((input) => input.messageId)).toEqual([steered.messageId]);
+      const local = await runtime.sendMessage('synthetic next local', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-local' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic delayed steer' }], delivery: 'steer' },
+        { content: [{ type: 'text', text: 'synthetic next local' }], delivery: 'prompt' },
+      ]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-local-turn').map((input) => input.messageId)).toEqual([local.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-local-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expectDelivery(driver, ['synthetic delayed steer', 'synthetic next local'], [
+        ['turn_started', 'synthetic-system-turn'], ['turn_ended', 'synthetic-system-turn'],
+        ['turn_started', 'synthetic-local-turn'], ['turn_ended', 'synthetic-local-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it.each([false, true])('does not bind a stale steer completion to a replacement system turn (new session: %s)', async (replaceSession) => {
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    const dispatch = gate();
+    const receipt = gate();
+    let entered!: () => void;
+    let wrote!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const written = own(new Promise<void>((resolve) => { wrote = resolve; }));
+    const old = driver.last;
+    const send = old.send.bind(old);
+    const sendSpy = vi.spyOn(old, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      if (content.some((block) => block.type === 'text' && block.text === 'synthetic stale steer')) {
+        entered();
+        await dispatch.wait();
+        await send(content, 'steer');
+        wrote();
+        await receipt.wait();
+        return 'steer';
+      }
+      return send(content, delivery);
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const sending = own(withFederationInput(remote, () => runtime.sendMessage('synthetic stale steer', { source: 'mcp' })));
+      await requireEntry(entry, sending, 'Synthetic stale steer preparation', assertLive, cancelled);
+      old.emit({ type: 'turn_started', turnId: 'synthetic-reused-system', data: { trigger: 'system' } });
+      await flush();
+      dispatch.release();
+      await requireEntry(written, sending, 'Synthetic stale steer write', assertLive, cancelled);
+      old.emit({ type: 'turn_ended', turnId: 'synthetic-reused-system', data: { stopReason: 'end_turn' } });
+      await flush();
+      if (replaceSession) await valueOf(own(runtime.clearContext()));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-reused-system', data: { trigger: 'system' } });
+      await flush();
+      receipt.release();
+      const stale = await valueOf(sending);
+      expect(stale.delivery).toBe('steer');
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-reused-system')).toEqual([]);
+      const local = await runtime.sendMessage('synthetic after stale steer', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-after-stale' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-reused-system', data: { stopReason: 'end_turn' } });
+      await flush();
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-local-after-stale', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-local-after-stale').map((input) => input.messageId)).toEqual([local.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-local-after-stale', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.sessions.flatMap((session) => session.sent)).toEqual([
+        { content: [{ type: 'text', text: 'synthetic stale steer' }], delivery: 'steer' },
+        { content: [{ type: 'text', text: 'synthetic after stale steer' }], delivery: 'prompt' },
+      ]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([stale.messageId, local.messageId]);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended')
+        .map((event) => [event.type, event.turnId])).toEqual([
+          ['turn_started', 'synthetic-reused-system'], ['turn_ended', 'synthetic-reused-system'],
+          ['turn_started', 'synthetic-reused-system'], ['turn_ended', 'synthetic-reused-system'],
+          ['turn_started', 'synthetic-local-after-stale'], ['turn_ended', 'synthetic-local-after-stale'],
+        ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('retains the first remote input after clearContext with a reused provider turn ID', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      await withFederationInput({ ...remote, id: 'synthetic-old-session' }, () => runtime.sendMessage('synthetic old session input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-reused-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-reused-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      await runtime.clearContext();
+      const next = await withFederationInput(remote, () => runtime.sendMessage('synthetic new session input', { source: 'mcp' }));
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-reused-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-reused-turn').map((input) => input.messageId)).toEqual([next.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-reused-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.sessions.flatMap((session) => session.sent)).toEqual([
+        { content: [{ type: 'text', text: 'synthetic old session input' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic new session input' }], delivery: 'prompt' },
+      ]);
+      const boundaries = transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended');
+      expect(boundaries.map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-reused-turn'], ['turn_ended', 'synthetic-reused-turn'],
+        ['turn_started', 'synthetic-reused-turn'], ['turn_ended', 'synthetic-reused-turn'],
+      ]);
+      expect(new Set(boundaries.map((event) => event.sessionId)).size).toBe(2);
+      const messages = transcript.filter((event) => event.type === 'user_message');
+      expect(messages).toHaveLength(2);
+      expect(new Set(messages.map((event) => event.data.messageId)).size).toBe(2);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('does not let old activation prepare lineage after session replacement', async () => {
+    const { driver, runtime, activation, gate, cleanup, own, assertLive, cancelled } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const rollback = vi.fn(async () => {});
+    activation.mockImplementationOnce(async () => { entered(); await held.wait(); return rollback; });
+    try {
+      const sending = own(withFederationInput({ ...remote, id: 'synthetic-retired-session' }, () => runtime.sendMessage('synthetic retired input', { source: 'mcp' })));
+      await requireEntry(entry, sending, 'Synthetic retired activation', assertLive, cancelled);
+      await valueOf(own(runtime.clearContext()));
+      const next = await withFederationInput(remote, () => runtime.sendMessage('synthetic replacement input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-replacement-turn', data: { trigger: 'prompt' } });
+      await flush();
+      held.release();
+      await expect(valueOf(sending)).rejects.toThrow('The original chat session changed before input dispatch.');
+      expect(rollback).toHaveBeenCalledTimes(1);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-replacement-turn').map((input) => input.messageId)).toEqual([next.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-replacement-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.sessions.flatMap((session) => session.sent)).toEqual([{ content: [{ type: 'text', text: 'synthetic replacement input' }], delivery: 'prompt' }]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([next.messageId]);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended').map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-replacement-turn'], ['turn_ended', 'synthetic-replacement-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it.each(['start', 'end'] as const)('preserves causal ownership when a remote arrives before %s publication', async (boundary) => {
+    const test = await setup();
+    const { driver, runtime, cleanup, own, assertLive, cancelled, restoreOnCleanup } = test;
+    let nativeRunning = false;
+    const modes: Array<{ requested: string; actual: string }> = [];
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, requested) => {
+      assertLive();
+      const actual = nativeRunning ? 'steer' : 'prompt';
+      nativeRunning = true;
+      modes.push({ requested, actual });
+      return send(content, actual);
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    let published!: () => void;
+    const publication = own(new Promise<void>((resolve) => { published = resolve; }));
+    const type = boundary === 'start' ? 'turn_started' : 'turn_ended';
+    restoreOnCleanup(runtime.onEvent((event) => { if (event.type === type && event.turnId === 'synthetic-first-turn') published(); }));
+    try {
+      const first = await withFederationInput({ ...remote, id: 'synthetic-first-cause' }, () => runtime.sendMessage('synthetic first input', { source: 'mcp' }));
+      if (boundary === 'end') {
+        driver.last.emit({ type: 'turn_started', turnId: 'synthetic-first-turn', data: { trigger: 'prompt' } });
+        await flush();
+      }
+      const append = holdTurnAppend(test, type, 'synthetic-first-turn');
+      if (boundary === 'start') driver.last.emit({ type: 'turn_started', turnId: 'synthetic-first-turn', data: { trigger: 'prompt' } });
+      else {
+        nativeRunning = false;
+        driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first-turn', data: { stopReason: 'end_turn' } });
+      }
+      await requireEntry(append.entry, publication, 'Synthetic lifecycle append', assertLive, cancelled);
+      let entering!: () => void;
+      const entry = own(new Promise<void>((resolve) => { entering = resolve; }));
+      const sending = own(withFederationInput(remote, () => runtime.sendMessage('synthetic later remote', {
+        source: 'mcp', taskId: 'synthetic-publication-task', submit: false,
+        ...(boundary === 'start' ? { delivery: 'queued' as const } : {}),
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic later remote' }],
+        beforeInput: () => { assertLive(); entering(); },
+      })));
+      await requireEntry(entry, sending, 'Synthetic remote arrival', assertLive, cancelled);
+      // Only the append and publication waits are held; fake preparation and
+      // transport operations otherwise settle through the existing flush.
+      await flush();
+      expect(driver.last.sent).toHaveLength(1);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-first-cause']);
+      append.release();
+      await valueOf(publication);
+      const later = await valueOf(sending);
+      if (boundary === 'start') {
+        expect(later.delivery).toBe('queued');
+        expect(driver.last.sent).toHaveLength(1);
+        expect(runtime.getQueueState().queuedMessageIds).toEqual([later.messageId]);
+        expect(runtime.getTurnInputs('synthetic-first-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+        expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-first-cause']);
+        nativeRunning = false;
+        driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first-turn', data: { stopReason: 'end_turn' } });
+        await flush();
+      } else expect(later.delivery).toBe('prompt');
+      expect(modes).toEqual([{ requested: 'prompt', actual: 'prompt' }, { requested: 'prompt', actual: 'prompt' }]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-later-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-first-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+      expect(runtime.getTurnInputs('synthetic-later-turn').map((input) => input.messageId)).toEqual([later.messageId]);
+      nativeRunning = false;
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-later-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expectDelivery(driver, ['synthetic first input', 'synthetic later remote'], [
+        ['turn_started', 'synthetic-first-turn'], ['turn_ended', 'synthetic-first-turn'],
+        ['turn_started', 'synthetic-later-turn'], ['turn_ended', 'synthetic-later-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('settles a confirmed steer only after its observed system start is published', async () => {
+    const test = await setup();
+    const { driver, runtime, cleanup, own, assertLive, cancelled, restoreOnCleanup } = test;
+    const append = holdTurnAppend(test, 'turn_started', 'synthetic-system-publication');
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementationOnce(async (content) => {
+      assertLive();
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-system-publication', data: { trigger: 'system' } });
+      await valueOf(append.entry);
+      assertLive();
+      return send(content, 'steer');
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const sending = own(withFederationInput(remote, () => runtime.sendMessage('synthetic accepted steer', { source: 'mcp' })));
+      await requireEntry(append.entry, sending, 'Synthetic steer lifecycle append', assertLive, cancelled);
+      await flush();
+      expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic accepted steer' }], delivery: 'steer' }]);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      append.release();
+      const accepted = await valueOf(sending);
+      expect(accepted.delivery).toBe('steer');
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-system-publication').map((input) => input.messageId)).toEqual([accepted.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-system-publication', data: { stopReason: 'end_turn' } });
+      await flush();
+      expectDelivery(driver, ['synthetic accepted steer'], [
+        ['turn_started', 'synthetic-system-publication'], ['turn_ended', 'synthetic-system-publication'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('allows a turn-end drain to await a reentrant send after lifecycle publication', async () => {
+    const test = await setup();
+    const { driver, runtime, cleanup, own, assertLive, cancelled, restoreOnCleanup } = test;
+    let published!: () => void;
+    const publication = own(new Promise<void>((resolve) => { published = resolve; }));
+    restoreOnCleanup(runtime.onEvent((event) => { if (event.type === 'turn_ended' && event.turnId === 'synthetic-first-turn') published(); }));
+    let completed!: () => void;
+    let failed!: (error: unknown) => void;
+    const drainSettlement = own(new Promise<void>((resolve, reject) => { completed = resolve; failed = reject; }));
+    const reentrantIds: string[] = [];
+    try {
+      const first = await runtime.sendMessage('synthetic first input', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-first-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const append = holdTurnAppend(test, 'turn_ended', 'synthetic-first-turn');
+      const seam = runtime as unknown as { drainQueue: () => Promise<void> };
+      const drain = seam.drainQueue.bind(runtime);
+      const drainSpy = vi.spyOn(seam, 'drainQueue').mockImplementationOnce(async () => {
+        try {
+          assertLive();
+          const sent = await valueOf(own(runtime.sendMessage('synthetic reentrant input', { source: 'action' })));
+          assertLive();
+          reentrantIds.push(sent.messageId);
+          await drain();
+          completed();
+        } catch (error) { failed(error); throw error; }
+      });
+      restoreOnCleanup(() => drainSpy.mockRestore());
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first-turn', data: { stopReason: 'end_turn' } });
+      await requireEntry(append.entry, publication, 'Synthetic reentrant lifecycle append', assertLive, cancelled);
+      append.release();
+      await valueOf(drainSettlement);
+      expect(reentrantIds).toHaveLength(1);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-reentrant-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-first-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+      expect(runtime.getTurnInputs('synthetic-reentrant-turn').map((input) => input.messageId)).toEqual(reentrantIds);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-reentrant-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expectDelivery(driver, ['synthetic first input', 'synthetic reentrant input'], [
+        ['turn_started', 'synthetic-first-turn'], ['turn_ended', 'synthetic-first-turn'],
+        ['turn_started', 'synthetic-reentrant-turn'], ['turn_ended', 'synthetic-reentrant-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('rejects an old publication waiter on clearContext and preserves the replacement input', async () => {
+    const test = await setup();
+    const { driver, runtime, cleanup, own, assertLive, cancelled, restoreOnCleanup } = test;
+    let published!: () => void;
+    const publication = own(new Promise<void>((resolve) => { published = resolve; }));
+    restoreOnCleanup(runtime.onEvent((event) => { if (event.type === 'turn_started' && event.turnId === 'synthetic-old-turn') published(); }));
+    try {
+      await withFederationInput({ ...remote, id: 'synthetic-old-cause' }, () => runtime.sendMessage('synthetic old input', { source: 'mcp' }));
+      const append = holdTurnAppend(test, 'turn_started', 'synthetic-old-turn');
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-old-turn', data: { trigger: 'prompt' } });
+      await requireEntry(append.entry, publication, 'Synthetic old lifecycle append', assertLive, cancelled);
+      let entered!: () => void;
+      const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+      const sending = own(withFederationInput({ ...remote, id: 'synthetic-cancelled-cause' }, () => runtime.sendMessage('synthetic cancelled arrival', {
+        source: 'mcp', beforeInput: () => { assertLive(); entered(); },
+      })));
+      await requireEntry(entry, sending, 'Synthetic old waiter', assertLive, cancelled);
+      await flush();
+      expect(driver.last.sent).toHaveLength(1);
+      const clearing = own(runtime.clearContext(assertLive));
+      await expect(valueOf(sending)).rejects.toThrow('The original chat session changed before input dispatch.');
+      append.release();
+      await valueOf(clearing);
+      const next = await withFederationInput(remote, () => runtime.sendMessage('synthetic replacement input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-new-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-new-turn').map((input) => input.messageId)).toEqual([next.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-new-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.sessions.flatMap((session) => session.sent)).toEqual([
+        { content: [{ type: 'text', text: 'synthetic old input' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic replacement input' }], delivery: 'prompt' },
+      ]);
+      const messages = transcript.filter((event) => event.type === 'user_message');
+      expect(messages).toHaveLength(2);
+      expect(new Set(messages.map((event) => event.data.messageId)).size).toBe(2);
+      expect(messages.map((event) => event.data.messageId)).toContain(next.messageId);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended').map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-old-turn'],
+        ['turn_started', 'synthetic-new-turn'], ['turn_ended', 'synthetic-new-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('keeps a half-published turn end holding back delivery when the clear\'s close is refused and the old session returns', async () => {
+    const test = await setup();
+    const { driver, runtime, cleanup, own, assertLive, cancelled, restoreOnCleanup } = test;
+    let published!: () => void;
+    const publication = own(new Promise<void>((resolve) => { published = resolve; }));
+    restoreOnCleanup(runtime.onEvent((event) => { if (event.type === 'turn_ended' && event.turnId === 'synthetic-refused-turn') published(); }));
+    try {
+      const first = await withFederationInput({ ...remote, id: 'synthetic-first-cause' }, () => runtime.sendMessage('synthetic first input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-refused-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const old = driver.last;
+      const append = holdTurnAppend(test, 'turn_ended', 'synthetic-refused-turn');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-refused-turn', data: { stopReason: 'end_turn' } });
+      await requireEntry(append.entry, publication, 'Synthetic half-published turn end', assertLive, cancelled);
+      let entered!: () => void;
+      const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+      let arrivalSettled = false;
+      const sending = own(withFederationInput({ ...remote, id: 'synthetic-concurrent-cause' }, () => runtime.sendMessage('synthetic concurrent remote', {
+        source: 'mcp', beforeInput: () => { assertLive(); entered(); },
+      })));
+      void sending.then(() => { arrivalSettled = true; });
+      await requireEntry(entry, sending, 'Synthetic concurrent delivery', assertLive, cancelled);
+      const refusal = new Error('synthetic refused close');
+      const closeSpy = vi.spyOn(old, 'close').mockRejectedValueOnce(refusal);
+      restoreOnCleanup(() => closeSpy.mockRestore());
+      const clearing = own(runtime.clearContext());
+      const cleared = await valueOf(clearing).then(() => undefined, (error: unknown) => error);
+      await flush();
+      // The close was refused: the old session returned, and its turn end is still unsettled.
+      expect(cleared).toBe(refusal);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(driver.sessions).toHaveLength(1);
+      expect(arrivalSettled).toBe(false);
+      expect(old.sent).toHaveLength(1);
+      // A fresh delivery after the refusal must wait on the same unsettled boundary, not
+      // find the shared publication reference cleared while the original waiter stays blocked.
+      let enteredFresh!: () => void;
+      const freshEntry = own(new Promise<void>((resolve) => { enteredFresh = resolve; }));
+      let freshSettled = false;
+      const fresh = own(runtime.sendMessage('synthetic fresh delivery after refusal', {
+        source: 'user', beforeInput: () => { assertLive(); enteredFresh(); },
+      }));
+      void fresh.then(() => { freshSettled = true; });
+      await requireEntry(freshEntry, fresh, 'Synthetic fresh delivery after the refused close', assertLive, cancelled);
+      await flush();
+      expect(arrivalSettled).toBe(false);
+      expect(freshSettled).toBe(false);
+      expect(old.sent).toHaveLength(1);
+      expect(old.sent.map((item) => item.content)).toEqual([[{ type: 'text', text: 'synthetic first input' }]]);
+      append.release();
+      await valueOf(publication);
+      const later = await valueOf(sending);
+      const freshResult = await valueOf(fresh);
+      // Only now does the boundary settle and both arrivals take their normal disposition, in order, on the same session.
+      expect(later.delivery).toBe('prompt');
+      expect(freshResult.delivery).toBe('prompt');
+      expect(old.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic first input' }], [{ type: 'text', text: 'synthetic concurrent remote' }],
+        [{ type: 'text', text: 'synthetic fresh delivery after refusal' }],
+      ]);
+      expect(driver.sessions).toHaveLength(1);
+      // Only the first input belongs to the refused turn; neither later input was folded into it.
+      expect(runtime.getTurnInputs('synthetic-refused-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+      old.emit({ type: 'turn_started', turnId: 'synthetic-after-refusal-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-refused-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+      expect(runtime.getTurnInputs('synthetic-after-refusal-turn').map((input) => input.messageId)).not.toContain(first.messageId);
+      // The concurrent remote and fresh delivery were folded into this one start, so neither owns it.
+      expect(runtime.getTurnInputs('synthetic-after-refusal-turn')).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      old.emit({ type: 'turn_ended', turnId: 'synthetic-after-refusal-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      // The one remaining reservation is the folded-prompt debt: two accepted prompts, one provider start.
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      // Two prompts folded into one start leave one reservation recorded; nothing is held in the queue.
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { await cleanup(); }
+  });
+
+  it.each([1, 2])('holds causal input behind %s separately queued native input turns', async (count) => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const initial = await withFederationInput({ ...remote, id: 'synthetic-initial-cause' }, () => runtime.sendMessage('synthetic initial input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-initial-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const queuedIds: string[] = [];
+      for (let i = 0; i < count; i++) {
+        const accepted = await runtime.sendMessage(`synthetic native queued ${i}`, { source: 'user', delivery: 'queued' });
+        expect(accepted.delivery).toBe('queued');
+        queuedIds.push(accepted.messageId);
+      }
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-initial-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      const remoteInput = await withFederationInput(remote, () => runtime.sendMessage('synthetic held remote', { source: 'mcp', delivery: 'queued' }));
+      expect(remoteInput.delivery).toBe('queued');
+      expect(driver.last.sent).toHaveLength(count + 1);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([remoteInput.messageId]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(count);
+      for (let i = 0; i < count; i++) {
+        driver.last.emit({ type: 'turn_started', turnId: `synthetic-native-turn-${i}`, data: { trigger: 'queued' } });
+        await flush();
+        expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+        expect(runtime.getTurnInputs(`synthetic-native-turn-${i}`).map((input) => input.messageId)).toEqual(count === 1 ? [queuedIds[i]] : []);
+        expect(runtime.getQueueState().queuedMessageIds).toEqual([remoteInput.messageId]);
+        driver.last.emit({ type: 'turn_ended', turnId: `synthetic-native-turn-${i}`, data: { stopReason: 'end_turn' } });
+        await flush();
+        if (i + 1 < count) {
+          expect(driver.last.sent).toHaveLength(count + 1);
+          expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(count - i - 1);
+          expect(runtime.getQueueState().queuedMessageIds).toEqual([remoteInput.messageId]);
+        }
+      }
+      expect(driver.last.sent).toHaveLength(count + 2);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-remote-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(count === 1 ? ['synthetic-remote'] : []);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(count === 1);
+      expect(runtime.getTurnInputs('synthetic-remote-turn').map((input) => input.messageId)).toEqual(count === 1 ? [remoteInput.messageId] : []);
+      expect(runtime.getTurnInputs('synthetic-initial-turn').map((input) => input.messageId)).toEqual([initial.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-remote-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic initial input' }], delivery: 'prompt' },
+        ...queuedIds.map((_, i) => ({ content: [{ type: 'text', text: `synthetic native queued ${i}` }], delivery: 'queued' })),
+        { content: [{ type: 'text', text: 'synthetic held remote' }], delivery: 'prompt' },
+      ]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([initial.messageId, ...queuedIds, remoteInput.messageId]);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended').map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-initial-turn'], ['turn_ended', 'synthetic-initial-turn'],
+        ...queuedIds.flatMap((_, i) => [['turn_started', `synthetic-native-turn-${i}`], ['turn_ended', `synthetic-native-turn-${i}`]]),
+        ['turn_started', 'synthetic-remote-turn'], ['turn_ended', 'synthetic-remote-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it.each(['after-start', 'after-end'] as const)('does not recreate a native queued fence when acceptance settles %s', async (settlement) => {
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      const actual = await send(content, delivery);
+      if (content.some((block) => block.type === 'text' && block.text === 'synthetic delayed queued input')) { entered(); await held.wait(); }
+      return actual;
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const initial = await runtime.sendMessage('synthetic initial input', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-initial-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const sending = own(runtime.sendMessage('synthetic delayed queued input', { source: 'user', delivery: 'queued' }));
+      await requireEntry(entry, sending, 'Synthetic native queued acceptance', assertLive, cancelled);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-initial-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      const remoteInput = await withFederationInput(remote, () => runtime.sendMessage('synthetic held remote', { source: 'mcp', delivery: 'queued' }));
+      expect(driver.last.sent).toHaveLength(2);
+      expect(remoteInput.delivery).toBe('queued');
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-queued-turn', data: { trigger: 'queued' } });
+      await flush();
+      const observedIds = runtime.getTurnInputs('synthetic-queued-turn').map((input) => input.messageId);
+      expect(observedIds).toHaveLength(1);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      if (settlement === 'after-end') {
+        driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-queued-turn', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(driver.last.sent).toHaveLength(3);
+      }
+      held.release();
+      const queued = await valueOf(sending);
+      expect(queued.delivery).toBe('queued');
+      expect(observedIds).toEqual([queued.messageId]);
+      if (settlement === 'after-start') {
+        driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-queued-turn', data: { stopReason: 'end_turn' } });
+        await flush();
+      }
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-remote-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-remote-turn').map((input) => input.messageId)).toEqual([remoteInput.messageId]);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-remote-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      const later = await withFederationInput({ ...remote, id: 'synthetic-after-completed-generation' }, () => runtime.sendMessage('synthetic later prompt', { source: 'mcp', delivery: 'queued' }));
+      expect(later.delivery).toBe('prompt');
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-later-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-later-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic initial input' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic delayed queued input' }], delivery: 'queued' },
+        { content: [{ type: 'text', text: 'synthetic held remote' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic later prompt' }], delivery: 'prompt' },
+      ]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([initial.messageId, remoteInput.messageId, queued.messageId, later.messageId]);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended').map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-initial-turn'], ['turn_ended', 'synthetic-initial-turn'],
+        ['turn_started', 'synthetic-queued-turn'], ['turn_ended', 'synthetic-queued-turn'],
+        ['turn_started', 'synthetic-remote-turn'], ['turn_ended', 'synthetic-remote-turn'],
+        ['turn_started', 'synthetic-later-turn'], ['turn_ended', 'synthetic-later-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('retires only a refused native queued attempt and preserves another accepted reservation', async () => {
+    const { driver, runtime, cleanup, assertLive, restoreOnCleanup } = await setup();
+    const failure = new Error('Synthetic queued input refused');
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      if (content.some((block) => block.type === 'text' && block.text === 'synthetic refused queued input')) throw failure;
+      return send(content, delivery);
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const initial = await runtime.sendMessage('synthetic initial input', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-initial-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const queued = await runtime.sendMessage('synthetic accepted queued input', { source: 'user', delivery: 'queued' });
+      await expect(runtime.sendMessage('synthetic refused queued input', { source: 'user', delivery: 'queued' })).rejects.toBe(failure);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      // A generic rejection is not a provider no-turn receipt. It cannot
+      // establish the other submission's identity for a later start.
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-initial-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      const remoteInput = await withFederationInput(remote, () => runtime.sendMessage('synthetic held remote', { source: 'mcp', delivery: 'queued' }));
+      expect(driver.last.sent).toHaveLength(2);
+      expect(remoteInput.delivery).toBe('queued');
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-queued-turn', data: { trigger: 'queued' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-queued-turn')).toEqual([]);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-queued-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-remote-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-remote-turn')).toEqual([]);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-remote-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([initial.messageId, queued.messageId, remoteInput.messageId]);
+      expectDelivery(driver, ['synthetic initial input', 'synthetic accepted queued input', 'synthetic held remote'], [
+        ['turn_started', 'synthetic-initial-turn'], ['turn_ended', 'synthetic-initial-turn'],
+        ['turn_started', 'synthetic-queued-turn'], ['turn_ended', 'synthetic-queued-turn'],
+        ['turn_started', 'synthetic-remote-turn'], ['turn_ended', 'synthetic-remote-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('preserves an unsent prepared queue item and its metadata through freeze, then writes it once', async () => {
+    const { driver, runtime, activation, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    let completed!: () => void;
+    let failed!: (error: unknown) => void;
+    const drainSettlement = own(new Promise<void>((resolve, reject) => { completed = resolve; failed = reject; }));
+    const rollback = vi.fn(async () => {});
+    const settled = vi.fn();
+    let freeze: ReturnType<typeof runtime.freezeQueueForStop> | undefined;
+    restoreOnCleanup(() => freeze?.release(true));
+    const routed = [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic preserved first' }];
+    try {
+      const initial = await runtime.sendMessage('synthetic initial input', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-initial-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const first = await withFederationInput(remote, () => runtime.sendMessage('synthetic preserved first', {
+        source: 'mcp', taskId: 'synthetic-preserved-task', submit: false, delivery: 'queued', routed,
+      }));
+      const second = await runtime.sendMessage('synthetic preserved second', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-preserved-action', onSettled: settled } });
+      const expected = runtime.getPendingSnapshot().queuedMessages;
+      expect(expected).toEqual([
+        { messageId: first.messageId, source: 'mcp', queuedAt: 1000, text: 'synthetic preserved first' },
+        { messageId: second.messageId, source: 'action', queuedAt: 1000, text: 'synthetic preserved second' },
+      ]);
+      activation.mockImplementationOnce(async () => { entered(); await held.wait(); return rollback; });
+      const seam = runtime as unknown as { drainQueue: () => Promise<void> };
+      const drain = seam.drainQueue.bind(runtime);
+      const drainSpy = vi.spyOn(seam, 'drainQueue').mockImplementationOnce(async () => {
+        try { await drain(); completed(); }
+        catch (error) { failed(error); throw error; }
+      });
+      restoreOnCleanup(() => drainSpy.mockRestore());
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-initial-turn', data: { stopReason: 'end_turn' } });
+      await requireEntry(entry, drainSettlement, 'Synthetic frozen preparation', assertLive, cancelled);
+      freeze = runtime.freezeQueueForStop();
+      // Snapshot evidence is taken while activation is still suspended, not
+      // only after the item has been returned to the ordinary queue.
+      expect(freeze.snapshot().queuedMessages).toEqual(expected);
+      expect(driver.last.sent).toHaveLength(1);
+      held.release();
+      await valueOf(drainSettlement);
+      expect(rollback).toHaveBeenCalledTimes(1);
+      expect(freeze.snapshot().queuedMessages).toEqual(expected);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([first.messageId, second.messageId]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(0);
+      expect(driver.last.sent).toHaveLength(1);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(settled).not.toHaveBeenCalled();
+      freeze.release();
+      await flush();
+      expect(driver.last.sent).toHaveLength(2);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([second.messageId]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-preserved-first-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-preserved-first-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-preserved-first-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(settled).toHaveBeenCalledExactlyOnceWith('delivered');
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-preserved-second-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-preserved-second-turn').map((input) => input.messageId)).toEqual([second.messageId]);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-preserved-second-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-initial-turn').map((input) => input.messageId)).toEqual([initial.messageId]);
+      expect(transcript.flatMap((event) => event.type === 'user_message' && event.data.messageId === first.messageId ? [event.data.routed] : [])).toEqual([routed]);
+      expect(transcript.flatMap((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(first.messageId)
+        ? [event.data.transition.status] : [])).toEqual(['queued', 'dispatching', 'queued', 'dispatching', 'delivered']);
+      expectDelivery(driver, ['synthetic initial input', 'synthetic preserved first', 'synthetic preserved second'], [
+        ['turn_started', 'synthetic-initial-turn'], ['turn_ended', 'synthetic-initial-turn'],
+        ['turn_started', 'synthetic-preserved-first-turn'], ['turn_ended', 'synthetic-preserved-first-turn'],
+        ['turn_started', 'synthetic-preserved-second-turn'], ['turn_ended', 'synthetic-preserved-second-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('rechecks freeze after an arrival waits for lifecycle publication', async () => {
+    const test = await setup();
+    const { driver, runtime, cleanup, own, assertLive, cancelled, restoreOnCleanup } = test;
+    let freeze: ReturnType<typeof runtime.freezeQueueForStop> | undefined;
+    restoreOnCleanup(() => freeze?.release(true));
+    let published!: () => void;
+    const publication = own(new Promise<void>((resolve) => { published = resolve; }));
+    restoreOnCleanup(runtime.onEvent((event) => { if (event.type === 'turn_ended' && event.turnId === 'synthetic-initial-turn') published(); }));
+    try {
+      await runtime.sendMessage('synthetic initial input', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-initial-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const append = holdTurnAppend(test, 'turn_ended', 'synthetic-initial-turn');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-initial-turn', data: { stopReason: 'end_turn' } });
+      await requireEntry(append.entry, publication, 'Synthetic frozen publication', assertLive, cancelled);
+      let entered!: () => void;
+      const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+      const sending = own(withFederationInput(remote, () => runtime.sendMessage('synthetic frozen arrival', {
+        source: 'mcp', beforeInput: () => { assertLive(); entered(); },
+      })));
+      await requireEntry(entry, sending, 'Synthetic frozen arrival', assertLive, cancelled);
+      freeze = runtime.freezeQueueForStop();
+      append.release();
+      await expect(valueOf(sending)).rejects.toThrow('Agent queue is frozen while stopping for preservation.');
+      expect(driver.last.sent).toHaveLength(1);
+      expect(freeze.snapshot().queuedMessages).toEqual([]);
+      freeze.release();
+      const next = await withFederationInput(remote, () => runtime.sendMessage('synthetic unfrozen input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-unfrozen-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-unfrozen-turn').map((input) => input.messageId)).toEqual([next.messageId]);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-unfrozen-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expectDelivery(driver, ['synthetic initial input', 'synthetic unfrozen input'], [
+        ['turn_started', 'synthetic-initial-turn'], ['turn_ended', 'synthetic-initial-turn'],
+        ['turn_started', 'synthetic-unfrozen-turn'], ['turn_ended', 'synthetic-unfrozen-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it.each([false, true])('accounts for native queued progress without inventing ownership ahead of generic debt without a rescue start (late acceptance: %s)', async (late) => {
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      const actual = await send(content, delivery);
+      if (content.some((block) => block.type === 'text' && block.text === 'synthetic queued Q')) {
+        entered(); if (late) await held.wait();
+      }
+      return actual;
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const first = await runtime.sendMessage('synthetic first coalesced input', { source: 'user' });
+      const debt = await runtime.sendMessage('synthetic generic debt D', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-coalesced-T', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-coalesced-T')).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const sending = own(runtime.sendMessage('synthetic queued Q', { source: 'user', delivery: 'queued' }));
+      await requireEntry(entry, sending, 'Synthetic queued Q acceptance', assertLive, cancelled);
+      if (!late) expect((await valueOf(sending)).delivery).toBe('queued');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-coalesced-T', data: { stopReason: 'end_turn' } });
+      await flush();
+      const remoteInput = await withFederationInput(remote, () => runtime.sendMessage('synthetic remote R', {
+        source: 'mcp', taskId: 'synthetic-debt-remote', submit: false, delivery: 'queued',
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic remote R' }],
+      }));
+      expect(remoteInput.delivery).toBe('queued');
+      expect(driver.last.sent).toHaveLength(3);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([remoteInput.messageId]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-queued-Q', data: { trigger: 'queued' } });
+      await flush();
+      const observedQ = runtime.getTurnInputs('synthetic-queued-Q').map((input) => input.messageId);
+      expect(observedQ).toEqual([]);
+      expect(observedQ).not.toContain(debt.messageId);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-queued-Q', data: { stopReason: 'end_turn' } });
+      await flush();
+      // Q's own end wakes R; no unrelated event is manufactured to retire D.
+      expect(driver.last.sent).toHaveLength(4);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      held.release();
+      const queued = await valueOf(sending);
+      expect(queued.delivery).toBe('queued');
+      expect(observedQ).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-remote-R', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-remote-R')).toEqual([]);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-remote-R', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic first coalesced input' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic generic debt D' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic queued Q' }], delivery: 'queued' },
+        { content: [{ type: 'text', text: 'synthetic remote R' }], delivery: 'prompt' },
+      ]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([
+        first.messageId, debt.messageId, ...(late ? [remoteInput.messageId, queued.messageId] : [queued.messageId, remoteInput.messageId]),
+      ]);
+      expect(new Set(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).size).toBe(4);
+      expect(transcript.flatMap((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(remoteInput.messageId)
+        ? [event.data.transition.status] : [])).toEqual(['queued', 'dispatching', 'delivered']);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended').map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-coalesced-T'], ['turn_ended', 'synthetic-coalesced-T'],
+        ['turn_started', 'synthetic-queued-Q'], ['turn_ended', 'synthetic-queued-Q'],
+        ['turn_started', 'synthetic-remote-R'], ['turn_ended', 'synthetic-remote-R'],
+      ]);
+      expect(runtime.getState()).toBe('idle');
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      expect(runtime.hasPendingWork({ heldQueue: false })).toBe(true);
+      expect(runtime.getPendingSnapshot()).toMatchObject({ hasActiveTurn: true, queuedMessages: [] });
+    } finally { await cleanup(); }
+  });
+
+  it.each(['older-separate', 'coalesced-debt'].flatMap((history) => [false, true].map((late) => ({ history, late }))))('keeps indistinguishable local histories unattributed (%o)', async ({ history, late }) => {
+    let clock = Date.now();
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup(() => clock);
+    const clockSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    restoreOnCleanup(() => clockSpy.mockRestore());
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const nativeQueue: string[] = [];
+    const nativeTurns: string[][] = [];
+    const send = driver.last.send.bind(driver.last);
+    const spy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      const result = await send(content, delivery);
+      const text = content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('');
+      if (delivery === 'steer' && nativeTurns.length) nativeTurns[nativeTurns.length - 1].push(text);
+      else nativeQueue.push(text);
+      if (content.some((block) => block.type === 'text' && block.text === 'synthetic older N')) { entered(); if (late) await held.wait(); }
+      return result;
+    });
+    restoreOnCleanup(() => spy.mockRestore());
+    try {
+      const first = await runtime.sendMessage('synthetic first C', { source: 'user' });
+      const olderSending = own(runtime.sendMessage('synthetic older N', { source: 'mcp' }));
+      await requireEntry(entry, olderSending, 'Synthetic older input acceptance', assertLive, cancelled);
+      if (!late) await valueOf(olderSending);
+      // The fake provider consumes its accepted queue differently, but gives
+      // the runtime identical T/U/V events and identical send resolutions.
+      const receipts = [first.messageId];
+      const expectedBodies = ['synthetic first C', 'synthetic older N'];
+      for (const [index, turn] of ['T', 'U', 'V'].entries()) {
+        if (index > 0) {
+          const label = index === 1 ? 'L' : 'M';
+          const sent = await runtime.sendMessage(`synthetic newer ${label}`, { source: 'voice' });
+          receipts.push(sent.messageId); expectedBodies.push(`synthetic newer ${label}`);
+        }
+        const take = history === 'coalesced-debt' && index === 0 ? 2 : 1;
+        const consumed = nativeQueue.splice(0, take);
+        if (consumed.length !== take) throw new Error('Synthetic provider turn has no accepted input');
+        nativeTurns.push(consumed);
+        driver.last.emit({ type: 'turn_started', turnId: `synthetic-indistinguishable-${turn}`, data: { trigger: 'prompt' } });
+        await flush();
+        const inputs = runtime.getTurnInputs(`synthetic-indistinguishable-${turn}`);
+        const sources = runtime.getCurrentTurnSources();
+        expect(inputs).toEqual([]);
+        // Actual getters feed MBP's turnCarries/turnIsNews and the voice-only gate.
+        expect(inputs.some((input) => receipts.includes(input.messageId))).toBe(false);
+        expect(inputs.length > 0).toBe(false);
+        expect(sources.size > 0 && [...sources].every((source) => source === 'voice')).toBe(false);
+        expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+        expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+        driver.last.emit({ type: 'turn_ended', turnId: `synthetic-indistinguishable-${turn}`, data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+        if (index === 1) held.release();
+      }
+      expect(nativeTurns).toEqual(history === 'older-separate'
+        ? [['synthetic first C'], ['synthetic older N'], ['synthetic newer L']]
+        : [['synthetic first C', 'synthetic older N'], ['synthetic newer L'], ['synthetic newer M']]);
+      expect(nativeQueue).toEqual(history === 'older-separate' ? ['synthetic newer M'] : []);
+      held.release();
+      const older = await valueOf(olderSending);
+      expect(driver.last.sent.map((item) => item.content)).toEqual(expectedBodies.map((text) => [{ type: 'text', text }]));
+      const messages = transcript.filter((event) => event.type === 'user_message');
+      expect(messages).toHaveLength(4);
+      expect(new Set(messages.map((event) => event.data.messageId)).size).toBe(4);
+      expect(messages.filter((event) => event.data.messageId === older.messageId)).toHaveLength(1);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended').map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-indistinguishable-T'], ['turn_ended', 'synthetic-indistinguishable-T'],
+        ['turn_started', 'synthetic-indistinguishable-U'], ['turn_ended', 'synthetic-indistinguishable-U'],
+        ['turn_started', 'synthetic-indistinguishable-V'], ['turn_ended', 'synthetic-indistinguishable-V'],
+      ]);
+      const failure = new Error('synthetic refused before driver dispatch');
+      let checks = 0;
+      const beforeWrites = driver.last.sent.length;
+      await expect(withFederationInput({ ...remote, id: 'synthetic-proven-unsent', expiresAt: clock + 50 },
+        () => runtime.sendMessage('synthetic proven unsent input', { source: 'mcp', beforeInput: () => {
+          if (++checks === 2) throw failure;
+        } }))).rejects.toBe(failure);
+      expect(checks).toBe(2);
+      expect(driver.last.sent).toHaveLength(beforeWrites);
+      expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const ambiguousRejection = new Error('synthetic ambiguous driver rejection');
+      spy.mockRejectedValueOnce(ambiguousRejection);
+      await expect(withFederationInput({ ...remote, id: 'synthetic-ambiguous-rejection', expiresAt: clock + 50 },
+        () => runtime.sendMessage('synthetic ambiguous rejected input', { source: 'mcp' }))).rejects.toBe(ambiguousRejection);
+      expect(driver.last.sent).toHaveLength(beforeWrites);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const expiresAt = clock + 100;
+      const foreign = await withFederationInput({ ...remote, expiresAt }, () => runtime.sendMessage('synthetic uncertain remote ancestry', { source: 'mcp' }));
+      const actualOwner = nativeQueue.shift();
+      expect(actualOwner).toBe(history === 'older-separate' ? 'synthetic newer M' : 'synthetic uncertain remote ancestry');
+      if (actualOwner === undefined) throw new Error('Synthetic provider has no accepted ancestry input');
+      nativeTurns.push([actualOwner]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-uncertain-ancestry', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-uncertain-ancestry')).toEqual([]);
+      expect(runtime.getCurrentTurnSources().size).toBe(0);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      const ordinary = await runtime.sendMessage('synthetic ordinary input remains allowed', { source: 'user' });
+      expect(ordinary.delivery).toBe('steer');
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      const sibling = await withFederationInput({ ...remote, id: 'synthetic-later-parent', expiresAt: expiresAt + 100 },
+        () => runtime.sendMessage('synthetic later-expiring remote', { source: 'mcp', delivery: 'queued' }));
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-uncertain-ancestry', data: { stopReason: 'end_turn' } });
+      await flush();
+      const unknownCount = runtime.getPendingWorkDiagnostic().pendingTurnsCount;
+      const physicalWrites = driver.last.sent.length;
+      expect(unknownCount).toBeGreaterThan(0);
+      for (const at of [expiresAt - 1, expiresAt, expiresAt + 99]) {
+        clock = at;
+        expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      }
+      clock = expiresAt + 100;
+      expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      // Contractual authority expiry does not establish membership, consume
+      // accepted input, or claim execution completion in either history.
+      expect(runtime.getTurnInputs('synthetic-uncertain-ancestry')).toEqual([]);
+      expect(runtime.getCurrentTurnSources().size).toBe(0);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(unknownCount);
+      expect(runtime.hasPendingWork()).toBe(true);
+      expect(driver.last.sent).toHaveLength(physicalWrites);
+      for (const id of [foreign.messageId, ordinary.messageId, sibling.messageId]) expect(transcript.filter((event) => event.type === 'user_message' && event.data.messageId === id)).toHaveLength(1);
+      await runtime.clearContext();
+      const known = await withFederationInput({ ...remote, id: 'synthetic-known-after-reset' }, () => runtime.sendMessage('synthetic single owner after reset', { source: 'voice' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-known-after-reset', data: { trigger: 'prompt' } });
+      await flush();
+      const knownInputs = runtime.getTurnInputs('synthetic-known-after-reset');
+      expect(knownInputs.map((input) => input.messageId)).toEqual([known.messageId]);
+      expect(knownInputs.some((input) => input.messageId === known.messageId)).toBe(true);
+      expect(knownInputs.length > 0).toBe(true);
+      expect([...runtime.getCurrentTurnSources()]).toEqual(['voice']);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      expect(requireKnownFederationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-known-after-reset']);
+      expect(driver.sessions[0].closed).toBe(true);
+      expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic single owner after reset' }], delivery: 'prompt' }]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-known-after-reset', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('retires only a refused causal activation while preserving a separate accepted submission', async () => {
+    const { driver, runtime, activation, cleanup } = await setup();
+    try {
+      const first = await runtime.sendMessage('synthetic first accepted input', { source: 'user' });
+      const accepted = await runtime.sendMessage('synthetic separate accepted input', { source: 'user' });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-first-accepted', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first-accepted', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-first-accepted')).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const failure = new Error('synthetic activation refused');
+      activation.mockClear();
+      activation.mockRejectedValueOnce(failure);
+      await expect(withFederationInput(remote, () => runtime.sendMessage('synthetic refused input', { source: 'mcp' }))).rejects.toBe(failure);
+      expect(activation).toHaveBeenCalledExactlyOnceWith(runtime.agentId, [remote]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([first.messageId, accepted.messageId]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-separate-accepted', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-separate-accepted')).toEqual([]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-separate-accepted', data: { stopReason: 'end_turn' } });
+      await flush();
+      expectDelivery(driver, ['synthetic first accepted input', 'synthetic separate accepted input'], [
+        ['turn_started', 'synthetic-first-accepted'], ['turn_ended', 'synthetic-first-accepted'],
+        ['turn_started', 'synthetic-separate-accepted'], ['turn_ended', 'synthetic-separate-accepted'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { await cleanup(); }
+  });
+
+  it('drains a held remote input at the end of the one turn that folded two accepted prompts while ownership stays unknown', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('synthetic first folded prompt', { source: 'user' });
+      await runtime.sendMessage('synthetic second folded prompt', { source: 'user' });
+      expect(driver.last.sent).toHaveLength(2);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-folded-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-folded-turn')).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const held = await withFederationInput(remote, () => runtime.sendMessage('synthetic held remote', {
+        source: 'mcp', taskId: 'synthetic-folded-remote', submit: false, delivery: 'queued',
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic held remote' }],
+      }));
+      expect(held.delivery).toBe('queued');
+      expect(driver.last.sent).toHaveLength(2);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([held.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-folded-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      // One unresolved reservation remains, yet no extra provider event is needed to release the held input.
+      expect(driver.last.sent).toHaveLength(3);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-held-remote-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-held-remote-turn')).toEqual([]);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-held-remote-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic first folded prompt' }], [{ type: 'text', text: 'synthetic second folded prompt' }],
+        [{ type: 'text', text: 'synthetic held remote' }],
+      ]);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended')
+        .map((event) => [event.type, event.turnId])).toEqual([
+          ['turn_started', 'synthetic-folded-turn'], ['turn_ended', 'synthetic-folded-turn'],
+          ['turn_started', 'synthetic-held-remote-turn'], ['turn_ended', 'synthetic-held-remote-turn'],
+        ]);
+    } finally { await cleanup(); }
+  });
+
+  it('preserves a genuinely separate generic provider turn pending after the first turn ends', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('synthetic remote message', { source: 'mcp' });
+      expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-first', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-first')).toEqual([]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.hasPendingWork()).toBe(true);
+      expect(driver.last.sent).toHaveLength(2);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-second', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-second')).toEqual([]);
+      expect(runtime.getCurrentTurnSources().size).toBe(0);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-second', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.hasPendingWork()).toBe(false);
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic remote message' }], [{ type: 'text', text: notice }],
+      ]);
+      expectDelivery(driver, ['synthetic remote message', notice], [
+        ['turn_started', 'synthetic-first'], ['turn_ended', 'synthetic-first'],
+        ['turn_started', 'synthetic-second'], ['turn_ended', 'synthetic-second'],
+      ]);
+    } finally { await cleanup(); }
+  });
+});
 
 describe('scoped remote wake input authority', () => {
   it('refuses input after a deferred before-prompt preparation loses authority', async () => {
@@ -168,6 +1769,29 @@ it('does not retain future-turn debt when Codex accepts two prompts into one nat
 describe('native submission ownership', () => {
   it.each(['activation', 'before-prompt', 'fallback-steer'] as const)('does not resurrect old native ownership after replacement during %s', async (boundary) => {
     const driver = new FakeChatDriver('codex_app_server', 'codex-cli', { ...STEERLESS, steer: true });
+    type Outcome<T> = { kind: 'resolved'; value: T } | { kind: 'rejected'; error: unknown };
+    const operations: Promise<unknown>[] = [];
+    const observe = <T,>(operation: Promise<T>): Promise<Outcome<T>> => {
+      const settled: Promise<Outcome<T>> = operation.then(
+        (value) => ({ kind: 'resolved', value }), (error: unknown) => ({ kind: 'rejected', error }),
+      );
+      operations.push(settled); return settled;
+    };
+    let live = true;
+    const assertLive = () => { if (!live) throw new Error('Synthetic native ownership test finished'); };
+    let cancel!: () => void;
+    const cancelled = new Promise<Outcome<never>>((resolve) => { cancel = () => resolve({ kind: 'rejected', error: new Error('Synthetic native ownership wait cancelled') }); });
+    async function valueOf<T>(operation: Promise<Outcome<T>>) {
+      const outcome = await Promise.race([operation, cancelled]);
+      if (outcome.kind === 'rejected') throw outcome.error;
+      assertLive(); return outcome.value;
+    }
+    async function requireEntry<T>(entry: Promise<void>, operation: Promise<Outcome<T>>, label: string) {
+      const outcome = await Promise.race([entry.then(() => ({ kind: 'entered' as const })), operation, cancelled]);
+      if (outcome.kind === 'rejected') throw outcome.error;
+      assertLive();
+      if (outcome.kind !== 'entered') throw new Error(`${label} settled without entering its barrier`);
+    }
     let releaseStep!: () => void;
     let enteredStep!: () => void;
     let releaseClose!: () => void;
@@ -178,42 +1802,69 @@ describe('native submission ownership', () => {
     const closeEntered = new Promise<void>((resolve) => { enteredClose = resolve; });
     let heldPrompt = false;
     const { runtime } = makeRuntime(driver, { beforePrompt: async () => {
+      assertLive();
       if (boundary !== 'before-prompt' || heldPrompt) return;
-      heldPrompt = true; enteredStep(); await step;
+      heldPrompt = true; enteredStep(); await step; assertLive();
     } });
     const actualActivate = localCausalWork.activateLocalCausalInput;
     let actualRollback: (() => Promise<void>) | undefined;
     const activation = boundary === 'before-prompt' ? undefined : vi.spyOn(localCausalWork, 'activateLocalCausalInput')
       .mockImplementationOnce(async (...args) => {
         actualRollback = await actualActivate(...args);
-        enteredStep(); await step;
+        assertLive(); enteredStep(); await step; assertLive();
         return actualRollback;
       });
     const stopTracking = startFederationTurnTracking(runtime.agentId);
+    let restoreClose = () => {};
+    let cleanupPromise: Promise<void> | undefined;
+    let stopFailed = false;
+    let stopFailure: unknown;
+    const cleanup = () => {
+      if (cleanupPromise) return cleanupPromise;
+      live = false; cancel(); releaseStep(); releaseClose();
+      activation?.mockRestore(); restoreClose(); stopTracking();
+      cleanupPromise = (async () => {
+        // Join the actual observed operations, not their cleanup-cancelled races.
+        // clearContext's authorization check prevents a late replacement start.
+        await Promise.all(operations);
+        try { await runtime.stop(); }
+        catch (error) { stopFailed = true; stopFailure = error; }
+      })();
+      return cleanupPromise;
+    };
+    onTestFinished(async () => { await cleanup(); if (stopFailed) throw stopFailure; });
     const settled = vi.fn();
-    await runtime.start();
-    const old = driver.last;
-    const originalClose = old.close.bind(old);
-    const close = vi.spyOn(old, 'close').mockImplementationOnce(async () => {
-      enteredClose(); await closing; await originalClose();
-    });
     try {
-      Object.assign(old, { sendWithReceipt: async (...args: Parameters<typeof old.send>) => {
+      await valueOf(observe(runtime.start()));
+      const old = driver.last;
+      const originalClose = old.close.bind(old);
+      const close = vi.spyOn(old, 'close').mockImplementationOnce(async () => {
+        enteredClose(); await closing; await originalClose();
+      });
+      restoreClose = () => close.mockRestore();
+      const oldReceipt = vi.fn(async (...args: Parameters<typeof old.send>) => {
         await old.send(...args);
-        return { delivery: 'prompt', nativeTurn: { id: 'same-native', completed: false } };
-      } });
-      const sending = runtime.sendMessage('old input', { source: 'user', delivery: boundary === 'fallback-steer' ? 'steer' : 'prompt' });
-      await stepEntered;
+        return { delivery: 'prompt' as const, nativeTurn: { id: 'same-native', completed: false } };
+      });
+      Object.assign(old, { sendWithReceipt: oldReceipt });
+      const sending = observe(runtime.sendMessage('old input', { source: 'user', delivery: boundary === 'fallback-steer' ? 'steer' : 'prompt', beforeInput: assertLive }));
+      await requireEntry(stepEntered, sending, 'Synthetic old preparation');
       expect(old.sent).toHaveLength(0);
-      const clearing = runtime.clearContext();
-      await closeEntered;
+      const clearing = observe(runtime.clearContext(assertLive));
+      await requireEntry(closeEntered, clearing, 'Synthetic old close');
       releaseStep();
-      expect(await sending).toMatchObject({ delivery: 'prompt' });
+      const refused = await Promise.race([sending, cancelled]);
+      expect(refused.kind).toBe('rejected');
+      if (refused.kind !== 'rejected') throw new Error('Synthetic old input unexpectedly reached transport');
+      expect(refused.error).toEqual(new Error('The original chat session changed before input dispatch.'));
+      assertLive();
       if (activation) expect(await activation.mock.results[0].value).toBe(actualRollback);
-      // Existing source permits this modeled accepted operation while close
-      // is held. Its physical send/publication is not the discriminator.
-      expect(old.sent).toHaveLength(1);
-      releaseClose(); await clearing;
+      // Replacement revoked this operation before native acceptance. Already
+      // accepted receipt controls below remain a separate contract.
+      expect(oldReceipt).not.toHaveBeenCalled();
+      expect(old.sent).toHaveLength(0);
+      expect(transcript.filter((event) => event.type === 'user_message' && event.data.content.some((block) => block.type === 'text' && block.text === 'old input'))).toHaveLength(0);
+      releaseClose(); await valueOf(clearing);
       expect(driver.sessions).toHaveLength(2);
       expect(runtime.getState()).toBe('idle');
       expect.soft(runtime.hasPendingWork()).toBe(false);
@@ -221,33 +1872,37 @@ describe('native submission ownership', () => {
       Object.assign(driver.last, { sendWithReceipt: async (...args: Parameters<typeof driver.last.send>) => ({
         delivery: await driver.last.send(...args), nativeTurn: { id: ++count === 1 ? 'same-native' : `new-${count}`, completed: false },
       }) });
-      await withFederationInput({ id: 'new-causal', cause: { rootId: 'new-causal', depth: 4 } } as FederatedRequest,
-        () => runtime.sendMessage('new first', { source: 'mcp' }));
+      const first = await valueOf(observe(withFederationInput({ id: 'new-causal', cause: { rootId: 'new-causal', depth: 4 } } as FederatedRequest,
+        () => runtime.sendMessage('new first', { source: 'mcp', beforeInput: assertLive }))));
       expect(runtime.hasPendingWork()).toBe(true);
-      driver.last.emit({ type: 'turn_started', data: { nativeTurnId: 'same-native' } });
-      driver.last.emit({ type: 'turn_ended', data: {} }); await flush();
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-new-first', data: { trigger: 'prompt', nativeTurnId: 'same-native' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-new-first', data: { stopReason: 'end_turn' } }); await flush(); assertLive();
       expect(federationTurnInputs(runtime.agentId).map((r) => r.id)).toEqual(['new-causal']);
+      expect(runtime.getTurnInputs('synthetic-new-first').map((input) => input.messageId)).toEqual([first.messageId]);
       expect.soft(runtime.hasPendingWork()).toBe(false);
       // Probe admission while the genuine completed causal turn is retained;
       // later unrelated turns would legitimately clear that context.
-      expect((await runtime.sendMessage('new second', { source: 'action', delivery: 'queued' })).delivery).toBe('prompt');
-      expect((await runtime.sendMessage('new third', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'new', onSettled: settled } })).delivery).toBe('queued');
-      expect((await runtime.sendMessage('new fourth', { source: 'user', delivery: 'queued' })).delivery).toBe('queued');
+      const second = await valueOf(observe(runtime.sendMessage('new second', { source: 'action', delivery: 'queued', beforeInput: assertLive })));
+      expect(second.delivery).toBe('prompt');
+      const third = await valueOf(observe(runtime.sendMessage('new third', { source: 'action', delivery: 'queued', beforeInput: assertLive, actionQueue: { actionId: 'new', onSettled: settled } })));
+      expect(third.delivery).toBe('queued');
+      const fourth = await valueOf(observe(runtime.sendMessage('new fourth', { source: 'user', delivery: 'queued', beforeInput: assertLive })));
+      expect(fourth.delivery).toBe('queued');
       expect(driver.last.sent).toHaveLength(2);
       expect(settled).not.toHaveBeenCalled();
-      for (const id of ['new-2', 'new-3', 'new-4']) {
-        driver.last.emit({ type: 'turn_started', data: { nativeTurnId: id } });
-        driver.last.emit({ type: 'turn_ended', data: {} }); await flush();
+      for (const [id, messageId] of [['new-2', second.messageId], ['new-3', third.messageId], ['new-4', fourth.messageId]] as const) {
+        driver.last.emit({ type: 'turn_started', turnId: `synthetic-${id}`, data: { trigger: 'prompt', nativeTurnId: id } });
+        driver.last.emit({ type: 'turn_ended', turnId: `synthetic-${id}`, data: { stopReason: 'end_turn' } }); await flush(); assertLive();
+        expect(runtime.getTurnInputs(`synthetic-${id}`).map((input) => input.messageId)).toEqual([messageId]);
       }
       expect(settled).toHaveBeenCalledExactlyOnceWith('delivered');
       expect(driver.last.sent.map((x) => x.content)).toEqual(['new first', 'new second', 'new third', 'new fourth'].map((text) => [{ type: 'text', text }]));
       expect(runtime.hasPendingWork()).toBe(false);
-      expect(old.sent).toHaveLength(1);
+      expect(oldReceipt).not.toHaveBeenCalled();
+      expect(old.sent).toHaveLength(0);
       expect(driver.last.sent).toHaveLength(4);
-    } finally {
-      releaseStep(); releaseClose(); activation?.mockRestore(); close.mockRestore();
-      await runtime.stop(); stopTracking();
-    }
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([first.messageId, second.messageId, third.messageId, fourth.messageId]);
+    } finally { await cleanup(); }
   });
 
   it.each([
