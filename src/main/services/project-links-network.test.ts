@@ -144,3 +144,35 @@ describe('project links pinned-member REST replication', () => {
     expect(replica.records()).toEqual([good]);
   });
 });
+
+describe('project link upkeep alongside replication (#3484)', () => {
+  const C = Array(16).fill('cc').join(':');
+  const now = 40 * 24 * 60 * 60 * 1000;
+  const upkeepStore = (maxRecords?: number) => new ProjectLinksStore({
+    read: () => ({ version: 1, records: [], migrated: [] }), save: async () => {}, self: () => A,
+    legacyMirror: () => undefined, now: () => now, maxRecords,
+  });
+
+  it('clears a removed computer\'s old choices when it starts', async () => {
+    const local = upkeepStore();
+    await local.merge([{ projects: [{ machine: A, projectId: 'site' }, { machine: C, projectId: 'copy' }], linked: false, at: 1_000, by: A }], B);
+    const f = network(local, store(B));
+    const stop = startProjectLinksNetwork({ ...f.options, removedComputers: () => new Map([[C, 2_000]]) });
+    try {
+      await vi.waitFor(() => expect(local.records()).toEqual([]));
+    } finally { stop(); }
+  });
+
+  it('does not report a machine synced while this computer is at its record limit', async () => {
+    const local = upkeepStore(1), peer = store(B);
+    await local.migrate(); await peer.migrate();
+    await local.apply({ type: 'link', a: 'site', b: remote });
+    await peer.apply({ type: 'link', a: 'blog', b: `remote||${A}||third` });
+    const onSynced = vi.fn();
+    const stop = startProjectLinksNetwork({ ...network(local, peer).options, onSynced });
+    try {
+      await vi.waitFor(() => expect(onSynced).toHaveBeenCalledWith(B, true));
+      expect(projectLinksSyncedWith(B)).toBe(false);
+    } finally { stop(); }
+  });
+});

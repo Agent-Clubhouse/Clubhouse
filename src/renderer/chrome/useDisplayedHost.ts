@@ -1,9 +1,7 @@
-import { useDispatcherDebugStore, useDispatcherWorkOpen } from '../features/dispatcher/dispatcherDebug';
 import { useUIStore } from '../stores/uiStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
 import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispatcherSelection';
-import { useFollowedLead, useLeadStore } from '../features/dispatcher/leadStore';
 import { useDispatcherAgentId, useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useWelcomeTourStore } from '../features/welcome-tour/welcomeTourStore';
 import { useChromeStore } from './chromeStore';
@@ -19,10 +17,7 @@ interface DisplayedHostInput {
   newAgent: { projectId?: string } | null;
   tour: boolean;
   dispatcher: string | null;
-  work: boolean;
   machine: string | null;
-  local: boolean;
-  followedMachine: string | null;
   satellites: Pick<SatelliteConnection, 'id' | 'fingerprint'>[];
 }
 
@@ -32,7 +27,7 @@ export function resolveDisplayedHost(input: DisplayedHostInput): string | null {
   if (input.newAgent) return input.newAgent.projectId ? hostOf(input.newAgent.projectId) : input.host;
   if (input.tab === 'settings' || input.tab === 'help' || input.tab.startsWith('plugin:app:')) return null;
   if (input.dispatcherOpen && input.dispatcher) {
-    const target = input.machine ?? (input.local || input.work ? null : input.followedMachine);
+    const target = input.machine;
     return target ? input.satellites.find(s => s.fingerprint.toLowerCase() === target.toLowerCase())?.id ?? null : null;
   }
   return input.project ? hostOf(input.project) : input.host;
@@ -42,9 +37,7 @@ export function resolveDisplayedHost(input: DisplayedHostInput): string | null {
 export function getDisplayedHost(tabOverride?: string): string | null {
   const ui = useUIStore.getState();
   const dispatcherState = useDispatcherStore.getState();
-  const debug = useDispatcherDebugStore.getState();
   const remoteDispatcher = useRemoteDispatcherSelection.getState();
-  const lead = useLeadStore.getState().state;
   return resolveDisplayedHost({
     enabled: useChromeFlagStore.getState().enabled,
     host: ui.activeHostId,
@@ -54,10 +47,7 @@ export function getDisplayedHost(tabOverride?: string): string | null {
     newAgent: useChromeStore.getState().newAgent,
     tour: useWelcomeTourStore.getState().open,
     dispatcher: dispatcherState.project ? dispatcherState.state?.chatAgentId ?? null : null,
-    work: debug.on && debug.workOpen,
     machine: remoteDispatcher.machine,
-    local: remoteDispatcher.local,
-    followedMachine: lead?.following ? lead.lead?.machine ?? null : null,
     satellites: useAnnexClientStore.getState().satellites,
   });
 }
@@ -72,10 +62,7 @@ export function useDisplayedHost(): string | null {
   const newAgent = useChromeStore(s => s.newAgent);
   const tour = useWelcomeTourStore(s => s.open);
   const dispatcher = useDispatcherAgentId();
-  const work = useDispatcherWorkOpen();
   const machine = useRemoteDispatcherSelection(s => s.machine);
-  const local = useRemoteDispatcherSelection(s => s.local);
-  const followed = useFollowedLead();
   const satellites = useAnnexClientStore(s => s.satellites);
   return resolveDisplayedHost({
     enabled,
@@ -86,10 +73,7 @@ export function useDisplayedHost(): string | null {
     newAgent,
     tour,
     dispatcher,
-    work,
     machine,
-    local,
-    followedMachine: followed?.state.lead?.machine ?? null,
     satellites,
   });
 }

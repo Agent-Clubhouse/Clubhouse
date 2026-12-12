@@ -1166,16 +1166,14 @@ export const DISPATCHER_DEBUG_FLAG = 'dispatcherDebug';
  * Experimental features that count only in preview-eligible builds, where the
  * Experimental settings page is shown. Elsewhere they read as off and stay saved,
  * so a stable build never runs a feature it offers no way to turn off.
- * Graduated flags (`chat`, `richChatContent`, `themeGradients`) aren't here: every build honours them as saved.
+ * Graduated flags (`chat`, `richChatContent`, `themeGradients`, and for v1.0 voice and calls
+ * from paired devices) aren't here: every build honours them as saved. The old
+ * `voiceAzureLive` and `antigravityProvider` switches aren't either: v1.0 ignores them.
  */
 export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
   'goobers',
   DISPATCHER_DEBUG_FLAG,
   'copilotSdk', // Legacy preference retained for downgrade compatibility only.
-  'antigravityProvider', // ANTIGRAVITY_EXPERIMENTAL_FLAG (#3785).
-  'voiceDispatcher', // VOICE_DISPATCHER_FLAG (shared/voice): GPT-Live voice chat with the Dispatcher.
-  'voiceAzureLive', // VOICE_AZURE_FLAG (shared/voice): Azure Voice Live provider behind its own toggle.
-  'voiceRemoteCalls', // VOICE_REMOTE_CALLS_FLAG (shared/voice): paired devices may call this computer's Dispatcher.
   'voiceGroupCalls', // VOICE_GROUP_CALLS_FLAG (shared/voice-group): one call with two Dispatchers (#5189).
 ];
 
@@ -1907,6 +1905,8 @@ export interface GitCommitFileEntry {
 export interface GitCommitDetail {
   hash: string;
   files: GitCommitFileEntry[];
+  /** git couldn't list the commit's files, so `files` is empty because of a failure, not an empty commit. */
+  unreadable?: true;
 }
 
 export interface McpServerEntry {

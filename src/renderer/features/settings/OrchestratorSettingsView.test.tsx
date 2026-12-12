@@ -73,7 +73,7 @@ describe('OrchestratorSettingsView', () => {
       const picker = screen.getByLabelText('Default access') as HTMLSelectElement;
       expect(picker.value).toBe('ask');
       expect(Array.from(picker.options).map((o) => o.textContent)).toEqual(['Plan', 'Ask first', 'Auto-accept edits', 'Auto', 'Full access']);
-      expect(screen.getByText(/The level new agents and quick agents start at\./)).toBeInTheDocument();
+      expect(screen.getByText(/Where new agents start\./)).toBeInTheDocument();
       await act(async () => { fireEvent.change(picker, { target: { value: 'auto' } }); });
       expect(setDefaultAccess).toHaveBeenCalledWith('auto');
       expect(screen.queryByText(/free agent/i)).toBeNull();
@@ -118,6 +118,18 @@ describe('OrchestratorSettingsView', () => {
         // Green dot has bg-green-500
         const dot = screen.getByTitle('CLI found');
         expect(dot).toBeInTheDocument();
+      });
+
+      it('does not call a CLI missing while its check is still running (#5444)', async () => {
+        await act(async () => { useOrchestratorStore.setState({
+          availability: {},
+          checkAllAvailability: vi.fn(() => new Promise<void>(() => {})),
+        }); });
+        await renderSettled(<OrchestratorSettingsView />);
+        const row = screen.getByTestId('orchestrator-row-claude-code');
+        expect(within(row).getByText('Checking')).toBeInTheDocument();
+        expect(within(row).queryByText('Not found')).toBeNull();
+        expect(screen.queryByTitle('CLI not found. Install it to enable.')).toBeNull();
       });
 
       it('shows error for unavailable orchestrator', async () => {
@@ -440,7 +452,7 @@ describe('OrchestratorSettingsView', () => {
       it('says what the rich content setting lets paired phones do', async () => {
         setChatFlag(true);
         await renderSettled(<OrchestratorSettingsView />);
-        expect(await screen.findByText(/paired phones \(Clubhouse Go\) can also read any file your user account can read on this computer, up to a size limit/)).toBeInTheDocument();
+        expect(await screen.findByText(/While on, paired phones can read any file you can\./)).toBeInTheDocument();
       });
     });
 
@@ -540,7 +552,7 @@ describe('OrchestratorSettingsView', () => {
       await renderSettled(<OrchestratorSettingsView />);
       const row = await screen.findByTestId('runtime-mode-claude-code');
       expect(within(row).getByText('View')).toBeInTheDocument();
-      expect(within(row).getByText(/Agents on this CLI open in Chat/)).toBeInTheDocument();
+      expect(within(row).getByText(/Chat or Terminal for this CLI's agents\./)).toBeInTheDocument();
       expect(within(row).getByRole('radio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true');
       expect(within(row).getByRole('radio', { name: 'Terminal' })).toHaveAttribute('aria-checked', 'false');
       // The hook server toggle is still there alongside it.

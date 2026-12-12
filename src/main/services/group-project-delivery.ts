@@ -292,10 +292,16 @@ function stateOf(groupProjectId: string, agentId: string, name: string): MemberS
   return state;
 }
 
-function runtimeGenerationFor(state: MemberState, runtime: object): number {
+/** The session generation a runtime reports itself, when it reports a valid one. */
+function explicitRuntimeGeneration(runtime: object): number | undefined {
   const candidate = runtime as { getRuntimeGeneration?: () => number; runtimeGeneration?: number };
   const explicit = candidate.getRuntimeGeneration?.() ?? candidate.runtimeGeneration;
-  if (typeof explicit === 'number' && Number.isSafeInteger(explicit) && explicit >= 1) {
+  return typeof explicit === 'number' && Number.isSafeInteger(explicit) && explicit >= 1 ? explicit : undefined;
+}
+
+function runtimeGenerationFor(state: MemberState, runtime: object): number {
+  const explicit = explicitRuntimeGeneration(runtime);
+  if (explicit !== undefined) {
     state.runtimeRef = runtime;
     state.runtimeGeneration = explicit;
     return explicit;
@@ -883,12 +889,20 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   const reservedIds = new Set(reserved.postIds);
   const notice: Batch = { messages: candidate.messages.filter((m) => reservedIds.has(m.id)) };
   const liveRuntime = getAgentRuntime(state.agentId);
-  if (!liveRuntime?.isRunning()) {
+  // Revalidate after the reservation write: a live runtime reporting another generation than the
+  // reserved one (a clear on the same runtime, or a replacement) gets nothing under this reservation.
+  // Its settlements would name that generation and be rejected as stale, leaving the attempt reserved
+  // for good. Released unsent, the notice waits as when stopped. Only a reported generation counts,
+  // whatever the object: a lookup may return a new generation-less object for the same live runtime
+  // (a terminal agent's), which sends as before, and the fallback counter is left as it was.
+  const running = !!liveRuntime?.isRunning();
+  const reported = running && liveRuntime ? explicitRuntimeGeneration(liveRuntime) : undefined;
+  if (!liveRuntime || !running || (reported !== undefined && reported !== runtimeGen)) {
     await settleDeliveryAttempt({
       attemptId: reserved.attemptId,
       expectedRuntimeGeneration: runtimeGen,
       outcome: 'replaced_unsent',
-      reason: 'runtime_stopped_before_send',
+      reason: running ? 'runtime_generation_changed_before_send' : 'runtime_stopped_before_send',
     }).catch(logReceiptFailure);
     state.asleep = merge(state.asleep, notice);
     count('held_asleep');
@@ -1062,8 +1076,11 @@ function logReceiptFailure(err: unknown): void {
   appLog('core:group-project', 'warn', 'Could not save group project notice receipt', { meta: { error: String(err) } });
 }
 
+/** Reconnect scans still running; tracked only so tests can wait for them to finish. */
+const connecting = new Set<Promise<void>>();
+
 function onConnected(agentId: string): void {
-  void (async () => {
+  const run: Promise<void> = (async () => {
     for (const gp of await groupProjectHost.list()) {
       if (!groupProjectMay(gp, 'deliver')) continue;
       const readiness = await checkGroupDeliveryReadiness(gp);
@@ -1136,6 +1153,8 @@ function onConnected(agentId: string): void {
       }, WAKE_SUMMARY_DELAY_MS);
     }
   })().catch(logReceiptFailure);
+  connecting.add(run);
+  void run.finally(() => connecting.delete(run));
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────────────
@@ -1443,6 +1462,36 @@ export async function retryUncertainDeliveryAttempt(
 
   if (!createdAttempt) return { ok: false, reason: failureReason ?? 'retry_not_started' };
   return { ok: true, attemptId: (createdAttempt as DeliveryAttemptRecord).attemptId };
+}
+
+/** Timers as loaded, so a test's fake timers cannot stall the idle bound below. */
+const realSetTimeout = setTimeout;
+const realClearTimeout = clearTimeout;
+
+/**
+ * For tests: resolve once board-change handling, reconnect scans and every
+ * member's serialized delivery work (send, ledger settlement, cursor persist)
+ * have settled. Pending timers are not awaited; tests drive those explicitly.
+ * Rejects after `timeoutMs` so a stuck chain fails clearly instead of hanging.
+ */
+export async function _whenDeliveryIdleForTesting(timeoutMs = 8_000): Promise<void> {
+  const snapshot = (): Promise<unknown>[] => [changes, ...connecting, ...[...members.values()].map((state) => state.work)];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<never>((_, reject) => {
+    timer = realSetTimeout(() => reject(new Error(
+      `Group project delivery still busy after ${timeoutMs}ms: ${connecting.size} reconnect scan(s), ${members.size} member chain(s)`,
+    )), timeoutMs);
+  });
+  try {
+    for (;;) {
+      const before = snapshot();
+      await Promise.race([Promise.allSettled(before), bound]);
+      const after = snapshot();
+      if (after.length === before.length && after.every((work, i) => work === before[i])) return;
+    }
+  } finally {
+    realClearTimeout(timer);
+  }
 }
 
 /** For tests. */

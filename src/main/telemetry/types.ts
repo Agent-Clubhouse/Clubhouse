@@ -12,6 +12,7 @@ import type {
   TelAttr,
   TelemetryLevel,
 } from '../../shared/telemetry/attributes';
+import { stableErrorTypeName } from '../../shared/telemetry/error-type-name';
 import type { PreviewItem } from './preview-tee';
 
 export type ErrorType = (typeof ERROR_TYPES)[number];
@@ -219,7 +220,7 @@ export function errorTypeOf(error: unknown): ErrorType {
 
 /**
  * An error reported from another process (a renderer or plugin). It carries
- * the original constructor name and raw stack; the message is never sent
+ * the original type name and raw stack; the message is never sent
  * across, so it is always empty here.
  */
 export class ForwardedError extends Error {
@@ -233,14 +234,11 @@ export class ForwardedError extends Error {
   }
 }
 
-/** The exported `exception.type`: a constructor name, never the message. */
+/** The exported `exception.type`: a type name or code, never the message. */
 export function errorTypeName(error: unknown): string {
   if (error instanceof ForwardedError) {
     return /^[A-Za-z_$][\w$.]{0,63}$/.test(error.forwardedType) ? error.forwardedType : 'Error';
   }
-  if (error instanceof Error) {
-    const name = error.constructor?.name || error.name;
-    return /^[A-Za-z_$][\w$.]{0,63}$/.test(name) ? name : 'Error';
-  }
+  if (error instanceof Error) return stableErrorTypeName(error);
   return typeof error === 'object' && error !== null ? 'Object' : typeof error;
 }

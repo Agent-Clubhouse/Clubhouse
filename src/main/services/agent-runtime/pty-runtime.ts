@@ -26,6 +26,7 @@ import type {
 } from '../../../shared/chat';
 import { writeChunkedBracketedPaste, submitAfterPaste, sleep } from './pty-input';
 import { AgentStoppingError } from './agent-stopping';
+import { isSubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
 import { runAgentWork } from '../launch-gate';
 
 /** Fallback when the provider is unknown (matches the MCP send_message defaults). */
@@ -116,7 +117,7 @@ export class PtyAgentRuntime implements AgentRuntime {
     const rollbackAssignment = await activateLocalCausalInput(this.agentId, inputs);
     const contexts = prepareFederationInputs(this.agentId, inputs);
     const text = contentToText(content);
-    const timing = this.timing();
+    const timing = withoutSubmitConfirmation(this.timing(), text);
     try {
     if (text.includes('\n')) {
       if (opts.beforeInput) await writeChunkedBracketedPaste(this.agentId, text, timing.chunkSize, timing.chunkDelayMs, timing.postEndMarkerDelayMs, opts.beforeInput);
@@ -132,6 +133,12 @@ export class PtyAgentRuntime implements AgentRuntime {
     for (const context of contexts) context?.accepted('prompt');
     return { delivery: 'prompt' };
     } catch (error) {
+      // An unconfirmed submit may still have been delivered, so it is not a refusal: its inputs stay
+      // pending, which binds them only if a turn does start, and the assignment is kept.
+      if (isSubmitUnconfirmedError(error)) {
+        for (const context of contexts) context?.accepted('prompt');
+        throw error;
+      }
       for (const context of contexts) context?.refused();
       await rollbackAssignment();
       throw error;

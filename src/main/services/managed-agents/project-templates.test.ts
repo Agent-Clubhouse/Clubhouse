@@ -248,6 +248,8 @@ describe('templates checked into a project repository', () => {
     // Without approval the access stays as the template had it.
     const after = await service.getTemplate(made.id);
     expect(after.settings).toMatchObject({ access: 'full_access', idleSleep: 60 });
+    // lead's settings were applied and reported, so it is not offered them again.
+    expect((await service.previewTemplatePush(made.id, after)).targets.find((t) => t.agentId === 'lead')).toMatchObject({ applicable: 0 });
     expect(after.setup.blocks).toContain(release.id);
     expect(after.source).toEqual({ kind: 'project', projectId: 'proj-1', key: 'reviewer' });
     expect((await item('reviewer')).state).toBe('added');

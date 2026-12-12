@@ -3,7 +3,7 @@ import type { ChildProcess } from 'child_process';
 import { ChatNonAdmissionError } from '../../../shared/chat/runtime';
 import type { ClaudePermissionMode } from './events';
 import { initializedFromWire, permissionRequestFromWire, type ClaudeWireMessage } from './normalizer';
-import { killStructuredChild } from '../../orchestrators/adapters/structured-spawn';
+import { stopStructuredChild } from '../../orchestrators/adapters/stop-structured-child';
 import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adapters/start-abort';
 import { buildClaudeEnv, spawnClaude } from './spawn';
 import {
@@ -135,7 +135,7 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     child.stdin?.on('error', (err) => this.log('warn', 'claude stdin error', { error: err.message }));
 
     const init = await untilStartAborted(this.control({ subtype: 'initialize' }), opts.signal, () => {
-      void killStructuredChild(child);
+      void stopStructuredChild(child);
     });
     this.pushEvent(initializedFromWire(init));
   }
@@ -163,8 +163,9 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
     await this.control({ subtype: 'interrupt' });
   }
 
-  async setPermissionMode(mode: ClaudePermissionMode): Promise<void> {
-    await this.control({ subtype: 'set_permission_mode', mode });
+  async setPermissionMode(mode: ClaudePermissionMode): Promise<string | void> {
+    const { mode: inEffect } = await this.control({ subtype: 'set_permission_mode', mode });
+    if (typeof inEffect === 'string' && inEffect) return inEffect;
   }
 
   async setModel(model?: string): Promise<void> {
@@ -204,8 +205,12 @@ export class ClaudeStreamTransport extends ClaudeTransportBase {
       ]);
       if (!exited) {
         this.log('warn', 'claude did not exit after stdin closed; killing');
-        await killStructuredChild(child);
-        await this.exited;
+        if (!await stopStructuredChild(child)) {
+          this.log('error', 'claude is still running after a forced kill', { pid: child.pid });
+        }
+        // 'close' normally ends the session. Don't wait for one that may never come.
+        this.failPendingControl(new Error('claude was stopped'));
+        this.end(child.exitCode, child.signalCode);
       }
     } finally {
       this.logRedactor.endRun();

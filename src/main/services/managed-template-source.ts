@@ -133,8 +133,12 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         if (change.action !== 'push') { await svc.checkSetup(change.draft.setup); assertLive(); return { action: change.action, draft: structuredClone(change.draft), consumers: [], changes: [], requiredAccess: [] }; }
         if (consumers === null) return fail('unavailable');
         const rows = selectedRows(change), preview = await svc.previewTemplatePush(template!.id, change.draft);
-        const requirements = rows.map(({ selected, project, agent }) => ({ projectId: selected.projectId, agentId: agent.id,
-          access: authorizePolicy(agent, pushSettings(agent, template!.settings, checkTemplateSettings(change.draft.settings), preview.changes), project.project.path, authority) }));
+        const changesFor = await svc.pushChangesFor(template!.id, change.draft);
+        const requirements = rows.map(({ selected, project, agent }) => {
+          const own = changesFor(agent, project.project.path);
+          return { projectId: selected.projectId, agentId: agent.id,
+            access: authorizePolicy(agent, pushSettings(agent, own.before, checkTemplateSettings(change.draft.settings), own.changes), project.project.path, authority) };
+        });
         assertLive();
         return { action: change.action, draft: structuredClone(change.draft), consumers: rows.map(r => r.selected), changes: preview.changes.map(c => c.kind === 'setting' ? `${c.label ?? c.key}: ${c.from} → ${c.to}` : c.kind === 'order' ? 'Reorder instruction blocks' : `${c.kind === 'add' ? 'Add' : 'Remove'} ${c.name}`), requiredAccess: requirements };
       },
@@ -143,6 +147,7 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
         let phase: 'setup' | 'settings' = 'setup';
         let attempted = false, committed = false, templateSaved = false, drainFailed = false, templateId = change.action === 'create' || change.action === 'copy' ? undefined : target.templateId;
         const check = () => { fence(); assertLive(); if (drainFailed) return fail('stale'); };
+        const applied: Array<{ projectPath: string; agentId: string }> = [];
         const receive = (which: 'state' | 'grants', body: string) => {
           committed = true;
           try {
@@ -208,10 +213,11 @@ export function createManagedTemplateSource(overrides: Partial<ManagedTemplateSo
               row.setup = 'saved'; row.persistence = 'unknown';
               row.settings = 'unknown'; check(); await deps.settings(value.projectPath, value.agentId, value.settings, grantGuard, guard(value.projectPath, value.agentId, value.settings));
               row.settings = 'saved';
+              if (Object.keys(value.settings).length > 0) applied.push({ projectPath: value.projectPath, agentId: value.agentId });
             }
           }
           check();
-          const savedTemplate = await svc.saveTemplate({ ...change.draft, ...(templateId && { id: templateId }) }, undefined, metadataGuard);
+          const savedTemplate = await svc.saveTemplate({ ...change.draft, ...(templateId && { id: templateId }) }, undefined, metadataGuard, applied);
           templateId = savedTemplate.id; check(); templateSaved = true;
           for (const project of projectSources.filter(p => p.accepted)) { check(); await deps.flush(project.project.path); check(); }
           for (const row of records) if (row.setup !== 'unknown' && row.settings !== 'unknown') row.persistence = 'observed';

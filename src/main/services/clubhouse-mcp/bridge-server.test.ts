@@ -1238,3 +1238,118 @@ describe('BridgeServer restart after a failed start', () => {
     stream.close();
   });
 });
+
+describe('BridgeServer readiness when a start is replaced', () => {
+  /** A server whose listen completes only when the test says so, or never. */
+  async function pendingServer(port: number) {
+    const { EventEmitter } = await import('events');
+    let onListening: (() => void) | undefined;
+    const fake = Object.assign(new EventEmitter(), {
+      listen: (_port: number, _host: string, cb: () => void) => { onListening = cb; },
+      address: () => ({ port, address: '127.0.0.1', family: 'IPv4' }),
+      close: vi.fn(),
+    });
+    return { fake, listened: () => onListening?.() };
+  }
+  const flushMacrotasks = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+  /** Whether `promise` has settled by the next turn. */
+  async function hasSettled(promise: Promise<unknown>): Promise<boolean> {
+    let settled = false;
+    promise.then(() => { settled = true; }, () => { settled = true; });
+    await flushMacrotasks();
+    return settled;
+  }
+  let unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+
+  beforeEach(() => {
+    unhandled = [];
+    process.on('unhandledRejection', onUnhandled);
+  });
+
+  afterEach(async () => {
+    createServerOverride.next = null;
+    // Settles any start still pending, so its rejection is watched for too.
+    bridgeServer.stop();
+    await flushMacrotasks();
+    await flushMacrotasks();
+    process.off('unhandledRejection', onUnhandled);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('a stop settles a start still waiting on its listen, a late listen publishes nothing, and a retry gets its own readiness', async () => {
+    const first = await pendingServer(40001);
+    createServerOverride.next = first.fake;
+    const firstStart = bridgeServer.start();
+    const firstWaiter = bridgeServer.waitReady();
+    bridgeServer.stop();
+    await expect(firstStart).rejects.toThrow('MCP bridge server stopped');
+    await expect(firstWaiter).rejects.toThrow('MCP bridge server stopped');
+    await expect(bridgeServer.waitReady()).rejects.toThrow('not started');
+
+    const second = await pendingServer(40002);
+    createServerOverride.next = second.fake;
+    const secondStart = bridgeServer.start();
+    const closesBefore = first.fake.close.mock.calls.length;
+    // The stopped start's listen completes late: it closes its own server and publishes nothing.
+    first.listened();
+    expect(first.fake.close.mock.calls.length).toBe(closesBefore + 1);
+    expect(bridgeServer.getPort()).toBe(0);
+    expect(await hasSettled(secondStart)).toBe(false);
+
+    second.listened();
+    await expect(secondStart).resolves.toBe(40002);
+    expect(bridgeServer.getPort()).toBe(40002);
+    await expect(bridgeServer.waitReady()).resolves.toBe(40002);
+    expect(second.fake.close).not.toHaveBeenCalled();
+  });
+
+  it('a retry over a start still pending rejects the replaced one, whose late error or listen never settles the newer', async () => {
+    const first = await pendingServer(40011);
+    createServerOverride.next = first.fake;
+    const firstStart = bridgeServer.start();
+    const second = await pendingServer(40012);
+    createServerOverride.next = second.fake;
+    const secondStart = bridgeServer.start();
+    await expect(firstStart).rejects.toThrow('MCP bridge server start replaced by a newer start');
+
+    first.fake.emit('error', new Error('synthetic late EADDRINUSE'));
+    first.listened();
+    expect(bridgeServer.getPort()).toBe(0);
+    expect(first.fake.close).toHaveBeenCalledTimes(1);
+    expect(await hasSettled(secondStart)).toBe(false);
+    expect(await hasSettled(bridgeServer.waitReady())).toBe(false);
+
+    second.listened();
+    await expect(secondStart).resolves.toBe(40012);
+    await expect(bridgeServer.waitReady()).resolves.toBe(40012);
+  });
+
+  it('a replaced start with nobody waiting on it leaves no unhandled rejection, and a pending one stays pending until replaced', async () => {
+    const first = await pendingServer(40021);
+    createServerOverride.next = first.fake;
+    // Nobody holds this start's readiness.
+    void bridgeServer.start();
+    const second = await pendingServer(40022);
+    createServerOverride.next = second.fake;
+    void bridgeServer.start();
+    bridgeServer.stop();
+    // A start with no listen or error outcome and no stop or retry stays pending: nothing times it out.
+    const third = await pendingServer(40023);
+    createServerOverride.next = third.fake;
+    const thirdStart = bridgeServer.start();
+    expect(await hasSettled(thirdStart)).toBe(false);
+    expect(await hasSettled(bridgeServer.waitReady())).toBe(false);
+    // afterEach stops it, and checks that no rejection went unhandled.
+  });
+
+  it('a start that fails rejects its waiters with its own error, as before', async () => {
+    const first = await pendingServer(40031);
+    createServerOverride.next = first.fake;
+    const firstStart = bridgeServer.start();
+    const waiter = bridgeServer.waitReady();
+    first.fake.emit('error', new Error('synthetic EADDRINUSE'));
+    await expect(firstStart).rejects.toThrow('synthetic EADDRINUSE');
+    await expect(waiter).rejects.toThrow('synthetic EADDRINUSE');
+  });
+});

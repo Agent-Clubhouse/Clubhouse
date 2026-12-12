@@ -1,102 +1,113 @@
 /**
- * Before a group call (#5189): pick up to two Dispatchers, then read where
- * the audio goes and confirm. Nothing connects, and the microphone is not
- * opened, until Start call is pressed on the confirmation step.
+ * Adding an agent to the call that is on (#5189), on the call screen: who can
+ * join, then where the audio goes, and a confirm. Nothing connects, and no
+ * microphone is opened for the new one, until "Add to call" is pressed.
  *
- * Presentational: candidates and the confirmation come from main.
+ * Presentational: who can join and the confirmation come from main.
  */
-import { useState } from 'react';
+import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { Button } from '../../../../components/Button';
-import {
-  GROUP_CALL_MAX_PARTICIPANTS, type GroupCallCandidate, type GroupCallConsentRequest,
-} from '../../../../../shared/voice-group';
+import type { GroupCallCandidate, GroupCallUnavailableReason } from '../../../../../shared/voice-group';
+import type { GroupAddState } from './groupCallStore';
+import { NOBODY_TO_ADD, UNAVAILABLE_WORDS } from './group-words';
 
 interface Props {
-  candidates: readonly GroupCallCandidate[];
-  /** Set once main has listed the destinations for the picked hosts. */
-  consent: GroupCallConsentRequest | null;
-  onReview: (hostIds: string[]) => void;
-  onConfirm: (consentId: string) => void;
+  add: Exclude<GroupAddState, { step: 'closed' }>;
+  onPick: (hostId: string) => void;
+  onConfirm: () => void;
   onCancel: () => void;
-  busy?: boolean;
-  error?: string | null;
 }
 
 function price(c: GroupCallCandidate): string {
   return c.activePerMin === null ? 'Price not known' : `About $${c.activePerMin.toFixed(2)} a minute`;
 }
 
-function minutes(s: number): string {
-  const m = Math.round(s / 60);
-  return `${m} minute${m === 1 ? '' : 's'}`;
-}
+/** The Dispatcher's name, and which computer's it is when it isn't this one's. */
+const nameOf = (c: GroupCallCandidate) => (c.computerLabel ? `${c.label} · ${c.computerLabel}` : c.label);
 
-export function GroupCallConfirm({ candidates, consent, onReview, onConfirm, onCancel, busy, error }: Props) {
-  const [picked, setPicked] = useState<string[]>([]);
-
-  const toggle = (hostId: string) => {
-    setPicked((p) => (p.includes(hostId)
-      ? p.filter((h) => h !== hostId)
-      : p.length < GROUP_CALL_MAX_PARTICIPANTS ? [...p, hostId] : p));
+export function GroupCallConfirm({ add, onPick, onConfirm, onCancel }: Props) {
+  const busy = add.step === 'confirm' && add.busy;
+  const cancelling = add.step === 'confirm' && !!add.cancelling;
+  // The panel takes focus as it opens and as it moves to the confirmation.
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => { panel.current?.focus({ preventScroll: true }); }, [add.step]);
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || cancelling) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onCancel();
   };
+  const common = {
+    ref: panel, tabIndex: -1, onKeyDown, className: 'flex flex-col gap-3 w-full max-w-md px-7 focus:outline-none',
+  };
+  const error = add.step === 'list' && add.error ? <p className="text-xs text-ctp-error" role="alert">{add.error}</p> : null;
 
-  if (consent) {
+  if (add.step === 'confirm') {
+    const joining = add.consent.participants.find((p) => p.hostId === add.hostId);
+    const name = joining ? nameOf(joining) : 'this Dispatcher';
     return (
-      <section className="flex flex-col gap-4 p-6 max-w-lg" aria-label="Confirm group call" data-testid="group-call-confirm">
-        <h2 className="text-base text-ctp-text font-medium">Start a group call?</h2>
-        <p className="text-sm text-ctp-subtext1">
-          Your microphone is sent to each Dispatcher below, through its own computer&apos;s voice provider. One speaks at a time.
-          Approvals are still tapped on screen; nothing said on the call approves anything.
+      <section {...common} aria-label="Confirm adding to the call" data-testid="group-call-confirm">
+        <h2 className="text-sm text-ctp-text font-medium">Add {name} to this call?</h2>
+        <p className="text-xs text-ctp-subtext1">
+          Your microphone is sent to the Dispatchers below, each through its own computer&apos;s voice provider. {joining?.label ?? 'The new one'} gets
+          a short summary of the call so far. One speaks at a time. Approvals are still tapped on screen; nothing said on the call approves anything.
         </p>
-        <ul className="flex flex-col gap-3">
-          {consent.participants.map((p) => (
+        <ul className="flex flex-col gap-2">
+          {add.consent.participants.map((p) => (
             <li key={p.hostId} className="flex flex-col gap-0.5 border border-surface-1 rounded-md px-3 py-2" data-testid="group-call-destination">
-              <span className="text-sm text-ctp-text">{p.label}</span>
+              <span className="text-sm text-ctp-text">{nameOf(p)}</span>
               <span className="text-xs text-ctp-subtext0">
                 {p.providerLabel}, voice {p.voiceLabel}. Your audio goes to {p.audioRecipient}. {price(p)}.
               </span>
             </li>
           ))}
         </ul>
-        <p className="text-xs text-ctp-subtext0">The call ends after {minutes(consent.capS)}. What is said is shown during the call only and is not kept.</p>
-        {error && <p className="text-xs text-ctp-error" role="alert">{error}</p>}
+        {/* Phase 3 (#5640): the host's own line, word for word, as plain text. Confirming it echoes the relay token. */}
+        {add.consent.relay && <p className="text-xs text-ctp-text" data-testid="group-call-relay-line">{add.consent.relay.line}</p>}
         <div className="flex gap-2 justify-end">
-          <Button kind="quiet" onClick={onCancel}>Cancel</Button>
-          <Button kind="primary" disabled={busy} onClick={() => onConfirm(consent.id)} data-testid="group-call-start">Start call</Button>
+          <Button kind="quiet" onClick={onCancel} disabled={cancelling}>Cancel</Button>
+          <Button kind="primary" disabled={busy} onClick={onConfirm} data-testid="group-call-start">{cancelling ? 'Cancelling' : busy ? 'Adding' : 'Add to call'}</Button>
         </div>
       </section>
     );
   }
 
+  const { hosts } = add;
   return (
-    <section className="flex flex-col gap-4 p-6 max-w-lg" aria-label="Pick Dispatchers" data-testid="group-call-pick">
-      <h2 className="text-base text-ctp-text font-medium">Group call</h2>
-      <p className="text-sm text-ctp-subtext1">Pick up to {GROUP_CALL_MAX_PARTICIPANTS} Dispatchers to talk with.</p>
-      {candidates.length === 0
-        ? <p className="text-sm text-ctp-subtext0">No Dispatcher is available for a group call.</p>
-        : (
-          <ul className="flex flex-col gap-2">
-            {candidates.map((c) => {
-              const on = picked.includes(c.hostId);
-              const full = !on && picked.length >= GROUP_CALL_MAX_PARTICIPANTS;
-              return (
-                <li key={c.hostId}>
-                  <label className={`flex items-center gap-3 text-sm ${full ? 'text-ctp-overlay1' : 'text-ctp-text'}`}>
-                    <input type="checkbox" checked={on} disabled={full} onChange={() => toggle(c.hostId)} />
-                    <span className="flex flex-col">
-                      <span>{c.label}</span>
-                      <span className="text-xs text-ctp-subtext0">{c.providerLabel}, voice {c.voiceLabel}</span>
-                    </span>
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      {error && <p className="text-xs text-ctp-error" role="alert">{error}</p>}
-      <div className="flex gap-2 justify-end">
+    <section {...common} aria-label="Add to call" data-testid="group-call-pick">
+      <h2 className="text-sm text-ctp-text font-medium">Add to call</h2>
+      {error}
+      {!hosts && <p className="text-xs text-ctp-subtext0" role="status">Checking who can join</p>}
+      {hosts && hosts.eligible.length === 0 && !add.error && <p className="text-xs text-ctp-subtext0" data-testid="group-call-nobody">{NOBODY_TO_ADD}</p>}
+      {hosts && hosts.eligible.length > 0 && (
+        <ul className="flex flex-col gap-2">
+          {hosts.eligible.map((c) => (
+            <li key={c.hostId}>
+              <button
+                type="button"
+                onClick={() => onPick(c.hostId)}
+                className="w-full flex flex-col gap-0.5 text-left border border-surface-1 rounded-md px-3 py-2 hover:bg-surface-0"
+                data-testid="group-call-candidate"
+              >
+                <span className="text-sm text-ctp-text">{nameOf(c)}</span>
+                <span className="text-xs text-ctp-subtext0">{c.providerLabel}, voice {c.voiceLabel}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {hosts && hosts.unavailable.length > 0 && (
+        <ul className="flex flex-col gap-1" aria-label="Can't be added now">
+          {hosts.unavailable.map((h) => (
+            <li key={h.hostId} className="flex justify-between gap-3 text-xs px-3" data-testid="group-call-unavailable">
+              <span className="text-ctp-subtext1 truncate">{h.label}</span>
+              <span className="text-ctp-subtext0 text-right">{UNAVAILABLE_WORDS[h.reason as Exclude<GroupCallUnavailableReason, 'already_in_call'>] ?? "Can't be added"}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex justify-end">
         <Button kind="quiet" onClick={onCancel}>Cancel</Button>
-        <Button kind="primary" disabled={busy || picked.length === 0} onClick={() => onReview(picked)} data-testid="group-call-review">Next</Button>
       </div>
     </section>
   );

@@ -1,6 +1,6 @@
 import { LogRedactor } from '../../../shared/log-redaction';
 import { spawn, type ChildProcess } from 'child_process';
-import { killStructuredChild } from './structured-spawn';
+import { stopStructuredChild } from './stop-structured-child';
 import { cleanInheritedEnv, cleanSpawnEnv } from '../../util/shell';
 
 /** Rejection for requests still pending when the agent process exits. */
@@ -67,6 +67,7 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
   >();
   protected opts: TOpts;
   protected killed = false;
+  private stopping: Promise<boolean> = Promise.resolve(true);
   protected stderrBuffer: string[] = [];
   private chunks: string[] = [];
 
@@ -109,8 +110,19 @@ export abstract class NdjsonRpcBase<TOpts extends BaseRpcOpts> {
     this.flush();
     this.logRedactor.endRun();
     // Ends stdin, then kills the whole process tree (a Windows .cmd shim's
-    // cmd.exe and the CLI under it), not just the direct child.
-    if (this.proc) void killStructuredChild(this.proc);
+    // cmd.exe and the CLI under it), not just the direct child. A process that
+    // ignores that is forced after a wait (#4412).
+    const proc = this.proc;
+    if (!proc) return;
+    this.stopping = stopStructuredChild(proc).then((gone) => {
+      if (!gone) this.log('error', `${this.processLabel} is still running after a forced kill`, { pid: proc.pid });
+      return gone;
+    });
+  }
+
+  /** After kill(): true once the process has exited, false if even a forced kill didn't end it. */
+  stopped(): Promise<boolean> {
+    return this.stopping;
   }
 
   get alive(): boolean {

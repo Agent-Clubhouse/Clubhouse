@@ -80,6 +80,30 @@ describe('saved grant changes (#2971)', () => {
     expect(off.find((r) => r.action === 'agent.create' && r.target.kind === 'project' && r.target.project === 'own')?.coveredBy).toBeUndefined();
   });
 
+  it('notes an Off row a wider Ask first row still reaches, apart from one a wider row allows (#4499)', () => {
+    const dispatcher = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
+    const connected = { action: 'agent.configure' as const, target: { kind: 'connected' as const } };
+    const any = { action: 'agent.configure' as const, target: { kind: 'any' as const } };
+    const rowFor = (changes: Array<typeof connected | typeof any>, modes: Array<'off' | 'ask' | 'allow'>) =>
+      grantRows(dispatcher, { changes: changes.map((c, i) => ({ ...c, mode: modes[i] })) }).find((r) => grantKey(r) === grantKey(connected));
+
+    const asks = rowFor([connected], ['off']);
+    expect(asks).toMatchObject({ mode: 'off', askedBy: grantKey(any) });
+    // Not "covered": that means allowed and locked, to this app and to older ones reading these rows.
+    expect(asks?.coveredBy).toBeUndefined();
+
+    const allowed = rowFor([connected, any], ['off', 'allow']);
+    expect(allowed).toMatchObject({ coveredBy: grantKey(any) });
+    expect(allowed?.askedBy).toBeUndefined();
+
+    const nothing = rowFor([connected, any], ['off', 'off']);
+    expect(nothing?.coveredBy).toBeUndefined();
+    expect(nothing?.askedBy).toBeUndefined();
+
+    // The row's own Ask first or Allow already says what happens.
+    for (const mode of ['ask', 'allow'] as const) expect(rowFor([connected], [mode])?.askedBy).toBeUndefined();
+  });
+
   it('rebuilds saved changes from their known fields only', () => {
     expect(normalizeGrantChanges({ changes: [{ action: 'agent.wake', target: { kind: 'connected', extra: 1 }, mode: 'allow', by: 'mallory', at: 'x', junk: true }] }))
       .toEqual({ changes: [{ action: 'agent.wake', target: { kind: 'connected' }, mode: 'allow', at: 'x' }] });

@@ -33,6 +33,24 @@ export const DELEGATION_SCOPE = `Answer greetings and small talk directly. Deleg
  */
 export const DELEGATION_TOOL_CALL_RULE = 'Decide for yourself and call it as soon as they ask, without offering to first, asking whether to, or waiting to be told to. Never ask them to repeat, rephrase or summarize a request: it takes no arguments and already has what they said.';
 
+/**
+ * Hanging up (#5375): a goodbye is delegated at once, and Clubhouse
+ * (voice-end-call.ts) ends the call, asking only when the intent is unclear.
+ * The voice never asks on its own whether to hang up: a question it asked
+ * itself would be answered with a bare yes that it then hands on as a request.
+ */
+export const HANG_UP_RULE = 'When the person says bye, goodbye, that is all, or hang up, even after thanks or other closing words, delegate it at once: Clubhouse ends the call. Never ask them yourself whether to hang up.';
+
+/** What the voice model is told about ending a call; part of every backend's instructions. */
+export const END_CALL_INSTRUCTION = `${HANG_UP_RULE} It is a call control request even when there is no work request. Do not answer the goodbye yourself: when a goodbye comes back, say exactly those words and nothing more. If what comes back asks whether to hang up, delegate their answer too; never invent their confirmation.`;
+
+/**
+ * Answers to the voice's own questions stay with the voice (#5375): a bare
+ * yes or no handed on without its question is a request nobody can act on.
+ * A reply to a question that came back from a delegation still goes back.
+ */
+export const LOCAL_ANSWER_RULE = 'When they answer a question you asked on your own with a plain yes, no or okay, that answer is not a request: handle it yourself and never delegate it. Delegate a reply to a question that came back from a delegation, and any reply that is itself a request.';
+
 /** What comes back is the voice's own answer. */
 const SPEAK_ANSWER = 'speak what comes back briefly, as your own answer';
 
@@ -47,7 +65,7 @@ export function delegationToolInstruction(tool: string): string {
 
 /** The delegation tool's description: the same scope and rules as the instructions. */
 export function delegationToolDescription(): string {
-  return `Delegate to Clubhouse, which does the work. Call it for everything but greetings and small talk: ${DELEGATED_TOPICS}. When unsure, call it. ${DELEGATION_TOOL_CALL_RULE} Then ${SPEAK_ANSWER}.`;
+  return `Delegate to Clubhouse, which does the work. Call it for everything but greetings and small talk: ${DELEGATED_TOPICS}. When unsure, call it. ${DELEGATION_TOOL_CALL_RULE} Then ${SPEAK_ANSWER}. ${HANG_UP_RULE} ${LOCAL_ANSWER_RULE}`;
 }
 
 /** A delegation tool in neutral terms; each backend maps it to its own wire shape. */

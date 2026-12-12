@@ -95,6 +95,19 @@ function watchOwner(sender: WebContents): OwnerPage {
   return page;
 }
 
+/**
+ * The one paired-call caller, for a group call's remote legs (#5189). The same
+ * instance windows use, so the paired event stream reaches both. A group leg
+ * is owned by GROUP_REMOTE_OWNER, which is never a window: no window hears its
+ * events, and no window's page leaving hangs it up.
+ */
+export function sharedRemoteVoiceCaller(): Promise<RemoteVoiceCaller> {
+  return getCaller();
+}
+
+/** The owner of a group call's remote legs: not a webContents id (those are positive). */
+export const GROUP_REMOTE_OWNER = -1;
+
 export function registerVoiceRemoteHandlers(deps?: RemoteVoiceDeps): void {
   if (deps) { caller = new RemoteVoiceCaller(deps); wire(caller); }
   ipcMain.handle(IPC.VOICE_REMOTE.START, withHostValidatedArgs(

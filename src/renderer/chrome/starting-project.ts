@@ -13,7 +13,7 @@ export function startingProject(
   const has = (id: string | null | undefined): id is string => !!id && projects.some((p) => p.id === id);
   if (has(requested)) return { id: requested, why: '', inView: true };
   if (projects.length === 1) return { id: projects[0].id, why: '', inView: true };
-  // On Canvas, Review, Settings or Help no project is highlighted in the sidebar, and the Dispatcher's view covers the project's.
+  // On Canvas, Settings or Help no project is highlighted in the sidebar, and the Dispatcher's view covers the project's.
   const projectInView = !dispatcherOpen && explorerTab !== 'settings' && explorerTab !== 'help' && !explorerTab.startsWith('plugin:app:');
   if (projectInView && has(activeProjectId)) return { id: activeProjectId, why: 'selected in the sidebar', inView: true };
   if (has(lastProjectId)) return { id: lastProjectId, why: 'the last project you used', inView: false };

@@ -14,6 +14,7 @@ import fs from 'fs';
 import { stageNativeFileSaveArtifact } from './scripts/native-file-save-artifact';
 import { prepareNativeModules } from './scripts/package-native-modules';
 import { mainConfig } from './webpack.main.config';
+import { rules } from './webpack.rules';
 import { rendererConfig, rendererAssetPlugins } from './webpack.renderer.config';
 import { createTypecheckPlugins } from './webpack.plugins';
 import webpack, { type Configuration } from 'webpack';
@@ -145,6 +146,7 @@ export function packagerExecutableName(
 // the npm polyfill by path. Production preloads have no hot client.
 const preloadConfig: Configuration = {
   ...rendererConfig,
+  module: { rules },
   plugins: [
     ...createTypecheckPlugins(),
     ...rendererAssetPlugins,

@@ -16,11 +16,12 @@ import { useChromeStore } from '../../chrome/chromeStore';
 import { useDispatcherStore } from '../dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../dispatcher/remoteDispatcherSelection';
 import { DISPATCHER_OFF } from '../../../shared/dispatcher-types';
-import { remoteCommand, remoteRead } from '../../services/remote-commands';
+import { remoteCommand, remoteCommandOrPending, remoteRead } from '../../services/remote-commands';
+import { REMOTE_UPDATE_CHECK_PENDING_MS } from './RemoteUpdatesSettingsView';
 import { useSettingsHostStore } from './settingsHostStore';
 import { remoteChannelReason, remoteControlReason, remoteSurfaceReason } from './remoteCapabilityReasons';
 
-vi.mock('../../services/remote-commands', () => ({ remoteCommand: vi.fn(), remoteRead: vi.fn() }));
+vi.mock('../../services/remote-commands', () => ({ remoteCommand: vi.fn(), remoteCommandOrPending: vi.fn(), remoteRead: vi.fn() }));
 
 const rev = (c = 'a') => c.repeat(64);
 const appSettings = (catalog: RemoteAppSetting[] = []): RemoteAppSettings => ({
@@ -161,6 +162,7 @@ beforeEach(() => {
 
   vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcherData() : routingData()) as never);
   vi.mocked(remoteCommand).mockReset();
+  vi.mocked(remoteCommandOrPending).mockReset();
 
   window.clubhouse.annexClient.getAppSettings = vi.fn(async () => appSettings());
   window.clubhouse.annexClient.patchAppSettings = vi.fn(async () => appSettings());
@@ -206,8 +208,6 @@ beforeEach(() => {
     startAtLogin: { supported: true, openAtLogin: false, status: 'disabled' },
   } as never));
   window.clubhouse.annexClient.startupStatus = vi.fn(async () => ({ phase: 'ready', safeMode: false } as never));
-  window.clubhouse.annexClient.soundPackImportCapabilities = vi.fn(async () => ({ supported: true, maxBytes: 1024, maxFiles: 5, extensions: ['.mp3'] } as never));
-  window.clubhouse.annexClient.soundPackImportCatalog = vi.fn(async () => ({ packs: [] } as never));
   window.clubhouse.project.listImports = vi.fn(async () => ({ ok: true as const, value: [] }));
 });
 
@@ -543,9 +543,11 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       value: true,
     }));
 
-    vi.mocked(remoteCommand).mockResolvedValueOnce({ state: 'ready', currentVersion: '1', availableVersion: '2', reason: null, downloadProgress: 100, request: null });
+    vi.mocked(remoteCommandOrPending).mockResolvedValueOnce({ pending: false, value: { state: 'ready', currentVersion: '1', availableVersion: '2', reason: null, downloadProgress: 100, request: null } });
     fireEvent.click(screen.getByRole('button', { name: 'Check for update' }));
     const requestBtn = await screen.findByRole('button', { name: 'Request update' });
+    expect(remoteCommandOrPending).toHaveBeenCalledWith('mini', { type: 'app.update.check' });
+    expect(screen.getByTestId('remote-update-result')).toHaveTextContent('v2 is ready to install on Mac Mini.');
 
     vi.mocked(remoteCommand).mockResolvedValueOnce({ requestId: 'u-1', state: 'pending_approval', version: '2' });
     fireEvent.click(requestBtn);
@@ -555,6 +557,75 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     fireEvent.click(screen.getByRole('button', { name: 'Cancel update request' }));
     await screen.findByText('Cancelled');
     expect(vi.mocked(remoteCommand).mock.calls.some(([, cmd]) => cmd.type === 'grant.answer')).toBe(false);
+  });
+
+  it('#5642: Check for update says Checking, then the result next to the button, up to date included', async () => {
+    let answer!: (value: { pending: false; value: unknown }) => void;
+    vi.mocked(remoteCommandOrPending).mockReturnValueOnce(new Promise((resolve) => { answer = resolve as typeof answer; }) as never);
+    render(<MainContentView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+    expect(await screen.findByRole('button', { name: 'Checking…' })).toBeDisabled();
+    expect(screen.getByTestId('remote-update-result')).toHaveTextContent('Checking Mac Mini for updates…');
+    await act(async () => { answer({ pending: false, value: { state: 'none', currentVersion: '0.43.0', availableVersion: null, reason: null, downloadProgress: 0, request: null } }); });
+    expect(screen.getByTestId('remote-update-result')).toHaveTextContent('Mac Mini is up to date (v0.43.0).');
+    expect(screen.getByRole('button', { name: 'Check for update' })).toBeEnabled();
+  });
+
+  it('#5642: a check still running on the host (pending) keeps Checking until the host says its download started', async () => {
+    let listener: ((event: { satelliteId: string; type: string; payload: unknown }) => void) | undefined;
+    vi.mocked(window.clubhouse.annexClient.onSatelliteEvent).mockImplementation(((l: typeof listener) => { listener = l; return () => {}; }) as never);
+    vi.mocked(remoteCommandOrPending).mockResolvedValueOnce({ pending: true });
+    render(<MainContentView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+    await waitFor(() => expect(remoteCommandOrPending).toHaveBeenCalled());
+    expect(screen.getByTestId('remote-update-result')).toHaveTextContent('Checking Mac Mini for updates…');
+    expect(screen.queryByTestId('remote-update-error')).toBeNull();
+    act(() => listener?.({ satelliteId: 'mini', type: 'app_update:changed', payload: { state: 'downloading', currentVersion: '1', availableVersion: '2', reason: null, downloadProgress: 40.6, request: null } }));
+    expect(screen.getByTestId('remote-update-result')).toHaveTextContent('Downloading v2 on Mac Mini, 40%.');
+    expect(screen.getByRole('button', { name: 'Check for update' })).toBeEnabled();
+  });
+
+  it.each([
+    ['available', { state: 'available', availableVersion: '2' }, 'v2 is available for Mac Mini.'],
+    ['none', { state: 'none', availableVersion: null }, 'Mac Mini is up to date (v1).'],
+  ] as const)('#5642: a pending check settles on any host status, %s included', async (_name, status, said) => {
+    let listener: ((event: { satelliteId: string; type: string; payload: unknown }) => void) | undefined;
+    vi.mocked(window.clubhouse.annexClient.onSatelliteEvent).mockImplementation(((l: typeof listener) => { listener = l; return () => {}; }) as never);
+    vi.mocked(remoteCommandOrPending).mockResolvedValueOnce({ pending: true });
+    render(<MainContentView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+    await waitFor(() => expect(screen.getByTestId('remote-update-result')).toHaveTextContent('Checking Mac Mini for updates…'));
+    act(() => listener?.({ satelliteId: 'mini', type: 'app_update:changed', payload: { currentVersion: '1', reason: null, downloadProgress: 0, request: null, ...status } }));
+    expect(screen.getByTestId('remote-update-result')).toHaveTextContent(said);
+    expect(screen.getByRole('button', { name: 'Check for update' })).toBeEnabled();
+  });
+
+  it('#5642: a pending check with no host status for REMOTE_UPDATE_CHECK_PENDING_MS stops saying Checking', async () => {
+    // Faked from the start (time still moves, so findBy/waitFor work): the fallback's timer is a fake one whenever it is armed.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(remoteCommandOrPending).mockResolvedValueOnce({ pending: true });
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+      await waitFor(() => expect(remoteCommandOrPending).toHaveBeenCalled());
+      await act(async () => { await Promise.resolve(); });
+      act(() => { vi.advanceTimersByTime(REMOTE_UPDATE_CHECK_PENDING_MS - 1_000); });
+      expect(screen.getByTestId('remote-update-result')).toHaveTextContent('Checking Mac Mini for updates…');
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(screen.queryByTestId('remote-update-result')).toBeNull();
+      expect(screen.getByText('Mac Mini is still checking. Its update status above changes when the check ends.')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Check for update' })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#5642: a failed check says why next to the button', async () => {
+    vi.mocked(remoteCommandOrPending).mockRejectedValueOnce(new Error('An update check is already running.'));
+    render(<MainContentView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+    expect(await screen.findByTestId('remote-update-error')).toHaveTextContent('An update check is already running.');
+    expect(screen.queryByTestId('remote-update-result')).toBeNull();
   });
 
   it('renders Helpers and Actions remotely without nested computer dropdowns', async () => {
@@ -617,7 +688,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       'app.helpers.orphaned-helpers',
       'app.smart-selection.provider-rules',
       'app.dispatcher.open-card',
-      'app.dispatcher.lead',
       'app.managed-switch.select',
       'app.usage.provider-summary',
       'app.whats-new.version-history',
@@ -1016,7 +1086,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     logView.unmount();
   });
 
-  it('edits remote theme, default access and deletes user sound packs on the selected host', async () => {
+  it('edits remote theme and default access on the selected host, and offers no sound packs', async () => {
     const rev1 = '1'.repeat(64);
     const rev2 = '2'.repeat(64);
 
@@ -1075,24 +1145,13 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     }));
     orchView.unmount();
 
-    // Sound pack deletion on Notifications & alerts (plugin pack cannot be deleted)
-    window.clubhouse.annexClient.appListSoundPacks = vi.fn(async () => ({
-      packs: [
-        { id: 'retro', name: 'Retro', sounds: { 'agent-done': 'agent-done.mp3' }, source: 'user' as const },
-        { id: 'plugin:chime', name: 'Chime', sounds: { error: 'error.wav' }, source: 'plugin' as const, pluginId: 'chime' },
-      ],
-    }));
-    window.clubhouse.annexClient.appDeleteSoundPack = vi.fn(async () => ({ deleted: true as const, packId: 'retro' }));
-
+    // Notifications & alerts: read-only preferences, no sound pack controls for any host
     useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'notifications' });
     const notifView = render(<MainContentView />);
-    expect(await screen.findByText('Retro')).toBeInTheDocument();
-    expect(screen.getByText('Chime')).toBeInTheDocument();
-    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' });
-    expect(deleteButtons).toHaveLength(1);
-    fireEvent.click(deleteButtons[0]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm delete' }));
-    await waitFor(() => expect(window.clubhouse.annexClient.appDeleteSoundPack).toHaveBeenCalledWith('fp-mini', 'retro'));
+    expect(await screen.findByTestId('remote-notifications-settings')).toBeInTheDocument();
+    expect(screen.getByText('Editing notifications and badges')).toBeInTheDocument();
+    expect(screen.queryByText(/sound pack/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
     notifView.unmount();
 
     // Remote Feedback view: status, host-only connect/disconnect guidance, and held-report release

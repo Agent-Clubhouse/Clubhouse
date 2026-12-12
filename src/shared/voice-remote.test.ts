@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   REMOTE_VOICE_END_REASONS, REMOTE_VOICE_LOCAL_CODES, REMOTE_VOICE_REFUSAL_CODES, isRemoteVoiceStartRequest, isRemoteVoiceStartResult,
-  parseRemoteVoiceEvent, remoteVoiceEndedMessage, remoteVoiceErrorMessage, remoteVoiceSessionPath, remoteVoiceWhyNot,
+  groupAvailabilityFromCatalog, parseRemoteVoiceEvent, remoteVoiceEndedMessage, remoteVoiceErrorMessage, remoteVoiceSessionPath, remoteVoiceWhyNot,
 } from './voice-remote';
 
 const PEER = { name: 'Tael', computer: 'Mac Mini' };
@@ -72,6 +72,15 @@ describe('remote voice wire shapes', () => {
     expect(parseRemoteVoiceEvent('voice.other', { sessionId: 's1' })).toBeNull();
   });
 
+  it('keeps a group delegation\'s heardChars (a whole count in range), and leaves out any other value', () => {
+    const d = (extra: Record<string, unknown>) => parseRemoteVoiceEvent('voice.group.delegation', { sessionId: 's1', delegationId: 'd1', ...extra });
+    expect(d({ heardChars: 24 })).toEqual({ type: 'voice.group.delegation', sessionId: 's1', delegationId: 'd1', heardChars: 24 });
+    expect(d({ heardChars: 0 })).toEqual({ type: 'voice.group.delegation', sessionId: 's1', delegationId: 'd1', heardChars: 0 });
+    for (const bad of [undefined, -1, 1.5, '24', 10_000_001, null]) {
+      expect(d({ heardChars: bad })).toEqual({ type: 'voice.group.delegation', sessionId: 's1', delegationId: 'd1' });
+    }
+  });
+
   it('keeps ids out of the path', () => {
     expect(remoteVoiceSessionPath('a/b')).toBe('/api/v1/mobile/voice/session/a%2Fb');
   });
@@ -98,5 +107,69 @@ describe('remote voice wire shapes', () => {
     expect(remoteVoiceWhyNot(azureHost, PEER, 2)).toEqual([
       "Mac Mini's voice provider can't take calls from paired devices.",
     ]);
+  });
+});
+
+describe('#5639: the group block\'s Dispatcher agent id', () => {
+  const block = (extra: Record<string, unknown> = {}) => ({ availability: { group: {
+    version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'GPT-Live Inc.',
+    voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false, ...extra,
+  } } });
+
+  it('keeps a plain id', () => {
+    expect(groupAvailabilityFromCatalog(block({ agentId: 'durable_17_abc' }))?.agentId).toBe('durable_17_abc');
+  });
+
+  it.each([['absent (an older host)', undefined], ['not a string', 7], ['not a plain id', '../x'], ['too long', 'a'.repeat(129)]])('drops it when %s, and keeps the block', (_name, agentId) => {
+    const read = groupAvailabilityFromCatalog(block(agentId === undefined ? {} : { agentId }));
+    expect(read).not.toBeNull();
+    expect(read).not.toHaveProperty('agentId');
+  });
+});
+
+describe('#5734: the group block\'s relay flag', () => {
+  const block = (extra: Record<string, unknown> = {}) => ({ availability: { group: {
+    version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'GPT-Live Inc.',
+    voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false, ...extra,
+  } } });
+
+  it('keeps relay: true from a paired computer\'s catalog', () => {
+    expect(groupAvailabilityFromCatalog(block({ relay: true }))?.relay).toBe(true);
+  });
+
+  it.each([['absent (an older host)', undefined], ['false', false], ['a string', 'true'], ['a number', 1]])('drops it when %s, and keeps the block', (_name, relay) => {
+    const read = groupAvailabilityFromCatalog(block(relay === undefined ? {} : { relay }));
+    expect(read).not.toBeNull();
+    expect(read).not.toHaveProperty('relay');
+  });
+});
+
+describe('#5640 D2 hand-off (voice-group-v1 §21): voice.group.offer, and the catalog\'s relay and offerFloor', () => {
+  const o = (extra: Record<string, unknown>) => parseRemoteVoiceEvent('voice.group.offer', { sessionId: 's1', delegationId: 'd1', ...extra });
+
+  it('reads ids and a whole, non-negative count only; extra fields are dropped', () => {
+    expect(o({ voiceAt: 0 })).toEqual({ type: 'voice.group.offer', sessionId: 's1', delegationId: 'd1', voiceAt: 0 });
+    expect(o({ voiceAt: 37, words: 'never kept' })).toEqual({ type: 'voice.group.offer', sessionId: 's1', delegationId: 'd1', voiceAt: 37 });
+  });
+
+  it.each([[-1], [1.5], ['3'], [null], [undefined], [Number.MAX_SAFE_INTEGER + 1]])('is no offer with voiceAt %s', (voiceAt) => {
+    expect(o({ voiceAt })).toBeNull();
+  });
+
+  it('is no offer with a bad delegation id', () => {
+    expect(parseRemoteVoiceEvent('voice.group.offer', { sessionId: 's1', delegationId: 'a b', voiceAt: 1 })).toBeNull();
+  });
+
+  const block = (extra: Record<string, unknown> = {}) => ({ availability: { group: {
+    version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'GPT-Live Inc.',
+    voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false, ...extra,
+  } } });
+
+  it('keeps relay and offerFloor when exactly true, and drops them otherwise', () => {
+    expect(groupAvailabilityFromCatalog(block({ relay: true, offerFloor: true }))).toMatchObject({ relay: true, offerFloor: true });
+    const read = groupAvailabilityFromCatalog(block({ relay: 'yes', offerFloor: 1 }));
+    expect(read).not.toBeNull();
+    expect(read).not.toHaveProperty('relay');
+    expect(read).not.toHaveProperty('offerFloor');
   });
 });

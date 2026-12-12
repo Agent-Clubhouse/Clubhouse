@@ -34,12 +34,14 @@ describe('GroupTranscript', () => {
     expect(rows(tr)).toEqual(['You: one', 'You~: two']);
   });
 
-  it('a reply finalizes the person\'s words on that leg only; closing a leg finalizes all of it', () => {
+  it('a reply finalizes what the person was saying (every leg hears them, one keeps their words); closing a leg finalizes all of it', () => {
     const { tr } = make();
     tr.personWords('a', 'hi');
     tr.personWords('b', 'there');
     tr.voiceWords('a', 'Atlas', 'hello');
-    expect(rows(tr)).toEqual(['You: hi', 'You~: there', 'Atlas~: hello']);
+    expect(rows(tr)).toEqual(['You: hi', 'You: there', 'Atlas~: hello']);
+    tr.personWords('b', 'again');
+    expect(rows(tr)).toContain('You~: again');
     tr.closeLeg('b');
     tr.closeVoice('a');
     expect(tr.view().every((e) => e.final)).toBe(true);
@@ -54,4 +56,20 @@ describe('GroupTranscript', () => {
     tr.clear();
     expect(tr.view()).toEqual([]);
   });
+
+  it('review of #5420: C0 controls but newline and tab never reach an entry (a full pull stays small enough for the phone)', () => {
+    const { tr } = make();
+    const controls = Array.from({ length: 32 }, (_, i) => String.fromCharCode(i)).join('');
+    tr.personWords('a', `go${controls}on`);
+    tr.voiceWords('b', 'Nova', `ok\r\u0007done`);
+    tr.seed([{ speaker: 'voice', at: 0, text: 'earlier\u0000words' }], 'a', 'Atlas');
+    const texts = tr.view().map((e) => e.text);
+    expect(texts).toEqual(expect.arrayContaining(['go\t\non', 'okdone', 'earlierwords']));
+    for (const text of texts) expect([...text].some((ch) => ch.charCodeAt(0) < 0x20 && ch !== '\t' && ch !== '\n')).toBe(false);
+    // Worst case per entry: every character escaped by JSON as 6 bytes is no longer possible.
+    tr.personStarted('a');
+    tr.personWords('a', '\u0001'.repeat(5_000));
+    expect(JSON.stringify(tr.view()).length).toBeLessThan(1_000);
+  });
 });
+

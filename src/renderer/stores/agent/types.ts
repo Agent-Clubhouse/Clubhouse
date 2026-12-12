@@ -53,6 +53,8 @@ export interface AgentBackupInfo {
 
 export interface AgentCrudSlice {
   agents: Record<string, Agent>;
+  /** Projects whose first read of agents is still in flight (#4460): show "loading", not "none". */
+  loadingAgentLists: Record<string, true>;
   /** Set when a backup has more agents than current — signals the UI to offer recovery */
   pendingRecovery: AgentBackupInfo | null;
   removeAgent: (id: string) => void;
@@ -64,6 +66,11 @@ export interface AgentCrudSlice {
   ) => Promise<void>;
   reorderAgents: (projectPath: string, orderedIds: string[]) => Promise<void>;
   loadDurableAgents: (projectId: string, projectPath: string) => Promise<void>;
+  /**
+   * Settles once this project's first load has its rows, live statuses and
+   * icons in the store, or has failed. Joins that load, or starts it.
+   */
+  whenDurableAgentsLoaded: (projectId: string, projectPath: string) => Promise<void>;
   /** Re-read loaded agents' display fields and unfinished creation status. */
   syncDurableDisplay: (projectPath: string) => Promise<void>;
   /**

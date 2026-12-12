@@ -30,10 +30,14 @@ vi.mock('child_process', () => ({
   }),
 }));
 
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({ PATH: `/usr/local/bin${path.delimiter}/usr/bin` })),
-  invalidateShellEnvironmentCache: vi.fn(),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({ PATH: `/usr/local/bin${path.delimiter}/usr/bin` })),
+    invalidateShellEnvironmentCache: vi.fn(),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 import * as fs from 'fs';
 import { execSync, execFileSync, execFile } from 'child_process';

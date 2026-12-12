@@ -95,6 +95,9 @@ describe('catch reporting through the actual flat config', () => {
     ['src/main/services/framebriar/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/scribe/__catch_scope_probe.ts', 2],
     ['src/main/services/scribe/nested/__catch_scope_probe.ts', 2],
+    ['src/main/services/voice/__catch_scope_probe.ts', 2],
+    ['src/main/services/voice/nested/__catch_scope_probe.ts', 2],
+    ['src/main/services/voice/group/__catch_scope_probe.ts', 2],
     ['src/main/services/__catch_scope_probe.ts', 1],
     ['src/main/services/actions/__catch_scope_probe.ts', 1],
     ['src/renderer/features/__catch_scope_probe.tsx', 1],
@@ -131,6 +134,8 @@ describe('catch reporting through the actual flat config', () => {
     ['src/main/services/canvas-layout-extra/__catch_scope_probe.ts', 1],
     ['src/main/services/group-project-notice-ledger-extra/__catch_scope_probe.ts', 1],
     ['src/main/services/group-project-notices/__catch_scope_probe.ts', 1],
+    ['src/main/services/voice-extra/__catch_scope_probe.ts', 1],
+    ['src/main/services/voices/__catch_scope_probe.ts', 1],
   ] as const)('enforces %s at inherited severity %s', async (file, severity) => {
     const config = await eslint.calculateConfigForFile(path.join(root, file));
     expect(config.rules[ruleId]).toEqual([severity]);
@@ -280,6 +285,8 @@ describe('catch reporting through the actual flat config', () => {
     'src/main/services/__catch_scope_probe.test.ts',
     'src/main/services/framebriar/__catch_scope_probe.test.ts',
     'src/main/services/scribe/__catch_scope_probe.test.ts',
+    'src/main/services/voice/__catch_scope_probe.test.ts',
+    'src/main/services/voice/group/__catch_scope_probe.test.ts',
     'src/renderer/features/__catch_scope_probe.test.tsx',
     'src/main/telemetry/__catch_scope_probe.ts',
     'src/renderer/telemetry/__catch_scope_probe.ts',
@@ -381,7 +388,6 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/agents/chat/useChatSession.ts',
     'src/main/services/canvas-layout/elk-layout.ts',
     'src/main/services/group-project-notice-ledger/durability.ts',
-    'src/main/services/group-project-notice-ledger/pages.ts',
   ])('lints representative real file in newly enforced tree without catch-rule errors: %s', async file => {
     const [result] = await eslint.lintFiles([path.join(root, file)]);
     expect(result.fatalErrorCount).toBe(0);

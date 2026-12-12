@@ -11,9 +11,16 @@ const h = vi.hoisted(() => ({
   broadcast: vi.fn(),
   micGrants: vi.fn(),
   settingsChanged: vi.fn(),
+  shellRead: vi.fn(),
+  shellRecheck: vi.fn(),
+  azureToken: vi.fn(),
+  fetch: vi.fn(),
 }));
 const SECRET_KEY = 'sk-test-VOICE-SECRET-1234567890';
 const ENDPOINT = 'https://private-resource.cognitiveservices.azure.com';
+const TENANT = '12345678-9abc-def0-1234-56789abcdef0';
+const AZURE_SELECTION = { provider: 'azure-voice-live', voice: 'en-US-Harper:MAI-Voice-2-Flash' };
+const AZURE_UPDATE = { ...AZURE_SELECTION, azure_endpoint: ENDPOINT, azure_tenant_id: TENANT };
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => h.dir } }));
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
@@ -23,8 +30,12 @@ vi.mock('../../agent-config', () => ({ getDurableConfig: async () => ({ name: 'A
 vi.mock('../../../telemetry/feature-events', () => ({ settingsChanged: h.settingsChanged }));
 vi.mock('../../../util/ipc-broadcast', () => ({ broadcastToAllWindows: h.broadcast }));
 vi.mock('../../../util/shell', () => ({
-  getShellEnvironment: () => ({ OPENAI_API_KEY: SECRET_KEY }),
-  readLoginShellEnvironmentUncached: async () => ({ OPENAI_API_KEY: SECRET_KEY }),
+  getShellEnvironment: () => { h.shellRead(); return { OPENAI_API_KEY: SECRET_KEY }; },
+  readLoginShellEnvironmentUncached: async () => { h.shellRecheck(); return { OPENAI_API_KEY: SECRET_KEY }; },
+}));
+vi.mock('../../../util/azure-cli-token', async (original) => ({
+  ...await original<typeof import('../../../util/azure-cli-token')>(),
+  fetchAzureCliAccessToken: h.azureToken,
 }));
 vi.mock('../../preview-eligible', () => ({ isPreviewEligible: () => h.eligible, readPreviewEligibility: () => h.eligible }));
 vi.mock('../../dispatcher/dispatcher-settings', () => ({ dispatcherEnablement: () => ({ enabled: true, savedOn: true, reason: null }) }));
@@ -34,7 +45,10 @@ vi.mock('../../voice/mic-token', () => ({ grantMicToken: h.micGrants, revokeMicT
 import { registerVoiceSettingsTools } from './voice-settings-tools';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
-import { resetAllSettingsStoresForTests } from '../../settings-store';
+import { resetAllSettingsStoresForTests, setSettingsStoreAuditor } from '../../settings-store';
+import { _resetSettingsAuditForTesting, currentSettingsOrigin, enableSettingsAudit } from '../../settings-audit';
+import { captureAuditEvents } from '../../../telemetry/__test-utils__/audit-capture';
+import { appLog } from '../../log-service';
 import { getSettings, saveSettings } from '../../experimental-settings';
 import { readVoiceChoices, saveAzureVoiceEndpoint } from '../../voice/voice-settings';
 import { _resetGrantRequestsForTesting, listGrantRequests, takeGrantRequest } from '../../grant-requests';
@@ -57,6 +71,7 @@ beforeEach(async () => {
   h.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-settings-tools-'));
   h.eligible = true;
   vi.clearAllMocks();
+  vi.stubGlobal('fetch', h.fetch);
   resetAllSettingsStoresForTests();
   _resetGrantRequestsForTesting();
   _resetForTesting();
@@ -64,12 +79,20 @@ beforeEach(async () => {
   for (const id of ['dispatcher', 'plain']) agentRegistry.register(id, { projectPath: h.dir, orchestrator: 'claude-code', runtime: 'chat' });
 });
 afterEach(async () => {
+  expect(h.shellRead).not.toHaveBeenCalled();
+  expect(h.shellRecheck).not.toHaveBeenCalled();
+  expect(h.azureToken).not.toHaveBeenCalled();
+  expect(h.fetch).not.toHaveBeenCalled();
+  expect(h.micGrants).not.toHaveBeenCalled();
+  _resetSettingsAuditForTesting();
+  vi.unstubAllGlobals();
   _resetGrantRequestsForTesting();
   await updateAgentGrantChanges('plain', () => undefined);
   for (const id of ['dispatcher', 'plain']) agentRegistry.untrack(id);
   removeTestTempDirSync(h.dir);
 });
 
+/** Voice on. Azure Voice Live is offered with it; a saved voiceAzureLive is ignored since v1.0. */
 async function voiceOn(extra: Record<string, boolean> = {}) {
   await saveSettings({ voiceDispatcher: true, ...extra });
   vi.clearAllMocks();
@@ -96,11 +119,48 @@ describe('get_voice_settings', () => {
     expect(settings.providers[0].voices.length).toBeGreaterThan(10);
   });
 
-  it('reads everything off by default, and a build without Preview as unavailable', async () => {
-    expect(body(await get())).toMatchObject({ enabled: false, flags: { voice: false, azure_voice_live: false, paired_calls: false }, paired_calls: { allowed: false } });
-    await voiceOn();
+  it.each([true, false])('with nothing saved reads voice and Azure on and paired calls off, Preview %s: voice left Experimental (v1.0)', async (eligible) => {
+    h.eligible = eligible;
+    const settings = body(await get());
+    expect(settings).toMatchObject({
+      enabled: true, available_in_this_build: true, provider: 'gpt-live',
+      flags: { voice: true, azure_voice_live: true, paired_calls: false }, paired_calls: { allowed: false },
+    });
+    // Offered is not chosen: GPT-Live stays the default provider.
+    expect(settings.providers.map((p) => p.id)).toEqual(['gpt-live', 'azure-voice-live']);
+    expect(settings.providers.find((p) => p.id === 'azure-voice-live')).toMatchObject({ selected: false });
+  });
+
+  it('reads a saved voice false as off in a build without Preview too, and ignores a leftover Azure false', async () => {
+    await saveSettings({ voiceDispatcher: false, voiceAzureLive: false });
     h.eligible = false;
-    expect(body(await get())).toMatchObject({ available_in_this_build: false });
+    expect(body(await get())).toMatchObject({ enabled: false, available_in_this_build: true, flags: { voice: false, azure_voice_live: true, paired_calls: false } });
+    await voiceOn({ voiceAzureLive: false });
+    const settings = body(await get());
+    expect(settings).toMatchObject({ enabled: true, provider: 'gpt-live', flags: { voice: true, azure_voice_live: true } });
+    expect(settings.providers.map((p) => p.id)).toEqual(['gpt-live', 'azure-voice-live']);
+  });
+
+  it('reads flags.voice off, the same as enabled, while the saved flags can\'t be read', async () => {
+    fs.writeFileSync(path.join(h.dir, 'experimental-settings.json'), '{"voiceDispatcher": tr');
+    resetAllSettingsStoresForTests();
+    expect(body(await get())).toMatchObject({ enabled: false, flags: { voice: false, paired_calls: false } });
+  });
+
+  it('reads GPT-Live for an Azure pick saved in preview where the Azure switch was turned off, until Azure is picked again', async () => {
+    await voiceOn({ voiceAzureLive: false });
+    fs.writeFileSync(path.join(h.dir, 'voice-settings.json'), JSON.stringify({ provider: 'azure-voice-live', voices: {} }));
+    resetAllSettingsStoresForTests();
+    let settings = body(await get());
+    expect(settings).toMatchObject({ provider: 'gpt-live', paired_calls: { selected_provider_can_take: true } });
+    expect(settings.providers.find((p) => p.id === 'azure-voice-live')).toMatchObject({ selected: false });
+    expect(readVoiceChoices().provider).toBe('azure-voice-live');
+    await allowWrite();
+    expect(body(await update({ provider: 'azure-voice-live' }))).toMatchObject({ changed: ['provider'] });
+    settings = body(await get());
+    expect(settings).toMatchObject({ provider: 'azure-voice-live' });
+    expect(readVoiceChoices()).toMatchObject({ provider: 'azure-voice-live', providerChoiceVersion: 1 });
+    expect(getSettings().voiceAzureLive).toBe(false);
   });
 
   it('never returns a key, token or endpoint, and takes no arguments', async () => {
@@ -147,7 +207,7 @@ describe('update_voice_settings', () => {
     await allowWrite();
     expect(getScopedToolList('plain').map((tool) => tool.name)).toContain('update_voice_settings');
     // On, with Azure in the list.
-    await saveSettings({ voiceAzureLive: true });
+    await saveSettings({ voiceDispatcher: false, voiceAzureLive: true });
     let result = body(await update({ enabled: true }));
     expect(result).toMatchObject({ changed: ['enabled'], settings: { enabled: true } });
     expect(getSettings().voiceDispatcher).toBe(true);
@@ -180,6 +240,7 @@ describe('update_voice_settings', () => {
   });
 
   it('turns voice on and picks a provider and voice in the same call', async () => {
+    await saveSettings({ voiceDispatcher: false });
     await allowWrite();
     expect(body(await update({ enabled: true, voice: 'sage' }))).toMatchObject({ changed: ['enabled', 'voice'], settings: { enabled: true, voice: 'sage' } });
   });
@@ -203,6 +264,7 @@ describe('update_voice_settings', () => {
   });
 
   it('refuses unsupported combinations with what to do instead', async () => {
+    await saveSettings({ voiceDispatcher: false });
     await allowWrite();
     // Voice off: provider, voice and paired calls need it on.
     for (const args of [{ provider: 'gpt-live' }, { voice: 'ash' }, { paired_calls: true }]) {
@@ -211,9 +273,8 @@ describe('update_voice_settings', () => {
       expect(message(result)).toContain('enabled: true');
     }
     await voiceOn();
-    // A provider the build doesn't offer, and one that is behind a flag that is off.
-    expect(message(await update({ provider: 'nope' }))).toMatch(/isn't available\. Available: gpt-live\./);
-    expect(message(await update({ provider: 'azure-voice-live' }))).toMatch(/isn't available\. Available: gpt-live\./);
+    // A provider the build doesn't offer.
+    expect(message(await update({ provider: 'nope' }))).toMatch(/isn't available\. Available: gpt-live, azure-voice-live\./);
     // A voice of another provider.
     expect(message(await update({ voice: 'en-US-AvaNeural' }))).toMatch(/GPT-Live has no voice "en-US-AvaNeural"\. Its voices: .*marin/);
     // Paired calls on a provider that can't take them.
@@ -226,13 +287,14 @@ describe('update_voice_settings', () => {
     expect(getSettings().voiceRemoteCalls).toBe(true);
   });
 
-  it('refuses every change in a build without Preview, writing nothing', async () => {
+  it('applies changes in a build without Preview too: voice left Experimental (v1.0)', async () => {
+    await saveSettings({ voiceDispatcher: false });
     await allowWrite();
     h.eligible = false;
-    const result = await update({ enabled: true });
-    expect(result.isError).toBe(true);
-    expect(message(result)).toContain('preview feature');
-    expect(getSettings().voiceDispatcher).toBeUndefined();
+    const result = await update({ enabled: true, paired_calls: true });
+    expect(result.isError).toBeFalsy();
+    expect(body(result).changed).toEqual(['enabled', 'paired_calls']);
+    expect(getSettings()).toMatchObject({ voiceDispatcher: true, voiceRemoteCalls: true });
   });
 
   it('refuses a change that was approved and then became invalid, and one whose grant was revoked', async () => {
@@ -245,7 +307,7 @@ describe('update_voice_settings', () => {
     expect(readVoiceChoices().voices).toEqual({});
   });
 
-  it('never reads or writes a key, token or endpoint, never starts a call or opens the microphone', async () => {
+  it('never reads or writes credentials or exposes saved endpoint values, starts a call or opens the microphone', async () => {
     await voiceOn({ voiceAzureLive: true });
     await saveAzureVoiceEndpoint(ENDPOINT);
     await allowWrite();
@@ -262,10 +324,168 @@ describe('update_voice_settings', () => {
   });
 });
 
+describe('Azure nonsecret voice configuration', () => {
+  it('saves endpoint, tenant, provider and Harper in one audited store write and reads status only', async () => {
+    await voiceOn({ voiceAzureLive: true });
+    await allowWrite();
+    const saved = vi.fn();
+    setSettingsStoreAuditor((event) => saved(event, currentSettingsOrigin()));
+    const result = await update(AZURE_UPDATE);
+    expect(result.isError).toBeFalsy();
+    expect(body(result)).toMatchObject({
+      changed: ['provider', 'voice', 'azure_endpoint', 'azure_tenant_id'],
+      settings: { ...AZURE_SELECTION, providers: expect.arrayContaining([expect.objectContaining({
+        id: 'azure-voice-live',
+        azure_config: { configured: true, tenant_configured: true },
+      })]) },
+    });
+    expect(saved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      key: 'voice',
+      after: { provider: AZURE_SELECTION.provider, voices: { [AZURE_SELECTION.provider]: AZURE_SELECTION.voice }, azureEndpoint: ENDPOINT, azureTenantId: TENANT, providerChoiceVersion: 1 },
+    }), { surface: 'mcp', actorId: 'plain' });
+    expect(readVoiceChoices()).toEqual(saved.mock.calls[0][0].after);
+    const azure = body(await get()).providers.find((p) => p.id === 'azure-voice-live')!;
+    expect(azure).not.toHaveProperty('needs_config');
+    for (const value of [ENDPOINT, TENANT, SECRET_KEY]) expect(JSON.stringify(result)).not.toContain(value);
+    expect(h.broadcast).toHaveBeenCalledExactlyOnceWith(IPC.VOICE.FLAG_CHANGED, true);
+  });
+
+  it('asks with exact nonsecret arguments, writes nothing before approval, and binds approval to those arguments', async () => {
+    await voiceOn({ voiceAzureLive: true });
+    const args = { ...AZURE_UPDATE, azure_endpoint: `${ENDPOINT.toUpperCase()}/`, azure_tenant_id: ` ${TENANT.toUpperCase()} ` };
+    const before = readVoiceChoices();
+    expect(message(await update(args, 'dispatcher'))).toContain('Needs you');
+    expect(readVoiceChoices()).toEqual(before);
+    expect(fs.existsSync(path.join(h.dir, 'voice-settings.json'))).toBe(false);
+    const [request] = listGrantRequests();
+    expect(request.argumentsText).toBe(JSON.stringify(args, null, 2));
+    expect(request.detail).toContain('set the nonsecret Azure Foundry resource endpoint');
+    expect(request.detail).toContain('set the nonsecret Azure tenant GUID');
+    takeGrantRequest(request.requestId, true);
+    expect(message(await update({ ...args, azure_tenant_id: '' }, 'dispatcher'))).toContain('Needs you');
+    expect(readVoiceChoices()).toEqual(before);
+    expect((await update(args, 'dispatcher')).isError).toBeFalsy();
+    expect(readVoiceChoices()).toMatchObject({ azureEndpoint: ENDPOINT, azureTenantId: TENANT, provider: AZURE_SELECTION.provider });
+  });
+
+  it('refuses invalid endpoint/tenant values before asking, without writing or reflecting their content', async () => {
+    await voiceOn({ voiceAzureLive: true });
+    const badEndpoints: unknown[] = [
+      'http://resource.cognitiveservices.azure.com',
+      'https://example.com',
+      'https://resource.services.ai.azure.com/api/projects/project',
+      `https://user:${SECRET_KEY}@resource.cognitiveservices.azure.com`,
+      `https://resource.cognitiveservices.azure.com/?api-key=${SECRET_KEY}`,
+      `https://resource.cognitiveservices.azure.com/#${SECRET_KEY}`,
+      'https://resource.cognitiveservices.azure.com:8443',
+      'https://cognitiveservices.azure.com',
+      'https://resource.cognitiveservices.azure.com.evil.example',
+      'x'.repeat(257), null, 42,
+    ];
+    const invalid = [
+      ...badEndpoints.map((azure_endpoint) => ({ ...AZURE_UPDATE, azure_endpoint })),
+      ...['not-a-guid', SECRET_KEY, 'x'.repeat(65), null, 42].map((azure_tenant_id) => ({ ...AZURE_UPDATE, azure_tenant_id })),
+    ];
+    for (const args of invalid) {
+      const result = await update({ enabled: true, ...args }, 'dispatcher');
+      expect(result.isError, JSON.stringify(args)).toBe(true);
+      expect(message(result)).not.toContain(SECRET_KEY);
+      expect(readVoiceChoices()).toEqual({ provider: '', voices: {} });
+      expect(listGrantRequests()).toEqual([]);
+    }
+    expect(fs.existsSync(path.join(h.dir, 'voice-settings.json'))).toBe(false);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(SECRET_KEY);
+  });
+
+  it('rejects all credential/resource/test fields without asking or leaking their values', async () => {
+    await voiceOn({ voiceAzureLive: true });
+    const schema = getScopedToolList('dispatcher').find((tool) => tool.name === 'update_voice_settings')!.inputSchema;
+    expect(schema.additionalProperties).toBe(false);
+    expect(Object.keys(schema.properties ?? {})).toEqual(['enabled', 'provider', 'voice', 'paired_calls', 'azure_endpoint', 'azure_tenant_id']);
+    for (const field of ['api_key', 'azure_api_key', 'token', 'access_token', 'credentials', 'subscription_id', 'resource_group', 'start', 'test']) {
+      const result = await update({ ...AZURE_UPDATE, [field]: SECRET_KEY }, 'dispatcher');
+      expect(result.isError).toBe(true);
+      expect(message(result)).not.toContain(SECRET_KEY);
+    }
+    expect(listGrantRequests()).toEqual([]);
+    expect(readVoiceChoices()).toEqual({ provider: '', voices: {} });
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(SECRET_KEY);
+  });
+
+  it('does not even enable Voice when a combined request contains invalid Azure configuration', async () => {
+    await saveSettings({ voiceDispatcher: false, voiceAzureLive: true });
+    const before = getSettings();
+    for (const invalid of [{ azure_endpoint: 'https://example.com' }, { azure_tenant_id: 'not-a-guid' }]) {
+      expect((await update({ enabled: true, ...AZURE_UPDATE, ...invalid }, 'dispatcher')).isError).toBe(true);
+      expect(getSettings()).toEqual(before);
+      expect(readVoiceChoices()).toEqual({ provider: '', voices: {} });
+      expect(listGrantRequests()).toEqual([]);
+    }
+    expect(h.followUps).not.toHaveBeenCalled();
+  });
+
+  it('preserves omitted fields, clears each field independently, and makes needs_config follow the endpoint', async () => {
+    await voiceOn({ voiceAzureLive: true });
+    await allowWrite();
+    await update(AZURE_UPDATE);
+    expect(body(await update({ azure_endpoint: `${ENDPOINT}/`, azure_tenant_id: TENANT.toUpperCase() })).changed).toEqual([]);
+    expect(body(await update({ azure_tenant_id: '' })).changed).toEqual(['azure_tenant_id']);
+    expect(readVoiceChoices()).toMatchObject({ azureEndpoint: ENDPOINT, provider: AZURE_SELECTION.provider });
+    expect(readVoiceChoices()).not.toHaveProperty('azureTenantId');
+    await update({ azure_tenant_id: TENANT });
+    expect(body(await update({ azure_endpoint: '' })).changed).toEqual(['azure_endpoint']);
+    expect(readVoiceChoices()).toMatchObject({ azureTenantId: TENANT, voices: { [AZURE_SELECTION.provider]: AZURE_SELECTION.voice } });
+    expect(readVoiceChoices()).not.toHaveProperty('azureEndpoint');
+    expect(body(await get()).providers.find((p) => p.id === 'azure-voice-live')).toMatchObject({
+      needs_config: true, azure_config: { configured: false, tenant_configured: true },
+    });
+    expect(body(await update({ azure_endpoint: '', azure_tenant_id: '  ' })).changed).toEqual(['azure_tenant_id']);
+    expect(body(await get()).providers.find((p) => p.id === 'azure-voice-live')).toMatchObject({
+      needs_config: true, azure_config: { configured: false, tenant_configured: false },
+    });
+  });
+
+  it('keeps Azure configuration behind Voice and the write grant', async () => {
+    await saveSettings({ voiceDispatcher: false, voiceAzureLive: true });
+    expect((await update({ azure_endpoint: ENDPOINT }, 'dispatcher')).isError).toBe(true);
+    await voiceOn();
+    expect((await update(AZURE_UPDATE)).isError).toBe(true);
+    expect(readVoiceChoices()).toEqual({ provider: '', voices: {} });
+    expect(listGrantRequests()).toEqual([]);
+  });
+
+  it('revalidates Voice before consuming an approval and writes nothing if it changed', async () => {
+    await voiceOn();
+    expect(message(await update(AZURE_UPDATE, 'dispatcher'))).toContain('Needs you');
+    takeGrantRequest(listGrantRequests()[0].requestId, true);
+    await saveSettings({ voiceDispatcher: false });
+    expect((await update(AZURE_UPDATE, 'dispatcher')).isError).toBe(true);
+    expect(readVoiceChoices()).toEqual({ provider: '', voices: {} });
+  });
+
+  it('audits nonsecret configuration changes without recording endpoint or tenant values', async () => {
+    await voiceOn({ voiceAzureLive: true });
+    await allowWrite();
+    enableSettingsAudit();
+    const capture = captureAuditEvents();
+    try {
+      await update(AZURE_UPDATE);
+      await vi.waitFor(() => expect(capture.settings()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ surface: 'mcp', key: 'voice.azureEndpoint', changed: true, outcome: 'ok' }),
+        expect.objectContaining({ surface: 'mcp', key: 'voice.azureTenantId', changed: true, outcome: 'ok' }),
+      ])));
+      const audit = JSON.stringify(capture.settings());
+      for (const value of [ENDPOINT, TENANT, SECRET_KEY]) expect(audit).not.toContain(value);
+    } finally {
+      capture.stop();
+    }
+  });
+});
+
 describe('update_voice_settings when the grant tightens while the call is queued', () => {
   /** Hold the write queue with a first allowed call, queue the second behind it, tighten the grant, then release. */
   async function queuedBehindOtherWrite(tighten: () => Promise<unknown>, second: Record<string, unknown> = { voice: 'cedar' }) {
-    await voiceOn();
+    await voiceOn({ voiceAzureLive: true });
     await setWrite('allow');
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
@@ -310,5 +530,21 @@ describe('update_voice_settings when the grant tightens while the call is queued
     expect(JSON.stringify(await update({ voice: 'cedar' }))).toContain('Needs you');
     takeGrantRequest(listGrantRequests()[0].requestId, true);
     expect(body(await update({ voice: 'cedar' })).changed).toEqual(['voice']);
+  });
+
+  it.each(['ask', 'off'] as const)('protects the entire Azure configuration/selection when Allow tightens to %s', async (mode) => {
+    const result = await queuedBehindOtherWrite(() => setWrite(mode), AZURE_UPDATE);
+    expect(readVoiceChoices()).toEqual({ provider: '', voices: {} });
+    if (mode === 'off') {
+      expect(result.isError).toBe(true);
+      expect(listGrantRequests()).toEqual([]);
+      return;
+    }
+    expect(message(result)).toContain('Needs you');
+    const [request] = listGrantRequests();
+    expect(request.argumentsText).toBe(JSON.stringify(AZURE_UPDATE, null, 2));
+    takeGrantRequest(request.requestId, true);
+    expect((await update(AZURE_UPDATE)).isError).toBeFalsy();
+    expect(readVoiceChoices()).toMatchObject({ azureEndpoint: ENDPOINT, azureTenantId: TENANT, provider: AZURE_SELECTION.provider });
   });
 });

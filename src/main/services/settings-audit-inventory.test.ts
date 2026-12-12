@@ -35,6 +35,8 @@ const NOT_SETTINGS = new Set([
   // Handoff lifecycle records and append-only history are operational state, not a person's settings.
   'handoffs.json',
   'handoff-preparations.json',
+  // Local receipt times for finished handoffs determine how long their history is retained.
+  'handoff-receipts.json',
   // The parameterized Annex store holds operational outbox/inbox, receipt and status records.
   path.join('services', 'annex-delivery-store.ts'),
   // Federated requests, outcomes and link pauses are operational delivery history.
@@ -53,8 +55,6 @@ const NOT_SETTINGS = new Set([
   'helper-model-catalogs.json',
   // Import previews and per-operation progress/recovery receipts are lifecycle history, not user settings.
   'project-imports.json',
-  // Messages waiting for an offline lead Dispatcher (#3353): chat content in transit, not settings.
-  'dispatcher-lead-outbox.json',
   // How far the welcome tour got (#2814): the tour's own place, never a setting.
   'welcome-tour.json',
   // Recent plan-limit readings for the Usage page's projection (#4788): measurements, not choices.

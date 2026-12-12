@@ -1,8 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as path from 'path';
 
-const mockPlaySound = vi.fn();
-
 // Mock window.clubhouse
 vi.stubGlobal('window', {
   clubhouse: {
@@ -33,17 +31,6 @@ vi.stubGlobal('window', {
     },
   },
 });
-
-vi.mock('./soundStore', () => ({
-  useSoundStore: Object.assign(
-    vi.fn(),
-    {
-      getState: vi.fn(() => ({
-        playSound: mockPlaySound,
-      })),
-    },
-  ),
-}));
 
 import { useAgentStore } from './agentStore';
 import { Agent, AgentHookEvent, DurableAgentConfig } from '../../shared/types';
@@ -399,7 +386,7 @@ describe('agentStore', () => {
         agentTerminalAt: { ...s.agentTerminalAt, q_wake: 123 },
       }));
 
-      getState().handleHookEvent('q_wake', { kind: 'post_tool', timestamp: 100 });
+      getState().handleHookEvent('q_wake', { kind: 'pre_tool', timestamp: 100 });
 
       expect(getState().agents['q_wake'].status).toBe('running');
       expect(getState().agentTerminalAt['q_wake']).toBeUndefined();
@@ -407,7 +394,7 @@ describe('agentStore', () => {
 
     it('transitions error agent to running on hook event', () => {
       seedAgent({ id: 'a_err', status: 'error', kind: 'durable', errorMessage: 'launch failed' });
-      getState().handleHookEvent('a_err', { kind: 'post_tool', timestamp: 100 });
+      getState().handleHookEvent('a_err', { kind: 'pre_tool', timestamp: 100 });
       expect(getState().agents['a_err'].status).toBe('running');
       expect(getState().agents['a_err'].errorMessage).toBeUndefined();
     });
@@ -866,15 +853,6 @@ describe('agentStore', () => {
   });
 
   describe('per-project active agent persistence', () => {
-    it('setActiveAgent does not trigger sound playback directly', async () => {
-      seedAgent({ id: 'a1', projectId: 'proj_1' });
-
-      getState().setActiveAgent('a1', 'proj_1');
-      await vi.dynamicImportSettled();
-
-      expect(mockPlaySound).not.toHaveBeenCalled();
-    });
-
     it('setActiveAgent with projectId saves to projectActiveAgent', () => {
       seedAgent({ id: 'a1', projectId: 'proj_1' });
       getState().setActiveAgent('a1', 'proj_1');

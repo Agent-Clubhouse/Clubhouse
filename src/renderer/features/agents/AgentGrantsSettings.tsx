@@ -229,7 +229,8 @@ export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshK
                 row={row}
                 tools={tools[row.action] ?? []}
                 targetLabel={group.label}
-                coveredBy={coveredLabel(view, row)}
+                coveredBy={widerLabel(view, row.coveredBy)}
+                askedBy={widerLabel(view, row.askedBy)}
                 mode={pending[key] ?? row.mode}
                 disabled={resetting}
                 error={error?.key === key ? error.message : undefined}
@@ -255,18 +256,20 @@ function WaitingRequests({ agentId, agentName, onAnswered }: { agentId: string; 
   );
 }
 
-/** The heading of the wider row that allows this one, when there is one (#2971). */
-function coveredLabel(view: AgentGrantsView | null, row: GrantRow): string | undefined {
-  if (!row.coveredBy || !view) return undefined;
-  const wider = view.rows.find((r) => grantKey(r) === row.coveredBy);
+/** The heading of the wider row with this key, when there is one (#2971). */
+function widerLabel(view: AgentGrantsView | null, key: string | undefined): string | undefined {
+  if (!key || !view) return undefined;
+  const wider = view.rows.find((r) => grantKey(r) === key);
   return wider ? grantTargetLabel(wider.target) : undefined;
 }
 
-export function GrantRowField({ row, targetLabel, coveredBy, note, tools, mode, disabled, error, onChange }: {
+export function GrantRowField({ row, targetLabel, coveredBy, askedBy, note, tools, mode, disabled, error, onChange }: {
   row: GrantRow;
   targetLabel: string;
   /** A wider row allows this action: this row's own setting would change nothing. */
   coveredBy?: string;
+  /** A wider row asks first for this action, so Off here still asks (#4499). */
+  askedBy?: string;
   /** Set elsewhere: why, in place of the choices being changeable. */
   note?: string;
   tools?: readonly string[];
@@ -283,6 +286,7 @@ export function GrantRowField({ row, targetLabel, coveredBy, note, tools, mode, 
       <Field label={actionLabel} help={SOURCE_LABEL[row.source]}>
         {row.fixed && <span className="text-xs text-ctp-overlay1">Always on</span>}
         {coveredBy && <span className="text-xs text-ctp-overlay1">Allowed by {coveredBy}. Change it there.</span>}
+        {askedBy && mode === 'off' && <span className="text-xs text-ctp-overlay1">Still asks first through {askedBy}.</span>}
         {note && <span className="text-xs text-ctp-overlay1">{note}</span>}
         <div role="radiogroup" aria-label={`${actionLabel} (${targetLabel})`} className="flex items-center gap-3">
           {MODES.map((m) => (

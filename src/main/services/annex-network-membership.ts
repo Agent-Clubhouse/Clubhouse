@@ -259,6 +259,14 @@ function removalOf(fingerprint: string, s: MembershipState = state()): NetworkRe
   return s.removals.find((r) => lower(r.fingerprint) === lower(fingerprint));
 }
 
+/** Devices removed from the network and not paired here since: lower-case fingerprint to removal time (ms). */
+export function removedDevices(): Map<string, number> {
+  const saved = new Set(annexPeers.listPeers().map((p) => lower(p.fingerprint)));
+  return new Map(state().removals
+    .map((r): [string, number] => [lower(r.fingerprint), Date.parse(r.removedAt)])
+    .filter(([fp, at]) => !saved.has(fp) && !isSelf(fp) && Number.isSafeInteger(at)));
+}
+
 /** Why an unrecognized inbound identity is refused, without exposing certificates. */
 export function unknownPeerReason(fingerprint: string): 'removed' | 'unknown' {
   return removalOf(fingerprint) ? 'removed' : 'unknown';

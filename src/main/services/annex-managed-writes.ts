@@ -270,7 +270,7 @@ export function sanitizeManagedErrorMessage(text: string): string {
 
 export function mapManagedWriteError(err: unknown): ManagedWritesReply | null {
   if (!(err instanceof Error)) return null;
-  if (err.constructor?.name === 'ManagedError') {
+  if ((err as { isManagedError?: unknown }).isManagedError === true) {
     const code = (err as { code?: unknown }).code;
     if (typeof code !== 'string' || !MANAGED_ERROR_CODES.has(code as ManagedErrorCode)) return null;
     const status = code === 'not_found' ? 404

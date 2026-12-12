@@ -34,9 +34,10 @@ Code: `src/main/services/annex-voice-broker.ts` (host service),
   caller is told (`voice.attention`), and a person taps the normal card
   through the existing remote-approval path, under the host's rules. A
   spoken yes is never taken on a paired-device call.
-- Host settings: the experimental voice flag, and **"Allow calls from
-  paired devices"** (`voiceRemoteCalls`, off by default, shown under voice
-  in Experimental settings). If either is off, starts are refused with
+- Host settings: the voice flag (`voiceDispatcher`, on unless saved off
+  since v1.0), and **"Allow calls from paired devices"**
+  (`voiceRemoteCalls`, off unless saved on, in every build). Both are in
+  Settings > Dispatcher > Voice. If either is off, starts are refused with
   `voice_off` and a call in progress ends with `revoked`.
 
 <a id="routes"></a>
@@ -56,6 +57,25 @@ record, never from the body or the path.
 | `GET /session/{id}/summary` | `summary(caller, {sessionId})` | `VoiceBrokerSummaryAnswer` ([§8](#retrieval)) |
 | `GET /session/{id}/transcript?cursor=` | `transcript(caller, {sessionId, cursor?})` | `VoiceBrokerTranscriptPage` ([§8](#retrieval)) |
 | `GET /catalog` | `availability(caller)` for the per-Dispatcher block | see [§10](#catalog) |
+| `POST /session/{id}/group/delegation` | `groupDelegation(caller, {sessionId, verdict: body})`, body exactly `{delegationId, proceed}` | `{applied: boolean}` (false: that delegation had already been declined) |
+
+- **Group delegation verdict** (#5189 ruling 6; desktop callers hosting a
+  group call only). For a group leg, each delegation waits for this verdict
+  before anything goes to the Dispatcher. The leg sends
+  `voice.group.delegation {sessionId, delegationId, heardChars}` (ids and
+  a count only, never the words: `heardChars` is the length, in UTF-16 units,
+  of the words the leg's bridge judged). The hosting computer rebuilds those
+  words from the leg's `voice.transcript` events and answers no when its
+  count differs (a frame lost across a reconnect, or a cut delta) or is
+  missing. Desktop callers only: a phone never hosts a group leg, so nothing
+  changes for it. Only the caller that started the leg may answer: anyone else gets
+  `session_gone`. A 1:1 session, or a body with any other keys, gets
+  `bad_request`. No answer within `VOICE_BROKER_GROUP_DELEGATION_WAIT_MS =
+  3000` is a no (fail-closed). At most
+  `VOICE_BROKER_GROUP_DELEGATIONS_PENDING_MAX = 8` wait at once; one more
+  is declined without asking. A no closes the delegation at once with the
+  fixed group tool result. A caller that never answers gets every
+  delegation on its legs declined.
 
 - **Heartbeat.** The caller sends a `voice.heartbeat` frame over the
   existing paired event connection, and the server passes each one to
@@ -205,14 +225,18 @@ On the wire each one is the paired event connection's envelope,
   `lifetime_cap`, `revoked`, `provider_error` or `replaced`:
   - `hangup`: DELETE, the person hanging up by voice ([§9a](#drain)), or
     the caller went silent ([§7](#heartbeat)).
-  - `lifetime_cap`: the host's hard cap, the backend's own session time,
-    or a call left in standby for 5 minutes.
+  - `lifetime_cap`: the backend's own session time, or a quiet call: 5
+    minutes with no real activity, or 5 minutes in provider standby
+    ([Delta 1](#delta-1)). The host sets no limit on a call's length.
   - `revoked`: the device was unpaired, re-paired or no longer accepted
     by the Annex authorizer; the
     flag or the host setting was turned off; the key is missing; the
     Dispatcher is off; or the host went to sleep or quit.
   - `provider_error`: the backend ended the call or its media dropped.
   - `replaced`: a resume took over.
+- `voice.group.delegation {delegationId, heardChars}`. A group leg only: its
+  Dispatcher was asked to act, and waits for the caller's verdict
+  (`POST …/group/delegation`, [§2](#routes)).
 - `voice.summary_ready {messageId?}`. The host's cleanup has finished.
   `messageId` is the Dispatcher chat message holding the call's summary
   card ([§9](#card)).
@@ -225,8 +249,9 @@ On the wire each one is the paired event connection's envelope,
 - **Starts** are limited per device to 3 a minute and 20 an hour.
   **Resumes** have their own limit of 6 a minute and 30 an hour, and are
   not charged to the start limit.
-- **Lifetime cap**: 30 minutes from the chain's first start. A resume
-  inherits the cap and never extends it. `expiresAt` reports it.
+- **No time limit** ([Delta 1](#delta-1)). A quiet call ends instead.
+  `expiresAt` stays in the start answer and reads 30 days after each start
+  (`VOICE_BROKER_NO_LIFETIME_S`).
 - **Replay**: a `clientSessionId` never starts a second session. Up to
   10,000 ids are remembered per device, for the host's run.
 - **Resume** (`resumeOf`, after a network switch) atomically replaces the
@@ -324,8 +349,9 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
   though the OS may suspend it. A suspension or network interruption
   shorter than 60 s keeps the session. Longer ones end it, and a resume
   within the 60 s window picks it up.
-- If the caller is terminated, the call ends after the timeout. The
-  lifetime cap bounds billing in every case, so billing is never orphaned.
+- If the caller is terminated, the call ends after the timeout. A call
+  whose caller keeps pinging ends once it is quiet ([Delta 1](#delta-1)), so
+  billing is never orphaned.
 
 <a id="retrieval"></a>
 ## 8. After-call retrieval
@@ -370,8 +396,7 @@ writer (the call log), and no audio is ever stored.
 <a id="card"></a>
 ## 9. Ending, cleanup and the summary card
 
-Every ending runs exactly **one** cleanup: hang-up, silence, lifetime cap,
-standby end, provider end, revocation, sleep, quit and replacement. The
+Every ending runs exactly **one** cleanup: hang-up, silence, quiet end, provider end, revocation, sleep, quit and replacement. The
 broker calls `VoiceCallLog.finish(sessionId, {endedAt, endReason})`.
 
 On the host, `VoiceCallLog` is `createBrokerCallLog()`
@@ -567,7 +592,7 @@ GPT-Live has no turn-detection field: the create body carries `model`,
   first.
   Device and pairing incarnation binding applies to hang-up, renegotiate,
   resume, events and every read.
-- One call per host. Start and resume rate limits, the lifetime cap,
+- One call per host. Start and resume rate limits, the quiet end,
   replay refusal and the resume guards above all apply.
 - Revocation closes the control connection and ends the call. The triggers
   are unpair, revoke or re-pair; the flag or the host setting off; the key
@@ -580,3 +605,39 @@ GPT-Live has no turn-detection field: the create body carries `model`,
 - The broker is held to the voice approval-boundary ESLint block and its
   import, name and export inventory (`test/voice-approval-boundary.test.ts`).
   No broker path can answer a permission, question, grant or held message.
+
+<a id="delta-1"></a>
+## 12. Delta 1: no time limit; a quiet call ends (2026-12-11)
+
+The 30-minute lifetime cap is gone, for 1:1 calls and for a call upgraded to
+a group call. Wire shapes don't change.
+
+- A 1:1 call ends when it is quiet, never because it is long, on every
+  backend:
+  - 5 minutes with no real activity (`quietEndMs`,
+    `VOICE_STANDBY_END_MINUTES`). Real activity is the person's words (a
+    transcript with non-empty text), a delegation, and the Dispatcher's
+    words answering them. A speech start alone never counts, since
+    background noise fires it, and it closes the answer unless a request is
+    still out. Usage reports, mode changes and the Dispatcher's unprompted
+    words never count. So steady noise can't keep a call up.
+  - Provider standby (GPT-Live) is a second quiet signal: 5 minutes in
+    standby also ends the call, as before.
+  - Either reads `voice.ended {reason: 'lifetime_cap'}`.
+  - A group leg has no quiet end of its own. The group call's quiet end
+    applies, under the rule stated in voice-group-v1 §12 (Delta 3): the
+    person's non-blank words and delegations count, and a speech start
+    alone or blank words never reset it. Unlike a 1:1 call, the
+    Dispatchers' answers don't count there.
+- The silence hang-up (§7) is unchanged.
+- `expiresAt` stays required. It reads 30 days (2,592,000 s) after each
+  start (`VOICE_BROKER_NO_LIFETIME_S`). A phone works out the time left from
+  its own clock, so this keeps it far above the 86400 it hides a limit at;
+  nothing on the host clamps it. A resume no longer inherits it.
+- `resumeOf` is refused only for the existing reasons. There is no chain
+  cap, so `reason: 'expired'` now means only "past the resume window".
+- `lifetime_cap` stays in `VOICE_BROKER_END_REASONS`. The host still sends
+  it for the backend's own session time, the quiet ends and a group call's
+  own cap.
+- Upgrade to a group call: the 1:1 call no longer offers `remainingS`, so
+  the group call's cap is not shortened (voice-group-v1).

@@ -54,6 +54,19 @@ export function getOrCreateModel(
   return cached;
 }
 
+/**
+ * `text` as the model would hold it: a model drops the BOM and keeps one line
+ * ending, so file text must be compared with its content in this form.
+ */
+function asModelText(model: CachedModel['model'], text: string): string {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?|\n/g, model.getEOL());
+}
+
+/** Whether the model holds something other than `text`, however `text` was written. */
+function differs(cached: CachedModel, text: string): boolean {
+  return cached.model.getValue() !== asModelText(cached.model, text);
+}
+
 export function disposeModel(filePath: string): void {
   const cached = modelCache.get(filePath);
   if (cached) {
@@ -76,7 +89,7 @@ export function disposeAllModels(): void {
  */
 export function disposeCleanModels(): void {
   for (const [filePath, cached] of modelCache) {
-    if (cached.model.getValue() !== cached.savedContent) continue;
+    if (differs(cached, cached.savedContent)) continue;
     cached.model.dispose();
     modelCache.delete(filePath);
   }
@@ -103,10 +116,44 @@ export function getModelContent(filePath: string): string | null {
   return cached ? cached.model.getValue() : null;
 }
 
-export function isModelDirty(filePath: string): boolean {
+interface SaveContent {
+  content: string;
+  normalizeTo?: 'LF' | 'CRLF';
+}
+
+/** Both save commands need the disk form, including characters hidden by Monaco. */
+export function getSaveContent(filePath: string): SaveContent | null {
   const cached = modelCache.get(filePath);
-  if (!cached) return false;
-  return cached.model.getValue() !== cached.savedContent;
+  if (!cached) return null;
+  const { model, savedContent } = cached;
+  const draft: string = model.getValue();
+  if (draft === asModelText(model, savedContent)) return { content: savedContent };
+
+  const bom = savedContent.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const endings = savedContent.match(/\r\n?|\n/g);
+  if (!endings) return { content: bom + draft };
+  if (endings.every(ending => ending === endings[0])) {
+    return { content: bom + draft.replace(/\r\n?|\n/g, endings[0]) };
+  }
+
+  // Preserve mixed separators by line number. When lines were added or
+  // removed we can't map them reliably, so ask before normalizing.
+  let index = 0;
+  const restored = draft.replace(/\r\n?|\n/g, ending => endings[index++] ?? ending);
+  // An emptied line between a lone CR and LF would merge them into one break.
+  if (index === endings.length && asModelText(model, bom + restored) === draft) {
+    return { content: bom + restored };
+  }
+  return { content: bom + draft, normalizeTo: model.getEOL() === '\n' ? 'LF' : 'CRLF' };
+}
+
+export function isModelDirty(filePath: string, options?: { ignorePendingReload: boolean }): boolean {
+  const cached = modelCache.get(filePath);
+  if (!cached || !differs(cached, cached.savedContent)) return false;
+  // A detached model still has the last applied text while its disk baseline
+  // advances. The watcher must distinguish that lag from edits to the model.
+  if (!options?.ignorePendingReload || cached.syncedValue === cached.savedContent) return true;
+  return differs(cached, cached.syncedValue);
 }
 
 // ── Editor Component ─────────────────────────────────────────────────
@@ -118,7 +165,7 @@ interface MonacoEditorProps {
    * Persist the content. Resolve `false` (or reject) when the write failed —
    * the editor then keeps its dirty state so the draft is not lost.
    */
-  onSave: (content: string) => boolean | void | Promise<boolean | void>;
+  onSave: (content: string, normalizeTo?: SaveContent['normalizeTo']) => boolean | void | Promise<boolean | void>;
   onDirtyChange: (dirty: boolean) => void;
   filePath: string;
   initialScrollState?: ScrollState | null;
@@ -241,9 +288,12 @@ export function MonacoEditor({
       // write succeeds, so a failed save leaves the tab dirty.
       editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyS, () => {
         const path = filePathRef.current;
-        const content = editor.getValue();
+        const snapshot = getSaveContent(path);
+        if (!snapshot) return;
+        const { content, normalizeTo } = snapshot;
+        const save = onSaveRef.current;
         Promise.resolve()
-          .then(() => onSaveRef.current(content))
+          .then(() => normalizeTo ? save(content, normalizeTo) : save(content))
           .then((result) => {
             if (result === false) return;
             commitSavedContent(path, content);
@@ -348,7 +398,10 @@ export function MonacoEditor({
   // Only recreate editor on mount/unmount — model swapping handles file changes
   }, []);
 
-  // Swap model when filePath changes (tab switch)
+  // Swap model when filePath changes (tab switch). Not on a new value or scroll
+  // state: this saves the scroll state and reports dirtiness, which hands the
+  // editor a new scroll state, so running on those would never stop. The sync
+  // effect below applies a new value.
   useEffect(() => {
     if (!editorRef.current || !monacoRef.current) return;
 
@@ -357,6 +410,7 @@ export function MonacoEditor({
 
     filePathRef.current = filePath;
     const m = monacoRef.current;
+    const { value, initialScrollState } = latestPropsRef.current;
     const cached = getOrCreateModel(m, filePath, value, language);
 
     // Swap the model
@@ -384,7 +438,7 @@ export function MonacoEditor({
 
     // Check initial dirty state
     checkDirty();
-  }, [filePath, value, language, initialScrollState, checkDirty, saveScrollState]);
+  }, [filePath, language, checkDirty, saveScrollState]);
 
   // React to theme changes
   useEffect(() => {
@@ -398,12 +452,26 @@ export function MonacoEditor({
   useEffect(() => {
     const cached = modelCache.get(filePath);
     if (!cached || cached.syncedValue === value) return;
-    cached.syncedValue = value;
     if (cached.model.getValue() !== value) {
+      // Unsaved edits stay, measured from now on against the new content.
+      // syncedValue stays behind so a later remount can take that content once
+      // they are gone. Edits differ from both: a disk change moves savedContent
+      // under an untouched model, and not every save moves syncedValue.
+      if (differs(cached, cached.syncedValue) && differs(cached, cached.savedContent)) {
+        cached.savedContent = value;
+        onDirtyChangeRef.current(differs(cached, value));
+        return;
+      }
+      // setValue resets the cursor. Restore all selections on the showing
+      // editor only. Monaco clamps both ends to the new model in setSelections.
+      const editor = editorRef.current;
+      const selections = editor?.getModel() === cached.model ? editor.getSelections() : null;
       cached.model.setValue(value);
+      if (selections?.length) editor.setSelections(selections);
       cached.savedContent = value;
       onDirtyChangeRef.current(false);
     }
+    cached.syncedValue = value;
   }, [value, filePath]);
 
   // Go to a place when asked (search results, file chips in chat)

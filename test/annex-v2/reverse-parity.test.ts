@@ -397,6 +397,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     ]));
     expect(await call('send_message', args)).toEqual(receipt);
     expect((await driverOnTarget(who)).sent).toHaveLength(before + 1);
+    await emitOnTarget(who, { type: 'turn_started', turnId: `synthetic-parity-message-${who}`, data: { trigger: 'prompt' } });
+    await emitOnTarget(who, { type: 'turn_ended', turnId: `synthetic-parity-message-${who}`, data: { stopReason: 'end_turn' } });
   });
 
   it.each(['A', 'B'] as const)('R09/R14 %s: actual send_file preserves UTF-8 bytes and digests around the chunk boundary and duplicate delivery', async (who) => {
@@ -419,9 +421,10 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect((await driverOnTarget(who)).sent).toHaveLength(before + 1);
       expect(await call()).toEqual(receipt);
       expect((await driverOnTarget(who)).sent).toHaveLength(before + 1);
-      await emitOnTarget(who, { type: 'turn_started', data: { trigger: 'system' } });
-      await emitOnTarget(who, { type: 'turn_ended', data: { stopReason: 'end_turn' } });
+      await emitOnTarget(who, { type: 'turn_started', turnId: `synthetic-parity-file-${who}-${size}`, data: { trigger: 'prompt' } });
+      await emitOnTarget(who, { type: 'turn_ended', turnId: `synthetic-parity-file-${who}-${size}`, data: { stopReason: 'end_turn' } });
     }
+    await vi.waitFor(async () => { expect(await driverOnTarget(who)).toMatchObject({ state: 'idle', pendingWork: false }); });
   });
 
   it.each(['A', 'B'] as const)('R16 %s: connection switches synchronize and the real receiving gate enforces them', async (who) => {
@@ -1015,9 +1018,8 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect((await status('A')).connected).toBe(true);
       expect((await status('B')).connected).toBe(true);
     }, { timeout: 15_000 });
-    expect(outcome).toEqual(who === 'A'
-      ? { code: 'ECONNRESET', indeterminate: undefined }
-      : { code: 'transport_unavailable', indeterminate: true });
+    // Both routes report the same typed failure (#4406): sent, so it may have run.
+    expect(outcome).toEqual({ code: 'transport_unavailable', indeterminate: true });
     const shell = who === 'A' ? await b.call('ptyState', sessionId) : a.ptyState(sessionId);
     // A dropped controller's shell detaches for its reattach grace, over its own /ws (#3856) or a reverse subscription.
     expect(shell).toMatchObject({ running: true, closed: false });
@@ -1041,10 +1043,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     } finally {
       if (who === 'A') await b.call('releaseProviderSend'); else await a.releaseProviderSend();
     }
-    // The direct adapter rejects with its own abort error (no code); the reverse one keeps the uncertainty explicit.
-    expect(outcome).toEqual(who === 'A'
-      ? { code: undefined, indeterminate: undefined }
-      : { code: 'cancelled', indeterminate: true });
+    // Both routes keep the uncertainty explicit (#4406): cancelled after it was sent, so it may have run.
+    expect(outcome).toEqual({ code: 'cancelled', indeterminate: true });
     expect(await chat(who, { type: 'chat.send', text: input.text, delivery: 'prompt' }, input.commandId)).toMatchObject({ status: 'completed' });
     expect((await driverOnTarget(who)).sent).toHaveLength(before + 1);
     expect(await page(who)).toMatchObject({ agentId: target(who).agentId });

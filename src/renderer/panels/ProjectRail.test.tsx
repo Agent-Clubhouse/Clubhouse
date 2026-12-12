@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { Profiler } from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useProjectStore } from '../stores/projectStore';
@@ -329,6 +329,45 @@ describe('ProjectRail store subscriptions', () => {
       expect(screen.getByTestId('badge-dot')).toBeInTheDocument();
     });
     expect(getAgentColorHex.mock.calls.map(([color]) => color)).toEqual(['red']);
+  });
+
+  it('re-renders only the icons whose own data changed when the rail re-renders (#1702)', async () => {
+    useProjectStore.setState({
+      projects: [
+        makeProject({ id: 'p1', name: 'Alpha', color: 'red' }),
+        makeProject({ id: 'p2', name: 'Beta', color: 'blue' }),
+        makeProject({ id: 'p3', name: 'Gamma', color: 'green' }),
+      ],
+      activeProjectId: 'p1',
+    });
+
+    const getAgentColorHex = vi.spyOn(nameGenerator, 'getAgentColorHex');
+    const rendered = () => getAgentColorHex.mock.calls.map(([color]) => color);
+    render(<ProjectRail />);
+    // Flush the mount's effects, so only later renders are counted.
+    await act(async () => {});
+    getAgentColorHex.mockClear();
+
+    // The rail re-renders for these; no icon's props change.
+    fireEvent.contextMenu(screen.getByTestId('project-p1'));
+    expect(screen.getByTestId('project-context-menu')).toBeInTheDocument();
+    act(() => usePluginStore.setState({ appEnabled: ['missing-plugin'] }));
+    expect(rendered()).toEqual([]);
+
+    // Switching projects changes two icons, and the third stays put.
+    act(() => useProjectStore.setState({ activeProjectId: 'p2' }));
+    expect(rendered()).toEqual(['red', 'blue']);
+
+    // Leaving for settings only un-highlights the active one.
+    getAgentColorHex.mockClear();
+    act(() => useUIStore.setState({ explorerTab: 'settings', previousExplorerTab: 'agents' }));
+    expect(rendered()).toEqual(['blue']);
+
+    // An icon that did not re-render still leaves the view that is open now.
+    fireEvent.click(screen.getByTestId('project-p3'));
+    expect(useProjectStore.getState().activeProjectId).toBe('p3');
+    expect(useUIStore.getState().explorerTab).toBe('agents');
+    expect(useUIStore.getState().previousExplorerTab).toBeNull();
   });
 
   it('updates project badges when badge settings change', async () => {

@@ -274,6 +274,11 @@ export function registerAnnexHandlers(): void {
   const resetAnnexConfig = (precondition?: SettingsCommitPrecondition) => settingsWrites.run(async () => {
     appLog('core:annex', 'info', 'Purging all Annex server configuration');
 
+    // A request that is no longer allowed does nothing. Then unreadable pairing files are copied
+    // aside: if that fails, Annex keeps running and its settings stay as they were.
+    precondition?.check();
+    annexPeers.keepUnreadablePairingCopies();
+
     // Reset settings to defaults (disabled)
     const defaults: AnnexSettings = {
       enableServer: false,

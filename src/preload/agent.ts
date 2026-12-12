@@ -2,6 +2,7 @@ import type { AgentRuntimeSwitchResult, RuntimeMode } from '../shared/agent-runt
 import type { ContextWindowOptions } from '../shared/context-window';
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import { durableConfigInvokeFailure, type DurableConfigUpdateResult } from '../shared/durable-config-result';
 import type { AgentDeleteMode, AgentDeleteResult, AgentHookEvent, AgentSleepInfo, DurableConfigUpdates, DurableCreationEvent, DurableWorktreeOptions, DeleteResult, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperDisposeDecision, HelperDisposeRequest, HelperDisposeResult, HelperInProject, HelperStartDecisionResult, HelperStartRequest, RemoveDisposedManyResult } from '../shared/types';
 import type { HelperAccessResolution, OrchestrationOffChoice, OrchestrationPolicyPatch, ResolvedOrchestrationPolicy, SetOrchestrationPolicyResult, TurnOffOrchestrationResult } from '../shared/orchestration-policy';
 import type { AccessLevel } from '../shared/agent-access';
@@ -189,6 +190,13 @@ export const agent = {
     ipcRenderer.invoke(IPC.AGENT.GET_DURABLE_CONFIG, projectPath, agentId, ...(forLaunch === undefined ? [] : [forLaunch])),
   updateDurableConfig: (projectPath: string, agentId: string, updates: DurableConfigUpdates) =>
     ipcRenderer.invoke(IPC.AGENT.UPDATE_DURABLE_CONFIG, projectPath, agentId, updates),
+  /** The same save, resolving with a typed result for every outcome, failures included (#5335). */
+  updateDurableConfigResult: (projectPath: string, agentId: string, updates: DurableConfigUpdates): Promise<DurableConfigUpdateResult> =>
+    ipcRenderer.invoke(IPC.AGENT.UPDATE_DURABLE_CONFIG, projectPath, agentId, updates, true).then(
+      (result: DurableConfigUpdateResult) => result,
+      // Only the sender guard and the argument checks reject a typed save.
+      (error: unknown) => durableConfigInvokeFailure(error),
+    ),
 
   // New orchestrator-based methods
   spawnAgent: (params: {
@@ -213,9 +221,12 @@ export const agent = {
     managedTemplate?: { id: string; agentName: string };
   }) => ipcRenderer.invoke(IPC.AGENT.SPAWN_AGENT, params),
 
-  /** `waitForExit`: resolve once the PTY exited and its session id is saved (restart-with-resume). */
-  killAgent: (agentId: string, projectPath: string, waitForExit?: boolean) =>
-    ipcRenderer.invoke(IPC.AGENT.KILL_AGENT, agentId, projectPath, waitForExit),
+  /**
+   * `waitForExit`: resolve once the PTY exited and its session id is saved (restart-with-resume).
+   * `quickAutoExit`: the exit a terminal quick agent is sent after its turn finished, not a person's stop (#4447).
+   */
+  killAgent: (agentId: string, projectPath: string, waitForExit?: boolean, quickAutoExit?: boolean) =>
+    ipcRenderer.invoke(IPC.AGENT.KILL_AGENT, agentId, projectPath, waitForExit, quickAutoExit),
 
   getModelOptions: (projectPath: string, orchestrator?: string) =>
     ipcRenderer.invoke(IPC.AGENT.GET_MODEL_OPTIONS, projectPath, orchestrator),

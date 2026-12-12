@@ -1,4 +1,4 @@
-import { antigravityAutoQuota } from '../../shared/helper-routing';
+import { antigravityAutoQuota, antigravityGroupForModel, poolLabel, poolQuota, quotaPools } from '../../shared/helper-routing';
 export { antigravityAutoQuota };
 import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
 import { preparePressure } from './helper-burn-pressure';
@@ -130,6 +130,9 @@ interface ResolvedCell {
   /** A minimum or maximum that used its difficulty's cell instead of its own. */
   follows?: HelperDifficulty;
 }
+
+/** An Auto option's cell. `auto`: a model Auto picked for a plan-limit pool the preset's model isn't in, with no effort (#5689). A preset cell never has it. */
+type AutoCell = Omit<ResolvedCell, 'source'> & { source: ResolvedCell['source'] | 'auto' };
 
 /**
  * The cell a start uses: the saved one, else the built-in if the saved one is
@@ -298,17 +301,28 @@ export interface StartPlanRequest {
 /** One provider Auto could still use, with what it would run. */
 interface AutoOption {
   provider: AutoCandidateProvider;
-  cell: ResolvedCell;
+  cell: AutoCell;
   configuredCell: PresetCell;
   configuredGeneration?: string;
   quota: QuotaView;
-  /** Provider: see candidateKey. */
+  /** Provider: see candidateKey. A pool other than the preset's own has its own key (poolKey). */
   key: string;
+  /** The plan-limit pool this option spends, for a provider that reports more than one (#5689). */
+  pool?: string;
+  /** That pool hasn't been used yet, so its room is unknown. */
+  untried?: true;
+}
+
+/** A pool Auto couldn't offer, and why, for the decision record. */
+interface PoolSkip {
+  provider: string;
+  pool: string;
+  code: HelperRoutingSkip;
 }
 
 export interface StartPlan {
   /** Auto, waiting to be decided under the start lock: see decideAutoPlan. */
-  pendingAuto?: { options: AutoOption[]; skipped: Record<string, HelperRoutingSkip>; cooldownCleared?: Record<string, QuotaCooldownClearReason>; difficulty: HelperDifficulty; taskProfile?: HelperTaskProfile; orchestratorCli?: string };
+  pendingAuto?: { options: AutoOption[]; skipped: Record<string, HelperRoutingSkip>; poolSkips?: PoolSkip[]; cooldownCleared?: Record<string, QuotaCooldownClearReason>; difficulty: HelperDifficulty; taskProfile?: HelperTaskProfile; orchestratorCli?: string };
   /** An Auto decision's record, once made. Its id is the reservation's; the caller adds the helper id. */
   decision?: HelperDecisionRecord;
   provider?: string;
@@ -448,6 +462,81 @@ function candidateKey(provider: string): string {
   return `${provider}:default`;
 }
 
+/** A pool other than the one the preset's model is in. The preset's own pool keeps candidateKey, so its rotation history carries on. */
+function poolKey(provider: string, pool: string): string {
+  return `${provider}:pool:${pool}`;
+}
+
+/** A provider, or a provider's pool, as a person reads it in a refusal. */
+function optionName(option: { provider: string; pool?: string }): string {
+  return option.pool ? `${option.provider} (${poolLabel(option.pool)})` : option.provider;
+}
+
+/** The CLI's live model list, for picking a pool's model. Null when there's no fresh live list: no pool model is guessed from a fallback. */
+async function livePoolModelList(provider: string): Promise<Awaited<ReturnType<typeof modelListFor>>> {
+  const instance = getProvider(provider as OrchestratorId);
+  if (!instance) return null;
+  try {
+    const list = await modelListFor(instance);
+    return list && list.source === 'live' && !list.liveError ? list : null;
+  } catch (err) {
+    // telemetry-exempt: logged; a pool with no checked model isn't a candidate.
+    appLog('core:mcp', 'warn', 'Auto: could not list models for a quota pool', { meta: { provider, error: errorType(err) } });
+    return null;
+  }
+}
+
+/**
+ * The model Auto runs for a pool the preset's model isn't in: the first one in
+ * the CLI's own list that certainly belongs to that pool. A model whose pool
+ * can't be told is never picked.
+ */
+function poolModel(list: Awaited<ReturnType<typeof modelListFor>>, pool: string, buckets: NonNullable<QuotaView['buckets']>): string | undefined {
+  return list?.models.find((m) => !m.hidden && m.id !== CLI_DEFAULT_MODEL && isPresetModel(m.id)
+    && antigravityGroupForModel(m.id, buckets) === pool)?.id;
+}
+
+/**
+ * One option per plan-limit pool, for a provider whose reading reports more than
+ * one (#5689). Undefined keeps the provider as one candidate, as before: a reading
+ * with fewer than two pools, or a preset model whose pool can't be told.
+ */
+async function poolOptions(
+  base: Pick<AutoOption, 'provider' | 'configuredCell' | 'configuredGeneration'> & { cell: ResolvedCell },
+  raw: QuotaView,
+  homeModel: string | undefined,
+  now: number,
+  poolSkips: PoolSkip[],
+): Promise<AutoOption[] | undefined> {
+  const { provider } = base;
+  const pools = quotaPools(provider, raw, now);
+  const buckets = raw.buckets ?? [];
+  const home = homeModel ? antigravityGroupForModel(homeModel, buckets) : undefined;
+  if (pools.length < 2 || !home || !pools.some((p) => p.id === home)) return undefined;
+  const list = await livePoolModelList(provider);
+  const out: AutoOption[] = [];
+  for (const pool of pools) {
+    const isHome = pool.id === home;
+    const model = isHome ? base.cell.cell.model : poolModel(list, pool.id, buckets);
+    if (!model) { poolSkips.push({ provider, pool: pool.id, code: 'no_valid_mapping' }); continue; }
+    if (!pool.untried && (pool.quota.state === 'unknown' || !pool.quota.weekly)) { poolSkips.push({ provider, pool: pool.id, code: 'quota_incomplete' }); continue; }
+    out.push({
+      provider: base.provider,
+      configuredCell: base.configuredCell,
+      ...(base.configuredGeneration !== undefined && { configuredGeneration: base.configuredGeneration }),
+      cell: isHome ? base.cell : { cell: { model, effort: null }, source: 'auto', fallback: 'none' },
+      quota: pool.quota,
+      key: isHome ? candidateKey(provider) : poolKey(provider, pool.id),
+      pool: pool.id,
+      ...(pool.untried && { untried: true as const }),
+    });
+  }
+  return out;
+}
+
+/** When each untried pool last got a trial start, by key: at most one per stale window, until a reading shows its use. */
+const untriedTrials = new Map<string, number>();
+
 /** The saved value of the provider's Auto allow setting (#3803); undefined when it has none. */
 function autoAllowed(provider: string): boolean | undefined {
   return providerDescriptor(provider)?.helperRouting.allowSetting === 'copilotAuto' ? orchestrationSettings.getCopilotAuto() : undefined;
@@ -481,6 +570,7 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     if (!isAutoCandidateProvider(other.id) && (enabled.length === 0 || enabled.includes(other.id))) skipped[other.id] = 'auto_not_supported';
   }
   const options: AutoOption[] = [];
+  const poolSkips: PoolSkip[] = [];
   const cooldownCleared: Record<string, QuotaCooldownClearReason> = {};
   await Promise.all(AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p)).map(async (provider) => {
     if (enabled.length > 0 && !enabled.includes(provider)) { skipped[provider] = 'cli_disabled'; return; }
@@ -498,12 +588,14 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     if (!resolved) { skipped[provider] = 'no_valid_mapping'; return; }
     const now = Date.now();
     const modelForGroup = antigravityRoutingModel(provider, resolved.cell.model, now);
-    const quota = antigravityAutoQuota(
-      provider,
-      await readProviderQuota(provider, { model: resolved.cell.model }),
-      now,
-      modelForGroup ? { model: modelForGroup } : {},
-    );
+    const raw = await readProviderQuota(provider, { model: resolved.cell.model });
+    const pooled = await poolOptions({ provider, cell: resolved, configuredCell, configuredGeneration }, raw, modelForGroup, now, poolSkips);
+    if (pooled) {
+      if (pooled.length === 0) skipped[provider] = poolSkips.find((p) => p.provider === provider)?.code ?? 'quota_incomplete';
+      options.push(...pooled);
+      return;
+    }
+    const quota = antigravityAutoQuota(provider, raw, now, modelForGroup ? { model: modelForGroup } : {});
     if (provider === 'antigravity-cli' && (quota.state === 'unknown' || !quota.weekly)) { skipped[provider] = 'quota_incomplete'; return; }
     options.push({ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) });
   }));
@@ -511,11 +603,11 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   options.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const usable = options.filter((o) => o.quota.state !== 'exhausted' && o.quota.state !== 'near_limit');
   const cleared = Object.keys(cooldownCleared).length > 0 ? cooldownCleared : undefined;
-  if (usable.length === 0 && !orchestrationSettings.getAutoBudgetRules()) return noCandidate(difficulty, skipped, options, orchestratorCli, { ...(cleared && { cooldownCleared: cleared }) });
+  if (usable.length === 0 && !orchestrationSettings.getAutoBudgetRules()) return noCandidate(difficulty, skipped, options, orchestratorCli, { poolSkips, ...(cleared && { cooldownCleared: cleared }) });
   return {
     ok: true,
     plan: {
-      pendingAuto: { options, skipped, ...(cleared && { cooldownCleared: cleared }), difficulty, taskProfile: request.taskProfile, ...(orchestratorCli && { orchestratorCli }) },
+      pendingAuto: { options, skipped, ...(poolSkips.length > 0 && { poolSkips }), ...(cleared && { cooldownCleared: cleared }), difficulty, taskProfile: request.taskProfile, ...(orchestratorCli && { orchestratorCli }) },
       routing: {} as HelperRouting,
     },
   };
@@ -534,26 +626,34 @@ function noCandidate(
   skipped: Record<string, HelperRoutingSkip>,
   options: readonly AutoOption[],
   orchestratorCli: string | undefined,
-  context: { now?: number; load?: Readonly<Record<string, AutoLoad>>; decision?: AutoDecision; cooldownCleared?: Readonly<Record<string, QuotaCooldownClearReason>> } = {},
+  context: { now?: number; load?: Readonly<Record<string, AutoLoad>>; decision?: AutoDecision; cooldownCleared?: Readonly<Record<string, QuotaCooldownClearReason>>; keySkipped?: Readonly<Record<string, HelperRoutingSkip>>; poolSkips?: readonly PoolSkip[] } = {},
 ): Extract<StartPlanResult, { ok: false }> {
+  // By provider for the record; by name (a provider, or a provider's pool) for the words.
   const all = { ...skipped };
+  const named: Record<string, HelperRoutingSkip> = { ...skipped };
   const blockingWindows: Record<string, QuotaWindowName> = {};
+  const nameOf = new Map(options.map((o) => [o.key, optionName(o)]));
   for (const e of context.decision?.evaluations ?? []) {
-    if (e.excluded) all[e.provider] = e.excluded;
-    if (e.blockingWindow) blockingWindows[e.provider] = e.blockingWindow;
+    const name = nameOf.get(e.key) ?? e.provider;
+    if (e.excluded) { all[e.provider] = e.excluded; named[name] = e.excluded; }
+    if (e.blockingWindow) blockingWindows[name] = e.blockingWindow;
   }
   for (const option of options) {
-    if (!all[option.provider]) {
-      if (option.quota.state === 'exhausted') all[option.provider] = 'quota_exhausted';
-      else if (option.quota.state === 'near_limit') all[option.provider] = 'quota_near_limit';
+    const name = optionName(option);
+    if (option.pool) delete named[option.provider];
+    if (!named[name]) {
+      const code = context.keySkipped?.[option.key]
+        ?? (option.quota.state === 'exhausted' ? 'quota_exhausted' : option.quota.state === 'near_limit' ? 'quota_near_limit' : undefined);
+      if (code) { named[name] = code; all[option.provider] ??= code; }
     }
-    if (!blockingWindows[option.provider] && isWindowSkip(all[option.provider]) && option.quota.limitingWindow) {
-      blockingWindows[option.provider] = option.quota.limitingWindow;
+    if (!blockingWindows[name] && isWindowSkip(named[name]) && option.quota.limitingWindow) {
+      blockingWindows[name] = option.quota.limitingWindow;
     }
   }
-  const reasons = Object.entries(all).map(([provider, code]) => {
-    const window = blockingWindows[provider];
-    return `${provider}: ${routingLabel('skipped', code)}${window ? ` (${windowLabel(window)})` : ''}`;
+  for (const p of context.poolSkips ?? []) named[optionName(p)] ??= p.code;
+  const reasons = Object.entries(named).map(([name, code]) => {
+    const window = blockingWindows[name];
+    return `${name}: ${routingLabel('skipped', code)}${window ? ` (${windowLabel(window)})` : ''}`;
   }).join('; ');
   const mappingAdvice = Object.values(all).includes('mapping_changed') ? ' Read the current mappings and make one fresh Auto request.' : '';
   return {
@@ -561,7 +661,7 @@ function noCandidate(
     code: 'no_candidate',
     message: `Auto has no provider for a ${difficulty} task right now (${reasons}). Tell the user, or name a CLI.${mappingAdvice} Don't retry in a loop.`,
     userReason: `no provider can take a ${difficulty} task right now (${reasons}).`,
-    decision: autoDecisionRecord({ decisionId: randomUUID(), now: context.now ?? Date.now(), difficulty, orchestratorCli, options, skipped: all, load: context.load ?? {}, ...(context.decision && { decision: context.decision }), ...(context.cooldownCleared && { cooldownCleared: context.cooldownCleared }) }),
+    decision: autoDecisionRecord({ decisionId: randomUUID(), now: context.now ?? Date.now(), difficulty, orchestratorCli, options, skipped: all, load: context.load ?? {}, ...(context.decision && { decision: context.decision }), ...(context.cooldownCleared && { cooldownCleared: context.cooldownCleared }), ...(context.keySkipped && { keySkipped: context.keySkipped }), ...(context.poolSkips && { poolSkips: context.poolSkips }) }),
   };
 }
 
@@ -619,6 +719,9 @@ function autoDecisionRecord(args: {
   orchestratorCli: string | undefined;
   options: readonly AutoOption[];
   skipped: Readonly<Record<string, HelperRoutingSkip>>;
+  /** Why an option (a pool, for a provider with several) wasn't eligible, by key. */
+  keySkipped?: Readonly<Record<string, HelperRoutingSkip>>;
+  poolSkips?: readonly PoolSkip[];
   cooldownCleared?: Readonly<Record<string, QuotaCooldownClearReason>>;
   load: Readonly<Record<string, AutoLoad>>;
   decision?: AutoDecision;
@@ -627,25 +730,25 @@ function autoDecisionRecord(args: {
   taskProfile?: HelperTaskProfile;
 }): HelperDecisionRecord {
   const { decisionId, now, difficulty, orchestratorCli, options, skipped, load, decision, routing } = args;
-  const evaluations = new Map((decision?.evaluations ?? []).map((e) => [e.provider, e]));
-  const chosen = decision?.ok ? decision.provider : undefined;
-  const chosenOption = options.find((option) => option.provider === chosen);
+  const evaluations = new Map((decision?.evaluations ?? []).map((e) => [e.key, e]));
+  const chosenKey = decision?.ok ? decision.key : undefined;
+  const chosenOption = options.find((option) => option.key === chosenKey);
   const currentGeneration = chosenOption ? orchestrationSettings.getPresetCellGeneration(chosenOption.provider, difficulty) : undefined;
   const confirmedGeneration = chosenOption?.configuredGeneration === currentGeneration ? currentGeneration : undefined;
   const identity = chosenOption ? peekHelperCalibrationModel(chosenOption.provider, chosenOption.cell.cell.model, now) : undefined;
   const identityReason = !chosenOption ? undefined : chosenOption.cell.fallback !== 'none' ? 'unverified_mapping'
     : !confirmedGeneration ? 'missing_generation' : identity?.reason;
   const loadOf = (provider: string) => load[provider] ?? { live: 0, reserved: 0 };
-  const candidates: DecisionCandidate[] = getAllProviders().map(({ id }) => {
-    const option = options.find((o) => o.provider === id);
-    const evaluation = evaluations.get(id);
-    const excluded = evaluation?.excluded ?? skipped[id];
+  const candidateRecord = (option: AutoOption, providerSkip: HelperRoutingSkip | undefined): DecisionCandidate => {
+    const id = option.provider;
+    const evaluation = evaluations.get(option.key);
+    const excluded = evaluation?.excluded ?? args.keySkipped?.[option.key] ?? providerSkip;
     const cooldownClearedReason = args.cooldownCleared?.[id];
-    if (!option) return { provider: id, eligible: false, ...(excluded && { excluded }), ...(cooldownClearedReason && { cooldownClearedReason }), load: loadOf(id) };
     const effort = option.cell.cell.effort;
     const excludedWindow = evaluation?.blockingWindow ?? (isWindowSkip(excluded) ? option.quota.limitingWindow : undefined);
     return {
       provider: id,
+      ...(option.pool && { pool: option.pool }),
       eligible: !excluded,
       ...(excluded && { excluded }),
       ...(excludedWindow && { excludedWindow }),
@@ -667,8 +770,20 @@ function autoDecisionRecord(args: {
           ...(evaluation.rank !== undefined && { rank: evaluation.rank }),
         },
       }),
-      ...(id === chosen && { chosen: true }),
+      ...(option.key === chosenKey && { chosen: true }),
     };
+  };
+  // One candidate per provider, or per pool for a provider that reports several (#5689).
+  const candidates: DecisionCandidate[] = getAllProviders().flatMap(({ id }): DecisionCandidate[] => {
+    const own = options.filter((o) => o.provider === id);
+    const cooldownClearedReason = args.cooldownCleared?.[id];
+    const unoffered = (args.poolSkips ?? []).filter((p) => p.provider === id)
+      .map((p): DecisionCandidate => ({ provider: id, pool: p.pool, eligible: false, excluded: p.code, load: loadOf(id) }));
+    if (own.length === 0) {
+      const excluded = skipped[id];
+      return [...(unoffered.length > 0 ? [] : [{ provider: id, eligible: false, ...(excluded && { excluded }), ...(cooldownClearedReason && { cooldownClearedReason }), load: loadOf(id) }]), ...unoffered];
+    }
+    return [...own.map((option) => candidateRecord(option, own.length === 1 ? skipped[id] : undefined)), ...unoffered];
   });
   const sources = new Set(options.map((o) => o.cell.source));
   const tie = decision?.ok ? decision.tie : undefined;
@@ -752,36 +867,46 @@ export function startDecisionRecord(routing: HelperRouting | undefined, launched
 export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, AutoLoad>>, now = Date.now()): StartPlanResult {
   const pending = plan.pendingAuto;
   if (!pending) return { ok: true, plan };
-  const { difficulty, orchestratorCli, taskProfile, cooldownCleared } = pending;
+  const { difficulty, orchestratorCli, taskProfile, cooldownCleared, poolSkips } = pending;
   const skipped = { ...pending.skipped };
   const enabled = getOrchestratorSettings().enabled ?? [];
   // Reads happened outside the lock. Recheck mutable eligibility and cached evidence synchronously with load and reservations.
-  const options = pending.options.map((option) => {
+  const options: AutoOption[] = pending.options.map((option) => {
+    const peeked = peekProviderQuota(option.provider, { model: option.cell.cell.model, now });
+    if (option.pool) {
+      // A pool's reading is rechecked too: it may have been used since, and so no longer be untried.
+      const { quota, untried } = poolQuota(option.provider, peeked, option.pool, now);
+      const { untried: _was, ...rest } = option;
+      return { ...rest, quota, ...(untried && { untried }) };
+    }
     const modelForGroup = antigravityRoutingModel(option.provider, option.cell.cell.model, now);
-    return {
-      ...option,
-      quota: antigravityAutoQuota(
-        option.provider,
-        peekProviderQuota(option.provider, { model: option.cell.cell.model, now }),
-        now,
-        modelForGroup ? { model: modelForGroup } : {},
-      ),
-    };
+    return { ...option, quota: antigravityAutoQuota(option.provider, peeked, now, modelForGroup ? { model: modelForGroup } : {}) };
   });
+  const keySkipped: Record<string, HelperRoutingSkip> = {};
   const eligible = options.filter((option) => {
     const currentGeneration = orchestrationSettings.getPresetCellGeneration(option.provider, difficulty);
     const cliDisabled = enabled.length > 0 && !enabled.includes(option.provider);
     const policySkip = cliDisabled ? undefined : autoPolicySkip(option.provider, autoAllowed(option.provider));
-    if (cliDisabled) skipped[option.provider] = 'cli_disabled';
-    else if (policySkip) skipped[option.provider] = policySkip;
-    else if (isProviderCoolingDownNow(option.provider, now)) skipped[option.provider] = 'cooling_down';
-    else if (option.provider === 'antigravity-cli' && (option.quota.state === 'unknown' || !option.quota.weekly)) skipped[option.provider] = 'quota_incomplete';
-    else if (!sameCell(option.configuredCell, orchestrationSettings.getPresets()[option.provider]?.[difficulty] ?? BUILTIN_PRESETS[option.provider][difficulty])
-      || (option.configuredGeneration !== undefined && currentGeneration !== undefined
-        && option.configuredGeneration !== currentGeneration)) skipped[option.provider] = 'mapping_changed';
-    else return true;
+    const incomplete = option.pool
+      ? !option.untried && (option.quota.state === 'unknown' || !option.quota.weekly)
+      : option.provider === 'antigravity-cli' && (option.quota.state === 'unknown' || !option.quota.weekly);
+    // An untried pool gets one trial start per stale window; its next reading then shows real use.
+    const trialTaken = option.untried && (untriedTrials.get(option.key) ?? -Infinity) > now - QUOTA_STALE_MS;
+    const code: HelperRoutingSkip | undefined = cliDisabled ? 'cli_disabled'
+      : policySkip ? policySkip
+        : isProviderCoolingDownNow(option.provider, now) ? 'cooling_down'
+          : incomplete || trialTaken ? 'quota_incomplete'
+            : !sameCell(option.configuredCell, orchestrationSettings.getPresets()[option.provider]?.[difficulty] ?? BUILTIN_PRESETS[option.provider][difficulty])
+              || (option.configuredGeneration !== undefined && currentGeneration !== undefined
+                && option.configuredGeneration !== currentGeneration) ? 'mapping_changed' : undefined;
+    if (!code) return true;
+    keySkipped[option.key] = code;
     return false;
   });
+  // A provider is skipped only when none of its options is left: the first one's reason says why.
+  for (const option of options) {
+    if (keySkipped[option.key] && !eligible.some((e) => e.provider === option.provider)) skipped[option.provider] ??= keySkipped[option.key];
+  }
   const total = (provider: string) => (load[provider]?.live ?? 0) + (load[provider]?.reserved ?? 0);
   const decisionId = randomUUID();
   const history = forecastHistory();
@@ -801,7 +926,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       ? preparePressure({ decisionId, decidedAtMs: now, provider: o.provider, model: o.cell.cell.model,
         effort: o.cell.cell.effort ?? null, difficulty, taskProfile, calibration: { model: identity.model, revision: generation } },
       history, total(o.provider), observed, now, planIdentity) : undefined;
-    if (pressure) pressures.set(o.provider, pressure);
+    if (pressure) pressures.set(o.key, pressure);
     const qualified = pressure && pressure.windows.every((w) => w.band)
       && !o.quota.unreadableWindows?.length && !o.quota.otherWindows?.length && !o.quota.modelWindows?.length;
     const modelGroup = primaryPacingModelGroup(o.provider, o.quota, modelForGroup);
@@ -827,18 +952,28 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       ...(pacingRatio && { pacingRatio }),
       verified: o.cell.fallback !== 'model_unverified',
       load: total(o.provider),
+      ...(o.untried && { untried: true as const }),
     };
   });
   const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { useBurnForecasts: true, usePacing: true, budget: orchestrationSettings.getAutoBudgetRules(), providerRules: orchestrationSettings.getHelperAutoRules() } });
-  if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision, ...(cooldownCleared && { cooldownCleared }) });
+  const poolContext = { keySkipped, ...(poolSkips && { poolSkips }) };
+  if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision, ...poolContext, ...(cooldownCleared && { cooldownCleared }) });
   const chosen = options.find((o) => o.key === decision.key)!;
+  if (chosen.untried) untriedTrials.set(chosen.key, now);
   const allSkipped: Record<string, HelperRoutingSkip> = { ...skipped };
   const skippedWindow: Record<string, QuotaWindowName> = {};
   for (const e of decision.evaluations) {
-    if (!e.excluded) continue;
+    // A pool left out doesn't mark its provider skipped while the provider's chosen pool runs.
+    if (!e.excluded || e.provider === chosen.provider) continue;
     allSkipped[e.provider] = e.excluded;
-    const window = e.blockingWindow ?? (isWindowSkip(e.excluded) ? options.find((o) => o.provider === e.provider)?.quota.limitingWindow : undefined);
+    const window = e.blockingWindow ?? (isWindowSkip(e.excluded) ? options.find((o) => o.key === e.key)?.quota.limitingWindow : undefined);
     if (window) skippedWindow[e.provider] = window;
+  }
+  // One option per provider for the per-provider fields: the chosen one, else the preset's own pool, else the first.
+  const shown = new Map<string, AutoOption>();
+  for (const o of options) {
+    const current = shown.get(o.provider);
+    if (!current || o.key === chosen.key || (current.key !== chosen.key && o.key === candidateKey(o.provider))) shown.set(o.provider, o);
   }
   const { cell } = chosen;
   const effort = cell.cell.effort ?? undefined;
@@ -860,8 +995,9 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     ...(decision.pacing && { pacing: decision.pacing }),
     fallback: cell.fallback !== 'none' ? cell.fallback : Object.values(allSkipped).some((code) => code !== 'auto_not_supported') ? 'candidate_skipped' : 'none',
     context: { status: 'none' },
-    load: Object.fromEntries(options.map((o) => [o.provider, total(o.provider)])),
-    quota: Object.fromEntries(options.map((o) => [o.provider, decisionQuota(o.quota)])),
+    load: Object.fromEntries([...shown.values()].map((o) => [o.provider, total(o.provider)])),
+    quota: Object.fromEntries([...shown.values()].map((o) => [o.provider, decisionQuota(o.quota)])),
+    ...(chosen.pool && { pool: chosen.pool }),
     quotaBasis: decision.tier === 'unmeasured' || decision.tier === 'last_resort' ? 'unknown_fallback' : 'known',
     ...(Object.keys(allSkipped).length > 0 && { skipped: allSkipped }),
     ...(Object.keys(skippedWindow).length > 0 && { skippedWindow }),
@@ -877,7 +1013,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       ...(decision.provider !== 'antigravity-cli' || cell.cell.model !== 'default' ? { model: cell.cell.model } : {}),
       ...(effort && { effort }),
       routing,
-      decision: autoDecisionRecord({ decisionId, now, difficulty, orchestratorCli, options, skipped, ...(cooldownCleared && { cooldownCleared }), load, decision, routing, pressure: pressures.get(chosen.provider), taskProfile }),
+      decision: autoDecisionRecord({ decisionId, now, difficulty, orchestratorCli, options, skipped, ...poolContext, ...(cooldownCleared && { cooldownCleared }), load, decision, routing, pressure: pressures.get(chosen.key), taskProfile }),
       ...(cell.warning && { warning: cell.warning }),
     },
   };
@@ -1376,6 +1512,7 @@ async function viewProvider(provider: PresetProvider, refresh: boolean): Promise
     enabled: enabledList.length === 0 || enabledList.includes(provider),
     available,
     quota: antigravityAutoQuota(provider, quota),
+    ...((() => { const pools = quotaPools(provider, quota); return pools.length > 0 ? { pools } : {}; })()),
     choices,
     cells: Object.fromEntries(AUTO_LEVELS.map((level, i) => [level, cells[i]])) as Record<AutoLevel, PresetCellView>,
   };
@@ -1658,6 +1795,7 @@ export function _resetHelperRoutingForTesting(): void {
   lastEmitted = null;
   _resetHelperAutoStateForTesting();
   _resetQuotaPacingForTesting();
+  untriedTrials.clear();
   writeChain = Promise.resolve();
   listeners.clear();
 }

@@ -183,6 +183,27 @@ describe('annexStore', () => {
   });
 
   // ---- peers ----
+  describe('purgeServerConfig', () => {
+    const purge = vi.fn<() => Promise<void>>();
+    beforeEach(() => {
+      Object.assign(mockAnnex, { purgeServerConfig: purge });
+    });
+
+    it('rejects and keeps what is shown when the reset fails', async () => {
+      useAnnexStore.setState({ settings: { ...DEFAULT_SETTINGS, enableServer: true } });
+      purge.mockRejectedValueOnce(new Error('no copy'));
+      await expect(getState().purgeServerConfig()).rejects.toThrow('no copy');
+      expect(getState().settings.enableServer).toBe(true);
+      expect(mockAnnex.getSettings).not.toHaveBeenCalled();
+    });
+
+    it('resolves once the reset finished, even if reading the settings back fails', async () => {
+      purge.mockResolvedValueOnce(undefined);
+      mockAnnex.getSettings.mockRejectedValueOnce(new Error('fail'));
+      await expect(getState().purgeServerConfig()).resolves.toBeUndefined();
+    });
+  });
+
   describe('peers', () => {
     const PHONE: AnnexPeerListing = {
       fingerprint: 'fp-phone', publicKey: 'pk', alias: 'Phone', icon: 'phone', color: 'indigo',

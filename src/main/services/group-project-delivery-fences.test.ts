@@ -3,6 +3,7 @@
  * settlement, restart recovery, and explicit retry tests.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -61,6 +62,19 @@ vi.mock('./agent-runtime/chat-transcript', () => ({
   readChatTranscript: vi.fn(async () => []),
 }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: (id: string) => fx.runtimes.get(id) }));
+/** The real store; a test may hold markNotified to fix where the cursor write falls relative to confirmation. */
+const notifiedWrites = vi.hoisted(() => ({ hold: null as Promise<void> | null, started: 0 }));
+vi.mock('./group-project-notification-store', async (original) => {
+  const actual = await original<typeof import('./group-project-notification-store')>();
+  return {
+    ...actual,
+    markNotified: async (...args: Parameters<typeof actual.markNotified>) => {
+      notifiedWrites.started += 1;
+      if (notifiedWrites.hold) await notifiedWrites.hold;
+      return actual.markNotified(...args);
+    },
+  };
+});
 vi.mock('./clubhouse-mcp/connection-events', () => ({
   onAgentMcpConnected: (fn: (agentId: string) => void) => { fx.connected.add(fn); return () => { fx.connected.delete(fn); }; },
 }));
@@ -82,6 +96,7 @@ import {
 } from './group-project-delivery-ledger';
 import {
   _resetDeliveryForTesting,
+  _whenDeliveryIdleForTesting,
   COALESCE_MS,
   getGroupProjectDeliveryHold,
   retryUncertainDeliveryAttempt,
@@ -122,10 +137,54 @@ async function restartProcess(): Promise<void> {
 
 /** Deterministically wait for a specific timer delay (never polls vi.getTimerCount() > 0). */
 async function waitForScheduledDelay(spy: { mock: { calls: unknown[][] } }, delayMs: number, countBefore: number): Promise<void> {
-  await vi.waitFor(() => {
+  await settled(() => {
     const matching = spy.mock.calls.filter((call) => call[1] === delayMs).length;
     expect(matching).toBeGreaterThan(countBefore);
-  }, { timeout: 2000, interval: 5 });
+  });
+}
+
+// Every wait here is on real file writes (the ledger's and boards' fsync), which a loaded Windows
+// runner took several seconds to finish where vi.waitFor's default gives 1 s (#4596).
+const WAIT_MS = 10_000;
+// A test chains several such waits, so its own bound is a few of them.
+const TEST_TIMEOUT_MS = 45_000;
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+// The codes a briefly locked file gives a Windows rename (as settings-store's RENAME_RETRY_CODES).
+const RENAME_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+// 40 tries 50 ms apart: a lock is waited out for about 2 s of real time, then the error goes through.
+const RENAME_LOCK_TRIES = 40;
+const RENAME_LOCK_RETRY_MS = 50;
+
+/**
+ * Wait until `check` passes, polling on real timers. Unlike vi.waitFor it never advances fake
+ * time while it waits: a slow disk must not move the delivery's own timers (coalesce, wake
+ * summary) ahead of what the test advances itself.
+ */
+async function settled(check: () => unknown): Promise<void> {
+  const deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    try {
+      await check();
+      return;
+    } catch (err) {
+      if (Date.now() >= deadline) throw err;
+    }
+    await new Promise<void>((resolve) => { realSetTimeout(resolve, 5); });
+  }
+}
+
+// A timed-out test is not cancelled: vitest stops waiting, but its body keeps posting and
+// writing inside the next test. Teardown waits for it first (as #5419 did for the storage test).
+let testBody: Promise<void> = Promise.resolve();
+// Under the 30 s hook timeout, so a body that never ends can't make teardown skip its cleanup.
+const BODY_SETTLE_MS = 20_000;
+function tracked(body: () => Promise<void>): () => Promise<void> {
+  return () => {
+    const running = body();
+    testBody = running.catch((): void => undefined);
+    return running;
+  };
 }
 
 async function createGroupWithDev(): Promise<GroupProject> {
@@ -146,20 +205,49 @@ beforeEach(async () => {
   fx.durableConfig = { agentConfig: { id: 'dev', name: 'dev', lastSessionId: 'sess-1' } };
   fx.wakeWired.mockReset();
   _setDeliveryLedgerWriteHookForTesting(null);
+  // On Windows a rename over a file that is briefly locked (antivirus, indexer) fails with one of
+  // these codes, and the product retries it on setTimeout (settings-store renameOver), which these
+  // tests fake and settled() never advances: the write would hang. The lock is retried here on real
+  // time instead, so it never reaches the product's faked backoff. Other errors go through as they are.
+  const rename = fs.promises.rename;
+  vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await rename.call(fs.promises, from, to);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (attempt >= RENAME_LOCK_TRIES || !code || !RENAME_LOCK_CODES.has(code)) throw err;
+        await new Promise<void>((resolve) => { realSetTimeout(resolve, RENAME_LOCK_RETRY_MS); });
+      }
+    }
+  });
 });
 
 afterEach(async () => {
+  let bodyTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([testBody, new Promise<void>((resolve) => { bodyTimer = realSetTimeout(resolve, BODY_SETTLE_MS); })]);
+  realClearTimeout(bodyTimer);
   vi.useRealTimers();
   _setDeliveryLedgerWriteHookForTesting(null);
-  await restartProcess();
-  if (fx.home) {
-    await removeTestTempDir(fx.home);
-    fx.home = '';
+  try {
+    // Delivery work a failed test left running (a ledger or board write still in flight) finishes
+    // here, not inside the next test's home directory.
+    await _whenDeliveryIdleForTesting();
+  } finally {
+    // Even when delivery is still busy, this test's state and home directory go.
+    try {
+      await restartProcess();
+    } finally {
+      if (fx.home) {
+        await removeTestTempDir(fx.home);
+        fx.home = '';
+      }
+    }
   }
 });
 
 describe('pre-send durable reservation', () => {
-  it('persists reserved batch BEFORE runtime.sendMessage for idle, immediate fallback, and busy latestOnly replacement', async () => {
+  it('persists reserved batch BEFORE runtime.sendMessage for idle, immediate fallback, and busy latestOnly replacement', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -178,13 +266,13 @@ describe('pre-send durable reservation', () => {
     const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'one');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(sawReservedOnDisk).toBeDefined());
+    await settled(() => expect(dev.sendMessage).toHaveBeenCalledTimes(1));
+    await settled(() => expect(sawReservedOnDisk).toBeDefined());
 
     expect(sawReservedOnDisk?.state).toBe('reserved');
     expect(sawReservedOnDisk?.postIds).toEqual([p1.id]);
     expect(sawReservedOnDisk?.runtimeGeneration).toBe(1);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
       expect(attempts[0]?.state).toBe('confirmed');
     });
@@ -201,12 +289,12 @@ describe('pre-send durable reservation', () => {
     const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'two');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(sawFallbackReserved).toBeDefined());
+    await settled(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
+    await settled(() => expect(sawFallbackReserved).toBeDefined());
 
     expect(sawFallbackReserved?.state).toBe('reserved');
     expect(sawFallbackReserved?.postIds).toEqual([p2.id]);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === sawFallbackReserved?.attemptId);
       expect(rec?.state).toBe('confirmed');
     });
@@ -225,13 +313,13 @@ describe('pre-send durable reservation', () => {
     const p3 = await groupProjectHost.post(gp.id, 'qa', 'general', 'three');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before3);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(callbacks).toHaveLength(1));
+    await settled(() => expect(callbacks).toHaveLength(1));
 
     const before4 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
     const p4 = await groupProjectHost.post(gp.id, 'qa', 'general', 'four');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before4);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(callbacks).toHaveLength(2));
+    await settled(() => expect(callbacks).toHaveLength(2));
 
     expect(replacementDiskRecord?.state).toBe('reserved');
     expect(replacementDiskRecord?.postIds).toEqual([p3.id, p4.id].sort());
@@ -242,9 +330,9 @@ describe('pre-send durable reservation', () => {
     const all = await listDeliveryAttempts({ groupProjectId: gp.id });
     expect(all.find((a) => a.attemptId === callbacks[0].attemptId)?.state).toBe('replaced_unsent');
     expect(all.find((a) => a.attemptId === callbacks[1].attemptId)?.state).toBe('confirmed');
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('reserves EVERY rendered post before wakeForGroupPost and maps pre-write refusal vs ambiguous wake', async () => {
+  it('reserves EVERY rendered post before wakeForGroupPost and maps pre-write refusal vs ambiguous wake', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -266,15 +354,15 @@ describe('pre-send durable reservation', () => {
     // System post acts as a FIFO barrier on the delivery changes chain so BOTH posts are in state.window before advancing.
     await groupProjectHost.post(gp.id, 'system', 'system', 'sync-barrier');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
-    await vi.waitFor(() => expect(readSpy.mock.calls.length).toBeGreaterThanOrEqual(readsBefore + 3));
+    await settled(() => expect(readSpy.mock.calls.length).toBeGreaterThanOrEqual(readsBefore + 3));
     readSpy.mockRestore();
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(fx.wakeWired).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(reservedBeforeWake).toBeDefined());
+    await settled(() => expect(fx.wakeWired).toHaveBeenCalledTimes(1));
+    await settled(() => expect(reservedBeforeWake).toBeDefined());
 
     // BOTH non-direct and direct posts were reserved before wake ran!
     expect(reservedBeforeWake?.postIds).toEqual([generalPost.id, directPost.id].sort());
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
       expect(attempts[0]?.state).toBe('uncertain');
     });
@@ -285,13 +373,13 @@ describe('pre-send durable reservation', () => {
     const directPost2 = await groupProjectHost.post(gp.id, 'qa', 'inbox-dev', 'retryable');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(directPost2.id));
       expect(rec?.state).toBe('replaced_unsent');
     });
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('aborts send and surfaces unreadable_ledger hold when reservation write fails', async () => {
+  it('aborts send and surfaces unreadable_ledger hold when reservation write fails', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -304,13 +392,13 @@ describe('pre-send durable reservation', () => {
 
     _setDeliveryLedgerWriteHookForTesting(() => { throw new Error('EIO disk full'); });
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('unreadable_ledger'));
+    await settled(() => expect(getGroupProjectDeliveryHold(gp.id)?.code).toBe('unreadable_ledger'));
     expect(dev.sendMessage).not.toHaveBeenCalled();
-  });
+  }), TEST_TIMEOUT_MS);
 });
 
 describe('settlement, stale callbacks, restart recovery, per-postId fences, and explicit retry', () => {
-  it('rejects late callbacks after terminal uncertain and rejects stale runtimeGeneration callbacks', async () => {
+  it('rejects late callbacks after terminal uncertain and rejects stale runtimeGeneration callbacks', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -329,7 +417,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'queued post');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(attemptId).not.toBe(''));
+    await settled(() => expect(attemptId).not.toBe(''));
 
     // Stale runtimeGeneration callback is ignored.
     await onSettled('delivered', { attemptId, runtimeGeneration: 4 });
@@ -355,14 +443,204 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'foreign error');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p2.id));
       expect(rec?.state).toBe('uncertain');
     });
     expect(p1.id).not.toBe(p2.id);
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('settles in-flight reserved attempt as uncertain on restart, never replays fenced posts, and never hides unfenced lower-seq posts', async () => {
+  it('sends nothing under a reservation whose runtime generation advanced during its write, and settles the newer attempt from current-generation callbacks only', tracked(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+    // Busy, so a send queues and settles later through the runtime's callback.
+    const dev = makeRuntime('dev', 'running', 1);
+    let onSettled: ((s: ActionQueueSettlement, meta?: ActionQueueSettlementMeta) => Promise<void> | void) | undefined;
+    let sentAttemptId = '';
+    dev.sendMessage.mockImplementation(async (_text: string, opts: { attemptId: string; actionQueue?: { onSettled: typeof onSettled } }) => {
+      sentAttemptId = opts.attemptId;
+      onSettled = opts.actionQueue?.onSettled;
+      return { delivery: 'queued', messageId: `q-${opts.attemptId}` };
+    });
+
+    // Pause the first reservation write. Meanwhile the same runtime opens a new session (a clear).
+    let releaseWrite!: () => void;
+    const writeReleased = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    let reserving = false;
+    _setDeliveryLedgerWriteHookForTesting(async (_file, data) => {
+      const attempts = (data as { attempts?: DeliveryAttemptRecord[] }).attempts ?? [];
+      if (reserving || !attempts.some((a) => a.state === 'reserved')) return;
+      reserving = true;
+      await writeReleased;
+    });
+    // Released on any failure too, so teardown can drain the delivery work this write holds.
+    try {
+      const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+      const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'reserved before the clear');
+      await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      await settled(() => expect(reserving).toBe(true));
+      dev.runtimeGeneration = 2;
+      releaseWrite();
+
+      // Either the stale reservation reached the provider, or it was settled without a send.
+      const firstAttempt = async () => (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p1.id));
+      await settled(async () => {
+        expect(dev.sendMessage.mock.calls.length > 0 || (await firstAttempt())?.state !== 'reserved').toBe(true);
+      });
+      _setDeliveryLedgerWriteHookForTesting(null);
+      // Handed off under generation 1, its settlements (generation 2) would be rejected as stale, leaving it reserved for good.
+      expect(dev.sendMessage).not.toHaveBeenCalled();
+      expect(await firstAttempt()).toMatchObject({ state: 'replaced_unsent', runtimeGeneration: 1 });
+      expect(await lastNotified(gp.id, 'dev')).toBeLessThan(p1.seq!);
+
+      // The held post goes out with the next notice, under a reservation for the current generation.
+      const before2 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+      const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'after the clear');
+      await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      await settled(() => expect(dev.sendMessage).toHaveBeenCalledTimes(1));
+      const newer = () => listDeliveryAttempts({ groupProjectId: gp.id }).then((all) => all.find((a) => a.attemptId === sentAttemptId));
+      expect(await newer()).toMatchObject({ state: 'reserved', runtimeGeneration: 2 });
+      expect((await newer())?.postIds).toEqual(expect.arrayContaining([p1.id, p2.id]));
+
+      // A callback naming the old generation is stale for the newer attempt; the current one settles it.
+      await onSettled!('delivered', { attemptId: sentAttemptId, runtimeGeneration: 1 });
+      expect((await newer())?.state).toBe('reserved');
+      await onSettled!('delivered', { attemptId: sentAttemptId, runtimeGeneration: 2 });
+      expect((await newer())?.state).toBe('confirmed');
+      expect(await lastNotified(gp.id, 'dev')).toBe(p2.seq);
+      expect((await firstAttempt())?.state).toBe('replaced_unsent');
+    } finally {
+      releaseWrite();
+      _setDeliveryLedgerWriteHookForTesting(null);
+    }
+  }), TEST_TIMEOUT_MS);
+
+  /**
+   * Posts one notice and holds its first reservation write while `during` runs (the runtime is
+   * replaced), then releases it and waits until the notice reached a provider or its attempt
+   * settled. The write is released on any failure too, so teardown can drain.
+   */
+  async function deliverAcrossPausedReservation(gp: GroupProject, during: () => void, sent: () => boolean) {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    let releaseWrite!: () => void;
+    const writeReleased = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    let reserving = false;
+    _setDeliveryLedgerWriteHookForTesting(async (_file, data) => {
+      const attempts = (data as { attempts?: DeliveryAttemptRecord[] }).attempts ?? [];
+      if (reserving || !attempts.some((a) => a.state === 'reserved')) return;
+      reserving = true;
+      await writeReleased;
+    });
+    try {
+      const before = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
+      const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'reserved before the runtime changed');
+      await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      await settled(() => expect(reserving).toBe(true));
+      during();
+      releaseWrite();
+      const firstAttempt = async () => (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p1.id));
+      await settled(async () => {
+        expect(sent() || (await firstAttempt())?.state !== 'reserved').toBe(true);
+      });
+      return { p1, firstAttempt };
+    } finally {
+      releaseWrite();
+      _setDeliveryLedgerWriteHookForTesting(null);
+    }
+  }
+
+  it('sends nothing to a replacement runtime that reports another generation than the reservation', tracked(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+    const original = makeRuntime('dev', 'idle', 1);
+    let replacement: MockRuntime | undefined;
+    const { p1, firstAttempt } = await deliverAcrossPausedReservation(
+      gp,
+      () => { replacement = makeRuntime('dev', 'idle', 2); },
+      () => original.sendMessage.mock.calls.length + (replacement?.sendMessage.mock.calls.length ?? 0) > 0,
+    );
+    // Another object, so only the generation it reports can show the change.
+    expect(original.sendMessage).not.toHaveBeenCalled();
+    expect(replacement!.sendMessage).not.toHaveBeenCalled();
+    expect(await firstAttempt()).toMatchObject({ state: 'replaced_unsent', runtimeGeneration: 1, reason: 'runtime_generation_changed_before_send' });
+    expect(await lastNotified(gp.id, 'dev')).toBeLessThan(p1.seq!);
+  }), TEST_TIMEOUT_MS);
+
+  it('still sends through a fresh runtime object that reports no generation, as before', tracked(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+    // A lookup that builds a new wrapper each time, as getAgentRuntime does for a terminal agent.
+    const wrapper = () => {
+      const r = { kind: 'chat' as const, isRunning: () => true, getState: () => 'idle', sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const, messageId: 'qm-wrapper' })) };
+      fx.runtimes.set('dev', r as unknown as AgentRuntime);
+      fx.alive.add('dev');
+      return r;
+    };
+    const first = wrapper();
+    let second: ReturnType<typeof wrapper> | undefined;
+    const { p1, firstAttempt } = await deliverAcrossPausedReservation(
+      gp,
+      () => { second = wrapper(); },
+      () => first.sendMessage.mock.calls.length + (second?.sendMessage.mock.calls.length ?? 0) > 0,
+    );
+    expect(first.sendMessage).not.toHaveBeenCalled();
+    expect(second!.sendMessage).toHaveBeenCalledOnce();
+    await settled(async () => expect((await firstAttempt())?.state).toBe('confirmed'));
+    // The attempt is confirmed before the notified cursor is written (acknowledge awaits first), so wait for it too.
+    await settled(async () => expect(await lastNotified(gp.id, 'dev')).toBe(p1.seq));
+  }), TEST_TIMEOUT_MS);
+
+  it('confirms the fresh-wrapper attempt before writing the notified cursor, and then writes it (ordering, not a lost write)', tracked(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const gp = await createGroupWithDev();
+    await initializeNotified(gp.id, 'dev', gp.seq!);
+    watchGroupProjectDelivery();
+    const wrapper = () => {
+      const r = { kind: 'chat' as const, isRunning: () => true, getState: () => 'idle', sendMessage: vi.fn(async () => ({ delivery: 'prompt' as const, messageId: 'qm-wrapper' })) };
+      fx.runtimes.set('dev', r as unknown as AgentRuntime);
+      fx.alive.add('dev');
+      return r;
+    };
+    // Every cursor write waits here until released, so the state between the two steps can be read.
+    let releaseNotified!: () => void;
+    notifiedWrites.hold = new Promise<void>((resolve) => { releaseNotified = resolve; });
+    notifiedWrites.started = 0;
+    try {
+      const first = wrapper();
+      let second: ReturnType<typeof wrapper> | undefined;
+      const { p1, firstAttempt } = await deliverAcrossPausedReservation(
+        gp,
+        () => { second = wrapper(); },
+        () => first.sendMessage.mock.calls.length + (second?.sendMessage.mock.calls.length ?? 0) > 0,
+      );
+      expect(first.sendMessage).not.toHaveBeenCalled();
+      expect(second!.sendMessage).toHaveBeenCalledOnce();
+      // Confirmed while the cursor write is still held: the window the bare read in the test above can hit.
+      await settled(async () => expect((await firstAttempt())?.state).toBe('confirmed'));
+      await settled(() => expect(notifiedWrites.started).toBe(1));
+      expect(await lastNotified(gp.id, 'dev')).toBe(gp.seq);
+      // Released, the cursor reaches the delivered post: it is written, just after confirmation.
+      releaseNotified();
+      await settled(async () => expect(await lastNotified(gp.id, 'dev')).toBe(p1.seq));
+      expect(second!.sendMessage).toHaveBeenCalledOnce();
+      expect((await firstAttempt())?.state).toBe('confirmed');
+    } finally {
+      releaseNotified();
+      notifiedWrites.hold = null;
+    }
+  }), TEST_TIMEOUT_MS);
+
+  it('settles in-flight reserved attempt as uncertain on restart, never replays fenced posts, and never hides unfenced lower-seq posts', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -378,7 +656,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'lower seq refused');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p1.id));
       expect(rec?.state).toBe('replaced_unsent');
     });
@@ -391,8 +669,8 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'higher seq confirmed');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(dev2.sendMessage).toHaveBeenCalledTimes(1));
-    await vi.waitFor(async () => {
+    await settled(() => expect(dev2.sendMessage).toHaveBeenCalledTimes(1));
+    await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p2.id));
       expect(rec?.state).toBe('confirmed');
     });
@@ -407,7 +685,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p3 = await groupProjectHost.post(gp.id, 'qa', 'general', 'in flight at crash');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before3);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p3.id));
       expect(rec?.state).toBe('reserved');
     });
@@ -422,10 +700,10 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     for (const fn of fx.connected) fn('dev');
     await waitForScheduledDelay(setTimeoutSpy, WAKE_SUMMARY_DELAY_MS, wakeBefore);
     await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
-    await vi.waitFor(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
+    await settled(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
 
     // Reconnect delivered ONLY unfenced [p1, p4] — NEVER replayed confirmed p2 or crashed-uncertain p3!
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
       const reconnectAttempt = attempts.find((a) => a.postIds.includes(p4.id));
       expect(reconnectAttempt?.state).toBe('confirmed');
@@ -436,9 +714,9 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const reconnectAttempt = attempts.find((a) => a.postIds.includes(p4.id));
     expect(reconnectAttempt?.postIds).toEqual([p1.id, p4.id].sort());
     expect(reconnectAttempt?.state).toBe('confirmed');
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('handles a concurrent post during reconnect without duplicating or dropping it', async () => {
+  it('handles a concurrent post during reconnect without duplicating or dropping it', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -470,7 +748,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     // Wait deterministically for p2's coalesce timer (armed either by onPost or preserved by onConnected), then flush.
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, coalesceBefore);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const confirmed = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
       expect(confirmed).toContain(p1.id);
       expect(confirmed).toContain(p2.id);
@@ -478,9 +756,9 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const allConfirmedIds = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
     expect(allConfirmedIds.filter((id) => id === p1.id)).toHaveLength(1);
     expect(allConfirmedIds.filter((id) => id === p2.id)).toHaveLength(1);
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('supports explicit person retry via retryOfAttemptId with grant/membership checks and immutable original', async () => {
+  it('supports explicit person retry via retryOfAttemptId with grant/membership checks and immutable original', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -492,7 +770,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'ambiguous post');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       expect((await listDeliveryAttempts({ groupProjectId: gp.id, state: 'uncertain' })).length).toBe(1);
     });
     const original = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'uncertain' }))[0];
@@ -518,9 +796,9 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     expect(linked?.retryOfAttemptId).toBe(original.attemptId);
     expect(linked?.postIds).toEqual([p1.id]);
     expect(linked?.state).toBe('confirmed');
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('P1-a: settles ambiguous runtime dropped outcome as terminal uncertain and never auto-replays', async () => {
+  it('P1-a: settles ambiguous runtime dropped outcome as terminal uncertain and never auto-replays', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -539,7 +817,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'may have reached agent before error');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(attemptId).not.toBe(''));
+    await settled(() => expect(attemptId).not.toBe(''));
 
     // Runtime reports 'dropped' (which chat-runtime also emits after generic/post-write submit failures).
     await onSettled('dropped', { attemptId, runtimeGeneration: 1 });
@@ -552,14 +830,14 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'unrelated follow-up');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
+    await settled(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
     expect(dev.sendMessage.mock.calls[1][0]).toContain('1 new message');
     const second = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p2.id));
     expect(second?.postIds).toEqual([p2.id]);
     expect(second?.postIds).not.toContain(p1.id);
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('P1-b: does not confirm an idle send that queues because a turn started during reservation fsync', async () => {
+  it('P1-b: does not confirm an idle send that queues because a turn started during reservation fsync', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -588,7 +866,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'raced with turn start');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(1));
+    await settled(() => expect(dev.sendMessage).toHaveBeenCalledTimes(1));
     _setDeliveryLedgerWriteHookForTesting(null);
 
     // Must supply actionQueue.onSettled, stay 'reserved' (NOT confirmed), and NOT advance lastNotified yet.
@@ -602,9 +880,9 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const afterDeliver = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === sentAttemptId);
     expect(afterDeliver?.state).toBe('confirmed');
     expect(await lastNotified(gp.id, 'dev')).toBe(p1.seq);
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('P1-c: never duplicates a queued post when the runtime drains during supersede reservation', async () => {
+  it('P1-c: never duplicates a queued post when the runtime drains during supersede reservation', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -624,7 +902,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'first queued');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(firstAttemptId).not.toBe(''));
+    await settled(() => expect(firstAttemptId).not.toBe(''));
 
     // While the supersede reservation writes to disk, the runtime drains q-first (turn finishes & delivers p1).
     let drainedDuringWrite = false;
@@ -640,12 +918,12 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'second arriving during drain');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
+    await settled(() => expect(dev.sendMessage).toHaveBeenCalledTimes(2));
     _setDeliveryLedgerWriteHookForTesting(null);
 
     // Second send MUST contain ONLY p2 ('1 new message'), NEVER duplicating p1!
     expect(dev.sendMessage.mock.calls[1][0]).toContain('1 new message');
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const confirmed = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' });
       expect(confirmed.flatMap((a) => a.postIds).filter((id) => id === p1.id)).toHaveLength(1);
       expect(confirmed.flatMap((a) => a.postIds).filter((id) => id === p2.id)).toHaveLength(1);
@@ -665,25 +943,25 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p3 = await groupProjectHost.post(gp.id, 'qa', 'general', 'already draining');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before3);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(thirdAttemptId).not.toBe(''));
+    await settled(() => expect(thirdAttemptId).not.toBe(''));
 
     const before4 = setTimeoutSpy.mock.calls.filter((c) => c[1] === COALESCE_MS).length;
     const p4 = await groupProjectHost.post(gp.id, 'qa', 'general', 'fresh while third draining');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before4);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(dev.sendMessage).toHaveBeenCalledTimes(4));
+    await settled(() => expect(dev.sendMessage).toHaveBeenCalledTimes(4));
 
     expect(dev.removeQueued).toHaveBeenCalledWith(['q-third']);
     expect(dev.sendMessage.mock.calls[3][0]).toContain('1 new message');
     await thirdCallback('delivered', { attemptId: thirdAttemptId, runtimeGeneration: 1 });
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const finalConfirmed = (await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' })).flatMap((a) => a.postIds);
       expect(finalConfirmed.filter((id) => id === p3.id)).toHaveLength(1);
       expect(finalConfirmed.filter((id) => id === p4.id)).toHaveLength(1);
     });
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('compaction scenario (A): evicting replaced_unsent after restart never loses the gap or hides p1', async () => {
+  it('compaction scenario (A): evicting replaced_unsent after restart never loses the gap or hides p1', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -699,7 +977,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'unread gap post p1');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before1);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p1.id));
       expect(rec?.state).toBe('replaced_unsent');
     });
@@ -715,8 +993,8 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p2 = await groupProjectHost.post(gp.id, 'qa', 'general', 'later post p2');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before2);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(() => expect(dev2.sendMessage).toHaveBeenCalledTimes(1));
-    await vi.waitFor(async () => {
+    await settled(() => expect(dev2.sendMessage).toHaveBeenCalledTimes(1));
+    await settled(async () => {
       const attempts = await listDeliveryAttempts({ groupProjectId: gp.id });
       expect(attempts.some((a) => a.postIds.includes(p2.id) && a.state === 'confirmed')).toBe(true);
       expect(attempts.some((a) => a.postIds.includes(p1.id))).toBe(false);
@@ -733,18 +1011,18 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     for (const fn of fx.connected) fn('dev');
     await waitForScheduledDelay(setTimeoutSpy, WAKE_SUMMARY_DELAY_MS, wakeBefore);
     await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
-    await vi.waitFor(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
+    await settled(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
 
     expect(dev3.sendMessage.mock.calls[0][0]).toContain('1 new message');
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const attempts = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' });
       expect(attempts.some((a) => a.postIds.includes(p1.id))).toBe(true);
     });
     const replayedP2 = (await listDeliveryAttempts({ groupProjectId: gp.id })).filter((a) => a.postIds.includes(p2.id));
     expect(replayedP2).toHaveLength(1);
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('compaction scenario (B): evicted confirmed posts are never re-sent on reconnect after restart when cursor lags', async () => {
+  it('compaction scenario (B): evicted confirmed posts are never re-sent on reconnect after restart when cursor lags', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -760,7 +1038,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p0 = await groupProjectHost.post(gp.id, 'qa', 'general', 'gap p0');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before0);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.postIds.includes(p0.id));
       expect(rec?.state).toBe('replaced_unsent');
     });
@@ -777,8 +1055,8 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
       const msg = await groupProjectHost.post(gp.id, 'qa', 'general', body);
       await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
       await vi.advanceTimersByTimeAsync(COALESCE_MS);
-      await vi.waitFor(() => expect(dev2.sendMessage).toHaveBeenCalledTimes(callsBefore + 1));
-      await vi.waitFor(async () => {
+      await settled(() => expect(dev2.sendMessage).toHaveBeenCalledTimes(callsBefore + 1));
+      await settled(async () => {
         const attempts = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' });
         expect(attempts.some((a) => a.postIds.includes(msg.id))).toBe(true);
       });
@@ -804,17 +1082,17 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     for (const fn of fx.connected) fn('dev');
     await waitForScheduledDelay(setTimeoutSpy, WAKE_SUMMARY_DELAY_MS, wakeBefore);
     await vi.advanceTimersByTimeAsync(WAKE_SUMMARY_DELAY_MS);
-    await vi.waitFor(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
+    await settled(() => expect(dev3.sendMessage).toHaveBeenCalledTimes(1));
 
     expect(dev3.sendMessage.mock.calls[0][0]).toContain('1 new message');
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const attempts = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'confirmed' });
       const p0Attempt = attempts.find((a) => a.postIds.includes(p0.id));
       expect(p0Attempt?.postIds).toEqual([p0.id]);
     });
-  });
+  }), TEST_TIMEOUT_MS);
 
-  it('settles an in-flight drained group notice as uncertain when ChatAgentRuntime.stop() closes the session', async () => {
+  it('settles an in-flight drained group notice as uncertain when ChatAgentRuntime.stop() closes the session', tracked(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const gp = await createGroupWithDev();
@@ -849,7 +1127,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     await chatRuntime.start();
     // Put the real ChatAgentRuntime into an active running turn so group notices queue.
     driver.last.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
-    await vi.waitFor(() => expect(chatRuntime.getState()).toBe('running'));
+    await settled(() => expect(chatRuntime.getState()).toBe('running'));
     fx.runtimes.set('dev', chatRuntime);
     fx.alive.add('dev');
 
@@ -858,7 +1136,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const p1 = await groupProjectHost.post(gp.id, 'qa', 'general', 'queued before stop');
     await waitForScheduledDelay(setTimeoutSpy, COALESCE_MS, before);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const attempts = await listDeliveryAttempts({ groupProjectId: gp.id, state: 'reserved' });
       expect(attempts.some((a) => a.postIds.includes(p1.id))).toBe(true);
     });
@@ -880,7 +1158,7 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     rejectDrainedSend(new Error('transport closed'));
 
     // Without restarting the process, the orphaned reservation MUST settle to 'uncertain' so explicit retry works!
-    await vi.waitFor(async () => {
+    await settled(async () => {
       const rec = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === reservedAttempt.attemptId);
       expect(rec?.state).toBe('uncertain');
     });
@@ -893,5 +1171,5 @@ describe('settlement, stale callbacks, restart recovery, per-postId fences, and 
     const linked = (await listDeliveryAttempts({ groupProjectId: gp.id })).find((a) => a.attemptId === retry.attemptId);
     expect(linked?.retryOfAttemptId).toBe(reservedAttempt.attemptId);
     expect(linked?.state).toBe('confirmed');
-  });
+  }), TEST_TIMEOUT_MS);
 });

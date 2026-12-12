@@ -7,7 +7,7 @@ import { app } from 'electron';
 import { FEDERATED_REQUEST_LIMITS, type FederatedRequest } from '../../shared/dispatcher-federation-requests';
 import { createSettingsStore } from './settings-store';
 import { deliveryHash } from './annex-delivery-store';
-import { captureFederationInputs, hasFederationInputScope, federationTurnInputs, withFederationInputs, onFederationTurnInput } from './dispatcher-federation-context';
+import { captureFederationInputs, hasFederationInputScope, federationAncestryKnown, requireKnownFederationTurnInputs, captureKnownFederationTurnInputs, withFederationInputs, onFederationTurnInput } from './dispatcher-federation-context';
 import { appLog } from './log-service';
 
 interface LocalWork {
@@ -61,7 +61,7 @@ export function withLocalCausalCall<T>(sender: string, args: Record<string, unkn
 }
 const callerNow = () => { const scope = call.getStore(); return scope?.active ? scope : undefined; };
 export function hasLocalCausalCall(): boolean { return !!callerNow(); }
-export function localCallInputs(): FederatedRequest[] { const caller = callerNow(); return caller ? federationTurnInputs(caller.sender) : []; }
+export function localCallInputs(): FederatedRequest[] { const caller = callerNow(); return caller ? requireKnownFederationTurnInputs(caller.sender) : []; }
 
 const DEFAULT_FILE: LocalWorkFile = { version: 1, records: [], current: {} };
 function readLocalWorkFile(raw: Record<string, unknown>): LocalWorkFile {
@@ -205,6 +205,7 @@ export async function localCausalInputs(target: string, taskId: string | undefin
   const explicit = captureFederationInputs();
   if (hasFederationInputScope()) return explicit;
   const caller = callerNow();
+  const currentInputs = caller ? captureKnownFederationTurnInputs(caller.sender) : undefined;
   if (!caller && !retained && !resume) return [];
   await store().settled();
   // A start with no caller has no lineage to protect: unreadable records mean none to resume. A caller binding
@@ -217,7 +218,8 @@ export async function localCausalInputs(target: string, taskId: string | undefin
   const task = taskId ?? (typeof caller.args.task_id === 'string' ? caller.args.task_id : undefined);
   const owned = assignedWork(file, caller.sender).filter((r) => r.expiresAt > now && r.sender === target
     && currentIds(file, caller.sender).includes(r.id) && task !== undefined && r.taskId === task);
-  const active = federationTurnInputs(caller.sender).filter((r) => live(r, now));
+  if (!currentInputs) throw new Error('The causal input reader is unavailable.');
+  const active = currentInputs().filter((r) => live(r, now));
   const restored = owned.flatMap((r) => r.inputs.filter((input) => live(input, now)));
   // An omitted/different task id cannot recover another assignment. It still
   // inherits every active turn input, including a main-restored wake checkpoint.
@@ -313,6 +315,9 @@ export async function activateLocalCausalInput(target: string, inputs: readonly 
   };
 }
 onFederationTurnInput((target, inputs) => {
+  // UNKNOWN is not a known-empty checkpoint. Keep prior durable bindings
+  // until a known input/reset establishes what may replace them.
+  if (!federationAncestryKnown(target)) return;
   // Raw terminal input bypasses runtime.sendMessage. Update the in-memory binding
   // synchronously before its first tool, then serialize the durable save.
   // The assignment's write is queued synchronously by this call: its position is the latest queued.

@@ -206,6 +206,7 @@ describe('tool grant declarations (#2967)', () => {
       list_abilities: agent.read on self
       tell_user: user.notify on app
       voice_call_context: agent.message on self
+      voice_offer_floor: agent.message on self
       search_memory: agent.read on self
       update_project: project.display on project_arg
       update_agent: agent.display on agent_arg

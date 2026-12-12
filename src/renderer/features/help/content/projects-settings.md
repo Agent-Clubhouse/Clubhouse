@@ -21,7 +21,7 @@ Select which CLI new agents in this project run on:
 | **Claude Code** | Stable |
 | **Copilot CLI** | Beta |
 | **Codex CLI** | Beta |
-| **Antigravity CLI** | Experimental |
+| **Antigravity CLI** | Beta |
 
 The selected CLI applies to new and restarted agents. Only CLIs turned on in **Settings > Agents & CLIs** and installed on your system appear as options.
 

@@ -567,8 +567,7 @@ describe('events, each from its own channel', () => {
     ['a whole transcript with no deltas', [personDone('in_4', 'status please')], [person('status please')]],
     ['a whole transcript after only empty deltas', [personDelta('in_5', ''), personDone('in_5', 'status')], [person('status')]],
     ['the voice\'s whole transcript with no deltas', [voiceDone('out_5', 'Checking.')], [voiceSays('Checking.')]],
-    ['audio, lifecycle and anything else', [
-      { type: 'response.audio.delta', delta: AUDIO },
+    ['lifecycle and anything else', [
       { type: 'response.created', response: {} },
       responseDone('resp_x', [{ type: 'message', role: 'assistant', content: [{ type: 'audio', transcript: PROVIDER_TEXT }] }]),
       { type: 'conversation.item.created', item: { content: [{ transcript: PROVIDER_TEXT }] } },
@@ -1677,6 +1676,75 @@ describe('the credential', () => {
   });
 });
 
+describe('#5720: the voice starting, once per response, only on real audio', () => {
+  const created = (id: string) => ({ type: 'response.created', response: { id, status: 'in_progress', output: [] } });
+  const audio = (responseId?: string) => ({ type: 'response.audio.delta', ...(responseId !== undefined && { response_id: responseId }), item_id: 'out_1', output_index: 0, content_index: 0, delta: AUDIO });
+  const bufferStarted = (responseId?: string) => ({ type: 'output_audio_buffer.started', ...(responseId !== undefined && { response_id: responseId }) });
+  const started: VoiceEvent = { type: 'voice_started' };
+
+  it('the first audio of a response says the voice started, before its first words, once', async () => {
+    const { channel, events, session } = await attachedCall();
+    channel.receive(created('resp_1'));
+    channel.receive(audio('resp_1'));
+    channel.receive(audio('resp_1'));
+    channel.receive(voiceDelta('out_1', 'Sure.'));
+    channel.receive(audio('resp_1'));
+    expect(events).toEqual([started, voiceSays('Sure.')]);
+    expect(session.isClosed).toBe(false);
+    expect(JSON.stringify(events)).not.toContain(AUDIO);
+  });
+
+  it.each([
+    ['the output buffer starting', bufferStarted],
+    ['the GA audio delta', (id?: string) => ({ ...audio(id), type: 'response.output_audio.delta' })],
+  ])('%s counts too, from either channel', async (_what, frame) => {
+    const { channel, socket, events } = await attachedCall();
+    socket.receive(created('resp_1'));
+    socket.receive(frame('resp_1'));
+    channel.receive(frame('resp_1'));
+    expect(events).toEqual([started]);
+  });
+
+  it('a response that only calls a tool never says the voice started', async () => {
+    const call = await attachedCall();
+    call.channel.receive(created('resp_call_1'));
+    delegate(call, 'call_1');
+    expect(call.events.map((e) => e.type)).toEqual(['delegation']);
+  });
+
+  it('each new response with audio says it again; a late buffer start for one already heard does not', async () => {
+    const { channel, events } = await attachedCall();
+    channel.receive(created('resp_1'));
+    channel.receive(audio('resp_1'));
+    channel.receive(responseDone('resp_1', []));
+    channel.receive(bufferStarted('resp_1'));
+    channel.receive(created('resp_2'));
+    channel.receive(bufferStarted('resp_1'));
+    channel.receive(bufferStarted('resp_2'));
+    channel.receive(audio('resp_2'));
+    expect(events).toEqual([started, started]);
+  });
+
+  it('audio that names no response counts once until the next response is created', async () => {
+    const { channel, events } = await attachedCall();
+    channel.receive(created('resp_1'));
+    channel.receive(audio());
+    channel.receive(audio());
+    channel.receive(audio('resp_1'));
+    channel.receive(created('resp_2'));
+    channel.receive(audio());
+    expect(events).toEqual([started, started]);
+  });
+
+  it('an unusable response id is dropped, not fatal: the audio was never read anyway', async () => {
+    const { channel, events, session } = await attachedCall();
+    channel.receive({ type: 'response.audio.delta', response_id: `bad id ${MARK}`, delta: AUDIO });
+    expect(events).toEqual([started]);
+    expect(session.isClosed).toBe(false);
+    expect(JSON.stringify(events)).not.toContain(MARK);
+  });
+});
+
 describe('nothing leaves but the call', () => {
   it('keeps the credential, provider text, arguments, SDP and audio out of logs, events and errors over a whole call', async () => {
     const call = await attachedCall();
@@ -1775,3 +1843,16 @@ describe('utterance ids and active-response errors (#5301)', () => {
     expect(raw.find((e) => e.type === 'transcript' && e.speaker === 'voice')).not.toHaveProperty('utterance');
   });
 });
+
+describe('updateInstructions (review of #5405 item 2: a 1:1 call adopted into a group call)', () => {
+  it('sends a session.update with the new instructions while attached, and nothing once closed', async () => {
+    const call = await attachedCall();
+    const before = call.socket.sent.length;
+    expect(call.session.updateInstructions?.('group rules')).toBe(true);
+    expect(call.socket.sent.slice(before)).toEqual([{ type: 'session.update', session: { instructions: 'group rules' } }]);
+    await call.session.close();
+    expect(call.session.updateInstructions?.('again')).toBe(false);
+    expect(call.socket.sent.slice(before)).toHaveLength(1);
+  });
+});
+

@@ -199,6 +199,17 @@ describe('remoteProjectStore', () => {
       expect(matchState.find((p) => p.id === 'canvas')?.status).toBe('missing');
     });
 
+    it('ignores a removed built-in that an older computer still lists, instead of calling it missing (#5495)', () => {
+      useRemoteProjectStore.getState().applySatelliteSnapshot('sat-1', 'Older', makeSnapshot({
+        plugins: [
+          { id: 'review', name: 'Review', version: '1.0.0', scope: 'dual', annexEnabled: false, contributes: { tab: { label: 'Review' } } },
+          { id: 'terminal', name: 'Terminal', version: '1.0.0', scope: 'project', annexEnabled: true },
+        ],
+      }));
+
+      expect(useRemoteProjectStore.getState().pluginMatchState['sat-1'].map((p) => p.id)).toEqual(['terminal']);
+    });
+
     it('stores project icon data URLs with namespaced keys', () => {
       const store = useRemoteProjectStore.getState();
       store.applySatelliteSnapshot('sat-1', 'My Satellite', makeSnapshot({

@@ -12,7 +12,7 @@ import { fileState } from './state';
 import type { Tab, ScrollState } from './state';
 import type { EditorLocation } from './reveal-location';
 import { TabBar } from './TabBar';
-import { MonacoEditor, disposeModel, disposeCleanModels, updateSavedContent, getModelContent } from './MonacoEditor';
+import { MonacoEditor, disposeModel, disposeCleanModels, updateSavedContent, getSaveContent, isModelDirty } from './MonacoEditor';
 import { useFilesScope } from './filesScope';
 import { PopupMenu, type MenuEntry } from '../../../components/PopupMenu';
 import { MarkdownPreview } from './MarkdownPreview';
@@ -61,6 +61,18 @@ interface LoadedFile {
  */
 export function fileKey(root: string, relativePath: string): string {
   return `${root.replace(/\\/g, '/').replace(/\/+$/, '')}/${relativePath}`;
+}
+
+/**
+ * The open tabs a watch event is about. Events name files by full path with the
+ * host's separator; tabs hold project-relative paths with either one.
+ */
+function tabsForEvent(eventPath: string, projectPath: string | undefined): Tab[] {
+  const slashed = (value: string) => value.replace(/\\/g, '/');
+  const root = slashed(projectPath || '').replace(/\/+$/, '');
+  const full = slashed(eventPath);
+  const relative = root && full.startsWith(`${root}/`) ? full.slice(root.length + 1) : full;
+  return fileState.getOrderedTabs().filter((tab) => slashed(tab.filePath) === relative);
 }
 
 // Module-level cache shared across component mounts; cleared on plugin deactivation.
@@ -298,7 +310,6 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
       }
     }
 
-    _fileCache.set(keyOf(relativePath), result);
     return result;
   }, [api, keyOf, checkoutRoot]);
 
@@ -312,8 +323,12 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     let cancelled = false;
     setLoading(true);
 
-    loadFile(activeTab.filePath).then((result) => {
+    loadFile(activeTab.filePath).then((loaded) => {
       if (!cancelled) {
+        // A cancelled activation must not replace the entry a watcher is
+        // reloading. Prefer any newer entry published while this load waited.
+        const result = _fileCache.get(loaded.identity) ?? loaded;
+        _fileCache.set(result.identity, result);
         setLoadedFile(result);
         // Reset preview mode for markdown/svg, unless a line in it was asked for
         if (result.fileType === 'markdown' || result.fileType === 'svg' || result.fileType === 'html') {
@@ -416,19 +431,29 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     }
   }, [api, keyOf]);
 
-  /** Write the editor content to disk. Returns false (and surfaces the error) on failure. */
-  const saveFile = useCallback(async (filePath: string): Promise<boolean> => {
-    const content = getModelContent(keyOf(filePath));
-    if (content === null) {
-      api.ui.showError('Failed to save: editor content is unavailable');
-      return false;
-    }
+  const writeContent = useCallback(async (filePath: string, content: string, normalizeTo?: 'LF' | 'CRLF') => {
     try {
+      if (normalizeTo && !await api.ui.showConfirm(
+        `"${getFileName(filePath)}" has mixed line endings. Saving will convert them to ${normalizeTo}. Continue?`,
+        { confirmLabel: 'Convert and save' },
+      )) return false;
       await api.files.writeFile(filePath, content);
+      return true;
     } catch (err) {
       api.ui.showError(`Failed to save: ${err}`);
       return false;
     }
+  }, [api]);
+
+  /** Write the editor content to disk. Returns false (and surfaces the error) on failure. */
+  const saveFile = useCallback(async (filePath: string): Promise<boolean> => {
+    const snapshot = getSaveContent(keyOf(filePath));
+    if (snapshot === null) {
+      api.ui.showError('Failed to save: editor content is unavailable');
+      return false;
+    }
+    const { content, normalizeTo } = snapshot;
+    if (!await writeContent(filePath, content, normalizeTo)) return false;
     await recordSavedMtime(filePath);
     updateSavedContent(keyOf(filePath), content);
     const tab = fileState.getTabByPath(filePath);
@@ -438,7 +463,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
     if (isHtmlFile(filePath)) { const cached = _fileCache.get(keyOf(filePath)); if (cached) cached.content = content; }
     fileState.triggerRefresh();
     return true;
-  }, [api, recordSavedMtime, keyOf]);
+  }, [api, recordSavedMtime, keyOf, writeContent]);
 
   // ── Dirty change handler ──────────────────────────────────────────
 
@@ -450,14 +475,9 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
   // ── Save from Monaco (Cmd+S) ─────────────────────────────────────
 
   // Resolves false on failure so MonacoEditor keeps the draft dirty.
-  const handleSave = useCallback(async (newContent: string): Promise<boolean> => {
+  const handleSave = useCallback(async (newContent: string, normalizeTo?: 'LF' | 'CRLF'): Promise<boolean> => {
     if (!activeTab) return false;
-    try {
-      await api.files.writeFile(activeTab.filePath, newContent);
-    } catch (err) {
-      api.ui.showError(`Failed to save: ${err}`);
-      return false;
-    }
+    if (!await writeContent(activeTab.filePath, newContent, normalizeTo)) return false;
     await recordSavedMtime(activeTab.filePath);
     updateSavedContent(keyOf(activeTab.filePath), newContent);
     fileState.setTabDirty(activeTab.id, false);
@@ -468,7 +488,7 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
       cached.content = newContent;
     }
     return true;
-  }, [api, recordSavedMtime, keyOf, activeTab?.id, activeTab?.filePath]);
+  }, [writeContent, recordSavedMtime, keyOf, activeTab?.id, activeTab?.filePath]);
 
   // ── Scroll state handler ──────────────────────────────────────────
 
@@ -491,38 +511,50 @@ export function FileViewer({ api: rawApi }: { api: PluginAPI }) {
 
   useEffect(() => {
     let active = true;
+    // Separate watch batches can overlap. Only the latest reload of a given
+    // open file may publish its content, mtime or saved baseline.
+    const reloads = new Map<string, symbol>();
     const disposable = api.files.watch('**/*', async (events) => {
       if (!active) return;
-      const changes = !isRemoteProjectId(api.context.projectId || '') ? events : events.some(event => event.path === api.context.projectPath)
-        ? fileState.getOrderedTabs().map(tab => ({ type: 'modified' as const, path: tab.filePath }))
-        : events.map(event => ({ ...event, path: api.context.projectPath && event.path.startsWith(`${api.context.projectPath}/`) ? event.path.slice(api.context.projectPath.length + 1) : event.path }));
-      for (const evt of changes) {
-        if (evt.type !== 'modified') continue;
-        const tab = fileState.getTabByPath(evt.path);
-        if (!tab) continue;
-
+      // A remote watch that lost events names the project itself: recheck every open file.
+      const changed = isRemoteProjectId(api.context.projectId || '') && events.some(event => event.path === api.context.projectPath)
+        ? fileState.getOrderedTabs()
+        // 'created' too: saving by rename replaces an open file.
+        : events.flatMap(event => event.type === 'deleted' ? [] : tabsForEvent(event.path, api.context.projectPath));
+      for (const tab of changed) {
+        if (!active) return;
+        const { filePath } = tab;
+        const key = keyOf(filePath);
+        const reload = Symbol();
+        reloads.set(key, reload);
+        const isCurrent = () => active && reloads.get(key) === reload;
         try {
-          const stat = await api.files.stat(evt.path);
-          if (!active) return;
-          const knownMtime = _savedMtimes.get(keyOf(evt.path));
+          const stat = await api.files.stat(filePath);
+          if (!isCurrent()) continue;
+          const knownMtime = _savedMtimes.get(key);
           // If mtime matches our last save, this is our own write — skip
           if (knownMtime !== undefined && stat.modifiedAt === knownMtime) continue;
 
-          // External change: reload content and update Monaco's saved baseline
-          const cached = _fileCache.get(keyOf(evt.path));
+          const cached = _fileCache.get(key);
           if (!cached || (cached.fileType !== 'text' && cached.fileType !== 'markdown' && cached.fileType !== 'html')) continue;
 
-          // Unsaved edits now sit on top of a file that changed on disk.
+          const newContent = await api.files.readFile(filePath);
+          if (!isCurrent() || _fileCache.get(key) !== cached) continue;
+          // Asked after the read, so edits typed during it count.
+          const unsaved = isModelDirty(key, { ignorePendingReload: !tab.isDirty });
           if (tab.isDirty) tel.event('clubhouse.editor.save_conflict');
-
-          const newContent = await api.files.readFile(evt.path);
-          if (!active) return;
-          cached.content = newContent;
-          _savedMtimes.set(keyOf(evt.path), stat.modifiedAt);
-          updateSavedContent(keyOf(evt.path), newContent);
-          // Monaco now shows dirty only when editor content differs from newContent
+          _savedMtimes.set(key, stat.modifiedAt);
+          updateSavedContent(key, newContent);
+          // Monaco now shows dirty only when editor content differs from newContent.
+          // Handing it the new content would replace unsaved edits and their undo history.
+          if (unsaved) continue;
+          const reloaded = { ...cached, content: newContent };
+          _fileCache.set(key, reloaded);
+          setLoadedFile(current => current?.identity === key ? reloaded : current);
         } catch {
           // File may have been deleted or be temporarily unreadable
+        } finally {
+          if (isCurrent()) reloads.delete(key);
         }
       }
     });

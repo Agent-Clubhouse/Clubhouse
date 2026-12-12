@@ -50,7 +50,7 @@ Each CLI reads its setup from its own files in the agent's folder.
 | Copilot CLI | `.github/copilot-instructions.md` | `.github/skills/` | `.github/mcp.json` |
 | Antigravity CLI | `AGENTS.md` | `.agents/skills/` | `.agents/mcp_config.json` |
 
-Every CLI gets the same MCP servers when it starts, in Chat or Terminal. Antigravity CLI is experimental and only shows when you turn it on in **Settings > Experimental**.
+Every CLI gets the same MCP servers when it starts, in Chat or Terminal. Antigravity CLI gets them too once you turn it on in **Settings > Agents & CLIs**.
 
 Clubhouse keeps a list of the skill folders it wrote, so a later start replaces only those. A skill folder that git tracks stays where it is, and the CLI loads it too. Preview lists those under **Also loaded from the repo**. Any other skill folder there is moved out to Clubhouse's app data, so the agent gets only the skills you chose. When the skills folder is a link, or git can't say what it tracks, Clubhouse leaves everything there, and Preview lists those folders under **Also loaded**.
 

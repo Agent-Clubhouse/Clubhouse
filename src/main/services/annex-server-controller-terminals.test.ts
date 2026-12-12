@@ -9,6 +9,14 @@ import Bonjour from 'bonjour-service';
 const { mockBroadcastToAllWindows } = vi.hoisted(() => ({ mockBroadcastToAllWindows: vi.fn() }));
 
 // Mocks that differ between the Annex sibling suites; the rest are in annex-server-mocks.
+// The server writes through `import * as fs`, which a spy on this file's default import never reaches:
+// these shared mocks are what both see. They call the real functions unless a test says otherwise.
+vi.mock('fs', async (original) => {
+  const actual = await original<typeof import('fs')>();
+  const writeFileSync = vi.fn(actual.writeFileSync);
+  const unlinkSync = vi.fn(actual.unlinkSync);
+  return { ...actual, writeFileSync, unlinkSync, default: { ...actual, writeFileSync, unlinkSync } };
+});
 vi.mock('./experimental-settings', () => {
   const getSettings = vi.fn((): Record<string, boolean> => ({}));
   const savedSettingsUnreadable = vi.fn(() => false);
@@ -147,6 +155,8 @@ import { appLog } from './log-service';
 import { registerChatRuntime, clearChatRuntimes } from './agent-runtime';
 import { getSettings as getExperimentalSettings, savedSettingsUnreadable } from './experimental-settings';
 import { freshSavedPairing } from './annex-pairing-incarnation';
+import { AgentWorkClosedError } from './launch-gate';
+import tlsLib from 'tls';
 
 const { suiteCredentials, request, startAndPair } = createAnnexServerTestHarness({
   annexServer,
@@ -616,7 +626,7 @@ describe('annex-server', () => {
         const b = await connect();
         await spawn(a, { sessionId: 's1', projectId: 'p' });
         vi.mocked(ptyManagerModule.write).mockClear();
-        const writeFile = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+        const writeFile = vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
         try {
           b.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
           expect(ptyManagerModule.write).not.toHaveBeenCalled();
@@ -766,6 +776,183 @@ describe('annex-server', () => {
       expect(ptyManagerModule.resize).toHaveBeenCalledWith('s1', 80, 24);
     });
 
+    describe('remote terminal size limits (#4409)', () => {
+      async function ownShell() {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(ptyManagerModule.resize).mockClear();
+        return ws;
+      }
+      const resize = (ws: Awaited<ReturnType<typeof connect>>, cols: unknown, rows: unknown) =>
+        ws.emit('message', JSON.stringify({ type: 'pty:resize', payload: { agentId: 's1', cols, rows } }));
+
+      it.each([
+        ['the smallest size', 1, 1],
+        ['the column limit', 1000, 1],
+        ['the row limit', 1, 500],
+        ['the column limit at the cell limit', 1000, 250],
+        ['the row limit at the cell limit', 500, 500],
+      ])('accepts %s (%i × %i)', async (_label, cols, rows) => {
+        const ws = await ownShell();
+        resize(ws, cols, rows);
+        expect(ptyManagerModule.resize).toHaveBeenCalledWith('s1', cols, rows);
+        expect(sent(ws)).toEqual([]);
+      });
+
+      it.each([
+        ['zero columns', 0, 24],
+        ['zero rows', 80, 0],
+        ['negative columns', -1, 24],
+        ['one column past the limit', 1001, 1],
+        ['one row past the limit', 1, 501],
+        ['one row past the cell limit', 1000, 251],
+        ['one column past the cell limit', 501, 500],
+        ['fractional columns', 80.5, 24],
+        ['fractional rows', 80, 24.5],
+      ])('refuses %s with invalid_size and keeps the current size', async (_label, cols, rows) => {
+        const ws = await ownShell();
+        resize(ws, 120, 40);
+        resize(ws, cols, rows);
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'invalid_size', op: 'pty:resize', agentId: 's1' } }]);
+        expect(vi.mocked(ptyManagerModule.resize).mock.calls).toEqual([['s1', 120, 40]]);
+      });
+
+      it('ignores NaN and infinite sizes, which JSON carries as null, as before', async () => {
+        const ws = await ownShell();
+        resize(ws, Number.NaN, 24);
+        resize(ws, Infinity, 24);
+        expect(ptyManagerModule.resize).not.toHaveBeenCalled();
+        expect(sent(ws)).toEqual([]);
+      });
+    });
+
+    describe('a frame whose handler throws (#4409)', () => {
+      it('answers host_restarting while a restart is preparing, and logs only the type and code', async () => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(appLog).mockClear();
+        vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new AgentWorkClosedError(); });
+        expect(() => ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'secret-input\r' } }))).not.toThrow();
+        // code marks it as a refused input, so a client keeps the terminal open.
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'host_restarting', op: 'pty:input', code: 'pty:input_refused', agentId: 's1' } }]);
+        const logged = vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'WebSocket frame failed');
+        expect(logged).toEqual([['core:annex', 'warn', 'WebSocket frame failed', { meta: { type: 'pty:input', code: 'host_restarting' } }]]);
+      });
+
+      it('answers internal_error for any other failure, without its text', async () => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(appLog).mockClear();
+        vi.mocked(ptyManagerModule.resize).mockImplementationOnce(() => { throw new Error('resize failed at /private/path'); });
+        expect(() => ws.emit('message', JSON.stringify({ type: 'pty:resize', payload: { agentId: 's1', cols: 80, rows: 24 } }))).not.toThrow();
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'internal_error', op: 'pty:resize', agentId: 's1' } }]);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('/private/path');
+        // The socket keeps working.
+        ws.emit('message', JSON.stringify({ type: 'pty:resize', payload: { agentId: 's1', cols: 100, rows: 30 } }));
+        expect(ptyManagerModule.resize).toHaveBeenLastCalledWith('s1', 100, 30);
+      });
+
+      it('marks a failed pty:input as a refused input, and the shell keeps taking input', async () => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new Error('write failed'); });
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'a' } }));
+        expect(sent(ws)).toEqual([{ type: 'error', payload: { message: 'internal_error', op: 'pty:input', code: 'pty:input_refused', agentId: 's1' } }]);
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data: 'b' } }));
+        expect(ptyManagerModule.write).toHaveBeenLastCalledWith('s1', 'b');
+      });
+    });
+
+    describe('an image paste that fails (#5602)', () => {
+      const failures = [
+        ['the image cannot be saved', () => { vi.mocked(fs.writeFileSync).mockImplementationOnce(() => { throw new Error('ENOSPC: /private/path'); }); }, 'internal_error'],
+        ['the terminal write fails', () => { vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new Error('write failed at /private/path'); }); }, 'internal_error'],
+        ['a restart is preparing', () => { vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new AgentWorkClosedError(); }); }, 'host_restarting'],
+      ] as const;
+
+      it.each(failures)('is answered with a fixed code when %s', async (_label, fail, code) => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        const writeFile = vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
+        try {
+          fail();
+          ws.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
+          // Exactly these fields: no error text, no path and nothing of the image.
+          expect(sent(ws)).toEqual([{ type: 'error', payload: { message: code, code, op: 'clipboard:image', agentId: 's1' } }]);
+        } finally { writeFile.mockRestore(); }
+      });
+
+      it('still removes the saved image later when the terminal write fails', async () => {
+        await startAndPair();
+        const ws = await connect();
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        const writeFile = vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
+        const unlink = vi.mocked(fs.unlinkSync).mockImplementation(() => undefined);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          vi.mocked(ptyManagerModule.write).mockImplementationOnce(() => { throw new Error('write failed'); });
+          ws.emit('message', JSON.stringify({ type: 'clipboard:image', payload: { agentId: 's1', base64: 'iVBORw0KGgo=', mimeType: 'image/png' } }));
+          const saved = writeFile.mock.calls[0][0];
+          // Kept for the same 30 minutes as a pasted one.
+          vi.advanceTimersByTime(30 * 60 * 1000 - 1);
+          expect(unlink).not.toHaveBeenCalledWith(saved);
+          vi.advanceTimersByTime(1);
+          expect(unlink).toHaveBeenCalledWith(saved);
+        } finally { vi.useRealTimers(); unlink.mockRestore(); writeFile.mockRestore(); }
+      });
+    });
+
+    describe('the /ws socket error listener (#4409)', () => {
+      /** Sends an upgrade to /ws and returns the socket the server accepted (the `ws` stub writes no 101). */
+      async function upgrade(port: number, query: string, onAccept?: (ws: import('events').EventEmitter & { close: (...args: unknown[]) => void }) => void) {
+        const wss = annexServer._testing.wss!;
+        const original = wss.handleUpgrade.bind(wss);
+        let accepted: any;
+        const thrown: unknown[] = [];
+        vi.spyOn(wss, 'handleUpgrade').mockImplementation((req: any, socket: any, head: any, cb: any) => original(req, socket, head, (ws: any) => {
+          accepted = ws;
+          onAccept?.(ws);
+          try { cb(ws); } catch (err) { thrown.push(err); }
+        }));
+        await new Promise<void>((resolve, reject) => {
+          const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+            socket.write([`GET /ws${query} HTTP/1.1`, 'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
+              'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', ''].join('\r\n'));
+          });
+          socket.on('error', reject);
+          vi.waitFor(() => expect(accepted).toBeDefined()).then(() => { socket.destroy(); resolve(); }, reject);
+        });
+        return { ws: accepted, thrown };
+      }
+
+      it('an unsupported snapshot offer whose close errors: no uncaught exception, one bounded log', async () => {
+        const { port } = await startAndPair();
+        vi.mocked(appLog).mockClear();
+        const { ws, thrown } = await upgrade(port, '?snapshotMin=99&snapshotMax=99', (socket) => {
+          socket.close = () => { socket.emit('error', Object.assign(new Error('write EPIPE /private/path'), { code: 'EPIPE' })); };
+        });
+        expect(thrown).toEqual([]);
+        expect(ws.listenerCount('error')).toBe(1);
+        const logged = vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'Annex WebSocket error');
+        expect(logged).toEqual([['core:annex', 'debug', 'Annex WebSocket error', { meta: { code: expect.any(String) } }]]);
+        expect(JSON.stringify(logged)).not.toContain('/private/path');
+      }, 10_000); // pairs and upgrades over a real loopback TLS socket
+
+      it('an accepted socket has exactly one error listener', async () => {
+        const { port } = await startAndPair();
+        const { ws, thrown } = await upgrade(port, '');
+        await vi.waitFor(() => expect(ws.listenerCount('message')).toBe(1));
+        expect(thrown).toEqual([]);
+        expect(ws.listenerCount('error')).toBe(1);
+        expect(() => ws.emit('error', new Error('Max payload size exceeded'))).not.toThrow();
+      }, 10_000); // pairs and upgrades over a real loopback TLS socket
+    });
+
     it('writes binary input unconverted, under the same rules as text input (#4669)', async () => {
       await startAndPair();
       const a = await connect();
@@ -793,6 +980,92 @@ describe('annex-server', () => {
       send(a, { agentId: 's1', data: 'text', binary: report });
       expect(vi.mocked(ptyManagerModule.write).mock.calls).toEqual([['s1', 'text']]);
       expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
+    });
+
+    describe('paced input (#3681)', () => {
+      const KIB = 1024;
+      /** A paste as senders send it: frames of at most 64 KiB, each one distinct. */
+      const pasteFrames = (bytes: number) => Array.from({ length: Math.ceil(bytes / (64 * KIB)) }, (_, n) => {
+        const mark = `<${n}>`;
+        return mark + 'p'.repeat(64 * KIB - mark.length);
+      });
+      async function pacedSocket() {
+        await startAndPair();
+        const ws = Object.assign(await connect(), { pause: vi.fn(), resume: vi.fn(), close: vi.fn() });
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(ptyManagerModule.write).mockClear();
+        // Only timers: the harness's own waits and sockets keep running on real time.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        return ws;
+      }
+      const input = (ws: { emit: (e: string, d: string) => void }, data: string) => ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data } }));
+      const typed = () => vi.mocked(ptyManagerModule.write).mock.calls.map((c) => c[1]).join('');
+      afterEach(() => { vi.useRealTimers(); });
+
+      it('delivers a 4 MiB paste intact and in order, pausing and resuming the socket, with typing after it kept in order', async () => {
+        const ws = await pacedSocket();
+        const frames = pasteFrames(4 * 1024 * KIB);
+        for (const data of frames) input(ws, data);
+        input(ws, 'echo done\r');
+        expect(ws.pause).toHaveBeenCalledTimes(1);
+        expect(ws.close).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(ws.resume).toHaveBeenCalledTimes(1);
+        expect(typed()).toBe(frames.join('') + 'echo done\r');
+        expect(sent(ws)).toEqual([]);
+      });
+
+      it('does not write a queued frame once control is lost between queueing and writing, then or later', async () => {
+        const ws = await pacedSocket();
+        for (const data of pasteFrames(2 * 1024 * KIB)) input(ws, data);
+        const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
+        expect(before).toBe(16);
+        // The pairing ends while frames wait; the socket hasn't closed yet.
+        vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        try {
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+          expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
+          expect(ws.close).toHaveBeenCalledTimes(1);
+          expect(ws.close).toHaveBeenCalledWith(4401, 'peer_not_paired');
+          // Still open as far as the server knows, it never writes them later either.
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+        } finally {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as any);
+        }
+      });
+
+      it('drops input queued for a terminal that restarted while it waited: none of it reaches the new session', async () => {
+        const ws = await pacedSocket();
+        vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('pty:1:100');
+        try {
+          for (const data of pasteFrames(2 * 1024 * KIB)) input(ws, data);
+          const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
+          expect(before).toBe(16);
+          // The agent restarts within the queue window: same id, a new process.
+          vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('pty:2:200');
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+          expect(ws.close).not.toHaveBeenCalled();
+          // What is typed to the new session after the restart goes to it.
+          input(ws, 'ls\r');
+          expect(vi.mocked(ptyManagerModule.write).mock.calls.at(-1)).toEqual(['s1', 'ls\r']);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before + 1);
+        } finally {
+          vi.mocked(ptyManagerModule.processIdentity).mockReset();
+        }
+      });
+
+      it('clears its timer when the socket closes, so nothing is written after', async () => {
+        const ws = await pacedSocket();
+        for (const data of pasteFrames(2 * 1024 * KIB)) input(ws, data);
+        const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
+        ws.readyState = 3;
+        ws.emit('close', 1006, Buffer.from(''));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+      });
     });
 
     it('closes a shell on pty:close and only for its owner', async () => {
@@ -1026,6 +1299,37 @@ describe('annex-server', () => {
         expect(sent(after)).toEqual([{ type: 'pty:data', payload: { agentId: 'login', data: '\r\nLogged in.', outputSeq: shells.procs.get('login')!.seq } }]);
         expect(bystander.send).not.toHaveBeenCalled();
         expect(annexServer._testing.shellOwners.get('login')).toBe(after);
+      });
+
+      async function reattachAtSize(cols: number, rows: number) {
+        fakeShells();
+        await startAndPair();
+        const before = await connectAs(PHONE);
+        await spawn(before, { sessionId: 'sized', projectId: 'p' });
+        drop(before);
+        vi.mocked(ptyManagerModule.resize).mockClear();
+        const after = await connectAs(PHONE);
+        return reattach(after, { sessionId: 'sized', cols, rows });
+      }
+
+      it.each([
+        ['the column limit at the cell limit', 1000, 250],
+        ['the row limit at the cell limit', 500, 500],
+      ])('resizes on reattach to %s (%i × %i)', async (_label, cols, rows) => {
+        expect(await reattachAtSize(cols, rows)).toMatchObject({ type: 'pty:reattach-shell:ack' });
+        expect(vi.mocked(ptyManagerModule.resize).mock.calls).toEqual([['sized', cols, rows]]);
+      });
+
+      it.each([
+        ['one column past the limit', 1001, 1],
+        ['one row past the limit', 1, 501],
+        ['one row past the cell limit', 1000, 251],
+        ['one column past the cell limit', 501, 500],
+        ['the largest size once taken', 10_000, 10_000],
+      ])('reattaches but ignores %s, keeping the shell\'s size (#5601)', async (_label, cols, rows) => {
+        // The ack reports the size the shell has, from its snapshot.
+        expect(await reattachAtSize(cols, rows)).toMatchObject({ type: 'pty:reattach-shell:ack', payload: { sessionId: 'sized', cols: 120, rows: 30 } });
+        expect(ptyManagerModule.resize).not.toHaveBeenCalled();
       });
 
       it('answers every non-owner with one indistinguishable session_not_found', async () => {

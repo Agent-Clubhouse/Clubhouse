@@ -13,7 +13,7 @@ import { create } from 'zustand';
 import type { Agent } from '../../../../shared/types';
 import type { RemoteVoicePeer } from '../../../../shared/voice-remote';
 import type { VoiceDisclosureStore } from '../voice/VoiceDisclosure';
-import { setOtherVoiceCallActiveCheck, useVoiceCallStore, type CallScreen } from '../voice/voiceCallStore';
+import { localCallOn, setOtherVoiceCallActiveCheck, useVoiceCallStore, type CallScreen } from '../voice/voiceCallStore';
 import { RemoteVoiceCall, type RemoteVoiceCallDeps, type RemoteVoiceCallState, type RemoteVoicePhase } from './remote-voice-call';
 
 export const IDLE_REMOTE_CALL: RemoteVoiceCallState = {
@@ -110,7 +110,7 @@ function disposeActive(): void {
 function startActive(target: RemoteCallTarget, depsOverride?: () => RemoteVoiceCallDeps): void {
   const h = hostOwner;
   if (!h) return;
-  if (useVoiceCallStore.getState().call.phase !== 'idle') return;
+  if (localCallOn(useVoiceCallStore.getState())) return;
   if (useRemoteVoiceCallStore.getState().call.phase !== 'idle') return;
 
   disposeActive();
@@ -210,7 +210,7 @@ export const remoteVoiceCall = {
     const h = hostOwner;
     if (!h) return;
     // Enforce one live call at a time across local and remote calls.
-    if (useVoiceCallStore.getState().call.phase !== 'idle') return;
+    if (localCallOn(useVoiceCallStore.getState())) return;
     if (useRemoteVoiceCallStore.getState().call.phase !== 'idle') return;
 
     const target: RemoteCallTarget = {

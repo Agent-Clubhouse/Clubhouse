@@ -148,3 +148,36 @@ it('settles and prunes attempted outgoing offers when their receiving peer is pe
   f.sender.restart(); await f.sender.coordinator.flush();
   expect(f.sender.store.list()).toEqual([]); expect(f.posts).toHaveLength(1);
 });
+
+describe('finished cross-computer records on both computers (#4430)', () => {
+  type Fixture = ReturnType<typeof fixture>;
+  const days = (f: Fixture, count: number) => { for (let index = 0; index < count; index++) f.advance(); };
+
+  it('acknowledges a final state pushed to the sender, which then prunes it on the normal rule', async () => {
+    const f = fixture(); const record = await f.sender.coordinator.offer(input, a);
+    const declined = await f.receiver.coordinator.respond(record.id, b, false);
+    expect(f.sender.store.get(record.id)).toEqual(declined);
+    expect(f.sender.acknowledgements.get(record.id)).toBe(declined.version);
+    days(f, 7); await f.sender.coordinator.flush();
+    expect(f.sender.store.list()).toEqual([]);
+  });
+
+  it('sheds a sender record that was never acknowledged after 30 days', async () => {
+    const f = fixture(); const record = await f.sender.coordinator.offer(input, a);
+    await f.receiver.coordinator.respond(record.id, b, false);
+    f.sender.acknowledgements.clear(); // As saved before the sender recorded pushed states.
+    days(f, 29); await f.sender.coordinator.flush();
+    expect(f.sender.store.get(record.id)?.state).toBe('declined');
+    days(f, 1); await f.sender.coordinator.flush();
+    expect(f.sender.store.list()).toEqual([]);
+  });
+
+  it('keeps an undelivered result on the receiver for 90 days, then sheds it', async () => {
+    const f = fixture(); const record = await f.sender.coordinator.offer(input, a); f.offline();
+    await f.receiver.coordinator.respond(record.id, b, false);
+    days(f, 89); await f.receiver.coordinator.flush();
+    expect(f.receiver.store.get(record.id)?.state).toBe('declined');
+    days(f, 1); await f.receiver.coordinator.flush();
+    expect(f.receiver.store.list()).toEqual([]);
+  });
+});

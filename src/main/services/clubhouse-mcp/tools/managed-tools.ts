@@ -290,6 +290,9 @@ type PinnedWriteTarget = { project: Project; config: DurableAgentConfig };
 
 /** Check the resulting consumer, rather than the template's potentially lower Access. */
 function checkConsumerExecutionPolicy(callerId: string, agent: DurableAgentConfig, settings: ManagedTemplateSettings, projectPath: string): void {
+  // The level this write itself sets, which a retry can do when the edit leaves Access alone (D126).
+  const above = accessCeilingRefusal(callerId, settings.access, `push settings for ${agent.name}`);
+  if (above) throw new ArgError(above);
   if (settings.sandbox === undefined && settings.approvalPolicy === undefined) return;
   validateStoredExecutionPolicy(agent);
   const after = { ...agent, ...(settings.access && { access: settings.access }) };
@@ -836,7 +839,13 @@ export function registerManagedTools(): void {
         const refused = accessCeilingRefusal(callerId, accessWithExecutionPolicy(sentLevel ?? getDefaultAccess(), next.settings), 'push sandbox and approval settings');
         if (refused) throw new ArgError(refused);
       }
-      const preview = await svc().previewTemplatePush(id, next);
+      // As the Dispatcher, so it only offers again what its own pushes could not apply.
+      const preview = await asDispatcher(callerId, () => svc().previewTemplatePush(id, next));
+      // A retry can set an Access level the edit itself leaves alone: the same ceiling (D126).
+      if (sentLevel === before && preview.changes.some((change) => change.kind === 'setting' && change.key === 'access')) {
+        const refused = accessCeilingRefusal(callerId, sentLevel ?? getDefaultAccess(), 'push a template that sets agents');
+        if (refused) throw new ArgError(refused);
+      }
       const chosen = [...new Set(idList(args, 'agents'))].sort();
       const unknown = chosen.filter((a) => !preview.targets.some((t) => t.agentId === a));
       if (unknown.length > 0) throw new ArgError(`Not made from this template: ${unknown.join(', ')}. Pick agent ids from the preview's agents.`);
@@ -862,11 +871,14 @@ export function registerManagedTools(): void {
       const resolved = await resolveConsumers(selected);
       const failed: Array<{ agentId: string; message: string }> = [];
       const allowed: typeof selected = [];
+      const deferred: Array<{ projectPath: string; agentId: string }> = [];
+      const changesFor = await asDispatcher(callerId, () => svc().pushChangesFor(id, next));
       for (let i = 0; i < selected.length; i++) {
         const target = await resolvedAgentGrantTarget(callerId, resolved[i].config, resolved[i].project.path);
         // ANY configure authorizes parts only. A bulk preview cannot authorize settings controls.
-        if (selected[i].applicable > 0 && preview.changes.some((change) => change.kind === 'setting') && !target.relations?.includes('connected')) {
+        if (selected[i].applicable > 0 && changesFor(resolved[i].config, resolved[i].project.path).changes.some((change) => change.kind === 'setting') && !target.relations?.includes('connected')) {
           failed.push({ agentId: selected[i].agentId, message: 'Template settings, including model and provider, require an existing connection. This consumer was skipped.' });
+          deferred.push({ projectPath: selected[i].projectPath, agentId: selected[i].agentId });
         } else allowed.push(selected[i]);
       }
       const writing = allowed.filter((target) => target.applicable > 0);
@@ -878,6 +890,7 @@ export function registerManagedTools(): void {
       const targets = allowed.map((target) => ({ projectPath: target.projectPath, agentId: target.agentId }));
       const results = await asDispatcher(callerId, () => svc().pushTemplate(id, next, targets, {
         precondition: (target, settings) => authorization.guard(target.projectPath, target.agentId, settings),
+        deferred,
         checkTemplateWrite: authorization.checkTemplateWrite,
         checkSettingsAccess: (target, agent, settings) => {
           checkConsumerExecutionPolicy(callerId, agent, settings, target.projectPath);
@@ -885,19 +898,23 @@ export function registerManagedTools(): void {
         },
       }));
       let applied = 0;
+      const settled: Array<{ projectPath: string; agentId: string }> = [];
       for (const r of results) {
         if (r.failed) { failed.push({ agentId: r.agentId, message: r.failed }); continue; }
         if (!r.changed) continue;
         try {
           await asDispatcher(callerId, () => applyManagedSettings(r.projectPath, r.agentId, r.settings, undefined, authorization.guard(r.projectPath, r.agentId, r.settings)));
           applied++;
+          if (Object.keys(r.settings).length > 0) settled.push({ projectPath: r.projectPath, agentId: r.agentId });
         } catch (err) {
           // telemetry-exempt: reported to the Dispatcher per agent in the result
           failed.push({ agentId: r.agentId, message: err instanceof Error ? err.message : String(err) });
         }
       }
+      await asDispatcher(callerId, () => svc().settleTemplatePush(id, settled));
       const skipped = results.filter((r) => !r.failed && !r.changed).map((r) => r.agentId);
-      return json({ status: 'pushed', applied, ...(skipped.length > 0 && { skipped }), failed });
+      return json({ status: 'pushed', applied, ...(skipped.length > 0 && { skipped }), failed,
+        ...(failed.length > 0 && { note: 'What a failed agent missed is kept. To retry, call push_agent_template again with this template and those agents.' }) });
     });
 
   tool('delete_agent_template', { actions: ['template.write'], target: 'library' },

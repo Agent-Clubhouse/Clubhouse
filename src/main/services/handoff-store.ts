@@ -1,7 +1,7 @@
 import { readHandoffMetadata } from './handoff-metadata-read';
 import { assertHandoffControlAuthority, handoffControlPrecondition } from './handoff-control-authority';
 import { isDeepStrictEqual } from 'util';
-import { HANDOFF_LIMITS, parseHandoff, type Handoff } from '../../shared/handoffs';
+import { HANDOFF_LIMITS, isTerminalHandoff, parseHandoff, type Handoff } from '../../shared/handoffs';
 import { scanHandoffSecrets } from '../../shared/handoff-secrets';
 import { createSettingsStore, type SettingsStore } from './settings-store';
 import { bindCreatedRecords, remotePeers } from './pairing-bindings';
@@ -14,6 +14,7 @@ interface HandoffFile {
 export interface HandoffStorage {
   get(id: string): Handoff | undefined;
   list(): Handoff[];
+  terminalAt?(record: Handoff): number | undefined;
   prune?(ids: ReadonlySet<string>): Promise<void>;
   transact(id: string, change: (current: Handoff | undefined) => Promise<Handoff> | Handoff): Promise<Handoff>;
 }
@@ -64,6 +65,10 @@ export const handoffPeers = (record: Pick<Handoff, 'from' | 'to'>) => remotePeer
 
 export class HandoffStore implements HandoffStorage {
   private readonly disk: SettingsStore<HandoffFile>;
+  // Both history and command files reject extra fields in older builds.
+  private readonly receipts = createSettingsStore<Record<string, number>>(
+    'handoff-receipts.json', {}, undefined, { atomic: true, mode: 0o600, rollBackFailedSaves: true },
+  );
   private committed: HandoffFile | undefined;
   private loadFailed = false;
   private lock: Promise<unknown> = Promise.resolve();
@@ -107,6 +112,15 @@ export class HandoffStore implements HandoffStorage {
     return structuredClone(this.snapshot().records);
   }
 
+  private receiptKey(record: Handoff): string {
+    return `${record.id}:${record.history[record.history.length - 1].operationId}`;
+  }
+
+  terminalAt(record: Handoff): number | undefined {
+    const at = this.receipts.get()[this.receiptKey(record)];
+    return Number.isSafeInteger(at) && at > 0 && at <= Date.now() ? at : undefined;
+  }
+
   prune(ids: ReadonlySet<string>): Promise<void> {
     const precondition = handoffControlPrecondition();
     const work = async () => {
@@ -135,6 +149,23 @@ export class HandoffStore implements HandoffStorage {
         schemaVersion: 1, records: [...file.records.filter((item) => item.id !== id), next],
       };
       assertHandoffControlAuthority();
+      if (next.from.machine !== next.to.machine && isTerminalHandoff(next.state) && (!current || !isTerminalHandoff(current.state))) {
+        // Write first so a crash after the history commit keeps its local time. A failed
+        // history write leaves no matching terminal operation. Rebuild from the
+        // retained records to drop orphaned and pruned entries on the next save.
+        const times: Record<string, number> = {};
+        for (const record of file.records) {
+          if (!isTerminalHandoff(record.state)) continue;
+          const at = this.terminalAt(record);
+          if (at !== undefined) times[this.receiptKey(record)] = at;
+        }
+        times[this.receiptKey(next)] = Date.now();
+        try { await this.receipts.save(times, precondition); }
+        catch {
+          // telemetry-exempt: optional retention metadata falls back to history.
+          precondition?.check();
+        }
+      }
       await this.disk.save(updated, precondition);
       this.committed = updated;
       return structuredClone(next);

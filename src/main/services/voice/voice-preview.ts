@@ -145,7 +145,7 @@ async function callIsActive(): Promise<boolean> {
  * answer; main ends it within VOICE_SAMPLE_MAX_MS.
  */
 export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => void): Promise<{ sampleId: string; answerSdp: string; maxMs: number }> {
-  if (!(deps.enabled ?? isVoiceEnabled)()) throw new VoiceSampleError('off', 'Voice is turned off in Experimental settings.');
+  if (!(deps.enabled ?? isVoiceEnabled)()) throw new VoiceSampleError('off', 'Voice is turned off in Dispatcher settings.');
   const chosenBackend = (deps.backend ?? selectedVoiceBackend)();
   const disclosureOk = deps.disclosureAccepted
     ? deps.disclosureAccepted()

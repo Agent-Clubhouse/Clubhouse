@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { execFile } from 'child_process';
 import { resolveProcessLaunch } from '../util/process-launch';
 import { parseAgyUsage, probeAgyQuota } from './quota-probes';
-import { autoPolicySkip, classifyQuota } from '../../shared/helper-routing';
+import { antigravityAutoQuota, autoPolicySkip, classifyQuota } from '../../shared/helper-routing';
 vi.mock('child_process', async (original) => ({ ...await original<typeof import('child_process')>(), execFile: vi.fn() }));
 vi.mock('../util/process-launch', () => ({ resolveProcessLaunch: vi.fn((binary: string, args: string[]) => ({ binary, args })) }));
 vi.mock('../util/shell', () => ({ buildCliSpawnEnv: () => ({}) }));
@@ -67,4 +67,28 @@ it('returns unknown evidence without spawning when the binary cannot be resolved
   if (reading.kind === 'windows') expect(classifyQuota(reading.windows, Date.now()).state).toBe('unknown');
   expect(execFile).not.toHaveBeenCalled();
   expect(resolveProcessLaunch).toHaveBeenCalledWith('agy', ['usage', '--json'], {});
+});
+
+// The CLI can omit reset_time on whole groups while still reporting usage.
+it('keeps all usage buckets when another group has no reset times (#5541)', () => {
+  const now = Date.parse('2027-11-30T18:00:00.000Z');
+  const raw = fixture([['weekly', '5h'], ['weekly', '5h']]);
+  for (const b of raw.command.data.groups[1].buckets) Reflect.deleteProperty(b, 'reset_time');
+  const reading = parseAgyUsage(raw, now);
+  expect(reading.kind).toBe('windows');
+  if (reading.kind !== 'windows') return;
+  expect(reading.windows).toHaveLength(4);
+  expect(reading.windows[2]).not.toHaveProperty('resetsAt');
+  const view = classifyQuota(reading.windows, now);
+  expect(view).toMatchObject({ state: 'known', asOf: new Date(now).toISOString() });
+  expect(view.buckets?.[2]).toMatchObject({ usedPercent: 4, resetsAt: null });
+  expect(antigravityAutoQuota('antigravity-cli', { ...view, source: 'cli_query' }, now, { group: 'Models 1' }))
+    .toMatchObject({ state: 'known', weekly: { usedPercent: 4, resetsAt: null }, fiveHour: null });
+});
+
+it.each([null, 'invalid', 123])('rejects a supplied malformed reset time: %s', (resetTime) => {
+  const raw = { command: { data: { groups: [{ name: 'Models', buckets: [
+    { name: 'Weekly limit', window: 'weekly', remaining_fraction: 0.5, reset_time: resetTime },
+  ] }] } } };
+  expect(() => parseAgyUsage(raw, Date.now())).toThrow('shape unavailable');
 });

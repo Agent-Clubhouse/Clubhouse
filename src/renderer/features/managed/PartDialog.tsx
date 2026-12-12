@@ -128,6 +128,11 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
   const folderInput = useRef<HTMLInputElement>(null);
   // The library copy a Save as copy already made, so a retry after its update was rejected finishes that copy instead of forking another.
   const madeCopy = useRef<{ source: string; copy: ManagedPartSummary } | null>(null);
+  // The part whose read has loaded (#5427): until it is the part being edited, no fields and no Save.
+  const [loadedId, setLoadedId] = useState<string | null>(null);
+  // Why that read failed, shown with Retry and Close; and a Retry's count, which reads it again.
+  const [readError, setReadError] = useState<string | null>(null);
+  const [readTry, setReadTry] = useState(0);
   // What the dialog shows now, so an answer for an earlier part or a closed dialog is dropped.
   const live = useRef({ open, editId });
   live.current = { open, editId };
@@ -145,18 +150,21 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
       setInitialDraft(draftSnapshot('', '', blankContent(kind), '', ''));
       return;
     }
+    setLoadedId(null);
+    setReadError(null);
     let cancelled = false;
     void unwrap(managed().getPart(editId)).then((p) => {
       if (cancelled) return;
+      setLoadedId(editId);
       setName(p.name); setDescription(p.description); setContent(p.content); setOpened({ revision: p.revision, name: p.name, description: p.description }); setUsedBy(p.usedBy); setTemplates(p.templates);
       const args = p.content.kind === 'mcp' ? (p.content.args ?? []).join('\n') : '';
       const env = p.content.kind === 'mcp' ? (p.content.envVars ?? []).join(', ') : '';
       setArgsText(args);
       setEnvText(env);
       setInitialDraft(draftSnapshot(p.name, p.description, p.content, args, env));
-    }).catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setError(errorText(err)); });
+    }).catch((err) => { /* telemetry-exempt: shown to the person */ if (!cancelled) setReadError(errorText(err)); });
     return () => { cancelled = true; };
-  }, [open, editId, kind]);
+  }, [open, editId, kind, readTry]);
 
   const addFiles = async (items: Array<{ file: File; path: string }>) => {
     if (content.kind !== 'skill') return;
@@ -310,6 +318,8 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
   };
 
   const title = `${editId ? 'Edit' : 'New'} ${partKindLabel(kind).toLowerCase()}`.replace(/^./, (c) => c.toUpperCase());
+  // Editing: the form is the part's only once its read has loaded. A new part has nothing to read.
+  const ready = !editId || loadedId === editId;
   const valid = name.trim() && (content.kind !== 'skill' || content.skillName.trim()) && (content.kind !== 'mcp' || (content.serverKey.trim() && (content.transport === 'stdio' ? content.command?.trim() : content.url?.trim())));
 
   return (
@@ -318,11 +328,16 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
         open={open && !impact && !stale}
         onClose={onClose}
         busy={busy}
-        dirty={draftSnapshot(name, description, content, argsText, envText) !== initialDraft || (!!renaming && renaming.to !== renaming.from)}
+        dirty={ready && (draftSnapshot(name, description, content, argsText, envText) !== initialDraft || (!!renaming && renaming.to !== renaming.from))}
         title={title}
         width={kind === 'block' ? 'w-[1000px] max-w-[calc(100vw-32px)]' : 'w-[640px] max-w-[calc(100vw-32px)]'}
         testId="managed-part-dialog"
-        footer={(dismiss) => (
+        footer={(dismiss) => (!ready ? (
+          <div className="flex justify-end gap-2">
+            {readError && <Button onClick={() => setReadTry((n) => n + 1)}>Retry</Button>}
+            <Button onClick={dismiss}>Close</Button>
+          </div>
+        ) : (
           <div className="@container w-full">
             <div className="flex flex-col gap-2 @min-[480px]:flex-row @min-[480px]:items-center">
               <span className="text-xs text-ctp-overlay1 @min-[480px]:mr-auto">
@@ -336,8 +351,13 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
               </div>
             </div>
           </div>
-        )}
+        ))}
       >
+        {!ready ? (
+          readError
+            ? <p role="alert" className="text-[13px] text-ctp-error">This part could not be read. {readError}</p>
+            : <p className="text-[13px] text-ctp-subtext0">Loading the part…</p>
+        ) : (
         <div className="flex flex-col gap-3 text-[13px]" onDragOver={(e) => { if (content.kind === 'skill') e.preventDefault(); }} onDrop={(e) => void onDrop(e)}>
           {content.kind === 'skill' && !editId && (
             <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg border border-dashed border-surface-2 text-xs text-ctp-subtext0" title="Drop a skill folder here, or use Add files. Files are copied in, never linked.">
@@ -432,6 +452,7 @@ export function PartDialog({ open, kind, editId, agentName, wildcardValues, onCl
 
           {error && <p role="alert" className="text-xs text-ctp-error">{error}</p>}
         </div>
+        )}
       </Modal>
       {impact && (
         <ImpactDialog open partName={name} consumers={usedBy} templates={templates} busy={busy} error={error} onCancel={() => setImpact(false)} onSave={(restart) => void commit(restart)} />

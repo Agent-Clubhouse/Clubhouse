@@ -74,6 +74,7 @@ export interface Machine {
   host?: typeof import('../group-project-host');
   registry?: typeof import('../group-project-registry');
   membership?: typeof import('../group-project-membership');
+  bulletin?: typeof import('../group-project-bulletin');
   persisted?: typeof import('../persisted-bindings');
   bindings?: typeof import('../clubhouse-mcp/binding-manager');
   tools?: typeof import('../clubhouse-mcp/tool-registry');
@@ -169,6 +170,7 @@ export function registerCopyToolsSimHooks(): void {
       m.host = await import('../group-project-host');
       m.registry = await import('../group-project-registry');
       m.membership = await import('../group-project-membership');
+      m.bulletin = await import('../group-project-bulletin');
       m.persisted = await import('../persisted-bindings');
       m.bindings = await import('../clubhouse-mcp/binding-manager');
       m.host.groupProjectHost.setNetworkLink(linkFor(m));
@@ -186,8 +188,9 @@ export function registerCopyToolsSimHooks(): void {
 
   afterEach(async () => {
     for (const stop of stops.splice(0)) stop();
+    // Every computer is quiet before any home goes: one's late write can reach another's.
+    for (const m of machines) await settle(m);
     for (const m of machines) {
-      await as(m, async () => { await m.host!.groupProjectHost.flushRegistry(); await m.host!.groupProjectHost.flushBoards(); });
       m.host!.groupProjectHost._resetForTesting();
       m.registry!.groupProjectRegistry._resetForTesting();
       m.membership!._resetMembershipForTesting();
@@ -197,6 +200,17 @@ export function registerCopyToolsSimHooks(): void {
     }
     await fsp.rm(world.fallbackHome, { recursive: true, force: true });
   });
+}
+
+/**
+ * Finish what `m` still has to write (#5398): the startup migration and any running
+ * reconcile first, then the registry and boards they may have changed. Dropping the
+ * boards also clears their debounced write timers. Stop watchers before this.
+ */
+async function settle(m: Machine): Promise<void> {
+  await m.membership!._whenMembershipIdleForTesting();
+  await as(m, async () => { await m.host!.groupProjectHost.flushRegistry(); await m.host!.groupProjectHost.flushBoards(); });
+  m.bulletin!._resetAllBoardsForTesting();
 }
 
 export const SWITCHED = ['read_topic', 'post_bulletin'];
@@ -218,13 +232,16 @@ export const bindB = () => as(B, async () => {
 });
 /** Every module of B loaded again, so only what is on disk survives. */
 export const restartB = async () => {
-  await as(B, async () => { await B.host!.groupProjectHost.flushRegistry(); await B.host!.groupProjectHost.flushBoards(); });
+  // A quit ends the watchers; left on, the old modules could write after this.
+  for (const stop of stops.splice(0)) stop();
+  await settle(B);
   B.host!.groupProjectHost._resetForTesting();
   B.registry!.groupProjectRegistry._resetForTesting();
   vi.resetModules();
   B.host = await import('../group-project-host');
   B.registry = await import('../group-project-registry');
   B.membership = await import('../group-project-membership');
+  B.bulletin = await import('../group-project-bulletin');
   B.persisted = await import('../persisted-bindings');
   B.bindings = await import('../clubhouse-mcp/binding-manager');
   B.host.groupProjectHost.setNetworkLink(linkFor(B));

@@ -1,7 +1,8 @@
 import * as pressureLedger from '../telemetry/helper-decision-ledger';
 import { preparePressure } from './helper-burn-pressure';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
-import { classifyQuota } from '../../shared/helper-routing';
+import { AUTO_TIERS } from './helper-auto-policy';
+import { classifyQuota, describeRouting, QUOTA_STALE_MS } from '../../shared/helper-routing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelInfo, ModelList } from '../orchestrators';
 
@@ -1947,6 +1948,168 @@ describe('Auto (#2671)', () => {
       await write({ auto: true });
       expect(await refused(updateHelperPresets({ revision: old, auto: false } as never, { surface: 'ui' }))).toMatchObject({ code: 'helper_routing_stale' });
       expect(W.appAuto).toBe(true);
+    });
+  });
+  describe('quota pools inside one CLI (#5689)', () => {
+    const now = Date.parse('2027-01-15T08:00:00.000Z');
+    // Five days out, so no end-of-week urgency narrows the choice.
+    const weeklyReset = new Date(now + 5 * 24 * 3600_000).toISOString();
+    const fiveReset = new Date(now + 3 * 3600_000).toISOString();
+    const PARTNER = 'Claude and GPT models';
+    // Catalog order decides a pool's model: `mystery-model` maps to no pool, so it's never picked.
+    const AGY = [m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' }), m('gemini-3-pro', []), m('mystery-model', []), m('claude-sonnet-4-6', []), m('gpt-oss-120b', [])];
+    const pool = (group: string, weekly: number | 'untried', fiveHour = 10) => (weekly === 'untried'
+      ? [
+        { group, bucket: 'Weekly limit', window: 'weekly', usedPercent: 0, resetsAt: null },
+        { group, bucket: '5-hour limit', window: '5h', usedPercent: 0, resetsAt: null },
+      ]
+      : [
+        { group, bucket: 'Weekly limit', window: 'weekly', usedPercent: weekly, resetsAt: weeklyReset },
+        { group, bucket: '5-hour limit', window: '5h', usedPercent: fiveHour, resetsAt: fiveReset },
+      ]);
+    const agy = (...buckets: Array<ReturnType<typeof pool>>) => ({ ...known, asOf: new Date(now).toISOString(), buckets: buckets.flat() });
+    const claudeAt = (weekly: number) => ({
+      ...known, state: weekly >= 80 ? 'low' : 'known', asOf: new Date(now).toISOString(), weekly: { usedPercent: weekly, resetsAt: weeklyReset },
+    });
+    const agyCandidates = (p: Awaited<ReturnType<typeof decided>>) => p.decision!.candidates
+      .filter((c) => c.provider === 'antigravity-cli')
+      .map((c) => ({ pool: c.pool, eligible: c.eligible, excluded: c.excluded, chosen: c.chosen }));
+
+    beforeEach(() => {
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      W.enabled = ['claude-code', 'antigravity-cli'];
+      W.copilotAuto = false;
+      W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: now });
+      W.quota.set('claude-code', claudeAt(60));
+    });
+
+    it('spends another pool when the preset model\'s pool is out, with the first model the CLI lists for it', async () => {
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 100), pool(PARTNER, 30)));
+      const chosen = await decided();
+      expect(chosen).toMatchObject({ provider: 'antigravity-cli', model: 'claude-sonnet-4-6' });
+      expect(chosen.effort).toBeUndefined();
+      expect(chosen.routing).toMatchObject({
+        pool: PARTNER,
+        resolved: { provider: 'antigravity-cli', model: 'claude-sonnet-4-6', effort: null },
+        source: { provider: 'auto', model: 'auto', effort: 'cli_default' },
+        quota: { 'antigravity-cli': { state: 'known' } },
+      });
+      // The pool left out doesn't mark the provider skipped: it's the one that runs.
+      expect(chosen.routing.skipped?.['antigravity-cli']).toBeUndefined();
+      expect(describeRouting(chosen.routing)).toContain(`claude-sonnet-4-6 (${PARTNER}).`);
+      expect(agyCandidates(chosen)).toEqual([
+        { pool: 'Gemini Models', eligible: false, excluded: 'quota_near_limit', chosen: undefined },
+        { pool: PARTNER, eligible: true, excluded: undefined, chosen: true },
+      ]);
+      // A provider with one pool is recorded as before: no pool, one candidate.
+      expect(chosen.decision!.candidates.filter((c) => c.provider === 'claude-code')).toEqual([expect.not.objectContaining({ pool: expect.anything() })]);
+    });
+
+    it('balances the pools like any two candidates: the one with more room left wins', async () => {
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 20), pool(PARTNER, 50)));
+      const home = await decided();
+      expect(home).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models', resolved: { model: 'default' } } });
+      expect(home.model).toBeUndefined();
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 50), pool(PARTNER, 20)));
+      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', model: 'claude-sonnet-4-6', routing: { pool: PARTNER } });
+    });
+
+    it('ranks a pool not used yet behind every pool known to have room', async () => {
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 40), pool(PARTNER, 'untried')));
+      const chosen = await decided();
+      expect(chosen.routing).toMatchObject({ pool: 'Gemini Models', quotaBasis: 'known' });
+      const untried = chosen.decision!.candidates.find((c) => c.pool === PARTNER)!;
+      expect(untried).toMatchObject({ eligible: true, tier: AUTO_TIERS.indexOf('unmeasured'), quota: { state: 'unknown', unknownReason: 'not_read' } });
+    });
+
+    it.each([false, true])('tries a pool not used yet once, ahead of pools that are low (budget %s)', async (budget) => {
+      if (budget) W.budget = defaultAutoBudgetPolicy();
+      W.quota.set('claude-code', claudeAt(85));
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 85), pool(PARTNER, 'untried')));
+      const trial = await decided();
+      expect(trial).toMatchObject({ provider: 'antigravity-cli', model: 'claude-sonnet-4-6', routing: { pool: PARTNER, quotaBasis: 'unknown_fallback' } });
+      // Its 0% is never read as room: the next start, before a new reading, doesn't get it again.
+      const next = await decided();
+      expect(next.routing.pool).not.toBe(PARTNER);
+      expect(next.decision!.candidates.find((c) => c.pool === PARTNER)).toMatchObject({ eligible: false, excluded: 'quota_incomplete' });
+    });
+
+    it('tries a pool not used yet again once the stale window has passed with no new reading', async () => {
+      W.quota.set('claude-code', claudeAt(85));
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 85), pool(PARTNER, 'untried')));
+      expect((await decided()).routing.pool).toBe(PARTNER);
+      // The clock and the readings move on together, so only the trial window differs between the two starts.
+      // The model list keeps its fetch time: the catalog remembers the newest list it saw across tests, so a
+      // later one here would make every following test's list read as stale.
+      const at = (later: number) => {
+        vi.spyOn(Date, 'now').mockReturnValue(later);
+        const asOf = new Date(later).toISOString();
+        W.quota.set('claude-code', { ...claudeAt(85), asOf });
+        W.quota.set('antigravity-cli', { ...agy(pool('Gemini Models', 85), pool(PARTNER, 'untried')), asOf });
+      };
+      at(now + QUOTA_STALE_MS - 1000);
+      const inside = await decided();
+      expect(inside.routing.pool).not.toBe(PARTNER);
+      expect(inside.decision!.candidates.find((c) => c.pool === PARTNER)).toMatchObject({ eligible: false, excluded: 'quota_incomplete' });
+      at(now + QUOTA_STALE_MS + 1000);
+      expect(await decided()).toMatchObject({ provider: 'antigravity-cli', model: 'claude-sonnet-4-6', routing: { pool: PARTNER } });
+    });
+
+    it('keeps every pool out while the CLI is cooling down, even one with room', async () => {
+      W.cooling.add('antigravity-cli');
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 10), pool(PARTNER, 5)));
+      const chosen = await decided();
+      expect(chosen.provider).toBe('claude-code');
+      expect(chosen.routing.skipped?.['antigravity-cli']).toBe('cooling_down');
+      expect(agyCandidates(chosen)).toEqual([{ pool: undefined, eligible: false, excluded: 'cooling_down', chosen: undefined }]);
+    });
+
+    it('keeps every pool out when the cooldown starts after the reads', async () => {
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 10), pool(PARTNER, 5)));
+      const prepared = await auto();
+      if (prepared.ok === false) throw new Error(prepared.message);
+      expect(prepared.plan!.pendingAuto!.options.filter((o) => o.provider === 'antigravity-cli')).toHaveLength(2);
+      W.cooling.add('antigravity-cli');
+      const result = decideAutoPlan(prepared.plan!, {});
+      if (result.ok === false) throw new Error(result.message);
+      expect(result.plan!.provider).toBe('claude-code');
+      expect(result.plan!.routing.skipped?.['antigravity-cli']).toBe('cooling_down');
+      expect(agyCandidates(result.plan!)).toEqual([
+        { pool: 'Gemini Models', eligible: false, excluded: 'cooling_down', chosen: undefined },
+        { pool: PARTNER, eligible: false, excluded: 'cooling_down', chosen: undefined },
+      ]);
+    });
+
+    it('never picks a model whose pool can\'t be told, and records the pool it couldn\'t offer', async () => {
+      W.lists.set('antigravity-cli', { ...live([AGY[0], m('mystery-model', [])]), fetchedAt: now });
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 100), pool(PARTNER, 10)));
+      const chosen = await decided();
+      expect(chosen.provider).toBe('claude-code');
+      expect(agyCandidates(chosen)).toEqual([
+        { pool: 'Gemini Models', eligible: false, excluded: 'quota_near_limit', chosen: undefined },
+        { pool: PARTNER, eligible: false, excluded: 'no_valid_mapping', chosen: undefined },
+      ]);
+    });
+
+    it('stays one candidate, as before, when the preset model\'s pool can\'t be told', async () => {
+      W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true }), m('claude-sonnet-4-6', [])]), fetchedAt: now });
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 20), pool(PARTNER, 10)));
+      const chosen = await decided();
+      const candidates = chosen.decision!.candidates.filter((c) => c.provider === 'antigravity-cli');
+      expect(candidates).toHaveLength(1);
+      expect(candidates[0].pool).toBeUndefined();
+      expect(chosen.routing.pool).toBeUndefined();
+    });
+
+    it('names each pool in a refusal', async () => {
+      W.enabled = ['antigravity-cli'];
+      W.quota.set('antigravity-cli', agy(pool('Gemini Models', 100), pool(PARTNER, 97)));
+      const refused = await auto();
+      expect(refused.ok).toBe(false);
+      if (refused.ok === false) {
+        expect(refused.message).toContain('antigravity-cli (Gemini Models): ');
+        expect(refused.message).toContain(`antigravity-cli (${PARTNER}): `);
+      }
     });
   });
 });

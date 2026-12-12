@@ -598,7 +598,11 @@ describe('CodexChatDriver', () => {
 
     const sub = { threadId: 'subagent-thread', turnId: 'sub-turn' };
     server.send({ method: 'turn/started', params: { threadId: sub.threadId, turn: { ...fx.turnStartResult.turn, id: 'sub-turn' } } });
+    // Only commentary streams: an answer is held until it completes (#3905).
+    const commentary = (id: string) => ({ type: 'agentMessage', id, text: '', moderation: null, phase: 'commentary', memoryCitation: null, delivery: null, questions: null }) as const;
+    server.send({ method: 'item/started', params: { ...sub, item: commentary('x'), startedAtMs: 1 } });
     server.send({ method: 'item/agentMessage/delta', params: { ...sub, itemId: 'x', delta: 'from sub' } });
+    server.send({ method: 'item/started', params: { threadId: fx.THREAD_ID, turnId: fx.TURN_ID, item: commentary('item-agent-1'), startedAtMs: 1 } });
     server.send(fx.completedTurnNotifications[6]); // agent delta on our thread
     server.send({ method: 'account/rateLimits/updated', params: { rateLimits: fx.rateLimitsResult.rateLimits } });
 
@@ -1026,6 +1030,24 @@ describe('CodexChatDriver', () => {
     server.exit(0);
     await closing;
     expect(redactActiveRunText(prompt)).toBe(prompt);
+  });
+
+  it.skipIf(process.platform === 'win32')('close forces an app-server that ignores SIGTERM (#4412)', async () => {
+    const { session, take, rest } = await startSession();
+    await skipStart(take);
+    server.proc.kill.mockImplementation((signal?: string) => { if (signal === 'SIGKILL') server.exit(137); });
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      void session.close().then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(server.proc.kill).toHaveBeenLastCalledWith('SIGKILL');
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await rest()).toEqual([{ type: 'session_ended', data: { reason: 'stopped', exitCode: 137 } }]);
   });
 
   it('close stops the process and ends the stream as stopped', async () => {

@@ -29,7 +29,7 @@ export function InlineApproval({ item, children }: { item: PermissionItem | Ques
       {item.kind === 'permission' && (
         <div className="text-[12.5px] text-ctp-subtext0">
           <span className="text-ctp-text">{item.request.title}</span>
-          <span className="ml-2">{item.decision ?? (card ? 'Waiting for approval' : 'No longer pending')}</span>
+          <span className="ml-2">{item.decision === 'allow' && item.by === 'voice' ? 'Allowed by voice' : item.decision ?? (card ? 'Waiting for approval' : 'No longer pending')}</span>
         </div>
       )}
       {card && <button type="button" className="self-start text-[12px] text-ctp-subtext0 hover:text-ctp-text" onClick={() => setOpen((v) => !v)}>{open ? 'Hide actions' : 'Answer here'}</button>}

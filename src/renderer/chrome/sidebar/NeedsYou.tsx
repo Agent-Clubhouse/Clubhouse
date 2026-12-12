@@ -3,7 +3,7 @@ import { GrantRequestList } from '../../features/agents/GrantRequestList';
 import { useAppGrantRequests } from './useNeedsAttention';
 import { isDispatcherAgent } from '../../features/dispatcher/dispatcherStore';
 import { RemoteApprovals } from '../../features/dispatcher/RemoteApprovals';
-import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/leadStore';
+import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/remoteApprovalRows';
 import type { Agent } from '../../../shared/types';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { isWaitingReason, needsAttentionKey, type NeedsAttentionItem } from './treeModel';
@@ -13,13 +13,12 @@ import { StatusDot } from '../../features/agents/agent-status';
  * Pinned list of agents waiting on the user (docs/chrome-redesign-spec.md §2).
  * Hidden when empty. Each row gets a second line saying what is being asked.
  */
-export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelectItem, onReview }: {
+export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelectItem }: {
   items: NeedsAttentionItem[];
   projectNames: Record<string, string>;
   activeAgentId: string | null;
   onSelect?: (agent: Agent) => void;
   onSelectItem?: (item: NeedsAttentionItem) => void;
-  onReview?: () => void;
 }) {
   const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);
   const appRequests = useAppGrantRequests();
@@ -32,11 +31,6 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelec
       <div className="flex items-center px-3 pt-2 pb-1 text-xs font-semibold text-ctp-warning">
         <span>Needs you</span>
         <span className="ml-auto font-normal text-ctp-subtext0">{Math.max(items.length, approvals.length) + appRequests.length}</span>
-        {onReview && (
-          <button type="button" onClick={onReview} className="ml-2 font-normal text-ctp-accent hover:underline cursor-pointer">
-            Review
-          </button>
-        )}
       </div>
       <div className="flex flex-col gap-px px-1.5">
         {items.map((item) => {
@@ -96,11 +90,10 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelec
  * sidebar, so blocked agents stay visible (spec §2). Clicking it opens the
  * first waiting agent.
  */
-export function NeedsYouStrip({ items, onSelect, onSelectItem, onReview }: {
+export function NeedsYouStrip({ items, onSelect, onSelectItem }: {
   items: NeedsAttentionItem[];
   onSelect?: (agent: Agent) => void;
   onSelectItem?: (item: NeedsAttentionItem) => void;
-  onReview?: () => void;
 }) {
   if (items.length === 0) return null;
   return (
@@ -120,9 +113,6 @@ export function NeedsYouStrip({ items, onSelect, onSelectItem, onReview }: {
         </span>
         <span className="text-xs font-semibold text-ctp-warning truncate">{items.length} need{items.length === 1 ? 's' : ''} you</span>
       </button>
-      {onReview && (
-        <button type="button" onClick={onReview} className="flex-shrink-0 text-xs text-ctp-accent hover:underline cursor-pointer">Review</button>
-      )}
     </div>
   );
 }

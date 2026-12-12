@@ -26,8 +26,10 @@ describe('clis-usage help in the new layout', () => {
       for (const part of [
         'one account per CLI', '`CLAUDE_CONFIG_DIR`', '`CODEX_HOME`', '`COPILOT_HOME`', '**Check again**', 'Next start: 500K', '**Review Smart routing**',
         "Its session can't move to another CLI", '**Change CLI**', '**Settings > Usage**', '**Plan limits**', '**Tokens used**', '**By role**',
-        'spends no tokens', '**Settings > Experimental**',
+        'spends no tokens', '## Antigravity CLI (Beta)', 'Antigravity CLI is off until you turn it on in **Settings > Agents & CLIs**',
       ]) expect(content, part).toContain(part);
+      // Antigravity left Experimental for v1.0; no CLI is turned on there any more.
+      expect(content).not.toContain('Settings > Experimental');
     });
   });
 

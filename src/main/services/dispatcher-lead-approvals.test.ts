@@ -10,13 +10,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   self: Array(16).fill('ab').join(':'),
   rows: [{ requestId: 'gr_1', kind: 'call', actions: ['settings.app.write'], toolName: 'set_app_setting', arguments: '{}', answers: ['allow_once', 'decline'] }] as Array<Record<string, unknown>>,
-  role: 'lead' as 'lead' | 'follower' | 'peer', connected: true,
+  connected: true,
   receipt: { status: 'completed', result: {} } as unknown,
   peers: [{ fingerprint: 'LAPTOP', role: 'member', kind: 'desktop' }, { fingerprint: 'PHONE', role: 'member', kind: 'phone' }],
 }));
 vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: h.self }) }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./dispatcher-federation-lead', () => ({ leadRole: () => h.role }));
 vi.mock('./annex-peers', () => ({ listPeers: () => h.peers, controlledFromHere: (p: { role: string; kind?: string }) => p.role === 'satellite' || p.role === 'member' && p.kind !== 'phone', peerNeedsPairing: (p: { needsPairing?: boolean }) => !!p.needsPairing }));
 vi.mock('./annex-client', () => ({
   satelliteKeyFor: (m: string) => (m === 'laptop' ? 'LAPTOP' : undefined),
@@ -31,17 +30,11 @@ import { answerFollowerApproval } from './dispatcher-lead-approvals';
 beforeEach(() => {
   h.rows = [{ requestId: 'gr_1', kind: 'call', actions: ['settings.app.write'], toolName: 'set_app_setting', arguments: '{}', answers: ['allow_once', 'decline'] }];
   h.peers = [{ fingerprint: 'LAPTOP', role: 'member', kind: 'desktop' }, { fingerprint: 'PHONE', role: 'member', kind: 'phone' }];
-  h.role = 'lead'; h.connected = true; h.receipt = { status: 'completed', result: {} };
+  h.connected = true; h.receipt = { status: 'completed', result: {} };
   vi.mocked(annexClient.answerRemoteGrantRequest).mockClear();
 });
 
-describe('answering another computer’s request from the lead (#3354)', () => {
-  it('lets a no-lead peer send a host-offered non-connection answer', async () => {
-    h.role = 'peer';
-    await answerFollowerApproval('LAPTOP', 'gr_1', 'allow_once');
-    expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledWith('LAPTOP', 'gr_1', 'allow_once');
-  });
-
+describe('answering another computer’s request (#3354)', () => {
   it('sends the person’s answer to the computer it came from', async () => {
     await answerFollowerApproval('LAPTOP', 'gr_1', 'allow_once');
     expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledWith('LAPTOP', 'gr_1', 'allow_once');
@@ -52,7 +45,7 @@ describe('answering another computer’s request from the lead (#3354)', () => {
     await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('It was already answered, or it ended, on that computer.');
   });
 
-  it('refuses an unrelated follower, a phone or stranger, offline, or an invalid answer', async () => {
+  it('refuses a phone or stranger, offline, or an invalid answer', async () => {
     await expect(answerFollowerApproval('laptop', 'gr_1', 'approve')).rejects.toThrow('isn’t an answer');
     await expect(answerFollowerApproval('phone', 'gr_1', 'decline')).rejects.toThrow('cannot control');
     await expect(answerFollowerApproval('studio', 'gr_1', 'decline')).rejects.toThrow('cannot control');
@@ -61,13 +54,12 @@ describe('answering another computer’s request from the lead (#3354)', () => {
     h.peers = [{ fingerprint: 'LAPTOP', role: 'member', kind: 'desktop' }, { fingerprint: 'PHONE', role: 'member', kind: 'phone' }];
     h.connected = false;
     await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).rejects.toThrow('offline');
-    h.connected = true; h.role = 'follower';
+    h.connected = true;
     await expect(answerFollowerApproval('laptop', 'gr_1', 'decline')).resolves.toBeUndefined();
     expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['follower', 'peer'] as const)('lets an involved %s answer, but rechecks the latest snapshot arguments', async (role) => {
-    h.role = role;
+  it('lets an involved computer answer, but rechecks the latest snapshot arguments', async () => {
     h.rows[0] = { ...h.rows[0], actions: ['connection.manage'], toolName: 'connect_agents', arguments: JSON.stringify({ from: 'dispatcher', to: `missing-agent@${h.self.toUpperCase()}` }) };
     const digest = createHash('sha256').update(connectionApprovalView(h.rows[0] as unknown as MobileGrantRequest)!.canonical!).digest('hex');
     await answerFollowerApproval('LAPTOP', 'gr_1', 'allow_once', digest);
@@ -153,8 +145,7 @@ describe('answering another computer’s request from the lead (#3354)', () => {
   });
 });
 
-it('allows one-to-one paired desktops with no lead and forwards update choices', async () => {
-  h.role = 'follower';
+it('allows one-to-one paired desktops and forwards update choices', async () => {
   h.peers = [{ fingerprint: 'LAPTOP', role: 'satellite', kind: 'desktop' }];
   await answerFollowerApproval('laptop', 'gr_1', 'allow_once', undefined, 'when_idle');
   expect(annexClient.answerRemoteGrantRequest).toHaveBeenCalledWith('LAPTOP', 'gr_1', 'allow_once', undefined, 'when_idle');

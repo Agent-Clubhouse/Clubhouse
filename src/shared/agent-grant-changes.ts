@@ -243,6 +243,13 @@ export interface GrantRow {
    * and not changeable on its own.
    */
   coveredBy?: string;
+  /**
+   * This row is Off, but another row asks first for this action on a wider
+   * target, so a call still asks: the key of that row. The row stays
+   * changeable. Its own field, because readers take `coveredBy` to mean
+   * allowed and locked (#4499).
+   */
+  askedBy?: string;
 }
 
 /** Every row to show: each default, plus each saved change that isn't one. */
@@ -292,9 +299,15 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
     });
   }
   for (const row of rows) {
-    const wider = rows.find((other) => other !== row && other.action === row.action && other.mode === 'allow'
+    const widerWith = (mode: GrantMode) => rows.find((other) => other !== row && other.action === row.action && other.mode === mode
       && grantKey(other) !== grantKey(row) && widerOrSame(other.target, row.target) && !widerOrSame(row.target, other.target));
-    if (wider) row.coveredBy = grantKey(wider);
+    const allows = widerWith('allow');
+    if (allows) {
+      row.coveredBy = grantKey(allows);
+      continue;
+    }
+    const asks = row.mode === 'off' ? widerWith('ask') : undefined;
+    if (asks) row.askedBy = grantKey(asks);
   }
   return rows;
 }

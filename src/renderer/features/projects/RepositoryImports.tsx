@@ -15,9 +15,17 @@ import type { ProjectManagementResult } from '../../../shared/remote-project-man
 import { rendererLog } from '../../plugins/renderer-logger';
 
 const ACTIVE = new Set(['reserved', 'initializing', 'fetching', 'checking_out', 'cloned', 'registering']);
-const ACTIVE_POLL_MS = 1_000;
+/** While an import is active: the first rate while receipts change, then slower for each read that finds them unchanged (#5436). */
+const ACTIVE_POLL_MS = [1_000, 5_000, 15_000];
 const IDLE_OPEN_POLL_MS = 15_000;
 const IDLE_CLOSED_POLL_MS = 60_000;
+/** Just past the importer's longest Git time limit (10 minutes), so a quiet step that is still within it isn't reported. */
+const UNCHANGED_LOG_MS = 11 * 60_000;
+
+/** What two reads are compared by, per receipt. */
+function receiptsSignature(receipts: ImportStatus[]): string {
+  return receipts.map((r) => JSON.stringify([r.id, r.phase, r.progress, r.updatedAt, r.retirement?.phase])).sort().join();
+}
 
 function openImportedProject(machine: string | null, rawProjectId: string): void {
   const targetProjectId = machine ? namespacedProjectId(machine, rawProjectId) : rawProjectId;
@@ -44,7 +52,6 @@ function useRepositoryImportsState(
   currentMachine.current = machine;
   const openRef = useRef(isOpen);
   openRef.current = isOpen;
-  const hasActiveRef = useRef(false);
   const refreshRef = useRef<(() => void) | null>(null);
   const [pendingCancels, setPendingCancels] = useState<Record<string, Record<string, unknown>>>({});
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -58,7 +65,12 @@ function useRepositoryImportsState(
     let disposed = false;
     let inFlight = false;
     let queued = false;
-    hasActiveRef.current = false;
+    // Index into ACTIVE_POLL_MS. -1 after a person asks, so the next result starts at the first rate.
+    let step = 0;
+    let restart = false;
+    let seen: string | undefined;
+    let unchangedSince = 0;
+    let unchangedLogged = false;
     setRetirementReview(null);
     setReceipts([]);
     setPendingCancels({});
@@ -80,6 +92,7 @@ function useRepositoryImportsState(
       if (inFlight) { queued = true; return; }
       clearTimeout(timer);
       inFlight = true;
+      if (restart) { restart = false; step = -1; }
       let hasActive = false;
       let hadError = false;
       try {
@@ -94,6 +107,17 @@ function useRepositoryImportsState(
             setReceipts(result.value);
             setReadError(null);
             hasActive = result.value.some((r) => !r.retirement && ACTIVE.has(r.phase));
+            const signature = receiptsSignature(result.value);
+            const changed = signature !== seen;
+            if (changed) {
+              seen = signature;
+              unchangedSince = Date.now();
+              unchangedLogged = false;
+            } else if (hasActive && !unchangedLogged && Date.now() - unchangedSince >= UNCHANGED_LOG_MS) {
+              unchangedLogged = true;
+              rendererLog('core:project', 'warn', 'An active repository import has not changed for a long time');
+            }
+            step = changed ? 0 : Math.min(step + 1, ACTIVE_POLL_MS.length - 1);
           } else {
             setReadError(result.message);
             hadError = true;
@@ -107,28 +131,24 @@ function useRepositoryImportsState(
       } finally {
         inFlight = false;
         if (!disposed) {
-          hasActiveRef.current = hasActive;
           if (queued) {
             queued = false;
             void load();
           } else {
-            schedule(
-              hasActive
-                ? ACTIVE_POLL_MS
-                : (hadError ? IDLE_CLOSED_POLL_MS : (openRef.current ? IDLE_OPEN_POLL_MS : IDLE_CLOSED_POLL_MS)),
-            );
+            const idle = openRef.current ? IDLE_OPEN_POLL_MS : IDLE_CLOSED_POLL_MS;
+            schedule(hasActive ? Math.min(ACTIVE_POLL_MS[step], idle) : (hadError ? IDLE_CLOSED_POLL_MS : idle));
           }
         }
       }
     };
-    refreshRef.current = () => { void load(); };
+    refreshRef.current = () => { restart = true; void load(); };
     void load();
     return () => { disposed = true; clearTimeout(timer); refreshRef.current = null; };
   }, [machine, computer, enabled]);
 
   const onOpen = () => {
     openRef.current = true;
-    if (!hasActiveRef.current) refreshRef.current?.();
+    refreshRef.current?.();
   };
 
   const cancel = async (receipt: ImportStatus) => {
@@ -152,7 +172,13 @@ function useRepositoryImportsState(
       // telemetry-exempt: report the visible cancellation error without raw diagnostics.
       rendererLog('core:project', 'warn', 'Repository import cancellation could not be sent');
       if (currentMachine.current === machine) setActionError('Cancellation could not be sent. Check status; no files were deleted.');
-    } finally { if (currentMachine.current === machine) setBusy(null); }
+    } finally {
+      if (currentMachine.current === machine) {
+        setBusy(null);
+        // Read the outcome now, and follow it closely again.
+        refreshRef.current?.();
+      }
+    }
   };
 
   const retirement = async (receipt?: ImportStatus) => {

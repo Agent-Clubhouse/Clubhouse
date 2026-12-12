@@ -59,8 +59,9 @@ describe('chat CLI version policy', () => {
     expect(evaluateCliVersion('copilot_sdk', 'copilot-cli', '1.0.83').status).toBe('below_min');
     expect(evaluateCliVersion('copilot_sdk', 'copilot-cli', '1.0.106-2').status).toBe('below_min');
     expect(evaluateCliVersion('copilot_sdk', 'copilot-cli', '1.0.113').status).toBe('ok');
-    expect(evaluateCliVersion('copilot_sdk', 'copilot-cli', '1.0.114-0').status).toBe('untested');
-    expect(evaluateCliVersion('copilot_sdk', 'copilot-cli', '1.0.114').status).toBe('untested');
+    expect(evaluateCliVersion('copilot_sdk', 'copilot-cli', '1.0.120').status).toBe('ok');
+    expect(evaluateCliVersion('copilot_sdk', 'copilot-cli', '1.0.121-0').status).toBe('untested');
+    expect(evaluateCliVersion('copilot_sdk', 'copilot-cli', '1.0.121').status).toBe('untested');
     // The removed ACP driver's own range is gone with it (#2709); only the SDK's is checked.
     expect(TESTED_CLI_VERSIONS).not.toHaveProperty('copilot_acp');
   });
@@ -165,6 +166,6 @@ describe('Antigravity ACP version policy (#3800)', () => {
     expect(TESTED_CLI_VERSIONS.claude_agent_sdk).toEqual({ testedMax: '2.1.316' });
     expect(TESTED_CLI_VERSIONS.claude_stream_json).toEqual({ testedMax: '2.1.316' });
     expect(TESTED_CLI_VERSIONS.codex_app_server).toEqual({ testedMax: '0.166.0' });
-    expect(TESTED_CLI_VERSIONS.copilot_sdk).toEqual({ minVersion: '1.0.113', testedMax: '1.0.113' });
+    expect(TESTED_CLI_VERSIONS.copilot_sdk).toEqual({ minVersion: '1.0.113', testedMax: '1.0.120' });
   });
 });

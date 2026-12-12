@@ -17,7 +17,7 @@ import { VOICE_DISCLOSURE_VERSION } from '../../../../shared/voice';
 import { remoteVoiceWhyNot, type RemoteVoiceAvailabilityResult, type RemoteVoicePeer } from '../../../../shared/voice-remote';
 import { Button } from '../../../components/Button';
 import { useVoiceFlag } from '../voice/useVoiceCall';
-import { useVoiceCallStore } from '../voice/voiceCallStore';
+import { localCallOn, useVoiceCallStore } from '../voice/voiceCallStore';
 import { VoiceCallOverlay } from '../voice/VoiceCallOverlay';
 import type { LevelMeterDeps } from '../voice/useAudioLevel';
 import type { VoiceDisclosureStore } from '../voice/VoiceDisclosure';
@@ -100,7 +100,7 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
   const storeCall = useRemoteVoiceCallStore((s) => s.call);
   const storeScreen = useRemoteVoiceCallStore((s) => s.screen);
   const disclosureError = useRemoteVoiceCallStore((s) => s.disclosureError);
-  const localLive = useVoiceCallStore((s) => s.call.phase !== 'idle');
+  const localLive = useVoiceCallStore(localCallOn);
 
   const isThisMachine = activeMachine === normMachine;
   const otherRemoteLive = storeCall.phase !== 'idle' && !isThisMachine;

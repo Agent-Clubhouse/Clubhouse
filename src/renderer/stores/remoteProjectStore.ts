@@ -11,6 +11,7 @@ import { isQuestionStatus } from '../../shared/chat-agent-status';
 import { create } from 'zustand';
 import { CachedDomain, reconcileCachedValue, remoteProjectionMutated } from './snapshot-delta';
 import { usePluginStore } from '../plugins/plugin-store';
+import { isDroppedBuiltin } from '../plugins/retired-plugins';
 import type {
   Project,
   Agent,
@@ -190,7 +191,10 @@ export interface PluginMatchResult {
 function computePluginMatchState(remotePlugins: SnapshotPluginSummary[]): PluginMatchResult[] {
   const localPlugins = usePluginStore.getState().plugins;
 
-  return remotePlugins.map((remote) => {
+  // A computer on an older build still lists plugins Clubhouse has since removed; they aren't "missing" here.
+  const offered = remotePlugins.filter((remote) => !isDroppedBuiltin(remote.id, (id) => id in localPlugins));
+
+  return offered.map((remote) => {
     const annexEnabled = remote.annexEnabled ?? false;
     const local = localPlugins[remote.id];
     if (!local) {

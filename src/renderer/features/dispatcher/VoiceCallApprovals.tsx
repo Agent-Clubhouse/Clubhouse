@@ -25,7 +25,7 @@
  * a path that answers anything; VoiceCallApprovals.test.tsx proves the
  * behaviour (voice events answer nothing, only a click does).
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../shared/types';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
@@ -41,12 +41,62 @@ import { PermissionCard, QuestionCard, createQuestionDraft, type QuestionDraft }
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatState, useChatTranscript, type ChatActions } from '../agents/chat/useChatSession';
 import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
 import type { NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
-import { useWaitingQueue } from '../../chrome/sidebar/useNeedsAttention';
+import { computerWaitingEntries, useWaitingQueue, type WaitingEntry } from '../../chrome/sidebar/useNeedsAttention';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { followerApprovalId, followerApprovalTime, useFollowerApprovals, type FollowerApproval } from './remoteApprovalRows';
+import { RemoteApproval, approvalLine } from './RemoteApprovals';
 import { isDispatcherAgent, useDispatcherStore, visibleRequestAgentId } from './dispatcherStore';
 import { PendingApprovals } from './PendingApprovals';
 
 export function VoiceCallApprovals() {
   const { queue, projectNames } = useWaitingQueue();
+  return <ApprovalQueue queue={queue} projectNames={projectNames} />;
+}
+
+/** One entry of the list: what Needs you holds, or that computer's own approval (RemoteApprovals' source). */
+type CallEntry = WaitingEntry | { key: string; at: number; item?: undefined; appRequest?: undefined; remote: FollowerApproval };
+
+/**
+ * The call screen for a call to another computer's Dispatcher: everything the
+ * person can act on for that computer, in one list oldest first with one
+ * count. That is its own approvals (the cards RemoteApprovals shows), its other
+ * agents' permission prompts and questions, and Clubhouse's requests that name
+ * it; the first of those is read from the same hooks as Needs you
+ * (computerWaitingEntries over useWaitingQueue), so the two can't drift.
+ * Another computer's items never show. Answering is the same click as
+ * everywhere else; nothing here or in the voice folders can answer.
+ */
+export function ComputerCallApprovals({ machine }: { machine: string }) {
+  const { queue: everything, projectNames } = useWaitingQueue();
+  const satellites = useAnnexClientStore((s) => s.satellites);
+  const everyApproval = useFollowerApprovals();
+  const lower = machine.toLowerCase();
+  const computer = useMemo(() => satellites.find((sat) => sat.fingerprint.toLowerCase() === lower), [satellites, lower]);
+  // Answered here, until that computer's next snapshot drops them: never a second answer.
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
+  const remote = useMemo(() => everyApproval.filter((item) => item.machine === lower), [everyApproval, lower]);
+  useEffect(() => {
+    const keys = new Set(remote.map((item) => remoteKey(item)));
+    setAnswered((previous) => ([...previous].some((k) => !keys.has(k)) ? new Set([...previous].filter((k) => keys.has(k))) : previous));
+  }, [remote]);
+  const queue = useMemo<CallEntry[]>(() => [
+    ...computerWaitingEntries(everything, computer),
+    ...remote.filter((item) => !answered.has(remoteKey(item)))
+      .map((item): CallEntry => ({ key: remoteKey(item), at: followerApprovalTime(item), remote: item })),
+  ].sort((a, b) => a.at - b.at), [everything, computer, remote, answered]);
+  return (
+    <ApprovalQueue
+      queue={queue}
+      projectNames={projectNames}
+      onRemoteAnswered={(key) => setAnswered((previous) => new Set(previous).add(key))}
+    />
+  );
+}
+
+const remoteKey = (item: FollowerApproval) => `remote:${item.machine}:${followerApprovalId(item)}`;
+
+/** The shown card of a queue, oldest first, with its count. */
+function ApprovalQueue({ queue, projectNames, onRemoteAnswered }: { queue: readonly CallEntry[]; projectNames: Record<string, string>; onRemoteAnswered?: (key: string) => void }) {
   // The card shown stays put as others arrive or go; when it goes, the oldest left shows.
   const [shownKey, setShownKey] = useState<string | null>(null);
   const index = Math.max(0, queue.findIndex((entry) => entry.key === shownKey));
@@ -57,23 +107,25 @@ export function VoiceCallApprovals() {
   if (!shown) return null;
   const step = (by: number) => setShownKey(queue[(index + by + queue.length) % queue.length].key);
   const { item, appRequest } = shown;
+  const remote = 'remote' in shown ? shown.remote : undefined;
   const project = item && (isDispatcherAgent(item.agent) || item.agent.projectId.endsWith(DISPATCHER_PROJECT_ID) ? 'Dispatcher' : projectNames[item.agent.projectId]);
-  const where = item?.hostLabel ? `${project ?? ''} on ${item.hostLabel}`.trim() : project;
+  const where = remote ? `on ${remote.machineName}` : item?.hostLabel ? `${project ?? ''} on ${item.hostLabel}`.trim() : project;
+  const title = remote ? (remote.request?.agent.name ?? remote.machineName) : item ? item.agent.name : 'Clubhouse';
 
   return (
     <div
       className="flex flex-col gap-2 rounded-xl border border-surface-1 bg-ctp-mantle px-3.5 py-3"
       data-testid="voice-call-approval"
-      data-reason={item?.reason ?? 'grant_request'}
+      data-reason={remote ? 'remote_approval' : item?.reason ?? 'grant_request'}
       data-agent-id={item?.agent.id ?? appRequest?.agentId}
-      data-request-id={item?.requestId ?? appRequest?.requestId}
+      data-request-id={item?.requestId ?? appRequest?.requestId ?? (remote && followerApprovalId(remote))}
       data-chat-request-id={item?.chatRequestId}
       data-request-source={item?.requestSource}
     >
       <div className="flex items-center gap-2 min-w-0">
         {item && <AgentAvatar agent={item.agent} size="xs" />}
         <span className="flex flex-col min-w-0">
-          <span className="text-[13px] font-medium text-ctp-text truncate" data-testid="voice-call-approval-agent">{item ? item.agent.name : 'Clubhouse'}</span>
+          <span className="text-[13px] font-medium text-ctp-text truncate" data-testid="voice-call-approval-agent">{title}</span>
           {where && <span className="text-xs text-ctp-overlay1 truncate" data-testid="voice-call-approval-project">{where}</span>}
         </span>
         <span className="ml-auto flex items-center gap-1 flex-shrink-0">
@@ -89,7 +141,11 @@ export function VoiceCallApprovals() {
           )}
         </span>
       </div>
-      {item ? <Answer key={shown.key} item={item} /> : <AppRequest key={shown.key} request={appRequest} />}
+      {remote ? (
+        remote.request
+          ? <RemoteApproval key={shown.key} item={{ machine: remote.machine, machineName: remote.machineName, request: remote.request }} onAnswered={() => onRemoteAnswered?.(shown.key)} />
+          : <div className="text-sm" data-testid="voice-call-approval-note">{approvalLine(remote)}</div>
+      ) : item ? <Answer key={shown.key} item={item} /> : <AppRequest key={shown.key} request={appRequest} />}
     </div>
   );
 }

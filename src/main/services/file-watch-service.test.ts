@@ -2,6 +2,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { execFile } from 'child_process';
+import { resolvePushRemote } from './git-service';
+
+vi.mock('child_process', async importOriginal => ({
+  ...await importOriginal<typeof import('child_process')>(), execFile: vi.fn(),
+}));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 
 interface FakeWatcher {
   listener: (eventType: string, filename: string) => Promise<void>;
@@ -36,7 +43,7 @@ vi.mock('../../shared/ipc-channels', () => ({
   },
 }));
 
-import { startWatch, stopWatch, stopAllWatches, cleanupWatchesForWindow, getActiveWatchCount, extractBaseDir, compileWatchGlob, _activeWatches, _watchKey, MAX_PENDING_EVENTS } from './file-watch-service';
+import { onWatchedFileChange, startWatch, stopWatch, stopAllWatches, cleanupWatchesForWindow, getActiveWatchCount, extractBaseDir, compileWatchGlob, _activeWatches, _watchKey, MAX_PENDING_EVENTS } from './file-watch-service';
 import type { BrowserWindow } from 'electron';
 import { replaceFile } from './settings-store';
 
@@ -106,6 +113,53 @@ describe('file-watch-service', () => {
     stopAllWatches();
     vi.useRealTimers();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('gives a watcher-triggered git refresh a fresh answer after reads during debounce', async () => {
+    const sender = makeSender();
+    let remote = 'old';
+    vi.mocked(execFile).mockImplementation(((_file: string, _args: string[], _opts: unknown, cb: (err: null, out: string, stderr: string) => void) => {
+      cb(null, `${remote}\r\n`, '');
+      return {};
+    }) as never);
+    startWatch('git-cache', path.join(tmpDir, '*'), sender as unknown as Electron.WebContents);
+    expect(await resolvePushRemote(tmpDir, undefined, 'pr_info', true)).toBe('old');
+    await fireEvent('change', 'a.txt');
+    remote = 'during-debounce';
+    expect(await resolvePushRemote(tmpDir, undefined, 'pr_info', true)).toBe('during-debounce');
+    remote = 'fresh';
+    let refresh: Promise<string | null> | undefined;
+    sender.send.mockImplementation(() => { refresh = resolvePushRemote(tmpDir, undefined, 'pr_info', true); });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await refresh).toBe('fresh');
+    expect(execFile).toHaveBeenCalledTimes(3);
+  });
+
+  it('notifies synchronously on receipt and before forwarding, isolates failures, and unsubscribes', async () => {
+    const sender = makeSender();
+    let cached = true;
+    const notified = vi.fn(() => { cached = false; });
+    const offFailure = onWatchedFileChange(() => { throw new Error('subscriber'); });
+    const off = onWatchedFileChange(notified);
+    try {
+      startWatch('cache', path.join(tmpDir, '*'), sender as unknown as Electron.WebContents);
+      const receipt = fireEvent('change', 'a.txt');
+      expect(cached).toBe(false);
+      await receipt;
+      // A read can complete during debounce; the forwarded refresh must fence it too.
+      cached = true;
+      sender.send.mockImplementation(() => { expect(cached).toBe(false); });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sender.send).toHaveBeenCalledTimes(1);
+      expect(notified).toHaveBeenCalledTimes(2);
+      off();
+      sender.send.mockImplementation(() => {});
+      cached = true;
+      await fireEvent('change', 'a.txt');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(cached).toBe(true);
+      expect(notified).toHaveBeenCalledTimes(2);
+    } finally { off(); offFailure(); }
   });
 
   describe('startWatch', () => {
@@ -461,6 +515,30 @@ describe('file-watch-service', () => {
         { type: 'created', path: filePath },
         { type: 'deleted', path: filePath },
       ]);
+    });
+
+    it.each([
+      ['rename', 'created'],
+      ['change', 'modified'],
+    ] as const)('a slow deletion check cannot overwrite a newer %s event', async (event, expected) => {
+      const sender = makeSender();
+      startWatch('replace', glob, sender as any);
+      let finishDeletion!: () => void;
+      vi.spyOn(fs.promises, 'access')
+        .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+          finishDeletion = () => reject(new Error('ENOENT'));
+        }))
+        .mockResolvedValueOnce(undefined);
+
+      const deletion = fireEvent('rename', 'index.ts');
+      await fireEvent(event, 'index.ts');
+      // Exercise both sides of the debounce boundary.
+      if (event === 'change') vi.runAllTimers();
+      finishDeletion();
+      await deletion;
+      vi.runAllTimers();
+
+      expect(sentEvents(sender)).toEqual([{ type: expected, path: path.join(srcDir, 'index.ts') }]);
     });
 
     it('does not push events if watch was stopped during async check', async () => {
@@ -890,5 +968,77 @@ describe('extractBaseDir', () => {
     // Starts with wildcard — no warning expected
     expect(warnSpy).not.toHaveBeenCalled();
     warnSpy.mockRestore();
+  });
+});
+
+describe('dependency, git and build folders (#1696)', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'file-watch-noise-'));
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    stopAllWatches();
+    vi.useRealTimers();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Watch `parts` under tmpDir, deliver the events, and return what the window got. */
+  async function delivered(
+    parts: string[],
+    events: Array<['rename' | 'change', string]>,
+  ): Promise<Array<{ type: string; path: string }>> {
+    const sender = makeSender();
+    startWatch('noise', path.join(tmpDir, ...parts), sender as unknown as Electron.WebContents);
+    for (const [eventType, filename] of events) await fireEvent(eventType, filename);
+    await vi.advanceTimersByTimeAsync(200);
+    return sentEvents(sender);
+  }
+
+  const modified = (name: string) => ({ type: 'modified', path: path.join(tmpDir, name) });
+
+  it('sends nothing for files inside excluded folders and still sends normal files', async () => {
+    const got = await delivered(['**', '*'], [
+      ['change', 'node_modules/pkg/index.js'],
+      ['rename', 'node_modules/pkg/added.js'],
+      ['change', 'packages/a/node_modules/pkg/index.js'],
+      ['change', 'dist/app.js'],
+      ['change', '.webpack/main/index.js'],
+      ['change', 'pkg/__pycache__/mod.pyc'],
+      ['change', 'src/distance.ts'],
+      ['change', 'src/a.ts'],
+    ]);
+
+    expect(got).toEqual([modified('src/distance.ts'), modified('src/a.ts')]);
+  });
+
+  it('excludes .git from a glob that would match hidden folders, but not .github', async () => {
+    const got = await delivered(['**', '.*', '**'], [
+      ['change', '.git/index'],
+      ['change', '.next/cache/data'],
+      ['change', '.github/workflows/ci.yml'],
+    ]);
+
+    expect(got).toEqual([modified('.github/workflows/ci.yml')]);
+  });
+
+  it('reports an excluded folder being added or removed, but not changes to its contents', async () => {
+    const got = await delivered(['**', '*'], [
+      ['change', 'node_modules'],
+      ['rename', 'dist'],
+    ]);
+
+    expect(got).toEqual([{ type: 'deleted', path: path.join(tmpDir, 'dist') }]);
+  });
+
+  it('still watches an excluded folder that the glob names', async () => {
+    fs.mkdirSync(path.join(tmpDir, '.git'));
+
+    expect(await delivered(['.git', '*'], [['change', 'HEAD']])).toEqual([modified('.git/HEAD')]);
+    stopAllWatches();
+    expect(await delivered(['**', 'dist', '**'], [['change', 'packages/a/dist/index.js']]))
+      .toEqual([modified('packages/a/dist/index.js')]);
   });
 });

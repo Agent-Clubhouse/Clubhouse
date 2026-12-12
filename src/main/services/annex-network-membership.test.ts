@@ -589,6 +589,15 @@ describe('Annex Network membership (#3061)', () => {
     expect(membership.pendingRemovals()).toEqual([]);
   });
 
+  it('lists a removed device with its removal time once its pairing is gone (#3484)', () => {
+    peers.set(N.toLowerCase(), memberPeer(N, '0e', 'New Mac'));
+    membership.noteLocalRemoval(N);
+    expect(membership.removedDevices()).toEqual(new Map());
+    peers.delete(N.toLowerCase());
+    const [removal] = stored.removals as Array<{ removedAt: string }>;
+    expect(membership.removedDevices()).toEqual(new Map([[N.toLowerCase(), Date.parse(removal.removedAt)]]));
+  });
+
   it('tracks where a join made here is confirmed', () => {
     peers.set(N.toLowerCase(), memberPeer(N, '0e', 'New Mac'));
     open = [A, B];

@@ -18,6 +18,14 @@ function fakeBroker(): AnnexVoiceBroker & Record<string, ReturnType<typeof vi.fn
     recheck: vi.fn(async () => undefined),
     dispose: vi.fn(async () => undefined),
     liveSessionIds: vi.fn(() => []),
+    groupDelegation: vi.fn(async () => ({ status: 200, body: { applied: true } })),
+    groupRelay: vi.fn(async () => ({ status: 200, body: { applied: true } })),
+    groupCue: vi.fn(async () => ({ status: 200, body: { applied: true } })),
+    groupHosts: vi.fn(async () => ({ status: 200, body: { eligible: [], unavailable: [] } })),
+    groupPrepareAdd: vi.fn(async () => ({ status: 200, body: { id: 'c1', participants: [], capS: 60 } })),
+    groupAdd: vi.fn(async () => ({ status: 200, body: { callId: 'vb_0123', legs: [] } })),
+    groupSnapshot: vi.fn(async () => ({ status: 410, body: { code: 'not_active', message: 'That call has ended.' } })),
+    groupControl: vi.fn(async () => ({ status: 200, body: { ok: true } })),
   } as never;
 }
 
@@ -41,6 +49,14 @@ describe('voice routes', () => {
     ['GET', '/api/v1/mobile/voice/session/vb_0123/transcript', 'transcript'],
     ['GET', '/api/v1/mobile/voice/session/vb_0123/transcript?cursor=abc', 'transcript'],
     ['GET', '/api/v1/mobile/voice/catalog', 'catalog'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/delegation', 'groupDelegation'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/relay', 'groupRelay'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/cue', 'groupCue'],
+    ['GET', '/api/v1/mobile/voice/group/hosts?sessionId=vb_0123', 'groupHosts'],
+    ['POST', '/api/v1/mobile/voice/group/prepare-add', 'groupPrepareAdd'],
+    ['POST', '/api/v1/mobile/voice/group/add', 'groupAdd'],
+    ['GET', '/api/v1/mobile/voice/group/vb_0123/snapshot', 'groupSnapshot'],
+    ['POST', '/api/v1/mobile/voice/group/vb_0123/control', 'groupControl'],
   ])('%s %s is %s', (method, url, kind) => {
     expect(route(method, url)?.kind).toBe(kind);
   });
@@ -52,12 +68,29 @@ describe('voice routes', () => {
     ['DELETE', '/api/v1/mobile/voice/session/'],
     ['GET', '/api/v1/mobile/voice/catalog?x=1'],
     ['POST', '/api/v1/mobile/voice/session?x=1'],
+    ['GET', '/api/v1/mobile/voice/session/vb_0123/group/delegation'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/delegation?x=1'],
+    ['POST', '/api/v1/mobile/voice/session/a/b/group/delegation'],
+    ['GET', '/api/v1/mobile/voice/session/vb_0123/group/relay'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/relay?x=1'],
+    ['GET', '/api/v1/mobile/voice/session/vb_0123/group/cue'],
+    ['POST', '/api/v1/mobile/voice/session/vb_0123/group/cue?x=1'],
+    ['POST', '/api/v1/mobile/voice/session/a/b/group/cue'],
+    ['GET', '/api/v1/mobile/voice/group/hosts'],
+    ['GET', '/api/v1/mobile/voice/group/hosts?sessionId=vb_0123&x=1'],
+    ['GET', '/api/v1/mobile/voice/group/hosts?sessionId=../x'],
+    ['GET', '/api/v1/mobile/voice/group/prepare-add'],
+    ['POST', '/api/v1/mobile/voice/group/add?x=1'],
+    ['POST', '/api/v1/mobile/voice/group/vb_0123/snapshot'],
+    ['GET', '/api/v1/mobile/voice/group/vb_0123/control'],
+    ['POST', '/api/v1/mobile/voice/group/a/b/control'],
   ])('%s %s is no voice route', (method, url) => {
     expect(route(method, url)).toBeNull();
   });
 
-  it('only start and renegotiate read a body', () => {
-    expect((Object.keys(VOICE_ROUTES) as VoiceRouteKind[]).filter(voiceRouteTakesBody)).toEqual(['start', 'renegotiate']);
+  it('only the POST and PUT routes read a body', () => {
+    expect((Object.keys(VOICE_ROUTES) as VoiceRouteKind[]).filter(voiceRouteTakesBody))
+      .toEqual(['start', 'renegotiate', 'groupDelegation', 'groupRelay', 'groupCue', 'groupPrepareAdd', 'groupAdd', 'groupControl']);
   });
 });
 
@@ -188,6 +221,26 @@ function fakeResponse() {
   return res;
 }
 
+describe('the group delegation verdict route (#5189 ruling 6, 1d)', () => {
+  it('goes to the broker as { sessionId from the path, verdict: the body as it is }', async () => {
+    const broker = fakeBroker();
+    const url = '/api/v1/mobile/voice/session/vb_0123/group/delegation';
+    const body = { delegationId: 'call_1', proceed: true, sessionId: 'vb_other' };
+    const answer = await answerVoiceRoute(() => broker, caller, 'groupDelegation', url, route('POST', url)!.match, body);
+    expect(mock(broker.groupDelegation)).toHaveBeenCalledWith(caller, { sessionId: 'vb_0123', verdict: body });
+    const relayUrl = '/api/v1/mobile/voice/session/vb_0123/group/relay';
+    const relayBody = { callId: 'g1', from: 'Atlas', text: 'The build is green.' };
+    await answerVoiceRoute(() => broker, caller, 'groupRelay', relayUrl, route('POST', relayUrl)!.match, relayBody);
+    expect(mock(broker.groupRelay)).toHaveBeenCalledWith(caller, { sessionId: 'vb_0123', relay: relayBody });
+    const cueUrl = '/api/v1/mobile/voice/session/vb_0123/group/cue';
+    const cueBody = { callId: 'g1', cueSeq: 1, from: 'Atlas', extra: true };
+    await answerVoiceRoute(() => broker, caller, 'groupCue', cueUrl, route('POST', cueUrl)!.match, cueBody);
+    // The body goes on as it is; the broker refuses the extra key.
+    expect(mock(broker.groupCue)).toHaveBeenCalledWith(caller, { sessionId: 'vb_0123', cue: cueBody });
+    expect(answer).toEqual({ status: 200, body: { applied: true } });
+  });
+});
+
 describe('writeVoiceAnswer', () => {
   const words = { status: 200, body: { summary: 'private words' } };
 
@@ -311,5 +364,27 @@ describe('publishVoiceAnswer: a started call whose answer never reaches the call
     res.destroyed = true;
     expect(await publishVoiceAnswer(res, { status: 200, body: { lines: [] } }, holds, () => broker, caller, 'transcript')).toEqual({ written: false, abandoned: false });
     expect(broker.hangUp).not.toHaveBeenCalled();
+  });
+});
+
+describe('the phone group call routes (#5189, voice-group-v1 §6)', () => {
+  it.each([
+    ['GET', '/api/v1/mobile/voice/group/hosts?sessionId=vb_0123', 'groupHosts', undefined, { sessionId: 'vb_0123' }],
+    ['POST', '/api/v1/mobile/voice/group/prepare-add', 'groupPrepareAdd', { sessionId: 'vb_0123', hostId: 'peer:m' }, { sessionId: 'vb_0123', hostId: 'peer:m' }],
+    ['POST', '/api/v1/mobile/voice/group/add', 'groupAdd', { consentId: 'c1', offerSdp: 'v=0' }, { consentId: 'c1', offerSdp: 'v=0' }],
+    ['GET', '/api/v1/mobile/voice/group/vb_0123/snapshot', 'groupSnapshot', undefined, { callId: 'vb_0123' }],
+    ['POST', '/api/v1/mobile/voice/group/vb_0123/control', 'groupControl', { action: 'end_all' }, { callId: 'vb_0123', control: { action: 'end_all' } }],
+  ] as const)('%s %s goes to broker.%s with the path ids and the body as it is', async (method, url, kind, body, expected) => {
+    const broker = fakeBroker();
+    const answer = await answerVoiceRoute(() => broker, caller, kind, url, route(method, url)!.match, body);
+    expect(mock((broker as Record<string, unknown>)[kind])).toHaveBeenCalledWith(caller, expected);
+    expect(answer.status).toBe(kind === 'groupSnapshot' ? 410 : 200);
+  });
+
+  it('a group refusal goes out as { code, message } with its status', async () => {
+    const broker = fakeBroker();
+    const url = '/api/v1/mobile/voice/group/vb_0123/snapshot';
+    const answer = await answerVoiceRoute(() => broker, caller, 'groupSnapshot', url, route('GET', url)!.match, undefined);
+    expect(answer).toEqual({ status: 410, body: { code: 'not_active', message: 'That call has ended.' } });
   });
 });

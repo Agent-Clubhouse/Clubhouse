@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyProjectLinksOp, legacyProjectLinkRecords, mergeProjectLinkRecords, parseProjectLinkRecords, parseIncomingProjectLinkRecords, projectLinkGroups, projectLinksView } from './project-links';
+import { applyProjectLinksOp, collectProjectLinkTombstones, mergeIncomingProjectLinkRecords, legacyProjectLinkRecords, mergeProjectLinkRecords, parseProjectLinkRecords, parseIncomingProjectLinkRecords, projectLinkGroups, projectLinksView } from './project-links';
 const A = Array(16).fill('aa').join(':'), B = Array(16).fill('bb').join(':'), C = Array(16).fill('cc').join(':');
 const remote = (m: string, p: string) => `remote||${m}||${p}`;
 const linked = () => applyProjectLinksOp([], { type: 'link', a: 'site', b: remote(B, 'copy') }, A, 100);
@@ -63,5 +63,37 @@ describe('network-shared project link pairs', () => {
     for (const raw of [[{ ...linked()[0], extra: true }], [{ ...linked()[0], at: Infinity }], [{ ...linked()[0], by: 'not-a-machine' }], [{ ...linked()[0], projects: [{ machine: A, projectId: '/bad\npath' }, { machine: B, projectId: 'x' }] }]]) {
       expect(() => parseProjectLinkRecords(raw)).toThrow();
     }
+  });
+});
+
+describe('collecting tombstones and the record cap (#3484)', () => {
+  // site is kept separate from a copy on B, then from a folder on C.
+  const choices = () => applyProjectLinksOp(
+    applyProjectLinksOp([], { type: 'keepSeparate', a: 'site', b: remote(B, 'copy') }, A, 100),
+    { type: 'keepSeparate', a: 'site', b: remote(C, 'folder') }, A, 200);
+
+  it('drops only a removed computer\'s old tombstones, and keeps out what they beat', () => {
+    const records = choices();
+    const result = collectProjectLinkTombstones(records, new Map([[B, 500]]));
+    expect(result.records).toEqual(records.filter((r) => r.projects.some((p) => p.machine === C)));
+    expect(result.forgotten).toEqual({ [B]: 500 });
+    // A computer that was away sends the link the tombstone beat.
+    expect(mergeIncomingProjectLinkRecords(result.records, linked(), result.forgotten).records).toBe(result.records);
+    const madeSince = applyProjectLinksOp([], { type: 'link', a: 'site', b: remote(B, 'copy') }, A, 600);
+    expect(mergeIncomingProjectLinkRecords(result.records, madeSince, result.forgotten).records).toHaveLength(2);
+  });
+
+  it('keeps links, and choices made after the removal', () => {
+    const records = choices();
+    expect(collectProjectLinkTombstones(records, new Map([[C, 150]])).records).toBe(records);
+    const link = linked();
+    expect(collectProjectLinkTombstones(link, new Map([[B, 500]])).records).toBe(link);
+  });
+
+  it('at the cap still updates held pairs, and counts the new ones that did not fit', () => {
+    const held = linked();
+    const unlinked = applyProjectLinksOp(held, { type: 'unlink', a: 'site' }, A, 200);
+    const other = applyProjectLinksOp([], { type: 'link', a: remote(B, 'x'), b: remote(C, 'y') }, A, 300);
+    expect(mergeIncomingProjectLinkRecords(held, [...other, ...unlinked], {}, 1)).toEqual({ records: unlinked, skipped: 1 });
   });
 });

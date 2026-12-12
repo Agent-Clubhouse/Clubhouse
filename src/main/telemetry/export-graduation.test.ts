@@ -1235,10 +1235,12 @@ describe('an unreadable flag file', () => {
       await control.resumeExport();
       const flagWrites = writes.mock.calls.filter(([, target]) => String(target).endsWith(FLAG_FILE));
       expect(flagWrites).toHaveLength(1);
-      expect(JSON.parse(readText(FLAG_FILE))).toEqual({ telemetry: true, chat: false, richChatContent: false, newChrome: false });
+      // Voice (v1.0) joins chat, rich content and layout: each has a switch outside Experimental to come back on.
+      expect(JSON.parse(readText(FLAG_FILE))).toEqual({ telemetry: true, chat: false, richChatContent: false, newChrome: false, voiceDispatcher: false });
       await launch();
       expect(experimentalSettings.isGraduatedFeatureOn('chat')).toBe(false);
       expect(experimentalSettings.isGraduatedFeatureOn('richChatContent')).toBe(false);
+      expect(experimentalSettings.isGraduatedFeatureOn('voiceDispatcher')).toBe(false);
     });
 
     it('an opt-in over a readable file touches only its own key', async () => {
@@ -1335,7 +1337,7 @@ describe('the renderer doesn\'t own the telemetry flag', () => {
     fs.writeFileSync(userDataPath(FLAG_FILE), '{broken');
     resetAllSettingsStoresForTests();
     await experimentalSettings.saveSettings({ newChrome: true });
-    expect(saved()).toEqual({ newChrome: true, chat: false, richChatContent: false, telemetry: null });
+    expect(saved()).toEqual({ newChrome: true, chat: false, richChatContent: false, voiceDispatcher: false, telemetry: null });
   });
 
   it('main\'s opt-in still writes it, and a later renderer save keeps it', async () => {

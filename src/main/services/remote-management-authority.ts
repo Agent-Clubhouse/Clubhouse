@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { SettingsCommitPrecondition } from './settings-store';
 
 export class RemoteManagementAuthorityError extends Error {
+  readonly telemetryName = 'RemoteManagementAuthorityError';
   constructor() { super('The calling Dispatcher or its connection changed before this effect. No further management effect was authorized.'); }
 }
 interface Owner { current(): void; dispose?(): void; scopes: number }

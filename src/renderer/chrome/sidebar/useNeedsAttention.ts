@@ -26,7 +26,7 @@ import { describeGrantRequests, grantRequestsByAgent, useGrantRequestStore } fro
 import { useDispatcherAgentId, useDispatcherStore, visibleRequestAgentId } from '../../features/dispatcher/dispatcherStore';
 import { useDispatcherHelpers } from '../../features/dispatcher/dispatcherHelpers';
 import { dispatcherNeedsYouLine } from '../../features/dispatcher/RemoteApprovals';
-import { useFollowerApprovals } from '../../features/dispatcher/leadStore';
+import { useFollowerApprovals } from '../../features/dispatcher/remoteApprovalRows';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
 import { useOrderedShallow } from '../../hooks/useOrderedShallow';
 import { mergeQueueAndChatPermissions, permissionRequestMessage, isWaitingReason, needsAttentionKey, mergeNeedsAttention, selectNeedsAttention, selectRemoteNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';
@@ -189,6 +189,25 @@ export function waitingEntries(items: readonly NeedsAttentionItem[], appRequests
       .map((item): WaitingEntry => ({ key: needsAttentionKey(item), at: item.at, item })),
     ...appRequests.map((r): WaitingEntry => ({ key: `app:${r.requestId}`, at: Date.parse(r.createdAt) || 0, appRequest: r })),
   ].sort((a, b) => a.at - b.at);
+}
+
+/**
+ * What Needs you shows for one connected computer, from the same queue: its
+ * agents' prompts and questions (and anything else they wait on), and the
+ * Clubhouse requests of this computer that name it (another computer asking to
+ * create a group project here, a call it made, or a file it offers). Nothing
+ * from any other computer or from this one's own agents.
+ */
+export function computerWaitingEntries(
+  queue: readonly WaitingEntry[],
+  computer: { id: string; fingerprint: string } | null | undefined,
+): WaitingEntry[] {
+  if (!computer) return [];
+  const machine = computer.fingerprint.toLowerCase();
+  return queue.filter((entry) => entry.item
+    ? entry.item.hostId === computer.id
+    : [entry.appRequest.remoteCaller?.machine, entry.appRequest.remoteCreateReview?.machine, entry.appRequest.fileOfferReview?.machine]
+      .some((m) => m?.toLowerCase() === machine));
 }
 
 /** waitingEntries, reading the stores itself; with each project's name. */

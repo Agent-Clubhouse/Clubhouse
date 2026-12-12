@@ -66,7 +66,9 @@ export function steadyRingPhase(clock: IndicatorClock, weights: StateWeights = c
  * using elapsed `clock.visualTime`. Pure; returns the updated MorphState.
  */
 export function stepMorphState(morph: MorphState, clock: IndicatorClock): MorphState {
-  if (morph.lastVisualTime === null) {
+  // A non-finite weight or phase (on either side) would turn every pose NaN for good (#5365): hold the last good morph on a bad clock, re-anchor a bad morph.
+  if (!finiteWeights(clock.weights) || !Number.isFinite(clock.visualTime) || !Number.isFinite(clock.orbitPhase)) return morph;
+  if (morph.lastVisualTime === null || !finiteWeights(morph.weights) || !Number.isFinite(morph.ringPhase)) {
     const weights: StateWeights = [clock.weights[0], clock.weights[1], clock.weights[2], clock.weights[3]];
     return {
       weights,
@@ -91,6 +93,10 @@ export function stepMorphState(morph: MorphState, clock: IndicatorClock): MorphS
     ringPhase: morph.ringPhase + dOrbit * (weights[1] + weights[3]),
     lastOrbitPhase: clock.orbitPhase,
   };
+}
+
+function finiteWeights(w: StateWeights): boolean {
+  return Number.isFinite(w[0]) && Number.isFinite(w[1]) && Number.isFinite(w[2]) && Number.isFinite(w[3]);
 }
 
 export {

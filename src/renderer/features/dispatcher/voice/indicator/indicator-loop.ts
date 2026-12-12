@@ -7,8 +7,13 @@
  * Any of those going away stops the frames and suspends the clock, so the
  * first frame back re-anchors with no catch-up; a resize that brings a scene
  * back starts it again.
+ *
+ * One bad frame can't stop it (#5365): whatever a frame throws, the next frame
+ * is still requested, so the animation never dies with `running` stuck true
+ * (which would also make resize / visibility changes unable to restart it).
+ * The first failure per loop goes to `onFrameError`; later ones are dropped.
  */
-import { createClock, stepClock, suspendClock, waveAmplitude, type IndicatorClock, type IndicatorProps } from './indicator-state';
+import { createClock, isIndicatorState, stepClock, suspendClock, waveAmplitude, type IndicatorClock, type IndicatorProps } from './indicator-state';
 import { barTargets, emptyBars, stepBars, type Bars } from './indicator-field';
 
 export interface LoopScene { layout: { bars: number }; profile: number[] }
@@ -21,6 +26,8 @@ export interface LoopHost<S extends LoopScene> {
   draw(scene: S, clock: IndicatorClock, bars: Bars, p: IndicatorProps): void;
   /** The current props, with the level already resolved for this frame. */
   props(): IndicatorProps;
+  /** A frame threw. Called once per loop (the first failure); the loop keeps running either way. */
+  onFrameError?(error: unknown): void;
 }
 
 export interface IndicatorLoop {
@@ -34,7 +41,7 @@ export interface IndicatorLoop {
 }
 
 export function createIndicatorLoop<S extends LoopScene>(host: LoopHost<S>): IndicatorLoop {
-  const first = host.props();
+  const first = safeProps(host.props());
   let clock: IndicatorClock = createClock(first.state, first.reducedMotion);
   let scene: S | null = null;
   let bars: Bars = emptyBars(9);
@@ -43,9 +50,10 @@ export function createIndicatorLoop<S extends LoopScene>(host: LoopHost<S>): Ind
   let hidden = false;
   let onscreen = true;
   let disposed = false;
+  let reported = false;
 
-  const tick = (now: number) => {
-    const p = host.props();
+  const step = (now: number) => {
+    const p = safeProps(host.props());
     const next = stepClock(clock, now, p);
     // A frame Reduce Motion skips: nothing moves and nothing is drawn.
     if (next !== clock && scene) {
@@ -54,10 +62,40 @@ export function createIndicatorLoop<S extends LoopScene>(host: LoopHost<S>): Ind
       bars = stepBars(bars, barTargets(p.state, waveAmplitude(clock, p), scene.profile, clock), realDt, p.state === 'listen' && p.muted);
       host.draw(scene, clock, bars, p);
     }
-    frame = host.requestFrame(tick);
   };
-  const start = () => { if (!running) { running = true; frame = host.requestFrame(tick); } };
-  const stop = () => { if (running) { running = false; host.cancelFrame(frame); clock = suspendClock(clock); } };
+  /** The one frame that may run: a callback from an older request (cancelled or not) is ignored. Never more than one is pending. */
+  let token = 0;
+  let pending = false;
+  const schedule = () => {
+    const mine = ++token;
+    pending = true;
+    frame = host.requestFrame((now) => {
+      if (mine !== token) return;
+      pending = false;
+      tick(now);
+    });
+  };
+  const tick = (now: number) => {
+    if (disposed || !running) return;
+    try {
+      step(now);
+    } catch (error) {
+      if (!reported) {
+        reported = true;
+        try { host.onFrameError?.(error); } catch { /* telemetry-exempt: the reporter itself failed; the loop must still go on. */ }
+      }
+    }
+    // Always ask for the next frame, even after a throw: stopping here would freeze the indicator for good.
+    // A stop and start inside this frame (say, from the error callback) has already scheduled it.
+    if (running && !pending) schedule();
+  };
+  const start = () => { if (!running) { running = true; if (!pending) schedule(); } };
+  const stop = () => {
+    if (!running) return;
+    running = false;
+    if (pending) { pending = false; token++; host.cancelFrame(frame); }
+    clock = suspendClock(clock);
+  };
   const sync = () => { if (!disposed && !hidden && onscreen && scene) start(); else stop(); };
 
   return {
@@ -73,6 +111,11 @@ export function createIndicatorLoop<S extends LoopScene>(host: LoopHost<S>): Ind
     get running() { return running; },
     get clock() { return clock; },
   };
+}
+
+/** The props with an unknown state read as idle (a state string from a newer or odd source must never stop the motion). */
+function safeProps(p: IndicatorProps): IndicatorProps {
+  return isIndicatorState(p.state) ? p : { ...p, state: 'idle' };
 }
 
 /** Just enough of window for watching the device pixel ratio. */

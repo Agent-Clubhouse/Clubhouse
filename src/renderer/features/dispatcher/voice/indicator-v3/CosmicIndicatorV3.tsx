@@ -22,6 +22,7 @@ import {
   type StateWeights,
 } from '../indicator/indicator-state';
 import { createIndicatorLoop, watchDevicePixelRatio } from '../indicator/indicator-loop';
+import { tel } from '../../../../telemetry/facade';
 import { indicatorLabel } from '../indicator/CosmicIndicator';
 import { drawAvatarDisc } from '../indicator-v2/CosmicIndicatorV2';
 import {
@@ -266,6 +267,8 @@ export function CosmicIndicatorV3(props: CosmicIndicatorV3Props) {
         const p = latest.current;
         return p.getLevel ? { ...p, level: p.getLevel() } : p;
       },
+      // The loop keeps animating after a bad frame; the first failure is reported once (#5365).
+      onFrameError: (error) => tel.exception(error, { handled: true }),
     });
 
     const onVisibility = () => loop.setHidden(document.hidden);

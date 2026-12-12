@@ -246,6 +246,22 @@ describe('plugin-loader', () => {
       expect(usePluginStore.getState().modules['lounge']).toBeUndefined();
     });
 
+    it('loads a profile saved with Review enabled without errors or rewriting it (#5495)', async () => {
+      mockPlugin.storageRead.mockImplementation(async (req: { key: string }) => {
+        if (req.key === 'app-enabled') return ['review'];
+        return undefined;
+      });
+
+      await initializePluginSystem();
+
+      const store = usePluginStore.getState();
+      expect(store.plugins['review']).toBeUndefined();
+      expect(store.modules['review']).toBeUndefined();
+      expect(mockPlugin.storageWrite).not.toHaveBeenCalled();
+      expect(mockPlugin.storageDelete).not.toHaveBeenCalled();
+      expect(logLines().filter((l) => l.level === 'error' || l.level === 'warn')).toEqual([]);
+    });
+
     it('activates safe mode when main reports safe mode active', async () => {
       mockPlugin.isSafeModeActive.mockResolvedValue(true);
 
@@ -2265,6 +2281,119 @@ describe('plugin-loader', () => {
 
   describe('refreshCommunityPlugins()', () => {
     const mockDynamicImport = dynamicImportModule as ReturnType<typeof vi.fn>;
+
+    describe('with reloadActive (#1679)', () => {
+      /** Register an app-enabled plugin that is also what discovery finds on disk. */
+      const install = (id: string, overrides: Partial<PluginManifest> = {}, fromMarketplace = false) => {
+        const manifest = makeManifest({ id, scope: 'app', ...overrides });
+        const source = fromMarketplace ? 'marketplace' : 'community';
+        usePluginStore.getState().registerPlugin(manifest, source, `/plugins/${id}`, 'registered');
+        usePluginStore.getState().enableApp(id);
+        usePluginStore.setState({ externalPluginsEnabled: true });
+        mockPlugin.discoverCommunity.mockResolvedValue([{ manifest, pluginPath: `/plugins/${id}`, fromMarketplace }]);
+      };
+
+      it('imports a running local plugin again', async () => {
+        const before: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
+        const after: PluginModule = { activate: vi.fn() };
+        mockDynamicImport.mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+        install('dev-plug');
+        await activatePlugin('dev-plug');
+
+        const result = await refreshCommunityPlugins({ reloadActive: true });
+
+        expect(before.deactivate).toHaveBeenCalledTimes(1);
+        expect(mockDynamicImport).toHaveBeenCalledTimes(2);
+        expect(after.activate).toHaveBeenCalledTimes(1);
+        expect(usePluginStore.getState().plugins['dev-plug'].status).toBe('activated');
+        expect(result.refreshed).toEqual(['dev-plug']);
+        expect(result.activated).toEqual([]);
+        expect(result.failed).toBeUndefined();
+      });
+
+      it('restarts nothing unless asked', async () => {
+        const mod: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
+        mockDynamicImport.mockResolvedValue(mod);
+        install('dev-plug');
+        await activatePlugin('dev-plug');
+
+        await refreshCommunityPlugins();
+
+        expect(mockDynamicImport).toHaveBeenCalledTimes(1);
+        expect(mod.deactivate).not.toHaveBeenCalled();
+      });
+
+      it('leaves a running marketplace plugin alone', async () => {
+        const mod: PluginModule = { activate: vi.fn(), deactivate: vi.fn() };
+        mockDynamicImport.mockResolvedValue(mod);
+        install('store-plug', {}, true);
+        await activatePlugin('store-plug');
+
+        await refreshCommunityPlugins({ reloadActive: true });
+
+        expect(mockDynamicImport).toHaveBeenCalledTimes(1);
+        expect(mod.deactivate).not.toHaveBeenCalled();
+      });
+
+      it('brings back only the contexts that were running, with their project paths', async () => {
+        mockDynamicImport.mockResolvedValue({ activate: vi.fn() });
+        install('proj-dev', { scope: 'project' });
+        usePluginStore.getState().enableForProject('proj-1', 'proj-dev');
+        usePluginStore.getState().enableForProject('proj-2', 'proj-dev');
+        await activatePlugin('proj-dev', 'proj-1', '/p1');
+
+        await refreshCommunityPlugins({ reloadActive: true });
+
+        expect(mockDynamicImport).toHaveBeenCalledTimes(2);
+        expect(getActiveContext('proj-dev', 'proj-1')?.projectPath).toBe('/p1');
+        expect(getActiveContext('proj-dev', 'proj-2')).toBeUndefined();
+      });
+
+      it('stops every context and reports a plugin that will not import', async () => {
+        const mod: PluginModule = { activate: vi.fn() };
+        // Two activations, then a reload where the second import fails.
+        mockDynamicImport
+          .mockResolvedValueOnce(mod)
+          .mockResolvedValueOnce(mod)
+          .mockResolvedValueOnce(mod)
+          .mockRejectedValueOnce(new Error('Syntax error in updated module'));
+        install('broken-plug', { scope: 'dual' });
+        usePluginStore.getState().enableForProject('proj-1', 'broken-plug');
+        await activatePlugin('broken-plug');
+        await activatePlugin('broken-plug', 'proj-1', '/p1');
+
+        const result = await refreshCommunityPlugins({
+          activeProjectId: 'proj-1', activeProjectPath: '/p1', reloadActive: true,
+        });
+
+        expect(result.failed).toEqual(['broken-plug']);
+        expect(result.refreshed).toEqual([]);
+        expect(mockDynamicImport).toHaveBeenCalledTimes(4);
+        expect(getActiveContext('broken-plug')).toBeUndefined();
+        expect(getActiveContext('broken-plug', 'proj-1')).toBeUndefined();
+        const state = usePluginStore.getState();
+        expect(state.modules['broken-plug']).toBeUndefined();
+        expect(state.plugins['broken-plug'].status).toBe('errored');
+        expect(state.plugins['broken-plug'].error).toContain('Syntax error in updated module');
+      });
+
+      it('holds a plugin that now asks for more permissions for approval', async () => {
+        mockDynamicImport.mockResolvedValue({ activate: vi.fn() });
+        install('grabby-plug', { permissions: ['commands'] });
+        await activatePlugin('grabby-plug');
+        mockPlugin.discoverCommunity.mockResolvedValue([{
+          manifest: makeManifest({ id: 'grabby-plug', scope: 'app', permissions: ['commands', 'terminal'] }),
+          pluginPath: '/plugins/grabby-plug',
+          fromMarketplace: false,
+        }]);
+
+        await refreshCommunityPlugins({ reloadActive: true });
+
+        expect(mockDynamicImport).toHaveBeenCalledTimes(1);
+        expect(usePluginStore.getState().plugins['grabby-plug'].status).toBe('pending-approval');
+        expect(getActiveContext('grabby-plug')).toBeUndefined();
+      });
+    });
 
     it('returns empty result when external plugins are disabled', async () => {
       usePluginStore.setState({ externalPluginsEnabled: false });

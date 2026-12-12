@@ -354,6 +354,28 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
     expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).length).toBe(indeterminate ? 0 : 1);
   });
 
+  // The direct route's failures since #4406, as requestSatelliteRaw builds them: a refused connection
+  // keeps the socket's message and is not indeterminate; a reset after the write was sent is.
+  it.each([
+    ['a connection refused before the write was sent', false, 'connect ECONNREFUSED 127.0.0.1:9443'],
+    ['a reset after the write was sent', true, 'aborted'],
+  ])('#4406 direct route: %s', async (_name, indeterminate, message) => {
+    const id = await sharedProject(), { ControlRequestError } = await import('./annex-control');
+    const direct = Object.assign(new ControlRequestError('transport_unavailable', indeterminate, 'direct-request-id'), { message });
+    const sendWrites = vi.fn(linkFor(B).sendWrites).mockRejectedValueOnce(direct);
+    B.host!.groupProjectHost.setNetworkLink({ ...linkFor(B), sendWrites });
+    const operation = as(B, h => h.groupProjectHost.post(id, 'user', 'work', `direct ${message}`, { author: { label: 'user' } }));
+    if (indeterminate) await expect(operation).rejects.toMatchObject({ code: 'outcome_unknown' });
+    else expect(await operation).toHaveProperty('pending');
+    const [originalId] = await outboxIds(B);
+    expect((await operations(B, id)).operations[0]).toMatchObject({ id: originalId, outcome: { status: indeterminate ? 'unknown' : 'queued' } });
+    // Queued again: the next flush sends it once. Unknown: it is never sent again on its own.
+    await as(B, h => h.groupProjectHost.flushOutbox(A.fp));
+    expect(sendWrites).toHaveBeenCalledTimes(indeterminate ? 1 : 2);
+    expect((await operations(B, id)).operations[0]).toMatchObject({ id: originalId, outcome: { status: indeterminate ? 'unknown' : 'applied' } });
+    expect((await as(A, h => h.groupProjectHost.readTopic(id, 'work'))).length).toBe(indeterminate ? 0 : 1);
+  });
+
   it('a queued write whose answer was lost settles through an exact host record without another POST', async () => {
     const id = await sharedProject();
     down.add('Desk');

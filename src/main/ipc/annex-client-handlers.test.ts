@@ -50,7 +50,6 @@ vi.mock('../services/annex-client', () => ({
   requestAppSessionSettings: vi.fn(async () => ({ promptForName: false, projectOverridesById: {}, revision: 'a'.repeat(64) })),
   requestAppExperimentalSettings: vi.fn(async () => ({ settings: {}, unreadable: false, previewEligible: false, revision: 'a'.repeat(64) })),
   requestAppUsageSummary: vi.fn(async () => ({ days: 1, since: '2026-12-05', providers: [], roles: [], otherProviders: [], noLines: true, linesRecorded: true })),
-  requestAppSoundPacks: vi.fn(async () => ({ packs: [] })),
   requestAppUpdateStatus: vi.fn(async () => ({ state: 'idle', currentVersion: '1.0.0', availableVersion: null, releaseNotes: null, releaseMessage: null, downloadProgress: 0, error: null, artifactUrl: null, applyAttempted: false, lastCheck: null, unsupportedReason: null })),
   requestSaveAppTheme: vi.fn(async () => ({ settings: { themeId: 'dracula' }, availableThemes: [], revision: 'b'.repeat(64) })),
   requestSaveAppOrchestratorSettings: vi.fn(async () => ({ settings: { enabled: ['claude-code'] }, revision: 'b'.repeat(64) })),
@@ -60,7 +59,6 @@ vi.mock('../services/annex-client', () => ({
   requestSetAppDefaultAccess: vi.fn(async () => ({ level: 'auto', revision: 'b'.repeat(64) })),
   requestSaveAppOrchestrationSettings: vi.fn(async () => ({ settings: { globalHelperCap: 6 }, revision: 'b'.repeat(64) })),
   requestSaveAppSessionSettings: vi.fn(async () => ({ promptForName: true, projectOverridesById: {}, revision: 'b'.repeat(64) })),
-  requestDeleteAppSoundPack: vi.fn(async () => ({ deleted: true, packId: 'retro' })),
   requestAppFeedbackStatus: vi.fn(async () => ({ started: true, state: 'disconnected', connected: false, enrolled: false, canCapture: false, notice: null, expiresAt: null, storage: { available: true }, outbox: { state: 'idle', pending: 0, blocked: 0, heldForEnrollment: 0, heldBytes: 0, heldUnreadable: 0, heldUnreadableBytes: 0, releaseToken: null, clearToken: null, bytes: 0, maxItems: 10, maxBytes: 32 * 1024 * 1024 }, received: [] })),
   requestConnectAppFeedback: vi.fn(async () => ({ connected: true, status: { started: true } })),
   requestDisconnectAppFeedback: vi.fn(async () => ({ forgotten: true, revoked: true, status: { started: true } })),
@@ -141,9 +139,6 @@ vi.mock('../services/annex-client', () => ({
   requestAgentHelperTemplate: vi.fn(async () => ({})), admitAgentHelperTemplate: vi.fn(async () => ({})), submitAgentHelperTemplate: vi.fn(async () => ({})), requestAgentHelperTemplateOutcome: vi.fn(async () => ({})),
   requestHelperSettings: vi.fn(async () => ({})), requestHelperSettingsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert' })),
   submitHelperSettingsIntent: vi.fn(async () => ({ state: 'completed' })), requestHelperSettingsOutcome: vi.fn(async () => ({ state: 'completed' })),
-  requestSoundPackImportCapabilities: vi.fn(async () => ({ supported: true })), requestSoundPackImportCatalog: vi.fn(async () => ({ packs: [] })),
-  reviewSoundPackImport: vi.fn(async () => ({ operation: 'inert' })), submitSoundPackImport: vi.fn(async () => ({ state: 'pending' })),
-  requestSoundPackImportOutcome: vi.fn(async () => ({ state: 'completed' })),
   requestPairingRecovery: vi.fn(),
   requestActionsCatalog: vi.fn(async () => ({ actions: [] })), requestActionsHistory: vi.fn(async () => []),
   requestActionsAdmission: vi.fn(async () => ({ operation: 'fixture', admission: 'inert-host-admission' })),
@@ -497,24 +492,6 @@ describe('annex-client-handlers', () => {
     expect(annexClient.terminalDropStatus).toHaveBeenCalledExactlyOnceWith(92, 'host', 'operation');
   });
 
-  it('HOST15 limits sound import to main-frame humans and parsed recognized files without a local picker fallback', async () => {
-    const frame = {}, event = { sender: { mainFrame: frame }, senderFrame: frame };
-    const handler = handlers.get(IPC.ANNEX_CLIENT.SOUND_PACK_IMPORTS)!;
-    await handler(event, 'selected-host', 'catalog');
-    expect(annexClient.requestSoundPackImportCatalog).toHaveBeenCalledWith('selected-host');
-    const input = { packId: 'Human pack', metadata: {}, mode: 'create', expectedRevision: null, files: [{ event: 'notification', extension: '.wav', data: 'aQ==' }] };
-    await handler(event, 'selected-host', 'review', input);
-    expect(annexClient.reviewSoundPackImport).toHaveBeenCalledWith('selected-host', input);
-    await expect(async () => handler({ ...event, senderFrame: {} }, 'selected-host', 'review', input)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-    await expect(handler(event, 'selected-host', 'review', { ...input, path: '/not/accepted' })).rejects.toThrow('invalid_sound_pack_import');
-    const commit = { operation: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', admission: 'a'.repeat(64) };
-    await handler(event, 'selected-host', 'submit', commit);
-    await handler(event, 'selected-host', 'status', commit.operation);
-    expect(annexClient.requestSoundPackImportOutcome).toHaveBeenCalledWith('selected-host', commit.operation);
-    expect(annexClient.submitSoundPackImport).toHaveBeenCalledTimes(1);
-    await expect(handler(event, 'selected-host', 'submit', { ...commit, path: '/not/accepted' })).rejects.toThrow('invalid_sound_pack_admission');
-  });
-
   it('GET_SATELLITES delegates to annexClient.getSatellites', () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.GET_SATELLITES)!;
     handler({});
@@ -610,7 +587,7 @@ describe('annex-client-handlers', () => {
 
   it('uses dedicated human answer handlers with host receipts and failures', async () => {
     const chat = handlers.get(IPC.ANNEX_CLIENT.CHAT_ANSWER)!;
-    const command = { type: 'chat.permission', agentId: 'a', requestId: 'r', reviewedDigest: 'reviewed' };
+    const command = { type: 'chat.permission', agentId: 'a', sessionId: 's', requestId: 'r', optionId: 'allow', reviewedDigest: 'reviewed' };
     await expect(chat({}, 'host', command)).resolves.toEqual({ status: 'completed' });
     expect(annexClient.answerRemoteChatInteraction).toHaveBeenCalledWith('host', command);
     vi.mocked(annexClient.answerRemoteChatInteraction).mockRejectedValueOnce(new Error('Host refused'));
@@ -623,12 +600,33 @@ describe('annex-client-handlers', () => {
     expect(() => helper({}, 'host', 'r', 'allow_lasting')).toThrow('Unsupported helper answer');
   });
 
+  it('checks a chat answer and a helper answer id before sending them to the host', () => {
+    const chat = handlers.get(IPC.ANNEX_CLIENT.CHAT_ANSWER)!;
+    const permission = { type: 'chat.permission', agentId: 'a', sessionId: 's', requestId: 'r', optionId: 'allow' };
+    for (const command of [
+      { ...permission, requestId: 'r'.repeat(257) },
+      { ...permission, epoch: 'e' },
+      { ...permission, extras: { updatedInput: { plan: 'plan', extra: true } } },
+      { type: 'chat.question', agentId: 'a', sessionId: 's', requestId: 'r', answers: { q: 'x'.repeat(65537) } },
+    ]) expect(() => chat({}, 'host', command)).toThrow('Invalid chat answer');
+    expect(annexClient.answerRemoteChatInteraction).not.toHaveBeenCalled();
+    const helper = handlers.get(IPC.ANNEX_CLIENT.HELPER_ANSWER)!;
+    expect(() => helper({}, 'host', 'r'.repeat(257), 'approve')).toThrow();
+    expect(annexClient.answerRemoteHelperRequest).not.toHaveBeenCalled();
+    helper({}, 'host', 'r'.repeat(256), 'decline');
+    expect(annexClient.answerRemoteHelperRequest).toHaveBeenCalledWith('host', 'r'.repeat(256), 'decline', undefined);
+  });
+
   it('bridges fixed mobile settings reads and propagates host failure', async () => {
     const handler = handlers.get(IPC.ANNEX_CLIENT.MOBILE_READ)!;
     await expect(handler({}, 'host', 'agent-settings', 'a')).resolves.toEqual({ settings: {} });
     expect(annexClient.requestMobileRead).toHaveBeenCalledWith('host', 'agent-settings', 'a');
     vi.mocked(annexClient.requestMobileRead).mockRejectedValueOnce(new Error('Host refused'));
     await expect(handler({}, 'host', 'agent-settings', 'a')).rejects.toThrow('Host refused');
+    vi.mocked(annexClient.requestMobileRead).mockClear();
+    expect(() => handler({}, 'host', 'other-settings', 'a')).toThrow('Unsupported remote read');
+    expect(() => handler({}, 'host', 'toString')).toThrow('Unsupported remote read');
+    expect(annexClient.requestMobileRead).not.toHaveBeenCalled();
   });
 
   it('delegates only a fixed remote Settings read, with bounded ids', async () => {
@@ -1639,9 +1637,6 @@ describe('annex-client-handlers', () => {
     expect(annexClient.requestAppUsageSummary).toHaveBeenCalledWith('host', 7, { refreshQuota: true });
     expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY)!(event, 'host', 3)).toThrow('days must be 1 or 7');
 
-    await handlers.get(IPC.ANNEX_CLIENT.APP_LIST_SOUND_PACKS)!(event, 'host');
-    expect(annexClient.requestAppSoundPacks).toHaveBeenCalledWith('host');
-
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS)!(event, 'host');
     expect(annexClient.requestAppUpdateStatus).toHaveBeenCalledWith('host');
 
@@ -1679,10 +1674,6 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS)!(event, 'host', { expectedRevision: rev, promptForName: true });
     expect(annexClient.requestSaveAppSessionSettings).toHaveBeenCalledWith('host', { expectedRevision: rev, promptForName: true });
     await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS)!(badEvent, 'host', { expectedRevision: rev, promptForName: true })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
-
-    await handlers.get(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK)!(event, 'host', 'retro');
-    expect(annexClient.requestDeleteAppSoundPack).toHaveBeenCalledWith('host', 'retro');
-    await expect(async () => handlers.get(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK)!(badEvent, 'host', 'retro')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
 
     await handlers.get(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS)!(event, 'host');
     expect(annexClient.requestAppFeedbackStatus).toHaveBeenCalledWith('host');

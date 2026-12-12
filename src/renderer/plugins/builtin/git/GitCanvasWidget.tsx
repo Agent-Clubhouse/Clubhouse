@@ -1,3 +1,4 @@
+import { LazyMonacoDiffEditor as MonacoDiffEditorLazy } from '../canvas/LazyMonacoDiffEditor';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
 import type { GitInfo, GitStatusFile, GitWorktreeEntry } from '../../../../shared/types';
@@ -12,10 +13,7 @@ import { WidgetPicker, projectRows } from '../canvas/WidgetPicker';
 
 const GIT_POLL_INTERVAL_MS = 3000;
 
-/** Lazily imported MonacoDiffEditor — avoids pulling Monaco into the bundle at parse time. */
-const MonacoDiffEditorLazy = React.lazy(
-  () => import('../canvas/MonacoDiffEditor').then((m) => ({ default: m.MonacoDiffEditor })),
-);
+
 
 // ── Status helpers ──────────────────────────────────────────────────
 
@@ -313,9 +311,7 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
                 </div>
               </div>
             ) : diffData ? (
-              <React.Suspense fallback={<div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs"><div className="flex items-center gap-2"><Spinner size="sm" />Loading editor…</div></div>}>
-                <MonacoDiffEditorLazy original={diffData.original} modified={diffData.modified} filePath={selectedFile || ''} />
-              </React.Suspense>
+              <MonacoDiffEditorLazy fallback={<div className="flex items-center justify-center h-full text-ctp-subtext0 text-xs"><div className="flex items-center gap-2"><Spinner size="sm" />Loading diff…</div></div>} original={diffData.original} modified={diffData.modified} filePath={selectedFile || ''} />
             ) : (
               <div className="flex items-center justify-center h-full text-ctp-overlay1 text-xs">
                 {selectedFile ? 'Loading…' : 'Select a file to see its diff'}

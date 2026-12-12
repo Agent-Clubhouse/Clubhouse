@@ -580,7 +580,7 @@ export function removeCardDirection(from: AgentAddress, to: AgentAddress, precon
  * entry here (decided under the store's lock): another machine's copy of a
  * direction between it and this one (#3064, D234). Returns whether it was written.
  */
-export async function putConnectionDirection(direction: ConnectionDirection, options: { allowUserReconnect?: boolean } = {}): Promise<boolean> {
+export async function putConnectionDirection(direction: ConnectionDirection, options: { allowUserReconnect?: boolean; precondition?: ConnectionCommitPrecondition } = {}): Promise<boolean> {
   let applied = false;
   await updateDirection(direction.from, direction.to, (current) => {
     const incoming = direction.agentLinks;
@@ -603,7 +603,7 @@ export async function putConnectionDirection(direction: ConnectionDirection, opt
     if (!newer && protectedState === current?.agentToolsProtected && JSON.stringify(links) === JSON.stringify(current?.agentLinks ?? [])) return UNCHANGED;
     applied = true;
     return { ...(newer ? direction : current!), ...(protectedState !== undefined && { agentToolsProtected: protectedState }), ...(links.length ? { agentLinks: links } : { agentLinks: undefined }) };
-  });
+  }, options.precondition);
   return applied;
 }
 

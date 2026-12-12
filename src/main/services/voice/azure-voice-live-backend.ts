@@ -334,6 +334,8 @@ type Parsed =
   | { type: 'call_args'; callId: string; itemId: string; responseId: string; name?: string }
   | { type: 'response_done'; responseId: string; status: ResponseStatus; calls: ResponseCall[] }
   | { type: 'response_started' }
+  /** The voice's audio for a response started or came. Only the response's id is kept, never the audio. */
+  | { type: 'voice_audio'; responseId?: string }
   | { type: 'error'; code?: string }
   /** A frame that can't be read, or a known event missing what identifies it. `kind` is fixed text. */
   | { type: 'malformed'; kind: 'frame' | 'speech' | 'transcript' | 'call' | 'response' }
@@ -345,8 +347,9 @@ type Channel = 'control' | 'data';
  * Which channel each event may come from, as the WebRTC guide's tables route
  * them: `response.function_call_arguments.done` is in the control table only,
  * and `response.done` and speech in the data channel's only. Anything
- * elsewhere is dropped. Transcripts and `response.created` are not listed:
- * they are read from either (see transcript()).
+ * elsewhere is dropped. Transcripts, `response.created` and the voice's
+ * audio starting are not listed: they are read from either (see transcript()
+ * and voiceAudio()).
  */
 const ROUTES: ReadonlyMap<Parsed['type'], Channel> = new Map<Parsed['type'], Channel>([
   ['answer', 'control'],
@@ -467,10 +470,16 @@ function parse(raw: Buffer | ArrayBuffer | Buffer[] | string): Parsed {
       return parseResponseDone(e);
     case 'response.created':
       return { type: 'response_started' };
+    case 'response.audio.delta':
+    case 'response.output_audio.delta':
+    case 'output_audio_buffer.started':
+      // Real output audio (#5720): a response that only calls a tool has none. These were ignored
+      // before, so an unusable id is dropped rather than ending the call; the audio is never read.
+      return { type: 'voice_audio', ...(isId(e.response_id) && { responseId: e.response_id }) };
     case 'error':
       return { type: 'error', code: codeOf(e.error) };
     default:
-      // Audio, other response lifecycle, rate limits, warnings and anything new: not acted on.
+      // Other audio and response lifecycle events, rate limits, warnings and anything new: not acted on.
       return { type: 'ignored' };
   }
 }
@@ -626,6 +635,10 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private interimDue: Record<string, unknown> | null = null;
   /** The last response asked for, kept to ask again if Azure says one was still active. */
   private lastAsked: Record<string, unknown> | null = null;
+  /** The current response's voice has started (#5720); cleared when Azure creates the next response. */
+  private voiced = false;
+  /** The id of the last response whose voice started, when its audio named one. */
+  private voicedResponse: string | null = null;
   /** The opening greeting, waiting for the data channel to open and for the person not to have spoken first. */
   private openingLine: string | null = null;
   private opening = false;
@@ -895,6 +908,14 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     }
   }
 
+  /** New instructions for the rest of the call (a 1:1 call that became a group call). Never ends the call. */
+  updateInstructions(instructions: string): boolean {
+    if (this.state !== 'attached') return false;
+    const sent = this.put({ type: 'session.update', session: { instructions } });
+    this.log(sent ? 'info' : 'warn', sent ? 'Azure Voice Live instructions updated' : 'Azure Voice Live instructions update not sent', { chars: instructions.length });
+    return sent;
+  }
+
   close(): Promise<VoiceBackendClosed> {
     if (this.state !== 'closed') this.end('requested');
     return Promise.resolve(this.closedWith ?? { reason: 'requested' });
@@ -966,7 +987,11 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         this.responseDone(event.responseId, event.status, event.calls);
         return;
       case 'response_started':
+        this.voiced = false;
         this.busy();
+        return;
+      case 'voice_audio':
+        this.voiceAudio(event.responseId);
         return;
       case 'error':
       case 'call_error':
@@ -979,6 +1004,19 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         // A second answer after the start: nothing to do.
         return;
     }
+  }
+
+  /**
+   * The voice started speaking a response: `voice_started` once per response
+   * (#5720), whichever of its audio events comes first. A response's id, when
+   * the event names one, keeps a late event (the output buffer starting after
+   * response.done) from counting twice.
+   */
+  private voiceAudio(responseId: string | undefined): void {
+    if (responseId !== undefined ? responseId === this.voicedResponse || (this.voiced && this.voicedResponse === null) : this.voiced) return;
+    this.voiced = true;
+    this.voicedResponse = responseId ?? null;
+    this.deliver({ type: 'voice_started' });
   }
 
   // --- Transcripts -----------------------------------------------------------
