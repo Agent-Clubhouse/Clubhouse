@@ -1034,8 +1034,14 @@ describe('generic coalesced submission ownership (#5187)', () => {
       await flush();
       expect(runtime.getTurnInputs('synthetic-refused-turn').map((input) => input.messageId)).toEqual([first.messageId]);
       expect(runtime.getTurnInputs('synthetic-after-refusal-turn').map((input) => input.messageId)).not.toContain(first.messageId);
+      // The concurrent remote and fresh delivery were folded into this one start, so neither owns it.
+      expect(runtime.getTurnInputs('synthetic-after-refusal-turn')).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
       old.emit({ type: 'turn_ended', turnId: 'synthetic-after-refusal-turn', data: { stopReason: 'end_turn' } });
       await flush();
+      // The one remaining reservation is the folded-prompt debt: two accepted prompts, one provider start.
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
       // Two prompts folded into one start leave one reservation recorded; nothing is held in the queue.
       expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
     } finally { await cleanup(); }
