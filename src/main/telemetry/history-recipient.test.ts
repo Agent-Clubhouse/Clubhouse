@@ -168,7 +168,7 @@ async function setup(kind: 'otlp' | 'azure' = 'otlp', options: { identity?: bool
     expect((await control.setEnabled(kind, true, { consent: true, host: kind === 'otlp' ? 'a.example' : 'westus2-1.in.applicationinsights.azure.com' })).ok).toBe(true);
   } else expect(await bootstrap.enableTelemetry()).toBe(true);
   if (kind === 'azure') expect((await bootstrap.sendTestEvent(kind)).ok).toBe(true);
-  backfill.noteDestinationEnabled(kind, kind, T0 + 10_000);
+  if (!options.enableInControl) backfill.noteDestinationEnabled(kind, kind, T0 + 10_000);
 }
 async function replace(kind: 'otlp' | 'azure', sameHost = false): Promise<void> {
   const result = kind === 'otlp'
@@ -207,7 +207,7 @@ afterEach(async () => {
 
 describe('telemetry history recipient binding', () => {
   it.each(['restart', 'filter', 'advanced'] as const)('refuses Start for an unstarted offer after a %s restart', async (change) => {
-    await setup();
+    await setup('otlp', { enableInControl: true });
     expect(await backfill.getBackfillOffer('otlp')).not.toBeNull();
     const runtime = getRuntime();
     if (change === 'restart') expect(await bootstrap.restartTelemetry()).toBe(true);
@@ -220,7 +220,7 @@ describe('telemetry history recipient binding', () => {
   });
 
   it('hides an unstarted offer when its runtime is retired', async () => {
-    await setup();
+    await setup('otlp', { enableInControl: true });
     expect(await backfill.getBackfillOffer('otlp')).not.toBeNull();
     expect(await bootstrap.restartTelemetry()).toBe(true);
     expect(await backfill.getBackfillOffer('otlp')).toBeNull();
