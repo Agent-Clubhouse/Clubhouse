@@ -40,6 +40,7 @@ import { DIAG_WINDOW_BYTES } from '../../shared/telemetry/diag';
 import { DEFAULT_SESSION_CAPS, SessionCaps } from './caps';
 import type { DiagRecord, DiagSink } from './diag-sink';
 import { hashId } from './ids';
+import { eventExportPolicy } from './event-policy';
 import { sanitizeLocalDetail } from './local-detail';
 import { sanitizeAttribute, type AttrValue } from './redaction';
 import { sanitizeStack, type Scrubber } from './scrubber';
@@ -58,8 +59,8 @@ import {
   type TraceIds,
 } from './types';
 
-/** 2: adds `diag` lines, `dropped.diag` and `session.signals` (#2299). 3: adds `session.uiChrome`. 4: adds `session.scope` and `session.temporality`, for replay (#2920). */
-export const LOCAL_FORMAT_VERSION = 4;
+/** 2: diag/signals. 3: uiChrome. 4: scope/temporality. 5: explicit per-event exportPolicy. */
+export const LOCAL_FORMAT_VERSION = 5;
 export const LOCAL_FILE_PREFIX = 'telemetry-';
 export const LOCAL_FLUSH_INTERVAL_MS = 2_000;
 export const LOCAL_FLUSH_AT_LINES = 100;
@@ -810,6 +811,7 @@ export function createLocalRecorder(opts: LocalRecorderOptions): LocalRecorder {
         ts: iso(now()),
         name,
         severity: evOpts?.severity ?? 'info',
+        exportPolicy: eventExportPolicy(evOpts?.localOnly),
         attrs: attrsOf(attrs),
         ...(detail && { detail }),
       }, evOpts?.trace && /^[0-9a-f]{32}$/.test(evOpts.trace.traceId) && /^[0-9a-f]{16}$/.test(evOpts.trace.spanId) ? evOpts.trace : als.getStore()),

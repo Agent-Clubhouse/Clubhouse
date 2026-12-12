@@ -53,6 +53,7 @@ import {
 } from '../../shared/telemetry/attributes';
 import type { DestinationExporters, SdkDestination } from './destinations/types';
 import { compileFilter } from './filters';
+import { eventExportPolicy, isExportableEventPolicy } from './event-policy';
 import { hashId } from './ids';
 import { SessionCaps } from './caps';
 import { PreviewTee } from './preview-tee';
@@ -597,6 +598,7 @@ export function startSdk(opts: SdkOptions): TelemetryRuntime {
     },
 
     event(name: EventName, attrs, opts) {
+      if (!isExportableEventPolicy(eventExportPolicy(opts?.localOnly))) return;
       if (!levelAllows(level, EVENTS[name].level)) return;
       const severity = EVENT_SEVERITY[opts?.severity ?? 'info'];
       const linked: SpanContext | undefined = opts?.trace && { ...opts.trace, traceFlags: TraceFlags.SAMPLED, isRemote: true };

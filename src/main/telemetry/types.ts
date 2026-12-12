@@ -41,7 +41,7 @@ export interface EventOptions {
   severity?: EventSeverity;
   /** Emit the record under this trace and span instead of the active one, linking it to them. */
   trace?: TraceIds;
-  /** Written to the local recording only; never handed to any export destination, whatever its level or preset. */
+  /** Instance policy, persisted with the local event and enforced on live export and replay, at every destination/level/preset. */
   localOnly?: boolean;
   /**
    * Detail for the local record only (#2920): short words, ids, booleans and
@@ -165,7 +165,7 @@ export interface ReplayReport {
   metricPoints: number;
   /** Converted items the destination's level or filters didn't take, or past the limits. */
   filtered: number;
-  /** Lines that didn't convert: diag, bookkeeping, unknown or unreadable. */
+  /** Lines that didn't convert: policy withheld, diag, bookkeeping, unknown or unreadable. */
   skipped: number;
 }
 

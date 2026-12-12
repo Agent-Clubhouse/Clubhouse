@@ -44,7 +44,7 @@ const lines = [
   spanLine('a', '2', 'clubhouse.app.startup.load_settings', 'ok', '1'),
   // A trace that went fine.
   spanLine('b', '3', 'clubhouse.annex.rest', 'ok'),
-  JSON.stringify({ t: 'event', ts: '2026-11-01T10:00:01.000Z', name: 'clubhouse.feedback.submitted', severity: 'info', attrs: { 'feedback.report.id': '11111111-2222-4333-8444-555555555555' } }),
+  JSON.stringify({ t: 'event', exportPolicy: 'exportable', ts: '2026-11-01T10:00:01.000Z', name: 'clubhouse.feedback.submitted', severity: 'info', attrs: { 'feedback.report.id': '11111111-2222-4333-8444-555555555555' } }),
   JSON.stringify({ t: 'metric', ts: 'x', name: 'clubhouse.app.sessions', kind: 'counter', startMs: T0, durationMs: 60_000, attrs: { 'clubhouse.startup.kind': 'cold' }, sum: 1 }),
   JSON.stringify({ t: 'diag', ts: 'x', ns: 'core:test', level: 'error', msg: 'local only' }),
 ];
