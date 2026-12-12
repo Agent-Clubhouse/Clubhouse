@@ -9,7 +9,8 @@ describe('help-content', () => {
       const article = sections.flatMap(section => section.topics).find(topic => topic.id === 'settings-logging')!.content;
       expect(article).toContain('get_telemetry_export'); expect(article).toContain('update_telemetry_export');
       expect(article).toContain('write-only'); expect(article).toContain('Needs you'); expect(article).toContain("don't start a history send");
-      expect(article).toContain("An already-running history send isn't affected");
+      expect(article).toContain('Changing or turning off a destination stops any history send to it.');
+      expect(article).toContain('Continuing requires a new **Send**.');
     }
   });
   it('has 6 sections', () => {
