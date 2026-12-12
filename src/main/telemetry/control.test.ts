@@ -74,6 +74,7 @@ vi.mock('./local-control', async (importActual) => ({ ...await importActual<type
 vi.mock('./local-salt', () => ({ deleteLocalSalt: () => { localSalt.deleted++; } }));
 vi.mock('./bootstrap', () => ({
   beginDestinationChange: () => () => {},
+  invalidateDestination: () => ({}),
   isRunning: () => state.running,
   getLastStartError: () => undefined,
   getDestinationStartError: (id: string) => state.startErrors[id],

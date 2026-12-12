@@ -61,8 +61,16 @@ const finished = new Map<string, BackfillStatus>();
 const FILE = /^telemetry-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:\.\d{1,3})?)(?:\.(\d+))?\.jsonl$/;
 
 /** The user turned this destination on from off, in Settings, at `at`: history before then may be offered. Never for the developer destination. */
-export function noteDestinationEnabled(destinationId: string, kind: string, at = Date.now()): void {
+export function noteDestinationEnabled(destinationId: string, kind: string, at = Date.now(), expectedGeneration?: object): void {
   if (kind === 'framebriar') return;
+  if (expectedGeneration !== undefined) {
+    if (destinationGeneration(destinationId) !== expectedGeneration) return;
+    const binding = bindReplayDestination(destinationId);
+    if (!binding) return;
+    const current = binding.generation === expectedGeneration && binding.isCurrent();
+    binding.release();
+    if (!current) return;
+  }
   const generation = invalidateDestination(destinationId);
   enabledAt.get(destinationId)?.binding?.release();
   enabledAt.set(destinationId, { until: at, generation });
@@ -111,7 +119,7 @@ export function captureDestinationDisabled(
           // Only a replacement exporter for this destination supersedes its ticket.
           && (currentRuntime === null || currentRuntime === stopped.runtime
             || !getActiveDestinations().some((d) => d.id === destinationId))
-          && !!current && destinationKey(current) === key;
+          && !!current && !current.enabled && destinationKey(current) === key;
       };
       try {
         // Recheck in the queued updater and again at the store's pre-rename fence.

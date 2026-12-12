@@ -37,6 +37,7 @@ import {
   getActiveDestinations,
   getDestinationStartError,
   getLastStartError,
+  invalidateDestination,
   isRunning,
   restartTelemetry,
   sendTestEvent,
@@ -562,19 +563,25 @@ export async function setEnabled(
     return fail('opt_in_not_saved', 'Couldn\'t save this choice, so telemetry stays off. Try again.');
   }
 
+  let enabledGeneration: object | undefined;
   await updateTelemetrySettings((s) => withFramebriarFollowing({
     ...withDestination(
       // The dialog named Framebriar's host as well: that confirms it.
       followConfirmed ? withDestination(s, 'framebriar', (d) => ({ ...d, confirmedHost: followHost })) : s,
       destinationId,
-      (d) => ({
-        ...d,
-        // Framebriar's switch is derived (withFramebriarFollowing): On confirms
-        // its host and lets it follow Feedback; it is never a sticky On.
-        enabled: d.kind !== 'framebriar',
-        confirmedHost: validation.host,
-        ...(d.kind === 'framebriar' ? { framebriar: { userOff: false } } : {}),
-      }),
+      (d) => {
+        // Retire the previous choice at the guarded Off-to-On updater, before
+        // either persistence or runtime startup can yield to delayed bookkeeping.
+        if (!d.enabled && d.kind !== 'framebriar') enabledGeneration = invalidateDestination(destinationId);
+        return {
+          ...d,
+          // Framebriar's switch is derived (withFramebriarFollowing): On confirms
+          // its host and lets it follow Feedback; it is never a sticky On.
+          enabled: d.kind !== 'framebriar',
+          confirmedHost: validation.host,
+          ...(d.kind === 'framebriar' ? { framebriar: { userOff: false } } : {}),
+        };
+      },
     ),
     // Phase 1 files can hold an enabled entry from before consent was asked;
     // consenting now covers every host listed, so keep those as they are.
@@ -589,7 +596,7 @@ export async function setEnabled(
     return fail('start_failed', getDestinationStartError(destinationId) ?? getLastStartError() ?? 'Telemetry failed to start.');
   }
   // The user turned it on here, from off: history recorded before now may be offered (#2920).
-  if (!entry.enabled) noteDestinationEnabled(destinationId, entry.kind, turnedOnAt);
+  if (enabledGeneration) noteDestinationEnabled(destinationId, entry.kind, turnedOnAt, enabledGeneration);
   return done();
 }
 

@@ -375,9 +375,54 @@ function captureDisabled(destinationId = 'otlp'): DisabledTicket | null {
 async function stopTargetInSharedRuntime(destinationId: string): Promise<void> {
   // Match the captured Off ticket's ordering while the shared runtime settles.
   await updateTelemetrySettings((s) => ({ ...s, destinations: s.destinations.map((d) => d.id === destinationId ? { ...d, enabled: false } : d) }));
-  expect(await bootstrap.restartTelemetry({ clearOffline: destinationId === 'azure' })).toBe(true);
+  if (state.settings.destinations.some((d) => d.enabled)) {
+    expect(await bootstrap.restartTelemetry({ clearOffline: destinationId === 'azure' })).toBe(true);
+  } else await bootstrap.disableTelemetry();
 }
 describe('telemetry history disabled ticket shared prerequisite', () => {
+  it.each(['otlp', 'azure'] as const)('preserves %s metadata when a newer Enable is waiting for startup', async (destinationId) => {
+    await setup(destinationId, { bothOwnDestinations: true });
+    const prior = { backfilledThrough: T0 + 50, backfillProgress: { log: { t: T0 + 100, n: 1 } } };
+    await updateTelemetrySettings((s) => ({ ...s, destinations: s.destinations.map((d) => d.id === destinationId ? { ...d, ...prior } : d) }));
+    const ticket = captureDisabled(destinationId)!;
+    await stopTargetInSharedRuntime(destinationId);
+    const generation = bootstrap.destinationGeneration(destinationId);
+    const gate = deferred(); state.sdkGate = gate.promise;
+    const enabling = control.setEnabled(destinationId, true, { host: destinationId === 'otlp' ? 'a.example' : 'westus2-1.in.applicationinsights.azure.com' });
+    try {
+      await wait(() => state.sdkStarted === 3 && getRuntime() === null && state.settings.destinations.find((d) => d.id === destinationId)?.enabled === true);
+      await ticket.finish(T0 + 20_000);
+      expect(state.settings.destinations.find((d) => d.id === destinationId)).toMatchObject(prior);
+      expect(state.persisted.destinations.find((d) => d.id === destinationId)).toMatchObject(prior);
+      expect(bootstrap.destinationGeneration(destinationId)).not.toBe(generation);
+    } finally { gate.resolve(); await enabling; }
+    expect((await enabling).ok).toBe(true);
+    expect(await backfill.getBackfillOffer(destinationId)).not.toBeNull();
+  });
+
+  it('does not create an offer for a runtime superseded during Enable startup', async () => {
+    await setup('otlp', { bothOwnDestinations: true });
+    captureDisabled(); await stopTargetInSharedRuntime('otlp');
+    const gate = deferred(); state.sdkGate = gate.promise;
+    const enabling = control.setEnabled('otlp', true, { host: 'a.example' });
+    try {
+      await wait(() => state.sdkStarted === 3 && getRuntime() === null && state.settings.destinations[0].enabled);
+      await replace('otlp', true);
+    } finally { gate.resolve(); await enabling; }
+    expect(await backfill.getBackfillOffer('otlp')).toBeNull();
+    expect((await backfill.startBackfill('otlp', 'all')).ok).toBe(false);
+  });
+
+  it('requires the captured destination to remain Off even without a generation change', async () => {
+    await setup('otlp', { bothOwnDestinations: true });
+    const ticket = captureDisabled()!;
+    await stopTargetInSharedRuntime('otlp');
+    await updateTelemetrySettings((s) => ({ ...s, destinations: s.destinations.map((d) => d.id === 'otlp' ? { ...d, enabled: true } : d) }));
+    await ticket.finish(T0 + 20_000);
+    expect(state.settings.destinations[0].backfilledThrough).toBeUndefined();
+    expect(state.persisted.destinations[0].backfilledThrough).toBeUndefined();
+  });
+
   it.each(['otlp', 'azure'] as const)('settles %s Off while the other destination keeps exporting', async (destinationId) => {
     await setup(destinationId, { bothOwnDestinations: true });
     await updateTelemetrySettings((s) => ({ ...s, destinations: s.destinations.map((d) => d.id === destinationId ? {
@@ -427,6 +472,7 @@ describe('telemetry history disabled ticket shared prerequisite', () => {
 
   it('rechecks a ticket after an earlier queued metadata write completes', async () => {
     await setup(); const ticket = captureDisabled()!;
+    await stopTargetInSharedRuntime('otlp');
     const gate = deferred(); state.metadataGate = gate.promise;
     const earlier = updateTelemetrySettings((s) => ({ ...s, lastVersion: 'sentinel' }));
     await wait(() => state.metadataWaiting);
@@ -440,6 +486,7 @@ describe('telemetry history disabled ticket shared prerequisite', () => {
 
   it('rolls back superseded ticket metadata at the pre-rename fence', async () => {
     await setup(); const ticket = captureDisabled()!;
+    await stopTargetInSharedRuntime('otlp');
     state.beforeRename = () => {
       state.beforeRename = undefined;
       backfill.noteDestinationEnabled('otlp', 'otlp', T0 + 30_000);
@@ -452,6 +499,7 @@ describe('telemetry history disabled ticket shared prerequisite', () => {
 
   it.each(['enable', 'replace'] as const)('skips a ticket superseded by %s at the queued metadata boundary', async (change) => {
     await setup(); const ticket = captureDisabled()!;
+    await stopTargetInSharedRuntime('otlp');
     const before = state.settings.destinations[0].backfilledThrough;
     state.beforeMetadata = () => {
       state.beforeMetadata = undefined;
@@ -464,6 +512,7 @@ describe('telemetry history disabled ticket shared prerequisite', () => {
 
   it('finishes at most once and surfaces a persistence failure', async () => {
     await setup(); const ticket = captureDisabled()!;
+    await stopTargetInSharedRuntime('otlp');
     state.beforeMetadata = () => { throw new Error('sentinel write failed'); };
     await expect(ticket.finish(T0 + 20_000)).rejects.toThrow('sentinel write failed');
     state.beforeMetadata = undefined;
@@ -473,6 +522,7 @@ describe('telemetry history disabled ticket shared prerequisite', () => {
 
   it('aborts the captured run synchronously before another batch dispatches', async () => {
     await setup(); await firstBatch('otlp'); const ticket = captureDisabled()!;
+    await stopTargetInSharedRuntime('otlp');
     resumePauses(); await wait(() => stopped('otlp') || total() > 256);
     expect(total()).toBe(256); await ticket.finish(T0 + 20_000);
   });
