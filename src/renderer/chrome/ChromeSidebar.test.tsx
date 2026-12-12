@@ -44,7 +44,9 @@ import { useAgentDetailsStore } from '../features/agents/details/detailsStore';
 import { _resetRemoteApprovalsForTesting } from '../features/dispatcher/remoteApprovalRows';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispatcherSelection';
-import { useDispatcherDebugStore } from '../features/dispatcher/dispatcherDebug';
+import { refreshDispatcherDebugHelpers, useDispatcherDebugStore } from '../features/dispatcher/dispatcherDebug';
+import { refreshDispatcherHelpers, useDispatcherHelpersStore } from '../features/dispatcher/dispatcherHelpers';
+import type { DispatcherHelperSummary } from '../../shared/helper-ownership';
 import { useGrantRequestStore } from '../stores/grantRequestStore';
 import { useDispatcherSync } from '../features/dispatcher/useDispatcherSync';
 import { DispatcherView } from '../features/dispatcher/DispatcherView';
@@ -1324,9 +1326,15 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
     useDispatcherStore.getState().setState({ enabled: true, flagOn: true, agentId: 'disp-work', path: 'dispatcher-work-dir', chatAgentId: 'disp', chatPath: 'dispatcher-dir', config: null });
     useAgentStore.setState((s) => ({ agents: { ...s.agents, disp: dispatcher } }));
   };
-  beforeEach(() => { useUIStore.setState({ dispatcherOpen: false }); useRemoteDispatcherSelection.getState().select(null); });
+  beforeEach(() => {
+    useUIStore.setState({ dispatcherOpen: false });
+    useRemoteDispatcherSelection.getState().select(null);
+    useDispatcherHelpersStore.setState({ helpers: [], selected: null });
+  });
   afterEach(() => {
-      cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF); _resetRemoteApprovalsForTesting(); });
+      cleanup(); useDispatcherStore.getState().setState(DISPATCHER_OFF);
+      useDispatcherHelpersStore.setState({ helpers: [], selected: null });
+      _resetRemoteApprovalsForTesting(); });
 
   it('has no row while the Dispatcher is off', async () => {
     act(() => { useAgentStore.setState((s) => ({ agents: { ...s.agents, disp: dispatcher } })); });
@@ -1495,7 +1503,7 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
     });
 
-    it('shows no controller row while the debug view is off', async () => {
+    it('shows no controller row with an empty helper list while debug is off', async () => {
       const helpersSpy = vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers');
       turnOn();
       await renderSidebar(<ChromeSidebar />);
@@ -1528,9 +1536,36 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       expect(item.getAttribute('aria-selected')).toBe('false');
     });
 
-    it('nests controller helpers and scribes under Dispatcher controller when debug is on, and hides them when debug turns off (#4757)', async () => {
+    it('keeps a live inspector-only generic helper under the controller in debug, then hides it outside debug', async () => {
       turnOn();
-      vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({
+      vi.spyOn(window.clubhouse.dispatcher, 'helperSummaries').mockResolvedValue([]);
+      vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({ helpers: [{
+        agentId: 'generic-audit', name: 'scribe-audit-p1', status: 'running', provider: 'codex-cli', model: null, effort: null,
+        createdAt: '2026-12-08T00:00:00Z', startedAt: null,
+      }], scribes: [] });
+      act(() => { useDispatcherDebugStore.getState().setOn(true); });
+      await renderSidebar(<ChromeSidebar />);
+      const group = screen.getByTestId('dispatcher-group');
+      expect(within(group).getAllByRole('treeitem', { name: 'Dispatcher controller' })).toHaveLength(1);
+      const row = screen.getByTestId('dispatcher-debug-helper-generic-audit');
+      expect(within(group).getAllByText('scribe-audit-p1')).toHaveLength(1);
+      expect(screen.queryByTestId('dispatcher-helpers-row')).toBeNull();
+      await act(async () => { fireEvent.click(row); });
+      expect(useDispatcherDebugStore.getState().debugTarget).toEqual({ kind: 'helper', agentId: 'generic-audit' });
+      expect(useDispatcherHelpersStore.getState().selected).toBeNull();
+      act(() => { useDispatcherDebugStore.getState().setOn(false); });
+      expect(screen.queryByTestId('dispatcher-debug-helper-generic-audit')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-work-row')).toBeNull();
+    });
+
+    it('lists overlapping helpers once across debug toggles, selection and disposal, with scribes once (#4757)', async () => {
+      turnOn();
+      const helpers: DispatcherHelperSummary[] = [
+        { agentId: 'ctrl_h1', name: 'ci-triage', task: 'Fix the flaky test', status: { state: 'working', since: Date.now() - 12 * 60_000, taps: 0, pendingTaps: 0 } },
+        { agentId: 'ctrl_h2', name: 'Writer', task: 'Write the notes', status: { state: 'asleep', since: null, taps: 0, pendingTaps: 0 } },
+      ];
+      const summaries = vi.spyOn(window.clubhouse.dispatcher, 'helperSummaries').mockResolvedValue(helpers);
+      const inspector = vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({
         helpers: [{
           agentId: 'ctrl_h1',
           name: 'ci-triage',
@@ -1574,21 +1609,38 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       const work = screen.getByTestId('dispatcher-work-row');
       expect(!!(work.compareDocumentPosition(children) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
-      const helperRow = within(children).getByTestId('dispatcher-debug-helper-ctrl_h1');
-      expect(within(helperRow).getByTestId('debug-row-kind').textContent).toBe('Helper');
+      const helperRow = screen.getByTestId('dispatcher-helper-ctrl_h1');
+      const group = screen.getByTestId('dispatcher-group');
+      expect(within(group).getAllByRole('treeitem', { name: 'Dispatcher controller' })).toHaveLength(1);
+      expect(within(group).getAllByText('ci-triage')).toHaveLength(1);
+      expect(screen.queryByTestId('dispatcher-helpers-row')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-debug-helper-ctrl_h1')).toBeNull();
+      expect(within(screen.getByTestId('dispatcher-helpers')).getAllByRole('treeitem')).toHaveLength(2);
+      expect(!!(work.compareDocumentPosition(helperRow) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+      expect(within(helperRow).getByTestId('dispatcher-helper-status')).toHaveTextContent('Working for 12 min');
+      expect(within(helperRow).getByTestId('dispatcher-helper-task')).toHaveTextContent('Fix the flaky test');
       expect(within(helperRow).getByTestId('debug-row-model-badge').textContent).toContain('sonnet');
       expect(within(helperRow).getByRole('treeitem')).toHaveAttribute('aria-level', '3');
 
       const scribeRow = within(children).getByTestId('dispatcher-debug-scribe-watch-1');
+      expect(screen.getAllByTestId('dispatcher-debug-scribe-watch-1')).toHaveLength(1);
       expect(within(scribeRow).getByTestId('debug-row-kind').textContent).toBe('Scribe');
       expect(within(scribeRow).getByTestId('debug-row-model-badge').textContent).toContain('gpt-5-mini');
       expect(within(scribeRow).getByTestId('debug-row-expiry').textContent).toMatch(/left$/);
       expect(within(scribeRow).getByRole('treeitem')).toHaveAttribute('aria-level', '3');
 
-      // Clicking a helper selects it in Dispatcher view without touching agentStore.
+      // An existing inspector selection also highlights the sole helper row.
+      act(() => {
+        useDispatcherDebugStore.getState().setDebugTarget({ kind: 'helper', agentId: 'ctrl_h1' });
+        useUIStore.getState().setDispatcherOpen(true);
+      });
+      expect(helperRow).toHaveAttribute('data-active', 'true');
+      // Clicking a helper keeps the normal helper-view callback without touching agentStore.
       await act(async () => { fireEvent.click(helperRow); });
       expect(useUIStore.getState().dispatcherOpen).toBe(true);
-      expect(useDispatcherDebugStore.getState().debugTarget).toEqual({ kind: 'helper', agentId: 'ctrl_h1' });
+      expect(useDispatcherHelpersStore.getState().selected).toBe('ctrl_h1');
+      expect(useDispatcherDebugStore.getState().debugTarget).toBeNull();
+      expect(helperRow).toHaveAttribute('data-active', 'true');
       expect(useAgentStore.getState().agents['ctrl_h1']).toBeUndefined();
       expect(useAgentStore.getState().agents['scribe_p2']).toBeUndefined();
 
@@ -1596,11 +1648,51 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       await act(async () => { fireEvent.click(scribeRow); });
       expect(useDispatcherDebugStore.getState().debugTarget).toEqual({ kind: 'scribe', scribeId: 'watch-1', agentId: 'scribe_p2' });
 
-      // Turning debug off immediately removes nested rows and clears cached debug state.
+      // A selected normal helper and its callback survive the debug switch.
+      await act(async () => { fireEvent.click(helperRow); });
       act(() => { useDispatcherDebugStore.getState().setOn(false); });
       expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
       expect(useDispatcherDebugStore.getState().helpers).toEqual([]);
       expect(useDispatcherDebugStore.getState().scribes).toEqual([]);
+      expect(within(group).getAllByRole('treeitem', { name: 'Dispatcher controller' })).toHaveLength(1);
+      expect(screen.getAllByTestId('dispatcher-helper-ctrl_h1')).toHaveLength(1);
+      expect(helperRow).toHaveAttribute('data-active', 'true');
+      expect(within(helperRow).queryByTestId('debug-row-model-badge')).toBeNull();
+      const heading = within(work).getByRole('treeitem');
+      expect(heading).toHaveAttribute('tabindex', '-1');
+      await act(async () => { fireEvent.click(heading); fireEvent.keyDown(heading, { key: 'Enter' }); });
+      expect(useDispatcherHelpersStore.getState().selected).toBe('ctrl_h1');
+      expect(useDispatcherDebugStore.getState().workOpen).toBe(false);
+
+      const second = within(screen.getByTestId('dispatcher-helper-ctrl_h2')).getByRole('treeitem');
+      await act(async () => { fireEvent.keyDown(second, { key: ' ' }); });
+      expect(useDispatcherHelpersStore.getState().selected).toBe('ctrl_h2');
+      await act(async () => { useDispatcherDebugStore.getState().setOn(true); });
+      expect(screen.getAllByTestId('dispatcher-helper-ctrl_h1')).toHaveLength(1);
+      expect(screen.getByTestId('dispatcher-helper-ctrl_h2')).toHaveAttribute('data-active', 'true');
+      expect(screen.getAllByTestId('dispatcher-debug-scribe-watch-1')).toHaveLength(1);
+      await act(async () => { fireEvent.keyDown(within(helperRow).getByRole('treeitem'), { key: 'Enter' }); });
+      expect(useDispatcherHelpersStore.getState().selected).toBe('ctrl_h1');
+
+      // A disposed helper leaves both inventories, including a retained inspector history entry.
+      const debugState = useDispatcherDebugStore.getState();
+      inspector.mockResolvedValue({
+        helpers: debugState.helpers.map((helper) => ({ ...helper, disposedAt: '2026-12-08T01:00:00Z' })),
+        scribes: debugState.scribes,
+      });
+      summaries.mockResolvedValue([helpers[1]]);
+      await act(async () => { await refreshDispatcherHelpers(); await refreshDispatcherDebugHelpers(); });
+      expect(screen.queryByTestId('dispatcher-helper-ctrl_h1')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-debug-helper-ctrl_h1')).toBeNull();
+      expect(screen.getAllByTestId('dispatcher-helper-ctrl_h2')).toHaveLength(1);
+      summaries.mockResolvedValue([]);
+      await act(async () => { await refreshDispatcherHelpers(); });
+      expect(screen.queryByTestId('dispatcher-helpers')).toBeNull();
+      expect(screen.queryByText('ci-triage')).toBeNull();
+      expect(screen.getAllByTestId('dispatcher-work-row')).toHaveLength(1);
+      expect(screen.getAllByTestId('dispatcher-debug-scribe-watch-1')).toHaveLength(1);
+      act(() => { useDispatcherDebugStore.getState().setOn(false); });
+      expect(screen.queryByTestId('dispatcher-work-row')).toBeNull();
     });
   });
 

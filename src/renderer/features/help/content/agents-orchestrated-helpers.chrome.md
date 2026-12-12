@@ -124,3 +124,5 @@ When you delete an orchestrator that still has helpers, Clubhouse asks whether t
 Each helper gets a two-way connection to its orchestrator when it starts. The helper replies with `message_parent`. Helpers aren't connected to each other, but the orchestrator can connect two of its helpers, or put them in a group project. Each connection shows on the agent's **Connections** card in **Details**.
 
 See also [Durable agents](#help:agents-durable), [Dispatcher](#help:agents-dispatcher), [Agents and CLIs](#help:orchestrators)
+
+With Smart routing on, orchestrators default to `provider: "auto"` with a `difficulty`. Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. If Auto is refused because Smart routing is off, they start again with just the difficulty.

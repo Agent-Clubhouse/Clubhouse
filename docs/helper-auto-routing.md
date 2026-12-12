@@ -536,10 +536,10 @@ From stage 4 these are `auto` states, as below. At stage 2 they are the `agent` 
 To replace the persona's model lines once Auto ships. The `start_helper` description and the difficulty enum carry the short form, and a test pins the wording against claims like "best" or "cheapest".
 
 > - For most tasks, name a difficulty. `easy`: mechanical, well specified, easy to check (a rename, a doc fix, one test). `medium`: normal feature or bug work in a known area with clear acceptance. `hard`: ambiguous, cross-cutting, concurrency, security or data-loss risk, or a mistake that is costly to catch. Judge the task, not its urgency or size alone.
-> - `difficulty` keeps the helper on your CLI. If Auto is on for you, `cli: "auto"` with a difficulty lets Clubhouse pick the provider. If it is off, `start_helper` refuses; ask the user or name a CLI.
-> - Name a CLI, model or effort only when the task or the user needs that one. They always win, and nothing is balanced for that helper.
+> - When Smart routing is on, default to `provider: "auto"` with a `difficulty`, and Clubhouse picks the CLI and model. If Auto is refused because Smart routing is off, start again with just the difficulty.
+> - Name a CLI, model or effort only when the user asked for it, or for a deliberate user-requested case such as a security review. The task needing it alone is not a reason. They always win, and nothing is balanced for that helper.
 > - Read `routing` in the result and report what it says. Unknown quota means unknown, not available. Don't claim a choice is cheapest, best or preferred, and don't compare cost across providers.
-> - A helper stays on its provider for its whole task. If Auto refuses, tell the user the reasons or start with an explicit CLI. Don't retry in a loop.
+> - A helper stays on its provider for its whole task. If Auto refuses for any other reason, tell the user the reasons. Don't retry in a loop.
 
 ## Open items
 

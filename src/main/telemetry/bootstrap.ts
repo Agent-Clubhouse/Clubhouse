@@ -8,7 +8,7 @@
  * chunk is never imported. When on, it starts buffering facade calls and
  * loads the SDK asynchronously so it never blocks `ready`.
  */
-import type { ReplayReport, ReplayRunOptions } from './types';
+import type { ReplayReport, ReplayRunOptions, TelemetryRuntime } from './types';
 import { adoptIdentity, deleteLocalSalt } from './local-salt';
 import * as os from 'os';
 import { telemetryInstanceId as instanceId } from './instance';
@@ -186,10 +186,15 @@ export function checkConfirmedHost(confirmedHost: string | undefined, host: stri
   return 'refuse';
 }
 
-async function ensureIdentity(settings: TelemetrySettings, precondition?: SettingsCommitPrecondition): Promise<TelemetryIdentity> {
-  if (isValidIdentity(settings)) return { installId: settings.installId, hashSalt: settings.hashSalt };
+async function ensureIdentity(settings: TelemetrySettings, precondition?: SettingsCommitPrecondition): Promise<TelemetryIdentity & Pick<TelemetrySettings, 'hashSaltSince'>> {
+  if (isValidIdentity(settings)) return { installId: settings.installId, hashSalt: settings.hashSalt, hashSaltSince: settings.hashSaltSince };
   // The local record's salt carries over (#2920): what's recorded keeps its hashes.
-  return adoptIdentity(async (identity, hashSaltSince) => { await updateTelemetrySettings((s) => ({ ...s, ...identity, hashSaltSince }), precondition); });
+  let adoptedSince: number | undefined;
+  const identity = await adoptIdentity(async (identity, hashSaltSince) => {
+    await updateTelemetrySettings((s) => ({ ...s, ...identity, hashSaltSince }), precondition);
+    adoptedSince = hashSaltSince;
+  });
+  return { ...identity, hashSaltSince: adoptedSince };
 }
 
 function startOfflinePrune(): void {
@@ -222,6 +227,7 @@ async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperat
       });
     });
     const settings = bound?.settings ?? structuredClone(getTelemetrySettings());
+    const replayEvidence = captureReplaySettings(settings);
     const secrets = bound?.secrets ?? await readSecrets();
     const check = () => { assertTelemetryMutation(token); bound?.check(); };
     const precondition: SettingsCommitPrecondition = { telemetryMutation: token, prepare: async () => {}, check,
@@ -267,8 +273,10 @@ async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperat
     }));
     const destinations = built.filter((d): d is SdkDestination => d !== null);
     destinationStartErrors = errors;
+    let resolvedSettings = settings;
     for (const { id, host } of adopt) {
       await updateTelemetrySettings((s) => withDestination(s, id, (d) => ({ ...d, confirmedHost: host })), precondition);
+      resolvedSettings = withDestination(resolvedSettings, id, (d) => ({ ...d, confirmedHost: host }));
     }
     if (destinations.length === 0) {
       lastStartError = errors.values().next().value ?? describeDestinationError('missing_destination');
@@ -276,6 +284,9 @@ async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperat
       return false;
     }
     const identity = await ensureIdentity(settings, precondition);
+    // Fold in only the writes this startup acknowledged. Generation and overlap
+    // evidence still comes from before the first settings/credential wait.
+    resolvedSettings = { ...resolvedSettings, ...identity };
     const level = recordingLevel(destinations.map((d) => d.filter.level));
     const { startSdk } = await loadSdk();
 
@@ -310,6 +321,7 @@ async function start(token: TelemetryMutationToken, bound?: BoundTelemetryOperat
       diagLog: (lvl, message) => appLog(LOG_NS, lvl, bound ? 'OpenTelemetry: bound export status' : `OpenTelemetry: ${message}`),
       exportLog: (lvl, message, meta) => appLog(LOG_NS, lvl, bound ? 'Bound telemetry export status' : message, bound ? undefined : { meta }),
     });
+    rememberReplayRuntime(runtime, replayEvidence, resolvedSettings);
     activeDestinations = destinations.map((d) => ({ id: d.id, kind: d.kind as TelemetryDestinationKind }));
     const resourceSettings = { ...settings, ...identity, hashSaltSince: getTelemetrySettings().hashSaltSince };
     activeTargets = new Map(enabled.filter(d => d.kind !== 'framebriar').map(d => [d.id, targetFingerprint(d.id, resourceSettings, secrets)]));
@@ -591,6 +603,7 @@ function emitEnabled(): void {
  * offline queue. `deleteLocalData` also removes the install id and salt.
  */
 async function stopRuntime({ emitDisabled, clearOffline }: { emitDisabled: boolean; clearOffline: boolean }): Promise<void> {
+  retireReplayDestinations();
   if (starting) await starting;
   const rt = getRuntime();
   if (rt) {
@@ -661,13 +674,14 @@ export interface TestEventResult {
  * destination filters let them through only to that destination, so each
  * destination's "Send test event" tests just that destination.
  */
-export async function sendTestEvent(destinationId: string, timeoutMs = 10_000): Promise<TestEventResult> {
+export async function sendTestEvent(destinationId: string, timeoutMs = 10_000, binding?: ReplayDestinationBinding): Promise<TestEventResult> {
+  if (binding && (binding.destinationId !== destinationId || !binding.isCurrent())) return { ok: false, reason: 'not_enabled' };
   const bound = currentBoundTelemetryOperation();
   return withTelemetryMutation('runtime', async token => {
     if (starting) await starting;
-    const rt = getRuntime();
+    const rt = binding?.runtime ?? getRuntime();
     const target = activeDestinations.find((d) => d.id === destinationId);
-    if (!rt || !target) return { ok: false, reason: 'not_enabled' };
+    if (!rt || !target || (binding && !binding.isCurrent())) return { ok: false, reason: 'not_enabled' };
     if (bound) {
       // A first startup may establish identity through its existing fenced save.
       // Otherwise the immutable snapshot's identity must match the actual runtime.
@@ -694,13 +708,126 @@ export async function sendTestEvent(destinationId: string, timeoutMs = 10_000): 
  * Send recorded lines to one running destination (#2920 backfill), through the
  * runtime's replay: the record converter, then that destination's own pipeline.
  */
-export async function replayToDestination(destinationId: string, lines: readonly string[], opts: ReplayRunOptions = {}): Promise<ReplayReport> {
+export async function replayToDestination(destinationId: string, lines: readonly string[], opts: ReplayRunOptions = {}, binding?: ReplayDestinationBinding): Promise<ReplayReport> {
+  if (binding) {
+    const cancelled: ReplayReport = { ok: false, reason: 'cancelled', spans: 0, logs: 0, metricPoints: 0, filtered: 0, skipped: 0 };
+    if (binding.destinationId !== destinationId || !binding.isCurrent() || opts.signal?.aborted) return cancelled;
+    // No wait or id lookup after the final check. SDK replay retains this runtime's
+    // exporters, and checks the combined signal before each exporter enqueue.
+    return binding.runtime.replay!(destinationId, lines, {
+      ...opts,
+      signal: opts.signal ? AbortSignal.any([opts.signal, binding.signal]) : binding.signal,
+    });
+  }
   if (starting) await starting;
   const rt = getRuntime();
   if (!rt?.replay || !activeDestinations.some((d) => d.id === destinationId)) {
     return { ok: false, reason: 'not_enabled', spans: 0, logs: 0, metricPoints: 0, filtered: 0, skipped: 0 };
   }
   return rt.replay(destinationId, lines, opts);
+}
+
+// Shared prerequisite: opaque destination generations also fence delayed Off bookkeeping.
+const destinationGenerations = new Map<string, object>();
+const destinationChanges = new Map<string, number>();
+const replayControllers = new Map<string, Set<AbortController>>();
+let replayRuntimeGeneration = 0;
+
+export function destinationGeneration(destinationId: string): object {
+  let generation = destinationGenerations.get(destinationId);
+  if (!generation) { generation = {}; destinationGenerations.set(destinationId, generation); }
+  return generation;
+}
+
+export function invalidateDestination(destinationId: string): object {
+  const generation = {};
+  destinationGenerations.set(destinationId, generation);
+  for (const controller of replayControllers.get(destinationId) ?? []) controller.abort();
+  replayControllers.delete(destinationId);
+  return generation;
+}
+
+/** Fence history before either half of a settings/credential replacement can wait. */
+export function beginDestinationChange(destinationId: string): () => void {
+  invalidateDestination(destinationId);
+  const runtime = getRuntime();
+  const evidence = runtime && replayRuntimes.get(runtime)?.destinations.get(destinationId);
+  if (evidence) evidence.usable = false;
+  destinationChanges.set(destinationId, (destinationChanges.get(destinationId) ?? 0) + 1);
+  let finished = false;
+  return () => {
+    if (finished) return;
+    finished = true;
+    destinationChanges.set(destinationId, (destinationChanges.get(destinationId) ?? 1) - 1);
+  };
+}
+
+function retireReplayDestinations(): void {
+  replayRuntimeGeneration++;
+  for (const controllers of replayControllers.values()) for (const controller of controllers) controller.abort();
+  replayControllers.clear();
+}
+
+/** Effect settings stay in-process; credential identity uses an opaque generation, never a digest. */
+function replaySettingsKey(settings: TelemetrySettings, destinationId: string): string {
+  const entry = findDestination(settings, destinationId);
+  if (!entry) return '';
+  const { backfillProgress: _progress, backfilledThrough: _through, ...destination } = entry;
+  return JSON.stringify([destination, settings.consentVersion, settings.exportSuspended, settings.sampleRate,
+    settings.installId, settings.hashSalt, settings.hashSaltSince]);
+}
+
+function captureReplaySettings(settings: TelemetrySettings) {
+  return {
+    epoch: replayRuntimeGeneration,
+    destinations: new Map(settings.destinations.map((d) => [d.id, {
+      generation: destinationGeneration(d.id), key: replaySettingsKey(settings, d.id),
+      usable: !destinationChanges.get(d.id),
+    }])),
+  };
+}
+type ReplayRuntimeEvidence = ReturnType<typeof captureReplaySettings>;
+const replayRuntimes = new WeakMap<TelemetryRuntime, ReplayRuntimeEvidence>();
+
+function rememberReplayRuntime(runtime: TelemetryRuntime, evidence: ReplayRuntimeEvidence, resolvedSettings: TelemetrySettings): void {
+  for (const [id, entry] of evidence.destinations) {
+    entry.key = replaySettingsKey(resolvedSettings, id);
+    entry.usable &&= entry.generation === destinationGeneration(id) && !destinationChanges.get(id);
+  }
+  replayRuntimes.set(runtime, evidence);
+}
+
+export interface ReplayDestinationBinding {
+  readonly destinationId: string;
+  readonly runtime: TelemetryRuntime;
+  readonly generation: object;
+  readonly signal: AbortSignal;
+  isCurrent(): boolean;
+  release(): void;
+}
+
+/** A Send captures one resolved runtime, including its fixed exporter credentials. */
+export function bindReplayDestination(destinationId: string): ReplayDestinationBinding | null {
+  const runtime = getRuntime();
+  const evidence = runtime && replayRuntimes.get(runtime);
+  const destination = evidence?.destinations.get(destinationId);
+  if (!runtime?.replay || !destination?.usable || starting || destinationChanges.get(destinationId)
+    || evidence.epoch !== replayRuntimeGeneration || !activeDestinations.some((d) => d.id === destinationId)) return null;
+  const generation = destinationGeneration(destinationId);
+  const controller = new AbortController();
+  const controllers = replayControllers.get(destinationId) ?? new Set<AbortController>();
+  replayControllers.set(destinationId, controllers);
+  controllers.add(controller);
+  const binding: ReplayDestinationBinding = {
+    destinationId, runtime, generation, signal: controller.signal,
+    isCurrent: () => !controller.signal.aborted && !starting && getRuntime() === runtime
+      && evidence.epoch === replayRuntimeGeneration && !destinationChanges.get(destinationId)
+      && generation === destinationGeneration(destinationId)
+      && destination.key === replaySettingsKey(getTelemetrySettings(), destinationId),
+    release: () => { controllers.delete(controller); },
+  };
+  if (!binding.isCurrent()) { binding.release(); return null; }
+  return binding;
 }
 
 /** Resolves when an in-flight startup finishes (tests, test event). */

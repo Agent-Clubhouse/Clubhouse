@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 const azureProbe = vi.hoisted(() => ({ ok: false, health: {} as Record<string, { lastSuccessAt?: number; lastFailureAt?: number }> }));
+const generations = vi.hoisted(() => new Map<string, object>());
 const state = vi.hoisted(() => ({
   dir: '',
   destinations: [{ id: 'otlp', kind: 'otlp', backfilledThrough: undefined as number | undefined, backfillProgress: undefined as Record<string, { t: number; n: number }> | undefined }],
@@ -16,6 +17,16 @@ const state = vi.hoisted(() => ({
   result: { ok: true, spans: 1, logs: 1, metricPoints: 0, filtered: 0, skipped: 0 } as Record<string, unknown>,
 }));
 vi.mock('./bootstrap', () => ({
+  destinationGeneration: (id: string) => {
+    if (!generations.has(id)) generations.set(id, {});
+    return generations.get(id);
+  },
+  invalidateDestination: (id: string) => { const generation = {}; generations.set(id, generation); return generation; },
+  bindReplayDestination: (id: string) => {
+    if (!generations.has(id)) generations.set(id, {});
+    const generation = generations.get(id);
+    return { generation, runtime: {}, isCurrent: () => generations.get(id) === generation, release: () => {} };
+  },
   // The Azure probe: a test event, which updates health when it gets through.
   sendTestEvent: vi.fn(async (destination: string) => {
     if (!azureProbe.ok) return { ok: false };
@@ -32,7 +43,10 @@ vi.mock('./bootstrap', () => ({
 }));
 vi.mock('./local-control', () => ({ getLogDir: () => state.dir }));
 const azure = vi.hoisted(() => ({ health: {} as Record<string, { lastSuccessAt?: number; lastFailureAt?: number }>, queued: [0] as number[], probeOk: false }));
-vi.mock('./facade', () => ({ getRuntime: () => ({ destinationHealth: () => ({ ...azure.health, ...azureProbe.health }) }) }));
+vi.mock('./facade', () => {
+  const runtime = { destinationHealth: () => ({ ...azure.health, ...azureProbe.health }) };
+  return { getRuntime: () => runtime };
+});
 vi.mock('./offline', () => ({ getOfflineDir: () => '/offline', countOfflineItems: async () => (azure.queued.length > 1 ? azure.queued.shift()! : azure.queued[0]) }));
 const salt = vi.hoisted(() => ({ since: 0 as number | undefined }));
 vi.mock('./local-salt', () => ({ localSaltSince: () => salt.since }));
