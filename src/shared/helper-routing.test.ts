@@ -124,8 +124,13 @@ describe('helper routing', () => {
   });
 
   it('the built-in Orchestrator block makes no claims of cost or preference', () => {
-    // The text comes from the maintainer's builder (#2902), so check what it must not say, not its wording.
+    // Keep the Auto default, user-request exceptions and fallback in the shipped instructions.
     const text = fs.readFileSync(path.join(__dirname, '../main/services/managed-agents/builtin-text/orchestrator.md'), 'utf8');
+    expect(text).toContain('When Smart routing is on, default to `provider: "auto"` with a `difficulty`');
+    expect(text).toContain('only when the user asked for it, or for a deliberate user-requested case such as a security review');
+    expect(text).toContain('The task needing it alone is not a reason.');
+    expect(text).toContain('start the helper again with just the `difficulty`');
+    expect(text).not.toContain('only when the task or the user needs that one');
     expect(text).toContain('difficulty');
     expect(text).toContain('provider: "auto"');
     // cli is provider's older name and still works (#2776), so the block still says so.
