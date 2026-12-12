@@ -957,28 +957,30 @@ export function ChromeSidebar() {
           onSelect={openDispatcherRow}
         />
       )}
+      {dispatcherAgentId && (dispatcherHelpers.length > 0 || (dispatcherDebug && dispatcherWorkId)) && (
+        <DispatcherWorkRow
+          agentId={dispatcherWorkId ?? undefined}
+          running={dispatcherWorkRunning}
+          active={dispatcherShown && dispatcherWorkOpen && !selectedRemoteMachine}
+          onSelect={dispatcherDebug && dispatcherWorkId ? openDispatcherWorkRow : undefined}
+        />
+      )}
       {dispatcherAgentId && (
         <DispatcherHelpersRows
           helpers={dispatcherHelpers}
-          activeId={dispatcherShown && !selectedRemoteMachine ? selectedDispatcherHelper : null}
+          debugHelpers={debugHelpers}
+          activeId={dispatcherShown && !selectedRemoteMachine
+            ? selectedDispatcherHelper ?? (dispatcherDebugTarget?.kind === 'helper' ? dispatcherDebugTarget.agentId : null)
+            : null}
           onSelect={openDispatcherHelper}
         />
       )}
       {dispatcherAgentId && dispatcherDebug && dispatcherWorkId && (
-        <>
-          <DispatcherWorkRow
-            agentId={dispatcherWorkId}
-            running={dispatcherWorkRunning}
-            active={dispatcherShown && dispatcherWorkOpen && !selectedRemoteMachine}
-            onSelect={openDispatcherWorkRow}
-          />
-          <DispatcherDebugChildRows
-            helpers={debugHelpers}
-            scribes={debugScribes}
-            activeTarget={dispatcherShown && !selectedRemoteMachine ? dispatcherDebugTarget : null}
-            onSelect={openDispatcherDebugTarget}
-          />
-        </>
+        <DispatcherDebugChildRows
+          scribes={debugScribes}
+          activeTarget={dispatcherShown && !selectedRemoteMachine ? dispatcherDebugTarget : null}
+          onSelect={openDispatcherDebugTarget}
+        />
       )}
 
 
