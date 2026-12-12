@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   beforeMetadata: undefined as (() => void) | undefined,
   beforeRename: undefined as (() => void) | undefined,
 }));
+const SECRET_FILE = vi.hoisted(() => '/secret-sentinel/telemetry-secret.bin');
 const T0 = Date.parse('2026-11-08T10:00:00.000Z');
 const FILE = '/history-sentinel/telemetry-2026-11-08T10-00-00.000.jsonl';
 const lines = () => [
@@ -67,6 +68,7 @@ vi.mock('./settings', async (original) => ({
   recordExportOptIn: async () => {},
 }));
 vi.mock('./secret-store', () => ({
+  getSecretPath: () => SECRET_FILE,
   readSecrets: async () => state.secrets,
   getSecureStorageState: async () => 'available',
   updateSecrets: async (fn: (s: TelemetrySecrets) => TelemetrySecrets) => {
@@ -76,6 +78,12 @@ vi.mock('./secret-store', () => ({
     return state.secrets;
   },
 }));
+vi.mock('fs', async (original) => {
+  const actual = await original<typeof import('fs')>();
+  return { ...actual, existsSync: (file: Parameters<typeof actual.existsSync>[0]) => file === SECRET_FILE
+    ? !!state.secrets.connectionString || Object.keys(state.secrets.otlpHeaders ?? {}).length > 0
+    : actual.existsSync(file) };
+});
 vi.mock('fs/promises', async (original) => {
   const actual = await original<typeof import('fs/promises')>();
   return { ...actual,
