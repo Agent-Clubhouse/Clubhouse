@@ -67,9 +67,11 @@ function usePlanLimits() {
 
 export function UsageSettingsView() {
   const [days, setDays] = useState<UsageSummaryDays>(1);
-  const [summary, setSummary] = useState<UsageSummary | null>(null);
+  const [loadedSummary, setSummary] = useState<UsageSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { quotas, refreshing, missed, take, refresh, refreshId } = usePlanLimits();
+  // Gate in the render itself: effects run after the period selector changes.
+  const summary = loadedSummary?.days === days ? loadedSummary : null;
 
   useEffect(() => {
     let alive = true;
@@ -106,7 +108,7 @@ export function UsageSettingsView() {
       description="Plan limits as each CLI reports them, and the tokens your agents used. Read from this computer only."
       testId="usage-settings"
     >
-      {error && <p className={settingsError}>{error}</p>}
+      {error && <p role="alert" className={settingsError}>{error}</p>}
 
       <UsagePlanLimits quotas={quotas} refreshing={refreshing} missed={missed} />
 
@@ -120,7 +122,7 @@ export function UsageSettingsView() {
         )}
         {Object.values(PROVIDER_DESCRIPTORS).map((p) => (
           <SettingsField key={p.id} label={p.displayName}
-            help={summary ? providerUsageText(p.id, summary.providers.find((row) => row.id === p.id)?.usage, summary.linesRecorded) : 'Reading…'}
+            help={summary ? providerUsageText(p.id, summary.providers.find((row) => row.id === p.id)?.usage, summary.linesRecorded) : error ? 'Tokens not reported. Usage could not be read.' : 'Reading…'}
             testId={`usage-tokens-${p.id}`} />
         ))}
         {summary && !summary.noLines && summary.otherProviders.map((p) => (

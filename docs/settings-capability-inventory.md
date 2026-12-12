@@ -80,6 +80,9 @@ pins are updated with these changes. This is presentation only: no new collector
 pool rows, routing policy, telemetry export or settings capability is introduced.
 Renderer regressions and the inventory suite are required; execution is deferred
 when the worktree has no installed test dependencies.
+The displayed token summary, role rows and Since date must match the selected
+period during loading, failure and out-of-order responses; prior-period totals
+are hidden in the transition render before the new read completes.
 
 ## Field-level reviews
 

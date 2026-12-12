@@ -58,7 +58,7 @@ describe('UsageSettingsView', () => {
     expect(get.mock.calls.filter((call) => call[1])).toEqual([[1, { refreshQuota: true }]]);
     expect(screen.getByRole('option', { name: 'Today (UTC)' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'Last 7 days (UTC)' })).toBeInTheDocument();
-    expect(screen.getByText('Since 2026-11-24 (UTC)')).toBeInTheDocument();
+    expect(await screen.findByText('Since 2026-11-24 (UTC)')).toBeInTheDocument();
   });
 
   it('says no usage was recorded, and why, instead of showing zeros', async () => {
@@ -66,6 +66,68 @@ describe('UsageSettingsView', () => {
     expect((await screen.findByTestId('usage-no-lines')).textContent).toContain('Usage is recorded while Logging is on');
     expect(screen.getByTestId('usage-tokens-codex-cli')).toHaveTextContent('Tokens not reported. No usage logged. Usage logging is off.');
     expect(screen.queryByTestId('usage-role-helper')).toBeNull();
+  });
+
+  describe('selected period', () => {
+    const tokens = () => screen.getByTestId('usage-tokens-codex-cli');
+    const sevenDays: UsageSummary = { ...base, days: 7, since: '2026-11-18', providers: [{
+      ...base.providers[0], usage: { ...base.providers[0].usage!, input: 700 },
+    }] };
+    const expectTodayHidden = () => {
+      expect(screen.getByTestId('usage-period')).toHaveValue('7');
+      expect(tokens()).not.toHaveTextContent('100 input');
+      expect(screen.queryByTestId('usage-role-helper')).not.toBeInTheDocument();
+      expect(screen.queryByText('Since 2026-11-24 (UTC)')).not.toBeInTheDocument();
+    };
+
+    it('hides Today immediately while the 7-day summary is pending', async () => {
+      let answer!: (summary: UsageSummary) => void;
+      mount((days) => days === 1 ? Promise.resolve(base) : new Promise<UsageSummary>((resolve) => { answer = resolve; }));
+      await waitFor(() => expect(tokens()).toHaveTextContent('100 input'));
+      fireEvent.change(screen.getByTestId('usage-period'), { target: { value: '7' } });
+      expectTodayHidden();
+      expect(tokens()).toHaveTextContent('Reading…');
+      await act(async () => { answer(sevenDays); });
+      expect(tokens()).toHaveTextContent('700 input');
+      expect(screen.getByText('Since 2026-11-18 (UTC)')).toBeInTheDocument();
+    });
+
+    it('keeps Today hidden after the 7-day read rejects and during Refresh', async () => {
+      let reject!: (error: Error) => void;
+      mount((days) => days === 1 ? Promise.resolve(base) : new Promise<UsageSummary>((_resolve, fail) => { reject = fail; }));
+      await waitFor(() => expect(tokens()).toHaveTextContent('100 input'));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+      fireEvent.change(screen.getByTestId('usage-period'), { target: { value: '7' } });
+      expectTodayHidden();
+      await act(async () => { reject(new Error('Unavailable')); });
+      expectTodayHidden();
+      expect(screen.getByRole('alert')).toHaveTextContent('Unavailable');
+      expect(tokens()).toHaveTextContent('Tokens not reported. Usage could not be read.');
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      expectTodayHidden();
+      expect(tokens()).toHaveTextContent('Reading…');
+    });
+
+    it('ignores an obsolete period response after switching back to Today', async () => {
+      const answers: Array<(summary: UsageSummary) => void> = [];
+      let firstToday = true;
+      mount((days, options) => {
+        if (options) return Promise.resolve(base);
+        if (days === 1 && firstToday) { firstToday = false; return Promise.resolve(base); }
+        return new Promise<UsageSummary>((resolve) => { answers.push(resolve); });
+      });
+      await waitFor(() => expect(tokens()).toHaveTextContent('100 input'));
+      fireEvent.change(screen.getByTestId('usage-period'), { target: { value: '7' } });
+      expectTodayHidden();
+      fireEvent.change(screen.getByTestId('usage-period'), { target: { value: '1' } });
+      await act(async () => { answers[0](sevenDays); });
+      expect(screen.getByTestId('usage-period')).toHaveValue('1');
+      expect(tokens()).not.toHaveTextContent('700 input');
+      expect(screen.queryByText('Since 2026-11-18 (UTC)')).not.toBeInTheDocument();
+      await act(async () => { answers[1]({ ...base, providers: [{ ...base.providers[0], usage: { ...base.providers[0].usage!, input: 150 } }] }); });
+      expect(tokens()).toHaveTextContent('150 input');
+      expect(screen.getByText('Since 2026-11-24 (UTC)')).toBeInTheDocument();
+    });
   });
 
   describe('provider visibility', () => {
