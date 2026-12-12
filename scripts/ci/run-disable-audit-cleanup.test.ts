@@ -33,6 +33,7 @@ beforeEach(() => {
   now = 0;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
 });
+
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 async function advance(ms: number) {
   now += ms;
@@ -272,5 +273,40 @@ describe('Windows directive audit cleanup ordering', () => {
     expect(run.diagnostic()).toContain('report_source=accepted_final partial_phase=verify');
     expect(run.diagnostic()).toContain('spawn_ms=10 startup_ready_ms=20 result_to_disconnect_ms=10 result_to_exit_ms=20 result_to_close_ms=30');
     expect(run.diagnostic()).toContain('teardown_ms=na teardown_state=not_needed');
+  });
+});
+
+describe('POSIX directive audit cleanup evidence', () => {
+  it('reports an already absent group on ESRCH while still waiting for root close', async () => {
+    const root = new ProcessControl();
+    vi.mocked(fork).mockReturnValue(root.asChild());
+    const signalGroup = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('No such process group'), { code: 'ESRCH' });
+    });
+    const abort = new AbortController();
+    const run = startDisableAudit([], { signal: abort.signal, platform: 'linux' });
+    abort.abort();
+    await expect(run.result).rejects.toThrow(/interrupted/);
+    const stopped = run.stop();
+    let settled = false;
+    void stopped.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await advance(20);
+      expect(signalGroup).toHaveBeenCalledTimes(1);
+      expect(signalGroup).toHaveBeenCalledWith(-root.pid, 'SIGKILL');
+      expect(settled).toBe(false);
+      expect(run.diagnostic()).toContain('cleanup=unverified');
+      root.close(null);
+      await stopped;
+      expect(root.kill).not.toHaveBeenCalled();
+      expect(run.diagnostic()).toContain('complete=0 cleanup=group_already_absent');
+      expect(run.diagnostic()).toContain('tree_verification=group_absent_esrch_and_root_close');
+      expect(run.diagnostic()).not.toContain('command_and_root_close');
+      expect(run.diagnostic()).not.toContain('group_signal_sent');
+      expect(run.diagnostic()).toContain('cleanup_deadline=0');
+    } finally {
+      root.close(null);
+      await stopped.catch(() => {});
+    }
   });
 });

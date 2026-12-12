@@ -83,6 +83,7 @@ export function startDisableAudit(files: string[], {
     stopping = new Promise<void>((resolve, reject) => {
       let finished = false;
       let treeCommandDone = false;
+      let groupAlreadyAbsent = false;
       let failure: Error | undefined;
       const fail = (error: Error) => {
         reject(new Error(`Directive audit cleanup unverified for child ${child.pid}: ${error.message}; ${taskkillDiagnostic()}`));
@@ -93,8 +94,8 @@ export function startDisableAudit(files: string[], {
         stoppedAt = performance.now();
         clearTimeout(deadline);
         if (failure) { fail(failure); return; }
-        // Evidence is the successful tree operation plus root close, not a process census.
-        cleanup = posix ? 'group_signal_sent' : 'tree_command_succeeded';
+        // Distinguish a successful signal from ESRCH; neither is a process census.
+        cleanup = posix ? groupAlreadyAbsent ? 'group_already_absent' : 'group_signal_sent' : 'tree_command_succeeded';
         resolve();
       };
       const deadline = setTimeout(() => {
@@ -114,7 +115,10 @@ export function startDisableAudit(files: string[], {
         if (posix) {
           try { process.kill(-child.pid, 'SIGKILL'); treeResolve(); }
           catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ESRCH') treeResolve();
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+              groupAlreadyAbsent = true;
+              treeResolve();
+            }
             else treeReject(error);
           }
         } else {
@@ -244,7 +248,7 @@ export function startDisableAudit(files: string[], {
         + ` fork_ms=${duration(forkReturned, started)} spawn_ms=${duration(spawnedAt, started)} startup_ready_ms=${duration(readyAt, started)}`
         + ` result_to_disconnect_ms=${duration(disconnectedAt, resultAt)} result_to_exit_ms=${duration(exitedAt, resultAt)} result_to_close_ms=${duration(closedAt, resultAt)}`
         + ` teardown_ms=${duration(stoppedAt, stopAt)} teardown_state=${stopAt === undefined ? 'not_needed' : stoppedAt === undefined ? 'pending' : 'settled'} teardown_root_close_ms=${duration(closedAt, stopAt)} root_closed=${closed ? 1 : 0}`
-        + ` tree_verification=${cleanup === 'tree_command_succeeded' || cleanup === 'group_signal_sent' ? 'command_and_root_close' : cleanup === 'unverified' ? 'unverified' : 'not_checked'} cleanup_reason=${cleanupReason} cleanup_deadline=${cleanupDeadline ? 1 : 0} direct_kill=${directKill ? 1 : 0} ${taskkillDiagnostic()}`;
+        + ` tree_verification=${cleanup === 'group_already_absent' ? 'group_absent_esrch_and_root_close' : cleanup === 'tree_command_succeeded' || cleanup === 'group_signal_sent' ? 'command_and_root_close' : cleanup === 'unverified' ? 'unverified' : 'not_checked'} cleanup_reason=${cleanupReason} cleanup_deadline=${cleanupDeadline ? 1 : 0} direct_kill=${directKill ? 1 : 0} ${taskkillDiagnostic()}`;
     },
   };
 }
