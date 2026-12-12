@@ -318,6 +318,7 @@ export default tseslint.config(
       'src/main/services/group-project-notice-ledger/**/*.ts',
       'src/main/services/helper-ownership/**/*.ts',
       'src/main/services/scribe/**/*.ts',
+      'src/main/services/voice/**/*.ts',
     ],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
