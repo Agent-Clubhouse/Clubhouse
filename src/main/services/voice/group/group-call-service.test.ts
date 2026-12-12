@@ -391,7 +391,7 @@ describe('#5734: a paired computer\'s relay support, from its raw catalog to the
       setGroupRemoteTransport(async () => transportFromCatalog({ availability: {} }));
       const hosts = await groupCallHosts();
       expect(JSON.stringify(hosts)).not.toContain('"relay"');
-      expect(() => groupCallCoordinator().prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop'])).toThrow();
+      expect(() => groupCallCoordinator().prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop'])).toThrow(/not available for a group call/);
     } finally {
       setGroupRemoteTransport(null);
       groupCallCoordinator().cancelPrepared();
@@ -406,6 +406,15 @@ describe('#5734: a paired computer\'s relay support, from its raw catalog to the
       // Default off: a start without the confirmation's token, or with another one, has no relay.
       const offers = { [LOCAL_GROUP_HOST_ID]: fakeOffer('x'), 'peer:laptop': fakeOffer('y') };
       await c.start(consent.id, offers, { relayToken: `${consent.relay!.token}x` });
+      expect(c.snapshot()?.relay).toBeUndefined();
+      await c.endAll();
+      // The same length with one character changed, so the constant-time comparison itself decides.
+      const sameLength = await offeredRelay({ availability: { group: groupBlock({ relay: true }) } });
+      const token = sameLength.relay!.token;
+      const flipped = `${token.slice(0, -1)}${token.endsWith('A') ? 'B' : 'A'}`;
+      expect(flipped).toHaveLength(token.length);
+      expect(flipped).not.toBe(token);
+      await c.start(sameLength.id, offers, { relayToken: flipped });
       expect(c.snapshot()?.relay).toBeUndefined();
       await c.endAll();
       const again = await offeredRelay({ availability: { group: groupBlock({ relay: true }) } });

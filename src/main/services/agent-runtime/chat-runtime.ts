@@ -221,6 +221,8 @@ export interface PendingPermissionRequest {
   options: readonly PermissionOption[];
   subagentId?: string;
   reason?: PermissionReason;
+  /** The tool call the request is for, when the CLI says (to see whether it then ran). */
+  toolCallId?: string;
   /** When the runtime took the request (runtime clock, ms). */
   createdAt: number;
 }
@@ -324,6 +326,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private stopInFlight: Promise<void> | undefined;
   /** clearContext() is replacing the driver session: no session is open, but chat still runs the agent. */
   private swapping = false;
+  /** The old driver can still produce events until its close succeeds. */
+  private closingForClear: Promise<void> | undefined;
   /** Identifies the one clear that owns a context replacement across awaits. */
   private contextReplacement: symbol | undefined;
   /** Aborts the driver start in progress, if any. */
@@ -501,6 +505,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     let reported: ChatEventDataMap['session_ended'] | undefined;
     try {
       for await (const incoming of session.events) {
+        if (this.closingForClear) await this.closingForClear;
         if (this.session !== session) break;
         // The runtime wrote this run's session_started; a driver's own start
         // carries facts learned at its handshake, written as session_info.
@@ -516,12 +521,15 @@ export class ChatAgentRuntime implements AgentRuntime {
         }
         if (this.isEchoedAnswer(draft)) continue;
         await this.observe(draft);
+        if (this.closingForClear) await this.closingForClear;
         if (this.session !== session) break;
         await this.emit(draft);
+        if (this.closingForClear) await this.closingForClear;
         if (this.session !== session) break;
         await this.afterEvent(draft);
       }
     } catch (err) {
+      if (this.closingForClear) await this.closingForClear;
       if (this.session === session) {
         await this.emit({
           type: 'error',
@@ -533,6 +541,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     // The stream ends when the CLI process exits. A replaced session (clearContext) is not an end.
     // A crash (the driver's 'error') ends as one, with the CLI's exit code.
+    if (this.closingForClear) await this.closingForClear;
     if (this.session === session && !this.ended) {
       this.session = undefined;
       const crashed = reported?.reason === 'error';
@@ -1764,6 +1773,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async stopSession(): Promise<void> {
+    // If the clear loses its close, Stop must take custody of the restored driver.
+    if (this.closingForClear) await this.closingForClear;
     const session = this.session;
     const detailsRecorder = this.detailsRecorder;
     const displayRunId = this.displayRunId;
@@ -1844,6 +1855,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (this.ended || this.sessionId !== expectedId || this.contextReplacement !== replacement) throw new Error('The original chat session changed.');
     });
     check?.();
+    if (this.swapping || this.stopping || this.ended) throw new Error('The original chat session changed.');
     this.contextReplacement = replacement = Symbol();
     const old = this.session;
     this.session = undefined;
@@ -1853,6 +1865,23 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.swapping = true;
     let oldClosed = false;
     try {
+      if (old) {
+        // Keep the reader and turn state intact until the close commits.
+        let release!: () => void;
+        this.closingForClear = new Promise<void>((resolve) => { release = resolve; });
+        try { await old.close(); }
+        catch (err) {
+          if (!this.ended) this.session = old;
+          appLog('core:chat', 'warn', 'Driver close failed during clear', {
+            meta: { driver: this.opts.driverId, result: 'close_failed' },
+          });
+          throw err;
+        } finally {
+          this.closingForClear = undefined;
+          release();
+        }
+      }
+      oldClosed = true;
       this.settleAllPermissions();
       this.answeredHere.clear();
       this.closedInFlight.clear();
@@ -1869,13 +1898,12 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.turnStartedAt = null;
       this.inFlightTools.clear();
       this.toolCallTurns.clear();
-      if (old) await old.close();
-      oldClosed = true;
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // Finish queued writes under the old id before starting its replacement.
       await this.emitChain;
       check?.();
+      if (this.ended || this.stopping) throw new ChatStartCancelledError();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // What is read from here on belongs to the new conversation (the Dispatcher inspector's session start).
       agentRegistry.markConversationStart(this.agentId);
@@ -1885,7 +1913,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.publishedQueueState = { queuedMessageIds: [], queueStateSeq: 0 };
       this.systemPromptApplied = false;
       this.nativeSessionId = undefined;
-      await this.emit({ type: 'notice', data: { level: 'info', code: 'context_cleared', message: 'Started a new session.' } });
+      await this.emit({ type: 'notice', data: { level: 'info', code: 'context_cleared', message: 'Starting a new session.' } });
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       await this.openSession(undefined, check);
@@ -1896,11 +1924,18 @@ export class ChatAgentRuntime implements AgentRuntime {
         const unread = this.session; // opened, but failed before the runtime read it
         this.session = undefined;
         await unread?.close().catch((): void => undefined);
+        appLog('core:chat', 'warn', 'Chat clear failed after closing the previous session', {
+          meta: { result: 'clear_failed' },
+        });
+        if (!this.nativeSessionId) {
+          await this.addNotice({ level: 'warn', code: 'context_clear_failed', message: 'Could not start a new session. Waking this agent may resume the previous conversation.' });
+        }
         await this.end('error', 1, err instanceof Error ? err.message : String(err));
       }
       throw err;
     } finally {
       this.swapping = false;
+      if (!oldClosed && this.isEligibleForIdleTimer()) this.armIdleTimer();
     }
   }
 
@@ -1942,6 +1977,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       options: data.options.map((o) => ({ ...o })),
       ...(data.subagentId !== undefined && { subagentId: data.subagentId }),
       ...(data.reason !== undefined && { reason: data.reason }),
+      ...(data.toolCallId !== undefined && { toolCallId: data.toolCallId }),
       createdAt: this.now(),
     });
   }

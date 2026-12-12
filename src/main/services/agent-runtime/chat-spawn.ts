@@ -323,7 +323,7 @@ export async function cancelChatStart(agentId: string, opts: { throwOnFailure?: 
     untrackAgent(agentId);
     // Sent before the exit, so the renderer reads it as a deliberate stop, not a failed launch (#2127).
     const sleep = chatSleepInfo('stopped', 0, takeKillRequest(agentId), undefined);
-    if (sleep) void recordSleep(start.projectPath, agentId, sleep);
+    if (sleep) trackSessionCapture(agentId, recordSleep(start.projectPath, agentId, sleep));
     broadcastAgentExit(agentId, 0);
   }
   return true;

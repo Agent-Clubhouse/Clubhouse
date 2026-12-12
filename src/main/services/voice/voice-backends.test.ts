@@ -166,6 +166,6 @@ describe('the disclosure a group call checks (group-call-service uses disclosure
     const bullets = disclosureContextForBackend(GPT_LIVE_DESCRIPTOR).bullets;
     expect(bullets).toContain(SPOKEN_APPROVALS_ON_DISCLOSURE);
     expect(bullets.join(' ')).toContain('Group calls and calls from paired devices never answer approvals.');
-    expect(bullets.join(' ')).toContain('for calls with your Dispatcher from this computer');
+    expect(bullets.join(' ')).toContain('for one-to-one calls with your Dispatcher from this computer');
   });
 });

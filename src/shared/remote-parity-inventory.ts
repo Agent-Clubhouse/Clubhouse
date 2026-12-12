@@ -688,7 +688,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "actions:notice": {"kind":"host-only","reason":"Main-to-renderer action-run notice presentation; remote host notices use a separate buffered event."},
   // DISPATCHER
   "dispatcher:get": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/mobile/dispatcher/settings' } }, reason: 'Settings > Dispatcher state from the same Dispatcher service while it is on; GET /api/v1/mobile/capabilities and the snapshot carry on/off state.' },
-  "dispatcher:wake": { kind: 'n/a', reason: 'The preload wrapper has no renderer caller; main wakes the controller itself on a chat start, a switch-on and incoming requests.' },
+  "dispatcher:wake": { kind: 'n/a', reason: 'The preload wrapper has no renderer caller; main wakes the controller itself on a chat start and incoming requests.' },
   "dispatcher:set-enabled": {"kind":"remote","equivalent":{"command":"dispatcher.setEnabled"},"reason":"Existing human UI command on the target host."},
   "dispatcher:set-behavior": { kind: 'remote', equivalent: { command: 'dispatcher.update' }, reason: 'The behavior field uses the same setDispatcherBehavior service; Settings offers Behavior only while the Dispatcher is on, as the command does.' },
   "dispatcher:set-models": {"kind":"remote","equivalent":{"command":"dispatcher.setModels"},"reason":"Existing human UI command on the target host."},

@@ -1,5 +1,6 @@
 import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, outsideRemoteManagementCall, RemoteManagementAuthorityError } from './remote-management-authority';
 import { publishAgentInputReady } from './agent-input-ready';
+import { AgentStart } from './agent-start';
 import { getProviderRecovery, noteProviderRecovery, retireProviderAttempt } from './provider-recovery';
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
 import { takeHookSessionId } from './hook-session-ids';
@@ -268,7 +269,7 @@ export function getRunningAgentIds(agentIds: string[]): string[] {
 const inflightSpawns = new Map<Promise<void>, string>();
 
 /** One start per agent (#3879): what a second start for it while this one runs shares. */
-const startsByAgent = new Map<string, Promise<void>>();
+const startsByAgent = new Map<string, AgentStart>();
 
 /**
  * A start that brings its own work or checks (a mission, a resume, a fence, a
@@ -398,10 +399,16 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
   assertGroupWakeRegistrationFence(params.groupWakeRegistration);
   // Quit and update close this before stopping runtimes (#2053).
   assertLaunchesOpen();
+  // The launch and its comparison must use the same snapshot across awaits.
+  params = {
+    ...params,
+    ...(Array.isArray(params.allowedTools) && { allowedTools: [...params.allowedTools] }),
+    ...(params.managedTemplate && { managedTemplate: structuredClone(params.managedTemplate) }),
+  };
   const underway = startsByAgent.get(params.agentId);
   if (underway) {
-    if (ownStart) throw tagError(new Error('This agent is already starting. Try again once it is running.'), 'preflight_failed');
-    return underway;
+    if (ownStart || !await underway.matches(params)) throw tagError(new Error('This agent is already starting. Try again once it is running.'), 'preflight_failed');
+    return underway.result;
   }
   retireProviderAttempt(params.agentId);
   let quickRun: ReturnType<typeof beginQuickAgentRun> | undefined;
@@ -412,7 +419,8 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
   let shareOk!: () => void; let shareFail!: (error: unknown) => void;
   const shared = new Promise<void>((resolve, reject) => { shareOk = resolve; shareFail = reject; });
   shared.catch(() => {}); // telemetry-exempt: the leader's own await reports the error
-  startsByAgent.set(params.agentId, shared);
+  const start = new AgentStart(params, shared);
+  startsByAgent.set(params.agentId, start);
   let failure: { error: unknown } | undefined;
   const launch = async () => {
     if (params.kind === 'durable' && !managedProviderPlatformCapability().supported) {
@@ -431,7 +439,7 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
     // managed provider support read the saved execution policy above, before this.
     return withAgentActivity(params.agentId, () => {
       assertProviderSelection(params.agentId, params.orchestrator);
-      return withLocalCausalInput(params.agentId, params.causalTaskId, params.mission, () => spawnAgentTracked(params, quickRun), !params.mission);
+      return withLocalCausalInput(params.agentId, params.causalTaskId, params.mission, () => spawnAgentTracked(start, quickRun), !params.mission);
     });
   };
   // Invoke synchronously to preserve existing entry timing on supported hosts.
@@ -445,13 +453,17 @@ export async function spawnAgent(params: SpawnAgentParams): Promise<void> {
     throw error;
   } finally {
     inflightSpawns.delete(spawn);
-    if (startsByAgent.get(params.agentId) === shared) startsByAgent.delete(params.agentId);
+    if (startsByAgent.get(params.agentId) === start) startsByAgent.delete(params.agentId);
+    start.finish();
+    if (failure) shareFail(failure.error);
+    else if (start.notStarted) shareFail(tagError(new Error('The agent did not start.'), 'preflight_failed'));
+    else shareOk();
     if (isAgentRunning(params.agentId) && !isAgentStarting(params.agentId)) publishAgentInputReady(params.agentId);
-    if (failure) shareFail(failure.error); else shareOk();
   }
 }
 
-async function spawnAgentTracked(params: SpawnAgentParams, quickRun?: QuickAgentRun): Promise<void> {
+async function spawnAgentTracked(start: AgentStart, quickRun?: QuickAgentRun): Promise<void> {
+  const params = start.request;
   const facts: SpawnFacts = { model: params.model };
   const startMs = Date.now();
   await tel.flow(
@@ -459,7 +471,7 @@ async function spawnAgentTracked(params: SpawnAgentParams, quickRun?: QuickAgent
     { attrs: [ATTR.agentKind(params.kind), ATTR.agentResume(params.resume === true)] },
     async (span) => {
       try {
-        await spawnAgentInner(params, facts, quickRun);
+        await spawnAgentInner(start, facts, quickRun);
       } catch (err) {
         try {
           clearSpawnKind(params.agentId);
@@ -551,12 +563,14 @@ function assertDispatcherCanStart({ kind, projectPath }: SpawnAgentParams): void
   throw tagError(new Error('The Dispatcher is turned off.'), 'preflight_failed');
 }
 
-async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, quickRun?: QuickAgentRun): Promise<void> {
+async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: QuickAgentRun): Promise<void> {
+  const inParams = start.request;
   let recoveryAttempt: string | undefined;
   let params = inParams;
   // Why a requested resume became a new session, for the caller (#4619).
   let freshReason: FreshStartReason | undefined;
   const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: { resumed?: boolean; terminalFallback?: string; notStarted?: SpawnOutcome['notStarted']; failure?: string } = {}) => {
+    start.notStarted = runtime === 'not_started';
     const launchAccess: LaunchAccess | undefined = runtime !== 'not_started' && params.freeAgentMode !== undefined
       ? {
           freeAgentMode: params.freeAgentMode,
@@ -917,8 +931,8 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       params = { ...params, systemPrompt: [instructions, params.systemPrompt].filter(Boolean).join('\n\n') };
     }
 
-    let allowedTools = params.allowedTools
-      || (params.kind === 'quick' ? provider.getDefaultPermissions('quick') : undefined);
+    const quickTools = params.kind === 'quick' ? provider.getDefaultPermissions('quick') : undefined;
+    let allowedTools = params.allowedTools ?? quickTools;
 
     // Resolve launch wrapper config (if any)
     const wrapperConfig = await readLaunchWrapper(params.projectPath);
@@ -946,7 +960,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     // The old free agent permission mode, frozen since #2761: it turns a legacy
     // on/off into a level, and is what a CLI that reads it with Free Agent Mode
     // off (Copilot) still gets, so those start exactly as before.
-    const legacyMode = params.permissionMode ?? freeAgentSettings.getPermissionMode(params.projectPath);
+    const projectMode = freeAgentSettings.getPermissionMode(params.projectPath);
 
     // For durable agents, fall back to stored config for flags that callers may
     // not pass (e.g. session resume after app update only carries a subset of
@@ -976,14 +990,17 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     }
     assertExecutionPolicy(provider.id, 'chat', params);
     // A failed read cannot prove that the agent has no saved restriction.
-    let access: AccessLevel = spawnAccess(params, durableConfig, legacyMode);
     // An agent saved before #2761 that nobody has given a level yet starts exactly
     // as before: below Free Agent Mode with the old mode, which Copilot reads,
     // and at any level the CLI took before. Everything else starts at its level:
     // below Free Agent Mode with the mode at auto, and clamped to the levels the
     // CLI has (below, once the runtime is known).
-    const legacyRecord = !isAccessLevel(params.access) && !!durableConfig && !isAccessLevel(durableConfig.access);
-    let launch = legacyLaunchFor(access, legacyRecord ? legacyMode : 'auto');
+    const resolved = start.capture({
+      config: durableConfig ? { access: durableConfig.access, freeAgentMode: durableConfig.freeAgentMode } : undefined,
+      mode: projectMode, quickTools: quickTools ?? [], provider: provider.id, accessFor: spawnAccess,
+    });
+    const { legacyRecord } = resolved;
+    let { access, launch } = resolved;
     // A disposed helper keeps its row but has no worktree to run in (#2224).
     if (isDisposedAgent(durableConfig)) {
       throw tagError(new Error(`${durableConfig?.name ?? 'This agent'} was deleted and can't be started`), 'preflight_failed');
@@ -1975,7 +1992,11 @@ export async function killAgent(
   if (!opts.quickAutoExit && agentRegistry.get(agentId)?.runtime !== 'headless' && !headlessManager.isHeadless(agentId)) noteQuickAgentStop(agentId);
   try {
     // A chat start in progress is cancelled (and its runtime stopped) here.
-    if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure })) return;
+    if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure })) {
+      // Cancellation has already broadcast the exit. A restart still needs its writes.
+      if (opts.waitForExit) await sessionCaptureFor(agentId);
+      return;
+    }
     assertRemoteManagementAuthority();
     opts.beforeStop?.();
     const tracked = agentRegistry.get(agentId);

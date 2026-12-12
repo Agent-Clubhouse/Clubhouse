@@ -52,12 +52,14 @@ export interface HandoffWorkerOptions {
   acquire?: typeof receiveHandoffCommit;
   apply?: typeof applyHandoffSnapshot;
 }
-interface Attempt { active: boolean; step: AttemptStep }
+interface Attempt { active: boolean; step: AttemptStep; cancel(): void }
 
 /** Receiver-owned continuation. Acceptance is the last user gate; every side effect rechecks it. */
 export class HandoffWorker {
   private readonly active = new Map<string, Attempt>();
   private readonly cleanups = new Set<Promise<void>>();
+  // Sweeps revisit every terminal record. Warn once per failure class for this worker.
+  private readonly sweepWarnings = new Set<string>();
   private readonly continuations = new Set<Promise<void>>();
   /** When each handoff last got anywhere since it was first given a turn, and the most bytes it has held. */
   private readonly progress = new Map<string, { at: number; bytes: number }>();
@@ -78,7 +80,7 @@ export class HandoffWorker {
     const parent = await this.options.stagingRoot();
     const stat = await fs.promises.lstat(parent);
     if (!stat.isDirectory() || stat.isSymbolicLink() || !path.isAbsolute(parent) || path.relative(parent, await fs.promises.realpath(parent)) !== '') throw new HandoffSnapshotError('invalid_staging');
-    await fs.promises.rm(path.join(parent, id), { recursive: true, force: true });
+    await fs.promises.rm(path.join(parent, id), { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
   }
   private async fail(id: string, attempt: Attempt, error: unknown): Promise<void> {
     const record = this.options.records().find((value) => value.id === id);
@@ -99,24 +101,34 @@ export class HandoffWorker {
     await this.fail(id, attempt, new HandoffExpired(ACCEPTED_EXPIRED));
     await removeHandoffTemporary('staging', () => this.cleanup(id));
   }
+  private trackContinuation(work: Promise<void>): void {
+    this.continuations.add(work);
+    void work.then(() => this.continuations.delete(work), () => this.continuations.delete(work));
+  }
   async run(id: string): Promise<void> {
     if (this.stopped || this.active.has(id)) return;
     // Waiting for one of the two slots is not a stall: its idle time starts again at its next turn.
     if (this.active.size >= 2) { this.progress.delete(id); return; }
     const original = this.options.records().find((value) => value.id === id);
     if (!original || original.to.machine !== this.options.machine || !original.acceptance || !['accepted', 'transferring', 'verifying'].includes(original.state)) return;
-    const attempt: Attempt = { active: true, step: 'verification' }; this.active.set(id, attempt);
     const progress = this.progress.get(id) ?? { at: Date.now(), bytes: original.progress?.bytesDone ?? 0 };
     this.progress.set(id, progress);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let expire!: () => void;
-    const expired = new Promise<void>((resolve) => {
-      expire = () => {
+    let release!: () => void;
+    const expired = new Promise<void>((resolve) => { release = resolve; });
+    const attempt: Attempt = {
+      active: true, step: 'verification',
+      cancel() { attempt.active = false; clearTimeout(timer); release(); },
+    };
+    this.active.set(id, attempt);
+    const expire = () => {
+      if (attempt.active) {
         attempt.active = false;
-        void this.fail(id, attempt, new HandoffExpired(STEP_EXPIRED[attempt.step])).catch(() => {}); // telemetry-exempt: durable storage reports failures at its own boundary
-        resolve();
-      };
-    });
+        // The original work can finish before this separate failure write.
+        this.trackContinuation(this.fail(id, attempt, new HandoffExpired(STEP_EXPIRED[attempt.step])));
+      }
+      release();
+    };
     /** Restarts the step's idle limit: at each passed checkpoint and each progress report. */
     const touch = () => {
       if (!attempt.active) return;
@@ -143,7 +155,7 @@ export class HandoffWorker {
         if (record.state === 'verifying') {
           const root = path.join(parent, id);
           const manifest = await readHandoffSnapshotManifest(root, record.manifest, receiver.bounds);
-          snapshot = await verifyHandoffSnapshot(root, manifest, record.manifest, receiver.bounds, policy ? { policy, handoffId: id } : undefined);
+          snapshot = await verifyHandoffSnapshot(root, manifest, record.manifest, receiver.bounds, policy ? { policy, handoffId: id } : undefined, touch);
         } else {
           attempt.step = 'transfer';
           if (record.state === 'accepted') record = await this.options.advance(record, { state: 'transferring', bytesDone: 0 });
@@ -153,6 +165,7 @@ export class HandoffWorker {
           snapshot = await (this.options.receive ?? receiveHandoffSnapshot)({
             id, stagingRoot: parent, expected: record.manifest!, bounds: receiver.bounds, secretPolicy: policy, authorize,
             request: (request) => this.options.request(this.record(id), request),
+            verificationProgress: () => { attempt.step = 'verification'; touch(); },
             progress: async (done, total) => {
               touch();
               // Bytes already held from an earlier attempt are not new progress.
@@ -184,8 +197,7 @@ export class HandoffWorker {
         if (attempt.active) await (interrupted ? this.expireIfIdle(id, attempt) : removeHandoffTemporary('staging', () => this.cleanup(id)));
       }
     })();
-    this.continuations.add(work);
-    void work.then(() => this.continuations.delete(work), () => this.continuations.delete(work));
+    this.trackContinuation(work);
     try { await Promise.race([work, expired]); }
     catch { /* telemetry-exempt: background continuation never exposes private diagnostics; retained state is inspected through get_handoff */ }
     finally {
@@ -202,14 +214,14 @@ export class HandoffWorker {
         this.progress.delete(record.id);
         const running = this.active.get(record.id); if (running) running.active = false;
         // One folder that can't be removed must not end the sweep: the next sweep tries it again (#5613).
-        await removeHandoffTemporary('staging', () => this.cleanup(record.id));
+        await removeHandoffTemporary('staging', () => this.cleanup(record.id), this.sweepWarnings);
       } else void this.run(record.id);
     }
   }
   async stop(): Promise<void> {
     this.stopped = true;
     // Invalidate continuations before awaiting: stopped attempts cannot start another cleanup.
-    for (const attempt of this.active.values()) attempt.active = false;
+    for (const attempt of this.active.values()) attempt.cancel();
     this.active.clear();
     // A terminal state can be visible while advance's changed callback is still
     // pruning storage. Those continuations outlive the attempt's invalidation.
