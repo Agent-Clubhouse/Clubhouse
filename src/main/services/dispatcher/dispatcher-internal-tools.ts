@@ -10,6 +10,22 @@ import { DISPATCHER_SKILLS } from './dispatcher-skills';
 export const DISPATCHER_INTERNAL_TOOLS: ReadonlySet<string> = new Set(['start_work', 'tell_user', 'voice_call_context']);
 
 /**
+ * Dispatcher chat tools the CLI runs without its own permission check that
+ * stay visible in every chat and aren't core (#5640): unlike
+ * DISPATCHER_INTERNAL_TOOLS, they feed only preapprovedClubhouseToolsFor,
+ * not registerConcealedTools or DISPATCHER_CORE_TOOLS.
+ *
+ * voice_offer_floor takes no arguments and, at most once per open turn, asks
+ * the other agent on a group call to add to the chat's own spoken reply
+ * (voice-group-v1 §21). Skipping the CLI's ask skips only that ask.
+ * tool-registry callTool still checks the caller, the dispatcherChat group
+ * and the agent.message/self grant (an Ask-first grant still asks the user,
+ * and an Off grant refuses), and then the handler still requires an issued
+ * offer, the reply pin, the call's budget and the floor.
+ */
+export const DISPATCHER_PREAPPROVED_VISIBLE_TOOLS: ReadonlySet<string> = new Set(['voice_offer_floor']);
+
+/**
  * The Clubhouse MCP tools the CLI runs without its own permission check, by
  * bare name (#3578): the Dispatcher's internal tools for the chat, nothing for
  * anything else. `isDispatcherChat` is the gate's answer (dispatcher-gate
@@ -23,12 +39,13 @@ export const DISPATCHER_INTERNAL_TOOLS: ReadonlySet<string> = new Set(['start_wo
  * user's approval (dispatcher-channel handOffToDispatcher). Clubhouse's own
  * voice_call_context writes only one pending call's background, with no
  * permission or consent operation. It is concealed with the internal handoffs.
+ * DISPATCHER_PREAPPROVED_VISIBLE_TOOLS are added after them.
  * Clubhouse's group and grant check still runs on every call (tool-registry callTool),
  * and whatever the request leads to is done by agents under their own
  * access, grants and asks.
  */
 export function preapprovedClubhouseToolsFor(kind: string, isDispatcherChat: boolean): string[] | undefined {
-  return kind === 'durable' && isDispatcherChat ? [...DISPATCHER_INTERNAL_TOOLS] : undefined;
+  return kind === 'durable' && isDispatcherChat ? [...DISPATCHER_INTERNAL_TOOLS, ...DISPATCHER_PREAPPROVED_VISIBLE_TOOLS] : undefined;
 }
 
 /**

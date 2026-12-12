@@ -1465,3 +1465,56 @@ describe('follow-up to #5420 (review-group-ui LOW items)', () => {
   });
 });
 
+
+describe('#5640 D2 hand-off (voice-group-v1 §21): a paired computer\'s leg and the offer of the floor', () => {
+  function offerPort() {
+    const remote = fakePort();
+    const cues: Array<[string, { callId: string; cueSeq: number; from: string }]> = [];
+    const port: RemoteLegPort = {
+      ...remote.port,
+      relay: vi.fn(async () => true),
+      cue: vi.fn(async (sessionId: string, cue: { callId: string; cueSeq: number; from: string }) => { cues.push([sessionId, cue]); return true; }),
+    };
+    return { remote, port, cues };
+  }
+  const candidate = () => remoteCandidate('laptop-fp', 'Laptop', groupBlock({ relay: true, offerFloor: true }));
+
+  it('turns the offer on only when that computer advertised it, the relay is on, and the transport can send the cue', () => {
+    const { port, remote } = offerPort();
+    expect(remoteLegSource('laptop-fp', candidate(), port, true, true).supportsOfferFloor).toBe(true);
+    expect(remoteLegSource('laptop-fp', candidate(), port, false, true).supportsOfferFloor).toBe(false);
+    expect(remoteLegSource('laptop-fp', candidate(), port, true, false).supportsOfferFloor).toBe(false);
+    expect(remoteLegSource('laptop-fp', candidate(), { ...port, cue: undefined }, true, true).supportsOfferFloor).toBe(false);
+    expect(remoteLegSource('laptop-fp', candidate(), remote.port, true, true).supportsOfferFloor).toBe(false);
+  });
+
+  it('puts offerFloor: true in the group start body only when asked and supported; never to an older computer', async () => {
+    const { port, remote } = offerPort();
+    await remoteLegSource('laptop-fp', candidate(), port, true, true).open(fakeOffer('l'), { callId: 'c1', offerFloor: true });
+    await remoteLegSource('laptop-fp', candidate(), port, true, true).open(fakeOffer('l'), { callId: 'c2' });
+    await remoteLegSource('laptop-fp', candidate(), port, true, false).open(fakeOffer('l'), { callId: 'c3', offerFloor: true });
+    expect(remote.starts.map((s) => s.group)).toEqual([
+      { version: 1, callId: 'c1', offerFloor: true },
+      { version: 1, callId: 'c2' },
+      { version: 1, callId: 'c3' },
+    ]);
+  });
+
+  it('sends each cue with the next cueSeq, and hears its own session\'s offers only', async () => {
+    const { port, remote, cues } = offerPort();
+    const session = await remoteLegSource('laptop-fp', candidate(), port, true, true).open(fakeOffer('l'), { callId: 'c1', offerFloor: true }) as RemoteLegSession;
+    await session.cueWords({ callId: 'c1', from: 'Atlas' });
+    await session.cueWords({ callId: 'c1', from: 'Atlas' });
+    expect(cues).toEqual([['vb_1', { callId: 'c1', cueSeq: 1, from: 'Atlas' }], ['vb_1', { callId: 'c1', cueSeq: 2, from: 'Atlas' }]]);
+    const pins: unknown[] = [];
+    const off = session.onOffer((pin) => pins.push(pin));
+    remote.send('laptop-fp', { type: 'voice.group.offer', sessionId: 'vb_1', delegationId: 'd1', voiceAt: 4 });
+    remote.send('laptop-fp', { type: 'voice.group.offer', sessionId: 'vb_other', delegationId: 'd2', voiceAt: 0 });
+    remote.send('desk-fp', { type: 'voice.group.offer', sessionId: 'vb_1', delegationId: 'd3', voiceAt: 0 });
+    off();
+    remote.send('laptop-fp', { type: 'voice.group.offer', sessionId: 'vb_1', delegationId: 'd4', voiceAt: 9 });
+    expect(pins).toEqual([{ delegationId: 'd1', voiceAt: 4 }]);
+    await session.close();
+    expect(await session.cueWords({ callId: 'c1', from: 'Atlas' })).toBe(false);
+  });
+});

@@ -53,6 +53,15 @@ export const VOICE_ANSWER_MAX_CHARS = 2_000;
 
 export type VoiceAnswerKind = 'interim' | 'final';
 
+/**
+ * #5640 D2 hand-off (voice-group-v1 §21): this final answer is the one the
+ * Dispatcher offered the floor after (voice_offer_floor). Only a group leg's
+ * session reads it; every other session ignores it.
+ */
+export interface VoiceAnswerOptions {
+  offer?: true;
+}
+
 export interface VoiceBackendSession {
   readonly id: string;
   /** The media answer for the renderer: for WebRTC, its SDP answer. */
@@ -64,7 +73,7 @@ export interface VoiceBackendSession {
   onEvent(listener: (event: VoiceEvent) => void): () => void;
   onClosed(listener: (closed: VoiceBackendClosed) => void): () => void;
   /** Speak for a delegation. Throws when the session can't take it (not attached, or ended). */
-  answer(delegationId: string, text: string, kind: VoiceAnswerKind): void;
+  answer(delegationId: string, text: string, kind: VoiceAnswerKind, options?: VoiceAnswerOptions): void;
   /**
    * Speak with no delegation open, for news. Present only on a backend whose
    * info has supportsAnnounce; the bridge reads that flag, never this
@@ -98,6 +107,12 @@ export interface VoiceBackendSession {
    * has supportsRelay. False when it couldn't be sent.
    */
   relayContext?(text: string): boolean;
+  /**
+   * #5640 D2 hand-off: the fixed offer-the-floor cue, already fenced
+   * (groupCueInstruction), as session instructions. Present only on a backend
+   * whose info has supportsCue. False when it couldn't be sent.
+   */
+  cueContext?(text: string): boolean;
   /** End the session. A second call waits for the same end. */
   close(): Promise<VoiceBackendClosed>;
 }

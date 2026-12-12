@@ -174,6 +174,13 @@ export interface VoiceBackendInfo {
    */
   supportsRelay?: boolean;
   /**
+   * #5640 D2 hand-off (voice-group-v1 §21): the backend can take the fixed
+   * offer-the-floor cue mid-call as session instructions (its sessions have
+   * cueContext()). Omitted or false: this computer never advertises
+   * `offerFloor`, and a group call with it never offers the floor.
+   */
+  supportsCue?: boolean;
+  /**
    * Main can stop the voice mid-sentence when the person talks over it (its
    * sessions have cancelSpeech()). Without it, the bridge still holds back
    * its own lines, but what the backend already took is spoken.
@@ -271,6 +278,8 @@ export const GPT_LIVE_DESCRIPTOR: GptLiveDescriptor = Object.freeze({
   supportsOpeningPrompt: true,
   // Phase 3: the same `session.instructions.append`, fenced as background (group-instructions.ts).
   supportsRelay: true,
+  // §21: the offer-the-floor cue, the same `session.instructions.append` (group-instructions.ts).
+  supportsCue: true,
   // GPT-Live has no client event that stops speech in progress. Its docs put
   // playback control at the client ("control playback at the client or media
   // relay": voice-server-controls guide, read 2026-12-07), and here audio

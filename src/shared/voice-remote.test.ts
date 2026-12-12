@@ -143,3 +143,33 @@ describe('#5734: the group block\'s relay flag', () => {
     expect(read).not.toHaveProperty('relay');
   });
 });
+
+describe('#5640 D2 hand-off (voice-group-v1 §21): voice.group.offer, and the catalog\'s relay and offerFloor', () => {
+  const o = (extra: Record<string, unknown>) => parseRemoteVoiceEvent('voice.group.offer', { sessionId: 's1', delegationId: 'd1', ...extra });
+
+  it('reads ids and a whole, non-negative count only; extra fields are dropped', () => {
+    expect(o({ voiceAt: 0 })).toEqual({ type: 'voice.group.offer', sessionId: 's1', delegationId: 'd1', voiceAt: 0 });
+    expect(o({ voiceAt: 37, words: 'never kept' })).toEqual({ type: 'voice.group.offer', sessionId: 's1', delegationId: 'd1', voiceAt: 37 });
+  });
+
+  it.each([[-1], [1.5], ['3'], [null], [undefined], [Number.MAX_SAFE_INTEGER + 1]])('is no offer with voiceAt %s', (voiceAt) => {
+    expect(o({ voiceAt })).toBeNull();
+  });
+
+  it('is no offer with a bad delegation id', () => {
+    expect(parseRemoteVoiceEvent('voice.group.offer', { sessionId: 's1', delegationId: 'a b', voiceAt: 1 })).toBeNull();
+  });
+
+  const block = (extra: Record<string, unknown> = {}) => ({ availability: { group: {
+    version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'GPT-Live Inc.',
+    voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false, ...extra,
+  } } });
+
+  it('keeps relay and offerFloor when exactly true, and drops them otherwise', () => {
+    expect(groupAvailabilityFromCatalog(block({ relay: true, offerFloor: true }))).toMatchObject({ relay: true, offerFloor: true });
+    const read = groupAvailabilityFromCatalog(block({ relay: 'yes', offerFloor: 1 }));
+    expect(read).not.toBeNull();
+    expect(read).not.toHaveProperty('relay');
+    expect(read).not.toHaveProperty('offerFloor');
+  });
+});

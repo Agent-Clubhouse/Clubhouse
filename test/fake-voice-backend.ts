@@ -5,12 +5,12 @@
  */
 import type { VoiceBackendInfo, VoiceMediaOffer } from '../src/shared/voice';
 import type {
-  VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
+  VoiceAnswerKind, VoiceAnswerOptions, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
 } from '../src/main/services/voice/backend';
 
 export type FakeEvent = VoiceEvent & { utterance?: string };
 
-export interface FakeSpoken { type: 'answer' | 'announce'; text: string; kind?: VoiceAnswerKind; delegationId?: string }
+export interface FakeSpoken { type: 'answer' | 'announce'; text: string; kind?: VoiceAnswerKind; delegationId?: string; offer?: true }
 
 export class FakeVoiceSession implements VoiceBackendSession {
   readonly answerSdp: string;
@@ -40,9 +40,9 @@ export class FakeVoiceSession implements VoiceBackendSession {
     return () => { this.closes.delete(listener); };
   }
 
-  answer(delegationId: string, text: string, kind: VoiceAnswerKind): void {
+  answer(delegationId: string, text: string, kind: VoiceAnswerKind, options?: VoiceAnswerOptions): void {
     if (this.isClosed) throw new Error('closed');
-    this.spoken.push({ type: 'answer', delegationId, text, kind });
+    this.spoken.push({ type: 'answer', delegationId, text, kind, ...(options?.offer && { offer: true as const }) });
   }
 
   announce(text: string): void {
@@ -58,6 +58,15 @@ export class FakeVoiceSession implements VoiceBackendSession {
   relayContext(text: string): boolean {
     if (this.isClosed) return false;
     this.relayed.push(text);
+    return true;
+  }
+
+  /** #5640 D2 hand-off: the offer-the-floor cues this session took, as sent. */
+  readonly cued: string[] = [];
+
+  cueContext(text: string): boolean {
+    if (this.isClosed) return false;
+    this.cued.push(text);
     return true;
   }
 

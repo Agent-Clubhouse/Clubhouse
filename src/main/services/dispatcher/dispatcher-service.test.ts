@@ -1129,6 +1129,8 @@ describe('two agents, one identity (#3036)', () => {
       expect(isConcealedTool(id, 'mcp__clubhouse__start_work')).toBe(true);
       expect(isConcealedTool(id, 'clubhouse-tell_user')).toBe(true);
       expect(isConcealedTool(id, 'mcp__clubhouse__list_agents')).toBe(false);
+      // Preapproved for the chat (#5640) but shown like any other call.
+      expect(isConcealedTool(id, 'mcp__clubhouse__voice_offer_floor')).toBe(false);
     }
     expect(isConcealedTool('someone_else', 'mcp__clubhouse__start_work')).toBe(false);
   });
