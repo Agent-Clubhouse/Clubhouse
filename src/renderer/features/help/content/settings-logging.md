@@ -96,7 +96,7 @@ Retention runs at startup (even with **Record locally** off), when recording sta
 
 Ask the Dispatcher to read or change Application Insights or OTLP export with `get_telemetry_export` and `update_telemetry_export`. Reads show the destination host, detail level, on/off, health, and whether credentials are set. Credentials are write-only: no connection string, instrumentation key or header value is shown back, including masked fragments. Keep credentials out of chat and memory.
 
-Every change and connection test waits for your own tap in **Needs you**, even when **Change app settings** is set to Allow. Review the real recipient hosts and any telemetry consent or weak-storage warning before approving. HTTPS is required except for a loopback collector on this computer. Tests send a test event only to an enabled destination. These tools never send recorded history. Turn off **See app settings** or **Change app settings** in Dispatcher abilities to stop the corresponding access.
+Every change and connection test waits for your own tap in **Needs you**, even when **Change app settings** is set to Allow. Review the real recipient hosts and any telemetry consent or weak-storage warning before approving. HTTPS is required except for a loopback collector on this computer. Tests send a test event only to an enabled destination. These tools don't start a history send. An already-running history send isn't affected by a destination change; turning export off still stops sending to that destination. Turn off **See app settings** or **Change app settings** in Dispatcher abilities to stop the corresponding access.
 
 ## Sending recorded history to a new destination
 

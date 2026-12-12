@@ -7,7 +7,7 @@ import type { SettingsCommitPrecondition } from '../services/settings-store';
  * Several destinations can be enabled at once, each with its own switch,
  * level and preset. Consent names every host that will receive data.
  */
-import { dismissBackfill, noteDestinationDisabled, noteDestinationEnabled } from './backfill';
+import { captureDestinationDisabled, dismissBackfill, noteDestinationDisabled, noteDestinationEnabled } from './backfill';
 import { restartLocalRecording } from './local-control';
 import { deleteLocalSalt } from './local-salt';
 import { app } from 'electron';
@@ -445,6 +445,8 @@ export interface TelemetryChoicePreconditions {
   settings: SettingsCommitPrecondition;
   optIn: SettingsCommitPrecondition;
   afterOptIn(): void;
+  /** Main-only: drain after releasing the settings mutation holder. */
+  deferDisabledBookkeeping?(finish: () => Promise<void>): void;
 }
 export async function setEnabled(
   destinationId: string,
@@ -458,6 +460,10 @@ export async function setEnabled(
   const entry = findDestination(settings, destinationId);
   if (!entry) return fail('unknown_destination', 'Unknown destination.');
   if (!enabled) {
+    // Capture the exact generation and run before a settings/runtime await can
+    // replace them. The ticket never resolves a newer run by destination ID.
+    const stoppedRuntime = getRuntime();
+    const disabled = captureDestinationDisabled(destinationId, { destination: entry, runtime: stoppedRuntime });
     const clearOffline = getAdapter(entry.kind).usesOfflineQueue === true;
     const before = enabledIds(settings);
     const next = await updateTelemetrySettings((s) => withFramebriarFollowing(withDestination(s, destinationId, (d) => ({
@@ -468,9 +474,20 @@ export async function setEnabled(
     }))), preconditions?.settings);
     // The committed choice owns its runtime effects, even if the requesting socket closes.
     // Nothing changed (e.g. "Not now" while it was already off): no restart.
-    if (clearOffline || enabledIds(next) !== before) await applyRuntime({ clearOffline });
-    // What it was sent live counts as sent: turning it on again offers only what came after (#2920).
-    await noteTurnedOff(settings, destinationId);
+    let stopped = stoppedRuntime === null;
+    try {
+      if (clearOffline || enabledIds(next) !== before) await applyRuntime({ clearOffline });
+      stopped = true;
+    } finally {
+      // A shutdown can fail after detaching the old runtime. Its captured work
+      // still belongs to that stop, including when a later action is cancelled.
+      if (disabled && (stopped || getRuntime() !== stoppedRuntime)) {
+        const stoppedAt = Date.now();
+        const finish = () => disabled.finish(stoppedAt);
+        if (preconditions?.deferDisabledBookkeeping) preconditions.deferDisabledBookkeeping(finish);
+        else await finish();
+      }
+    }
     return done();
   }
   if (settings.exportSuspended !== undefined) return fail('export_paused', 'Telemetry export is paused. Choose Resume first.');

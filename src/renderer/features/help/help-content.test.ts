@@ -8,7 +8,8 @@ describe('help-content', () => {
     for (const sections of [HELP_SECTIONS, CHROME_HELP_SECTIONS]) {
       const article = sections.flatMap(section => section.topics).find(topic => topic.id === 'settings-logging')!.content;
       expect(article).toContain('get_telemetry_export'); expect(article).toContain('update_telemetry_export');
-      expect(article).toContain('write-only'); expect(article).toContain('Needs you'); expect(article).toContain('never send recorded history');
+      expect(article).toContain('write-only'); expect(article).toContain('Needs you'); expect(article).toContain("don't start a history send");
+      expect(article).toContain("An already-running history send isn't affected");
     }
   });
   it('has 6 sections', () => {

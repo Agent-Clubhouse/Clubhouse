@@ -214,9 +214,12 @@ export async function prepareTelemetryExport(input: ExportChange) {
 }
 export type ExportPlan = Awaited<ReturnType<typeof prepareTelemetryExport>>;
 
-/** Preview waits own no lock. After approval, all supported writers serialize through completion. */
-export async function applyTelemetryExport(plan: ExportPlan, assertAuthorized: () => void) {
-  const completed: string[] = [];
+async function applyTelemetryExportMutation(
+  plan: ExportPlan,
+  assertAuthorized: () => void,
+  completed: string[],
+  disabledBookkeeping: Array<() => Promise<void>>,
+) {
   try {
     assertAuthorized();
     const control = await import('../telemetry/control');
@@ -266,7 +269,10 @@ export async function applyTelemetryExport(plan: ExportPlan, assertAuthorized: (
             }), precondition);
             if (!(await (await import('../telemetry/bootstrap')).restartTelemetry())) invalid();
             completed.push('enabled');
-          } else if (plan.change.enabled !== undefined) { check(); accept(await control.setEnabled(plan.change.destination, plan.change.enabled, ack, { settings: precondition, optIn: precondition, afterOptIn: check })); completed.push('enabled'); }
+          } else if (plan.change.enabled !== undefined) { check(); accept(await control.setEnabled(plan.change.destination, plan.change.enabled, ack, {
+            settings: precondition, optIn: precondition, afterOptIn: check,
+            deferDisabledBookkeeping: finish => { disabledBookkeeping.push(finish); },
+          })); completed.push('enabled'); }
           let test;
           if (plan.change.test_connection === true) {
             check(); const report = await control.sendTest(plan.change.destination, check); check();
@@ -283,4 +289,28 @@ export async function applyTelemetryExport(plan: ExportPlan, assertAuthorized: (
     // telemetry-exempt: report partial durable completion, never roll another writer back
     return { ok: false, completed, outcome: completed.length ? 'partially_applied' : 'not_applied', message: new TelemetryExportError().message };
   }
+}
+
+/** Preview waits own no lock. After approval, all supported writers serialize through completion. */
+export async function applyTelemetryExport(plan: ExportPlan, assertAuthorized: () => void) {
+  const completed: string[] = [];
+  const disabledBookkeeping: Array<() => Promise<void>> = [];
+  const result = await applyTelemetryExportMutation(plan, assertAuthorized, completed, disabledBookkeeping);
+  // Both the mutation holder and the bound operation have ended here. These
+  // captured, single-use tickets use the ordinary serialized writer; they must
+  // also settle after an operation failure or revoked request.
+  let bookkeepingFailed = false;
+  for (const finish of disabledBookkeeping) {
+    try { await finish(); }
+    catch {
+      // telemetry-exempt: the receipt reports this failure without disclosing the source error
+      bookkeepingFailed = true;
+    }
+  }
+  if (bookkeepingFailed) return { ...result, ok: false, completed,
+    outcome: completed.length ? 'partially_applied' : 'not_applied',
+    message: 'message' in result ? result.message : 'Telemetry export changed, but its history bookkeeping did not complete.',
+    bookkeeping: 'not_completed' as const,
+  };
+  return result;
 }

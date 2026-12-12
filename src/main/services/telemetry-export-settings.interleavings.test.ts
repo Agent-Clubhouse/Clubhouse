@@ -9,7 +9,7 @@ import type { TelemetryRuntime } from '../telemetry/types';
 import type { SdkDestination } from '../telemetry/destinations/types';
 
 const h = vi.hoisted(() => ({ dir: '', storage: {} as Record<string, unknown>, log: vi.fn(), broadcast: vi.fn(), attrs: vi.fn(),
-  sdk: vi.fn(), azure: vi.fn(), otlp: vi.fn(), loadSdk: vi.fn(), flush: vi.fn(), offers: vi.fn(),
+  sdk: vi.fn(), azure: vi.fn(), otlp: vi.fn(), loadSdk: vi.fn(), flush: vi.fn(), replay: vi.fn(),
   requests: [] as Array<{ kind: string; endpoint: string; credential: string }>, starts: 0,
 }));
 vi.mock('electron', async () => {
@@ -18,8 +18,7 @@ vi.mock('electron', async () => {
 });
 vi.mock('./log-service', () => ({ appLog: h.log, rendererLog: h.log }));
 vi.mock('../util/ipc-broadcast', () => ({ broadcastToAllWindows: h.broadcast, onWindowBroadcast: () => () => {} }));
-vi.mock('../telemetry/local-control', () => ({ syncLocalRecording: async () => {}, restartLocalRecording: async () => {} }));
-vi.mock('../telemetry/backfill', () => ({ noteDestinationDisabled: async () => {}, noteDestinationEnabled: h.offers, dismissBackfill: () => {} }));
+vi.mock('../telemetry/local-control', () => ({ syncLocalRecording: async () => {}, restartLocalRecording: async () => {}, getLogDir: () => path.join(h.dir, 'logs') }));
 vi.mock('../telemetry/lazy-chunks', () => ({ loadSdk: h.loadSdk,
   loadAzureDestination: async () => ({ createAzureExporters: h.azure }), loadOtlpDestination: async () => ({ createOtlpExporters: h.otlp }),
   loadFramebriarDestination: async () => { throw new Error('No developer exporter in this test.'); },
@@ -27,6 +26,7 @@ vi.mock('../telemetry/lazy-chunks', () => ({ loadSdk: h.loadSdk,
 
 import { applyTelemetryExport, prepareTelemetryExport, readTelemetryExport } from './telemetry-export-settings';
 import * as control from '../telemetry/control';
+import * as backfill from '../telemetry/backfill';
 import * as settings from '../telemetry/settings';
 import { readSecrets, writeSecrets, updateSecrets, deleteSecrets } from '../telemetry/secret-store';
 import * as experimental from './experimental-settings';
@@ -34,7 +34,7 @@ import { createIdentity, isValidIdentity } from '../telemetry/ids';
 import { disableTelemetry, enableTelemetry } from '../telemetry/bootstrap';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
-import { currentBoundTelemetryOperation } from '../telemetry/mutation-lock';
+import { currentBoundTelemetryOperation, withTelemetryMutation } from '../telemetry/mutation-lock';
 
 const SECRET_A = 'synthetic-private-interleave-A';
 const SECRET_B = 'synthetic-private-interleave-B';
@@ -60,17 +60,18 @@ function fakeRuntime(destinations: SdkDestination[]): TelemetryRuntime {
     activeTraceIds: () => undefined, traceparent: () => undefined, withRemoteParent: (_p, fn) => fn(),
     replaySpan: () => {}, replayTree: () => {}, preview: () => [], destinationHealth: () => ({}),
     recentExports: () => destinations.map(d => ({ at: Date.now(), destination: d.id, signal: 'traces', ok: true })),
-    forceFlush: () => h.flush(), shutdown: async () => {},
+    forceFlush: () => h.flush(), shutdown: async () => {}, replay: (...args) => h.replay(...args),
   };
 }
 beforeEach(async () => {
   h.dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'telemetry-bound-'));
   h.storage = asyncOnlySafeStorage(fakeKeychain());
-  vi.clearAllMocks(); resetAllSettingsStoresForTests(); h.requests = []; h.starts = 0;
+  vi.clearAllMocks(); resetAllSettingsStoresForTests(); backfill._resetBackfillForTests(); backfill._setBackfillLimitsForTests({ pauseMs: 0 }); h.requests = []; h.starts = 0;
   h.azure.mockImplementation((options: { connectionString: string }) => fakeExporters('azure', /IngestionEndpoint=([^;]+)/.exec(options.connectionString)![1], options.connectionString));
   h.otlp.mockImplementation((options: { endpoint: string; headers?: Record<string, string> }) => fakeExporters('otlp', options.endpoint, options.headers?.authorization ?? ''));
   h.sdk.mockImplementation((options: { destinations: SdkDestination[] }) => fakeRuntime(options.destinations));
   h.loadSdk.mockImplementation(async () => ({ startSdk: h.sdk })); h.flush.mockResolvedValue(undefined);
+  h.replay.mockResolvedValue({ ok: true, spans: 0, logs: 1, metricPoints: 0, filtered: 0, skipped: 0 });
   await experimental.setStoredFlag('telemetry', true);
   await writeSecrets({ connectionString: CS(HOST_A), otlpHeaders: { authorization: SECRET_A } });
   await settings.updateTelemetrySettings(s => ({ ...s, consentVersion: TELEMETRY_CONSENT_VERSION, destinations: s.destinations.map(d => ({ ...d, enabled: false,
@@ -79,7 +80,7 @@ beforeEach(async () => {
     ...(d.kind === 'framebriar' ? { framebriar: { userOff: true } } : {}),
   })) }));
 });
-afterEach(async () => { await disableTelemetry(); vi.restoreAllMocks(); await removeTestTempDir(h.dir); });
+afterEach(async () => { await disableTelemetry(); backfill._resetBackfillForTests(); vi.restoreAllMocks(); await removeTestTempDir(h.dir); });
 function files() {
   return Object.fromEntries(['telemetry-settings.json', 'telemetry-secret.bin', 'experimental-settings.json'].map(name => [name, fs.readFileSync(path.join(h.dir, name)).toString('base64')]));
 }
@@ -94,6 +95,178 @@ async function active(kind: 'azure' | 'otlp') {
   await settings.updateTelemetrySettings(s => settings.withDestination(s, kind, d => ({ ...d, enabled: true })));
   expect(await enableTelemetry()).toBe(true); h.requests = [];
 }
+
+/** The only interception is the internal post-release hook; controls and bookkeeping stay real. */
+function beforeDisabledFinish(before: () => Promise<void>, afterStop: () => void = () => {}) {
+  const original = control.setEnabled;
+  let queued = 0, finished = 0;
+  vi.spyOn(control, 'setEnabled').mockImplementation(async (id, on, ack, preconditions) => {
+    const defer = preconditions?.deferDisabledBookkeeping;
+    const result = await original(id, on, ack, defer ? { ...preconditions, deferDisabledBookkeeping: finish => {
+      queued++;
+      defer(async () => {
+        expect(currentBoundTelemetryOperation()).toBeUndefined();
+        await withTelemetryMutation('settings', async () => {});
+        await before();
+        await finish(); finished++;
+      });
+    } } : preconditions);
+    if (!on && defer) afterStop();
+    return result;
+  });
+  return () => ({ queued, finished });
+}
+
+async function historyFixture() {
+  const start = Date.now() - 60_000;
+  await settings.updateTelemetrySettings(s => ({ ...s, ...createIdentity(), hashSaltSince: start - 1000 }));
+  const dir = path.join(h.dir, 'logs'); fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `telemetry-${new Date(start).toISOString().replace(/:/g, '-').replace(/Z$/, '')}.jsonl`);
+  fs.writeFileSync(file, [
+    { t: 'session', v: 4, ts: new Date(start).toISOString(), scope: 'clubhouse', temporality: 'delta' },
+    { t: 'event', ts: new Date(start + 1000).toISOString(), name: 'clubhouse.audit.setting', severity: 'info', attrs: {} },
+  ].map(line => JSON.stringify(line)).join('\n') + '\n');
+  return start;
+}
+
+describe('real Off bookkeeping after the dispatcher holder', () => {
+  it('settles Off, records its stopped interval, and releases settings, secrets and opt-in writers', async () => {
+    await active('otlp');
+    await settings.updateTelemetrySettings(s => settings.withDestination(s, 'otlp', d => ({ ...d, backfilledThrough: 3, backfillProgress: { log: { t: 4, n: 1 } } })));
+    const plan = await prepareTelemetryExport({ destination: 'otlp', enabled: false });
+    const before = Date.now();
+    const counts = beforeDisabledFinish(async () => {
+      expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.enabled).toBe(false);
+      expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.backfilledThrough).toBe(3);
+    });
+    const result = await applyTelemetryExport(plan, () => {});
+    expect(result.ok).toBe(true); expect(counts()).toEqual({ queued: 1, finished: 1 });
+    const entry = settings.findDestination(settings.getTelemetrySettings(), 'otlp')!;
+    expect(entry.backfilledThrough).toBeGreaterThanOrEqual(before); expect(entry.backfillProgress).toBeUndefined();
+    await settings.updateTelemetrySettings(s => ({ ...s, sampleRate: 0.75 }));
+    await updateSecrets(s => ({ ...s, otlpHeaders: { authorization: SECRET_B } }));
+    await experimental.setStoredFlag('telemetry', false);
+    expect(h.requests).toEqual([]); expect(h.replay).not.toHaveBeenCalled(); noLeak(result);
+  });
+
+  it.each(['failure', 'cancel'] as const)('finishes the real stopped ticket after a later %s', async outcome => {
+    await active('otlp');
+    const plan = await prepareTelemetryExport({ destination: 'otlp', enabled: false });
+    let allowed = true;
+    const counts = beforeDisabledFinish(async () => {}, () => {
+      if (outcome === 'failure') throw new Error(SECRET_B);
+      allowed = false;
+    });
+    const result = await applyTelemetryExport(plan, () => { if (!allowed) throw new Error(SECRET_B); });
+    expect(result.ok).toBe(false); expect(counts()).toEqual({ queued: 1, finished: 1 });
+    expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.backfilledThrough).toBeTypeOf('number');
+    await settings.updateTelemetrySettings(s => ({ ...s, sampleRate: 0.75 }));
+    expect(h.requests).toEqual([]); expect(h.replay).not.toHaveBeenCalled(); noLeak(result);
+  });
+
+  it.each(['replace', 're-enable', 'cancel'] as const)('does not mark the same destination ID’s newer generation after post-release %s', async action => {
+    await historyFixture(); await active('otlp');
+    // Equal wall-clock times cannot stand in for the shared generation witness.
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const plan = await prepareTelemetryExport({ destination: 'otlp', enabled: false });
+    let newer: ReturnType<typeof settings.getTelemetrySettings>['destinations'][number] | undefined;
+    const counts = beforeDisabledFinish(async () => {
+      if (action === 'replace') expect(await control.saveOtlpConfig({ endpoint: 'https://collector-b.example', headers: [{ name: 'authorization', value: SECRET_B }] }, { host: 'collector-b.example' })).toMatchObject({ ok: true });
+      else expect(await control.setEnabled('otlp', true, { host: 'collector-a.example' })).toMatchObject({ ok: true });
+      if (action === 'cancel') backfill.cancelBackfill('otlp');
+      await settings.updateTelemetrySettings(s => settings.withDestination(s, 'otlp', d => ({ ...d, backfilledThrough: 17, backfillProgress: { log: { t: 18, n: 2 } } })));
+      newer = structuredClone(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!);
+    });
+    const result = await applyTelemetryExport(plan, () => {});
+    expect(result.ok).toBe(true); expect(counts()).toEqual({ queued: 1, finished: 1 });
+    expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')).toEqual(newer);
+    expect(h.replay).not.toHaveBeenCalled(); expect(h.requests).toEqual([]); noLeak(result);
+  });
+
+  it('normal callers await real bookkeeping, and already Off calls create no ticket work', async () => {
+    await active('otlp');
+    expect(await control.setEnabled('otlp', false)).toMatchObject({ ok: true });
+    expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.backfilledThrough).toBeTypeOf('number');
+    const before = structuredClone(settings.findDestination(settings.getTelemetrySettings(), 'otlp'));
+    const counts = beforeDisabledFinish(async () => { throw new Error('Unexpected ticket.'); });
+    expect((await applyTelemetryExport(await prepareTelemetryExport({ destination: 'otlp', enabled: false }), () => {})).ok).toBe(true);
+    expect(counts()).toEqual({ queued: 0, finished: 0 });
+    expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')).toEqual(before);
+    await settings.updateTelemetrySettings(s => s);
+  });
+
+  it('drains a stopped ticket when shutdown fails after detaching the runtime', async () => {
+    h.sdk.mockImplementation((options: { destinations: SdkDestination[] }) => ({ ...fakeRuntime(options.destinations), shutdown: async () => { throw new Error(SECRET_B); } }));
+    await active('otlp');
+    const counts = beforeDisabledFinish(async () => {});
+    const result = await applyTelemetryExport(await prepareTelemetryExport({ destination: 'otlp', enabled: false }), () => {});
+    expect(result.ok).toBe(false); expect(counts()).toEqual({ queued: 1, finished: 1 });
+    expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.backfilledThrough).toBeTypeOf('number');
+    await settings.updateTelemetrySettings(s => ({ ...s, sampleRate: 0.75 })); noLeak(result);
+  });
+
+  it.each([false, true])('surfaces a real bookkeeping updater failure with primary failure=%s, without retry or disclosure', async primaryFailure => {
+    await active('otlp');
+    const original = settings.updateTelemetrySettings; let updates = 0;
+    vi.spyOn(settings, 'updateTelemetrySettings').mockImplementation((fn, preconditions) => original(s => {
+      const next = fn(s);
+      if (!preconditions && settings.findDestination(next, 'otlp')!.backfilledThrough !== settings.findDestination(s, 'otlp')!.backfilledThrough) {
+        updates++; throw new Error(SECRET_B);
+      }
+      return next;
+    }, preconditions));
+    const counts = beforeDisabledFinish(async () => {}, () => { if (primaryFailure) throw new Error(SECRET_A); });
+    const result = await applyTelemetryExport(await prepareTelemetryExport({ destination: 'otlp', enabled: false }), () => {});
+    expect(result).toMatchObject({ ok: false, outcome: 'partially_applied', bookkeeping: 'not_completed' });
+    expect(counts()).toEqual({ queued: 1, finished: 0 }); expect(updates).toBe(1);
+    expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.backfilledThrough).toBeUndefined();
+    await settings.updateTelemetrySettings(s => ({ ...s, sampleRate: 0.75 })); noLeak(result);
+  });
+
+  it.each(['replace', 're-enable', 'cancel'] as const)('a delayed stopped run and ticket cannot settle the newer real history run after %s', async action => {
+    await historyFixture(); await active('otlp');
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const oldEntered = deferred(), oldResume = deferred(), newEntered = deferred(), newResume = deferred();
+    h.replay.mockImplementationOnce(async () => {
+      oldEntered.release(); await oldResume.promise;
+      return { ok: true, spans: 0, logs: 1, metricPoints: 0, filtered: 0, skipped: 0 };
+    }).mockImplementationOnce(async (_id, _lines, opts) => {
+      newEntered.release(); await newResume.promise;
+      return { ok: !opts.signal.aborted, ...(opts.signal.aborted ? { reason: 'cancelled' } : {}), spans: 0, logs: 0, metricPoints: 0, filtered: 0, skipped: 0 };
+    });
+    backfill.noteDestinationEnabled('otlp', 'otlp');
+    expect(await backfill.startBackfill('otlp', 'all')).toMatchObject({ ok: true });
+    await oldEntered.promise;
+    let newer: ReturnType<typeof settings.getTelemetrySettings>['destinations'][number] | undefined;
+    let newerStatus: ReturnType<typeof backfill.getBackfillStatus>;
+    const counts = beforeDisabledFinish(async () => {
+      if (action === 'replace') expect(await control.saveOtlpConfig({ endpoint: 'https://collector-b.example', headers: [{ name: 'authorization', value: SECRET_B }] }, { host: 'collector-b.example' })).toMatchObject({ ok: true });
+      expect(await control.setEnabled('otlp', true, { host: action === 'replace' ? 'collector-b.example' : 'collector-a.example' })).toMatchObject({ ok: true });
+      // A fresh human history-send choice, outside the tool, claims the new run.
+      expect(await backfill.startBackfill('otlp', 'all')).toMatchObject({ ok: true });
+      await newEntered.promise;
+      if (action === 'cancel') backfill.cancelBackfill('otlp');
+      newerStatus = structuredClone(backfill.getBackfillStatus('otlp'));
+      newer = structuredClone(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!);
+      oldResume.release();
+      // Allow the captured old completion to reach its updater/finalizer while
+      // the newer run is held at its fake exporter await.
+      await tick(); await withTelemetryMutation('settings', async () => {}); await tick();
+      expect(backfill.getBackfillStatus('otlp')).toEqual(newerStatus);
+      expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')).toEqual(newer);
+    });
+    try {
+      const result = await applyTelemetryExport(await prepareTelemetryExport({ destination: 'otlp', enabled: false }), () => {});
+      expect(result.ok).toBe(true); expect(counts()).toEqual({ queued: 1, finished: 1 });
+      expect(backfill.getBackfillStatus('otlp')).toEqual(newerStatus!);
+      expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')).toEqual(newer);
+      expect(h.replay).toHaveBeenCalledTimes(2); expect(h.requests).toEqual([]); noLeak(result);
+    } finally {
+      backfill.cancelBackfill('otlp'); oldResume.release(); newResume.release();
+      await vi.waitFor(() => { expect(backfill.getBackfillStatus('otlp')?.state).not.toBe('running'); });
+    }
+  });
+});
 
 describe('versioned destination operation interleavings', () => {
   it('derives Azure preview and operation from the same settings/secret tuple, not getStatus host A', async () => {
@@ -215,13 +388,13 @@ describe('versioned destination operation interleavings', () => {
     expect(isValidIdentity(settings.getTelemetrySettings())).toBe(true); noLeak(result);
   });
   it.each([undefined, false])('reconfigures enabled OTLP A→B with enabled=%s, without a new history offer', async enabled => {
-    await active('otlp'); h.offers.mockClear();
+    await active('otlp'); const offers = vi.spyOn(backfill, 'noteDestinationEnabled');
     const plan = await prepareTelemetryExport({ destination: 'otlp', endpoint: 'https://collector-b.example:8443/private', headers: [{ name: 'authorization', value: SECRET_B }], test_connection: true, ...(enabled === undefined ? {} : { enabled }) });
     const result = await applyTelemetryExport(plan, () => {});
     expect(result).toMatchObject({ ok: true, test: { ok: enabled !== false, endpoint_host: 'collector-b.example:8443' } });
     if (enabled === false) expect(h.requests).toEqual([]);
     else { expect(h.requests.length).toBeGreaterThan(0); expect(h.requests.every(r => r.endpoint === 'https://collector-b.example:8443/private' && r.credential === SECRET_B)).toBe(true); }
-    expect(h.offers).not.toHaveBeenCalled(); noLeak(result);
+    expect(offers).not.toHaveBeenCalled(); noLeak(result);
   });
   it('leaves first identity creation on the existing final startup path', async () => {
     await settings.updateTelemetrySettings(s => ({ ...s, destinations: s.destinations.map(d => d.kind === 'framebriar' ? d : { ...d, enabled: true }) }));

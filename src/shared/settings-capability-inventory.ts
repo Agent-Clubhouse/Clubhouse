@@ -325,6 +325,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
+    {"file":"src/main/telemetry/control.ts","sha256":"d4bbcdc85f4d0b76f755196222f43e0c17225ffb2a080344a5420c51d297a177"},
     {"file":"src/main/services/settings-store.ts","sha256":"18a1c4651ec9ec68751bc6134f00aeb3fab9840410825de2d868ce82dedba481"},
     {"file":"src/main/telemetry/secret-store.ts","sha256":"b6d44887ceedcb8f9184d0eec78cc304d6acefde54300846739a644a2d471862"},
     {"file":"src/main/telemetry/settings.ts","sha256":"ff43beac0b443546ee71f432a0ba6f934350f1bc65d1c33759da0f8f512d9728"},
@@ -332,7 +333,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/telemetry/mutation-lock.ts","sha256":"026f350ab78d818cc3f8e6b607feff813e737d8af23e9d47e7af87fc9c299286"},
     {"file":"src/main/services/agent-runtime/chat-runtime.ts","sha256":"5d1b6bf93d8677fa192262e0a67ee198c9a2146a32f0ba12153a1349d7e9f5e9"},
     {"file":"src/main/services/clubhouse-mcp/ask-first.ts","sha256":"e93352079aaa794e9332a3494adc01e38a6213d83b1c16a09fd6c3a02fec44c8"},
-    {"file":"src/main/services/telemetry-export-settings.ts","sha256":"2315e79db1f5e0860f296eadc622746d0ab02a69afd76af5cec9201302c878b4"},
+    {"file":"src/main/services/telemetry-export-settings.ts","sha256":"35d2b056f499562af7db84baa72fcf2f8216b59179d790910e6e450014344f5e"},
     {"file":"src/main/services/clubhouse-mcp/tools/telemetry-export-tools.ts","sha256":"22ff3e00e5992d225e544b6f5dbf4db3db8e7273a62a62f453f64c55b33a2a48"},
     {"file":"src/main/services/agent-runtime/telemetry-export-tool-display.ts","sha256":"8af0590f2764791032fcb5e5cde08e40b26e3c124d08674f7df9fabd4bb3ca2c"},
     {"file":"src/shared/provider-usage.ts","sha256":"b30242ce11b6ba7ef2fc27fb9c1732a99f26dc5747dd2a0ec7927dcc2a658047"},
