@@ -544,6 +544,8 @@ export interface QuotaView {
   /** Other plan durations, without the provider's arbitrary window labels. */
   otherWindows?: QuotaWindowView[];
   buckets?: Array<QuotaWindowView & { group: string; bucket: string; window: string }>;
+  /** A reached limit outside the bucket groups also applies to every projected group. */
+  unscopedLimitReached?: true;
   /** Limits for one model. They don't set this state, because they only apply to that model. */
   modelWindows?: Array<QuotaWindowView & { name: string }>;
   /** Windows that exist but couldn't be read, so the others decided. */
@@ -615,6 +617,7 @@ export function classifyQuota(windows: readonly QuotaWindow[], now: number, opti
     .map(([group]) => group);
   const listed = {
     ...(current.some((w) => w.name === 'agy_bucket') && { buckets: current.filter((w) => w.name === 'agy_bucket').map((w) => ({ ...windowView(w)!, group: w.group!, bucket: w.bucket!, window: w.window! })) }),
+    ...(current.some((w) => w.name === 'agy_bucket') && readable.some((w) => w.limitReached && w.name !== 'agy_bucket') && { unscopedLimitReached: true as const }),
     ...(incomplete.length > 0 && { incompleteWindows: incomplete }),
     ...(unusableFiveHourGroups.length > 0 && { unusableFiveHourGroups }),
     weekly: windowView(current.find((w) => w.name === 'week')),
@@ -768,7 +771,12 @@ export function antigravityAutoQuota(
   }
 
   const mapped: QuotaWindow[] = [...weeklyWindows, ...fiveHourWindows];
-  if (quota.state === 'exhausted' && !mapped.some((w) => w.limitReached)) {
+  // An aggregate reached bucket only exhausts its own group. Keep runtime
+  // failures with no bucket scope, including when another bucket is also out.
+  const exhaustionApplies = quota.unscopedLimitReached
+    || !allBuckets.some((b) => b.limitReached)
+    || scopedBuckets.some((b) => b.limitReached);
+  if (quota.state === 'exhausted' && exhaustionApplies && !mapped.some((w) => w.limitReached)) {
     const resetsAt = parseFiniteMs(quota.resetsAt);
     mapped.push({
       name: 'window',
@@ -802,6 +810,7 @@ export function antigravityAutoQuota(
     ...classifyQuota(mapped, now),
     source: quota.source,
     ...(quota.buckets && { buckets: quota.buckets }),
+    ...(quota.unscopedLimitReached && { unscopedLimitReached: true }),
     ...(unusableFiveHourGroups.length > 0 && { unusableFiveHourGroups }),
   };
 }

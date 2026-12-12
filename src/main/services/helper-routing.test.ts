@@ -3,6 +3,7 @@ import { preparePressure } from './helper-burn-pressure';
 import { defaultAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AUTO_TIERS } from './helper-auto-policy';
 import { classifyQuota, describeRouting, QUOTA_STALE_MS } from '../../shared/helper-routing';
+import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelInfo, ModelList } from '../orchestrators';
 
@@ -1981,6 +1982,20 @@ describe('Auto (#2671)', () => {
       W.copilotAuto = false;
       W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: now });
       W.quota.set('claude-code', claudeAt(60));
+    });
+
+    it.each([false, true])('picks healthy Gemini while the partner pool is exhausted (budget: %s, #5760)', async (budget) => {
+      vi.mocked(Date.now).mockReturnValue(AGY_QUOTA_AS_OF);
+      W.enabled = ['antigravity-cli'];
+      if (budget) W.budget = defaultAutoBudgetPolicy();
+      W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: AGY_QUOTA_AS_OF });
+      W.quota.set('antigravity-cli', { ...classifyQuota(AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF), source: 'cli_query' });
+      const chosen = await decided();
+      expect(chosen).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models', quota: { 'antigravity-cli': { state: 'known' } } } });
+      expect(agyCandidates(chosen)).toEqual([
+        { pool: 'Gemini Models', eligible: true, excluded: undefined, chosen: true },
+        { pool: PARTNER, eligible: false, excluded: 'quota_exhausted', chosen: undefined },
+      ]);
     });
 
     it('spends another pool when the preset model\'s pool is out, with the first model the CLI lists for it', async () => {

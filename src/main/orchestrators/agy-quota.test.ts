@@ -3,6 +3,7 @@ import { execFile } from 'child_process';
 import { resolveProcessLaunch } from '../util/process-launch';
 import { parseAgyUsage, probeAgyQuota } from './quota-probes';
 import { antigravityAutoQuota, autoPolicySkip, classifyQuota } from '../../shared/helper-routing';
+import { AGY_GROUP_QUOTA_REPLY, AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from '../../shared/__fixtures__/antigravity-group-quota';
 vi.mock('child_process', async (original) => ({ ...await original<typeof import('child_process')>(), execFile: vi.fn() }));
 vi.mock('../util/process-launch', () => ({ resolveProcessLaunch: vi.fn((binary: string, args: string[]) => ({ binary, args })) }));
 vi.mock('../util/shell', () => ({ buildCliSpawnEnv: () => ({}) }));
@@ -86,7 +87,11 @@ it('keeps all usage buckets when another group has no reset times (#5541)', () =
     .toMatchObject({ state: 'known', weekly: { usedPercent: 4, resetsAt: null }, fiveHour: null });
 });
 
-it.each([null, 'invalid', 123])('rejects a supplied malformed reset time: %s', (resetTime) => {
+it('accepts a null reset_time without discarding either group (#5760)', () => {
+  expect(parseAgyUsage(AGY_GROUP_QUOTA_REPLY, AGY_QUOTA_AS_OF)).toEqual({ kind: 'windows', windows: AGY_GROUP_QUOTA_WINDOWS });
+});
+
+it.each(['invalid', 123])('rejects a supplied malformed reset time: %s', (resetTime) => {
   const raw = { command: { data: { groups: [{ name: 'Models', buckets: [
     { name: 'Weekly limit', window: 'weekly', remaining_fraction: 0.5, reset_time: resetTime },
   ] }] } } };

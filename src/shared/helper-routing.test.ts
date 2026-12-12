@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
+import { AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF } from './__fixtures__/antigravity-group-quota';
 import {
   BUILTIN_PRESETS,
   HELPER_DIFFICULTIES,
@@ -299,5 +300,46 @@ describe('quota pools (#5689)', () => {
     expect(poolLabel('\u2066Pool\u2069 \u202AA\u202C\u2067\u2068\u202B\u202D')).toBe('Pool A');
     expect(poolLabel('a\u0085b\u009Fc\u007Fd')).toBe('a b c d');
     expect(poolLabel('Claude and GPT models')).toBe('Claude and GPT models');
+  });
+});
+
+describe('independent group exhaustion (#5760)', () => {
+  const now = AGY_QUOTA_AS_OF;
+  const reading = (windows = AGY_GROUP_QUOTA_WINDOWS) => ({ ...classifyQuota(windows, now), source: 'cli_query' as const });
+
+  it.each([false, true])('keeps the healthy group available regardless of group order (reversed: %s)', (reversed) => {
+    const quota = reading(reversed ? [...AGY_GROUP_QUOTA_WINDOWS].reverse() : AGY_GROUP_QUOTA_WINDOWS);
+    expect(quota.state).toBe('exhausted');
+    const healthy = antigravityAutoQuota('antigravity-cli', quota, now, { group: 'Gemini Models' });
+    expect(healthy).toMatchObject({ state: 'known', weekly: { usedPercent: 0 }, fiveHour: { usedPercent: 0 } });
+    expect(healthy.otherWindows).toBeUndefined();
+    expect(antigravityAutoQuota('antigravity-cli', quota, now, { group: 'Claude and GPT models' }).state).toBe('exhausted');
+    expect(antigravityAutoQuota('antigravity-cli', quota, now).state).toBe('exhausted');
+    // Reprojecting the aggregate must preserve the original scope evidence.
+    expect(antigravityAutoQuota('antigravity-cli', antigravityAutoQuota('antigravity-cli', quota, now), now, { group: 'Gemini Models' }).state).toBe('known');
+  });
+
+  it('selects the healthy model group and pool from an exhausted aggregate', () => {
+    const quota = reading();
+    expect(antigravityAutoQuota('antigravity-cli', quota, now, { model: 'gemini-3-pro' }).state).toBe('known');
+    expect(antigravityAutoQuota('antigravity-cli', quota, now, { model: 'claude-sonnet-4-6' }).state).toBe('exhausted');
+    for (const provider of ['antigravity-cli', 'future-cli']) {
+      expect(poolQuota(provider, quota, 'Gemini Models', now)).toMatchObject({ id: 'Gemini Models', quota: { state: 'known' } });
+      expect(quotaPools(provider, quota, now).map((p) => p.quota.state)).toEqual(['known', 'exhausted']);
+    }
+  });
+
+  it.each([false, true])('keeps genuine unscoped exhaustion, with another exhausted bucket: %s', (otherExhausted) => {
+    const windows = otherExhausted ? AGY_GROUP_QUOTA_WINDOWS : AGY_GROUP_QUOTA_WINDOWS.filter((w) => w.group === 'Gemini Models');
+    const quota = reading([...windows, { name: 'window', limitReached: true, resetsAt: now + 60_000, asOf: now }]);
+    expect(quota.unscopedLimitReached).toBe(true);
+    const scoped = antigravityAutoQuota('antigravity-cli', quota, now, { group: 'Gemini Models' });
+    expect(scoped).toMatchObject({ state: 'exhausted', unscopedLimitReached: true, weekly: { usedPercent: 0 } });
+    expect(antigravityAutoQuota('antigravity-cli', scoped, now, { model: 'gemini-3-pro' }).state).toBe('exhausted');
+  });
+
+  it('preserves unscoped exhaustion in a reading without provenance or reached buckets', () => {
+    const quota = reading(AGY_GROUP_QUOTA_WINDOWS.filter((w) => w.group === 'Gemini Models'));
+    expect(antigravityAutoQuota('antigravity-cli', { ...quota, state: 'exhausted', resetsAt: new Date(now + 60_000).toISOString() }, now, { group: 'Gemini Models' }).state).toBe('exhausted');
   });
 });
