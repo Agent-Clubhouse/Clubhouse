@@ -1,3 +1,4 @@
+import { EXPECTED_MODEL_CATALOGS } from '../../shared/telemetry/model-catalog.fixture';
 import { describe, it, expect } from 'vitest';
 import type { ChatEvent } from '../../shared/chat';
 import { exactModel, effortLevel, EXACT_MODELS } from '../../shared/telemetry/model-values';
@@ -6,6 +7,13 @@ import { sanitizeAttribute } from './redaction';
 import { TurnModel } from './turn-model';
 
 describe('bounded turn model evidence', () => {
+  it('covers every reviewed provider catalog fixture without admitting unknown ids', () => {
+    for (const ids of Object.values(EXPECTED_MODEL_CATALOGS)) {
+      for (const id of ids) expect(exactModel(id), id).not.toBe('other');
+    }
+    for (const alias of ['best', 'fable', 'opusplan']) expect(exactModel(alias)).toBe(alias);
+    expect(exactModel('gemini-4-private-high')).toBe('other');
+  });
   it('canonicalizes catalog ids without admitting custom strings', () => {
     expect(exactModel('claude-opus-5-5[1m]')).toBe('claude-opus-5.5');
     for (const id of EXACT_MODELS) expect(exactModel(id)).toBe(id);

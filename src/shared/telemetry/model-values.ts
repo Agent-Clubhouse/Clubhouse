@@ -1,6 +1,9 @@
 /** Closed catalog vocabulary; live/custom catalog strings never expand telemetry cardinality. */
+// Claude aliases are deliberate alias buckets, never guessed resolved versions.
 export const EXACT_MODELS = [
-  'default', 'other', 'opus', 'sonnet', 'haiku',
+  'default', 'other', 'opus', 'sonnet', 'haiku', 'best', 'fable', 'opusplan',
+  'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-pro-orchestrator',
+  'gemini-4-carbon-high', 'gemini-4-hydrogen-high', 'gemini-pro-orchestrator-neon',
   'claude-opus-4.6', 'claude-opus-4.8', 'claude-opus-5.5', 'claude-opus-5.6',
   'claude-sonnet-4.5', 'claude-sonnet-5.5', 'claude-haiku-4.5', 'claude-haiku-5.5',
   'gpt-5', 'gpt-5-mini', 'gpt-5-codex', 'gpt-5.2-codex', 'gpt-5.3-codex',
