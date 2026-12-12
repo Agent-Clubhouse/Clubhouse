@@ -899,6 +899,23 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
       expect(recorded('clubhouse.agent.resume_outcome')).toEqual([]);
     });
 
+    it('retains the previous session for an explicit resume after a failed clear (#5580)', async () => {
+      const driver = new FakeChatDriver();
+      registerChatDriver(driver);
+      const start = { ...params, mission: undefined };
+      expect(await tryStartChatAgent(start, provider, undefined, null)).toBe('chat');
+      const previous = driver.last.nativeSessionId!;
+      vi.spyOn(driver, 'start').mockRejectedValueOnce(new Error('replacement failed'));
+      await expect(getAgentRuntime(params.agentId)!.clearContext()).rejects.toThrow('replacement failed');
+      expect(recorded('clubhouse.agent.session_capture')).toEqual([
+        expect.objectContaining({ 'clubhouse.session.capture.result': 'kept_previous', 'process.exit.code': 1 }),
+      ]);
+      expect(agentConfig.touchSessionEntry).toHaveBeenCalledExactlyOnceWith('/p', params.agentId, previous, provider.id);
+      expect(await tryStartChatAgent({ ...start, resume: true, sessionId: previous }, provider, undefined, null)).toBe('chat');
+      expect(driver.last.startOptions?.resumeNativeSessionId).toBe(previous);
+      await getAgentRuntime(params.agentId)!.stop();
+    });
+
     it('a fresh start records no resume outcome; its end records the provider-reported capture', async () => {
       registerChatDriver(new FakeChatDriver());
       await tryStartChatAgent(params, provider, undefined, null);
