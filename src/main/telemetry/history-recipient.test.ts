@@ -146,7 +146,7 @@ const total = () => state.delivered.reduce((n, x) => n + x.count, 0);
 const stopped = (id: string) => backfill.getBackfillStatus(id)?.state !== 'running';
 const resumePauses = () => { state.pauses.splice(0).forEach((resume) => resume()); };
 
-async function setup(kind: 'otlp' | 'azure' = 'otlp', options: { identity?: boolean; enableInControl?: boolean; confirmedHost?: boolean } = {}): Promise<void> {
+async function setup(kind: 'otlp' | 'azure' = 'otlp', options: { identity?: boolean; enableInControl?: boolean; confirmedHost?: boolean; bothOwnDestinations?: boolean } = {}): Promise<void> {
   state.settings = {
     consentVersion: 1, sampleRate: 1, installId: '11111111-2222-4333-8444-555555555555', hashSalt: Buffer.alloc(32, 1).toString('base64'), hashSaltSince: 0,
     destinations: [{ id: kind, kind, enabled: !options.enableInControl, level: 'standard', preset: 'all',
@@ -154,6 +154,11 @@ async function setup(kind: 'otlp' | 'azure' = 'otlp', options: { identity?: bool
       ...(kind === 'otlp' && { otlp: { endpoint: 'https://a.example', headerNames: ['authorization'], temporality: 'cumulative' } }),
     }],
   } as TelemetrySettings;
+  if (options.bothOwnDestinations) {
+    state.settings.destinations.push(kind === 'otlp'
+      ? { id: 'azure', kind: 'azure', enabled: true, level: 'standard', preset: 'all', confirmedHost: 'westus2-1.in.applicationinsights.azure.com' }
+      : { id: 'otlp', kind: 'otlp', enabled: true, level: 'standard', preset: 'all', confirmedHost: 'a.example', otlp: { endpoint: 'https://a.example', headerNames: ['authorization'], temporality: 'cumulative' } });
+  }
   if (options.identity === false) {
     delete state.settings.installId; delete state.settings.hashSalt; delete state.settings.hashSaltSince;
   }
@@ -363,11 +368,63 @@ describe('telemetry history recipient binding', () => {
 
 // Shared prerequisite: the Off path and history use one destination generation.
 type DisabledTicket = { finish(stoppedAt?: number): Promise<void> };
-function captureDisabled(): DisabledTicket | null {
+function captureDisabled(destinationId = 'otlp'): DisabledTicket | null {
   const api = backfill as unknown as { captureDestinationDisabled(id: string, stopped: { destination: TelemetrySettings['destinations'][number]; runtime: TelemetryRuntime | null }): DisabledTicket | null };
-  return api.captureDestinationDisabled('otlp', { destination: state.settings.destinations[0], runtime: getRuntime() });
+  return api.captureDestinationDisabled(destinationId, { destination: state.settings.destinations.find((d) => d.id === destinationId)!, runtime: getRuntime() });
+}
+async function stopTargetInSharedRuntime(destinationId: string): Promise<void> {
+  // Match the captured Off ticket's ordering while the shared runtime settles.
+  await updateTelemetrySettings((s) => ({ ...s, destinations: s.destinations.map((d) => d.id === destinationId ? { ...d, enabled: false } : d) }));
+  expect(await bootstrap.restartTelemetry({ clearOffline: destinationId === 'azure' })).toBe(true);
 }
 describe('telemetry history disabled ticket shared prerequisite', () => {
+  it.each(['otlp', 'azure'] as const)('settles %s Off while the other destination keeps exporting', async (destinationId) => {
+    await setup(destinationId, { bothOwnDestinations: true });
+    await updateTelemetrySettings((s) => ({ ...s, destinations: s.destinations.map((d) => d.id === destinationId ? {
+      ...d, backfilledThrough: T0 + 50, backfillProgress: { log: { t: T0 + 100, n: 1 } },
+    } : d) }));
+    const runtime = getRuntime();
+    const ticket = captureDisabled(destinationId)!;
+    expect(ticket).not.toBeNull();
+    await stopTargetInSharedRuntime(destinationId);
+    const remaining = destinationId === 'otlp' ? 'azure' : 'otlp';
+    expect(getRuntime()).not.toBe(runtime);
+    expect(bootstrap.getActiveDestinations().map((d) => d.id)).toEqual([remaining]);
+    expect((await bootstrap.sendTestEvent(remaining)).ok).toBe(true);
+
+    await ticket.finish(T0 + 20_000);
+    expect(state.persisted.destinations.find((d) => d.id === destinationId)).toMatchObject({ enabled: false, backfilledThrough: T0 + 20_000 });
+    expect(state.persisted.destinations.find((d) => d.id === destinationId)!.backfillProgress).toBeUndefined();
+    expect((await bootstrap.sendTestEvent(remaining)).ok).toBe(true);
+
+    expect((await control.setEnabled(destinationId, true, { host: destinationId === 'otlp' ? 'a.example' : 'westus2-1.in.applicationinsights.azure.com' })).ok).toBe(true);
+    expect(await backfill.getBackfillOffer(destinationId)).toBeNull();
+  });
+
+  it('leaves a newer target Send untouched after the shared runtime restarts', async () => {
+    await setup('otlp', { bothOwnDestinations: true });
+    const ticket = captureDisabled()!;
+    await stopTargetInSharedRuntime('otlp');
+    expect((await control.setEnabled('otlp', true, { host: 'a.example' })).ok).toBe(true);
+    await firstBatch('otlp');
+    const progress = structuredClone(state.settings.destinations[0].backfillProgress);
+    await ticket.finish(T0 + 20_000);
+    expect(backfill.getBackfillStatus('otlp')?.state).toBe('running');
+    expect(state.persisted.destinations[0].backfillProgress).toEqual(progress);
+    expect(state.persisted.destinations[0].backfilledThrough).toBeUndefined();
+    resumePauses(); await wait(() => total() === 300); resumePauses();
+    await wait(() => stopped('otlp'));
+  });
+
+  it('skips a newer target exporter even before another history run starts', async () => {
+    await setup('otlp', { bothOwnDestinations: true });
+    const ticket = captureDisabled()!;
+    expect(await bootstrap.restartTelemetry()).toBe(true);
+    expect(bootstrap.getActiveDestinations().some((d) => d.id === 'otlp')).toBe(true);
+    await ticket.finish(T0 + 20_000);
+    expect(state.persisted.destinations[0].backfilledThrough).toBeUndefined();
+  });
+
   it('rechecks a ticket after an earlier queued metadata write completes', async () => {
     await setup(); const ticket = captureDisabled()!;
     const gate = deferred(); state.metadataGate = gate.promise;

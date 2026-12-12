@@ -26,7 +26,7 @@ import * as path from 'path';
 import { LOG_RETENTION_TIERS, type LogRetention } from '../../shared/types';
 import type { BackfillOffer, BackfillRange, BackfillStatus, TelemetryDestinationEntry } from '../../shared/telemetry/settings-types';
 import * as logSettings from '../services/log-settings';
-import { bindReplayDestination, destinationGeneration, invalidateDestination, replayToDestination, sendTestEvent, type ReplayDestinationBinding } from './bootstrap';
+import { bindReplayDestination, destinationGeneration, getActiveDestinations, invalidateDestination, replayToDestination, sendTestEvent, type ReplayDestinationBinding } from './bootstrap';
 import type { TelemetryRuntime } from './types';
 import { getRuntime } from './facade';
 import { countOfflineItems, getOfflineDir } from './offline';
@@ -107,7 +107,10 @@ export function captureDestinationDisabled(
         const current = settings.destinations.find((d) => d.id === destinationId);
         return generation === destinationGeneration(destinationId) && latestRun.get(destinationId) === lastRun
           && (currentOffer === undefined || currentOffer === offer)
-          && (currentRuntime === null || currentRuntime === stopped.runtime)
+          // A shared-runtime restart for other destinations completes this stop.
+          // Only a replacement exporter for this destination supersedes its ticket.
+          && (currentRuntime === null || currentRuntime === stopped.runtime
+            || !getActiveDestinations().some((d) => d.id === destinationId))
           && !!current && destinationKey(current) === key;
       };
       try {
