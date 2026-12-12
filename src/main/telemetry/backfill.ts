@@ -63,14 +63,12 @@ const FILE = /^telemetry-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:\.\d{1,3})?)(?:\
 /** The user turned this destination on from off, in Settings, at `at`: history before then may be offered. Never for the developer destination. */
 export function noteDestinationEnabled(destinationId: string, kind: string, at = Date.now(), expectedGeneration?: object): void {
   if (kind === 'framebriar') return;
-  if (expectedGeneration !== undefined) {
-    if (destinationGeneration(destinationId) !== expectedGeneration) return;
-    const binding = bindReplayDestination(destinationId);
-    if (!binding) return;
-    const current = binding.generation === expectedGeneration && binding.isCurrent();
-    binding.release();
-    if (!current) return;
-  }
+  if (expectedGeneration !== undefined && destinationGeneration(destinationId) !== expectedGeneration) return;
+  const binding = bindReplayDestination(destinationId);
+  if (!binding) return;
+  const current = binding.isCurrent() && (expectedGeneration === undefined || binding.generation === expectedGeneration);
+  binding.release();
+  if (!current) return;
   const generation = invalidateDestination(destinationId);
   enabledAt.get(destinationId)?.binding?.release();
   enabledAt.set(destinationId, { until: at, generation });
