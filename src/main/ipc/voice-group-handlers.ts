@@ -10,8 +10,11 @@
  * - Data ports (Azure Voice Live legs): prepare-media allocates one bound to
  *   this window before the offer is made; start or rejoin claims it with that
  *   offer; it closes when its leg pauses or ends, the call ends, or the page
- *   leaves. Its frames use the existing voice:data-port-* relay, which checks
- *   sender and window on every message. One data-channel leg per window.
+ *   leaves. A port prepared for a rejoin and never claimed closes when the
+ *   call ends (#5376). Its frames use the existing voice:data-port-* relay,
+ *   which checks sender and window on every message. One data-channel leg per
+ *   window: a window holds one data port at a time, so prepare-media refuses
+ *   rather than replace a port this window already uses for another leg.
  */
 import { BrowserWindow, ipcMain, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
@@ -26,7 +29,7 @@ import type { GroupCallCoordinator } from '../services/voice/group/group-call-co
 import { installGroupRemoteTransport } from '../services/voice/group/group-remote-transport';
 import { grantMicToken } from '../services/voice/mic-token';
 import {
-  claimVoiceDataPort, closeVoiceDataPort, createVoiceDataPort, type VoiceDataPortSender,
+  claimVoiceDataPort, closeVoiceDataPort, createVoiceDataPort, hasActiveVoiceDataPort, type VoiceDataPortSender,
 } from '../services/voice/voice-data-port';
 import { arrayArg, booleanArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 
@@ -63,6 +66,8 @@ function releaseOwner(): void {
 }
 /** Data ports made by prepare-media and not yet claimed, by host. All belong to `portSender`. */
 const preparedPorts = new Map<string, string>();
+/** Which of the prepared ports were made during a call, for a rejoin: they close when that call ends (#5376). */
+const rejoinPorts = new Set<string>();
 let portSender: number | null = null;
 /** Claimed data ports, by leg. */
 const legPorts = new Map<string, string>();
@@ -103,6 +108,14 @@ function closePreparedPorts(reason: string, senderId?: number): void {
   if (senderId !== undefined && portSender !== senderId) return;
   for (const portId of preparedPorts.values()) closeVoiceDataPort(portId, reason);
   preparedPorts.clear();
+  rejoinPorts.clear();
+}
+
+/** Take the port prepared for this host off the prepared list (claimed, or closed by the caller). */
+function unprepare(hostId: string): void {
+  const portId = preparedPorts.get(hostId);
+  if (portId !== undefined) rejoinPorts.delete(portId);
+  preparedPorts.delete(hostId);
 }
 
 /** The owner's call is over: its legs' ports go, and its own prepared ones. */
@@ -112,8 +125,19 @@ function closeAllPorts(reason: string, senderId: number): void {
   legPorts.clear();
 }
 
-/** A leg that paused or ended (or a call that ended) gives its data port up. */
+/**
+ * A leg that paused or ended (or a call that ended) gives its data port up.
+ * A call that ended also closes the ports prepared for a rejoin and never
+ * claimed (#5376). A port prepared for the window's next call stays.
+ */
 function reapPorts(snapshot: GroupCallSnapshot): void {
+  if (snapshot.state === 'ended') {
+    for (const [hostId, portId] of [...preparedPorts]) {
+      if (!rejoinPorts.has(portId)) continue;
+      closeVoiceDataPort(portId, 'call_ended');
+      unprepare(hostId);
+    }
+  }
   for (const [legId, portId] of [...legPorts]) {
     const status = snapshot.participants.find((p) => p.id === legId)?.status;
     if (snapshot.state === 'ended' || status === undefined || status === 'paused' || status === 'left' || status === 'ended') {
@@ -137,14 +161,15 @@ function claimOfferPort(sender: WebContents, hostId: string, offer: VoiceMediaOf
     // The port prepared for this host is not used now. A port the offer merely names is never
     // touched: it may be another window's, and only its owner closes it.
     if (expected !== undefined && portSender === sender.id) closeVoiceDataPort(expected, 'invalid_claim');
-    preparedPorts.delete(hostId);
+    unprepare(hostId);
     return false;
   }
-  preparedPorts.delete(hostId);
+  unprepare(hostId);
   return true;
 }
 
 const BAD_PORT = { ok: false as const, code: 'bad_media' as const, message: 'The voice data channel was not valid for this window or call.' };
+const ONE_DATA_PORT = { ok: false as const, code: 'bad_media' as const, message: 'Only one Azure Voice Live Dispatcher can be on a call from one window.' };
 
 function fail(err: unknown): { ok: false; code: GroupCallErrorCode; message: string } {
   const code = (err as { code?: unknown } | null)?.code;
@@ -414,11 +439,23 @@ export function registerVoiceGroupHandlers(): void {
       if (windowId === null) return { ok: false, code: 'failed', message: 'Voice requires an active Clubhouse window.' };
       // Ports from another window, or an earlier prepare for this host, go.
       if (portSender !== event.sender.id) closePreparedPorts('replaced');
+      // A window holds one data port at a time: a new one would close a port this window still uses
+      // for another leg, or prepared for another host (#5376). Refused, so that leg isn't broken.
+      // Legs' ports count only while the call is active. Once it has ended they belong to a call that is
+      // tearing down (up to its bound): they aren't in use, and the ended snapshot still closes every one.
+      // A 1:1 call's handed-over port always counts: it is live while an Add takes it over.
+      const inUse = [
+        ...(coordinator.active ? legPorts.values() : []), ...handedOverPorts.values(),
+        ...[...preparedPorts].filter(([h]) => h !== hostId).map(([, p]) => p),
+      ];
+      if (inUse.some((p) => hasActiveVoiceDataPort(p))) return ONE_DATA_PORT;
       const previous = preparedPorts.get(hostId);
-      if (previous) closeVoiceDataPort(previous, 'replaced');
+      if (previous) { closeVoiceDataPort(previous, 'replaced'); unprepare(hostId); }
       const { portId } = createVoiceDataPort(portSenderOf(event.sender, windowId));
       portSender = event.sender.id;
       preparedPorts.set(hostId, portId);
+      // Made during a call: for a rejoin, and closed if that call ends first.
+      if (coordinator.active) rejoinPorts.add(portId);
       return { ok: true, value: { dataChannel: { portId, label: AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL } } };
     },
     IPC.VOICE_GROUP.PREPARE_MEDIA,
@@ -551,6 +588,7 @@ export function _resetVoiceGroupHandlersForTesting(): void {
   owner = null;
   prepared = null;
   preparedPorts.clear();
+  rejoinPorts.clear();
   legPorts.clear();
   handedOverPorts.clear();
   portSender = null;
