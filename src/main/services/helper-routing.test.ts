@@ -1969,6 +1969,16 @@ describe('Auto (#2671)', () => {
         { group, bucket: '5-hour limit', window: '5h', usedPercent: fiveHour, resetsAt: fiveReset },
       ]);
     const agy = (...buckets: Array<ReturnType<typeof pool>>) => ({ ...known, asOf: new Date(now).toISOString(), buckets: buckets.flat() });
+    // Keep the real reply's reset intervals on this suite's clock: an older catalog
+    // is deliberately rejected after earlier tests have observed a newer live one.
+    const mixedGroupQuota = () => ({
+      ...classifyQuota(AGY_GROUP_QUOTA_WINDOWS.map((w) => ({
+        ...w,
+        asOf: now,
+        ...(w.resetsAt !== undefined && { resetsAt: w.resetsAt + now - AGY_QUOTA_AS_OF }),
+      })), now),
+      source: 'cli_query' as const,
+    });
     const claudeAt = (weekly: number) => ({
       ...known, state: weekly >= 80 ? 'low' : 'known', asOf: new Date(now).toISOString(), weekly: { usedPercent: weekly, resetsAt: weeklyReset },
     });
@@ -1985,11 +1995,9 @@ describe('Auto (#2671)', () => {
     });
 
     it.each([false, true])('picks healthy Gemini while the partner pool is exhausted (budget: %s, #5760)', async (budget) => {
-      vi.mocked(Date.now).mockReturnValue(AGY_QUOTA_AS_OF);
       W.enabled = ['antigravity-cli'];
       if (budget) W.budget = defaultAutoBudgetPolicy();
-      W.lists.set('antigravity-cli', { ...live(AGY), fetchedAt: AGY_QUOTA_AS_OF });
-      W.quota.set('antigravity-cli', { ...classifyQuota(AGY_GROUP_QUOTA_WINDOWS, AGY_QUOTA_AS_OF), source: 'cli_query' });
+      W.quota.set('antigravity-cli', mixedGroupQuota());
       const chosen = await decided();
       expect(chosen).toMatchObject({ provider: 'antigravity-cli', routing: { pool: 'Gemini Models', quota: { 'antigravity-cli': { state: 'known' } } } });
       expect(agyCandidates(chosen)).toEqual([
@@ -1997,6 +2005,23 @@ describe('Auto (#2671)', () => {
         { pool: PARTNER, eligible: false, excluded: 'quota_exhausted', chosen: undefined },
       ]);
     });
+
+    it.each([false, true].flatMap((budget) => [true, undefined].map((unscopedLimitReached) => ({ budget, unscopedLimitReached }))))(
+      'keeps unscoped and legacy exhaustion conservative (budget: $budget, unscoped: $unscopedLimitReached, #5760)',
+      async ({ budget, unscopedLimitReached }) => {
+        W.enabled = ['antigravity-cli'];
+        if (budget) W.budget = defaultAutoBudgetPolicy();
+        const quota = mixedGroupQuota();
+        if (unscopedLimitReached === undefined) delete quota.unscopedLimitReached;
+        else quota.unscopedLimitReached = unscopedLimitReached;
+        W.quota.set('antigravity-cli', quota);
+        const prepared = await auto();
+        expect(prepared.ok).toBe(budget);
+        const result = prepared.ok ? decideAutoPlan(prepared.plan!, {}) : prepared;
+        expect(result).toMatchObject({ ok: false, code: 'no_candidate' });
+        if (result.ok === false) expect(result.message).toContain('The provider reports its limit reached');
+      },
+    );
 
     it('spends another pool when the preset model\'s pool is out, with the first model the CLI lists for it', async () => {
       W.quota.set('antigravity-cli', agy(pool('Gemini Models', 100), pool(PARTNER, 30)));
