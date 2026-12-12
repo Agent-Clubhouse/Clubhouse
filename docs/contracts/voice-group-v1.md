@@ -341,8 +341,8 @@ j. **What the phone sends and plays** (the phone side's answers, 2026-12-11).
        taken before the text reaches the provider, and the snapshot goes
        out in the same step.
      - For a leg's direct reply to the person on an Azure Voice Live leg
-       of the primary, it is taken when the reply's audio starts, before
-       its first words. On a GPT-Live leg or a paired computer's leg, no
+       of the primary, it is taken when the reply's audio starts, at or
+       before its first words. On a GPT-Live leg or a paired computer's leg, no
        audio-start event reaches the primary, so it is still taken on the
        reply's first transcript words. Those can trail the audio, so the
        phone may miss the start of that reply. That part of the gap stays

@@ -479,7 +479,7 @@ function parse(raw: Buffer | ArrayBuffer | Buffer[] | string): Parsed {
     case 'error':
       return { type: 'error', code: codeOf(e.error) };
     default:
-      // Audio, other response lifecycle, rate limits, warnings and anything new: not acted on.
+      // Other audio and response lifecycle events, rate limits, warnings and anything new: not acted on.
       return { type: 'ignored' };
   }
 }
