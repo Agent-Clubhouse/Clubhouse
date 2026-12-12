@@ -7,6 +7,8 @@
  * bundle instead of building their own. Release builds don't set it, so their
  * webpack config is unchanged. A guard reads the file named by
  * CLUBHOUSE_MAIN_BUNDLE_FACTS; without that it builds the bundle itself.
+ * Unit-only CI runs `node scripts/main-bundle-facts.js --write <file>` once,
+ * then gives that required file to each separately named guard.
  */
 const fs = require('node:fs');
 const os = require('node:os');
@@ -75,6 +77,25 @@ function readBundleFacts(file) {
   }
   if (facts?.format !== FORMAT) throw unusable(`format ${facts?.format}, expected ${FORMAT}`);
   if (facts.mode !== 'production') throw unusable(`a ${facts.mode} build, so chunk sizes would mean nothing`);
+  // Validate the complete graph before any guard can pass on partial/NaN data.
+  const id = (value) => typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value));
+  if (!Array.isArray(facts.assets) || !facts.assets.every((a) => a && typeof a.name === 'string' && Number.isFinite(a.size) && a.size >= 0)) {
+    throw unusable('invalid assets');
+  }
+  const assets = new Set(facts.assets.map((a) => a.name));
+  if (assets.size !== facts.assets.length) throw unusable('duplicate assets');
+  if (!Array.isArray(facts.chunks) || !facts.chunks.every((c) => c && id(c.id) && Array.isArray(c.files) && c.files.every((f) => assets.has(f)))) {
+    throw unusable('invalid chunks or missing assets');
+  }
+  const chunks = new Set(facts.chunks.map((c) => c.id));
+  if (chunks.size !== facts.chunks.length) throw unusable('duplicate chunks');
+  const chunkIds = (ids) => Array.isArray(ids) && ids.every((value) => chunks.has(value));
+  if (!facts.groups || typeof facts.groups !== 'object' || Array.isArray(facts.groups) || !Object.values(facts.groups).every(chunkIds)) {
+    throw unusable('invalid chunk groups');
+  }
+  if (!Array.isArray(facts.modules) || !facts.modules.every((m) => m && typeof m.resource === 'string' && chunkIds(m.chunks))) {
+    throw unusable('invalid modules');
+  }
   const entry = new Set(facts.groups?.main ?? []);
   if (!facts.modules?.some((m) => APP_ENTRY.test(m.resource) && m.chunks.some((id) => entry.has(id)))) {
     throw unusable('src/main/index.ts is not in the main entry chunk');
@@ -162,6 +183,21 @@ async function mainBundleFacts(env = process.env) {
   }
 }
 
+/** Prepare one shared compilation, never reusing an inherited facts path. */
+async function writeMainBundleFacts(file, build = mainBundleFacts) {
+  // A failed preparation must not leave an earlier passing bundle behind.
+  fs.rmSync(file, { force: true });
+  const { facts } = await build({});
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.writeFileSync(file, JSON.stringify(facts));
+    readBundleFacts(file);
+  } catch (err) {
+    fs.rmSync(file, { force: true });
+    throw err;
+  }
+}
+
 module.exports = {
   EMIT_ENV,
   READ_ENV,
@@ -173,4 +209,20 @@ module.exports = {
   modulesInEntry,
   buildFromMainConfig,
   mainBundleFacts,
+  writeMainBundleFacts,
 };
+
+if (require.main === module) {
+  const [, , flag, file, ...extra] = process.argv;
+  if (flag !== '--write' || !file || extra.length) {
+    console.error('Usage: node scripts/main-bundle-facts.js --write <file>');
+    process.exitCode = 1;
+  } else {
+    writeMainBundleFacts(path.resolve(file)).then(() => {
+      console.log(`Prepared shared production main bundle facts: ${file}`);
+    }).catch((err) => {
+      console.error(err);
+      process.exitCode = 1;
+    });
+  }
+}
