@@ -100,8 +100,8 @@ jobs:
   #   macos_build  run the macOS build job
   #   macos        any macOS job may run ('false' while macOS is paused)
   #   windows      the Windows jobs run (not on ordinary PRs; see the header)
-  #   chunk_guards_delegated  the Linux Copilot SDK chunk job runs the Claude SDK
-  #                and telemetry chunk guards, so the Linux unit shards skip them
+  #   chunk_guards_delegated  the Linux Copilot SDK chunk job runs the Claude SDK,
+  #                telemetry and voice chunk guards, so the Linux unit shards skip them
   #                (wherever `Build app` runs, whose bundle that job checks)
   #   os_unit, os_build, os_lw   runner lists for the matrix jobs
   changes:
@@ -446,7 +446,7 @@ jobs:
       # or Windows benchmarks.
       - id: unit
         env:
-          # '1' skips the two webpack chunk guards, which the Linux
+          # '1' skips the three webpack chunk guards, which the Linux
           # copilot-sdk-chunk leg then runs (scripts/chunk-guard-enabled.ts, #4725).
           CLUBHOUSE_CHUNK_GUARDS_DELEGATED: ${{ runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' && '1' || '' }}
         run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/${{ matrix.os == 'ubuntu-latest' && 4 || 2 }} --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
@@ -1010,7 +1010,7 @@ jobs:
           ls node_modules/@koromix
           node -e "require('koffi'); console.log('koffi loads')"
           if [ -n "$(find node_modules/koffi -type d -name build)" ]; then echo "::error::koffi was compiled from source"; exit 1; fi
-      # Even after a failed koffi check: the Claude and telemetry guards still run.
+      # Even after a failed koffi check: the Claude, telemetry and voice guards still run.
       - name: Download the main bundle facts from Build app
         id: facts
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.build.result == 'success' }}
@@ -1023,14 +1023,14 @@ jobs:
         env:
           # Set means required: a guard never falls back to building its own.
           CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ steps.facts.outcome == 'success' && format('{0}/main-bundle-facts/main-bundle-facts.json', runner.temp) || '' }}
-      # The Claude SDK and telemetry chunk guards, when the Plan moved them off
+      # The Claude SDK, telemetry and voice chunk guards, when the Plan moved them off
       # the Linux unit shards (#4725). They run even if a check above failed.
       - id: chunk-guards
-        name: Claude SDK and telemetry chunk guards (Linux)
+        name: Claude SDK, telemetry and voice chunk guards (Linux)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}
         env:
           CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ steps.facts.outcome == 'success' && format('{0}/main-bundle-facts/main-bundle-facts.json', runner.temp) || '' }}
-        run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml
+        run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts scripts/check-voice-chunk.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml
       # Named like a unit artifact, so the failure reporter reads it the same way.
       - uses: actions/upload-artifact@v7
         if: ${{ (success() || failure()) && steps.chunk-guards.outcome != 'skipped' }}
@@ -1327,7 +1327,7 @@ jobs:
                   return 'test-results-windows-latest-heavy-' + match[1]
               if name == 'Copilot SDK chunk (ubuntu-latest)':
                   # Its other steps aren't tests: use the JUnit only if the guard step failed.
-                  guards_failed = any(step.get('name') == 'Claude SDK and telemetry chunk guards (Linux)'
+                  guards_failed = any(step.get('name') == 'Claude SDK, telemetry and voice chunk guards (Linux)'
                                       and step.get('conclusion') in ('failure', 'timed_out') for step in steps)
                   return 'test-results-ubuntu-latest-chunk-guards' if guards_failed else None
               match = re.fullmatch(r'Stable-mode E2E Tests \(([a-z0-9-]+)\)', name)

@@ -1,4 +1,4 @@
-// Validate runs the Claude SDK and telemetry chunk guards in one Linux job per
+// Validate runs the Claude SDK, telemetry and voice chunk guards in one Linux job per
 // run: the unit shards, or the Copilot SDK chunk leg (#4725), which checks the
 // main bundle Build app made (#5453).
 import { spawnSync } from 'node:child_process';
@@ -31,6 +31,7 @@ describe('chunkGuardEnabled', () => {
   it.each([
     ['scripts/check-claude-sdk-chunk.test.ts', OVERRIDE],
     ['scripts/check-telemetry-chunk-size.test.ts', 'CLUBHOUSE_CHECK_TELEMETRY_CHUNKS'],
+    ['scripts/check-voice-chunk.test.ts', 'CLUBHOUSE_CHECK_VOICE_CHUNK'],
   ])('decides whether %s runs', (file, override) => {
     expect(read(file)).toContain(`const enabled = chunkGuardEnabled('${override}');\n\ndescribe.skipIf(!enabled)(`);
   });
@@ -88,12 +89,12 @@ describe('chunk guard wiring in Validate', () => {
     expect(WORKFLOW.match(/CLUBHOUSE_CHUNK_GUARDS_DELEGATED:/g)).toHaveLength(1);
   });
 
-  it('runs both files in the Linux chunk leg on the same output, with JUnit evidence', () => {
+  it('runs all three files in the Linux chunk leg on the same output, with JUnit evidence', () => {
     const job = workflowJob('copilot-sdk-chunk');
     expect(job).toContain("needs.changes.outputs.e2e == 'true' }}");
     expect(job).toContain('os: ${{ fromJSON(needs.changes.outputs.os_build) }}');
     expect(job).toContain('- id: install\n        run: npm ci --foreground-scripts\n');
-    expect(job).toContain(`if: \${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}\n        env:\n          ${FACTS_FROM_BUILD}\n        run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml\n`);
+    expect(job).toContain(`if: \${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}\n        env:\n          ${FACTS_FROM_BUILD}\n        run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts scripts/check-voice-chunk.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml\n`);
     expect(job.indexOf('- id: chunk-guards')).toBeGreaterThan(job.indexOf('check-copilot-sdk-chunk.mjs --static-only'));
     expect(job).toContain("if: ${{ (success() || failure()) && steps.chunk-guards.outcome != 'skipped' }}");
     expect(job).toContain('name: test-results-${{ matrix.os }}-chunk-guards\n          path: test-results.xml');

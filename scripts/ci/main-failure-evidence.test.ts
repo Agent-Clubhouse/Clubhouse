@@ -179,7 +179,7 @@ it('bounds artifact requests and emitted paths, with explicit truncated coverage
 });
 
 const chunkArtifact = 'test-results-ubuntu-latest-chunk-guards';
-const guardStep = 'Claude SDK and telemetry chunk guards (Linux)';
+const guardStep = 'Claude SDK, telemetry and voice chunk guards (Linux)';
 const guard = 'scripts/check-claude-sdk-chunk.test.ts';
 const chunkJob = (conclusion: string, name = 'Copilot SDK chunk (ubuntu-latest)'): Job => ({ name, steps: [{ name: guardStep, conclusion }] });
 const guardReport = (cases: string) => ({ name: chunkArtifact, entries: { 'test-results.xml': xml(cases) } });

@@ -37,6 +37,7 @@ import { reserveVoiceCall } from '../voice-reservation';
 import { VoiceUsageMeter, type VoiceUsageDeps } from '../usage';
 import { AZURE_VOICE_LIVE_PROVIDER_ID, resolveVoicePricingMode } from '../../../../shared/voice';
 import { isVoiceAzureEnabled } from '../voice-credentials';
+import { registerGroupDispatcherCheck } from './group-call-lifecycle';
 import { GroupCallCoordinator, type GroupCallDeps, type GroupDelegationScreen, type GroupLegBridge } from './group-call-coordinator';
 import { isVoiceGroupCallsEnabled } from './group-call-flag';
 import { localLegSource, type GroupLegSource } from './group-leg';
@@ -274,6 +275,7 @@ export function productionGroupCallDeps(): GroupCallDeps {
 }
 
 let coordinator: GroupCallCoordinator | null = null;
+registerGroupDispatcherCheck(onGroupCallDispatcherChanged);
 let depsOverride: GroupCallDeps | undefined;
 
 // #5640 D2 hand-off: voice_offer_floor finds this computer's own live leg with the offer on here (none while no call).
