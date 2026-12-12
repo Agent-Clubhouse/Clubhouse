@@ -354,6 +354,48 @@ describe('annex-server', () => {
       expect(isControllerShell('s1')).toBe(false);
     });
 
+    it('refuses when a terminal started under the id while the shell was starting, and leaves that terminal alone and unclaimed', async () => {
+      const { isControllerShell } = await import('./pty-shell-sessions');
+      vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
+      let localRunning = false;
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 's1' && localRunning);
+      const started = vi.fn();
+      vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (_id: string, _cwd: string, opts?: { beforeSpawn?: () => void }) => {
+        // A local terminal opens under the same id while the shell environment loads.
+        localRunning = true;
+        opts?.beforeSpawn?.();
+        started();
+      }) as never);
+      try {
+        await startAndPair();
+        const ws = await connect();
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toEqual({ type: 'error', payload: { message: 'session_in_use', op: 'pty:spawn-shell', sessionId: 's1' } });
+        expect(started).not.toHaveBeenCalled();
+        expect(ptyManagerModule.killShell).not.toHaveBeenCalled();
+        expect(annexServer._testing.shellOwners.has('s1')).toBe(false);
+        expect(isControllerShell('s1')).toBe(false);
+      } finally { vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false); }
+    });
+
+    it('a controller re-spawning its own shell passes no onReplace: it keeps its claim', async () => {
+      vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
+      let running = false;
+      vi.mocked(ptyManagerModule.isRunning).mockImplementation((id) => id === 's1' && running);
+      vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (_id: string, _cwd: string, opts?: { beforeSpawn?: () => void; onReplace?: () => void }) => {
+        opts?.beforeSpawn?.();
+        if (running) opts?.onReplace?.();
+        running = true;
+      }) as never);
+      try {
+        await startAndPair();
+        const ws = await connect();
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        expect(vi.mocked(ptyManagerModule.spawnShell).mock.calls.map((c) => Object.keys(c[2] ?? {}))).toEqual([['beforeSpawn'], ['beforeSpawn']]);
+        expect(annexServer._testing.shellOwners.get('s1')).toBe(ws);
+      } finally { vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false); }
+    });
+
     it('an ordinary shell id is unaffected: the spawn\'s own check passes and the shell is owned', async () => {
       vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
       vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (_id: string, _cwd: string, opts?: { beforeSpawn?: () => void }) => { opts?.beforeSpawn?.(); }) as never);

@@ -3179,7 +3179,9 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   }
   // ...and a second spawn for the same id may have taken it,
   const current = shellOwners.get(sessionId);
-  if (current ? current !== ws : ptyManager.isRunning(sessionId)) {
+  // Only this controller's own shell may be running under the id now; anything that starts later isn't its to replace.
+  const wasRunning = ptyManager.isRunning(sessionId);
+  if (current ? current !== ws : wasRunning) {
     sendPtyError(ws, op, 'session_in_use', { sessionId });
     return;
   }
@@ -3204,6 +3206,12 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     // What's in memory now, and no project added or removed since the full check.
     const projectsNow = projectStore.projectRegistryMutationState();
     if (namesAgentNow() || projectsNow.pending || projectsNow.generation !== projects.generation) throw new Error('session_in_use');
+    // A terminal started under the id while this one waited (a local one, say) is left alone, and not claimed.
+    if (!wasRunning && ptyManager.isRunning(sessionId)) {
+      shellOwners.delete(sessionId);
+      shellReservations.delete(sessionId);
+      throw new Error('session_in_use');
+    }
   };
   try {
     await ptyManager.spawnShell(sessionId, cwd, { beforeSpawn });
