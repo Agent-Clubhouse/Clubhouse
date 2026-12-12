@@ -540,7 +540,9 @@ export function registerAppHandlers(): void {
   // --- Session resume on update ---
 
   ipcMain.handle(IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE, withHostSender(() => {
-    return getLiveAgentsForUpdate();
+    // Pending work counts, as in the remote restart's check (#4703): a chat whose CLI took a
+    // message but hasn't started the turn reads idle, and Restart would cut that message off.
+    return getLiveAgentsForUpdate({ includePendingWork: true });
   }, IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE));
 
   ipcMain.handle(IPC.APP.GET_PENDING_RESUMES, withHostSender(async () => {
