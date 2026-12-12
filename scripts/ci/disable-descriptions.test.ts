@@ -188,6 +188,14 @@ describe('ESLint disable descriptions', () => {
       verifyMaxMs: 40, verifyMaxIndex: 1, verifyMaxBytes: 20, verifiedBytes: 30,
     };
     expect(readVerifyMeasurements(spent, 3, 30)).toMatchObject({ verifiedBytes: 30, verifyLastIndex: 3, verifyMaxIndex: 1 });
+    for (const field of ['verifyLastMs', 'verifyLastIndex', 'verifyLastBytes', 'verifyMaxMs', 'verifyMaxIndex', 'verifyMaxBytes', 'verifiedBytes']) {
+      for (const value of [{ toString: null }, '30', true]) {
+        expect(readVerifyMeasurements({ ...spent, [field]: value }, 3, 30)).toBeUndefined();
+      }
+    }
+    expect(readVerifyMeasurements(null, 3, 30)).toBeUndefined();
+    expect(readVerifyMeasurements(spent, { toString: null }, 30)).toBeUndefined();
+    expect(readVerifyMeasurements(spent, 3, { toString: null })).toBeUndefined();
     const invalid: Partial<typeof spent>[] = [
       { verifyLastMs: NaN }, { verifyLastMs: -1 }, { verifyMaxMs: Infinity }, { verifyMaxMs: 51 }, { verifyMaxMs: 9 },
       { verifyLastIndex: 4 }, { verifyLastIndex: 1 }, { verifyMaxIndex: 0 }, { verifyMaxIndex: 1.5 }, { verifyMaxIndex: 3 },

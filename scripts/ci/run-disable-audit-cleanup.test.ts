@@ -334,6 +334,18 @@ describe('completed verify measurement boundaries', () => {
       root.emit('message', { type: 'progress', ...report, spent: { ...report.spent, verifyMaxIndex: 4 } });
       expect(run.diagnostic()).toContain('partial_verify_completed_bytes=na');
       expect(run.diagnostic()).toContain('verify_calls=2 verify_ms=50 complete=0');
+      for (const [index, value] of [{ toString: null }, '30', true].entries()) {
+        expect(() => root.emit('message', {
+          type: 'progress', ...report,
+          spent: { ...report.spent, verifiedBytes: value },
+          timing: { ...report.timing, elapsedMs: 66 + index },
+        })).not.toThrow();
+        expect(run.diagnostic()).toContain(`partial_elapsed_ms=${66 + index}`);
+        expect(run.diagnostic()).toContain('verify_calls=2 verify_ms=50 complete=0');
+        expect(run.diagnostic()).toContain('partial_verify_completed_bytes=na');
+        expect(run.diagnostic()).toContain('partial_verify_last_ms=na');
+        expect(run.diagnostic()).toContain('partial_verify_max_ms=na');
+      }
       root.emit('message', { type: 'progress', ...report });
       const final = {
         ...report, auditedCount: 3,

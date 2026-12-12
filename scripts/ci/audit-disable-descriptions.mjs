@@ -28,7 +28,12 @@ export function createAuditReport() {
 
 /** Validate diagnostic scalars only; these never decide final-report acceptance. */
 export function readVerifyMeasurements(spent, candidateCount, totalBytes) {
+  if (!spent || typeof spent !== 'object') return;
   const { verifyLastMs, verifyLastIndex, verifyLastBytes, verifyMaxMs, verifyMaxIndex, verifyMaxBytes, verifiedBytes } = spent;
+  // Validate every diagnostic scalar before comparisons can coerce JSON objects.
+  if ([verifyLastMs, verifyLastIndex, verifyLastBytes, verifyMaxMs, verifyMaxIndex, verifyMaxBytes, verifiedBytes,
+    spent.verifyMs, spent.verifyCalls, candidateCount, totalBytes]
+    .some(value => typeof value !== 'number' || !Number.isFinite(value) || value < 0)) return;
   if ([verifyLastMs, verifyMaxMs].some(ms => !Number.isFinite(ms) || ms < 0 || ms > spent.verifyMs)
     || verifyLastMs > verifyMaxMs
     || [verifyLastIndex, verifyMaxIndex].some(index => !Number.isSafeInteger(index) || index < 0 || index > candidateCount)
