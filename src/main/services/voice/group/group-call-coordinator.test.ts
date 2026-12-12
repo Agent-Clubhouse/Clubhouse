@@ -2195,6 +2195,8 @@ describe('#5640 D2 hand-off (voice-group-v1 §21): a Dispatcher offers the floor
       await t.call.rejoin(a, fakeOffer('again'));
       const fresh = t.azure.last as FakeVoiceSession;
       expect(fresh).not.toBe(sa);
+      // The pause moved who is next to Nova; the person picks Atlas, so its answer is heard rather than held in line.
+      t.call.pickNext(a);
       // The bridge was handed the fresh gated session: an offered answer on it has no approval.
       gated.desk.answer('x1', 'the build is green', 'final', { offer: true });
       fresh.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green' });

@@ -2156,7 +2156,8 @@ export class GroupCallCoordinator {
     // The person already chose the target (a pick or a name): the cue still goes, but the exchange is the person's,
     // so the floor isn't touched and nothing is recorded that an Interrupt or a failed cue could withdraw.
     const personsExchange = personChoice === target.id;
-    if (this.floor.addressed !== target.id && this.floor.audible !== null) { drop('floor_busy'); return; }
+    // Busy only when someone other than the target holds the floor: a target already heard takes the offer with no cue, below.
+    if (this.floor.addressed !== target.id && this.floor.audible !== null && this.floor.audible !== target.id) { drop('floor_busy'); return; }
     // The budget: the relay's unit for this reply, or one of its own.
     const shared = relayedTo === target.id;
     if (!shared) {
