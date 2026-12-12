@@ -407,6 +407,7 @@ import { onAgentInputReady } from './agent-input-ready';
 import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { resolveProjectMcpServers } from './agent-mcp-servers';
 import { onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
+import { lastSleepReason, noteLastSleepReason } from './agent-runtime/last-sleep-reason';
 import { beginQuickAgentRun, clearQuickAgentRuns, knownQuickAgents, noteQuickAgentTurn, quickAgentExitOutcome, quickRuntimeDisplay, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 
 /** Give a mock provider the SessionCapable surface, with the real CLIs' "resume <uuid>" pattern. */
@@ -1601,6 +1602,17 @@ describe('agent-system', () => {
         kind: 'durable',
       });
       expect(mockBroadcastToAllWindows).toHaveBeenCalledWith('agent:agent-awoke', 'agent-1');
+    });
+
+    it('forgets the last sleep reason once the agent is up (#5506)', async () => {
+      noteLastSleepReason('agent-1', 'idle');
+      await spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project',
+        kind: 'durable',
+      });
+      expect(lastSleepReason('agent-1')).toBeUndefined();
     });
 
     it('does not broadcast AGENT_AWOKE when spawn fails', async () => {
