@@ -1,3 +1,4 @@
+import { BottomRightUtility } from './BottomRightUtility';
 import { useEffect, useRef } from 'react';
 import { useToastStore, type Toast } from '../stores/toastStore';
 import { Button } from './Button';
@@ -55,10 +56,10 @@ export function ToastContainer() {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-toast flex flex-col gap-2" data-testid="toast-container">
+    <BottomRightUtility><div className="flex flex-col gap-2" data-testid="toast-container">
       {toasts.map((t) => (
         <ToastItem key={t.id} toast={t} />
       ))}
-    </div>
+    </div></BottomRightUtility>
   );
 }

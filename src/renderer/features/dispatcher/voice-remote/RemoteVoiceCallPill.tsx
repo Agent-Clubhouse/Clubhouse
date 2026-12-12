@@ -1,3 +1,4 @@
+import { BottomRightUtility } from '../../../components/BottomRightUtility';
 /**
  * The floating pill for an active remote voice call (#5259), shown in the
  * bottom-right whenever a remote call is live (or ended with an error) and
@@ -44,7 +45,7 @@ export function RemoteVoiceCallPill({ onReturn, levelDeps, reducedMotion }: Prop
   const localLiveOrPill = useVoiceCallStore((s) => localCallOn(s) || pillShowing(s));
   // Show at most one pill: a live call (or an existing local pill) wins over an ended remote pill.
   if (!showing || (remoteEnded && localLiveOrPill)) return null;
-  return <Pill onReturn={onReturn} levelDeps={levelDeps} reducedMotion={reducedMotion} />;
+  return <BottomRightUtility callId="remote"><Pill onReturn={onReturn} levelDeps={levelDeps} reducedMotion={reducedMotion} /></BottomRightUtility>;
 }
 
 function Pill({ onReturn, levelDeps, reducedMotion }: Props) {
@@ -80,7 +81,7 @@ function Pill({ onReturn, levelDeps, reducedMotion }: Props) {
     <div
       role="region"
       aria-label={`Voice call with ${name}`}
-      className="fixed bottom-4 right-4 z-30 flex items-center gap-2.5 pl-2 pr-2 py-2 rounded-full border border-surface-1 bg-ctp-mantle shadow-md max-w-[min(420px,calc(100vw-2rem))]"
+      className="flex items-center gap-2.5 pl-2 pr-2 py-2 rounded-full border border-surface-1 bg-ctp-mantle shadow-md max-w-[min(420px,calc(100vw-2rem))]"
       data-testid="remote-voice-call-pill"
       data-machine={machine ?? ''}
       data-status={status}

@@ -1,3 +1,4 @@
+import { BottomRightUtility } from '../../../components/BottomRightUtility';
 /**
  * The call, small, in the bottom-right of the window (#5158): shown while a
  * call is on and its full screen isn't, so a person can open any view and
@@ -56,7 +57,7 @@ export function VoiceCallPill({ pending, onExpand, levelDeps, reducedMotion }: P
   const remoteLive = useRemoteVoiceCallStore((s) => s.call.phase !== 'idle');
   // Show at most one pill: a live remote call always wins over an ended local pill.
   if (!showing || (localEnded && remoteLive)) return null;
-  return <Pill pending={pending} onExpand={onExpand} levelDeps={levelDeps} reducedMotion={reducedMotion} />;
+  return <BottomRightUtility callId="local"><Pill pending={pending} onExpand={onExpand} levelDeps={levelDeps} reducedMotion={reducedMotion} /></BottomRightUtility>;
 }
 
 function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
@@ -95,7 +96,7 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
     <div
       role="region"
       aria-label={grouped ? name : `Voice call with ${name}`}
-      className="fixed bottom-4 right-4 z-30 flex items-center gap-2.5 pl-2 pr-2 py-2 rounded-full border border-surface-1 bg-ctp-mantle shadow-md max-w-[min(420px,calc(100vw-2rem))]"
+      className="flex items-center gap-2.5 pl-2 pr-2 py-2 rounded-full border border-surface-1 bg-ctp-mantle shadow-md max-w-[min(420px,calc(100vw-2rem))]"
       data-testid="voice-call-pill"
       data-status={status}
     >
