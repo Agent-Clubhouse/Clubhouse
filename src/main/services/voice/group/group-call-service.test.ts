@@ -69,6 +69,7 @@ import {
 } from './group-call-service';
 import type { RemoteVoiceEvent } from '../../../../shared/voice-remote';
 import { groupAvailabilityFromCatalog } from '../../../../shared/voice-remote';
+import { checkGroupDispatcher } from './group-call-lifecycle';
 import { installGroupRemoteTransport } from './group-remote-transport';
 import { groupPhonePort } from './group-phone';
 
@@ -142,6 +143,17 @@ describe('group call service', () => {
     h.otherBusy = true;
     await expect(start()).rejects.toMatchObject({ code: 'busy' });
     expect(backend.sessions).toHaveLength(1);
+  });
+
+  it('connects a loaded group call to the startup Dispatcher watcher', async () => {
+    await checkGroupDispatcher();
+    await start();
+    await checkGroupDispatcher();
+    expect(backend.last.isClosed).toBe(false);
+    h.dispatcherOn = false;
+    await checkGroupDispatcher();
+    expect(backend.last.isClosed).toBe(true);
+    expect(groupCallCoordinator().snapshot()).toMatchObject({ state: 'ended', endReason: 'turned_off' });
   });
 
   it('INFO 1: a settings change ends the call once group calls are off, and is a no-op before any call', async () => {

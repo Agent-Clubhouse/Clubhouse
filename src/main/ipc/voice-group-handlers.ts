@@ -35,7 +35,7 @@ import { arrayArg, booleanArg, objectArg, stringArg, withHostValidatedArgs } fro
  * paired-call transport its remote legs use is installed at registration (startup), so the phone's
  * group routes, which load the service on their own, have it too.
  */
-const groupService = () => import('../services/voice/group/group-call-service');
+import { loadGroupService as groupService } from '../services/voice-loaders';
 
 const ID_MAX = 128;
 

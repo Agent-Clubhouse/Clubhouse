@@ -66,12 +66,12 @@ import {
 import type { VoiceDisclosureContext } from '../services/voice/disclosure';
 import { appLog } from '../services/log-service';
 import { objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
-
-/** The service pulls in the agent system, so it loads on first use. */
-const voiceService = () => import('../services/voice/voice-session-service');
-const voiceBackends = () => import('../services/voice/voice-backends');
-const voicePreview = () => import('../services/voice/voice-preview');
-const voiceDisclosure = () => import('../services/voice/disclosure');
+import {
+  loadVoiceSession as voiceService,
+  loadVoiceBackends as voiceBackends,
+  loadVoicePreview as voicePreview,
+  loadVoiceDisclosure as voiceDisclosure,
+} from '../services/voice-loaders';
 
 function azureEnabled(): boolean {
   return typeof isVoiceAzureEnabled === 'function' && isVoiceAzureEnabled();

@@ -14,7 +14,8 @@ import { ipcMain, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isVoiceMediaOffer, type VoiceMediaOffer } from '../../shared/voice';
 import type { RemoteVoiceAvailabilityResult, RemoteVoiceRestartResult, RemoteVoiceStartResult, RemoteVoiceEventNotice } from '../../shared/voice-remote';
-import { RemoteVoiceCaller, type RemoteVoiceDeps } from '../services/annex-voice-remote';
+import type { RemoteVoiceCaller, RemoteVoiceDeps } from '../services/annex-voice-remote';
+import { loadRemoteVoice, loadVoiceDisclosure } from '../services/voice-loaders';
 import { appLog } from '../services/log-service';
 import { objectArg, stringArg, withHostValidatedArgs } from './validation';
 
@@ -35,7 +36,7 @@ function offerArg() {
 async function productionDeps(): Promise<RemoteVoiceDeps> {
   const annex = await import('../services/annex-client');
   const { isVoiceEnabled } = await import('../services/voice/voice-credentials');
-  const { isVoiceDisclosureAccepted } = await import('../services/voice/disclosure');
+  const { isVoiceDisclosureAccepted } = await loadVoiceDisclosure();
   return {
     request: annex.requestRemoteVoice,
     peerState: annex.remoteVoicePeerState,
@@ -49,6 +50,7 @@ async function productionDeps(): Promise<RemoteVoiceDeps> {
 
 async function getCaller(): Promise<RemoteVoiceCaller> {
   if (caller) return caller;
+  const { RemoteVoiceCaller } = await loadRemoteVoice();
   const deps = await productionDeps();
   if (caller) return caller;
   caller = new RemoteVoiceCaller(deps);
@@ -108,8 +110,8 @@ export function sharedRemoteVoiceCaller(): Promise<RemoteVoiceCaller> {
 /** The owner of a group call's remote legs: not a webContents id (those are positive). */
 export const GROUP_REMOTE_OWNER = -1;
 
-export function registerVoiceRemoteHandlers(deps?: RemoteVoiceDeps): void {
-  if (deps) { caller = new RemoteVoiceCaller(deps); wire(caller); }
+export function registerVoiceRemoteHandlers(injectedCaller?: RemoteVoiceCaller): void {
+  if (injectedCaller) { caller = injectedCaller; wire(caller); }
   ipcMain.handle(IPC.VOICE_REMOTE.START, withHostValidatedArgs(
     [stringArg({ maxLength: 256 }), offerArg(), stringArg({ maxLength: 128, optional: true })],
     async (event, machine, offer, resumeOf): Promise<RemoteVoiceStartResult> => {

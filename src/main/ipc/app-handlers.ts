@@ -55,6 +55,7 @@ import { newChromeEnabled, usesTitleBarOverlay } from '../window-chrome';
 import { OPEN_EXTERNAL_ALLOWED_PROTOCOLS } from '../navigation-guard';
 import { getWelcomeTourState, saveWelcomeTourState } from '../services/welcome-tour-state';
 import type { WelcomeTourState } from '../../shared/welcome-tour';
+import { loadGroupService, loadVoiceSession } from '../services/voice-loaders';
 import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 
@@ -79,11 +80,11 @@ export async function runExperimentalSettingsFollowUps(): Promise<void> {
   // Loaded on use: the service pulls in the agent system.
   await followUp('dispatcher', async () => (await import('../services/dispatcher/dispatcher-service')).onExperimentalSettingsChanged());
   // Voice ends if its flag or the Dispatcher was turned off, and open windows show or hide it.
-  await followUp('voice', async () => (await import('../services/voice/voice-session-service')).onVoiceSettingsChanged());
+  await followUp('voice', async () => (await loadVoiceSession()).onVoiceSettingsChanged());
   // Paired-device calls are checked now too: "Allow calls from paired devices" may have been turned off.
   await followUp('voice-paired', async () => (await import('../services/annex-voice-lifecycle')).recheckAnnexVoice());
   // A group call ends if voice or group calls were turned off (a no-op when no group call was ever made).
-  await followUp('voice-group', async () => (await import('../services/voice/group/group-call-service')).onGroupCallSettingsChanged());
+  await followUp('voice-group', async () => (await loadGroupService()).onGroupCallSettingsChanged());
   await followUp('voice-flag', () => broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED,
     !experimentalSettings.savedSettingsUnreadable() && isGraduatedFlagOn(experimentalSettings.getSettings(), VOICE_DISPATCHER_FLAG)));
 }

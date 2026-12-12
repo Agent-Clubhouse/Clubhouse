@@ -587,7 +587,7 @@ function emitVoiceEvent(caller: VoiceBrokerCaller, event: VoiceBrokerEvent): voi
 }
 
 async function loadVoiceBroker() {
-  voiceHost ??= await import('./annex-voice-host');
+  voiceHost ??= await (await import('./voice-loaders')).loadAnnexVoiceHost();
   return voiceHost.annexVoiceBroker({ authorize: (caller) => voiceAdmissions.authorize(caller), emit: emitVoiceEvent });
 }
 
