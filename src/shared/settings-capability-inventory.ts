@@ -325,7 +325,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
-    {"file":"src/main/telemetry/control.ts","sha256":"e5d30a5d5505b3d6548bffc80665b6d8fa0a7324f3fe8584d208dd3dcc8d9e13"},
+    {"file":"src/main/telemetry/control.ts","sha256":"0941dcf8d9598cab5cf73d90137cc5b0fc34beb58ab749b253e8e44ba31a9006"},
     {"file":"src/main/services/settings-store.ts","sha256":"18a1c4651ec9ec68751bc6134f00aeb3fab9840410825de2d868ce82dedba481"},
     {"file":"src/main/telemetry/secret-store.ts","sha256":"b6d44887ceedcb8f9184d0eec78cc304d6acefde54300846739a644a2d471862"},
     {"file":"src/main/telemetry/settings.ts","sha256":"ff43beac0b443546ee71f432a0ba6f934350f1bc65d1c33759da0f8f512d9728"},

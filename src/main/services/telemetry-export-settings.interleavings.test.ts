@@ -106,6 +106,10 @@ function beforeDisabledFinish(before: () => Promise<void>, afterStop: () => void
       queued++;
       defer(async () => {
         expect(currentBoundTelemetryOperation()).toBeUndefined();
+        // Every ticket comes from a real committed stop. Race cases may then
+        // re-enable or replace the destination before resuming its stale finish.
+        expect(settings.findDestination(settings.getTelemetrySettings(), id)?.enabled).toBe(false);
+        if (isRunning()) expect(getActiveDestinations().map(d => d.id)).not.toContain(id);
         await withTelemetryMutation('settings', async () => {});
         await before();
         await finish(); finished++;
@@ -230,6 +234,7 @@ describe('real Off bookkeeping after the dispatcher holder', () => {
   it('normal callers await real bookkeeping, and already Off calls create no ticket work', async () => {
     await active('otlp');
     expect(await control.setEnabled('otlp', false)).toMatchObject({ ok: true });
+    expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.enabled).toBe(false);
     expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.backfilledThrough).toBeTypeOf('number');
     const before = structuredClone(settings.findDestination(settings.getTelemetrySettings(), 'otlp'));
     const counts = beforeDisabledFinish(async () => { throw new Error('Unexpected ticket.'); });
