@@ -112,15 +112,21 @@ export async function flushTranscript(agentId: string): Promise<void> {
     if (current) await saveDirtyIndex(current);
   });
 }
+function parseEvent(line: string): ChatEvent | undefined {
+  try {
+    const value: unknown = JSON.parse(line);
+    return isChatEvent(value) ? value : undefined;
+  } catch {
+    // telemetry-exempt: recover valid events around crash-torn or foreign lines.
+    return undefined;
+  }
+}
+
 function parseEvents(raw: string): ChatEvent[] {
   const events: ChatEvent[] = [];
   for (const line of raw.split('\n')) {
-    try {
-      const value: unknown = JSON.parse(line);
-      if (isChatEvent(value)) events.push(value);
-    } catch {
-      // telemetry-exempt: recover valid events around crash-torn or foreign lines.
-    }
+    const event = parseEvent(line);
+    if (event) events.push(event);
   }
   return events;
 }
@@ -377,9 +383,22 @@ async function loadState(agentId: string): Promise<AgentState> {
     const size = (await fsp.stat(file)).size;
     const entry = index.sessions.find((s) => `${segment(s.sessionId)}.jsonl` === name);
     if (entry?.bytes === size) continue;
-    const events = parseEvents(await readText(file));
-    for (const event of events) record(index, event);
-    if (events.length) index.sessions.find((s) => s.sessionId === events[0].sessionId)!.bytes = size;
+    const handle = await openTranscript(file);
+    if (!handle) continue;
+    try {
+      // Replay in file order without retaining the transcript. As before, a
+      // valid final event counts even if the process died before writing LF.
+      let first: SessionEntry | undefined;
+      await scanLines(handle, 0, size, (line) => {
+        const event = parseEvent(line);
+        if (!event) return;
+        const recorded = record(index, event);
+        first ??= recorded;
+      }, 'repair');
+      if (first) first.bytes = size;
+    } finally {
+      await handle.close();
+    }
   }
   selectCurrent(index);
   await saveIndex(dir, index);
@@ -654,13 +673,8 @@ function forgetScans(dir: string): void {
 
 /** One line as `readChatTranscript` keeps it: a chat event of this session, else undefined. */
 function sessionEvent(text: string, id: string): ChatEvent | undefined {
-  try {
-    const value: unknown = JSON.parse(text);
-    return isChatEvent(value) && value.sessionId === id ? value : undefined;
-  } catch {
-    // telemetry-exempt: crash-torn or foreign lines are skipped, as parseEvents does.
-    return undefined;
-  }
+  const event = parseEvent(text);
+  return event?.sessionId === id ? event : undefined;
 }
 
 function seqRange(text: string): [number, number] | undefined {
@@ -709,13 +723,20 @@ async function readAt(handle: fsp.FileHandle, start: number, end: number): Promi
 }
 
 /** Calls `onLine` for each whole line in [from, to), without its line break. Returns where the last one ended. */
-async function scanLines(handle: fsp.FileHandle, from: number, to: number, onLine: (text: string, start: number, end: number) => void): Promise<number> {
+async function scanLines(
+  handle: fsp.FileHandle, from: number, to: number,
+  onLine: (text: string, start: number, end: number) => void,
+  mode: 'complete-lines' | 'repair' = 'complete-lines',
+): Promise<number> {
   let position = from;
   let lineStart = from;
   let parts: Buffer[] = [];
   while (position < to) {
     const data = await readAt(handle, position, Math.min(to, position + SCAN_CHUNK_BYTES));
-    if (!data.length) break;
+    if (!data.length) {
+      if (mode === 'repair') throw new Error('Transcript shortened during index repair');
+      break;
+    }
     let next = 0;
     for (let nl = data.indexOf(10); nl !== -1; nl = data.indexOf(10, next)) {
       const piece = data.subarray(next, nl);
@@ -729,6 +750,7 @@ async function scanLines(handle: fsp.FileHandle, from: number, to: number, onLin
     if (next < data.length) parts.push(data.subarray(next));
     position += data.length;
   }
+  if (mode === 'repair' && parts.length) onLine(Buffer.concat(parts).toString('utf-8'), lineStart, position);
   return lineStart;
 }
 
