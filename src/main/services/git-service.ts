@@ -1117,7 +1117,9 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
     NUMSTAT_MAX_BUFFER,
     !!pathPrefix,
   );
-  const raw = value.ok ? value.message : '';
+  // git's own text stays in the log above; callers only learn the commit couldn't be read.
+  if (!value.ok) return { hash, files: [], unreadable: true };
+  const raw = value.message;
   const rawFiles: GitCommitFileEntry[] = [];
   if (raw.includes('\0')) {
     const parts = raw.split('\0');

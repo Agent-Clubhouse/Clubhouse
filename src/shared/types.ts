@@ -1905,6 +1905,8 @@ export interface GitCommitFileEntry {
 export interface GitCommitDetail {
   hash: string;
   files: GitCommitFileEntry[];
+  /** git couldn't list the commit's files, so `files` is empty because of a failure, not an empty commit. */
+  unreadable?: true;
 }
 
 export interface McpServerEntry {

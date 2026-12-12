@@ -229,16 +229,24 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
   });
 
   // Right side: the files in focus and how to load each one's diff.
-  const [commitFiles] = useAsync<ChangedFile[]>(async () => {
-    if (focus.kind !== 'commit') return [];
-    const detail = await git.showCommit(focus.hash);
-    return (detail?.files ?? []).map((f: { path: string; status: string; origPath?: string }) => ({
+  const [commitRead] = useAsync<{ hash: string | null; files: ChangedFile[]; unreadable: boolean }>(async () => {
+    if (focus.kind !== 'commit') return { hash: null, files: [], unreadable: false };
+    const hash = focus.hash;
+    const detail = await git.showCommit(hash).catch((): undefined => undefined);
+    if (!detail || detail.unreadable) return { hash, files: [], unreadable: true };
+    const files = (detail.files ?? []).map((f: { path: string; status: string; origPath?: string }) => ({
       path: f.path,
       ...(f.origPath ? { oldPath: f.origPath } : {}),
       status: f.status.startsWith('A') ? 'added' : f.status.startsWith('D') ? 'deleted' : f.status.startsWith('R') ? 'renamed' : 'modified',
       additions: 0, deletions: 0, binary: false,
     } as ChangedFile));
+    return { hash, files, unreadable: false };
   }, [git, cwd, focus.kind === 'commit' ? focus.hash : null]);
+  // useAsync keeps the last value until the next read lands; show only the focused commit's.
+  const commitReadNow = focus.kind === 'commit' && commitRead?.hash === focus.hash ? commitRead : null;
+  const commitFiles = commitReadNow?.files ?? null;
+  const commitUnreadable = !!commitReadNow?.unreadable;
+  const commitReading = focus.kind === 'commit' && !commitReadNow;
 
   const loadBranchDiff = useCallback(async (p: string): Promise<Diff | null> => {
     const r = await git.branchFilePatch(p, undefined);
@@ -454,7 +462,11 @@ function ScopedChangesReview({ agentName, cwd, branch, onChanged, onAskAgent, re
           )}
         </div>
         {showAside ? <div className="flex-1 min-h-0 overflow-y-auto">{root?.aside}</div> : <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col gap-2.5" data-testid="review-files">
-          {shown.length === 0 && (
+          {commitUnreadable && (
+            <p className="text-xs text-ctp-error" role="alert">Couldn’t read this commit’s files.</p>
+          )}
+          {commitReading && <p className="text-xs text-ctp-overlay1">Reading this commit…</p>}
+          {shown.length === 0 && !commitUnreadable && !commitReading && (
             <p className="text-xs text-ctp-overlay1">
               {focus.kind === 'uncommitted' ? 'Nothing uncommitted.' : branch && !branch.available ? 'Changes need the agent to work in a git repository.' : `Nothing changed on this branch since it left ${base}.`}
             </p>
