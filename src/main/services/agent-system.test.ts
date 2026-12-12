@@ -1684,10 +1684,11 @@ describe('agent-system', () => {
       ['a helper', { parentAgentId: 'parent-1' }, true],
       ['a quick agent with no parent', {}, false],
     ] as const)('%s run headless gets the CLI sub-agents turned off: %s (#3781)', async (_label, extra, off) => {
-      mockGetSpawnMode.mockReturnValue('headless');
-      mockProvider.buildHeadlessCommand = vi.fn(() => Promise.resolve(null)) as never;
+      mockGetSpawnMode.mockReturnValue('headless' as never);
+      const buildHeadless = vi.fn(async (_opts: Record<string, unknown>) => null);
+      (mockProvider as { buildHeadlessCommand?: unknown }).buildHeadlessCommand = buildHeadless;
       await spawnAgent({ agentId: 'hq', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'm', ...extra }).catch(() => {});
-      const opts = vi.mocked(mockProvider.buildHeadlessCommand!).mock.calls.at(-1)![0];
+      const opts = buildHeadless.mock.calls.at(-1)![0];
       if (off) expect(opts).toMatchObject({ noNativeSubagents: true });
       else expect(opts).not.toHaveProperty('noNativeSubagents');
       delete (mockProvider as any).buildHeadlessCommand;
