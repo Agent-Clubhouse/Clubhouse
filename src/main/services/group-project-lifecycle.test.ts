@@ -96,6 +96,21 @@ describe('GroupProjectLifecycle', () => {
     vi.useRealTimers();
   });
 
+  it('does not write a group-project message into a plain shell running under the agent\'s id', async () => {
+    const { registerShellSessionLookup } = await import('./pty-shell-sessions');
+    mockIsRunning.mockReturnValue(true);
+    registerShellSessionLookup((id) => id === 'agent-1');
+    try {
+      mockPtyWrite.mockClear();
+      injectPtyMessage('agent-1', 'Read a new post');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(mockPtyWrite).not.toHaveBeenCalled();
+    } finally {
+      registerShellSessionLookup(() => false);
+      mockIsRunning.mockReturnValue(false);
+    }
+  });
+
   it('does not write a group-project message into a terminal that is shutting down', () => {
     mockIsStopping.mockReturnValue(true);
     try {

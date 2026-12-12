@@ -229,6 +229,7 @@ import { getActiveTheme, resolveAnnexTheme, type AnnexTheme } from './active-the
 import * as eventReplay from './annex-event-replay';
 import * as permissionQueue from './annex-permission-queue';
 import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
+import * as controllerShellIdentity from './controller-shell-identity';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { readKey as readPluginStorageKey, writeKey as writePluginStorageKey } from './plugin-storage';
 import { groupProjectRegistry } from './group-project-registry';
@@ -3047,9 +3048,12 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     sendPtyError(ws, op, 'invalid_session_id', {});
     return;
   }
-  // A shell can't take an agent's or a Dispatcher helper's id: it would answer for that id's terminal (#5685).
-  if (mobileDispatcherHelpers.isKnownHelperId(sessionId) || !!agentRegistry.get(sessionId)
-    || trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)) {
+  // A shell can't take an id that is or could be an agent's, a Dispatcher's or a helper's, in any project:
+  // it would answer for that id's terminal and receive what is sent to the agent (#5685). Checked
+  // here, again before the claim, and inside the spawn.
+  const namesAgentNow = () => trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)
+    || controllerShellIdentity.shellIdNamesKnownAgent(sessionId);
+  if (namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId)) {
     sendPtyError(ws, op, 'session_in_use', { sessionId });
     return;
   }
@@ -3140,9 +3144,15 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
       return;
     }
   }
+  // An agent may have taken the id meanwhile, or its inventory stopped being readable.
+  const agentIdTaken = namesAgentNow() || await controllerShellIdentity.shellIdMayNameAgent(sessionId);
   // The checks above awaited: the controller may have lost its access meanwhile (#3613).
   if (!shellAuthorized()) {
     sendPtyError(ws, op, 'authorization_revoked', { sessionId });
+    return;
+  }
+  if (agentIdTaken) {
+    sendPtyError(ws, op, 'session_in_use', { sessionId });
     return;
   }
   // ...and a second spawn for the same id may have taken it,
@@ -3163,11 +3173,15 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   // Checked again inside the spawn, after its cwd check and just before anything under this id is
   // replaced or started (#3613). A shell is its controller's own: unlike an agent spawn, it doesn't go on
   // once the controller has left, and never once its claim is gone (closed, or the id claimed again).
+  const projects = projectStore.projectRegistryMutationState();
   const beforeSpawn = () => {
     if (!shellAuthorized()) throw new Error('authorization_revoked');
     if (ws.readyState !== WebSocket.OPEN || shellOwners.get(sessionId) !== ws || shellReservations.get(sessionId) !== reservation) {
       throw new Error('session_not_owned');
     }
+    // What's in memory now, and no project added or removed since the full check.
+    const projectsNow = projectStore.projectRegistryMutationState();
+    if (namesAgentNow() || projectsNow.pending || projectsNow.generation !== projects.generation) throw new Error('session_in_use');
   };
   try {
     await ptyManager.spawnShell(sessionId, cwd, { beforeSpawn });

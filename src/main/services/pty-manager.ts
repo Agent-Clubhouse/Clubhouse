@@ -24,6 +24,7 @@ import { altScreenAfter, replayStart, type PtyBufferSnapshot, type PtySnapshotSi
 import { PtyInputModeTracker } from '../../shared/pty-input-modes';
 import type { AgentDetailedStatus, AgentHookEvent } from '../../shared/types';
 import { assertAgentWorkOpen } from './launch-gate';
+import { registerShellSessionLookup } from './pty-shell-sessions';
 
 /** Pattern matching common API key environment variable names. */
 const API_KEY_ENV_PATTERN = /^(ANTHROPIC_API_KEY|OPENAI_API_KEY|GOOGLE_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AZURE_OPENAI_API_KEY|MISTRAL_API_KEY|COHERE_API_KEY|HUGGING_FACE_TOKEN|HF_TOKEN)$/;
@@ -169,6 +170,8 @@ export async function validateSpawnCwd(cwd: string): Promise<string> {
 }
 
 const sessions = new Map<string, ManagedSession>();
+// A shell's id is never an agent's terminal, whatever it is named.
+registerShellSessionLookup((id) => sessions.get(id)?.shellCwd !== undefined);
 
 /** Raw output scanned for an exit's last output; wider than the kept tail since escapes are stripped from it. */
 const EXIT_SCAN_CHARS = 4000;
