@@ -237,6 +237,7 @@ describe('telemetry history recipient binding', () => {
 
   it.each(['secret', 'settings'] as const)('refuses a runtime constructed across a %s change', async (change) => {
     await setup(); await bootstrap.disableTelemetry();
+    backfill.dismissBackfill('otlp');
     const gate = deferred(); state.sdkGate = gate.promise;
     const starting = bootstrap.enableTelemetry();
     try {
@@ -247,6 +248,7 @@ describe('telemetry history recipient binding', () => {
       })) }));
     } finally { gate.resolve(); await starting; }
     backfill.noteDestinationEnabled('otlp', 'otlp', T0 + 10_000);
+    expect(await backfill.getBackfillOffer('otlp')).toBeNull();
     expect((await backfill.startBackfill('otlp', 'all')).ok).toBe(false);
     expect(total()).toBe(0);
   });
@@ -477,7 +479,7 @@ describe('telemetry history disabled ticket shared prerequisite', () => {
     const earlier = updateTelemetrySettings((s) => ({ ...s, lastVersion: 'sentinel' }));
     await wait(() => state.metadataWaiting);
     const finishing = ticket.finish(T0 + 20_000);
-    backfill.noteDestinationEnabled('otlp', 'otlp', T0 + 30_000);
+    bootstrap.invalidateDestination('otlp');
     state.metadataGate = undefined; gate.resolve();
     await earlier; await finishing;
     expect(state.persisted.destinations[0].backfilledThrough).toBeUndefined();
@@ -489,7 +491,7 @@ describe('telemetry history disabled ticket shared prerequisite', () => {
     await stopTargetInSharedRuntime('otlp');
     state.beforeRename = () => {
       state.beforeRename = undefined;
-      backfill.noteDestinationEnabled('otlp', 'otlp', T0 + 30_000);
+      bootstrap.invalidateDestination('otlp');
     };
     await ticket.finish(T0 + 20_000);
     expect(state.metadataPhases).toEqual(['updater', 'write', 'rename']);
@@ -503,7 +505,7 @@ describe('telemetry history disabled ticket shared prerequisite', () => {
     const before = state.settings.destinations[0].backfilledThrough;
     state.beforeMetadata = () => {
       state.beforeMetadata = undefined;
-      if (change === 'enable') backfill.noteDestinationEnabled('otlp', 'otlp', T0 + 20_000);
+      if (change === 'enable') bootstrap.invalidateDestination('otlp');
     };
     if (change === 'replace') await replace('otlp');
     await ticket.finish(T0 + 30_000);
@@ -522,9 +524,10 @@ describe('telemetry history disabled ticket shared prerequisite', () => {
 
   it('aborts the captured run synchronously before another batch dispatches', async () => {
     await setup(); await firstBatch('otlp'); const ticket = captureDisabled()!;
+    resumePauses(); await wait(() => stopped('otlp'));
+    expect(total()).toBe(256);
     await stopTargetInSharedRuntime('otlp');
-    resumePauses(); await wait(() => stopped('otlp') || total() > 256);
-    expect(total()).toBe(256); await ticket.finish(T0 + 20_000);
+    await ticket.finish(T0 + 20_000);
   });
 
   it('requires a logical stop even without a running record', async () => {
