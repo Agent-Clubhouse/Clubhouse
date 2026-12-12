@@ -106,9 +106,13 @@ describe('controller shell ids against the agent inventory', () => {
 
   it('knows a loaded project\'s agent synchronously, for the check just before a shell starts', async () => {
     expect(agentConfig.isLoadedDurableAgentId('durable_a')).toBe(false);
+    // A passive read keeps nothing; a change loads the project.
     await agentConfig.listDurable(projectA);
+    expect(agentConfig.isLoadedDurableAgentId('durable_a')).toBe(false);
+    await agentConfig.renameDurable(projectA, 'durable_a', 'Renamed');
     expect(agentConfig.isLoadedDurableAgentId('durable_a')).toBe(true);
     expect(shellIdNamesKnownAgent('durable_a')).toBe(true);
+    await agentConfig.flushAgentConfig(projectA);
   });
 
   describe('fails closed when the inventory can\'t be read completely', () => {

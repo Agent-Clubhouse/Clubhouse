@@ -580,6 +580,8 @@ vi.mock('./managed-provider-transition', () => ({
   providerSettingsCommitFence: () => () => {},
   managedProviderMarker: (agentId: string) => ({ version: 2, agentId, provider: 'codex-cli', delivery: 'read_only_managed', composition: '1'.repeat(64), nativeFingerprint: '2'.repeat(64) }),
 }));
+// Shell id vs agent inventory is controller-shell-identity.test.ts's; no fixture shell id names an agent.
+vi.mock('./controller-shell-identity', () => ({ shellIdNamesKnownAgent: vi.fn(() => false), shellIdMayNameAgent: vi.fn(async () => false) }));
 vi.mock('./pty-manager', () => ({
   processIdentity: () => W.providerV2Identity,
   getBuffer: () => '',
