@@ -210,7 +210,7 @@ describe('convertRecordLines: what each destination gets (#2920 review)', () => 
     // A known event with an inherited severity name falls back to info.
     const odd = JSON.stringify({ ...JSON.parse(event), severity: 'constructor' });
     expect(convertRecordLines([session(), odd], { resource: () => resource, temporality: 'delta', scrub }).logs[0].severityText).toBe('INFO');
-    for (const v of [2, 5]) {
+    for (const v of [2, 6]) {
       expect(convertRecordLines([session({ v }), counter(T0, 1), event], { resource: () => resource, temporality: 'delta', scrub })).toMatchObject({ skipped: 2, logs: [] });
     }
   });

@@ -20,7 +20,7 @@ const resource = resourceFromAttributes({ 'service.name': 'clubhouse' });
 const eventNames: EventName[] = [
   'clubhouse.helper.decision', 'clubhouse.helper.forecast', 'clubhouse.helper.decision.candidate',
   'clubhouse.helper.spawn_result', 'clubhouse.helper.reuse', 'clubhouse.helper.usage.sample',
-  'clubhouse.helper.outcome', 'clubhouse.agent.auto_routed', 'clubhouse.ui.feature_used',
+  'clubhouse.helper.outcome', 'clubhouse.helper_quota.sample', 'clubhouse.agent.auto_routed', 'clubhouse.ui.feature_used',
 ];
 const line = (extra: Record<string, unknown> = {}) => JSON.stringify({
   t: 'event', ts: '2026-11-01T10:00:01.000Z', name: 'clubhouse.ui.feature_used', attrs: {}, ...extra,
@@ -79,6 +79,16 @@ describe('event export policy', () => {
       expect(result.skipped).toBe(1);
     },
   );
+
+  it('requires explicit exportable policy in a v5 run', () => {
+    const session = JSON.stringify({ t: 'session', v: 5, scope: 'clubhouse', temporality: 'delta' });
+    const result = convert([
+      session, line({ exportPolicy: 'exportable' }), line(),
+      line({ exportPolicy: 'local-only' }), line({ exportPolicy: 'unknown' }),
+    ]);
+    expect(result.logs.length).toBe(1);
+    expect(result.skipped).toBe(3);
+  });
 
   it('keeps instance policy through sync/async recording and reload, with an allowed control of the same name', async () => {
     for (const sync of [false, true]) {
