@@ -337,11 +337,15 @@ export class ChatAgentRuntime implements AgentRuntime {
    * a later session goes away too (#5187). A session a failed close keeps
    * is current again, so its drain counts again until it finishes. It counts
    * from the claim, before anything awaits, so a direct send cannot overtake
-   * the queued item while the dispatch waits to begin.
+   * a queued item while the dispatch waits to begin. A claim with nothing
+   * queued has nothing to protect and does not count, as before the claim
+   * existed: a send waiting on the turn end that took the claim routes as
+   * the turn's end leaves it (#5195).
    */
   private get draining(): boolean {
     const session = this.session;
-    return session !== undefined && (this.drainingSession === session || this.drainClaims.has(session));
+    return session !== undefined
+      && (this.drainingSession === session || (this.drainClaims.has(session) && this.queued.length > 0));
   }
   private queueWaitingForWork = false;
   private pendingTurns = new Set<symbol>();
@@ -2328,7 +2332,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         onDispatched?.();
         const outcome = await this.sendOrTerminal(session, sending);
         // The driver proved, for this very attempt, that the provider never admitted it: a definite failure (#3103).
-        if (outcome && !outcome.ok && !this.uncertainDispatches.has(next) && isChatNonAdmissionError(outcome.error, attemptId)) throw outcome.error;
+        if (outcome && outcome.ok === false && !this.uncertainDispatches.has(next) && isChatNonAdmissionError(outcome.error, attemptId)) throw outcome.error;
         if (!outcome || !outcome.ok || this.uncertainDispatches.has(next)) {
           // Its session was retired with the send still out, or the transport
           // refused it with nothing to prove the provider never admitted it:

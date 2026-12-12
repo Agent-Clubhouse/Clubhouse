@@ -3163,21 +3163,30 @@ describe('held message diagnostics (#3297)', () => {
     runtimes.push(runtime);
     await runtime.start();
     const old = driver.last;
+    // Unsettled for the whole test, then abandoned: the direct send holds agent work, which is per agent across tests.
+    let abandon!: (error: Error) => void;
+    const hung = new Promise<ChatSendReceipt>((_resolve, reject) => { abandon = reject; });
     Object.assign(old, { sendWithReceipt: async (...args: Parameters<typeof old.send>) => {
       await old.send(...args);
-      return new Promise<ChatSendReceipt>(() => {});
+      return hung;
     } });
-    void runtime.sendMessage('synthetic hung input', { source: 'user' }).catch((): void => undefined);
-    await flush();
-    for (let i = 0; i < 80; i++) {
-      old.emit({ type: 'turn_started', turnId: `synthetic-${i}`, data: { nativeTurnId: `native-${i}` } });
-      old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: {} });
+    const sending = runtime.sendMessage('synthetic hung input', { source: 'user' }).catch((): undefined => undefined);
+    try {
       await flush();
+      for (let i = 0; i < 80; i++) {
+        old.emit({ type: 'turn_started', turnId: `synthetic-${i}`, data: { nativeTurnId: `native-${i}` } });
+        old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: {} });
+        await flush();
+      }
+      const submissions = (runtime as unknown as { nativeSubmissions: WeakMap<object, { observed: Map<string, unknown> }> }).nativeSubmissions.get(old);
+      expect(submissions?.observed.size).toBeGreaterThan(0);
+      expect(submissions?.observed.size).toBeLessThanOrEqual(64);
+      expect(submissions?.observed.has('native-79')).toBe(true);
+    } finally {
+      abandon(new Error('synthetic cleanup'));
+      await sending;
     }
-    const submissions = (runtime as unknown as { nativeSubmissions: WeakMap<object, { observed: Map<string, unknown> }> }).nativeSubmissions.get(old);
-    expect(submissions?.observed.size).toBeGreaterThan(0);
-    expect(submissions?.observed.size).toBeLessThanOrEqual(64);
-    expect(submissions?.observed.has('native-79')).toBe(true);
+    expect(hasAgentWorkInFlight('agent-1')).toBe(false);
   });
 
   // #5187 R2: a slow receipt may name a start the bounded record already forgot. It is neither awaited
