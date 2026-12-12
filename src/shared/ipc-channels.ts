@@ -944,29 +944,11 @@ export const IPC = {
     AGENT_CARD_CHANGED: 'dispatcher:agent-card-changed',
     /** What its chat shows before the first message (#3048): the agents connected to it. */
     GET_TEACHING: 'dispatcher:get-teaching',
-    /** The network-wide lead (#3351). Resolves with a DispatcherLeadState. */
-    GET_LEAD: 'dispatcher:get-lead',
-    /** Choose the lead: a computer's machine id, or null for peers. A person's action only. Resolves with a DispatcherLeadState. */
-    SET_LEAD: 'dispatcher:set-lead',
-    /** Main → renderer: DispatcherLeadState after any change. */
-    LEAD_CHANGED: 'dispatcher:lead-changed',
     /** The Dispatchers on this person's other computers (#3349). Resolves with a DispatcherPresenceSnapshot. */
     GET_PRESENCE: 'dispatcher:get-presence',
     /** Main → renderer broadcast: DispatcherPresenceSnapshot after a real change. */
     PRESENCE_CHANGED: 'dispatcher:presence-changed',
-    /** Take back (#3353): this computer uses its own Dispatcher chat again. Resolves with a DispatcherLeadState. */
-    TAKE_BACK: 'dispatcher:take-back',
-    /** Follow the lead again after Take back. Resolves with a DispatcherLeadState. */
-    FOLLOW_AGAIN: 'dispatcher:follow-again',
-    /** A message for the lead's chat while its computer is offline (#3353). Resolves with `{ id }`. */
-    QUEUE_FOR_LEAD: 'dispatcher:queue-for-lead',
-    /** Clears the notices for waiting messages (expired, refused) and for news kept on this computer. Resolves with a DispatcherLeadState. */
-    DISMISS_LEAD_NOTICE: 'dispatcher:dismiss-lead-notice',
-    /** A person sends a message held because its computer was removed or paired again. Resolves with a DispatcherLeadState. */
-    SEND_HELD_LEAD_MESSAGE: 'dispatcher:send-held-lead-message',
-    /** A person discards a held message. Resolves with a DispatcherLeadState. */
-    DISCARD_HELD_LEAD_MESSAGE: 'dispatcher:discard-held-lead-message',
-    /** On the lead (#3354): a person's answer to an Ask-first request on another computer. Resolves when that computer took it. */
+    /** A person's answer to an Ask-first request on another computer (#3354). Resolves when that computer took it. */
     ANSWER_REMOTE_APPROVAL: 'dispatcher:answer-remote-approval',
     /** Dispatcher inspector (#3912), read-only and refused unless Dispatcher debug is on: each role's instructions file for every CLI. */
     INSPECT_INSTRUCTIONS: 'dispatcher:inspect-instructions',

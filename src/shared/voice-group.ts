@@ -47,7 +47,7 @@ export const GROUP_CALL_LEAVE_GRACE_MS = 1_500;
 /** Longest catch-up a joining leg is given: background text, never instructions. */
 export const GROUP_CALL_CATCH_UP_MAX_CHARS = 2_000;
 
-/** Most joined/left notices a snapshot carries (newest last). */
+/** Most joined/left/handoff notices a snapshot carries (newest last). */
 export const GROUP_CALL_NOTICES_MAX = 10;
 
 /** This computer's own Dispatcher, as a group call host. */
@@ -185,14 +185,23 @@ export const GROUP_CALL_RELAY_BUDGET = 4;
 /** A relay echo older than this, from its confirmation, turns no relay on (#5640 phase 3). */
 export const GROUP_CALL_RELAY_CONSENT_MAX_AGE_MS = 10 * 60_000;
 
-/** A participant joined or left. The renderer shows "<label> joined" / "<label> left". */
+/**
+ * A participant joined or left, or the floor was handed over. The renderer
+ * shows "<label> joined" / "<label> left". A `'handoff'` (#5640) is a planned
+ * hand-off completing: `from`'s turn ended and the floor passed to `to`
+ * ("Atlas hands over to Nova"). Its `participantId` and `label` are `to`'s.
+ */
 export interface GroupCallNotice {
   id: string;
-  kind: 'joined' | 'left';
+  kind: 'joined' | 'left' | 'handoff';
   participantId: string;
   label: string;
   /** Epoch ms. */
   at: number;
+  /** `'handoff'` only: the participant whose turn ended. */
+  from?: string;
+  /** `'handoff'` only: the participant the floor passed to (the same as `participantId`). */
+  to?: string;
 }
 
 export interface GroupParticipantView {
@@ -257,6 +266,12 @@ export interface GroupCallSnapshot {
   pinnedId?: string;
   /** The participant whose voice is heard now, if any. Only one at a time. */
   audibleId: string | null;
+  /**
+   * #5640: the planned next speaker while a hand-off is pending (the floor
+   * passes to it when the current turn ends), so a chip can say "Answers
+   * next". The same id space as `audibleId`. Absent when no hand-off is planned.
+   */
+  nextId?: string;
   /** Phase 3 (#5640): the Dispatchers hear each other on this call, as the person confirmed. */
   relay?: true;
   transcript: GroupTranscriptEntryView[];
@@ -267,7 +282,7 @@ export interface GroupCallSnapshot {
    * transcript.
    */
   transcriptDelta?: true;
-  /** Joined/left notices, newest last, at most GROUP_CALL_NOTICES_MAX. */
+  /** Joined/left/handoff notices, newest last, at most GROUP_CALL_NOTICES_MAX. */
   notices: GroupCallNotice[];
   /** Seconds left before the call's time limit ends it; GROUP_CALL_NO_CAP_S, unchanging, when it has none (#5649). */
   remainingS: number;

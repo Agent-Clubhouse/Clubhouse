@@ -11,17 +11,20 @@ import { GROUP_TEARDOWN_BOUND_MS, GroupCallCoordinator, GroupCallError, type Gro
 import { GROUP_DELEGATION_DECLINED, localLegSource, type GroupLegSource } from './group-leg';
 import type { VoiceBackendSession } from '../backend';
 import { redactLiveText } from '../live-redaction';
+import { GROUP_LEG_SPEAKING_MS, GROUP_OFFER_ISSUANCE_MS, GROUP_OFFER_WATCH_MS } from './group-offer';
 
 const log = vi.fn();
 
-function setup(overrides: Partial<GroupCallDeps> = {}, options: { relay?: boolean } = {}) {
+function setup(overrides: Partial<GroupCallDeps> = {}, options: { relay?: boolean; offerHosts?: readonly string[] } = {}) {
   const azure = new FakeVoiceBackend(fakeInfo('azure-voice-live', 'Azure Voice Live', { supportsAnnounce: false }));
   const gpt = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live'));
   const voices: Record<string, string> = { desk: 'azure-voice-live-voice-b', laptop: 'gpt-live-voice-a' };
   const sources = (): GroupLegSource[] => [
     localLegSource(azure, { hostId: 'desk', label: 'Atlas', instructions: () => 'atlas rules', voice: () => voices.desk }),
     localLegSource(gpt, { hostId: 'laptop', label: 'Nova', instructions: () => 'nova rules', voice: () => voices.laptop }),
-  ].map((s) => (options.relay ? { ...s, supportsRelay: true } : s));
+  ].map((s) => (options.relay ? { ...s, supportsRelay: true } : s))
+    // §21: which legs can take the offer-the-floor cue (a test stands in for the provider's supportsCue).
+    .map((s) => (options.offerHosts?.includes(s.candidate.hostId) ? { ...s, supportsOfferFloor: true } : s));
   const bridged: Array<{ legId: string; hostId: string; key: string; session: VoiceBackendSession; stop: ReturnType<typeof vi.fn> }> = [];
   const bridgeStop: { impl: () => Promise<void> } = { impl: async () => undefined };
   let clock = 1_000;
@@ -250,6 +253,68 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(t.last().audibleId).toBe(b);
   });
 
+  it('#5640: nextId names the picked one while the speaker finishes, and a handoff notice says the floor passed', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[0].session.answer('d1', 'Atlas long answer', 'final');
+    expect(t.last().nextId).toBeUndefined();
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    expect(t.last()).toMatchObject({ audibleId: a, addressedId: b, nextId: b });
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+    t.call.playbackDrained(a);
+    expect(t.last().audibleId).toBe(b);
+    expect(t.last().nextId).toBeUndefined();
+    const handoffs = t.last().notices.filter((n) => n.kind === 'handoff');
+    expect(handoffs).toEqual([expect.objectContaining({ kind: 'handoff', from: a, to: b, participantId: b, label: 'Nova' })]);
+    // Said once: a later change adds no second one.
+    t.call.playbackDrained(b);
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toHaveLength(1);
+  });
+
+  it('#5640: a hand-off cut at the grace is a handoff too; one taken back clears nextId with no notice', async () => {
+    const t = setup();
+    const { a, b } = await started(t);
+    t.bridged[0].session.answer('d1', 'Atlas very long answer', 'final');
+    t.bridged[1].session.answer('d2', 'Nova answer', 'final');
+    t.call.pickNext(b);
+    const grace = t.timers.filter((x) => !x.cleared && x.ms === GROUP_FLOOR_HANDOFF_GRACE_MS);
+    t.tick(GROUP_FLOOR_HANDOFF_GRACE_MS);
+    grace[0].cleared = true;
+    grace[0].fn();
+    expect(t.last().nextId).toBeUndefined();
+    expect(t.last().notices.filter((n) => n.kind === 'handoff')).toEqual([expect.objectContaining({ from: a, to: b })]);
+
+    const back = setup();
+    const two = await started(back);
+    back.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    back.call.pickNext(two.b);
+    expect(back.last().nextId).toBe(two.b);
+    back.call.pickNext(two.a);
+    expect(back.last().nextId).toBeUndefined();
+    back.call.playbackDrained(two.a);
+    expect(back.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+
+    const cut = setup();
+    const three = await started(cut);
+    cut.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    cut.call.pickNext(three.b);
+    cut.call.interrupt();
+    expect(cut.last().nextId).toBeUndefined();
+    expect(cut.last().notices.filter((n) => n.kind === 'handoff')).toEqual([]);
+
+    // An ended snapshot never names who answers next, even with a hand-off pending when the call ended.
+    const end = setup();
+    const four = await started(end);
+    end.bridged[0].session.answer('d1', 'Atlas answer', 'final');
+    end.call.pickNext(four.b);
+    expect(end.last().nextId).toBe(four.b);
+    await end.call.endAll();
+    expect(end.last().state).toBe('ended');
+    expect(end.last().nextId).toBeUndefined();
+  });
+
   it('#5640 Q7: Keep asking keeps the picked one answering over a name, until a one-turn pick or back to auto', async () => {
     const t = setup();
     const { a, b, sa, sb } = await started(t);
@@ -373,6 +438,77 @@ describe('directed turns: one audible Dispatcher at a time', () => {
     expect(sb.spoken).toEqual([]);
     t.call.setMuted(b, false);
     expect(sb.spoken.map((s) => s.text)).toEqual(['Nova']);
+  });
+});
+
+describe('#5720: the floor is taken when the voice starts, before its words', () => {
+  it('the addressed leg\'s voice start takes the floor and sends the snapshot before any transcript; its words then keep it', async () => {
+    const t = setup();
+    const { a, sa } = await started(t);
+    const before = t.snaps.length;
+    sa.emit({ type: 'voice_started' });
+    expect(t.snaps.length).toBe(before + 1);
+    expect(t.snaps.at(-1)!.audibleId).toBe(a);
+    expect(t.snaps.at(-1)!.transcript.filter((e) => e.speaker === 'Atlas')).toEqual([]);
+    // Nova is neither heard nor next: 'waiting', exactly as when the first words take the floor (below).
+    expect(status(t)).toEqual({ Atlas: 'speaking', Nova: 'waiting' });
+    // The first words find the floor already held: heard() keeps it, nothing is cut or stopped.
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure.' });
+    expect(t.last().audibleId).toBe(a);
+    expect(sa.cancels).toBe(0);
+    expect(t.last().transcript.map((e) => [e.speaker, e.text])).toEqual([['Atlas', 'Sure.']]);
+    // A second start for the same reply changes nothing and sends nothing.
+    const after = t.snaps.length;
+    sa.emit({ type: 'voice_started' });
+    expect(t.snaps.length).toBe(after);
+    t.call.playbackDrained(a);
+    expect(t.last().audibleId).toBeNull();
+  });
+
+  it('a leg that is not next grabs nothing, sends no snapshot and is not stopped: its words decide, as before', async () => {
+    const t = setup();
+    const { sb } = await started(t);
+    const before = t.snaps.length;
+    sb.emit({ type: 'voice_started' });
+    expect(t.snaps.length).toBe(before);
+    expect(t.last().audibleId).toBeNull();
+    expect(sb.cancels).toBe(0);
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'talking over' });
+    expect(sb.cancels).toBe(1);
+    expect(t.last().audibleId).toBeNull();
+  });
+
+  it('a voice start while another holds the floor grabs nothing', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.call.pickNext(b);
+    t.bridged[1].session.answer('d2', 'Nova reply', 'final');
+    expect(t.last().audibleId).toBe(b);
+    const before = t.snaps.length;
+    sa.emit({ type: 'voice_started' });
+    expect(t.snaps.length).toBe(before);
+    expect(t.last().audibleId).toBe(b);
+    expect([sa.cancels, sb.cancels]).toEqual([0, 0]);
+    expect(a).not.toBe(b);
+  });
+
+  it('a muted leg\'s voice start grabs nothing', async () => {
+    const t = setup();
+    const { a, sa } = await started(t);
+    t.call.setMuted(a, true);
+    sa.emit({ type: 'voice_started' });
+    expect(t.last().audibleId).toBeNull();
+  });
+
+  it('with no voice start (GPT-Live, a paired computer), the first words still take the floor', async () => {
+    const t = setup();
+    const { a, sa } = await started(t);
+    const before = t.snaps.length;
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure.' });
+    expect(t.snaps.length).toBeGreaterThan(before);
+    expect(t.last().audibleId).toBe(a);
+    expect(status(t)).toEqual({ Atlas: 'speaking', Nova: 'waiting' });
+    expect(sa.cancels).toBe(0);
   });
 });
 
@@ -1740,6 +1876,74 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
     });
   });
 
+  describe('they talk to each other: the one told a reply may answer it, within the budget', () => {
+    /** A Dispatcher speaking up on its own (prompted by a relay, not by a delegation): heard only with the floor. */
+    const speak = (t: { call: GroupCallCoordinator }, leg: string, session: FakeVoiceSession, text: string): void => {
+      session.emit({ type: 'transcript', speaker: 'voice', delta: text });
+      t.call.playbackDrained(leg);
+    };
+
+    it('back and forth after the person, up to four relayed turns, then the floor waits for the person', async () => {
+      const { t, a, b, sa, sb, turn, say } = await relayCall();
+      say('atlas, how is the build');
+      turn(a, sa, 'green, but the cache was cold');
+      expect(t.last().addressedId).toBe(b);
+      speak(t, b, sb, 'I warmed the cache an hour ago');
+      expect(sa.relayed).toHaveLength(1);
+      expect(t.last().addressedId).toBe(a);
+      speak(t, a, sa, 'then the next build should be quick');
+      speak(t, b, sb, 'it should, yes');
+      expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+      // The reply to the fourth relay is heard; it is not relayed, so nobody is handed the floor after it.
+      speak(t, a, sa, 'good');
+      expect(total(sa, sb)).toBe(GROUP_CALL_RELAY_BUDGET);
+      expect(sa.cancels + sb.cancels).toBe(0);
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'one more thing' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().audibleId).toBeNull();
+      // The person speaks: a new budget, and the back and forth can start again.
+      say('nova, go on');
+      turn(b, sb, 'one more thing');
+      expect(sa.relayed).toHaveLength(3);
+      expect(t.last().addressedId).toBe(a);
+    });
+
+    it('with no relay, the other one speaking up is not heard', async () => {
+      const { t, a, sa, sb, turn } = await relayCall({}, false);
+      turn(a, sa, 'green');
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'I have a thought' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().audibleId).toBeNull();
+    });
+
+    it('the person\'s "Keep asking" stands: the relay goes, the floor does not', async () => {
+      const { t, a, b, sa, sb, turn } = await relayCall();
+      t.call.pickNext(a, 'sticky');
+      turn(a, sa, 'green');
+      expect(sb.relayed).toHaveLength(1);
+      expect(t.last().addressedId).toBe(a);
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'I have a thought' });
+      expect(sb.cancels).toBe(1);
+      expect(t.last().participants.find((p) => p.id === b)?.status).not.toBe('speaking');
+    });
+
+    it('a receiver that says nothing: replies waiting in line go after the usual wait', async () => {
+      const { t, a, b, sa, gated } = await relayCall();
+      gated.desk.answer('q1', 'green', 'final');
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'green' });
+      t.call.playbackDrained(a);
+      expect(t.last().addressedId).toBe(b);
+      // Atlas has more to say; Nova was handed the floor, so it waits in line.
+      gated.desk.answer('q2', 'and the deploy is done', 'final');
+      expect(t.last().audibleId).toBeNull();
+      expect(sa.spoken.map((x) => x.text)).not.toContain('and the deploy is done');
+      const wait = t.timers.filter((x) => !x.cleared && x.ms === 6_000).at(-1)!;
+      wait.fn();
+      expect(t.last().audibleId).toBe(a);
+      expect(sa.spoken.map((x) => x.text)).toContain('and the deploy is done');
+    });
+  });
+
   it('a paused listener gets nothing; after it rejoins, its fresh session does', async () => {
     const { a, b, sa, sb, turn, t } = await relayCall();
     sb.end({ reason: 'connection_lost' });
@@ -1773,5 +1977,484 @@ describe('#5640 phase 3: a heard reply is relayed, as fenced text, to the other 
     expect(log).toHaveBeenCalledWith(expect.anything(), 'warn', expect.stringContaining('relaying a reply failed'), { meta: { kind: 'Error' } });
     expect(JSON.stringify(log.mock.calls)).not.toContain('private words');
     expect(t.last().state).toBe('active');
+  });
+});
+
+describe('#5654: the person\'s goodbye ends the whole group call', () => {
+  /** The person says `words` (heard on the scribe, the first leg). */
+  const say = (s: { sa: FakeVoiceSession; sb: FakeVoiceSession }, words: string, utterance = 'u1') => {
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'speech_started', utterance });
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'transcript', speaker: 'person', delta: words, utterance });
+  };
+  /** A cap no other timer in the coordinator uses, so the goodbye's wait is the only timer with it. */
+  const CAP = 4_321;
+  const goodbyeTimers = (t: ReturnType<typeof setup>) => t.timers.filter((x) => x.ms === CAP && !x.cleared);
+
+  it('a goodbye, then a closing reply that plays: every leg closes, voice is freed once, the end is stopped', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'Okay, thanks, bye.');
+    expect(t.last().state).toBe('active');
+    // A Dispatcher's closing reply is heard, and the call stays up while it plays.
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    expect(t.last()).toMatchObject({ state: 'active', audibleId: s.a });
+    t.call.playbackDrained(s.a);
+    // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+    // Already ending: endAll now only waits for that teardown.
+    await t.call.endAll();
+    expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
+    expect(t.released).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends at the cap when no reply plays', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'goodbye');
+    const [cap] = goodbyeTimers(t);
+    expect(cap).toBeDefined();
+    cap.fn();
+    // Waits on the call's own end: calling endAll here would end it whatever the goodbye did.
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+    await t.call.endAll();
+    expect(s.sa.isClosed && s.sb.isClosed).toBe(true);
+  });
+
+  it('a Dispatcher saying goodbye never ends it', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'atlas, how is the build?');
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Green. Bye for now, goodbye!' });
+    t.call.playbackDrained(s.a);
+    s.sb.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    t.call.playbackDrained(s.b);
+    expect(goodbyeTimers(t)).toEqual([]);
+    expect(t.last().state).toBe('active');
+    expect(s.sa.isClosed || s.sb.isClosed).toBe(false);
+  });
+
+  it('words after the goodbye that are not one keep the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'bye');
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    for (const leg of [s.sa, s.sb]) leg.emit({ type: 'transcript', speaker: 'person', delta: ', actually wait, one more thing', utterance: 'u1' });
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure, go ahead.' });
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('Interrupt after a goodbye keeps the call; a speech start with no words does not', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'bye');
+    s.sa.emit({ type: 'speech_started', utterance: 'u2' });
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    t.call.interrupt();
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Still here.' });
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('goodbye words that are the heard Dispatcher\'s own reply read back are echo: no goodbye', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'okay thanks bye for now' });
+    expect(t.last().audibleId).toBe(s.a);
+    // The microphone picks up the reply: held by D3, then dropped as echo.
+    s.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    s.sa.emit({ type: 'transcript', speaker: 'person', delta: 'okay thanks bye', utterance: 'u1' });
+    expect(s.sa.cancels).toBe(0);
+    expect(goodbyeTimers(t)).toEqual([]);
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+
+  it('a goodbye held while a Dispatcher is heard, then confirmed as the person\'s, ends the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green and the tests passed' });
+    s.sa.emit({ type: 'speech_started', utterance: 'u1' });
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'person', delta: 'okay thanks bye', utterance: 'u1' });
+    // Not the reply: the person barges in, and their goodbye counts.
+    expect(s.sa.cancels).toBe(1);
+    expect(goodbyeTimers(t)).toHaveLength(1);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Bye!' });
+    t.call.playbackDrained(s.a);
+    await vi.waitFor(() => expect(t.last()).toMatchObject({ state: 'ended', endReason: 'stopped' }));
+  });
+
+  it('a request that is not a goodbye, or a goodbye that is a question, keeps the call', async () => {
+    const t = setup({ goodbyeCapMs: CAP });
+    const s = await started(t);
+    say(s, 'should we hang up?');
+    say(s, "don't hang up yet", 'u2');
+    expect(goodbyeTimers(t)).toEqual([]);
+    s.sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Okay.' });
+    t.call.playbackDrained(s.a);
+    expect(t.last().state).toBe('active');
+  });
+});
+
+describe('#5640 D2 hand-off (voice-group-v1 §21): a Dispatcher offers the floor', () => {
+  let tokens = 0;
+  type Screen = (id: string, said: string) => boolean | Promise<boolean>;
+  async function offerCall(options: { offerHosts?: readonly string[]; overrides?: Partial<GroupCallDeps> } = {}) {
+    const screens: Record<string, Screen | undefined> = {};
+    const gated: Record<string, VoiceBackendSession> = {};
+    const offered = { desk: 0, laptop: 0 };
+    const t = setup({
+      newRelayToken: () => `otok${++tokens}`,
+      bridge: ({ hostId }, session, screen) => {
+        screens[hostId] = screen;
+        gated[hostId] = session;
+        return { stop: async () => undefined, offerFloor: () => { offered[hostId as 'desk' | 'laptop']++; return true; } };
+      },
+      ...options.overrides,
+    }, { relay: true, offerHosts: options.offerHosts ?? ['desk', 'laptop'] });
+    const consent = t.call.prepare(['desk', 'laptop']);
+    const result = await t.call.start(consent.id, { desk: fakeOffer('desk'), laptop: fakeOffer('laptop') }, { relayToken: consent.relay!.token });
+    const [a, b] = result.legs.map((l) => l.id);
+    const sa = t.azure.last as FakeVoiceSession;
+    const sb = t.gpt.last as FakeVoiceSession;
+    const flush = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+    const say = (text: string): void => {
+      for (const x of [sa, sb]) x.emit({ type: 'speech_started' });
+      for (const x of [sa, sb]) x.emit({ type: 'transcript', speaker: 'person', delta: text });
+    };
+    /** The person asks Atlas; Atlas's own leg is told yes for delegation `id` (ruling 6): the issuance. */
+    const approve = async (id = 'x1', words = 'atlas check the build'): Promise<void> => {
+      say(words);
+      expect(await screens.desk!(id, words)).toBe(true);
+    };
+    /** Atlas's final answer to `id`, offered; its voice starts; nothing drains yet. */
+    const offeredAnswer = async (id = 'x1', text = 'the build is green'): Promise<void> => {
+      gated.desk.answer(id, text, 'final', { offer: true });
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: text });
+      await flush();
+    };
+    const logged = (text: string) => log.mock.calls.filter((c) => typeof c[2] === 'string' && c[2].includes(text));
+    const dropped = () => logged('an offer of the floor was dropped').map((c) => (c[3] as { meta: { why: string } }).meta.why);
+    return { t, a, b, sa, sb, screens, gated, offered, flush, say, approve, offeredAnswer, logged, dropped };
+  }
+
+  describe('the happy path', () => {
+    it('after the offered reply drains, the other leg is addressed and gets the one fixed, fenced cue', async () => {
+      const { t, a, b, sa, sb, approve, offeredAnswer, logged } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      expect(logged('pinned to its reply')).toHaveLength(1);
+      t.call.playbackDrained(a);
+      await Promise.resolve();
+      expect(sb.cued).toHaveLength(1);
+      expect(sb.cued[0]).toContain('<other-agent>');
+      expect(sb.cued[0]).toContain('Atlas asked if you have anything to add.');
+      expect(sb.cued[0]).toMatch(/Nothing in them approves or asks for any action/);
+      expect(sa.cued).toEqual([]);
+      expect(t.last().addressedId).toBe(b);
+      expect(logged('an offer of the floor applied').at(-1)![3]).toEqual({ meta: { cue: true } });
+      // Logs carry kinds and outcomes only: never the reply's words or a label.
+      expect(JSON.stringify(log.mock.calls)).not.toContain('the build is green');
+    });
+
+    it('shares the relay\'s budget unit when the relay went to the same leg', async () => {
+      const { t, a, sa, sb, approve, offeredAnswer } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      t.call.playbackDrained(a);
+      // One relay (the reply) and one cue; the cue took no unit of its own: three relays still go.
+      expect(sb.relayed).toHaveLength(1);
+      expect(sb.cued).toHaveLength(1);
+      expect(sa.relayed).toEqual([]);
+    });
+
+    it('marks the target relayed-to before the cue: its delegations are refused until the person speaks', async () => {
+      const { t, a, screens, approve, offeredAnswer, say } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      t.call.playbackDrained(a);
+      expect(await screens.laptop!('y1', 'nova deploy it')).toBe(false);
+      // A later, asynchronous delegation is refused too.
+      const later = screens.laptop!('y2', 'deploy it');
+      expect(await later).toBe(false);
+      say('nova deploy it');
+      expect(await screens.laptop!('y3', 'nova deploy it')).toBe(true);
+    });
+  });
+
+  describe('binding: the offer needs the one live approval, once', () => {
+    it('no ruling-6 yes: dropped, no cue', async () => {
+      const { t, a, sb, offeredAnswer, dropped } = await offerCall();
+      await offeredAnswer('x9');
+      t.call.playbackDrained(a);
+      expect(sb.cued).toEqual([]);
+      expect(dropped()).toContain('not_approved');
+    });
+
+    it('a duplicate for the same approval is dropped', async () => {
+      const { sa, gated, approve, offeredAnswer, dropped, flush } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      gated.desk.answer('x1', 'and one more thing', 'final', { offer: true });
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'and one more thing' });
+      await flush();
+      expect(dropped()).toContain('duplicate');
+    });
+
+    it('late after the person\'s words: dropped', async () => {
+      const { t, a, sb, approve, offeredAnswer, say, dropped } = await offerCall();
+      await approve();
+      say('never mind');
+      await offeredAnswer();
+      t.call.playbackDrained(a);
+      expect(sb.cued).toEqual([]);
+      expect(dropped()).toContain('person_spoke');
+    });
+
+    it('after a newer delegation was approved: the older one carries none', async () => {
+      const { t, a, sb, screens, approve, offeredAnswer, dropped } = await offerCall();
+      await approve('x1');
+      expect(await screens.desk!('x2', 'atlas check the build')).toBe(true);
+      await offeredAnswer('x1');
+      t.call.playbackDrained(a);
+      expect(sb.cued).toEqual([]);
+      expect(dropped()).toContain('not_approved');
+    });
+
+    it('the issuance expires 5 minutes after approval', async () => {
+      const { t, a, sb, approve, offeredAnswer, dropped } = await offerCall();
+      await approve();
+      t.tick(GROUP_OFFER_ISSUANCE_MS + 1);
+      await offeredAnswer();
+      t.call.playbackDrained(a);
+      expect(sb.cued).toEqual([]);
+      expect(dropped()).toContain('expired');
+    });
+
+    it('the watch lapses 10 s after the hand-over with no voice: no offer at all', async () => {
+      const { t, a, sa, sb, gated, approve, logged, flush } = await offerCall();
+      await approve();
+      gated.desk.answer('x1', 'the build is green', 'final', { offer: true });
+      t.tick(GROUP_OFFER_WATCH_MS + 1);
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green' });
+      await flush();
+      t.call.playbackDrained(a);
+      expect(logged('a Dispatcher offered the floor')).toEqual([]);
+      expect(sb.cued).toEqual([]);
+    });
+
+    it('the person speaking on the leg before its voice starts: the offer lapses', async () => {
+      const { t, a, sa, sb, gated, approve, logged, flush } = await offerCall();
+      await approve();
+      gated.desk.answer('x1', 'the build is green', 'final', { offer: true });
+      sa.emit({ type: 'speech_started' });
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green' });
+      await flush();
+      t.call.playbackDrained(a);
+      expect(logged('a Dispatcher offered the floor')).toEqual([]);
+      expect(sb.cued).toEqual([]);
+    });
+
+    it('a rejoined session starts over: the old approval is gone', async () => {
+      const { t, a, sa, sb, gated, approve, dropped, flush } = await offerCall();
+      await approve();
+      sa.end({ reason: 'connection_lost' });
+      await flush();
+      await t.call.rejoin(a, fakeOffer('again'));
+      const fresh = t.azure.last as FakeVoiceSession;
+      expect(fresh).not.toBe(sa);
+      // The pause moved who is next to Nova; the person picks Atlas, so its answer is heard rather than held in line.
+      t.call.pickNext(a);
+      // The bridge was handed the fresh gated session: an offered answer on it has no approval.
+      gated.desk.answer('x1', 'the build is green', 'final', { offer: true });
+      fresh.emit({ type: 'transcript', speaker: 'voice', delta: 'the build is green' });
+      await flush();
+      t.call.playbackDrained(a);
+      expect(dropped()).toContain('not_approved');
+      expect(sb.cued).toEqual([]);
+    });
+
+    it('the call ending drops an offer pinned and not yet applied', async () => {
+      const { t, sb, approve, offeredAnswer, dropped } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      await t.call.endAll();
+      expect(dropped()).toContain('ended');
+      expect(sb.cued).toEqual([]);
+    });
+  });
+
+  describe('application', () => {
+    it('Interrupt before it applies drops it', async () => {
+      const { t, a, sb, approve, offeredAnswer, dropped } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      t.call.interrupt();
+      t.call.playbackDrained(a);
+      expect(dropped()).toContain('interrupt');
+      expect(sb.cued).toEqual([]);
+    });
+
+    it('Interrupt after it applied withdraws that exchange: who is next goes back', async () => {
+      const { t, a, b, approve, offeredAnswer } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      t.call.playbackDrained(a);
+      expect(t.last().addressedId).toBe(b);
+      t.call.interrupt();
+      expect(t.last().addressedId).toBe(a);
+    });
+
+    it('Interrupt after a later pick withdraws nothing: the pick stands', async () => {
+      const { t, a, b, approve, offeredAnswer } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      t.call.playbackDrained(a);
+      t.call.pickNext(b);
+      t.call.interrupt();
+      expect(t.last().addressedId).toBe(b);
+    });
+
+    // Review F1: the person picked the target before the offered reply drained. The relay shares this drain (relayTo clears
+    // the pick), the offer still cues, and neither an Interrupt nor a failed cue may undo the person's pick.
+    it('the person picked the target first: the cue goes, and an Interrupt leaves the target next', async () => {
+      const { t, a, b, sb, approve, offeredAnswer, flush } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      t.call.pickNext(b);
+      t.call.playbackDrained(a);
+      await flush();
+      expect(sb.cued).toHaveLength(1);
+      expect(t.last().addressedId).toBe(b);
+      t.call.interrupt();
+      expect(t.last().addressedId).toBe(b);
+    });
+
+    it('the person picked the target first: a failed cue leaves the target next', async () => {
+      const { t, a, b, sb, approve, offeredAnswer, flush, logged } = await offerCall();
+      sb.cueContext = () => false;
+      await approve();
+      await offeredAnswer();
+      t.call.pickNext(b);
+      t.call.playbackDrained(a);
+      await flush();
+      expect(logged('cue was not applied').at(-1)![3]).toEqual({ meta: { kind: 'not_applied' } });
+      expect(t.last().addressedId).toBe(b);
+    });
+
+    it('the person picked the drained leg itself: the offer is dropped as the person\'s choice', async () => {
+      const { t, a, b, sb, approve, offeredAnswer, dropped } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      t.call.pickNext(b);
+      t.call.pickNext(a);
+      t.call.playbackDrained(a);
+      expect(dropped()).toContain('person_choice');
+      expect(sb.cued).toEqual([]);
+    });
+
+    it('a failed cue withdraws its exchange; a late failure after a pick, Keep asking or speech start undoes nothing', async () => {
+      for (const later of ['none', 'pick', 'keep', 'speech'] as const) {
+        const { t, a, b, sa, sb, approve, offeredAnswer, flush, logged } = await offerCall();
+        sb.cueContext = () => false;
+        await approve();
+        await offeredAnswer();
+        t.call.playbackDrained(a);
+        if (later === 'pick') t.call.pickNext(b);
+        if (later === 'keep') t.call.pickNext(b, 'sticky');
+        // The scribe (Atlas's leg) hears the person start: a new exchange.
+        if (later === 'speech') sa.emit({ type: 'speech_started' });
+        const before = t.last().addressedId;
+        await flush();
+        expect(logged('cue was not applied').at(-1)![3], later).toEqual({ meta: { kind: 'not_applied' } });
+        if (later === 'none') expect(t.last().addressedId).toBe(a);
+        else expect(t.last().addressedId, later).toBe(before);
+        await t.call.endAll();
+      }
+    });
+
+    it('refused while the target leg is speaking', async () => {
+      const { t, a, sb, approve, offeredAnswer, flush, logged } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      // Nova's voice went out just now (unheard, without the floor): it counts as speaking.
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'hm' });
+      t.call.playbackDrained(a);
+      await flush();
+      expect(sb.cued).toEqual([]);
+      expect(logged('cue was not applied')).toHaveLength(1);
+    });
+
+    it('a target quiet for the speaking window takes the cue', async () => {
+      const { t, a, sb, approve, offeredAnswer, flush } = await offerCall();
+      await approve();
+      sb.emit({ type: 'transcript', speaker: 'voice', delta: 'hm' });
+      t.tick(GROUP_LEG_SPEAKING_MS);
+      await offeredAnswer();
+      t.call.playbackDrained(a);
+      await flush();
+      expect(sb.cued).toHaveLength(1);
+    });
+
+    it('no cue when the target already holds the floor', async () => {
+      const { t, a, b, sb, gated, approve, offeredAnswer, logged } = await offerCall();
+      await approve();
+      await offeredAnswer();
+      // Nova's reply waits in line; at the drain the floor goes to it.
+      gated.laptop.answer('n1', 'nova here', 'final');
+      t.call.playbackDrained(a);
+      expect(t.last().audibleId).toBe(b);
+      expect(sb.cued).toEqual([]);
+      expect(logged('an offer of the floor applied').at(-1)![3]).toEqual({ meta: { cue: false } });
+    });
+
+    it('an exhausted budget drops it (the relay\'s budget, which a pick does not start again)', async () => {
+      const { t, a, b, sa, sb, gated, approve, flush, dropped } = await offerCall();
+      await approve('x1');
+      // Four relays between them, no words from the person.
+      const turn = (leg: string, session: FakeVoiceSession, id: string, text: string): void => {
+        gated[leg === a ? 'desk' : 'laptop'].answer(id, text, 'final');
+        session.emit({ type: 'transcript', speaker: 'voice', delta: text });
+        t.call.playbackDrained(leg);
+      };
+      turn(a, sa, 'd1', 'one');
+      turn(b, sb, 'd2', 'two');
+      t.call.pickNext(a);
+      turn(a, sa, 'd3', 'three');
+      t.call.pickNext(b);
+      turn(b, sb, 'd4', 'four');
+      expect(sa.relayed.length + sb.relayed.length).toBe(GROUP_CALL_RELAY_BUDGET);
+      t.call.pickNext(a);
+      gated.desk.answer('x1', 'five', 'final', { offer: true });
+      sa.emit({ type: 'transcript', speaker: 'voice', delta: 'five' });
+      await flush();
+      t.call.playbackDrained(a);
+      expect(sb.cued).toEqual([]);
+      expect(dropped()).toContain('budget');
+    });
+
+    it('a leg that can\'t take the cue (no supportsCue, e.g. Azure) turns offers off for the call', async () => {
+      const { t, a, sb, approve, offeredAnswer, logged } = await offerCall({ offerHosts: ['laptop'] });
+      await approve();
+      await offeredAnswer();
+      t.call.playbackDrained(a);
+      expect(sb.cued).toEqual([]);
+      expect(t.call.offerLegs(() => 'chat')).toEqual([]);
+      expect(logged('an offer of the floor applied')).toEqual([]);
+    });
+
+    it('offerLegs lists this computer\'s live legs with the offer on, each through its own bridge', async () => {
+      const { t, offered } = await offerCall();
+      const legs = t.call.offerLegs(() => 'chat');
+      expect(legs).toHaveLength(2);
+      expect(legs[0].dispatcherId()).toBe('chat');
+      expect(legs[0].offerFloor()).toBe(true);
+      expect(offered).toEqual({ desk: 1, laptop: 0 });
+      await t.call.endAll();
+      expect(t.call.offerLegs(() => 'chat')).toEqual([]);
+    });
   });
 });

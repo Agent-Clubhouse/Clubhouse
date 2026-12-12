@@ -285,8 +285,13 @@ test('on by default, wire an orchestrator, restart, switch off and on, and wake 
   await expect.poll(() => w.evaluate(() => window.clubhouse.dispatcher.get().then((s) => s.workRunning))).toBe(false);
   await enabled.click();
   await expect(row(w)).toBeVisible();
-  await expectIdleController(w);
   expect(await dispatcherIds()).toEqual([dispatcherId]);
+  // Turning it on makes it available but starts no controller (#5687): that waits for a real demand.
+  expect(await w.evaluate(() => window.clubhouse.dispatcher.get().then((s) => s.workRunning))).toBe(false);
+  expect(await fakes!.report('claude', dispatcherId).catch((): undefined => undefined)).toBeUndefined();
+  // An explicit wake is one; the controller then starts and sits idle.
+  await w.evaluate(() => window.clubhouse.dispatcher.wake());
+  await expectIdleController(w);
 
   await closeSettings(w);
   await rowItem(w).click();

@@ -313,6 +313,10 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:voice_call_context": [
     "$.additionalProperties: unsupported keyword",
   ],
+  "global:voice_offer_floor": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
   "group-project:list_members": [
     "$.properties: empty object",
   ],

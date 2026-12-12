@@ -982,6 +982,92 @@ describe('annex-server', () => {
       expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
     });
 
+    describe('paced input (#3681)', () => {
+      const KIB = 1024;
+      /** A paste as senders send it: frames of at most 64 KiB, each one distinct. */
+      const pasteFrames = (bytes: number) => Array.from({ length: Math.ceil(bytes / (64 * KIB)) }, (_, n) => {
+        const mark = `<${n}>`;
+        return mark + 'p'.repeat(64 * KIB - mark.length);
+      });
+      async function pacedSocket() {
+        await startAndPair();
+        const ws = Object.assign(await connect(), { pause: vi.fn(), resume: vi.fn(), close: vi.fn() });
+        await spawn(ws, { sessionId: 's1', projectId: 'p' });
+        vi.mocked(ptyManagerModule.write).mockClear();
+        // Only timers: the harness's own waits and sockets keep running on real time.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        return ws;
+      }
+      const input = (ws: { emit: (e: string, d: string) => void }, data: string) => ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 's1', data } }));
+      const typed = () => vi.mocked(ptyManagerModule.write).mock.calls.map((c) => c[1]).join('');
+      afterEach(() => { vi.useRealTimers(); });
+
+      it('delivers a 4 MiB paste intact and in order, pausing and resuming the socket, with typing after it kept in order', async () => {
+        const ws = await pacedSocket();
+        const frames = pasteFrames(4 * 1024 * KIB);
+        for (const data of frames) input(ws, data);
+        input(ws, 'echo done\r');
+        expect(ws.pause).toHaveBeenCalledTimes(1);
+        expect(ws.close).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(ws.resume).toHaveBeenCalledTimes(1);
+        expect(typed()).toBe(frames.join('') + 'echo done\r');
+        expect(sent(ws)).toEqual([]);
+      });
+
+      it('does not write a queued frame once control is lost between queueing and writing, then or later', async () => {
+        const ws = await pacedSocket();
+        for (const data of pasteFrames(2 * 1024 * KIB)) input(ws, data);
+        const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
+        expect(before).toBe(16);
+        // The pairing ends while frames wait; the socket hasn't closed yet.
+        vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        try {
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+          expect(ptyManagerModule.writeBinary).not.toHaveBeenCalled();
+          expect(ws.close).toHaveBeenCalledTimes(1);
+          expect(ws.close).toHaveBeenCalledWith(4401, 'peer_not_paired');
+          // Still open as far as the server knows, it never writes them later either.
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+        } finally {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as any);
+        }
+      });
+
+      it('drops input queued for a terminal that restarted while it waited: none of it reaches the new session', async () => {
+        const ws = await pacedSocket();
+        vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('pty:1:100');
+        try {
+          for (const data of pasteFrames(2 * 1024 * KIB)) input(ws, data);
+          const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
+          expect(before).toBe(16);
+          // The agent restarts within the queue window: same id, a new process.
+          vi.mocked(ptyManagerModule.processIdentity).mockReturnValue('pty:2:200');
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+          expect(ws.close).not.toHaveBeenCalled();
+          // What is typed to the new session after the restart goes to it.
+          input(ws, 'ls\r');
+          expect(vi.mocked(ptyManagerModule.write).mock.calls.at(-1)).toEqual(['s1', 'ls\r']);
+          expect(ptyManagerModule.write).toHaveBeenCalledTimes(before + 1);
+        } finally {
+          vi.mocked(ptyManagerModule.processIdentity).mockReset();
+        }
+      });
+
+      it('clears its timer when the socket closes, so nothing is written after', async () => {
+        const ws = await pacedSocket();
+        for (const data of pasteFrames(2 * 1024 * KIB)) input(ws, data);
+        const before = vi.mocked(ptyManagerModule.write).mock.calls.length;
+        ws.readyState = 3;
+        ws.emit('close', 1006, Buffer.from(''));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(ptyManagerModule.write).toHaveBeenCalledTimes(before);
+      });
+    });
+
     it('closes a shell on pty:close and only for its owner', async () => {
       await startAndPair();
       const a = await connect();

@@ -39,13 +39,17 @@ vi.mock('child_process', () => ({
   }),
 }));
 
-vi.mock('../util/shell', () => ({
-  getShellEnvironment: vi.fn(() => ({
-    PATH: `/usr/local/bin${path.delimiter}/usr/bin`,
-    OPENAI_API_KEY: 'sk-test-key',
-  })),
-  invalidateShellEnvironmentCache: vi.fn(),
-}));
+vi.mock('../util/shell', () => {
+  const shell = {
+    getShellEnvironment: vi.fn(() => ({
+      PATH: `/usr/local/bin${path.delimiter}/usr/bin`,
+      OPENAI_API_KEY: 'sk-test-key',
+    })),
+    invalidateShellEnvironmentCache: vi.fn(),
+  };
+  // #5511: the async reads answer with whatever getShellEnvironment() is mocked to.
+  return { ...shell, loadShellEnvironment: vi.fn(async () => shell.getShellEnvironment()), refreshShellEnvironment: vi.fn(async () => shell.getShellEnvironment()) };
+});
 
 vi.mock('../services/log-service', () => ({
   appLog: vi.fn(),
@@ -54,7 +58,7 @@ vi.mock('../services/log-service', () => ({
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as childProcess from 'child_process';
-import { getShellEnvironment, invalidateShellEnvironmentCache } from '../util/shell';
+import { getShellEnvironment, invalidateShellEnvironmentCache, refreshShellEnvironment } from '../util/shell';
 import { appLog } from '../services/log-service';
 import { CodexCliProvider, parseCodexDebugModels } from './codex-cli-provider';
 import { getBridgeScriptPath } from '../services/clubhouse-mcp/injection';
@@ -243,9 +247,10 @@ describe('CodexCliProvider', () => {
       expect(result.available).toBe(true);
     });
 
-    it('invalidates shell env cache before checking', async () => {
+    it('re-reads the shell environment, without blocking main, before checking (#5511)', async () => {
       await provider.checkAvailability();
-      expect(invalidateShellEnvironmentCache).toHaveBeenCalled();
+      expect(refreshShellEnvironment).toHaveBeenCalled();
+      expect(invalidateShellEnvironmentCache).not.toHaveBeenCalled();
     });
 
     it('uses the prepared launch with shell disabled (#2239)', async () => {

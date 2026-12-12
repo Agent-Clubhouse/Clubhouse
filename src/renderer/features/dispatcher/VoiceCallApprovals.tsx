@@ -43,7 +43,7 @@ import { commandForRequest, diffsForRequest, planForRequest } from '../agents/ch
 import type { NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
 import { computerWaitingEntries, useWaitingQueue, type WaitingEntry } from '../../chrome/sidebar/useNeedsAttention';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { followerApprovalId, followerApprovalTime, useFollowerApprovals, type FollowerApproval } from './leadStore';
+import { followerApprovalId, followerApprovalTime, useFollowerApprovals, type FollowerApproval } from './remoteApprovalRows';
 import { RemoteApproval, approvalLine } from './RemoteApprovals';
 import { isDispatcherAgent, useDispatcherStore, visibleRequestAgentId } from './dispatcherStore';
 import { PendingApprovals } from './PendingApprovals';

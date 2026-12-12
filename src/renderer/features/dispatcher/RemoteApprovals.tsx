@@ -6,7 +6,7 @@ import type { MobileGrantAnswer } from '../../../shared/mobile-control';
 import { Button } from '../../components/Button';
 import { isRepeatClick, swallowHeldKey } from '../../utils/repeat-click';
 import { ipcErrorMessage } from '../../utils/ipc-error';
-import { followerApprovalId, followerApprovalTime, isFollowerApprovalPending, useFollowerApprovals, type FollowerApproval } from './leadStore';
+import { followerApprovalId, followerApprovalTime, isFollowerApprovalPending, useFollowerApprovals, type FollowerApproval } from './remoteApprovalRows';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { describeGrantRequests } from '../../stores/grantRequestStore';
 import { connectionApprovalView, reviewApprovalView, type ConnectionApprovalView } from '../../../shared/approval-routing';

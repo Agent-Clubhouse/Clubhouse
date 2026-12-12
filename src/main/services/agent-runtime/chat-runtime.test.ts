@@ -980,6 +980,86 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await cleanup(); }
   });
 
+  it('keeps a half-published turn end holding back delivery when the clear\'s close is refused and the old session returns', async () => {
+    const test = await setup();
+    const { driver, runtime, cleanup, own, assertLive, cancelled, restoreOnCleanup } = test;
+    let published!: () => void;
+    const publication = own(new Promise<void>((resolve) => { published = resolve; }));
+    restoreOnCleanup(runtime.onEvent((event) => { if (event.type === 'turn_ended' && event.turnId === 'synthetic-refused-turn') published(); }));
+    try {
+      const first = await withFederationInput({ ...remote, id: 'synthetic-first-cause' }, () => runtime.sendMessage('synthetic first input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-refused-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const old = driver.last;
+      const append = holdTurnAppend(test, 'turn_ended', 'synthetic-refused-turn');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-refused-turn', data: { stopReason: 'end_turn' } });
+      await requireEntry(append.entry, publication, 'Synthetic half-published turn end', assertLive, cancelled);
+      let entered!: () => void;
+      const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+      let arrivalSettled = false;
+      const sending = own(withFederationInput({ ...remote, id: 'synthetic-concurrent-cause' }, () => runtime.sendMessage('synthetic concurrent remote', {
+        source: 'mcp', beforeInput: () => { assertLive(); entered(); },
+      })));
+      void sending.then(() => { arrivalSettled = true; });
+      await requireEntry(entry, sending, 'Synthetic concurrent delivery', assertLive, cancelled);
+      const refusal = new Error('synthetic refused close');
+      const closeSpy = vi.spyOn(old, 'close').mockRejectedValueOnce(refusal);
+      restoreOnCleanup(() => closeSpy.mockRestore());
+      const clearing = own(runtime.clearContext());
+      const cleared = await valueOf(clearing).then(() => undefined, (error: unknown) => error);
+      await flush();
+      // The close was refused: the old session returned, and its turn end is still unsettled.
+      expect(cleared).toBe(refusal);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(driver.sessions).toHaveLength(1);
+      expect(arrivalSettled).toBe(false);
+      expect(old.sent).toHaveLength(1);
+      // A fresh delivery after the refusal must wait on the same unsettled boundary, not
+      // find the shared publication reference cleared while the original waiter stays blocked.
+      let enteredFresh!: () => void;
+      const freshEntry = own(new Promise<void>((resolve) => { enteredFresh = resolve; }));
+      let freshSettled = false;
+      const fresh = own(runtime.sendMessage('synthetic fresh delivery after refusal', {
+        source: 'user', beforeInput: () => { assertLive(); enteredFresh(); },
+      }));
+      void fresh.then(() => { freshSettled = true; });
+      await requireEntry(freshEntry, fresh, 'Synthetic fresh delivery after the refused close', assertLive, cancelled);
+      await flush();
+      expect(arrivalSettled).toBe(false);
+      expect(freshSettled).toBe(false);
+      expect(old.sent).toHaveLength(1);
+      expect(old.sent.map((item) => item.content)).toEqual([[{ type: 'text', text: 'synthetic first input' }]]);
+      append.release();
+      await valueOf(publication);
+      const later = await valueOf(sending);
+      const freshResult = await valueOf(fresh);
+      // Only now does the boundary settle and both arrivals take their normal disposition, in order, on the same session.
+      expect(later.delivery).toBe('prompt');
+      expect(freshResult.delivery).toBe('prompt');
+      expect(old.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic first input' }], [{ type: 'text', text: 'synthetic concurrent remote' }],
+        [{ type: 'text', text: 'synthetic fresh delivery after refusal' }],
+      ]);
+      expect(driver.sessions).toHaveLength(1);
+      // Only the first input belongs to the refused turn; neither later input was folded into it.
+      expect(runtime.getTurnInputs('synthetic-refused-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+      old.emit({ type: 'turn_started', turnId: 'synthetic-after-refusal-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-refused-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+      expect(runtime.getTurnInputs('synthetic-after-refusal-turn').map((input) => input.messageId)).not.toContain(first.messageId);
+      // The concurrent remote and fresh delivery were folded into this one start, so neither owns it.
+      expect(runtime.getTurnInputs('synthetic-after-refusal-turn')).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      old.emit({ type: 'turn_ended', turnId: 'synthetic-after-refusal-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      // The one remaining reservation is the folded-prompt debt: two accepted prompts, one provider start.
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      // Two prompts folded into one start leave one reservation recorded; nothing is held in the queue.
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { await cleanup(); }
+  });
+
   it.each([1, 2])('holds causal input behind %s separately queued native input turns', async (count) => {
     const { driver, runtime, cleanup } = await setup();
     try {
@@ -1534,6 +1614,49 @@ describe('generic coalesced submission ownership (#5187)', () => {
       ]);
       expect(runtime.hasPendingWork()).toBe(false);
       expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { await cleanup(); }
+  });
+
+  it('drains a held remote input at the end of the one turn that folded two accepted prompts while ownership stays unknown', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      await runtime.sendMessage('synthetic first folded prompt', { source: 'user' });
+      await runtime.sendMessage('synthetic second folded prompt', { source: 'user' });
+      expect(driver.last.sent).toHaveLength(2);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-folded-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-folded-turn')).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const held = await withFederationInput(remote, () => runtime.sendMessage('synthetic held remote', {
+        source: 'mcp', taskId: 'synthetic-folded-remote', submit: false, delivery: 'queued',
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic held remote' }],
+      }));
+      expect(held.delivery).toBe('queued');
+      expect(driver.last.sent).toHaveLength(2);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([held.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-folded-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      // One unresolved reservation remains, yet no extra provider event is needed to release the held input.
+      expect(driver.last.sent).toHaveLength(3);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-held-remote-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-held-remote-turn')).toEqual([]);
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-held-remote-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic first folded prompt' }], [{ type: 'text', text: 'synthetic second folded prompt' }],
+        [{ type: 'text', text: 'synthetic held remote' }],
+      ]);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended')
+        .map((event) => [event.type, event.turnId])).toEqual([
+          ['turn_started', 'synthetic-folded-turn'], ['turn_ended', 'synthetic-folded-turn'],
+          ['turn_started', 'synthetic-held-remote-turn'], ['turn_ended', 'synthetic-held-remote-turn'],
+        ]);
     } finally { await cleanup(); }
   });
 
@@ -4476,7 +4599,54 @@ describe('ChatAgentRuntime', () => {
     await runtime.stop();
   });
 
-  it('ends the runtime when the replacement session fails to start (#4414)', async () => {
+  it('restores the old conversation and its reader when close rejects during clear (#5580)', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime, onEnded } = makeRuntime(driver);
+    await runtime.start();
+    const old = driver.last, id = runtime.getSessionId();
+    vi.spyOn(old, 'close').mockImplementationOnce(async () => {
+      old.emit({ type: 'agent_message', data: { messageId: 'during-close', text: 'Still here' } });
+      await flush();
+      throw new Error('close rejected');
+    });
+    try {
+      await expect(runtime.clearContext()).rejects.toThrow('close rejected');
+      expect(runtime.isRunning()).toBe(true);
+      expect(runtime.isSwappingSession()).toBe(false);
+      expect(runtime.getSessionId()).toBe(id);
+      expect(runtime.getNativeSessionId()).toBe(old.nativeSessionId);
+      expect(onEnded).not.toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalledWith('core:chat', 'warn', 'Driver close failed during clear', {
+        meta: { driver: driver.id, result: 'close_failed' },
+      });
+      old.emit({ type: 'agent_message', data: { messageId: 'after-close', text: 'Ready' } });
+      await flush();
+      expect(transcript.flatMap((event) => event.type === 'agent_message' ? [event.data.messageId] : [])).toEqual(['during-close', 'after-close']);
+      await runtime.sendMessage('continue', { source: 'user' });
+      expect(old.sent).toHaveLength(1);
+      await runtime.clearContext();
+      expect(old.closed).toBe(true);
+      expect(driver.sessions).toHaveLength(2);
+    } finally { await runtime.stop(); }
+  });
+
+  it('lets a concurrent stop close the driver after a rejected clear close (#5580)', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime, onEnded } = makeRuntime(driver);
+    await runtime.start();
+    let reject!: (error: Error) => void;
+    const held = new Promise<void>((_, fail) => { reject = fail; });
+    const close = vi.spyOn(driver.last, 'close').mockReturnValueOnce(held);
+    const clearing = expect(runtime.clearContext()).rejects.toThrow('failed');
+    const stopping = runtime.stop({ throwOnFailure: true });
+    reject(new Error('failed'));
+    await Promise.all([clearing, stopping]);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(driver.last.closed).toBe(true);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('stopped', 0);
+  });
+
+  it('ends the runtime when the replacement session fails to start (#4414, #5580)', async () => {
     const driver = new FakeChatDriver();
     let starts = 0;
     const { runtime, onEnded } = makeRuntime(driver, {
@@ -4488,6 +4658,13 @@ describe('ChatAgentRuntime', () => {
     await runtime.start();
     await expect(runtime.clearContext()).rejects.toThrow('login expired');
 
+    expect(transcript).toContainEqual(expect.objectContaining({
+      type: 'notice', data: expect.objectContaining({ code: 'context_clear_failed', message: expect.stringContaining('may resume the previous conversation') }),
+    }));
+    expect(JSON.stringify(transcript)).not.toContain('Started a new session.');
+    expect(appLog).toHaveBeenCalledWith('core:chat', 'warn', 'Chat clear failed after closing the previous session', {
+      meta: { result: 'clear_failed' },
+    });
     expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
     expect(runtime.getState()).toBe('sleeping');
     expect(runtime.isRunning()).toBe(false);

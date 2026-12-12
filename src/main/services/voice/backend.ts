@@ -29,6 +29,13 @@ export type VoiceEvent =
    * which goes on.
    */
   | { type: 'speech_started'; utterance?: string }
+  /**
+   * The voice's audio for a response started: once per response, before or
+   * with its first words, and never for a response that only calls a tool.
+   * Optional: a backend that can't tell sends none, and the voice's first
+   * transcript words stand for it (#5720).
+   */
+  | { type: 'voice_started' }
   /** The voice hands the person's request to Clubhouse. Answer it with answer(id, …). */
   | { type: 'delegation'; id: string }
   /** The backend paused the session after a quiet spell, or resumed it. Billing follows. */
@@ -53,6 +60,15 @@ export const VOICE_ANSWER_MAX_CHARS = 2_000;
 
 export type VoiceAnswerKind = 'interim' | 'final';
 
+/**
+ * #5640 D2 hand-off (voice-group-v1 §21): this final answer is the one the
+ * Dispatcher offered the floor after (voice_offer_floor). Only a group leg's
+ * session reads it; every other session ignores it.
+ */
+export interface VoiceAnswerOptions {
+  offer?: true;
+}
+
 export interface VoiceBackendSession {
   readonly id: string;
   /** The media answer for the renderer: for WebRTC, its SDP answer. */
@@ -64,7 +80,7 @@ export interface VoiceBackendSession {
   onEvent(listener: (event: VoiceEvent) => void): () => void;
   onClosed(listener: (closed: VoiceBackendClosed) => void): () => void;
   /** Speak for a delegation. Throws when the session can't take it (not attached, or ended). */
-  answer(delegationId: string, text: string, kind: VoiceAnswerKind): void;
+  answer(delegationId: string, text: string, kind: VoiceAnswerKind, options?: VoiceAnswerOptions): void;
   /**
    * Speak with no delegation open, for news. Present only on a backend whose
    * info has supportsAnnounce; the bridge reads that flag, never this
@@ -98,6 +114,12 @@ export interface VoiceBackendSession {
    * has supportsRelay. False when it couldn't be sent.
    */
   relayContext?(text: string): boolean;
+  /**
+   * #5640 D2 hand-off: the fixed offer-the-floor cue, already fenced
+   * (groupCueInstruction), as session instructions. Present only on a backend
+   * whose info has supportsCue. False when it couldn't be sent.
+   */
+  cueContext?(text: string): boolean;
   /** End the session. A second call waits for the same end. */
   close(): Promise<VoiceBackendClosed>;
 }

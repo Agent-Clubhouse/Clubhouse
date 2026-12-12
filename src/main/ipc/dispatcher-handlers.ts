@@ -22,50 +22,13 @@ import { checkDispatcherBehavior, tryDispatcherPersonality } from '../services/d
 import type { DispatcherTeaching } from '../../shared/dispatcher-teaching';
 import { readDispatcherTeaching } from '../services/dispatcher/dispatcher-teaching';
 import { answerFollowerApproval } from '../services/dispatcher-lead-approvals';
-import { chooseLead, followLeadAgain, getLeadState, onLeadChanged, takeBackFromLead } from '../services/dispatcher-federation-lead';
-import { discardHeldLeadMessage, dismissLeadOutboxNotice, leadOutboxState, onLeadOutboxChanged, queueForLead, sendHeldLeadMessage } from '../services/dispatcher-lead-outbox';
-import { humanRoleWindow } from '../services/human-role-window';
-import { dismissLocalNews, localNewsLatest, localNewsState, onLocalNewsChanged } from '../services/dispatcher-follower-news';
-import { LEAD_OUTBOX_MAX, type DispatcherLeadState, type LeadNoticeShown } from '../../shared/dispatcher-lead';
 import type { AppUpdateMode } from '../../shared/app-update';
 import { readCallLogForPerson } from '../services/dispatcher/dispatcher-voice-call-log';
 import type { CallLogRead } from '../../shared/chat/events';
 
-/** A machine id, or null for "no lead". */
-const nullableMachineArg = (value: unknown, argName: string): string | null => {
-  if (value === null) return null;
-  if (typeof value !== 'string' || !value || value.length > 200) throw new Error(`${argName} must be a computer's id or null`);
-  return value;
-};
-const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
-const record = (value: unknown, keys: string[]): value is Record<string, unknown> =>
-  !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key));
-
-/** What a Dismiss button was showing (#5064), with nothing else in it. */
-const shownNoticeArg = (value: unknown, argName: string): LeadNoticeShown => {
-  const refuse = (): never => { throw new Error(`${argName} must be the notice that was shown`); };
-  if (!record(value, ['outbox', 'localNews'])) return refuse();
-  const { outbox, localNews } = value;
-  if (outbox === undefined && localNews === undefined) return refuse();
-  if (localNews !== undefined && !count(localNews)) return refuse();
-  if (outbox !== undefined && !(record(outbox, ['category', 'ids', 'expired'])
-    && (outbox.category === 'failed' || outbox.category === 'uncertain' || outbox.category === 'expired')
-    // One more than waits at most: a refusal's message is no longer among them.
-    && Array.isArray(outbox.ids) && outbox.ids.length <= LEAD_OUTBOX_MAX + 1
-    && outbox.ids.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 200)
-    && count(outbox.expired))) return refuse();
-  return value as LeadNoticeShown;
-};
 import { getDispatcherPresence, onDispatcherPresenceChanged } from '../services/dispatcher-presence';
 import type { DispatcherPresenceSnapshot } from '../../shared/dispatcher-presence';
 import { registerDispatcherInspectorHandlers } from './dispatcher-inspector-handlers';
-
-/** The lead as Settings and the follower pane show it, with what waits for it. */
-function leadView(): DispatcherLeadState {
-  const state = getLeadState();
-  const news = localNewsState();
-  return { ...state, outbox: leadOutboxState(state.lead?.machine ?? null), localNews: news.count > 0 ? { ...news, latest: localNewsLatest() } : news };
-}
 
 let registered = false;
 
@@ -164,48 +127,10 @@ export function registerDispatcherHandlers(): void {
   // What its chat shows before the first message: the intro and suggestions (#3048).
   ipcMain.handle(IPC.DISPATCHER.GET_TEACHING, withHostSender((): Promise<DispatcherTeaching> => readDispatcherTeaching(), IPC.DISPATCHER.GET_TEACHING));
 
-  // The network-wide lead (#3351). Only Settings sets it: no tool or grant reaches these.
-  ipcMain.handle(IPC.DISPATCHER.GET_LEAD, withHostSender((): DispatcherLeadState => leadView(), IPC.DISPATCHER.GET_LEAD));
-  ipcMain.handle(IPC.DISPATCHER.SET_LEAD, withHostValidatedArgs(
-    [nullableMachineArg],
-    async (_event, machine): Promise<DispatcherLeadState> => { await chooseLead(machine); return leadView(); }, IPC.DISPATCHER.SET_LEAD,
-  ));
   // The Dispatchers on this person's other computers (#3349): read-only, pushed on a real change.
   ipcMain.handle(IPC.DISPATCHER.GET_PRESENCE, withHostSender((): DispatcherPresenceSnapshot => getDispatcherPresence(), IPC.DISPATCHER.GET_PRESENCE));
   onDispatcherPresenceChanged(() => broadcastToAllWindows(IPC.DISPATCHER.PRESENCE_CHANGED, getDispatcherPresence()));
-  // Following (#3352, #3353): Take back and follow again are a person's, from the pane and Settings.
-  ipcMain.handle(IPC.DISPATCHER.TAKE_BACK, withHostSender(async (): Promise<DispatcherLeadState> => { await takeBackFromLead(); return leadView(); }, IPC.DISPATCHER.TAKE_BACK));
-  ipcMain.handle(IPC.DISPATCHER.FOLLOW_AGAIN, withHostSender(async (): Promise<DispatcherLeadState> => { await followLeadAgain(); return leadView(); }, IPC.DISPATCHER.FOLLOW_AGAIN));
-  ipcMain.handle(IPC.DISPATCHER.QUEUE_FOR_LEAD, withHostValidatedArgs(
-    [stringArg({ maxLength: 64_000 })],
-    async (_event, text): Promise<{ id: string }> => {
-      const lead = getLeadState().lead;
-      if (!lead || !getLeadState().following) throw new Error('This computer isn’t following another computer’s Dispatcher.');
-      return queueForLead(lead.machine, text);
-    }, IPC.DISPATCHER.QUEUE_FOR_LEAD,
-  ));
-  ipcMain.handle(IPC.DISPATCHER.DISMISS_LEAD_NOTICE, withHostValidatedArgs(
-    [shownNoticeArg],
-    async (_event, shown): Promise<DispatcherLeadState> => {
-      const outbox = shown.outbox ? await dismissLeadOutboxNotice(shown.outbox) : true;
-      const news = shown.localNews === undefined ? true : dismissLocalNews(shown.localNews);
-      // Nothing matched, so what the window showed is out of date: send it what's here.
-      if (!outbox || !news) broadcastToAllWindows(IPC.DISPATCHER.LEAD_CHANGED, leadView());
-      return leadView();
-    }, IPC.DISPATCHER.DISMISS_LEAD_NOTICE,
-  ));
-  // A held message (its computer was removed or paired again) is only a person's to send or discard, from this computer's own window.
-  ipcMain.handle(IPC.DISPATCHER.SEND_HELD_LEAD_MESSAGE, withHostValidatedArgs([stringArg({ maxLength: 200 })], async (event, id): Promise<DispatcherLeadState> => {
-    humanRoleWindow(event).current();
-    await sendHeldLeadMessage(id as string);
-    return leadView();
-  }, IPC.DISPATCHER.SEND_HELD_LEAD_MESSAGE));
-  ipcMain.handle(IPC.DISPATCHER.DISCARD_HELD_LEAD_MESSAGE, withHostValidatedArgs([stringArg({ maxLength: 200 })], async (event, id): Promise<DispatcherLeadState> => {
-    humanRoleWindow(event).current();
-    await discardHeldLeadMessage(id as string);
-    return leadView();
-  }, IPC.DISPATCHER.DISCARD_HELD_LEAD_MESSAGE));
-  // On the lead (#3354): only a person's click in its chat reaches this. No tool, controller or message does.
+  // Another computer's request (#3354): only a person's click in a window here reaches this. No tool, controller or message does.
   ipcMain.handle(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL, withHostValidatedArgs(
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 40 }), stringArg({ optional: true, maxLength: 64 }), stringArg({ optional: true, maxLength: 20 })],
     async (_event, machine, requestId, answer, reviewedDigest, updateMode): Promise<void> => {
@@ -213,11 +138,6 @@ export function registerDispatcherHandlers(): void {
       return answerFollowerApproval(machine, requestId, answer, reviewedDigest, updateMode as AppUpdateMode | undefined);
     }, IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL,
   ));
-  const broadcastLead = () => broadcastToAllWindows(IPC.DISPATCHER.LEAD_CHANGED, leadView());
-  onLeadChanged(broadcastLead);
-  onLeadOutboxChanged(broadcastLead);
-  onLocalNewsChanged(broadcastLead);
-
   let lastApplied = '';
   dispatcher.onDispatcherChanged((state) => {
     broadcastToAllWindows(IPC.DISPATCHER.CHANGED, state);

@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HandoffCoordinator } from './handoff-coordinator';
+import * as logging from './log-service';
 import { HandoffService } from './handoff-service';
 import { HandoffAuthorizationChanged } from './handoff-worker';
 import type { HandoffStorage } from './handoff-store';
@@ -414,6 +415,26 @@ describe('a handoff notice that was not sent is sent later (#4429)', () => {
       await vi.advanceTimersByTimeAsync(10 * 60_000);
       await stopHandoffs();
       expect(state.send).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('warns only once while a notice keeps failing across sweeps (#5573)', async () => {
+    state.running = false;
+    await handoffHost().coordinator.offer(offer(), localHandoffAgent('sender'));
+    const log = vi.spyOn(logging, 'appLog').mockImplementation(() => {});
+    state.running = true;
+    state.send.mockRejectedValueOnce(new Error('runtime closing')).mockRejectedValueOnce(new Error('runtime closing'));
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    try {
+      startHandoffs();
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(state.send.mock.calls.length).toBeGreaterThanOrEqual(2);
+      });
+      await stopHandoffs();
+      expect(log.mock.calls.filter(([area]) => area === 'core:handoff')).toEqual([
+        ['core:handoff', 'warn', 'Handoff notice failed and will be retried'],
+      ]);
     } finally { vi.useRealTimers(); }
   });
 

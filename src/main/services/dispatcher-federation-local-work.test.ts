@@ -98,26 +98,29 @@ describe('durable local delegation through real chat-runtime/ALS input', () => {
     expect(child.driver.last.sent).toHaveLength(1);
     await withFederationInput(remote(3, 'synthetic-uncertain-foreign'), () => controller.runtime.sendMessage('synthetic foreign work', { source: 'mcp' }));
     expect(federationAncestryKnown('controller')).toBe(false);
-    const ledger = createLocalWorkStore(); const before = ledger.get();
+    // A store instance caches its first read, and the runtime writes through its own retained store.
+    // Each read here opens a fresh instance on the saved file, so these oracles observe real writes.
+    await _settleLocalWorkForTesting();
+    const readLedger = () => createLocalWorkStore().get(); const before = readLedger();
     expect(before.records.some((record) => record.inputs.some((input) => input.id === 'synthetic-preserved-history'))).toBe(true);
     expect(before.currentInputs?.controller?.map((input) => input.id)).toEqual(['synthetic-uncertain-foreign']);
     const write = vi.fn(async (save: () => Promise<void>) => save()); fixture.saveHook = write;
     await controller.turn(); // UNKNOWN must not publish a known-empty durable checkpoint.
     expect(write).not.toHaveBeenCalled();
-    expect(ledger.get()).toEqual(before);
+    expect(readLedger()).toEqual(before);
     expect(() => withLocalCausalCall('controller', {}, () => localCallInputs())).toThrow('Causal input ancestry is unknown');
     await expect(withLocalCausalCall('controller', { task_id: 'synthetic-unknown' }, () => child.runtime.sendMessage('synthetic forbidden fresh root', { source: 'mcp' })))
       .rejects.toThrow('Causal input ancestry is unknown');
     expect(child.driver.last.sent).toHaveLength(1);
     expect(write).not.toHaveBeenCalled();
-    expect(ledger.get()).toEqual(before);
+    expect(readLedger()).toEqual(before);
     fixture.saveHook = undefined;
     await controller.runtime.clearContext();
     expect(requireKnownFederationTurnInputs('controller')).toEqual([]);
     await controller.runtime.sendMessage('synthetic known-empty reset input', { source: 'user' });
     await controller.turn();
-    expect(ledger.get().currentInputs?.controller).toBeUndefined();
-    expect(ledger.get().records.some((record) => record.inputs.some((input) => input.id === 'synthetic-preserved-history'))).toBe(true);
+    expect(readLedger().currentInputs?.controller).toBeUndefined();
+    expect(readLedger().records.some((record) => record.inputs.some((input) => input.id === 'synthetic-preserved-history'))).toBe(true);
     await withLocalCausalCall('controller', {}, () => child.runtime.sendMessage('synthetic post-reset ordinary work', { source: 'mcp' }));
     expect(child.driver.last.sent.map((item) => item.content)).toEqual([
       [{ type: 'text', text: 'synthetic known-empty ordinary work' }], [{ type: 'text', text: 'synthetic post-reset ordinary work' }],

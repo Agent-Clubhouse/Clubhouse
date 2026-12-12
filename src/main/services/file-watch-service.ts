@@ -137,6 +137,9 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
 
   const isMatch = compileWatchGlob(glob);
   const isNoise = compileWatchNoiseFilter(glob);
+  // A later event for the same path supersedes an unfinished rename check,
+  // even if the later event has already been flushed when the check settles.
+  const renameChecks = new Map<string, symbol>();
 
   try {
     const watcher = fs.watch(baseDir, { recursive: true }, async (eventType, filename) => {
@@ -153,18 +156,20 @@ export function startWatch(watchId: string, glob: string, sender: Electron.WebCo
       // Map fs.watch event types to our FileEvent types
       let type: 'created' | 'modified' | 'deleted';
       if (eventType === 'rename') {
+        const check = Symbol();
+        renameChecks.set(fullPath, check);
         try {
           await fs.promises.access(fullPath);
           type = 'created';
         } catch {
           type = 'deleted';
         }
-        // Guard: watch may have been stopped while we awaited
-        if (activeWatches.get(key) !== entry) return;
+        if (activeWatches.get(key) !== entry || renameChecks.get(fullPath) !== check) return;
       } else {
         type = 'modified';
       }
 
+      renameChecks.delete(fullPath);
       entry.pendingEvents.set(fullPath, type);
 
       // Flush immediately if cap reached (prevents unbounded growth)

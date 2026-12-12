@@ -19,7 +19,7 @@ import { RemoteVoiceCallPill } from './voice-remote/RemoteVoiceCallPill';
 
 function CallPill() {
   const pending = useWaitingQueue().queue.length;
-  return <VoiceCallPill pending={pending} onExpand={() => openDispatcher({ local: true })} />;
+  return <VoiceCallPill pending={pending} onExpand={() => openDispatcher()} />;
 }
 
 export function VoiceCallShell() {

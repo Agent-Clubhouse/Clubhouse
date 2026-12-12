@@ -191,16 +191,16 @@ const exportsRule: Rule.RuleModule = {
 const ALLOWED_EXPORTS: Record<string, string[]> = {
   // The gate: what voice approvals can do. Anything more is a new way to allow something.
   'src/main/services/voice-approval-gate.ts': [
-    'VOICE_APPROVAL_UTTERANCE_MAX', 'VoiceApprovalItem', 'VoiceApprovalBinding', 'VoiceApprovalEvidence', 'VoiceApprovalOutcome',
+    'VoiceApprovalItem', 'VoiceApprovalBinding', 'VoiceApprovalEvidence', 'VoiceApprovalOutcome',
     'VoiceApprovalKind', 'VoiceApprovalShape', 'voiceApprovalKind', 'voiceIneligibility', 'voiceApprovalFingerprint', 'voiceApprovalQuestion', 'VoiceApprovalCall', 'openVoiceApprovalCall',
-    'listVoiceApprovals', 'voiceCanApprove', 'onVoiceApprovalsChanged', 'voiceUtteranceForLog', 'approveByVoice', 'VoiceTapNotice', 'listVoiceTapNotices',
+    'listVoiceApprovals', 'voiceCanApprove', 'onVoiceApprovalsChanged', 'voiceApprovalCode', 'approveByVoice', 'VoiceTapNotice', 'listVoiceTapNotices',
     '_resetVoiceApprovalCallsForTesting',
   ],
   // The arbiter: no export answers anything; its class has no public approve.
   [VOICE_CONSENT_ARBITER]: [
     'LEAVE_LINE', 'ALLOWED_LINE', 'TAP_LINE', 'REMIND_LINE', 'OUTPUT_QUIET_MS', 'LISTEN_WINDOW_MS', 'INPUT_SETTLE_MS', 'CONFIRM_GRACE_MS',
-    'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'COMPANION_PHRASES', 'PURE_NO_MAX_WORDS', 'isPureNo',
-    'AFFIRMATIVE_PHRASES', 'FILLER_WORDS', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
+    'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'PURE_NO_MAX_WORDS', 'isPureNo',
+    'AFFIRMATIVE_PHRASES', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
   [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonAsk', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
   'src/main/services/person-asks.ts': ['CLAUDE_EDIT_TOOLS', 'PersonAsk', 'SPOKEN_DETAIL_MAX', 'agentLabel', 'agentRoots', 'listPersonAsks', 'onPersonAsksChanged', 'spokenDetail'],
@@ -219,10 +219,12 @@ const BROKER_MEMBERS = [
   // Needs-you item.
   // groupRelay (#5640 phase 3): the hosting computer hands this group leg the other Dispatcher's finished words as
   // fenced background. It answers nothing and can't approve anything.
+  // groupCue (#5640 D2 hand-off, voice-group-v1 §21): the hosting computer gives this group leg the fixed
+  // offer-the-floor cue as fenced session instructions. It answers nothing and can't approve anything.
   // groupHosts, groupPrepareAdd, groupAdd, groupSnapshot, groupControl (voice-group-v1 §6): the owner phone's own
   // group call (list hosts, ask to add one, add it, read it, and mute/address/end its legs). None answers an
   // approval, a permission or a Needs-you item.
-  'availability', 'dispose', 'groupAdd', 'groupControl', 'groupDelegation', 'groupHosts', 'groupPrepareAdd', 'groupRelay', 'groupSnapshot', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+  'availability', 'dispose', 'groupAdd', 'groupControl', 'groupCue', 'groupDelegation', 'groupHosts', 'groupPrepareAdd', 'groupRelay', 'groupSnapshot', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */

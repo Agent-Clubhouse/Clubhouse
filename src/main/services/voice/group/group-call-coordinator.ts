@@ -51,12 +51,21 @@ import { appLog } from '../../log-service';
 import type { VoiceBackendClosed, VoiceBackendSession } from '../backend';
 import { GroupFloor, type FloorEffects } from './group-floor';
 import { FloorGatedSession, type GroupLegEvent, type GroupLegSource } from './group-leg';
-import { GroupLegRefused, screensRemotely } from './group-remote-leg';
+import { GroupLegRefused, offersRemotely, screensRemotely } from './group-remote-leg';
+import { GROUP_OFFER_ISSUANCE_MS, GROUP_OFFER_OPEN_WAIT_MS, groupOfferCutsEqual, type GroupOfferLeg, type GroupOfferPin } from './group-offer';
 import { VOICE_BROKER_GROUP_DELEGATION_WAIT_MS } from '../../../../shared/voice-broker';
 import { GroupTranscript } from './group-transcript';
 import { groupEchoVerdict } from './group-echo';
+import { isHangUp } from '../voice-end-call';
 
 const NS = 'voice:group';
+
+/**
+ * #5654: after the person's own goodbye, the longest the call waits for the
+ * closing reply to play before every leg ends. Counted from their last words,
+ * so a reply that starts late still gets heard.
+ */
+export const GROUP_GOODBYE_CAP_MS = 6_000;
 
 /** What a refused or failed Add says; the code says why. */
 const ADD_REFUSED_TEXT = 'That Dispatcher could not join the call.';
@@ -76,6 +85,12 @@ export class GroupCallError extends Error {
 /** What runs a host's Dispatcher on a leg. It must not give the leg spoken approvals. */
 export interface GroupLegBridge {
   stop(): Promise<void>;
+  /**
+   * #5640 D2 hand-off: voice_offer_floor binds to the Dispatcher's one open
+   * chat turn, mapped to a live delegation of this leg (VoiceDispatcherBridge
+   * offerFloor). Absent: this leg never offers the floor.
+   */
+  offerFloor?(): boolean;
 }
 
 /**
@@ -163,6 +178,8 @@ export interface GroupCallDeps {
   refresh?: (hostId: string) => Promise<void>;
   /** Override the quiet end (VOICE_STANDBY_END_MINUTES) (tests). */
   quietEndMs?: number;
+  /** #5654: how long after the person's goodbye the call waits for a closing reply. Tests only; GROUP_GOODBYE_CAP_MS otherwise. */
+  goodbyeCapMs?: number;
   /**
    * This computer's Dispatcher is on and running. When it is not, a call
    * with this computer's leg in it ends (the leg has no Dispatcher behind it,
@@ -254,6 +271,40 @@ interface Leg {
   relayRaw?: string;
   /** Phase 3: relayRaw lost its start (the reply ran past RELAY_RAW_MAX). */
   relayRawCut?: boolean;
+  /**
+   * #5640 D2 hand-off (§21): a paired computer's leg session was started with
+   * `offerFloor: true`. This computer's own leg needs no start body: its
+   * source says whether its provider takes the cue.
+   */
+  offerOn?: boolean;
+  /** §21: voice characters received from this session so far, before any floor gating. */
+  voiceChars?: number;
+  /** §21: what became of this session's recent voice deltas, by start position: the reply it opened, or that it continued one or wasn't heard. */
+  deltaFates?: Map<number, number | 'continued' | 'unheard'>;
+  /** §21: replies opened so far; the open reply's number. */
+  replyNo?: number;
+  /** §21: this session's latest ruling-6 approval: the only thing an offer can use. */
+  issuance?: { delegationId: string; epoch: number; personSeq: number; at: number; used: boolean };
+}
+
+/** §21: an offer of the floor recorded at the primary, not yet applied. */
+interface LegOffer {
+  legId: string;
+  epoch: number;
+  delegationId: string;
+  voiceAt: number;
+  /** The approval's personSeq. */
+  personSeq: number;
+  /** The reply it is pinned to (its number), or null until that reply opens. */
+  replyNo: number | null;
+  timer?: unknown;
+}
+
+/** §21: an applied offer's exchange, which an Interrupt or a failed cue may withdraw. */
+interface AppliedOffer {
+  target: string;
+  epoch: number;
+  token: string;
 }
 
 /** Per leg: its id and media answer, or failed when that leg could not connect. */
@@ -263,6 +314,9 @@ let idCounter = 0;
 const defaultRelayToken = (): string => `r${randomBytes(18).toString('base64url')}`;
 const RELAY_TOKEN = /^[A-Za-z0-9._:-]{1,128}$/;
 const defaultId = (): string => `g${Date.now().toString(36)}${(++idCounter).toString(36)}`;
+
+/** §21: how many recent voice deltas' fates a leg keeps, to pin an offer that names one of them. */
+const DELTA_FATES_KEPT = 64;
 
 /** Most of the person's current words, and of a reply, kept for choosing who answers. */
 const PERSON_TEXT_MAX = 2_000;
@@ -314,6 +368,8 @@ interface DelegationHold {
   remote?: boolean;
   /** How many yeses had been given when it arrived (`yeses`): it came after the current one when this is at least its `n`. */
   yesesAtArrival?: number;
+  /** The delegation being judged: its yes is the approval an offer of the floor may use (§21). */
+  delegationId?: string;
 }
 
 /** Lower-case words, letters and digits only. */
@@ -414,6 +470,22 @@ export class GroupCallCoordinator {
   private personSeq = 0;
   /** Phase 3: per leg, the personSeq when another participant's reply was last relayed to it. */
   private readonly relayedAt = new Map<string, number>();
+  /**
+   * #5640 D2 hand-off (§21): the person confirmed a call on which a
+   * Dispatcher may offer the floor: relay on, two participants, both able to
+   * take the cue. Offers apply only while offersOn() holds too.
+   */
+  private offerCall = false;
+  /** §21: offers recorded and not yet applied, one per offering leg. */
+  private readonly offers = new Map<string, LegOffer>();
+  /** §21: the last applied offer's exchange, while it may be withdrawn. */
+  private appliedOffer: AppliedOffer | null = null;
+  /**
+   * §21: goes up whenever an exchange opens (the person starting to speak, a
+   * pick, Keep asking, back to auto, a relay or an offer handing the floor
+   * over). With personSeq, the exchange's token.
+   */
+  private exchangeSeq = 0;
   private callId: string | null = null;
   private state: 'idle' | 'active' | 'ended' = 'idle';
   private endReason: GroupCallEndReason | undefined;
@@ -431,6 +503,15 @@ export class GroupCallCoordinator {
   private echoUtterance: { utterance?: string } | null = null;
   private settlingSpeech = false;
   private quietTimer: unknown;
+  /**
+   * #5654: the person's current words are a clear goodbye (isHangUp, the 1:1
+   * rule): the call ends once a reply has played, or at GROUP_GOODBYE_CAP_MS.
+   * Only the person's own words (the scribe's, past the echo check) arm it;
+   * a Dispatcher's words or a relayed reply never do. Their next words that
+   * aren't a goodbye, or Interrupt, clear it; a speech start with no words
+   * keeps it.
+   */
+  private goodbyeTimer: unknown;
   /** When the person was last heard (scribe), for settling who may delegate. */
   private personAt = 0;
   private answerWaitTimer: unknown;
@@ -588,11 +669,14 @@ export class GroupCallCoordinator {
         throw new GroupCallError('consent_changed', 'A Dispatcher\'s voice settings changed. Confirm again.');
       }
       const allowed = this.relayAllowed(relay, relayToken);
+      // §21: offers only on a call the person confirmed with the relay, of two Dispatchers that can both take the cue.
+      const offerFloor = allowed !== null && consent.participants.length === 2
+        && consent.participants.every((p) => sources.find((s) => s.candidate.hostId === p.hostId)?.supportsOfferFloor === true);
       const started = meta.upgradeOf !== undefined
-        ? await this.upgrade(meta.upgradeOf, consent, source, media)
-        : await this.addToGroup(consent, source, media);
+        ? await this.upgrade(meta.upgradeOf, consent, source, media, offerFloor)
+        : await this.addToGroup(consent, source, media, offerFloor);
       // The new confirmation decides for the call from here: a relay only with the exact echo of its token.
-      if (this.state === 'active') { this.relayHosts = allowed; this.emit(); }
+      if (this.state === 'active') { this.relayHosts = allowed; this.offerCall = offerFloor; this.emit(); }
       return started;
     } finally {
       this.adding = false;
@@ -600,7 +684,7 @@ export class GroupCallCoordinator {
   }
 
   /** A live 1:1 call becomes a group call: the new leg first, then the 1:1 session, adopted. */
-  private async upgrade(sessionId: string, consent: GroupCallConsentRequest, source: GroupLegSource, offer: VoiceMediaOffer): Promise<GroupCallStarted> {
+  private async upgrade(sessionId: string, consent: GroupCallConsentRequest, source: GroupLegSource, offer: VoiceMediaOffer, offerFloor = false): Promise<GroupCallStarted> {
     if (this.state === 'active') throw new GroupCallError('busy', 'A group call is already on.');
     const upgradable = this.deps.upgradable?.() ?? null;
     const local = this.deps.sources().find((s) => s.candidate.hostId === GROUP_LOCAL_HOST_ID);
@@ -619,7 +703,7 @@ export class GroupCallCoordinator {
     // The new leg, before anything of the 1:1 call is touched.
     let fresh: VoiceBackendSession;
     try {
-      fresh = await source.open(offer, { callId: sessionId, ...(catchUp ? { catchUp } : {}) });
+      fresh = await source.open(offer, { callId: sessionId, ...(catchUp ? { catchUp } : {}), ...(offerFloor && { offerFloor: true }) });
       await fresh.attach();
       if (fresh.isClosed) throw new GroupCallError('failed', 'That Dispatcher could not join.');
     } catch (err) {
@@ -662,6 +746,7 @@ export class GroupCallCoordinator {
     this.echoUtterance = null;
     this.keptPaused = null;
     this.relayHosts = null;
+    this.offerCall = false;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -674,6 +759,7 @@ export class GroupCallCoordinator {
     };
     const added: Leg = {
       id: `${sessionId}-2`, order: 1, primary: false, wasLive: false, candidate: { ...source.candidate }, source, phase: 'connecting', unsubscribe: [], epoch: 1, reply: '', replyOpen: false,
+      offerOn: offerFloor && source.remote === true && source.supportsOfferFloor === true,
     };
     this.legs = [primary, added];
     this.transcript.seed(adopted.turns, primary.id, local.candidate.label);
@@ -703,7 +789,7 @@ export class GroupCallCoordinator {
   }
 
   /** One more leg on a group call with room. A leg that fails leaves no trace in the call. */
-  private async addToGroup(consent: GroupCallConsentRequest, source: GroupLegSource, offer: VoiceMediaOffer): Promise<GroupCallStarted> {
+  private async addToGroup(consent: GroupCallConsentRequest, source: GroupLegSource, offer: VoiceMediaOffer, offerFloor = false): Promise<GroupCallStarted> {
     if (this.state !== 'active' || this.callId === null) throw new GroupCallError('not_active', 'That call has ended.');
     const staying = this.legs.filter((l) => !gone(l.phase));
     const confirmedStaying = consent.participants.filter((p) => p.hostId !== source.candidate.hostId);
@@ -718,7 +804,7 @@ export class GroupCallCoordinator {
     };
     this.legs.push(leg);
     const catchUp = this.catchUpOf(this.transcript.view().map((e) => ({ speaker: e.speaker, text: e.text })));
-    const answer = await this.track(this.openLeg(leg, offer, catchUp));
+    const answer = await this.track(this.openLeg(leg, offer, catchUp, offerFloor));
     if (answer === null) {
       // Never live: it goes from the call without a notice, and the person is told why.
       if (!leg.wasLive) this.legs = this.legs.filter((l) => l !== leg);
@@ -791,6 +877,36 @@ export class GroupCallCoordinator {
     return staying.length === hosts.size && staying.every((h) => hosts.has(h));
   }
 
+  /**
+   * #5640 D2 hand-off (§21): offers can apply now. The person confirmed them
+   * with the relay, the relay is on with the same hosts, and the call has
+   * exactly two participants whose sessions both have the offer on.
+   */
+  private offersOn(): boolean {
+    if (!this.offerCall || !this.relayOn()) return false;
+    const staying = this.legs.filter((l) => !gone(l.phase));
+    return staying.length === 2 && staying.every((l) => this.legOfferOn(l));
+  }
+
+  /** A paired computer's leg: its session's start body said so. This computer's own: its provider takes the cue. */
+  private legOfferOn(leg: Leg): boolean {
+    return leg.source.remote === true ? leg.offerOn === true : leg.source.supportsOfferFloor === true;
+  }
+
+  /**
+   * §21, for voice_offer_floor on this computer: this computer's own live leg
+   * with the offer on, through the bridge that runs it. Empty otherwise.
+   */
+  offerLegs(dispatcherId: () => string | null): GroupOfferLeg[] {
+    if (this.state !== 'active' || !this.offersOn()) return [];
+    return this.legs
+      .filter((l) => l.phase === 'live' && l.source.remote !== true && this.legOfferOn(l) && typeof l.bridge?.offerFloor === 'function')
+      .map((l) => {
+        const bridge = l.bridge as GroupLegBridge & { offerFloor(): boolean };
+        return { dispatcherId, offerFloor: () => bridge.offerFloor() };
+      });
+  }
+
   /** The person backed out of the confirmation. */
   cancelPrepared(): void { this.pending = null; this.pendingAdd = null; this.pendingRelay = null; }
 
@@ -857,6 +973,8 @@ export class GroupCallCoordinator {
       return { source, offer };
     });
     const allowed = this.relayAllowed(relay, options.relayToken);
+    // §21: offers only with the relay the person confirmed, between two Dispatchers that can both take the cue.
+    const offerFloor = allowed !== null && picked.length === 2 && picked.every(({ source }) => source.supportsOfferFloor === true);
     const release = this.deps.reserve ? this.deps.reserve() : (): void => undefined;
     if (!release) throw new GroupCallError('busy', 'Voice is already on.');
 
@@ -871,6 +989,7 @@ export class GroupCallCoordinator {
     this.echoUtterance = null;
     this.keptPaused = null;
     this.relayHosts = allowed;
+    this.offerCall = offerFloor;
     this.endYes();
     this.transcript = this.newTranscript();
     this.notices = [];
@@ -939,18 +1058,48 @@ export class GroupCallCoordinator {
     if (this.state !== 'active') return;
     this.transcript.closeVoice(legId);
     const drainedLeg = this.legs.find((l) => l.id === legId);
+    // #5654: a reply heard since the person's goodbye has played: that was the closing reply, so the call ends.
+    // First, before any relay: nothing is relayed after a goodbye.
+    if (drainedLeg?.replyOpen && this.goodbyeTimer !== undefined) {
+      this.log(NS, 'info', 'group call: ended by the person\'s goodbye', { meta: { after: 'reply' } });
+      void this.endAll('stopped');
+      return;
+    }
+    // §21: the offer pinned to the reply that drained, taken before anything else changes. Everything below is one step.
+    const offer = drainedLeg ? this.takePinnedOffer(drainedLeg) : null;
+    // §21: whom the person picked or named, read before the drain and the relay move the floor (relayTo clears a pick).
+    const personChoice = offer && (this.floor.isPicked || this.floor.isNamed) ? this.floor.addressed : null;
+    // An applied offer's target has had its turn: its exchange is no longer the offer's to withdraw.
+    if (this.appliedOffer?.target === legId) this.appliedOffer = null;
+    let relayedTo: string | null = null;
     if (drainedLeg) {
       drainedLeg.replyOpen = false;
-      this.relayTurn(drainedLeg);
+      relayedTo = this.relayTurn(drainedLeg);
     }
     this.apply(this.floor.drained(legId));
+    // Phase 3: the one told that reply may answer it, as a floor turn of its own (the budget bounds these).
+    if (relayedTo !== null) {
+      this.exchangeSeq += 1;
+      this.apply(this.floor.relayTo(relayedTo));
+      // If it says nothing, replies waiting in line go after the usual wait.
+      this.armAnswerWait();
+    }
+    // §21: then the offer, sharing the relay's budget unit and exchange when the relay went to its target.
+    if (offer && drainedLeg) this.applyOffer(drainedLeg, offer, relayedTo, personChoice);
     this.emit();
   }
 
-  /** The person interrupts whoever is speaking. Replies in line stay there. */
+  /** The person interrupts whoever is speaking. Replies in line stay there. A goodbye waiting to end the call no longer does (#5654). */
   interrupt(): void {
     if (this.state !== 'active') return;
+    // The person took the floor back: the call goes on.
+    this.clearGoodbye();
+    // §21: an offer not applied yet is dropped.
+    this.dropOffers('interrupt');
     this.apply(this.floor.interrupt());
+    // §21: an applied one's exchange is withdrawn, only while it is still current and its target still next because of it.
+    const applied = this.appliedOffer;
+    if (applied) this.withdrawApplied(applied);
     this.emit();
   }
 
@@ -965,6 +1114,8 @@ export class GroupCallCoordinator {
     const leg = this.requireLeg(legId);
     if (leg.phase !== 'live') return;
     this.keptPaused = null;
+    // A pick and Keep asking open an exchange (§21's token).
+    this.exchangeSeq += 1;
     this.apply(this.floor.pick(legId, scope === 'sticky'));
     this.emit();
   }
@@ -973,6 +1124,7 @@ export class GroupCallCoordinator {
   autoNext(): void {
     if (this.state !== 'active') return;
     this.keptPaused = null;
+    this.exchangeSeq += 1;
     this.apply(this.floor.auto());
     this.emit();
   }
@@ -1017,13 +1169,17 @@ export class GroupCallCoordinator {
     if (this.capTimer !== undefined) (this.deps.clearTimer ?? clearTimeout)(this.capTimer as ReturnType<typeof setTimeout>);
     this.clearKeepalive();
     this.clearQuiet();
+    this.clearGoodbye();
     this.clearAnswerWait();
     this.clearHandOff();
     this.pendingSpeech = null;
     this.echoUtterance = null;
     this.keptPaused = null;
     this.relayHosts = null;
+    this.offerCall = false;
     // N3: nothing of this call's decisions outlives it.
+    this.dropOffers('ended');
+    this.appliedOffer = null;
     this.endYes();
     for (const leg of this.legs) { this.clearGrace(leg); this.stopMeter(leg); leg.relayRaw = ''; }
     // Transient by default: the call's words go with the call, at once, not after teardown.
@@ -1108,6 +1264,7 @@ export class GroupCallCoordinator {
       ...(this.state === 'active' && this.relayOn() && { relay: true as const }),
       ...(this.state === 'active' && (this.floor.pinned ?? this.keptPaused) !== null && { pinnedId: (this.floor.pinned ?? this.keptPaused) as string }),
       audibleId: this.state === 'active' ? this.floor.audible : null,
+      ...(this.state === 'active' && this.floor.plannedNext !== null && { nextId: this.floor.plannedNext as string }),
       transcript: this.transcript.view(),
       notices: this.notices.map((n) => ({ ...n })),
       remainingS: this.state !== 'active' ? 0 : this.capS === null ? GROUP_CALL_NO_CAP_S : Math.max(0, Math.ceil(this.capS - elapsed)),
@@ -1184,6 +1341,8 @@ export class GroupCallCoordinator {
     const sayYes = (): void => {
       if (this.sameRequestAsOther(legId, said)) { decline('decided_for_other'); return; }
       this.toldYes = { legId, n: ++this.yeses, since: '', screened: new Set() };
+      // §21: this approval is the one thing an offer of the floor from this leg may use.
+      this.issue(legId, epoch, hold.delegationId);
       decide(true);
     };
     if (!usable) { decline('not_live'); return; }
@@ -1235,17 +1394,17 @@ export class GroupCallCoordinator {
    * receiving host redacts and fences it again. At most GROUP_CALL_RELAY_BUDGET replies,
    * both directions together, between the person's words: the count is taken
    * before the send, so concurrent replies can't both get the last one.
-   * Never logged with its words.
+   * Never logged with its words. Returns the leg it was sent to, or null.
    */
-  private relayTurn(leg: Leg): void {
+  private relayTurn(leg: Leg): string | null {
     const raw = leg.relayRaw ?? '';
     const rawCut = leg.relayRawCut === true;
     // Its unredacted words are not held past this point, relayed or not.
     leg.relayRaw = '';
     leg.relayRawCut = false;
-    if (leg.replyRelayed !== false) return;
+    if (leg.replyRelayed !== false) return null;
     leg.replyRelayed = true;
-    if (!this.relayOn() || this.relayed >= GROUP_CALL_RELAY_BUDGET) return;
+    if (!this.relayOn() || this.relayed >= GROUP_CALL_RELAY_BUDGET) return null;
     const callId = this.callId;
     const target = this.legs.find((l) => l !== leg && l.phase === 'live' && !this.floor.isMuted(l.id));
     const gated = target?.gated;
@@ -1256,7 +1415,7 @@ export class GroupCallCoordinator {
     // Starting mid-text, the first (partial) word goes: it reads as noise. Already redacted, so this is for sense, not safety.
     const tail = redacted.slice(start);
     const text = (start > 0 ? tail.replace(/^\S*\s*/, '') : tail).trim();
-    if (!target || !gated || callId === null || text === '') return;
+    if (!target || !gated || callId === null || text === '') return null;
     this.relayed += 1;
     this.relayedAt.set(target.id, this.personSeq);
     const from = leg.candidate.label.slice(0, GROUP_CALL_RELAY_FROM_MAX_CHARS);
@@ -1267,6 +1426,7 @@ export class GroupCallCoordinator {
         this.log(NS, 'warn', 'group call: relaying a reply failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
       },
     );
+    return target.id;
   }
 
   /** Phase 3: a heard reply's words, kept for its relay, bounded to the last RELAY_RAW_MAX. */
@@ -1282,6 +1442,7 @@ export class GroupCallCoordinator {
     this.toldYes = null;
     this.relayed = 0;
     this.personSeq = 0;
+    this.exchangeSeq = 0;
     this.relayedAt.clear();
   }
 
@@ -1352,9 +1513,11 @@ export class GroupCallCoordinator {
   }
 
   /** Make, attach and bridge a leg's session. The media answer, or null when it failed. */
-  private async openLeg(leg: Leg, offer: VoiceMediaOffer, catchUp?: string): Promise<string | null> {
+  private async openLeg(leg: Leg, offer: VoiceMediaOffer, catchUp?: string, offerFloor = this.offerCall): Promise<string | null> {
     const callId = this.callId;
     const epoch = ++leg.epoch;
+    // §21: a paired computer's leg has the offer on only when its start body says so; this session's, from now.
+    leg.offerOn = offerFloor && leg.source.remote === true && leg.source.supportsOfferFloor === true;
     this.clearGrace(leg);
     leg.phase = 'connecting';
     leg.failCode = undefined;
@@ -1367,7 +1530,7 @@ export class GroupCallCoordinator {
       // A fast rejoin: the replaced session's bridge finishes stopping first.
       if (leg.stopping) await leg.stopping;
       if (stale() || callId === null) return null;
-      inner = await leg.source.open(offer, { callId, ...(catchUp ? { catchUp } : {}) });
+      inner = await leg.source.open(offer, { callId, ...(catchUp ? { catchUp } : {}), ...(leg.offerOn && { offerFloor: true }) });
       if (stale()) {
         await inner.close();
         return null;
@@ -1392,6 +1555,10 @@ export class GroupCallCoordinator {
   private async wire(leg: Leg, inner: VoiceBackendSession, epoch: number, callId: string, attach: boolean): Promise<boolean> {
     const paused = (): boolean => leg.phase === 'paused';
     const stale = (): boolean => this.callId !== callId || this.state !== 'active' || leg.epoch !== epoch || leg.phase !== 'connecting';
+    // §21: a new session counts its voice characters from 0, and no earlier approval carries over to it.
+    leg.voiceChars = 0;
+    leg.deltaFates = new Map();
+    leg.issuance = undefined;
     const gated = new FloorGatedSession(leg.id, inner, {
       request: (id, wait) => {
         const answer = this.floor.request(id, wait);
@@ -1403,16 +1570,20 @@ export class GroupCallCoordinator {
       // Only the leg chosen to answer hands the person's request to its Dispatcher. Enforced for this
       // computer's own leg; a paired computer's leg is bridged there and asks for this computer's verdict (screenWith below).
       ...(leg.source.remote ? {} : {
-        screen: (id: string, said: string, decide: (proceed: boolean) => void) => this.screenDelegation(id, epoch, said, decide),
+        screen: (id: string, said: string, decide: (proceed: boolean) => void, delegationId: string) => this.screenDelegation(id, epoch, said, decide, this.now(), { standing: null, delegationId }),
       }),
-    }, leg.source.supportsAnnounce);
+      // §21: this computer's own leg's offers of the floor, from its gated session.
+      offer: (_id: string, pin: GroupOfferPin) => { if (leg.epoch === epoch) this.offerArrived(leg, epoch, pin); },
+    }, leg.source.supportsAnnounce, () => this.now());
     leg.gated = gated;
     // A paired computer's leg: its delegations wait there for this verdict (1d), within that computer's own wait.
     if (screensRemotely(inner)) {
       inner.screenWith((id, said) => new Promise<boolean>((resolve) => {
-        this.screenDelegation(leg.id, epoch, said, resolve, this.now(), { standing: null, maxMs: REMOTE_DELEGATION_HOLD_MAX_MS, remote: true });
+        this.screenDelegation(leg.id, epoch, said, resolve, this.now(), { standing: null, maxMs: REMOTE_DELEGATION_HOLD_MAX_MS, remote: true, delegationId: id });
       }));
     }
+    // §21: a paired computer's leg's offers come from its host, each right after the voice delta it names.
+    if (offersRemotely(inner)) leg.unsubscribe.push(inner.onOffer((pin) => { if (leg.epoch === epoch) this.offerArrived(leg, epoch, pin); }));
     leg.unsubscribe.push(
       gated.onEvent((event) => { if (leg.epoch === epoch) this.onLegEvent(leg, event as GroupLegEvent); }),
       gated.onClosed((closed) => { if (leg.epoch === epoch) void this.onLegClosed(leg, closed); }),
@@ -1449,7 +1620,9 @@ export class GroupCallCoordinator {
   }
 
   private onLegEvent(leg: Leg, event: GroupLegEvent): void {
-    if (this.state !== 'active' || leg.phase !== 'live') return;
+    // §21: every voice character of this session counts as it comes, before any floor gating.
+    const voiceAt = event.type === 'transcript' && event.speaker === 'voice' && event.delta.length > 0 ? this.countVoice(leg, event.delta.length) : null;
+    if (this.state !== 'active' || leg.phase !== 'live') { this.deltaFate(leg, voiceAt, 'unheard'); return; }
     if (event.type === 'mode') leg.meter?.setMode(event.mode);
     // Every live leg hears the person; their words are kept from one of them only (the scribe).
     const scribe = this.scribe() === leg;
@@ -1485,6 +1658,8 @@ export class GroupCallCoordinator {
         } else {
           const holder = this.floor.audible === leg.id;
           if (!this.floor.heard(leg.id)) {
+            // §21: that character was not heard: no offer can be pinned to it.
+            this.deltaFate(leg, voiceAt, 'unheard');
             // A turn that ran past the exchange's time is cut: the floor frees and the next in line goes.
             if (holder) { this.cut(leg); return; }
             // Talking without the floor: it is not played, not kept, and stopped where the backend can.
@@ -1492,13 +1667,23 @@ export class GroupCallCoordinator {
             return;
           }
           // A reply that opens with no relay on is kept, if the relay turns on mid-way, only from then: a cut start.
+          const opened = !leg.replyOpen;
           if (!leg.replyOpen) { leg.reply = ''; leg.replyOpen = true; leg.replyRelayed = false; leg.relayRaw = ''; leg.relayRawCut = this.relayHosts === null; }
+          if (opened) leg.replyNo = (leg.replyNo ?? 0) + 1;
+          this.deltaFate(leg, voiceAt, opened ? leg.replyNo as number : 'continued');
           leg.reply = (leg.reply + event.delta).slice(-PERSON_TEXT_MAX);
           if (this.relayHosts !== null) this.keepForRelay(leg, event.delta);
           else { leg.relayRaw = ''; leg.relayRawCut = true; }
           this.transcript.voiceWords(leg.id, leg.candidate.label, event.delta);
           this.armWatchdog(leg.id);
         }
+        break;
+      case 'voice_started':
+        // #5720: the voice's audio started, ahead of its first words. The floor is taken now, by heard()'s own
+        // rules (who is next, the floor free, room in the exchange), so the snapshot names who is heard before
+        // the audio plays. Anything else waits for the words: the transcript path then cuts or stops it, and
+        // its heard() is a no-op for a holder whose floor was taken here.
+        if (this.floor.audible !== null || !this.floor.heard(leg.id)) return;
         break;
       default:
         // Delegations, usage, mode and errors are the leg's own bridge's business.
@@ -1509,6 +1694,9 @@ export class GroupCallCoordinator {
 
   /** The person took the floor (the scribe's speech start): whoever is heard stops, and a new exchange opens. */
   private personStarted(leg: Leg, utterance: string | undefined): void {
+    // §21: a new exchange opens; a reply the person spoke over drops the offer pinned to it.
+    this.exchangeSeq += 1;
+    for (const l of this.legs) if (l.replyOpen) this.dropPinnedOffer(l, 'spoken_over');
     this.apply(this.floor.personSpoke());
     for (const l of this.legs) {
       // Phase 3: a reply the person spoke over is not relayed (they took the floor; the other hears them instead).
@@ -1529,9 +1717,13 @@ export class GroupCallCoordinator {
       // Phase 3: the person spoke: the relay budget starts again, and what they say now outranks anything relayed before it.
       this.relayed = 0;
       this.personSeq += 1;
+      // §21: the person's words since an approval drop every offer that rests on it.
+      this.dropOffers('person_spoke');
     }
     this.personText = (this.personText + delta).slice(-PERSON_TEXT_MAX);
     this.personAt = this.now();
+    if (isHangUp(this.personText)) this.armGoodbye();
+    else if (this.personText.trim() !== '') this.clearGoodbye();
     // What the person says after a yes: words wholly within it can be a new request.
     if (this.toldYes) this.toldYes.since = (this.toldYes.since + delta).slice(-PERSON_TEXT_MAX);
     this.armAnswerWait();
@@ -1595,6 +1787,7 @@ export class GroupCallCoordinator {
 
   /** The floor holder's turn ran past the exchange's time and was cut: stop it, and the next in line goes now. */
   private cut(leg: Leg): void {
+    this.dropPinnedOffer(leg, 'cut');
     leg.gated?.cancelSpeech?.();
     this.transcript.closeVoice(leg.id);
     this.apply(this.floor.passOn());
@@ -1628,9 +1821,17 @@ export class GroupCallCoordinator {
     leg.grace = undefined;
   }
 
-  private notice(kind: GroupCallNotice['kind'], leg: Leg): void {
+  private notice(kind: 'joined' | 'left', leg: Leg): void {
     if (this.state !== 'active') return;
     this.notices.push({ id: `n${++this.noticeCount}`, kind, participantId: leg.id, label: leg.candidate.label, at: this.now() });
+    if (this.notices.length > GROUP_CALL_NOTICES_MAX) this.notices.splice(0, this.notices.length - GROUP_CALL_NOTICES_MAX);
+  }
+
+  /** #5640: the floor passed from one participant to another through a planned hand-off. */
+  private handOffNotice(from: string, to: string): void {
+    const leg = this.legs.find((l) => l.id === to);
+    if (this.state !== 'active' || !leg) return;
+    this.notices.push({ id: `n${++this.noticeCount}`, kind: 'handoff', participantId: to, label: leg.candidate.label, at: this.now(), from, to });
     if (this.notices.length > GROUP_CALL_NOTICES_MAX) this.notices.splice(0, this.notices.length - GROUP_CALL_NOTICES_MAX);
   }
 
@@ -1657,6 +1858,24 @@ export class GroupCallCoordinator {
       this.log(NS, 'info', 'group call ended after a quiet period');
       void this.endAll('idle');
     }, this.deps.quietEndMs ?? VOICE_STANDBY_END_MINUTES * 60_000);
+  }
+
+  /** #5654: (re)start the wait for the closing reply, from the person's latest words. */
+  private armGoodbye(): void {
+    if (this.state !== 'active') return;
+    this.clearGoodbye();
+    this.goodbyeTimer = (this.deps.setTimer ?? setTimeout)(() => {
+      this.goodbyeTimer = undefined;
+      if (this.state !== 'active') return;
+      this.log(NS, 'info', 'group call: ended by the person\'s goodbye', { meta: { after: 'cap' } });
+      void this.endAll('stopped');
+    }, this.deps.goodbyeCapMs ?? GROUP_GOODBYE_CAP_MS);
+  }
+
+  private clearGoodbye(): void {
+    if (this.goodbyeTimer === undefined) return;
+    (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(this.goodbyeTimer);
+    this.goodbyeTimer = undefined;
   }
 
   private clearQuiet(): void {
@@ -1688,6 +1907,10 @@ export class GroupCallCoordinator {
     if (gone(leg.phase) || (leg.phase === 'paused' && phase === 'paused')) return;
     const before = leg.phase;
     this.clearGrace(leg);
+    // §21: a leg leaving, pausing or ending drops every offer, and its session's approval with it.
+    this.dropOffers('left');
+    leg.issuance = undefined;
+    if (this.appliedOffer?.target === leg.id) this.appliedOffer = null;
     // A leg that was live (or paused) and is ended now has left the call. One that left already isn't told again.
     if (phase === 'ended' && leg.wasLive && (before === 'live' || before === 'paused' || before === 'connecting')) this.notice('left', leg);
     leg.phase = phase;
@@ -1754,6 +1977,9 @@ export class GroupCallCoordinator {
    * leave, the speaker picked back) and when the call ends.
    */
   private syncHandOff(): void {
+    // A hand-off that just completed is said once (#5640).
+    const done = this.floor.takeHandOff();
+    if (done) this.handOffNotice(done.from, done.to);
     const deadline = this.state === 'active' ? this.floor.handOffDeadline : null;
     if (deadline === null) { this.clearHandOff(); return; }
     if (this.handOffTimer !== undefined) return;
@@ -1786,6 +2012,8 @@ export class GroupCallCoordinator {
   private apply(effects: FloorEffects): void {
     if (effects.cancel !== undefined) {
       const leg = this.legs.find((l) => l.id === effects.cancel);
+      // §21: a reply stopped (muted, cut, interrupted) didn't drain: its offer is dropped.
+      if (leg) this.dropPinnedOffer(leg, 'cut');
       leg?.gated?.cancelSpeech?.();
       this.transcript.closeVoice(effects.cancel);
     }
@@ -1797,6 +2025,201 @@ export class GroupCallCoordinator {
       if (held === 0) this.apply(this.floor.drained(effects.grant));
     }
     this.syncHandOff();
+  }
+
+  /** §21: the exchange's token: personSeq, and the counter of exchanges opened. */
+  private exchangeToken(): string {
+    return `${this.personSeq}:${this.exchangeSeq}`;
+  }
+
+  /** §21: a ruling-6 yes on a leg with the offer on is stored, once, as the approval an offer may use. A newer one drops the leg's offer. */
+  private issue(legId: string, epoch: number, delegationId: string | undefined): void {
+    const leg = this.legs.find((l) => l.id === legId);
+    if (!leg || leg.epoch !== epoch) return;
+    this.dropOffer(legId, 'newer');
+    leg.issuance = delegationId !== undefined && this.legOfferOn(leg)
+      ? { delegationId, epoch, personSeq: this.personSeq, at: this.now(), used: false }
+      : undefined;
+  }
+
+  /** §21: a voice delta of `length` came on this leg's session: where it began. */
+  private countVoice(leg: Leg, length: number): number {
+    const at = leg.voiceChars ?? 0;
+    leg.voiceChars = at + length;
+    return at;
+  }
+
+  /**
+   * §21: what became of the voice delta that began at `at`: it opened reply
+   * `n`, continued an open reply, or wasn't heard. An offer waiting for its
+   * reply is pinned (or dropped) when the delta it names comes.
+   */
+  private deltaFate(leg: Leg, at: number | null, fate: number | 'continued' | 'unheard'): void {
+    if (at === null) return;
+    const fates = leg.deltaFates ??= new Map();
+    fates.set(at, fate);
+    if (fates.size > DELTA_FATES_KEPT) fates.delete(fates.keys().next().value as number);
+    const offer = this.offers.get(leg.id);
+    if (!offer || offer.replyNo !== null || offer.epoch !== leg.epoch || at < offer.voiceAt) return;
+    // A delta that began past the offer's position: the counts disagree (a frame lost or out of order).
+    if (at > offer.voiceAt) { this.dropOffer(leg.id, 'counts'); return; }
+    const why = this.pinFails(leg, fate);
+    if (why) { this.dropOffer(leg.id, why); return; }
+    this.pin(offer, fate as number);
+  }
+
+  /** Why an offer can't be pinned to the delta with this fate, or null when it can (the reply it opened is still open). */
+  private pinFails(leg: Leg, fate: number | 'continued' | 'unheard' | undefined): string | null {
+    if (fate === undefined) return 'counts';
+    if (fate === 'unheard') return 'unheard';
+    if (fate === 'continued') return 'continued';
+    return fate === leg.replyNo && leg.replyOpen ? null : 'reply_ended';
+  }
+
+  private pin(offer: LegOffer, replyNo: number): void {
+    offer.replyNo = replyNo;
+    if (offer.timer !== undefined) (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(offer.timer);
+    offer.timer = undefined;
+    this.log(NS, 'info', 'group call: an offer of the floor was pinned to its reply');
+  }
+
+  /**
+   * §21: a leg's Dispatcher offered the floor (voice.group.offer from a paired
+   * computer, or this computer's own gated session). In one synchronous step:
+   * the offer is recorded, the approval it rests on is used, and the reply
+   * that opened at exactly `voiceAt` is pinned (now, or when it opens).
+   */
+  private offerArrived(leg: Leg, epoch: number, pin: GroupOfferPin): void {
+    const drop = (why: string): void => { this.log(NS, 'info', 'group call: an offer of the floor was dropped', { meta: { why } }); };
+    this.log(NS, 'info', 'group call: a Dispatcher offered the floor');
+    if (this.state !== 'active' || leg.epoch !== epoch || leg.phase !== 'live' || !this.legOfferOn(leg)) { drop('session'); return; }
+    if (!groupOfferCutsEqual()) { drop('cuts'); return; }
+    const issued = leg.issuance;
+    if (!issued || issued.epoch !== epoch || issued.delegationId !== pin.delegationId) { drop('not_approved'); return; }
+    if (issued.used) { drop('duplicate'); return; }
+    // Used from here, whatever follows: one offer per approval.
+    issued.used = true;
+    if (this.now() - issued.at > GROUP_OFFER_ISSUANCE_MS) { drop('expired'); return; }
+    if (issued.personSeq !== this.personSeq) { drop('person_spoke'); return; }
+    if (!this.offersOn()) { drop('not_on'); return; }
+    this.dropOffer(leg.id, 'replaced');
+    const offer: LegOffer = { legId: leg.id, epoch, delegationId: pin.delegationId, voiceAt: pin.voiceAt, personSeq: issued.personSeq, replyNo: null };
+    if (pin.voiceAt < (leg.voiceChars ?? 0)) {
+      const fate = leg.deltaFates?.get(pin.voiceAt);
+      const why = this.pinFails(leg, fate);
+      if (why) { drop(why); return; }
+      this.offers.set(leg.id, offer);
+      this.pin(offer, fate as number);
+      return;
+    }
+    // Its delta hasn't come yet: the reply must open at exactly voiceAt, within GROUP_OFFER_OPEN_WAIT_MS.
+    this.offers.set(leg.id, offer);
+    offer.timer = (this.deps.setTimer ?? setTimeout)(() => {
+      if (this.offers.get(leg.id) === offer && offer.replyNo === null) this.dropOffer(leg.id, 'not_opened');
+    }, GROUP_OFFER_OPEN_WAIT_MS);
+  }
+
+  private dropOffer(legId: string, why: string): void {
+    const offer = this.offers.get(legId);
+    if (!offer) return;
+    this.offers.delete(legId);
+    if (offer.timer !== undefined) (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(offer.timer);
+    this.log(NS, 'info', 'group call: an offer of the floor was dropped', { meta: { why } });
+  }
+
+  private dropOffers(why: string): void {
+    for (const legId of [...this.offers.keys()]) this.dropOffer(legId, why);
+  }
+
+  /** §21: the offer pinned to this leg's open reply is dropped: that reply ended without draining. */
+  private dropPinnedOffer(leg: Leg, why: string): void {
+    const offer = this.offers.get(leg.id);
+    if (offer && offer.replyNo !== null) this.dropOffer(leg.id, why);
+  }
+
+  /** §21: the offer pinned to the reply of this leg that is draining now, taken off the list; null with none. */
+  private takePinnedOffer(leg: Leg): LegOffer | null {
+    const offer = this.offers.get(leg.id);
+    if (!offer || offer.replyNo === null || offer.epoch !== leg.epoch || !leg.replyOpen || offer.replyNo !== leg.replyNo) return null;
+    this.offers.delete(leg.id);
+    if (offer.timer !== undefined) (this.deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>)))(offer.timer);
+    return offer;
+  }
+
+  /**
+   * §21, at the pinned reply's drain, after the relay (same step): the checks,
+   * the budget, the target marked relayed-to, then the floor and the cue.
+   */
+  private applyOffer(leg: Leg, offer: LegOffer, relayedTo: string | null, personChoice: string | null = null): void {
+    const drop = (why: string): void => { this.log(NS, 'info', 'group call: an offer of the floor was dropped', { meta: { why } }); };
+    if (this.state !== 'active' || this.callId === null) return;
+    if (offer.personSeq !== this.personSeq) { drop('person_spoke'); return; }
+    const target = this.legs.find((l) => l !== leg && !gone(l.phase));
+    if (!target || !this.offersOn() || leg.phase !== 'live' || target.phase !== 'live' || this.floor.isMuted(target.id)) { drop('not_on'); return; }
+    // The person comes first: a pick, a name not yet answered or Keep asking for someone else stands.
+    const pinned = this.floor.pinned;
+    if ((pinned !== null && pinned !== target.id) || ((this.floor.isPicked || this.floor.isNamed) && this.floor.addressed !== target.id)
+      || (personChoice !== null && personChoice !== target.id)) { drop('person_choice'); return; }
+    // The person already chose the target (a pick or a name): the cue still goes, but the exchange is the person's,
+    // so the floor isn't touched and nothing is recorded that an Interrupt or a failed cue could withdraw.
+    const personsExchange = personChoice === target.id;
+    // Busy only when someone other than the target holds the floor: a target already heard takes the offer with no cue, below.
+    if (this.floor.addressed !== target.id && this.floor.audible !== null && this.floor.audible !== target.id) { drop('floor_busy'); return; }
+    // The budget: the relay's unit for this reply, or one of its own.
+    const shared = relayedTo === target.id;
+    if (!shared) {
+      if (this.relayed >= GROUP_CALL_RELAY_BUDGET) { drop('budget'); return; }
+      this.relayed += 1;
+    }
+    // Before any speech: the target may not act until the person speaks again.
+    this.relayedAt.set(target.id, this.personSeq);
+    if (this.floor.audible === target.id) {
+      this.log(NS, 'info', 'group call: an offer of the floor applied', { meta: { cue: false } });
+      return;
+    }
+    if (!personsExchange) {
+      if (!shared) this.exchangeSeq += 1;
+      this.apply(this.floor.offerTo(target.id));
+    }
+    // Its own reply in line went now: that turn is the target's, and no cue is needed.
+    if (this.floor.audible === target.id) {
+      this.log(NS, 'info', 'group call: an offer of the floor applied', { meta: { cue: false } });
+      return;
+    }
+    // If it stays silent, replies waiting in line go after the usual wait.
+    this.armAnswerWait();
+    const applied: AppliedOffer | null = personsExchange ? null : { target: target.id, epoch: target.epoch, token: this.exchangeToken() };
+    this.appliedOffer = applied;
+    const gated = target.gated;
+    const redact = this.deps.redact ?? ((text: string): string => text);
+    const from = redact(leg.candidate.label).replace(/\s+/g, ' ').trim().slice(0, GROUP_CALL_RELAY_FROM_MAX_CHARS) || 'Dispatcher';
+    this.log(NS, 'info', 'group call: an offer of the floor applied', { meta: { cue: true } });
+    const failed = (kind: string): void => {
+      this.log(NS, 'info', 'group call: the offer\'s cue was not applied', { meta: { kind } });
+      // The budget unit and the approval stay spent; nothing is retried. Only this exchange, if still current, is withdrawn.
+      if (applied && this.state === 'active' && this.withdrawApplied(applied)) this.emit();
+    };
+    if (!gated) { failed('no_session'); return; }
+    void gated.cueWords({ callId: this.callId, from }).then(
+      (ok) => { if (!ok) failed('not_applied'); },
+      // telemetry-exempt: voice may not import telemetry (voice-approval-boundary); logged by kind only, never the label.
+      (err: unknown) => { failed(err instanceof Error ? err.name : typeof err); },
+    );
+  }
+
+  /**
+   * §21: withdraw an applied offer's exchange, only while that same exchange
+   * (its token) is current and its target is still next because of it: who is
+   * next goes back to the fallback, and the wait clears. True when it did.
+   */
+  private withdrawApplied(applied: AppliedOffer): boolean {
+    if (this.appliedOffer !== applied) return false;
+    this.appliedOffer = null;
+    if (applied.token !== this.exchangeToken()) return false;
+    const target = this.legs.find((l) => l.id === applied.target && l.epoch === applied.epoch && l.phase === 'live');
+    if (!target || this.floor.audible === target.id || this.floor.addressed !== target.id) return false;
+    this.apply(this.floor.withdraw(target.id));
+    return true;
   }
 
   private requireLeg(legId: string): Leg {

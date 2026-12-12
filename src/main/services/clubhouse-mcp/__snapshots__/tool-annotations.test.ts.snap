@@ -77,6 +77,7 @@ global:write_memory readOnly=false destructive=false openWorld=false
 global:list_abilities readOnly=true destructive=false openWorld=false
 global:tell_user readOnly=false destructive=false openWorld=false
 global:voice_call_context readOnly=false destructive=false openWorld=false
+global:voice_offer_floor readOnly=false destructive=false openWorld=false
 global:search_memory readOnly=true destructive=false openWorld=false
 global:update_project readOnly=false destructive=false openWorld=false
 global:update_agent readOnly=false destructive=false openWorld=false

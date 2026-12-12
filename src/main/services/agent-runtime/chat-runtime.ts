@@ -229,6 +229,8 @@ export interface PendingPermissionRequest {
   options: readonly PermissionOption[];
   subagentId?: string;
   reason?: PermissionReason;
+  /** The tool call the request is for, when the CLI says (to see whether it then ran). */
+  toolCallId?: string;
   /** When the runtime took the request (runtime clock, ms). */
   createdAt: number;
 }
@@ -403,6 +405,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private stopInFlight: Promise<void> | undefined;
   /** clearContext() is replacing the driver session: no session is open, but chat still runs the agent. */
   private swapping = false;
+  /** The old driver can still produce events until its close succeeds. */
+  private closingForClear: Promise<void> | undefined;
   /** Identifies the one clear that owns a context replacement across awaits. */
   private contextReplacement: symbol | undefined;
   /** Aborts the driver start in progress, if any. */
@@ -584,6 +588,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.pumping.add(session);
     try {
       for await (const incoming of session.events) {
+        if (this.closingForClear) await this.closingForClear;
         if (this.session !== session) break;
         // The runtime wrote this run's session_started; a driver's own start
         // carries facts learned at its handshake, written as session_info.
@@ -602,14 +607,17 @@ export class ChatAgentRuntime implements AgentRuntime {
           ? this.beginTurnPublication(session) : undefined;
         try {
           await this.observe(draft);
+          if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           this.noteUncertainTurn(session, draft);
           await this.emit(draft);
+          if (this.closingForClear) await this.closingForClear;
           if (this.session !== session) break;
           await this.afterEvent(draft, publication?.release);
         } finally { publication?.release(); }
       }
     } catch (err) {
+      if (this.closingForClear) await this.closingForClear;
       if (this.session === session) {
         await this.emit({
           type: 'error',
@@ -622,6 +630,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.pumping.delete(session);
     // The stream ends when the CLI process exits. A replaced session (clearContext) is not an end.
     // A crash (the driver's 'error') ends as one, with the CLI's exit code.
+    if (this.closingForClear) await this.closingForClear;
     if (this.session === session && !this.ended) {
       this.session = undefined;
       const crashed = reported?.reason === 'error';
@@ -945,6 +954,18 @@ export class ChatAgentRuntime implements AgentRuntime {
     return !!session && !this.ended && !this.stopping && !this.swapping && this.session === session;
   }
 
+  /**
+   * Whether an accepted submission still awaits its turn start. Native receipts
+   * retain exact pending-turn ownership. Receiptless queue fences are separate
+   * from residual UNKNOWN reservations, which stay recorded without blocking
+   * the queue (#5187).
+   */
+  private awaitingTurnStart(session: ChatDriverSession): boolean {
+    return session.sendWithReceipt
+      ? this.pendingTurns.size > 0
+      : this.receiptlessStarts.size + this.receiptlessQueuedStarts.size > 0;
+  }
+
   /** Whether the runtime may dequeue and dispatch the next held message on `session` (#5261). */
   private canDrainQueue(session: ChatDriverSession | undefined = this.session): session is ChatDriverSession {
     return this.isSameLiveSession(session)
@@ -953,7 +974,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       && this.queueFreezeCount === 0
       && !this.draining
       && this.turnId === undefined
-      && this.awaitingStart(session) === 0
+      && !this.awaitingTurnStart(session)
       && this.pendingDispatch === undefined
       && !this.hasUnsettledPermissions()
       && !this.hasUnroutedQuestions();
@@ -965,7 +986,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       && this.state === 'idle'
       && this.turnId === undefined
       && !this.draining
-      && this.awaitingStart(session) === 0
+      && this.pendingTurns.size === 0
       && this.pendingDispatch === undefined
       && this.queued.length === 0
       && !this.hasUnsettledPermissions()
@@ -1330,6 +1351,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.ended = true;
     this.turnPublication?.release();
     this.stopping = false;
+    this.turnPublication?.release();
     this.detailsRecorder = undefined;
     this.displayRunId = undefined;
     this.discardQueue('session_close', reason);
@@ -1724,19 +1746,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
   }
 
-  /**
-   * Accepted sends on this session not yet seen to start. Native receipts
-   * retain exact pending-turn ownership. Receiptless queue fences are separate
-   * from residual UNKNOWN reservations, which stay recorded but hold nothing.
-   */
-  private awaitingStart(session: ChatDriverSession): number {
-    return session.sendWithReceipt ? this.pendingTurns.size
-      : this.receiptlessStarts.size + this.receiptlessQueuedStarts.size;
-  }
-
   private resumeSubmissionQueue(session: ChatDriverSession): void {
+    // Native receipts retain exact pending-turn ownership. Receiptless queue
+    // fences are separate from residual UNKNOWN reservations, which stay recorded.
     if (this.session !== session || this.state !== 'idle'
-      || this.turnId || this.draining || this.awaitingStart(session) || !this.queued.length || this.queueFreezeCount > 0) return;
+      || this.turnId || this.draining || this.awaitingTurnStart(session) || !this.queued.length || this.queueFreezeCount > 0) return;
     void this.drainQueue().catch(() => {
       // telemetry-exempt: locally records a failed wake; no payload or provider error text.
       appLog('core:chat', 'warn', 'Could not resume chat queue after a submission', { meta: { agentId: this.agentId } });
@@ -2258,7 +2272,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         || session.isClosed?.()
         || this.state !== 'idle'
         || this.turnId !== undefined
-        || this.awaitingStart(session) > 0
+        || this.awaitingTurnStart(session)
         || this.hasUnsettledPermissions()
         || this.hasUnroutedQuestions()
       ) {
@@ -2463,6 +2477,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async stopSession(): Promise<void> {
+    // If the clear loses its close, Stop must take custody of the restored driver.
+    if (this.closingForClear) await this.closingForClear;
     const session = this.session;
     appLog('core:chat', 'info', 'Stopping chat session', {
       meta: { agentId: this.agentId, driver: this.opts.driverId, nativeSessionId: this.nativeSessionId ?? null, sessionOpen: !!session },
@@ -2540,17 +2556,45 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (this.ended || this.sessionId !== expectedId || this.contextReplacement !== replacement) throw new Error('The original chat session changed.');
     });
     check?.();
+    if (this.swapping || this.stopping || this.ended) throw new Error('The original chat session changed.');
     this.contextReplacement = replacement = Symbol();
     const old = this.session;
     this.session = undefined;
+    // Before the close: a send the close makes fail is not a definite failure (#5187). The old
+    // boundary's publication hold stays until the close commits: if the close is refused the old
+    // session returns, and its half-observed boundary must still hold back provider handoff until
+    // afterEvent settles it.
     this.retireSession(old, 'clearContext');
-    this.turnPublication?.release();
     // Between closing the old session and opening the new one, isRunning() is
     // false; isSwappingSession() keeps the agent counted as a chat agent, so a
     // view asking "which runtime?" mid-clear doesn't get "terminal" (#2218).
     this.swapping = true;
     let oldClosed = false;
     try {
+      if (old) {
+        // Keep the reader and turn state intact until the close commits.
+        let release!: () => void;
+        this.closingForClear = new Promise<void>((resolve) => { release = resolve; });
+        try { await old.close(); }
+        catch (err) {
+          if (!this.ended) {
+            this.session = old;
+            // Taken back, as after a failed stop: its uncertain sends stay settled, and it is held if nothing reads it.
+            this.reviveSession(old);
+            if (!this.pumping.has(old)) this.unobservedSessions.add(old);
+          }
+          appLog('core:chat', 'warn', 'Driver close failed during clear', {
+            meta: { driver: this.opts.driverId, result: 'close_failed' },
+          });
+          throw err;
+        } finally {
+          this.closingForClear = undefined;
+          release();
+        }
+      }
+      oldClosed = true;
+      // The old session is gone for good: waiters on its boundary now fail as a changed session.
+      this.turnPublication?.release();
       this.settleAllPermissions();
       this.answeredHere.clear();
       this.closedInFlight.clear();
@@ -2574,14 +2618,13 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.turnStartedAt = null;
       this.inFlightTools.clear();
       this.toolCallTurns.clear();
-      if (old) await old.close();
-      oldClosed = true;
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // Finish queued writes, and uncertain settlements, under the old id before starting its replacement.
       await this.uncertainSettled();
       await this.emitChain;
       check?.();
+      if (this.ended || this.stopping) throw new ChatStartCancelledError();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       // What is read from here on belongs to the new conversation (the Dispatcher inspector's session start).
       agentRegistry.markConversationStart(this.agentId);
@@ -2591,7 +2634,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.publishedQueueState = { queuedMessageIds: [], queueStateSeq: 0 };
       this.systemPromptApplied = false;
       this.nativeSessionId = undefined;
-      await this.emit({ type: 'notice', data: { level: 'info', code: 'context_cleared', message: 'Started a new session.' } });
+      await this.emit({ type: 'notice', data: { level: 'info', code: 'context_cleared', message: 'Starting a new session.' } });
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
       await this.openSession(undefined, check);
@@ -2603,11 +2646,18 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.session = undefined;
         this.retireSession(unread, 'session_close', 'error');
         await unread?.close().catch((): void => undefined);
+        appLog('core:chat', 'warn', 'Chat clear failed after closing the previous session', {
+          meta: { result: 'clear_failed' },
+        });
+        if (!this.nativeSessionId) {
+          await this.addNotice({ level: 'warn', code: 'context_clear_failed', message: 'Could not start a new session. Waking this agent may resume the previous conversation.' });
+        }
         await this.end('error', 1, err instanceof Error ? err.message : String(err));
       }
       throw err;
     } finally {
       this.swapping = false;
+      if (!oldClosed && this.isEligibleForIdleTimer()) this.armIdleTimer();
     }
   }
 
@@ -2649,6 +2699,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       options: data.options.map((o) => ({ ...o })),
       ...(data.subagentId !== undefined && { subagentId: data.subagentId }),
       ...(data.reason !== undefined && { reason: data.reason }),
+      ...(data.toolCallId !== undefined && { toolCallId: data.toolCallId }),
       createdAt: this.now(),
     });
   }

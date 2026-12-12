@@ -68,6 +68,7 @@ import {
   setGroupRemoteTransport, type GroupRemoteTransport,
 } from './group-call-service';
 import type { RemoteVoiceEvent } from '../../../../shared/voice-remote';
+import { groupAvailabilityFromCatalog } from '../../../../shared/voice-remote';
 import { installGroupRemoteTransport } from './group-remote-transport';
 import { groupPhonePort } from './group-phone';
 
@@ -335,6 +336,152 @@ describe('#5640 phase 3: a reply reaches a paired computer\'s leg through transp
     } finally {
       setGroupRemoteTransport(null);
     }
+  });
+});
+
+describe('#5734: a paired computer\'s relay support, from its raw catalog to the start (real parser)', () => {
+  const groupBlock = (extra: Record<string, unknown>) => ({
+    version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+    voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false, ...extra,
+  });
+  // The catalog body as a paired computer sends it, read by the same parser the real caller uses (annex-voice-remote availability).
+  function transportFromCatalog(body: unknown): GroupRemoteTransport {
+    return {
+      owner: 7,
+      start: vi.fn(async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 b', expiresAt: '2030-01-01T00:00:00Z' })),
+      stop: vi.fn(async () => undefined),
+      availability: vi.fn(async () => {
+        const group = groupAvailabilityFromCatalog(body);
+        return { ok: true as const, availability: {} as never, ...(group && { group }) };
+      }),
+      onEvent: () => () => undefined,
+      answerDelegation: vi.fn(async () => undefined),
+      relay: vi.fn(async () => true),
+      computers: () => [{ machine: 'laptop', label: 'Laptop', state: 'connected' as const }],
+    };
+  }
+  const offeredRelay = async (body: unknown) => {
+    setGroupRemoteTransport(async () => transportFromCatalog(body));
+    await groupCallHosts();
+    const consent = groupCallCoordinator().prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']);
+    return consent;
+  };
+
+  beforeEach(() => {
+    backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live', { supportsRelay: true }));
+    h.backend = backend;
+    _setGroupCallDepsForTesting();
+  });
+
+  it.each([
+    ['the capability omitted', { availability: { group: groupBlock({}) } }],
+    ['the capability false', { availability: { group: groupBlock({ relay: false }) } }],
+    ['the capability not exactly true', { availability: { group: groupBlock({ relay: 'true' }) } }],
+  ])('%s: relay is never offered', async (_name, body) => {
+    try {
+      expect((await offeredRelay(body)).relay).toBeUndefined();
+      groupCallCoordinator().cancelPrepared();
+    } finally {
+      setGroupRemoteTransport(null);
+    }
+  });
+
+  it('an older computer with no group block is no group host at all: nothing is manufactured for it', async () => {
+    try {
+      setGroupRemoteTransport(async () => transportFromCatalog({ availability: {} }));
+      const hosts = await groupCallHosts();
+      expect(JSON.stringify(hosts)).not.toContain('"relay"');
+      expect(() => groupCallCoordinator().prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop'])).toThrow(/not available for a group call/);
+    } finally {
+      setGroupRemoteTransport(null);
+      groupCallCoordinator().cancelPrepared();
+    }
+  });
+
+  it('advertised: relay is offered, stays off without the exact token, and turns on with it', async () => {
+    try {
+      const consent = await offeredRelay({ availability: { group: groupBlock({ relay: true }) } });
+      expect(consent.relay?.line).toMatch(/hear each other/);
+      const c = groupCallCoordinator();
+      // Default off: a start without the confirmation's token, or with another one, has no relay.
+      const offers = { [LOCAL_GROUP_HOST_ID]: fakeOffer('x'), 'peer:laptop': fakeOffer('y') };
+      await c.start(consent.id, offers, { relayToken: `${consent.relay!.token}x` });
+      expect(c.snapshot()?.relay).toBeUndefined();
+      await c.endAll();
+      // The same length with one character changed, so the constant-time comparison itself decides.
+      const sameLength = await offeredRelay({ availability: { group: groupBlock({ relay: true }) } });
+      const token = sameLength.relay!.token;
+      const flipped = `${token.slice(0, -1)}${token.endsWith('A') ? 'B' : 'A'}`;
+      expect(flipped).toHaveLength(token.length);
+      expect(flipped).not.toBe(token);
+      await c.start(sameLength.id, offers, { relayToken: flipped });
+      expect(c.snapshot()?.relay).toBeUndefined();
+      await c.endAll();
+      const again = await offeredRelay({ availability: { group: groupBlock({ relay: true }) } });
+      await c.start(again.id, offers, { relayToken: again.relay!.token });
+      expect(c.snapshot()?.relay).toBe(true);
+      await c.endAll();
+    } finally {
+      setGroupRemoteTransport(null);
+    }
+  });
+});
+
+describe('#5640 §21: a paired computer\'s offerFloor, from its raw catalog to the leg\'s start body (real parser)', () => {
+  const groupBlock = (extra: Record<string, unknown>) => ({
+    version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'OpenAI',
+    voice: 'v', voiceLabel: 'V', activePerMin: 0.1, requiresDataChannel: false, relay: true, ...extra,
+  });
+  function transportFromCatalog(body: unknown, withCue = true): GroupRemoteTransport {
+    return {
+      owner: 7,
+      start: vi.fn(async () => ({ ok: true as const, sessionId: 'vb_1', answerSdp: 'v=0 b', expiresAt: '2030-01-01T00:00:00Z' })),
+      stop: vi.fn(async () => undefined),
+      availability: vi.fn(async () => {
+        const group = groupAvailabilityFromCatalog(body);
+        return { ok: true as const, availability: {} as never, ...(group && { group }) };
+      }),
+      onEvent: () => () => undefined,
+      answerDelegation: vi.fn(async () => undefined),
+      relay: vi.fn(async () => true),
+      ...(withCue ? { cue: vi.fn(async () => true) } : {}),
+      computers: () => [{ machine: 'laptop', label: 'Laptop', state: 'connected' as const }],
+    };
+  }
+  /** The group start body the paired computer's leg was opened with, after a relay-consented start. */
+  async function startBody(body: unknown, withCue = true): Promise<Record<string, unknown>> {
+    const transport = transportFromCatalog(body, withCue);
+    setGroupRemoteTransport(async () => transport);
+    try {
+      await groupCallHosts();
+      const c = groupCallCoordinator();
+      const consent = c.prepare([LOCAL_GROUP_HOST_ID, 'peer:laptop']);
+      await c.start(consent.id, { [LOCAL_GROUP_HOST_ID]: fakeOffer('x'), 'peer:laptop': fakeOffer('y') }, { relayToken: consent.relay?.token });
+      const group = vi.mocked(transport.start).mock.calls[0]?.[4] as unknown as Record<string, unknown>;
+      await c.endAll();
+      return group;
+    } finally {
+      setGroupRemoteTransport(null);
+    }
+  }
+
+  beforeEach(() => {
+    backend = new FakeVoiceBackend(fakeInfo('gpt-live', 'GPT-Live', { supportsRelay: true, supportsCue: true }));
+    h.backend = backend;
+    _setGroupCallDepsForTesting();
+  });
+
+  it('advertised, with relay consented and a transport that can cue: the start body carries offerFloor: true', async () => {
+    expect(await startBody({ availability: { group: groupBlock({ offerFloor: true }) } })).toMatchObject({ offerFloor: true });
+  });
+
+  it.each([
+    ['not advertised', groupBlock({}), true],
+    ['advertised as not exactly true', groupBlock({ offerFloor: 'true' }), true],
+    ['advertised without relay', groupBlock({ relay: false, offerFloor: true }), true],
+    ['advertised, but this computer\'s transport cannot cue', groupBlock({ offerFloor: true }), false],
+  ])('%s: the start body has no offerFloor', async (_name, block, withCue) => {
+    expect(await startBody({ availability: { group: block } }, withCue)).not.toHaveProperty('offerFloor');
   });
 });
 

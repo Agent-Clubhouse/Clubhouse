@@ -21,6 +21,8 @@ export const VOICE_ROUTES = {
   groupDelegation: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/group\/delegation$/ },
   // The other Dispatcher's words for a group leg, from the computer hosting that group call (#5640 phase 3). Owner only.
   groupRelay: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/group\/relay$/ },
+  // The other Dispatcher offered a group leg the floor, from the computer hosting that group call (#5640 D2 hand-off). Owner only.
+  groupCue: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/group\/cue$/ },
   // The phone's group call (voice-group-v1 §6), on its own 1:1 session with this computer. Owner only.
   groupHosts: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/group\/hosts\?sessionId=([A-Za-z0-9_]+)$/ },
   groupPrepareAdd: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/group\/prepare-add$/ },
@@ -208,6 +210,8 @@ async function brokerAnswer(
     case 'groupDelegation': return answerOf(await broker().groupDelegation(caller, { sessionId, verdict: body }));
     // Checked whole by the broker: exactly { callId, from, text }.
     case 'groupRelay': return answerOf(await broker().groupRelay(caller, { sessionId, relay: body }));
+    // Checked whole by the broker: exactly { callId, cueSeq, from }.
+    case 'groupCue': return answerOf(await broker().groupCue(caller, { sessionId, cue: body }));
     // The phone's group call: bodies are checked whole by the broker; path ids go on as they are.
     case 'groupHosts': return answerOf(await broker().groupHosts(caller, { sessionId }));
     case 'groupPrepareAdd': return answerOf(await broker().groupPrepareAdd(caller, body));

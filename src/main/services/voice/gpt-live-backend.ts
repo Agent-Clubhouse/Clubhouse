@@ -180,6 +180,23 @@ export class GptLiveVoiceSession implements VoiceBackendSession {
     }
   }
 
+  /**
+   * #5640 D2 hand-off (voice-group-v1 §21): the fixed offer-the-floor cue, as
+   * `session.instructions.append` with `delegation_id: null`, like the relay.
+   * The text comes fenced (groupCueInstruction). Whether the model then speaks
+   * is its own choice.
+   */
+  cueContext(text: string): boolean {
+    if (this.isClosed || !text) return false;
+    try {
+      this.live.appendInstructions(text, null);
+      return true;
+    } catch {
+      // telemetry-exempt: the socket is closing, which is logged where it ends; a cue never ends a call.
+      return false;
+    }
+  }
+
   private sendPendingPrompt(): void {
     const instruction = this.pendingPrompt;
     this.dropPendingPrompt();

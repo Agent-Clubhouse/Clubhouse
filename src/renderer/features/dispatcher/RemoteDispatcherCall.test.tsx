@@ -7,23 +7,16 @@
 import { webcrypto } from 'node:crypto';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DispatcherLeadState } from '../../../shared/dispatcher-lead';
 import type { MobileGrantRequest } from '../../../shared/mobile-control';
 import { VOICE_DISCLOSURE_VERSION, VOICE_DISPATCHER_FLAG, type VoiceMediaOffer } from '../../../shared/voice';
 import type { RemoteVoiceEvent, RemoteVoiceEventNotice, RemoteVoiceStartResult } from '../../../shared/voice-remote';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import { _resetLeadStoreForTesting, useLeadStore } from './leadStore';
 import { RemoteDispatcherCall } from './RemoteDispatcherCall';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './voice/__tests__/voice-fakes';
 
 vi.mock('../../plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
 
 const MACHINE = 'MACMINI';
-const LEAD: DispatcherLeadState = {
-  available: true, canChoose: true, role: 'peer', following: false, tookBack: false, lead: null, choices: [],
-  confirmedBy: [], waitingOn: [], clearedFor: null, changedByName: null, changedAt: null,
-  leadLastSeen: null, outbox: { waiting: 0, oldestAt: null, expired: 0, failed: null },
-} as unknown as DispatcherLeadState;
 const REQUEST = {
   requestId: 'gr_1', kind: 'call', projectId: 'p1', agent: { agentId: 'docs', name: 'docs-agent' }, actions: ['settings.app.write'], actionLabels: ['Change app settings'],
   where: 'the app', toolName: 'set_app_setting', target: null, summary: 'Wants to change app settings.', detail: null,
@@ -83,9 +76,7 @@ beforeEach(() => {
     start, stop, playbackDrained: vi.fn(async () => undefined), availability, restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
     onEvent: (l: (n: RemoteVoiceEventNotice) => void) => { eventListeners.add(l); return () => { eventListeners.delete(l); }; },
   };
-  w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher, answerRemoteApproval, getLead: vi.fn(async () => LEAD) };
-  _resetLeadStoreForTesting();
-  useLeadStore.setState({ state: LEAD });
+  w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher, answerRemoteApproval };
   useAnnexClientStore.setState({ satellites: [satellite()] } as never);
 });
 

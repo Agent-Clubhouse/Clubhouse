@@ -1,6 +1,6 @@
 /**
- * Approvals from other computers in the lead's chat (#3354), over two real
- * desktops and fake CLIs. CI only. The follower's Dispatcher asks for a real
+ * Approvals from other computers (#3354), over two real desktops and fake
+ * CLIs. CI only. The other computer's Dispatcher asks for a real
  * permission through the MCP bridge (e2e/mcp-agent.ts); no tokens are spent.
  */
 import { test, expect, type Page } from '@playwright/test';
@@ -54,8 +54,6 @@ async function desktop(name: AnnexAppRole, profile?: DisposableProfile) {
   await app.window.evaluate(() => window.clubhouse.dispatcher.setEnabled(true));
   return app;
 }
-const machine = async (page: Page) => (await page.evaluate(() => window.clubhouse.annex.getStatus())).fingerprint!.toLowerCase();
-const lead = (page: Page) => page.evaluate(() => window.clubhouse.dispatcher.getLead());
 const startedAs = async (): Promise<string | null | undefined> => (await fakes!.report('claude').catch((): undefined => undefined))?.env.CLUBHOUSE_AGENT_ID;
 
 /** Wakes a computer's Dispatcher chat from its view, as a person does; resolves with the chat's id. */
@@ -68,8 +66,8 @@ async function wakeDispatcherChat(page: Page): Promise<string> {
   return state.chatAgentId!;
 }
 
-for (const electLead of [true, false]) test(`a remote Ask-first request shows ${electLead ? 'on the lead' : 'on a no-lead peer'} with its computer, and the first answer wins`, async () => {
-  scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dispatcher-lead-approvals-e2e-'));
+test('a remote Ask-first request shows on a paired computer with its computer named, and the first answer wins', async () => {
+  scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dispatcher-remote-approvals-e2e-'));
   const fixture = path.join(scratch, 'quiet.jsonl');
   const lines = (await fs.promises.readFile(chatFixturePath('claude', 'session-info'), 'utf8')).split('\n').slice(0, 3);
   await fs.promises.writeFile(fixture, `${lines.join('\n')}\n`);
@@ -80,7 +78,6 @@ for (const electLead of [true, false]) test(`a remote Ask-first request shows ${
   await expect.poll(async () => { url = (await there.window.evaluate(() => window.clubhouse.annex.getStatus())).pairingUrl ?? ''; return !!url; }).toBe(true);
   const pairing = new URL(url); pairing.searchParams.delete('host'); pairing.searchParams.append('host', '127.0.0.1');
   expect(await here.window.evaluate((link) => window.clubhouse.annexClient.pairWithLink(link), pairing.toString())).toMatchObject({ success: true });
-  const desk = await machine(here.window);
 
   // Laptop's Dispatcher at work: its chat hands a request to its controller, which the test then acts as.
   await wakeDispatcherChat(there.window);
@@ -90,15 +87,8 @@ for (const electLead of [true, false]) test(`a remote Ask-first request shows ${
   await expect.poll(startedAs, { timeout: 20_000 }).toBe(controllerId);
   const laptopController = await connectMcp((await fakes!.report('claude')).env);
 
-  // Both start as peers; elect a lead only in the existing lead scenario.
-  await expect.poll(async () => (await lead(here.window)).canChoose, { timeout: 30_000 }).toBe(true);
-  if (electLead) {
-    await here.window.evaluate((id) => window.clubhouse.dispatcher.setLead(id), desk);
-    await expect.poll(async () => (await lead(there.window)).following, { timeout: 30_000 }).toBe(true);
-  } else {
-    expect((await lead(here.window)).lead).toBeNull();
-    expect((await lead(there.window)).lead).toBeNull();
-  }
+  // Paired and connected: Desk sees Laptop's Dispatcher.
+  await expect.poll(async () => (await here.window.evaluate(() => window.clubhouse.dispatcher.getPresence())).remotes.length, { timeout: 30_000 }).toBeGreaterThan(0);
   await wakeDispatcherChat(here.window);
 
   // An Ask-first request on Laptop shows in Desk's chat and Needs you, Laptop first; Decline on Desk applies on Laptop.

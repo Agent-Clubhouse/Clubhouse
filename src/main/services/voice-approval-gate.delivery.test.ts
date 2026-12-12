@@ -236,20 +236,21 @@ describe('approval speech and its independent gate', () => {
     const request = grant(); expect(request.ok).toBe(true);
     if (!request.ok) throw new Error('fixture');
     expect(await approveByVoice(call, { agentId: 'requester', requestId: request.request.requestId, fingerprint: 'model-claims-yes' },
-      { utterance: 'yes', askedAt: 1, questionSpokenEndAt: 2 })).toBe('stale');
+      { askedAt: 1, questionSpokenEndAt: 2 })).toBe('stale');
     expect(listGrantRequests()).toHaveLength(1); expect(state.respond).not.toHaveBeenCalled(); call.close();
   });
 
   it.each([
-    ['mcpToolCall', { tool: 'connect_agents' }], ['permissions', { network: { enabled: true } }],
-    ['commandExecution', { command: 'npm test', networkApprovalContext: { host: 'example.com' } }],
-  ])('refuses %s even with an exact fingerprint and claimed spoken yes', async (toolName, rawInput) => {
+    ['a network prompt', { command: 'npm test', networkApprovalContext: { host: 'example.com' } }],
+    ['stdin to a running command', { command: 'y', kind: 'writeStdin' }],
+  ])('refuses an unsupported contract (%s) even with an exact fingerprint and claimed spoken yes', async (_name, rawInput) => {
+    const toolName = 'commandExecution';
     const call = openVoiceApprovalCall('call');
     const request: PendingPermissionRequest = { requestId: 'r1', provider: 'codex-cli', title: 'request', toolName, rawInput,
       options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }], createdAt: 1 };
     state.requests = [request];
     expect(await approveByVoice(call, { agentId: 'requester', requestId: 'r1', fingerprint: voiceApprovalFingerprint('requester', request) },
-      { utterance: 'yes', askedAt: 1, questionSpokenEndAt: 2 })).toBe('stale');
+      { askedAt: 1, questionSpokenEndAt: 2 })).toBe('stale');
     expect(state.respond).not.toHaveBeenCalled(); call.close();
   });
 
@@ -257,7 +258,7 @@ describe('approval speech and its independent gate', () => {
     const call = openVoiceApprovalCall('call');
     state.requests = [{ requestId: 'r1', provider: 'codex-cli', title: 'command', toolName: 'commandExecution', rawInput: { command: 'npm test' },
       options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }], createdAt: 1 }];
-    expect(await approveByVoice(call, listVoiceApprovals()[0], { utterance: 'yes', askedAt: 1, questionSpokenEndAt: 2 })).toBe('approved');
+    expect(await approveByVoice(call, listVoiceApprovals()[0], { askedAt: 1, questionSpokenEndAt: 2 })).toBe('approved');
     expect(state.respond).toHaveBeenCalledWith('r1', 'allow', undefined, 'voice'); call.close();
   });
 });

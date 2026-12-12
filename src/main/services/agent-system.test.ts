@@ -407,6 +407,7 @@ import { onAgentInputReady } from './agent-input-ready';
 import { createGroupWakeRegistrationFence } from './group-wake-registration';
 import { resolveProjectMcpServers } from './agent-mcp-servers';
 import { onAppEvent, publishAppEvent, resetAppEventBus, type AppEvent } from './app-event-bus';
+import { lastSleepReason, noteLastSleepReason } from './agent-runtime/last-sleep-reason';
 import { beginQuickAgentRun, clearQuickAgentRuns, knownQuickAgents, noteQuickAgentTurn, quickAgentExitOutcome, quickRuntimeDisplay, quickRuntimeIsCurrent, type QuickAgentRun } from './quick-agent-events';
 
 /** Give a mock provider the SessionCapable surface, with the real CLIs' "resume <uuid>" pattern. */
@@ -786,6 +787,120 @@ describe('agent-system', () => {
         release();
         await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined]);
         expect(mockPtySpawn).toHaveBeenCalledOnce();
+      });
+
+      describe('matching the in-flight start (#5623)', () => {
+        type WakeSettings = Partial<Parameters<typeof spawnAgent>[0]>;
+        const mismatches: [string, WakeSettings, WakeSettings][] = [
+          ['lower access', { access: 'full_access' }, { access: 'ask' }],
+          ['higher access', { access: 'ask' }, { access: 'full_access' }],
+          ['legacy permission mode', { freeAgentMode: true, permissionMode: 'auto' }, { freeAgentMode: true, permissionMode: 'skip-all' }],
+          ['legacy free agent toggle', {}, { freeAgentMode: true }],
+          ['tool set', { allowedTools: ['Read'] }, { allowedTools: ['Read', 'Write'] }],
+          ['model', {}, { model: 'other' }],
+          ['provider', {}, { orchestrator: 'codex-cli' }],
+          ['resume', {}, { resume: true }],
+          ['session', {}, { sessionId: 'another' }],
+          ['system prompt', {}, { systemPrompt: 'different' }],
+          ['turn limit', {}, { maxTurns: 3 }],
+          ['budget', {}, { maxBudgetUsd: 1 }],
+          ['project path', {}, { projectPath: '/other' }],
+          ['working directory', {}, { cwd: '/other' }],
+          ['missing working directory', {}, { cwd: '' }],
+          ['unknown project path', {}, { projectPath: 'relative' }],
+          ['agent kind', {}, { kind: 'quick' }],
+        ];
+        it.each(mismatches)('refuses a different %s without replacing the leading start', async (_label, first, other) => {
+          const { atCreate, release } = holdProcessCreate();
+          const leader = wake(first);
+          await atCreate;
+          const follower = wake(other);
+          release();
+          await expect(follower).rejects.toThrow('already starting');
+          await leader;
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it('matches saved access, default flags and equivalent paths in the same tick', async () => {
+          mockGetDurableConfig.mockResolvedValue({ id: 'agent-1', access: 'auto', freeAgentMode: true });
+          const { atCreate, release } = holdProcessCreate();
+          const leader = wake();
+          const joined = wake({ access: 'auto', resume: false, allowedTools: [], cwd: '/my/project/.' });
+          const legacy = wake({ freeAgentMode: true, permissionMode: 'auto' });
+          const refused = expect(wake({ access: 'ask' })).rejects.toThrow('already starting');
+          await atCreate;
+          release();
+          await Promise.all([leader, joined, legacy, refused]);
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it('uses the filtered quick defaults, and compares explicit tools as a set', async () => {
+          const quick = { kind: 'quick' } as const;
+          const { atCreate, release } = holdProcessCreate();
+          const leader = wake(quick);
+          await atCreate;
+          const joined = wake({ ...quick, allowedTools: ['Read'], access: 'ask', permissionMode: 'auto', freeAgentMode: false });
+          const refused = expect(wake({ ...quick, allowedTools: ['Read', 'Write'] })).rejects.toThrow('already starting');
+          release();
+          await Promise.all([leader, joined, refused]);
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it('snapshots the leading tool set and waits for the launch before settling equivalent wakes', async () => {
+          const { atCreate, release } = holdProcessCreate();
+          const tools = ['Read', 'Write'];
+          const leader = wake({ allowedTools: tools });
+          tools.pop();
+          const settled = vi.fn();
+          const joined = wake({ allowedTools: ['Write', 'Read', 'Write'] }).then(settled);
+          await atCreate;
+          expect(settled).not.toHaveBeenCalled();
+          release();
+          await Promise.all([leader, joined]);
+          expect(settled).toHaveBeenCalledOnce();
+          expect(mockProvider.buildSpawnCommand).toHaveBeenCalledWith(expect.objectContaining({ allowedTools: ['Read', 'Write'] }));
+        });
+
+        it('cleans up after refusal and launch failure before a successful retry', async () => {
+          mockPtySpawn.mockRejectedValueOnce(new Error('first attempt failed'));
+          const results = await Promise.allSettled([wake(), wake({ model: 'different' }), wake({ access: 'ask' })]);
+          expect(results).toMatchObject([
+            { status: 'rejected', reason: { message: 'first attempt failed' } },
+            { status: 'rejected', reason: { message: expect.stringContaining('already starting') } },
+            { status: 'rejected', reason: { message: 'first attempt failed' } },
+          ]);
+          await expect(wake({ model: 'different' })).resolves.toBeUndefined();
+          expect(mockPtySpawn).toHaveBeenCalledTimes(2);
+        });
+
+        it('settles both wakes when the saved settings fail before comparison', async () => {
+          mockGetDurableConfig.mockRejectedValueOnce(new Error('read failed'));
+          const results = await Promise.allSettled([wake(), wake()]);
+          expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
+          await expect(wake()).resolves.toBeUndefined();
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it.each(['cancelled', 'failed'])('does not report a %s chat start as a successful joined wake', async outcome => {
+          mockTryStartChatAgent.mockResolvedValueOnce(outcome);
+          const onOutcome = vi.fn();
+          const leader = wake({ onOutcome });
+          const joined = wake();
+          await expect(joined).rejects.toThrow('did not start');
+          await leader;
+          expect(onOutcome).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'not_started' }));
+          await expect(wake()).resolves.toBeUndefined();
+          expect(mockPtySpawn).toHaveBeenCalledOnce();
+        });
+
+        it('settles the shared result even when the final readiness check throws', async () => {
+          const leader = wake({ onOutcome: () => {
+            mockPtyIsRunning.mockImplementationOnce(() => { throw new Error('readiness unavailable'); });
+          } });
+          const joined = wake();
+          await expect(leader).rejects.toThrow('readiness unavailable');
+          await expect(joined).resolves.toBeUndefined();
+        });
       });
 
       it.each(['darwin', 'win32'])('two wakes in the same tick share one start (%s)', async (hostPlatform) => {
@@ -1302,8 +1417,8 @@ describe('agent-system', () => {
 
       it('skip the CLI\'s permission check for the chat alone: the internal handoff and voice-context tools, in chat and the terminal', async () => {
         await dispatcherStart('/dispatcher-chat-folder');
-        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context']);
-        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context']);
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context', 'voice_offer_floor']);
+        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context', 'mcp__clubhouse__voice_offer_floor']);
       });
 
       it.each([
@@ -1601,6 +1716,17 @@ describe('agent-system', () => {
         kind: 'durable',
       });
       expect(mockBroadcastToAllWindows).toHaveBeenCalledWith('agent:agent-awoke', 'agent-1');
+    });
+
+    it('forgets the last sleep reason once the agent is up (#5506)', async () => {
+      noteLastSleepReason('agent-1', 'idle');
+      await spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project',
+        kind: 'durable',
+      });
+      expect(lastSleepReason('agent-1')).toBeUndefined();
     });
 
     it('does not broadcast AGENT_AWOKE when spawn fails', async () => {
@@ -2187,6 +2313,28 @@ describe('agent-system', () => {
     });
 
     describe('waitForExit (restart with resume)', () => {
+      it.each([true, false])('waits for a cancelled chat start’s capture only with waitForExit=%s (#5731)', async waitForExit => {
+        const id = 'cancelled-chat-start';
+        let release!: () => void;
+        const write = new Promise<void>(resolve => { release = resolve; });
+        mockCancelChatStart.mockImplementationOnce(async () => {
+          trackSessionCapture(id, write);
+          return true;
+        });
+        let settled = false;
+        const killed = killAgent(id, '/project', undefined, 'user', { waitForExit }).then(() => { settled = true; });
+        try {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(settled).toBe(!waitForExit);
+          expect(mockPtyGracefulKill).not.toHaveBeenCalled();
+        } finally {
+          release();
+          await killed;
+          await sessionCaptureFor(id);
+        }
+        expect(settled).toBe(true);
+      });
+
       async function spawnDurable() {
         await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'durable', resume: true, sessionId: 'sess-1' });
         return mockPtySpawn.mock.calls[0][5] as (id: string, code: number, buffer?: string, killed?: boolean) => void;

@@ -291,8 +291,6 @@ let remoteDispatcher: DispatcherAgentCallReceiver | undefined;
 let lifecycle = 0;
 let federation: StartAgentCallsOptions['federation'];
 export function federationControllerForShare(): unknown { return federation?.local(); }
-/** Other federation state for the connection exchange (#3351's lead), beside the controller. */
-export function federationExtraForShare(): unknown { return federation?.extra?.local(); }
 
 /** Pairing and service incarnation that authenticated this publication. */
 export function captureControllerPublication(machine: string): FederationPublicationGuard {
@@ -2742,16 +2740,12 @@ async function exchangeShare(machine: string): Promise<DirectionSyncOutcome> {
     // Checked again just before sending: turned off meanwhile, none go.
     const pausedHere = directionSyncPaused();
     const directions = pausedHere ? [] : shared;
-    const response = await transport.post(machine, '/api/v1/network/connections', { v: AGENT_CALL_VERSION, directions: directions as unknown as Record<string, unknown>[], ...(owner && { controller: owner.local(), epoch: publication.epoch }), ...(owner?.extra && { extra: owner.extra.local() }) });
+    const response = await transport.post(machine, '/api/v1/network/connections', { v: AGENT_CALL_VERSION, directions: directions as unknown as Record<string, unknown>[], ...(owner && { controller: owner.local(), epoch: publication.epoch }) });
     if (response.status !== 200 || !publication.current()) return 'failed';
-    const answer = response.body as { controller?: unknown; epoch?: unknown; extra?: unknown; directionsPaused?: unknown } | null;
+    const answer = response.body as { controller?: unknown; epoch?: unknown; directionsPaused?: unknown } | null;
     if ((answer?.epoch !== undefined || (owner && answer?.controller !== undefined)) && !publicationEpochMatches(answer?.epoch, publication.epoch)) return 'failed';
     if (owner && answer?.controller !== undefined) {
       await owner.learn(machine, answer.controller, publication);
-    }
-    // The lead (#3351) only under the same authenticated pairing as the controller.
-    if (owner?.extra && answer?.extra !== undefined && publicationEpochMatches(answer.epoch, publication.epoch)) {
-      await owner.extra.learn(machine, answer.extra, publication);
     }
     if (!publication.current()) return 'failed';
     // An older machine's answer has no marker; its directions are taken as before, unless paused here.
@@ -2791,7 +2785,7 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
     return { status: 400, error: 'invalid_connections', message: 'The connections were not in a form this computer reads.' };
   }
   const publication = authenticated ?? captureControllerPublication(machine);
-  const metadata = raw as { controller?: unknown; epoch?: unknown; extra?: unknown };
+  const metadata = raw as { controller?: unknown; epoch?: unknown };
   if (!publication.current() || (metadata.epoch !== undefined && !publicationEpochMatches(metadata.epoch, publication.epoch))) {
     return { status: 403, error: 'pairing_changed', message: 'The network pairing changed during this connection exchange.' };
   }
@@ -2800,11 +2794,8 @@ export async function receiveDirections(senderMachine: string, raw: unknown, now
     await federation.learn(machine, metadata.controller, publication);
     if (!publication.current()) return { status: 403, error: 'pairing_changed', message: 'The network pairing changed before controller publication committed.' };
   }
-  if (federation?.extra && metadata.extra !== undefined && publicationEpochMatches(metadata.epoch, publication.epoch)) {
-    await federation.extra.learn(machine, metadata.extra, publication);
-    if (!publication.current()) return { status: 403, error: 'pairing_changed', message: 'The network pairing changed before the lead record committed.' };
-  }
-  // Membership off here: the controller and lead above are taken, no direction is.
+  // Lead is retired (#5646): an older build's `extra.lead` is ignored and never stored.
+  // Membership off here: the controller above is taken, no direction is.
   if (directionSyncPaused()) return { applied: 0, directionsPaused: true };
   let applied = 0;
   // Links count toward the cap; a link turned off (a deleted agent's, say) doesn't.
@@ -2949,8 +2940,6 @@ export interface StartAgentCallsOptions {
   remoteDispatcher?: DispatcherAgentCallReceiver;
   federation?: {
     local(): unknown; learn(machine: string, raw: unknown, guard: FederationPublicationGuard): Promise<void>;
-    /** More federation state on the same exchange, as `extra` (the lead, #3351), learned under the same guard. */
-    extra?: { local(): unknown; learn(machine: string, raw: unknown, guard: FederationPublicationGuard): Promise<void> };
   };
 }
 
