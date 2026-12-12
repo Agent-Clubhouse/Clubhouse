@@ -14,10 +14,19 @@ function host(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   try { const u = new URL(raw); return u.username || u.password ? undefined : u.host; } catch { return undefined; }
 }
+// Only objects this projector created may be recognized as already safe.
+// Freeze them so an internal consumer cannot add raw fields before a second pass.
+const projectedArguments = new WeakSet<object>();
+function safeArguments(value: Record<string, unknown>): Record<string, unknown> {
+  const safe = Object.freeze(value);
+  projectedArguments.add(safe);
+  return safe;
+}
 export function telemetryExportArgumentDisplay(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && projectedArguments.has(raw)) return raw as Record<string, unknown>;
   let args = raw;
-  if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return { credentials: 'not set' }; } }
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return { credentials: 'not set' };
+  if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return safeArguments({ credentials: 'not set' }); } }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return safeArguments({ credentials: 'not set' });
   const a = args as Record<string, unknown>;
   const endpoint = host(a.endpoint);
   let azureHost;
@@ -25,7 +34,7 @@ export function telemetryExportArgumentDisplay(raw: unknown): Record<string, unk
     const part = a.connection_string.split(';').find(p => /^\s*ingestionendpoint\s*=/i.test(p));
     azureHost = part ? host(part.slice(part.indexOf('=') + 1).trim()) : undefined;
   }
-  return {
+  return safeArguments({
     ...(['azure', 'otlp'].includes(a.destination as string) ? { destination: a.destination } : {}),
     ...(endpoint || azureHost ? { endpoint_host: endpoint ?? azureHost } : {}),
     ...(typeof a.enabled === 'boolean' ? { enabled: a.enabled } : {}),
@@ -33,7 +42,7 @@ export function telemetryExportArgumentDisplay(raw: unknown): Record<string, unk
     connection_string: typeof a.connection_string === 'string' && a.connection_string.length ? 'set' : 'not set',
     headers: Array.isArray(a.headers) && a.headers.length ? 'set' : 'not set',
     test_connection: a.test_connection === true,
-  };
+  });
 }
 const protectedTool = (name?: string) => ['get_telemetry_export', 'update_telemetry_export'].includes(clubhouseToolName(name) ?? '');
 

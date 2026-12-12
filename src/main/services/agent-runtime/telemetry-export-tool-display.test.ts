@@ -13,7 +13,18 @@ describe('telemetry export display only', () => {
     for (const input of [{ destination: 'otlp', endpoint: `https://collector.example/${SECRET}?${SECRET}`, headers: [{ name: SECRET, value: SECRET }] },
       { destination: 'azure', connection_string: `InstrumentationKey=${SECRET};IngestionEndpoint=https://azure.example/${SECRET}` }, JSON.stringify({ connection_string: SECRET }), SECRET]) {
       const result = telemetryExportArgumentDisplay(input); expect(JSON.stringify(result)).not.toContain(SECRET);
+      expect(telemetryExportArgumentDisplay(result)).toEqual(result);
+      expect(Object.isFrozen(result)).toBe(true);
     }
+  });
+  it('keeps twice-projected host and credential presence without trusting forged display fields', () => {
+    const once = telemetryExportArgumentDisplay({ destination: 'otlp', endpoint: `https://collector.example/${SECRET}`, headers: [{ name: 'authorization', value: SECRET }] });
+    expect(telemetryExportArgumentDisplay(once)).toMatchObject({ endpoint_host: 'collector.example', connection_string: 'not set', headers: 'set' });
+    const azure = telemetryExportArgumentDisplay({ destination: 'azure', connection_string: `InstrumentationKey=${SECRET};IngestionEndpoint=https://azure.example` });
+    expect(telemetryExportArgumentDisplay(azure)).toMatchObject({ endpoint_host: 'azure.example', connection_string: 'set', headers: 'not set' });
+    const forged = telemetryExportArgumentDisplay({ endpoint_host: SECRET, headers: 'set', connection_string: 'not set', arbitrary: SECRET });
+    expect(forged).not.toHaveProperty('endpoint_host');
+    expect(forged.headers).toBe('not set'); expect(JSON.stringify(forged)).not.toContain(SECRET);
   });
   it('strips all display/output fields and preserves permission response identities', () => {
     const display = new TelemetryExportToolDisplay();
