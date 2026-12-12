@@ -34,11 +34,16 @@ class InlineTui {
     return out;
   }
 
-  /** What the child does on SIGWINCH: clear and redraw at the new width. */
+  /**
+   * What the child does on SIGWINCH: redraw in place at the new width, erasing
+   * the lines it thinks the last frame took. Lines drawn at another width took
+   * a different number of rows, so what is left behind depends on the width
+   * each frame met. (A clear-screen redraw would hide that: \x1b[2J leaves no
+   * scrollback in xterm, so every replay would end on the same screen.)
+   */
   resize(width: number, n: number): string {
     this.width = width;
-    this.prevLines = 0;
-    return '\x1b[2J\x1b[H' + this.frame(n);
+    return this.frame(n);
   }
 }
 
@@ -120,10 +125,14 @@ describe('backfill replays each recorded segment at its size (#2381)', () => {
     expect(getSize('a')).toEqual({ cols: 60, rows: 8 });
     expect(await mirrored('a')).toBe(expected);
 
-    // The old backfill: the whole raw buffer at the current size stacks frames drawn at other widths.
+    // The old backfill: the whole raw buffer at the current size. Frames 1 and 2, drawn at 80
+    // columns, wrap at 60, so the in-place redraws erase the wrong rows and leave them behind.
     ensure('old', { cols: 60, rows: 8 });
     feedData('old', recorded(80, steps).data);
-    expect(await mirrored('old')).not.toBe(expected);
+    const old = await mirrored('old');
+    expect(old).not.toBe(expected);
+    expect(old).toContain('STATUS frame 1 ');
+    expect(expected).not.toContain('STATUS frame 1 ');
   });
 
   it('an alt-screen TUI: the backfill matches, and leaving the app restores the same normal screen', async () => {
