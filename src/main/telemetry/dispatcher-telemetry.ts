@@ -56,7 +56,7 @@ const TOKEN_ATTRS = [
 const reported = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 
 /** One finished Dispatcher turn. Never throws. */
-export function recordDispatcherTurn(kind: DispatcherUsageKind, usage: DispatcherTurnUsage): void {
+export function recordDispatcherTurn(kind: DispatcherUsageKind, usage: DispatcherTurnUsage, modelAttrs: TelAttr[] = []): void {
   try {
     if (!isTelemetryActive()) return;
     const attrs: TelAttr[] = [ATTR.dispatcherWork(kind)];
@@ -68,7 +68,7 @@ export function recordDispatcherTurn(kind: DispatcherUsageKind, usage: Dispatche
       attrs.push(ATTR.dispatcherTurnCostMicroUsd(Math.round(usage.costUsd * 1_000_000)), ATTR.costEstimate(usage.costIsEstimate === true));
     }
     attrs.splice(1, 0, ATTR.dispatcherTurnUsageReported(attrs.length > 1));
-    tel.event('clubhouse.dispatcher.turn', attrs);
+    tel.event('clubhouse.dispatcher.turn', [...attrs, ...modelAttrs]);
   } catch {
     // telemetry-exempt: telemetry never affects the usage count
   }

@@ -296,9 +296,11 @@ describe('recordSpawn', () => {
   });
 
   it('only attaches the facts a spawn learned', () => {
+    expect(spawnAttrs({ model: 'claude-opus-5-5' })).toContainEqual(ATTR.modelExact('claude-opus-5.5'));
+    expect(spawnAttrs({ model: 'private-model' })).toContainEqual(ATTR.modelExact('other'));
     expect(spawnAttrs({ runtime: 'chat', orchestrator: 'weird', model: 'opus' })).toEqual([
-      ATTR.orchestrator('other'), ATTR.modelFamily('opus'), ATTR.agentRuntime('chat'),
+      ATTR.orchestrator('other'), ATTR.modelFamily('opus'), ATTR.modelExact('other'), ATTR.agentRuntime('chat'),
     ]);
-    expect(spawnAttrs({})).toEqual([ATTR.orchestrator('other'), ATTR.modelFamily('default')]);
+    expect(spawnAttrs({})).toEqual([ATTR.orchestrator('other'), ATTR.modelFamily('default'), ATTR.modelExact('default')]);
   });
 });

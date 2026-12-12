@@ -22,6 +22,7 @@
  *
  * Cost when telemetry is off: one function call and a branch per event.
  */
+import { TurnModel } from './turn-model';
 import type { ChatDriverId, ChatEvent, ChatEventDataMap, TokenUsage } from '../../shared/chat';
 import { ATTR, type TelAttr } from '../../shared/telemetry/attributes';
 import { onChatEvent } from '../services/agent-runtime/chat-event-bus';
@@ -40,6 +41,7 @@ export const TURN_STALL_MS = 5 * 60_000;
 const STALL_SCAN_MS = 60_000;
 
 interface Session {
+  model: TurnModel;
   agentId: string;
   driver: ChatDriverId;
   orchestrator: Orchestrator;
@@ -149,7 +151,7 @@ function endTurn(session: Session, turn: Turn, data: ChatEventDataMap['turn_ende
   const driver = ATTR.chatDriver(session.driver);
   const orchestrator = ATTR.orchestrator(session.orchestrator);
 
-  const attrs: TelAttr[] = [driver, orchestrator, ATTR.turnEndReason(reason), ATTR.turnToolCalls(turn.toolIds.size)];
+  const attrs: TelAttr[] = [...session.model.attributes(), driver, orchestrator, ATTR.turnEndReason(reason), ATTR.turnToolCalls(turn.toolIds.size)];
   if (turn.firstTokenMs !== undefined) attrs.push(ATTR.turnTimeToFirstTokenMs(turn.firstTokenMs - turn.startMs));
   if (tokens?.input !== undefined) attrs.push(ATTR.genAiInputTokens(tokens.input));
   if (tokens?.output !== undefined) attrs.push(ATTR.genAiOutputTokens(tokens.output));
@@ -168,8 +170,8 @@ function endTurn(session: Session, turn: Turn, data: ChatEventDataMap['turn_ende
   if (turn.firstTokenMs !== undefined) {
     tel.count('clubhouse.agent.turn.time_to_first_token', (turn.firstTokenMs - turn.startMs) / 1000, [driver]);
   }
-  if (tokens?.input) tel.count('clubhouse.agent.tokens', tokens.input, [driver, orchestrator, ATTR.genAiTokenType('input')]);
-  if (tokens?.output) tel.count('clubhouse.agent.tokens', tokens.output, [driver, orchestrator, ATTR.genAiTokenType('output')]);
+  if (tokens?.input) tel.count('clubhouse.agent.tokens', tokens.input, [driver, ...session.model.dimensions(), ATTR.genAiTokenType('input')]);
+  if (tokens?.output) tel.count('clubhouse.agent.tokens', tokens.output, [driver, ...session.model.dimensions(), ATTR.genAiTokenType('output')]);
   if (costUsd !== undefined && costUsd > 0) {
     tel.count('clubhouse.agent.cost', costUsd, [driver, orchestrator, ATTR.costEstimate(turn.costIsEstimate === true)]);
   }
@@ -185,7 +187,9 @@ export function handleChatEvent(event: ChatEvent): void {
 
   if (event.type === 'session_started') {
     const d = event.data;
-    sessions.set(sid, { agentId: event.agentId, driver: d.driver, orchestrator: orchestratorOf(d.provider) });
+    const model = new TurnModel();
+    model.fold(event);
+    sessions.set(sid, { model, agentId: event.agentId, driver: d.driver, orchestrator: orchestratorOf(d.provider) });
     // One run per process: a context clear starts a new chat session on the same run.
     if (!hasActiveRun(event.agentId)) agentRunStarted(event.agentId, 'chat', event.ts);
     return;
@@ -194,6 +198,7 @@ export function handleChatEvent(event: ChatEvent): void {
   // Sessions that started before telemetry was on have no known driver; skip them.
   const session = sessions.get(sid);
   if (!session) return;
+  session.model.fold(event);
   const turn = turns.get(sid);
   if (turn) {
     turn.lastEventMs = event.ts;
