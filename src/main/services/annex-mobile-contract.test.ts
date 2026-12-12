@@ -909,7 +909,7 @@ import { getDispatcherState } from './dispatcher/dispatcher-service';
 import { ChatAgentRuntime } from './agent-runtime/chat-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
-import { findSenderAgent, messageDisplay, MINIMAL_CHAT_CAPABILITIES, sentPartName, type ChatCapabilities } from '../../shared/chat';
+import { ChatNonAdmissionError, findSenderAgent, messageDisplay, MINIMAL_CHAT_CAPABILITIES, sentPartName, type ChatCapabilities, type ChatDriverSendOptions, type ContentBlock, type MessageDelivery } from '../../shared/chat';
 import { agentAvatarSpec, agentInitials, initialsTextColor } from '../../shared/agent-avatar';
 import { AGENT_COLORS } from '../../shared/name-generator';
 import { MobileCommandService as V1HostCommandService } from './provider-control-v1-host.fixture';
@@ -2727,7 +2727,10 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const failed = await run('failed', steerless, async (turn, driver, runtime) => {
       await turn('turn_started');
       await runtime.sendMessage('Never sent.', { source: 'annex' });
-      driver.last.send = async () => { throw new Error('driver refused'); };
+      // The driver proves, for this very attempt and before any write, that it was never admitted: a definite failure (#5187).
+      driver.last.send = async (_content: ContentBlock[], _delivery: MessageDelivery, _beforeInput?: () => void, options?: ChatDriverSendOptions) => {
+        throw new ChatNonAdmissionError('driver refused', { stage: 'before_write', code: 'transport_not_writable', attemptId: options?.attemptId });
+      };
       await turn('turn_ended', 'failed');
     });
     expect(failed.filter((e) => e.type === 'queue_state').map((e) => (e.data as any).transition.status)).toEqual(['queued', 'dispatching', 'failed']);
