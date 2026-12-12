@@ -438,6 +438,75 @@ describe('directed turns: one audible Dispatcher at a time', () => {
   });
 });
 
+describe('#5720: the floor is taken when the voice starts, before its words', () => {
+  it('the addressed leg\'s voice start takes the floor and sends the snapshot before any transcript; its words then keep it', async () => {
+    const t = setup();
+    const { a, sa } = await started(t);
+    const before = t.snaps.length;
+    sa.emit({ type: 'voice_started' });
+    expect(t.snaps.length).toBe(before + 1);
+    expect(t.snaps.at(-1)!.audibleId).toBe(a);
+    expect(t.snaps.at(-1)!.transcript.filter((e) => e.speaker === 'Atlas')).toEqual([]);
+    expect(status(t)).toEqual({ Atlas: 'speaking', Nova: 'listening' });
+    // The first words find the floor already held: heard() keeps it, nothing is cut or stopped.
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure.' });
+    expect(t.last().audibleId).toBe(a);
+    expect(sa.cancels).toBe(0);
+    expect(t.last().transcript.map((e) => [e.speaker, e.text])).toEqual([['Atlas', 'Sure.']]);
+    // A second start for the same reply changes nothing and sends nothing.
+    const after = t.snaps.length;
+    sa.emit({ type: 'voice_started' });
+    expect(t.snaps.length).toBe(after);
+    t.call.playbackDrained(a);
+    expect(t.last().audibleId).toBeNull();
+  });
+
+  it('a leg that is not next grabs nothing, sends no snapshot and is not stopped: its words decide, as before', async () => {
+    const t = setup();
+    const { sb } = await started(t);
+    const before = t.snaps.length;
+    sb.emit({ type: 'voice_started' });
+    expect(t.snaps.length).toBe(before);
+    expect(t.last().audibleId).toBeNull();
+    expect(sb.cancels).toBe(0);
+    sb.emit({ type: 'transcript', speaker: 'voice', delta: 'talking over' });
+    expect(sb.cancels).toBe(1);
+    expect(t.last().audibleId).toBeNull();
+  });
+
+  it('a voice start while another holds the floor grabs nothing', async () => {
+    const t = setup();
+    const { a, b, sa, sb } = await started(t);
+    t.call.pickNext(b);
+    t.bridged[1].session.answer('d2', 'Nova reply', 'final');
+    expect(t.last().audibleId).toBe(b);
+    const before = t.snaps.length;
+    sa.emit({ type: 'voice_started' });
+    expect(t.snaps.length).toBe(before);
+    expect(t.last().audibleId).toBe(b);
+    expect([sa.cancels, sb.cancels]).toEqual([0, 0]);
+    expect(a).not.toBe(b);
+  });
+
+  it('a muted leg\'s voice start grabs nothing', async () => {
+    const t = setup();
+    const { a, sa } = await started(t);
+    t.call.setMuted(a, true);
+    sa.emit({ type: 'voice_started' });
+    expect(t.last().audibleId).toBeNull();
+  });
+
+  it('with no voice start (GPT-Live, a paired computer), the first words still take the floor', async () => {
+    const t = setup();
+    const { a, sa } = await started(t);
+    const before = t.snaps.length;
+    sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure.' });
+    expect(t.snaps.length).toBeGreaterThan(before);
+    expect(t.last().audibleId).toBe(a);
+    expect(sa.cancels).toBe(0);
+  });
+});
+
 describe('#5640 D3: echo never barges in', () => {
   const REPLY = 'the build is green and the tests passed';
   /** Atlas (call order) is heard saying REPLY. */
