@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ToastContainer } from './ToastContainer';
 import { useToastStore } from '../stores/toastStore';
@@ -45,5 +45,63 @@ describe('ToastContainer', () => {
     render(<ToastContainer />);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }));
     expect(useToastStore.getState().toasts).toHaveLength(0);
+  });
+});
+
+
+describe('toast lifetime and announcements', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.setState({ toasts: [] });
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete (document as unknown as { hidden?: boolean }).hidden;
+  });
+  const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+  it('shows two, promotes FIFO, and gives queued entries their full eight seconds', () => {
+    const add = useToastStore.getState().addToast;
+    add('first', 'info'); add('second', 'error'); add('third', 'info');
+    render(<ToastContainer />);
+    expect(screen.getAllByTestId('toast-message')).toHaveLength(2);
+    expect(screen.getByRole('status')).toHaveAttribute('aria-live', 'polite');
+    expect(screen.getByRole('alert')).toHaveAttribute('aria-live', 'assertive');
+    advance(8000);
+    expect(screen.getByRole('status')).toHaveTextContent('third');
+    advance(7999);
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    advance(1);
+    expect(screen.queryByTestId('toast-message')).toBeNull();
+  });
+  it('pauses on hover and focus independently, retaining elapsed time', () => {
+    useToastStore.getState().addToast('Undoable', 'info');
+    render(<ToastContainer />);
+    advance(3000);
+    const toast = screen.getByTestId('toast-message');
+    fireEvent.mouseEnter(toast);
+    fireEvent.focus(screen.getByTestId('toast-dismiss'));
+    advance(10000);
+    fireEvent.mouseLeave(toast);
+    advance(10000);
+    expect(toast).toBeInTheDocument();
+    fireEvent.blur(screen.getByTestId('toast-dismiss'), { relatedTarget: document.body });
+    advance(4999);
+    expect(toast).toBeInTheDocument();
+    advance(1);
+    expect(screen.queryByTestId('toast-message')).toBeNull();
+  });
+  it('pauses in a hidden document', () => {
+    useToastStore.getState().addToast('Saved', 'info');
+    render(<ToastContainer />);
+    advance(2000);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    fireEvent(document, new Event('visibilitychange'));
+    advance(20000);
+    expect(screen.getByTestId('toast-message')).toBeInTheDocument();
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    fireEvent(document, new Event('visibilitychange'));
+    advance(6000);
+    expect(screen.queryByTestId('toast-message')).toBeNull();
   });
 });

@@ -73,3 +73,24 @@ describe('toastStore', () => {
     expect(useToastStore.getState().toasts.map((toast) => toast.action)).toEqual([first, second]);
   });
 });
+
+describe('bounded toast backlog', () => {
+  beforeEach(() => useToastStore.setState({ toasts: [] }));
+  it('retains two visible and ten queued in FIFO order without evicting actions', () => {
+    const store = useToastStore.getState();
+    for (let i = 0; i < 20; i++) store.addToast(String(i), 'info');
+    expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual(Array.from({ length: 12 }, (_, i) => String(i)));
+    store.removeToast(useToastStore.getState().toasts[0].id);
+    expect(useToastStore.getState().toasts[0].message).toBe('1');
+  });
+  it('deduplicates source IDs in the queue and preserves distinct actions without IDs', () => {
+    const add = useToastStore.getState().addToast;
+    add('one', 'info'); add('two', 'info');
+    add('queued', 'info', undefined, 'source:1');
+    add('updated text', 'error', undefined, 'source:1');
+    const action = { label: 'Undo', onClick: () => {} };
+    add('same', 'info', action);
+    add('same', 'info', { ...action, onClick: () => {} });
+    expect(useToastStore.getState().toasts).toHaveLength(5);
+  });
+});

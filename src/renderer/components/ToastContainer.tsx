@@ -1,22 +1,44 @@
-import { useEffect, useRef } from 'react';
-import { useToastStore, type Toast } from '../stores/toastStore';
+import { useEffect, useRef, useState } from 'react';
+import { useToastStore, VISIBLE_TOAST_LIMIT, type Toast } from '../stores/toastStore';
 import { Button } from './Button';
 
 const AUTO_DISMISS_MS = 8000;
 
 function ToastItem({ toast }: { toast: Toast }) {
   const removeToast = useToastStore((s) => s.removeToast);
-  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const remaining = useRef(AUTO_DISMISS_MS);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [hidden, setHidden] = useState(document.hidden);
+  const paused = hovered || focused || hidden;
 
   useEffect(() => {
-    timerRef.current = setTimeout(() => removeToast(toast.id), AUTO_DISMISS_MS);
-    return () => clearTimeout(timerRef.current);
-  }, [toast.id, removeToast]);
+    const visibility = () => setHidden(document.hidden);
+    document.addEventListener('visibilitychange', visibility);
+    return () => document.removeEventListener('visibilitychange', visibility);
+  }, []);
+
+  useEffect(() => {
+    if (paused) return;
+    const started = Date.now();
+    const timer = setTimeout(() => removeToast(toast.id), remaining.current);
+    return () => {
+      clearTimeout(timer);
+      remaining.current = Math.max(0, remaining.current - (Date.now() - started));
+    };
+  }, [toast.id, removeToast, paused]);
 
   return (
     <div
-      role="alert"
-      aria-live="assertive"
+      role={toast.type === 'error' ? 'alert' : 'status'}
+      aria-live={toast.type === 'error' ? 'assertive' : 'polite'}
+      aria-atomic="true"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
+      }}
       data-testid="toast-message"
       data-type={toast.type}
       className="flex items-center gap-2.5 min-h-10 w-80 max-w-[calc(100vw-32px)] py-1.5 pl-3 pr-1.5 rounded-lg border border-surface-1 bg-ctp-mantle shadow-xl text-[13px] text-ctp-text"
@@ -56,7 +78,7 @@ export function ToastContainer() {
 
   return (
     <div className="fixed bottom-4 right-4 z-toast flex flex-col gap-2" data-testid="toast-container">
-      {toasts.map((t) => (
+      {toasts.slice(0, VISIBLE_TOAST_LIMIT).map((t) => (
         <ToastItem key={t.id} toast={t} />
       ))}
     </div>
