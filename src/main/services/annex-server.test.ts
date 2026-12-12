@@ -4654,16 +4654,20 @@ describe('annex-server', () => {
     let running: ReturnType<typeof vi.spyOn>;
     let identity: ReturnType<typeof vi.spyOn>;
     let dispatcherRow: ReturnType<typeof vi.spyOn>;
-    const named = (name: string) => dispatcherRow.mockReturnValue({ config: { id: 'durable_dispatcher', name, createdAt: '2026-12-01T00:00:00.000Z' }, project: { id: '__dispatcher__', name: 'Dispatcher', path: '/d' } } as never);
+    let dispatcherName: ReturnType<typeof vi.spyOn>;
+    // The name comes from the record the snapshot shows, even while the Dispatcher is off (its routes answer nothing).
+    const named = (name: string) => dispatcherName.mockReturnValue({ id: 'durable_dispatcher', name, createdAt: '2026-12-01T00:00:00.000Z' } as never);
     beforeEach(() => {
       running = vi.spyOn(mobileDispatcherHelpers, 'runningDispatcherHelpers').mockResolvedValue([{ id: HELPER, name: HELPER_NAME }]);
       dispatcherRow = vi.spyOn(mobileDispatcherModule, 'activeDispatcher').mockReturnValue(null);
+      dispatcherName = vi.spyOn(mobileDispatcherModule, 'dispatcherRecord').mockReturnValue(null);
       identity = vi.spyOn(mobileDispatcherHelpers, 'dispatcherHelperIdentity').mockResolvedValue({ ids: new Set([HELPER]), sessionIds: new Set([HELPER_SESSION]) });
     });
     afterEach(() => {
       running.mockRestore();
       identity.mockRestore();
       dispatcherRow.mockRestore();
+      dispatcherName.mockRestore();
       for (const p of permissionQueue.listPending()) permissionQueue.resolvePermission(p.requestId, 'deny');
     });
     const rows = async (port: number, token: string) => {
@@ -4691,9 +4695,8 @@ describe('annex-server', () => {
       permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' }, `${HELPER_NAME} (${HELPER}) needs model research`);
       const res = await request(port, 'GET', ROUTE, undefined, authHeaders(token));
       const agents = JSON.parse(res.body).agents as Array<Record<string, any>>;
-      expect(agents.find((a) => a.agentId === 'durable_dispatcher')).toMatchObject({ isDispatcher: true });
       const row = agents.find((a) => a.agentId === HELPER)!;
-      expect(row.agentLabel).toBe('Navi needs approval: ( ) needs model research');
+      expect(row.agentLabel).toBe('Navi needs approval: needs model research');
       expect(JSON.stringify(row).toLowerCase()).not.toContain(HELPER_NAME.toLowerCase());
       expect(row.agentLabel).not.toContain(HELPER);
       expect(row.pendingPermissionEvent.data.title).not.toContain(HELPER);
@@ -4711,7 +4714,7 @@ describe('annex-server', () => {
       expect(what.length).toBeLessThanOrEqual(80);
       expect(what.startsWith('Run x')).toBe(true);
       expect(what.endsWith('…')).toBe(true);
-      dispatcherRow.mockReturnValue(null);
+      dispatcherName.mockReturnValue(null);
       expect((await rows(port, token))[0].agentLabel).toMatch(/^Dispatcher needs approval: Run x/);
       named('   ');
       expect((await rows(port, token))[0].agentLabel).toMatch(/^Dispatcher needs approval: /);
@@ -4788,6 +4791,18 @@ describe('annex-server', () => {
       ]) expect((await get(route)).status, route).toBe(404);
     });
 
+    it('keeps handoffs, handoff targets and image import at 404 for a helper id', async () => {
+      const { port, token } = await startAndPair();
+      for (const [method, route, body] of [
+        ['GET', `/api/v1/mobile/agents/${HELPER}/handoffs`],
+        ['GET', `/api/v1/mobile/agents/${HELPER}/handoff-targets`],
+        ['POST', `/api/v1/mobile/agents/${HELPER}/import-local-image`, { src: '/tmp/a.png' }],
+      ] as const) {
+        const res = await request(port, method, route, body, authHeaders(token));
+        expect([res.status, res.body.includes('agent_not_found'), route]).toEqual([404, true, route]);
+      }
+    });
+
     it('refuses a helper id or a helper session id on the transcript, summary, buffer, shell-busy and full-request routes', async () => {
       const { port, token } = await startAndPair();
       const pending = permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' });
@@ -4840,6 +4855,7 @@ describe('annex-server', () => {
         store = path.join(root, 'dispatcher-helpers');
         helpersPath = vi.spyOn(dispatcherPathsModule, 'getDispatcherHelpersPath').mockReturnValue(store);
         const native = await vi.importActual<typeof import('./agent-config')>('./agent-config');
+        vi.mocked(agentConfigModule.peekDurableConfigsComplete).mockImplementation((p: string) => native.peekDurableConfigsComplete(p));
         vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockImplementation((p: string, o?: { strict?: boolean }) => native.peekDurableConfigsChecked(p, o));
         identity.mockRestore();
         running.mockResolvedValue([]);
@@ -4848,7 +4864,9 @@ describe('annex-server', () => {
       afterEach(async () => {
         helpersPath.mockRestore();
         vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockReset();
+        vi.mocked(agentConfigModule.peekDurableConfigsComplete).mockReset();
         annexServer._testing.trackedQuickAgents.delete('quick_known');
+        annexServer._testing.shellOwners.delete(HELPER);
         mobileDispatcherHelpers._resetDispatcherHelperIdentityForTest();
         await fsp.rm(root, { recursive: true, force: true });
       });
@@ -4882,6 +4900,42 @@ describe('annex-server', () => {
         const { port, token } = await startAndPair();
         expect((await get(port, token, '/api/v1/agents/unknown_term/shell-busy')).status).toBe(200);
         expect((await get(port, token, '/api/v1/agents/unknown_term/sessions/s/transcript?projectId=no-such-project')).body).toContain('project_not_found');
+      });
+
+      it.each([
+        ['a primary with a row it has to drop', async () => write(JSON.stringify([{ id: 'other_helper', name: 'Other', controllerHelper: true }, 42]))],
+        ['an unreadable primary with a valid backup', async () => {
+          await write('{ not json');
+          await fsp.writeFile(path.join(store, '.clubhouse', 'agents.json.bak'), JSON.stringify([{ id: 'older_helper', name: 'Older', controllerHelper: true }]));
+        }],
+      ])('an incomplete store (%s) refuses ids it doesn\'t list', async (_label, setUp) => {
+        await setUp();
+        const { port, token } = await startAndPair();
+        for (const route of ['/api/v1/agents/unknown_term/buffer', '/api/v1/agents/unknown_term/sessions/s/summary?projectId=no-such-project']) {
+          expect([(await get(port, token, route)).status, route]).toEqual([404, route]);
+        }
+      });
+
+      it('a cache warmed by a mutable read of a store that dropped rows is not complete: identity refuses until a flush', async () => {
+        const native = await vi.importActual<typeof import('./agent-config')>('./agent-config');
+        await write(JSON.stringify([{ id: HELPER, name: HELPER_NAME, controllerHelper: true }, 42]));
+        try {
+          await native.renameDurable(store, HELPER, 'Renamed helper');
+          await expect(mobileDispatcherHelpers.dispatcherHelperIdentity()).rejects.toThrow(/incomplete/);
+          await native.flushAgentConfig(store);
+          expect((await mobileDispatcherHelpers.dispatcherHelperIdentity()).ids.has(HELPER)).toBe(true);
+        } finally { native.clearAgentConfigCache(store); }
+      });
+
+      it('a shell squatting a known helper id still gets 404 while the store is unreadable', async () => {
+        await write(JSON.stringify([{ id: HELPER, name: HELPER_NAME, controllerHelper: true }]));
+        const { port, token } = await startAndPair();
+        expect((await get(port, token, `/api/v1/agents/${HELPER}/buffer`)).status).toBe(404);
+        await write('{ not json');
+        annexServer._testing.shellOwners.set(HELPER, {} as never);
+        for (const route of [`/api/v1/agents/${HELPER}/buffer`, `/api/v1/agents/${HELPER}/shell-busy`]) {
+          expect([(await get(port, token, route)).status, route]).toEqual([404, route]);
+        }
       });
 
       it('a valid store refuses its helper and passes another id', async () => {

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./dispatcher/dispatcher-service', () => ({ getDispatcherAgentId: vi.fn() }));
 vi.mock('./dispatcher/dispatcher-paths', () => ({ getDispatcherPath: vi.fn(() => '/base/dispatcher'), getDispatcherHelpersPath: vi.fn(() => '/base/dispatcher-helpers') }));
-vi.mock('./agent-config', () => ({ peekDurableConfigsChecked: vi.fn(async () => ({ agents: [], readable: true })) }));
+vi.mock('./agent-config', () => ({ peekDurableConfigsComplete: vi.fn(async () => ({ agents: [], complete: true })) }));
 vi.mock('fs/promises', () => ({ stat: vi.fn(async () => ({})) }));
 vi.mock('./helper-index', () => ({ listHelpersEverywhere: vi.fn() }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: vi.fn() } }));
@@ -11,9 +11,9 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import { getDispatcherAgentId } from './dispatcher/dispatcher-service';
 import { listHelpersEverywhere } from './helper-index';
 import { agentRegistry } from './agent-registry';
-import { peekDurableConfigsChecked } from './agent-config';
+import { peekDurableConfigsComplete } from './agent-config';
 import { stat } from 'fs/promises';
-import { LABEL_DESCRIPTION_MAX, LABEL_NAME_MAX, _resetDispatcherHelperIdentityForTest, dispatcherHelperIdentity, dispatcherHelperLabel, oldestPermissionEvent, runningDispatcherHelpers } from './mobile-dispatcher-helpers';
+import { LABEL_DESCRIPTION_MAX, LABEL_NAME_MAX, TITLE_MAX, dispatcherHelperTitle, isKnownHelperId, _resetDispatcherHelperIdentityForTest, dispatcherHelperIdentity, dispatcherHelperLabel, oldestPermissionEvent, runningDispatcherHelpers } from './mobile-dispatcher-helpers';
 
 const entry = (id: string, over: Record<string, unknown> = {}, controllerHelper = true) =>
   ({ projectPath: '/base/dispatcher', config: { id, name: `named-${id}`, ...over }, ...(controllerHelper && { controllerHelper }) });
@@ -67,8 +67,54 @@ describe('Dispatcher helper rows (#5685)', () => {
     expect(what.endsWith('…')).toBe(true);
   });
 
+  it.each([
+    ['a control character inside the name', 'Riley\u0007Scout wants the logs'],
+    ['a line break inside the name', 'Riley\nScout wants the logs'],
+    ['zero-width and format characters', 'Ri​ley⁠ Sc﻿out‍ wants the logs'],
+    ['doubled spacing', 'Riley  Scout wants the logs'],
+    ['a hyphen join', 'Riley-Scout wants the logs'],
+    ['no separator', 'RileyScout wants the logs'],
+    ['the slug in a path', 'riley-scout wants the logs'],
+    ['a partial first token', 'Riley wants the logs'],
+    ['full-width letters', 'Ｒｉｌｅｙ Scout wants the logs'],
+  ])('never shows the helper name through %s', (_label, message) => {
+    const helper = { id: 'h_9', name: 'Riley Scout' };
+    const request = { requestId: 'r', agentId: 'h_9', toolName: 'Bash', createdAt: 1, timeoutMs: 1, message };
+    for (const text of [dispatcherHelperLabel('Navi', request, helper), dispatcherHelperTitle(request, helper)]) {
+      expect(text.toLowerCase().replace(/[^a-z]/g, '')).not.toMatch(/riley|scout/);
+      expect(text).toMatch(/wants the logs$/);
+    }
+  });
+
+  it('removes a short name only as a word, and a long name even inside a slug', () => {
+    const base = { requestId: 'r', agentId: 'h_1', toolName: 'Bash', createdAt: 1, timeoutMs: 1 };
+    expect(dispatcherHelperTitle({ ...base, message: 'Al wants to install deps' }, { id: 'h_1', name: 'Al' })).toBe('wants to install deps');
+    expect(dispatcherHelperTitle({ ...base, message: 'run pytest' }, { id: 'h_1', name: 'Tests' })).toBe('run pytest');
+    const slug = dispatcherHelperTitle({ ...base, message: 'push wt-rileyscout2 and riley_scout-v2' }, { id: 'h_1', name: 'Riley Scout' });
+    expect(slug.toLowerCase()).not.toMatch(/riley|scout/);
+    expect(slug.startsWith('push wt-')).toBe(true);
+  });
+
+  it('clips by code points, never splitting a surrogate pair', () => {
+    const helper = { id: 'h_1', name: 'Riley Scout' };
+    const label = dispatcherHelperLabel(`${'N'.repeat(LABEL_NAME_MAX - 2)}\u{1F600}xx`, undefined, helper);
+    expect(label).toBe(`${'N'.repeat(LABEL_NAME_MAX - 2)}\u{1F600}… is working`);
+    expect(label).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    const title = dispatcherHelperTitle({ requestId: 'r', agentId: 'h_1', toolName: 'Bash', createdAt: 1, timeoutMs: 1, message: `${'t'.repeat(TITLE_MAX - 2)}\u{1F600}more` }, helper);
+    expect(Array.from(title)).toHaveLength(TITLE_MAX);
+    expect(title.endsWith('\u{1F600}…')).toBe(true);
+  });
+
+  it('normalizes and bounds the event title, and trims what a removal leaves', () => {
+    const helper = { id: 'h_9', name: 'Riley Scout' };
+    const base = { requestId: 'r', agentId: 'h_9', toolName: 'Bash', createdAt: 1, timeoutMs: 1 };
+    expect(dispatcherHelperTitle({ ...base, message: `Run\u0000 ${'z'.repeat(500)}` }, helper)).toHaveLength(TITLE_MAX);
+    expect(dispatcherHelperTitle({ ...base, message: 'Riley Scout (h_9): read .env' }, helper)).toBe('read .env');
+    expect(dispatcherHelperTitle({ ...base, message: '[Riley Scout]' }, helper)).toBe('Bash');
+  });
+
   it('builds the event from the oldest request only, its title never naming the helper', () => {
-    expect(oldestPermissionEvent('h', null, [{ requestId: 'n', agentId: 'h', toolName: 'Bash', createdAt: 1, timeoutMs: 1, message: 'Riley Scout: run it' }], 'riley scout')?.data.title).toBe(': run it');
+    expect(oldestPermissionEvent('h', null, [{ requestId: 'n', agentId: 'h', toolName: 'Bash', createdAt: 1, timeoutMs: 1, message: 'Riley Scout: run it' }], 'riley scout')?.data.title).toBe('run it');
     const base = { toolName: 'Bash', timeoutMs: 1 };
     const event = oldestPermissionEvent('h', 's1', [
       { ...base, requestId: 'newer', agentId: 'h', createdAt: 20, toolInput: { command: 'b' } },
@@ -84,21 +130,28 @@ describe('Dispatcher helper rows (#5685)', () => {
     beforeEach(() => { _resetDispatcherHelperIdentityForTest(); });
 
     it('reads ids and session ids from the controller-helper store only', async () => {
-      vi.mocked(peekDurableConfigsChecked).mockResolvedValue({ readable: true, agents: [
+      vi.mocked(peekDurableConfigsComplete).mockResolvedValue({ complete: true, agents: [
         { id: 'h1', lastSessionId: 'cli-1', sessionHistory: [{ sessionId: 'cli-0', startedAt: '' }] },
         { id: 'h2', disposedAt: '2026-12-11T00:00:00.000Z' },
       ] } as never);
       const live = vi.fn((id: string) => (id === 'h1' ? 'chat-1' : null));
       const identity = await dispatcherHelperIdentity(live);
-      expect(peekDurableConfigsChecked).toHaveBeenCalledWith('/base/dispatcher-helpers');
+      expect(peekDurableConfigsComplete).toHaveBeenCalledWith('/base/dispatcher-helpers');
       expect([...identity.ids].sort()).toEqual(['h1', 'h2']);
       expect([...identity.sessionIds].sort()).toEqual(['chat-1', 'cli-0', 'cli-1']);
     });
 
-    it('keeps a helper known after its record is removed', async () => {
-      vi.mocked(peekDurableConfigsChecked).mockResolvedValueOnce({ readable: true, agents: [{ id: 'gone', lastSessionId: 'cli-gone' }] } as never);
+    it('says synchronously whether an id is a remembered helper', async () => {
+      expect(isKnownHelperId('h_known')).toBe(false);
+      vi.mocked(peekDurableConfigsComplete).mockResolvedValueOnce({ complete: true, agents: [{ id: 'h_known' }] } as never);
       await dispatcherHelperIdentity();
-      vi.mocked(peekDurableConfigsChecked).mockResolvedValueOnce({ readable: true, agents: [] });
+      expect(isKnownHelperId('h_known')).toBe(true);
+    });
+
+    it('keeps a helper known after its record is removed', async () => {
+      vi.mocked(peekDurableConfigsComplete).mockResolvedValueOnce({ complete: true, agents: [{ id: 'gone', lastSessionId: 'cli-gone' }] } as never);
+      await dispatcherHelperIdentity();
+      vi.mocked(peekDurableConfigsComplete).mockResolvedValueOnce({ complete: true, agents: [] });
       const identity = await dispatcherHelperIdentity();
       expect(identity.ids.has('gone')).toBe(true);
       expect(identity.sessionIds.has('cli-gone')).toBe(true);
@@ -107,21 +160,21 @@ describe('Dispatcher helper rows (#5685)', () => {
     it('remembers helpers listed for agent state, and throws when the store is unreadable', async () => {
       vi.mocked(listHelpersEverywhere).mockResolvedValue([entry('live_listed')] as never);
       await runningDispatcherHelpers();
-      vi.mocked(peekDurableConfigsChecked).mockResolvedValueOnce({ readable: true, agents: [] });
+      vi.mocked(peekDurableConfigsComplete).mockResolvedValueOnce({ complete: true, agents: [] });
       expect((await dispatcherHelperIdentity()).ids.has('live_listed')).toBe(true);
-      vi.mocked(peekDurableConfigsChecked).mockRejectedValueOnce(new Error('unreadable'));
+      vi.mocked(peekDurableConfigsComplete).mockRejectedValueOnce(new Error('unreadable'));
       await expect(dispatcherHelperIdentity()).rejects.toThrow('unreadable');
     });
 
     it('throws for a store that is there but unreadable, and reads a missing store as empty', async () => {
-      vi.mocked(peekDurableConfigsChecked).mockResolvedValue({ readable: false, agents: [] });
+      vi.mocked(peekDurableConfigsComplete).mockResolvedValue({ complete: false, agents: [] });
       vi.mocked(stat).mockResolvedValueOnce({} as never);
       await expect(dispatcherHelperIdentity()).rejects.toThrow('unreadable');
       vi.mocked(stat).mockRejectedValueOnce(Object.assign(new Error('gone'), { code: 'EACCES' }));
       await expect(dispatcherHelperIdentity()).rejects.toThrow('unreadable');
       vi.mocked(stat).mockRejectedValueOnce(Object.assign(new Error('gone'), { code: 'ENOENT' }));
       expect((await dispatcherHelperIdentity()).ids.size).toBe(0);
-      vi.mocked(peekDurableConfigsChecked).mockResolvedValue({ readable: true, agents: [] });
+      vi.mocked(peekDurableConfigsComplete).mockResolvedValue({ complete: true, agents: [] });
     });
   });
 });

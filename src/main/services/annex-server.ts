@@ -3047,6 +3047,12 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     sendPtyError(ws, op, 'invalid_session_id', {});
     return;
   }
+  // A shell can't take an agent's or a Dispatcher helper's id: it would answer for that id's terminal (#5685).
+  if (mobileDispatcherHelpers.isKnownHelperId(sessionId) || !!agentRegistry.get(sessionId)
+    || trackedQuickAgents.has(sessionId) || !!activeDispatcher(sessionId)) {
+    sendPtyError(ws, op, 'session_in_use', { sessionId });
+    return;
+  }
   const projectId = payload.projectId;
   const agentId = typeof payload.agentId === 'string' && payload.agentId ? payload.agentId : undefined;
   const rawWorktreeId = payload.worktreeId;
@@ -3762,6 +3768,8 @@ async function refusedAsDispatcherHelper(
  * helper, whose records live only in the helper store. Used when that store can't be read.
  */
 async function knownNonHelperTerminal(id: string): Promise<boolean> {
+  // A shell's id is the client's choice, so one named after a known helper proves nothing.
+  if (mobileDispatcherHelpers.isKnownHelperId(id)) return false;
   return shellOwners.has(id) || detachedShells.has(id) || trackedQuickAgents.has(id) || !!await findMobileAgent(id);
 }
 
@@ -9200,8 +9208,8 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
       });
     }
     // A running Dispatcher helper's approvals, shown as the Dispatcher asking; its chat routes stay closed (#5685).
-    // The Dispatcher's name is the one its own row and the snapshot show.
-    const dispatcherName = dispatcher?.config.name;
+    // The Dispatcher's name as the snapshot shows it, on or off.
+    const dispatcherName = dispatcherRecord()?.name;
     for (const helper of await mobileDispatcherHelpers.runningDispatcherHelpers()) {
       const helperId = helper.id;
       const { detailedStatus, pendingPermission } = state(helperId);

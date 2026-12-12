@@ -91,6 +91,7 @@ import {
   getBackupInfo,
   peekCachedDurableConfig,
   peekDurableConfigsChecked,
+  peekDurableConfigsComplete,
   projectKey,
   renameDurable,
   restoreFromBackup,
@@ -276,6 +277,18 @@ describe('agent-config persistence barrier', () => {
       clearAgentConfigCache();
       vi.useRealTimers();
     }
+  });
+
+  it('does not count a cache loaded from a primary that dropped rows as complete until a flush commits it (#5685)', async () => {
+    files.set(CONFIG_PATH, JSON.stringify([AGENT_A, 42]));
+    expect((await peekDurableConfigsComplete(PROJECT_PATH)).complete).toBe(false);
+    // A mutable read warms the cache from the cleaned rows; its flush is still debounced.
+    await renameDurable(PROJECT_PATH, AGENT_A.id, 'alpha-1');
+    expect(await peekDurableConfigsComplete(PROJECT_PATH)).toEqual({ agents: [expect.objectContaining({ id: AGENT_A.id })], complete: false });
+    expect((await peekDurableConfigsChecked(PROJECT_PATH)).readable).toBe(true);
+    await flushAgentConfig(PROJECT_PATH);
+    expect((await peekDurableConfigsComplete(PROJECT_PATH)).complete).toBe(true);
+    clearAgentConfigCache();
   });
 
   it('rejects every queued waiter on write failure and preserves dirty state for retry', async () => {

@@ -311,6 +311,8 @@ interface CacheEntry {
   identity?: string;
   /** Loaded when neither agents.json nor its backup was there; until a write, its empty list proves nothing (#4350). */
   unfiled?: boolean;
+  /** Loaded from a read that couldn't vouch for every row (rows dropped); cleared when a flush commits the primary. */
+  partial?: boolean;
 }
 
 /** Track acceptance, including explicit same-value local saves. Retirement never infers ownership from values. */
@@ -1435,6 +1437,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
     if (entry.persistence) entry.persistence = entry.persistence.filter(row => row.revision > revision);
     entry.baselineAgents = cloneAgents(agentsToWrite);
     entry.diskSnapshot = JSON.stringify(agentsToWrite);
+    if (primaryCommitted) delete entry.partial;
     // A concurrently retired newer revision was not in this committed snapshot. Retire only those remaining rows.
     retireRefusedAgentChanges(projectPath, entry);
     if (!entry.persistence?.length) delete entry.fieldOwnership;
@@ -1533,6 +1536,7 @@ async function readAgents(projectPath: string): Promise<DurableAgentConfig[]> {
       flushBarriers: 0,
       identity,
       ...(disk.unfiled && { unfiled: true }),
+      ...(disk.uncertain && { partial: true }),
     };
     configCache.set(projectPath, entry);
     if (disk.uncertain) chatTipUncertainProjects.add(projectPath);
@@ -2338,6 +2342,20 @@ export async function peekDurableConfigsChecked(
 ): Promise<{ agents: readonly DurableAgentConfig[]; readable: boolean }> {
   const { agents, readable } = await inspectDurableConfigs(projectPath, options);
   return { agents, readable };
+}
+
+/**
+ * peekDurableConfigsChecked for a caller that must see every agent: complete only
+ * when the agents came from a cache loaded without dropping rows (or flushed since), a fully valid primary, or a readable folder
+ * with no agents file. A primary with rows it dropped, or a fallback to the backup,
+ * isn't complete. Changes nothing.
+ */
+export async function peekDurableConfigsComplete(projectPath: string): Promise<{ agents: readonly DurableAgentConfig[]; complete: boolean }> {
+  // A cache loaded from a read that dropped rows lists only what survived, until a flush commits it.
+  const cached = configCache.get(projectPath);
+  if (cached?.partial) return { agents: cached.agents, complete: false };
+  const { agents, readable, source } = await inspectDurableConfigs(projectPath);
+  return { agents, complete: readable && (source === 'primary' || source === 'cache' || source === 'none') };
 }
 
 /**

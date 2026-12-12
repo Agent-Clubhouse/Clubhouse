@@ -178,8 +178,9 @@ vi.mock('../agent-config', () => {
   reorderDurable: vi.fn(async () => []),
   updateDurableConfig: vi.fn(),
   setClubhouseFeatures: vi.fn(),
-  // A readable, empty folder by default: the Dispatcher helper store reads as no helpers.
-  peekDurableConfigsChecked: vi.fn(async () => ({ readable: true, agents: [] })),
+  peekDurableConfigsChecked: vi.fn(),
+  // Only the Dispatcher helper store reads, as complete and empty: no helpers.
+  peekDurableConfigsComplete: vi.fn(async (projectPath: string) => (projectPath.endsWith('dispatcher-helpers') ? { agents: [], complete: true } : undefined)),
   onAgentConfigChanged: vi.fn(() => () => {}),
   agentConfigGeneration: vi.fn(() => 0),
   getDurableConfig: vi.fn(),
