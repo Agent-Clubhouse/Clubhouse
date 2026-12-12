@@ -84,6 +84,16 @@ The displayed token summary, role rows and Since date must match the selected
 period during loading, failure and out-of-order responses; prior-period totals
 are hidden in the transition render before the new read completes.
 
+## Usage snapshot projection foundation
+
+The Dispatcher projection is now a pure shared function in
+`src/shared/provider-usage-report.ts`. The existing service still reads the same
+summary once and preserves the DTO, requested period and read-time timestamp.
+Both the wrapper and extracted projection are source-pinned. The staged local
+snapshot contract and companion views are described in
+[usage-snapshots.md](usage-snapshots.md); this introduces no settings or remote
+capability and does not migrate routing or telemetry consumers.
+
 ## Field-level reviews
 
 A page family leaves `pending-field-review` only with a `fieldReviews` entry and
