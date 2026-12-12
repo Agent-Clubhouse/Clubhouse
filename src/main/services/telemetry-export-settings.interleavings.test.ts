@@ -31,7 +31,7 @@ import * as settings from '../telemetry/settings';
 import { readSecrets, writeSecrets, updateSecrets, deleteSecrets } from '../telemetry/secret-store';
 import * as experimental from './experimental-settings';
 import { createIdentity, isValidIdentity } from '../telemetry/ids';
-import { disableTelemetry, enableTelemetry } from '../telemetry/bootstrap';
+import { disableTelemetry, enableTelemetry, getActiveDestinations, isRunning } from '../telemetry/bootstrap';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
 import { currentBoundTelemetryOperation, withTelemetryMutation } from '../telemetry/mutation-lock';
@@ -130,6 +130,50 @@ async function historyFixture() {
 }
 
 describe('real Off bookkeeping after the dispatcher holder', () => {
+  it.each(['azure', 'otlp'] as const)('records approved %s Off with both destinations on, keeps the other exporting and offers no old history', async destination => {
+    const historyStart = await historyFixture();
+    const remaining = destination === 'azure' ? 'otlp' : 'azure';
+    await settings.updateTelemetrySettings(s => ({ ...s, destinations: s.destinations.map(d => d.kind === 'azure' || d.kind === 'otlp' ? {
+      ...d, enabled: true,
+      ...(d.kind === destination ? { backfilledThrough: historyStart - 1, backfillProgress: { log: { t: historyStart + 1000, n: 1 } } } : {}),
+    } : d) }));
+    expect(await enableTelemetry()).toBe(true);
+    expect(getActiveDestinations().map(d => d.id).sort()).toEqual(['azure', 'otlp']);
+    backfill.noteDestinationEnabled(destination, destination);
+    expect(await backfill.getBackfillOffer(destination)).not.toBeNull();
+    const remainingBefore = structuredClone(settings.findDestination(settings.getTelemetrySettings(), remaining));
+    const plan = await prepareTelemetryExport({ destination, enabled: false });
+    const stoppedAfter = Date.now();
+    const counts = beforeDisabledFinish(async () => {
+      expect(isRunning()).toBe(true);
+      expect(getActiveDestinations().map(d => d.id)).toEqual([remaining]);
+      expect(settings.findDestination(settings.getTelemetrySettings(), destination)!.backfilledThrough).toBe(historyStart - 1);
+    });
+
+    const result = await applyTelemetryExport(plan, () => {});
+    expect(result.ok).toBe(true); expect(counts()).toEqual({ queued: 1, finished: 1 });
+    expect(h.starts).toBe(2); expect(isRunning()).toBe(true);
+    expect(getActiveDestinations().map(d => d.id)).toEqual([remaining]);
+    const stopped = settings.findDestination(settings.getTelemetrySettings(), destination)!;
+    expect(stopped.enabled).toBe(false);
+    expect(stopped.backfilledThrough).toBeGreaterThanOrEqual(stoppedAfter);
+    expect(stopped.backfillProgress).toBeUndefined();
+    expect(settings.findDestination(settings.getTelemetrySettings(), remaining)).toEqual(remainingBefore);
+    expect(await backfill.getBackfillOffer(destination)).toBeNull();
+    expect(h.replay).not.toHaveBeenCalled();
+
+    h.requests = [];
+    expect((await control.sendTest(remaining)).ok).toBe(true);
+    expect(h.requests.length).toBeGreaterThan(0);
+    expect(h.requests.map(r => r.kind).every(kind => kind === remaining)).toBe(true);
+    await settings.updateTelemetrySettings(s => s);
+    expect((await control.setEnabled(destination, true, { host: destination === 'azure' ? HOST_A : 'collector-a.example' })).ok).toBe(true);
+    expect(getActiveDestinations().map(d => d.id).sort()).toEqual(['azure', 'otlp']);
+    expect(await backfill.getBackfillOffer(destination)).toBeNull();
+    expect(settings.findDestination(settings.getTelemetrySettings(), destination)!.backfilledThrough).toBe(stopped.backfilledThrough);
+    expect(h.replay).not.toHaveBeenCalled(); noLeak(result);
+  });
+
   it('settles Off, records its stopped interval, and releases settings, secrets and opt-in writers', async () => {
     await active('otlp');
     await settings.updateTelemetrySettings(s => settings.withDestination(s, 'otlp', d => ({ ...d, backfilledThrough: 3, backfillProgress: { log: { t: 4, n: 1 } } })));
