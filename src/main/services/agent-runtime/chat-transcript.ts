@@ -601,15 +601,35 @@ async function readTailText(file: string, tail: number): Promise<string> {
       const buf = Buffer.alloc(length);
       await handle.read(buf, 0, length, position);
       chunks.unshift(buf);
-      for (const byte of buf) if (byte === 10) newlines++;
+      // Keep exactly the same 64 KiB window, including surplus rows that
+      // can fill in for torn, foreign or filtered events in the last chunk.
+      for (let nl = buf.indexOf(10); nl !== -1; nl = buf.indexOf(10, nl + 1)) {
+        if (++newlines > tail) break;
+      }
     }
-    let text = Buffer.concat(chunks).toString('utf-8');
+    let text = (chunks.length === 1 ? chunks[0] : Buffer.concat(chunks)).toString('utf-8');
     // Drop a partial first line when we stopped mid-file (it may also split a UTF-8 sequence).
     if (position > 0) text = text.slice(text.indexOf('\n') + 1);
     return text;
   } finally {
     await handle.close();
   }
+}
+
+// Apply the same session and sequence filters before counting a row. Reading
+// newest first avoids parsing hundreds of surplus events for a one-row poll.
+function tailEvents(raw: string, id: string, tail: number, afterSeq?: number): ChatEvent[] {
+  const events: ChatEvent[] = [];
+  let end = raw.length;
+  while (end > 0 && events.length < tail) {
+    const nl = raw.lastIndexOf('\n', end - 1);
+    if (nl + 1 < end) {
+      const event = sessionEvent(raw.slice(nl + 1, end), id);
+      if (event && (afterSeq === undefined || event.seq > afterSeq)) events.push(event);
+    }
+    end = nl;
+  }
+  return events.reverse();
 }
 
 export function readChatTranscript(agentId: string, opts: ReadTranscriptOptions = {}): Promise<ChatEvent[]> {
@@ -621,6 +641,7 @@ export function readChatTranscript(agentId: string, opts: ReadTranscriptOptions 
     let raw: string;
     try { raw = opts.tail ? await readTailText(file, opts.tail) : await readText(file); }
     catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; throw err; }
+    if (opts.tail > 0 && Number.isSafeInteger(opts.tail)) return tailEvents(raw, id, opts.tail, opts.afterSeq);
     let events = parseEvents(raw).filter((e) => e.sessionId === id);
     if (opts.afterSeq !== undefined) events = events.filter((e) => e.seq > opts.afterSeq!);
     return opts.tail ? events.slice(-opts.tail) : events;

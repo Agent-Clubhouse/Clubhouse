@@ -4,7 +4,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import type { ChatEvent } from '../../../shared/chat';
-import { MINIMAL_CHAT_CAPABILITIES, CHAT_CONTRACT_VERSION } from '../../../shared/chat';
+import { MINIMAL_CHAT_CAPABILITIES, CHAT_CONTRACT_VERSION, isChatEvent } from '../../../shared/chat';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-transcript-'));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -71,6 +71,56 @@ describe('chat transcript', () => {
     await appendChatEvent(ev(2, 's1', 'agent-torn'));
     await appendChatEvent(ev(3, 's1', 'agent-torn'));
     expect((await readChatTranscript('agent-torn')).map((e) => e.seq)).toEqual([1, 2, 3]);
+  });
+
+  it('stops parsing as soon as the requested matching rows are found', async () => {
+    await appendChatEvent(ev(1));
+    const file = transcriptPath('agent-1', 's1');
+    fs.appendFileSync(file, Array.from({ length: 500 }, (_, i) => JSON.stringify(ev(i + 2)) + '\n').join(''));
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const result = await readChatTranscript('agent-1', { tail: 1 });
+      expect(parse.mock.calls.filter(([line]) => line.includes('"agentId":"agent-1"'))).toHaveLength(1);
+      expect(result).toEqual([ev(501)]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it.each(['\n', '\r\n'])('matches the old read window and filter order with %j separators', async (eol) => {
+    await appendChatEvent(ev(1));
+    const file = transcriptPath('agent-1', 's1');
+    const rows = Array.from({ length: 1600 }, (_, i) => i % 37 === 0 ? '{"broken":' :
+      JSON.stringify(ev(i + 1, i % 5 ? 's1' : 'foreign')));
+    const large = JSON.stringify({ ...ev(1601), type: 'agent_message', data: { messageId: 'big', text: '🌿'.repeat(40_000) } });
+    for (const suffix of ['', eol, eol + '{"torn":', eol + large]) {
+      const bytes = Buffer.from(rows.join(eol) + suffix);
+      fs.writeFileSync(file, bytes);
+      for (const tail of [1, 2, 40, 600, 601, 1200, 2000]) {
+        // Reference: take 64 KiB steps until more than tail newlines,
+        // discard a split first row, then filter *before* taking the tail.
+        let start = bytes.length;
+        let text: string;
+        do {
+          start = Math.max(0, start - 64 * 1024);
+          text = bytes.toString('utf8', start);
+        } while (start > 0 && text.split('\n').length <= tail + 1);
+        const lines = text.split('\n').slice(start ? 1 : 0);
+        const valid = lines.flatMap((line) => {
+          try {
+            const value: unknown = JSON.parse(line);
+            return isChatEvent(value) && value.sessionId === 's1' ? [value] : [];
+          } catch {
+            return [];
+          }
+        });
+        for (const afterSeq of [undefined, 1595]) {
+          const actual = await readChatTranscript('agent-1', { tail, afterSeq });
+          const expected = valid.filter((event) => afterSeq === undefined || event.seq > afterSeq).slice(-tail);
+          expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
+        }
+      }
+    }
   });
 
   it('reads a tail from the end of a large transcript', async () => {
