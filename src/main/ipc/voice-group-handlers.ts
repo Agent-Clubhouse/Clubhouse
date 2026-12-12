@@ -202,7 +202,7 @@ function claim(sender: WebContents, coordinator: Pick<GroupCallCoordinator, 'onS
   claimed.off = watchPageLeave(sender, () => {
     claimed.left = true;
     closeAllPorts('page_left', sender.id);
-    void groupService()
+    void Promise.resolve().then(groupService)
       .then((svc) => svc.groupCallCoordinator().endAll('stopped'))
       .catch((err: unknown) => {
         appLog('voice:group', 'warn', 'group call did not end cleanly when its window left', { meta: { kind: err instanceof Error ? err.name : typeof err } });

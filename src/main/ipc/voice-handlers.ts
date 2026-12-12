@@ -361,9 +361,14 @@ export function registerVoiceHandlers(): void {
         ? watchPageLeave(event.sender, () => {
           pageLeft = true;
           if (owner === claim) owner = null;
-          void voiceService()
+          void Promise.resolve().then(voiceService)
             .then((s) => s.stopVoiceSession('window_closed'))
-            .finally(() => { if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended'); });
+            .finally(() => { if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended'); })
+            .catch((err: unknown) => {
+              appLog('voice:bridge', 'warn', 'Voice cleanup failed when the window left', {
+                meta: { kind: err instanceof Error ? err.name : typeof err },
+              });
+            });
         })
         : (): void => undefined;
       try {
