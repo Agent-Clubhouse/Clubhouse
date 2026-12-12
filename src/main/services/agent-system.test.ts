@@ -1394,7 +1394,7 @@ describe('agent-system', () => {
       try {
         await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'Go' });
         expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).not.toHaveProperty('extraArgs');
-        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0]).not.toHaveProperty('noNativeSubagents');
+        expect((mockProvider.buildSpawnCommand as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0]).not.toHaveProperty('noNativeSubagents');
 
         await spawnAgent({ agentId: 'agent-2', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'Go', parentAgentId: 'orch-1' });
         expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).toMatchObject({ extraArgs: subagentsOff });
