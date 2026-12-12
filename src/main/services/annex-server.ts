@@ -3260,11 +3260,11 @@ async function isDispatcherHelperRequest(agentId: string): Promise<boolean> {
 }
 
 async function handlePermissionResponse(
-  res: http.ServerResponse,
+  ctx: AnnexRouteContext,
   agentId: string,
   body: Record<string, unknown>,
-  principal?: string,
 ): Promise<void> {
+  const { req, res, mobilePrincipal: principal } = ctx;
   const decision = body.decision as string | undefined;
   const requestId = body.requestId as string | undefined;
 
@@ -3282,9 +3282,19 @@ async function handlePermissionResponse(
   const queued = permissionQueue.listPending().find((p) => p.requestId === requestId);
   const truncated = !!queued && !!boundToolInput(queued.toolInput).toolInputTruncated;
   // A Dispatcher helper's cut request is never allowed remotely, whatever was reviewed: its whole input isn't served (#5685).
-  if (decision === 'allow' && queued && truncated && await isDispatcherHelperRequest(queued.agentId)) {
-    sendJson(res, 409, { error: 'incomplete_representation' });
-    return;
+  if (decision === 'allow' && queued && truncated) {
+    const helper = await isDispatcherHelperRequest(queued.agentId);
+    // Ownership reads can outlast this request's authorization, whichever identity they return.
+    const recheck = ctx.reauthorize();
+    if (isRefusal(recheck)) {
+      logRefusedPeer('rest', recheck, req.socket.remoteAddress);
+      sendJson(res, recheck.status, { error: recheck.error, message: recheck.message });
+      return;
+    }
+    if (helper) {
+      sendJson(res, 409, { error: 'incomplete_representation' });
+      return;
+    }
   }
   if (decision === 'allow' && queued && truncated
     && !wasReviewed(principal, mobileCommands.epoch, queuedPermissionReview(queued), typeof body.reviewedDigest === 'string' ? body.reviewedDigest : undefined)) {
@@ -5375,7 +5385,7 @@ async function handleFullQueuedPermissionRoute(ctx: AnnexRouteContext, match: Re
 async function handlePermissionResponseRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
   const agentId = decodeURIComponent(match[1]);
-  readJsonBody(ctx, (body) => handlePermissionResponse(ctx.res, agentId, body, ctx.mobilePrincipal));
+  readJsonBody(ctx, (body) => handlePermissionResponse(ctx, agentId, body));
 }
 
 async function handleDurableCreationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
