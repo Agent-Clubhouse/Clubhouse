@@ -454,6 +454,80 @@ describe('CodexCliProvider', () => {
       expect(provider.nativeSubagentsOffArgs()).toEqual([]);
     });
 
+    it('keeps the flags when another start checks while this one is still starting', async () => {
+      // Two helpers in a fan-out: each check runs, then each build; neither check wipes the other's answer.
+      const first = provider.checkAvailability();
+      const second = provider.checkAvailability();
+      await Promise.all([first, second]);
+      expect(featureReads()).toHaveLength(1);
+      expect((await provider.buildSpawnCommand({ cwd: '/p', noNativeSubagents: true })).args).toEqual(SUBAGENTS_OFF);
+      // A third check still waiting on `codex --version` leaves the answer in place too.
+      const answer = vi.mocked(childProcess.execFile).getMockImplementation() as (...a: unknown[]) => unknown;
+      let release: (() => void) | undefined;
+      vi.mocked(childProcess.execFile).mockImplementation(((...a: unknown[]) => {
+        if ((a[1] as string[])[0] === '--version' && !release) { release = () => { answer(...a); }; return undefined; }
+        return answer(...a);
+      }) as never);
+      const third = provider.checkAvailability();
+      await vi.waitFor(() => expect(release).toBeDefined());
+      expect((await provider.buildSpawnCommand({ cwd: '/p', noNativeSubagents: true })).args).toEqual(SUBAGENTS_OFF);
+      release!();
+      await third;
+      expect(provider.nativeSubagentsOffArgs()).toEqual(SUBAGENTS_OFF);
+    });
+
+    it('uses the list of the Codex the latest check found, not an older one', async () => {
+      await provider.checkAvailability();
+      cli.version = 'codex-cli 0.178.0';
+      cli.features = 'apps   stable   true';
+      await provider.checkAvailability();
+      expect(provider.nativeSubagentsOffArgs()).toEqual([]);
+      // Back to the first version: its list is still known, with no new read.
+      cli.version = 'codex-cli 0.177.1';
+      await provider.checkAvailability();
+      expect(featureReads()).toHaveLength(2);
+      expect(provider.nativeSubagentsOffArgs()).toEqual(SUBAGENTS_OFF);
+    });
+
+    it('passes nothing for a newly found Codex while its list is still being read, never the older list', async () => {
+      await provider.checkAvailability();
+      cli.version = 'codex-cli 0.178.0';
+      const answer = vi.mocked(childProcess.execFile).getMockImplementation() as (...a: unknown[]) => unknown;
+      let release: (() => void) | undefined;
+      vi.mocked(childProcess.execFile).mockImplementation(((...a: unknown[]) => {
+        if ((a[1] as string[])[0] === 'features' && !release) { release = () => { answer(...a); }; return undefined; }
+        return answer(...a);
+      }) as never);
+      const check = provider.checkAvailability();
+      await vi.waitFor(() => expect(release).toBeDefined());
+      expect(provider.nativeSubagentsOffArgs()).toEqual([]);
+      release!();
+      await check;
+      expect(provider.nativeSubagentsOffArgs()).toEqual(SUBAGENTS_OFF);
+    });
+
+    it('tries a failed list again on the next start, passing nothing until it reads', async () => {
+      cli.features = new Error('timed out');
+      await provider.checkAvailability();
+      expect(provider.nativeSubagentsOffArgs()).toEqual([]);
+      await provider.checkAvailability();
+      expect(featureReads()).toHaveLength(2);
+      expect(provider.nativeSubagentsOffArgs()).toEqual([]);
+      cli.features = LIST;
+      await provider.checkAvailability();
+      expect(featureReads()).toHaveLength(3);
+      expect(provider.nativeSubagentsOffArgs()).toEqual(SUBAGENTS_OFF);
+    });
+
+    it('puts the flags before `exec` on a headless run, fresh or resumed', async () => {
+      await provider.checkAvailability();
+      const fresh = await provider.buildHeadlessCommand({ cwd: '/p', mission: 'Go', noNativeSubagents: true });
+      expect(fresh!.args.slice(0, 5)).toEqual([...SUBAGENTS_OFF, 'exec']);
+      const resumed = await provider.buildHeadlessCommand({ cwd: '/p', mission: 'Go', resume: true, sessionId: 's-1', noNativeSubagents: true });
+      expect(resumed!.args.slice(0, 7)).toEqual([...SUBAGENTS_OFF, 'exec', 'resume', 's-1']);
+      expect((await provider.buildHeadlessCommand({ cwd: '/p', mission: 'Go' }))!.args[0]).toBe('exec');
+    });
+
     it('reads feature keys from the list, leaving out removed ones and headers', () => {
       expect([...parseCodexFeatureList(`FEATURE   STAGE   ENABLED\n${LIST}\n\n`)].sort())
         .toEqual(['apps', 'code_mode_host', 'multi_agent', 'multi_agent_v2']);

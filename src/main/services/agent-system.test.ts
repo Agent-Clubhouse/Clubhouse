@@ -1680,6 +1680,20 @@ describe('agent-system', () => {
       untrackAgent('hq');
     });
 
+    it.each([
+      ['a helper', { parentAgentId: 'parent-1' }, true],
+      ['a quick agent with no parent', {}, false],
+    ] as const)('%s run headless gets the CLI sub-agents turned off: %s (#3781)', async (_label, extra, off) => {
+      mockGetSpawnMode.mockReturnValue('headless');
+      mockProvider.buildHeadlessCommand = vi.fn(() => Promise.resolve(null)) as never;
+      await spawnAgent({ agentId: 'hq', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'm', ...extra }).catch(() => {});
+      const opts = vi.mocked(mockProvider.buildHeadlessCommand!).mock.calls.at(-1)![0];
+      if (off) expect(opts).toMatchObject({ noNativeSubagents: true });
+      else expect(opts).not.toHaveProperty('noNativeSubagents');
+      delete (mockProvider as any).buildHeadlessCommand;
+      untrackAgent('hq');
+    });
+
     it('runs an unattended quick agent headless even when the project starts quick agents in a terminal (#3033)', async () => {
       mockGetSpawnMode.mockReturnValue('interactive');
       mockProvider.buildHeadlessCommand = vi.fn(() =>

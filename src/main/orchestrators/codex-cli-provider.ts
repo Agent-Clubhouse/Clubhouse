@@ -386,16 +386,20 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     try {
       const env = { ...shellEnv, ...envOverride };
       const launch = resolveProcessLaunch(binary, ['--version'], env);
-      // Unknown until this check says otherwise: a failed check never leaves an older answer behind.
-      this.checkedFeatures = null;
       const { stdout } = await execFileAsync(launch.binary, launch.args, {
         timeout: 10000,
         shell: false,
         windowsVerbatimArguments: launch.windowsVerbatimArguments,
         env,
       });
-      this.checkedFeatures = await this.featuresFor(binary, String(stdout ?? '').trim(), env);
+      const version = String(stdout ?? '').trim();
+      // Written only once this check knows the version, so a check still running never hides another's
+      // answer. Before the read: a newly installed Codex gets no flags until its own list is in.
+      this.lastVersion = version || undefined;
+      await this.featuresFor(binary, version, env);
     } catch {
+      // A Codex that doesn't run now may not be the one an earlier check listed.
+      this.lastVersion = undefined;
       return {
         available: false,
         error: `Found Codex at ${binary} but it failed to execute. Reinstall with: npm install -g @openai/codex`,
@@ -425,18 +429,30 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   }
 
   /**
-   * The feature keys of the Codex the last availability check ran; every
-   * spawn runs one first. Null when they couldn't be read.
+   * The `codex --version` output the latest availability check read;
+   * every spawn runs one first. Undefined when that check failed.
    */
-  private checkedFeatures: ReadonlySet<string> | null = null;
-  /** `codex features list`, read once per `codex --version` output. Null when it couldn't be read. */
-  private readonly featuresByVersion = new Map<string, ReadonlySet<string> | null>();
+  private lastVersion: string | undefined;
+  /** `codex features list` per `codex --version` output. Only lists that were read: a failed read is tried again. */
+  private readonly featuresByVersion = new Map<string, ReadonlySet<string>>();
+  /** Reads under way, so checks running together share one. */
+  private readonly featureReads = new Map<string, Promise<ReadonlySet<string> | null>>();
 
   /** The installed Codex's feature keys (#3781). Token-free and local; null on any failure. */
   private async featuresFor(binary: string, version: string, env: Record<string, string>): Promise<ReadonlySet<string> | null> {
     if (!version) return null;
-    if (this.featuresByVersion.has(version)) return this.featuresByVersion.get(version)!;
-    let features: ReadonlySet<string> | null = null;
+    const known = this.featuresByVersion.get(version);
+    if (known) return known;
+    let read = this.featureReads.get(version);
+    if (!read) {
+      read = this.readFeatures(binary, env, version).finally(() => this.featureReads.delete(version));
+      this.featureReads.set(version, read);
+    }
+    return read;
+  }
+
+  private async readFeatures(binary: string, env: Record<string, string>, version: string): Promise<ReadonlySet<string> | null> {
+    let features: ReadonlySet<string>;
     try {
       const launch = resolveProcessLaunch(binary, ['features', 'list'], env);
       const { stdout } = await execFileAsync(launch.binary, launch.args, {
@@ -448,7 +464,8 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       features = parseCodexFeatureList(String(stdout ?? ''));
     } catch {
       // telemetry-exempt: without the list no feature flag is passed, and the start goes on as before.
-      features = null;
+      // Not kept, so the next start tries again.
+      return null;
     }
     this.featuresByVersion.set(version, features);
     return features;
@@ -462,7 +479,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
    * it; with no list, nothing is passed.
    */
   nativeSubagentsOffArgs(): string[] {
-    const features = this.checkedFeatures;
+    const features = this.lastVersion ? this.featuresByVersion.get(this.lastVersion) : undefined;
     return NATIVE_SUBAGENT_FEATURES.filter((key) => features?.has(key)).flatMap((key) => ['--disable', key]);
   }
 
@@ -930,9 +947,11 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     // takes [SESSION_ID] [PROMPT] positionals.  Note it accepts NEITHER
     // `--sandbox` nor `--ask-for-approval` (unlike plain `exec`), so the only
     // autonomy control available on this path is the bypass flag.
-    const args = opts.resume
+    // Feature flags are global, so they go before `exec` (#3781).
+    const args = [...(opts.noNativeSubagents ? this.nativeSubagentsOffArgs() : [])];
+    args.push(...opts.resume
       ? ['exec', 'resume', opts.sessionId ? opts.sessionId : '--last', prompt, '--json']
-      : ['exec', prompt, '--json'];
+      : ['exec', prompt, '--json']);
 
     assertExecutionPolicy(this.id, 'headless', opts, opts.resume);
     if (hasExecutionPolicy(opts)) {

@@ -1269,6 +1269,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         access: params.access,
         ...(params.sandbox && { sandbox: params.sandbox }),
         ...(params.approvalPolicy && { approvalPolicy: params.approvalPolicy }),
+        ...(nativeSubagentsOff && { noNativeSubagents: true }),
       });
 
       if (headlessResult) {
