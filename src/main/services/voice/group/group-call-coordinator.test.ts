@@ -2266,7 +2266,8 @@ describe('#5640 D2 hand-off (voice-group-v1 §21): a Dispatcher offers the floor
       await t.call.rejoin(a, fakeOffer('again'));
       const fresh = t.azure.last as FakeVoiceSession;
       expect(fresh).not.toBe(sa);
-      // The pause moved who is next to Nova; the person picks Atlas, so its answer is heard rather than held in line.
+      // Setup, not under test: the pause moved who is next to Nova, so the person picks Atlas, and its answer is heard
+      // rather than held in line. What's under test is the fresh session's missing approval.
       t.call.pickNext(a);
       // The bridge was handed the fresh gated session: an offered answer on it has no approval.
       gated.desk.answer('x1', 'the build is green', 'final', { offer: true });
@@ -2400,7 +2401,7 @@ describe('#5640 D2 hand-off (voice-group-v1 §21): a Dispatcher offers the floor
     });
 
     it('no cue when the target already holds the floor', async () => {
-      const { t, a, b, sb, gated, approve, offeredAnswer, logged } = await offerCall();
+      const { t, a, b, sa, sb, gated, screens, say, approve, offeredAnswer, logged, dropped } = await offerCall();
       await approve();
       await offeredAnswer();
       // Nova's reply waits in line; at the drain the floor goes to it.
@@ -2409,6 +2410,30 @@ describe('#5640 D2 hand-off (voice-group-v1 §21): a Dispatcher offers the floor
       expect(t.last().audibleId).toBe(b);
       expect(sb.cued).toEqual([]);
       expect(logged('an offer of the floor applied').at(-1)![3]).toEqual({ meta: { cue: false } });
+      // This also pins applyOffer's floor_busy line: the floor is busy only when someone other than the target holds it.
+      expect(dropped()).not.toContain('floor_busy');
+      // The target is marked relayed-to: its next delegation is declined until the person speaks.
+      expect(await screens.laptop!('y1', 'nova deploy it')).toBe(false);
+      expect(log).toHaveBeenCalledWith(expect.anything(), 'info', expect.stringContaining('ruling 6'), { meta: { why: 'relayed' } });
+      // One budget unit in all: the relay of Atlas's reply, which the offer shared. So the relays that follow
+      // reach the budget exactly, and one more turn relays nothing (an offer's own unit would leave one short).
+      const turn = (leg: string, session: FakeVoiceSession, id: string | null, text: string): void => {
+        if (id !== null) gated[leg === a ? 'desk' : 'laptop'].answer(id, text, 'final');
+        session.emit({ type: 'transcript', speaker: 'voice', delta: text });
+        t.call.playbackDrained(leg);
+      };
+      turn(b, sb, null, 'nova here');
+      t.call.pickNext(a);
+      turn(a, sa, 'd3', 'three');
+      t.call.pickNext(b);
+      turn(b, sb, 'd4', 'four');
+      expect(sa.relayed.length + sb.relayed.length).toBe(GROUP_CALL_RELAY_BUDGET);
+      t.call.pickNext(a);
+      turn(a, sa, 'd5', 'five');
+      expect(sa.relayed.length + sb.relayed.length).toBe(GROUP_CALL_RELAY_BUDGET);
+      // The person speaking ends the mark.
+      say('nova deploy it');
+      expect(await screens.laptop!('y2', 'nova deploy it')).toBe(true);
     });
 
     it('an exhausted budget drops it (the relay\'s budget, which a pick does not start again)', async () => {
