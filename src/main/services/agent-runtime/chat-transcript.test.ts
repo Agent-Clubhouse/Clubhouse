@@ -193,6 +193,42 @@ describe('session storage and migration', () => {
     expect(read.mock.calls.some(([file]) => String(file).endsWith('.jsonl'))).toBe(false);
   });
 
+  it('repairs in bounded reads and preserves the whole-file index bytes across a torn last line', async () => {
+    const file = transcriptPath('agent-1', 's1');
+    const index = path.join(path.dirname(file), 'index.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const prefix = JSON.stringify(start(1, 's1', 1)) + '\r\n{"bad":\n';
+    const info = JSON.stringify({ ...ev(2), type: 'session_info', data: { nativeSessionId: '🌿' } });
+    // Split the four-byte character across the first two scan reads.
+    const pad = ' '.repeat(1024 * 1024 - Buffer.byteLength(prefix + info.split('🌿')[0]) - 2);
+    const ended = JSON.stringify({ ...ev(10), type: 'session_ended', data: {} });
+    const raw = prefix + pad + info + '\n' + JSON.stringify(ev(3, 's2')) + '\n' + ended + '\n{"broken"';
+    fs.writeFileSync(file, raw);
+    const read = vi.mocked(fsp.readFile).mockClear();
+    // Golden output of the former readFile + parseEvents repair. Mixed sessions
+    // are recorded in order and the first valid event owns the file size.
+    const golden = (size: number, last: number) => JSON.stringify({
+      version: 1, currentSessionId: 's2', sessions: [
+        { sessionId: 's1', startedAt: 1, lastActiveAt: last, lastSeq: last, bytes: size, lastStartedAt: 1,
+          driver: 'claude_agent_sdk', provider: 'claude-code', nativeSessionId: '🌿', endedAt: 10 },
+        { sessionId: 's2', startedAt: 3, lastActiveAt: 3, lastSeq: 3, bytes: 0 },
+      ], legacyBytes: 0,
+    });
+    await chatTranscriptHead('agent-1');
+    expect(fs.readFileSync(index, 'utf8')).toBe(golden(Buffer.byteLength(raw), 10));
+    expect(read.mock.calls.some(([name]) => name === file)).toBe(false);
+
+    resetTranscriptCache({ crash: true });
+    const extra = '\n' + JSON.stringify(ev(12)); // valid, without a final LF
+    fs.appendFileSync(file, extra);
+    vi.mocked(fsp.rename).mockRejectedValueOnce(new Error('rename interrupted'));
+    await expect(chatTranscriptHead('agent-1')).rejects.toThrow('rename interrupted');
+    expect(fs.readFileSync(index, 'utf8')).toBe(golden(Buffer.byteLength(raw), 10));
+    await chatTranscriptHead('agent-1');
+    expect(fs.readFileSync(index, 'utf8')).toBe(golden(Buffer.byteLength(raw + extra), 12));
+    expect(fs.readFileSync(file, 'utf8')).toBe(raw + extra);
+  });
+
   it('rebuilds malformed index entries from intact session files', async () => {
     await appendChatEvent(ev(1));
     fs.writeFileSync(path.join(path.dirname(transcriptPath('agent-1', 's1')), 'index.json'), '{"version":1,"sessions":[null]}');
