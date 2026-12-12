@@ -145,7 +145,7 @@ export class HandoffWorker {
         if (record.state === 'verifying') {
           const root = path.join(parent, id);
           const manifest = await readHandoffSnapshotManifest(root, record.manifest, receiver.bounds);
-          snapshot = await verifyHandoffSnapshot(root, manifest, record.manifest, receiver.bounds, policy ? { policy, handoffId: id } : undefined);
+          snapshot = await verifyHandoffSnapshot(root, manifest, record.manifest, receiver.bounds, policy ? { policy, handoffId: id } : undefined, touch);
         } else {
           attempt.step = 'transfer';
           if (record.state === 'accepted') record = await this.options.advance(record, { state: 'transferring', bytesDone: 0 });
@@ -155,6 +155,7 @@ export class HandoffWorker {
           snapshot = await (this.options.receive ?? receiveHandoffSnapshot)({
             id, stagingRoot: parent, expected: record.manifest!, bounds: receiver.bounds, secretPolicy: policy, authorize,
             request: (request) => this.options.request(this.record(id), request),
+            verificationProgress: () => { attempt.step = 'verification'; touch(); },
             progress: async (done, total) => {
               touch();
               // Bytes already held from an earlier attempt are not new progress.

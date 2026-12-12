@@ -517,6 +517,30 @@ describe('file-watch-service', () => {
       ]);
     });
 
+    it.each([
+      ['rename', 'created'],
+      ['change', 'modified'],
+    ] as const)('a slow deletion check cannot overwrite a newer %s event', async (event, expected) => {
+      const sender = makeSender();
+      startWatch('replace', glob, sender as any);
+      let finishDeletion!: () => void;
+      vi.spyOn(fs.promises, 'access')
+        .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+          finishDeletion = () => reject(new Error('ENOENT'));
+        }))
+        .mockResolvedValueOnce(undefined);
+
+      const deletion = fireEvent('rename', 'index.ts');
+      await fireEvent(event, 'index.ts');
+      // Exercise both sides of the debounce boundary.
+      if (event === 'change') vi.runAllTimers();
+      finishDeletion();
+      await deletion;
+      vi.runAllTimers();
+
+      expect(sentEvents(sender)).toEqual([{ type: expected, path: path.join(srcDir, 'index.ts') }]);
+    });
+
     it('does not push events if watch was stopped during async check', async () => {
       const sender = makeSender();
       startWatch('ar3', glob, sender as any);

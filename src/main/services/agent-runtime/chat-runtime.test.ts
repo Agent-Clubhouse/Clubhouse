@@ -3517,7 +3517,54 @@ describe('ChatAgentRuntime', () => {
     await runtime.stop();
   });
 
-  it('ends the runtime when the replacement session fails to start (#4414)', async () => {
+  it('restores the old conversation and its reader when close rejects during clear (#5580)', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime, onEnded } = makeRuntime(driver);
+    await runtime.start();
+    const old = driver.last, id = runtime.getSessionId();
+    vi.spyOn(old, 'close').mockImplementationOnce(async () => {
+      old.emit({ type: 'agent_message', data: { messageId: 'during-close', text: 'Still here' } });
+      await flush();
+      throw new Error('close rejected');
+    });
+    try {
+      await expect(runtime.clearContext()).rejects.toThrow('close rejected');
+      expect(runtime.isRunning()).toBe(true);
+      expect(runtime.isSwappingSession()).toBe(false);
+      expect(runtime.getSessionId()).toBe(id);
+      expect(runtime.getNativeSessionId()).toBe(old.nativeSessionId);
+      expect(onEnded).not.toHaveBeenCalled();
+      expect(appLog).toHaveBeenCalledWith('core:chat', 'warn', 'Driver close failed during clear', {
+        meta: { driver: driver.id, result: 'close_failed' },
+      });
+      old.emit({ type: 'agent_message', data: { messageId: 'after-close', text: 'Ready' } });
+      await flush();
+      expect(transcript.flatMap((event) => event.type === 'agent_message' ? [event.data.messageId] : [])).toEqual(['during-close', 'after-close']);
+      await runtime.sendMessage('continue', { source: 'user' });
+      expect(old.sent).toHaveLength(1);
+      await runtime.clearContext();
+      expect(old.closed).toBe(true);
+      expect(driver.sessions).toHaveLength(2);
+    } finally { await runtime.stop(); }
+  });
+
+  it('lets a concurrent stop close the driver after a rejected clear close (#5580)', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime, onEnded } = makeRuntime(driver);
+    await runtime.start();
+    let reject!: (error: Error) => void;
+    const held = new Promise<void>((_, fail) => { reject = fail; });
+    const close = vi.spyOn(driver.last, 'close').mockReturnValueOnce(held);
+    const clearing = expect(runtime.clearContext()).rejects.toThrow('failed');
+    const stopping = runtime.stop({ throwOnFailure: true });
+    reject(new Error('failed'));
+    await Promise.all([clearing, stopping]);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(driver.last.closed).toBe(true);
+    expect(onEnded).toHaveBeenCalledExactlyOnceWith('stopped', 0);
+  });
+
+  it('ends the runtime when the replacement session fails to start (#4414, #5580)', async () => {
     const driver = new FakeChatDriver();
     let starts = 0;
     const { runtime, onEnded } = makeRuntime(driver, {
@@ -3529,6 +3576,13 @@ describe('ChatAgentRuntime', () => {
     await runtime.start();
     await expect(runtime.clearContext()).rejects.toThrow('login expired');
 
+    expect(transcript).toContainEqual(expect.objectContaining({
+      type: 'notice', data: expect.objectContaining({ code: 'context_clear_failed', message: expect.stringContaining('may resume the previous conversation') }),
+    }));
+    expect(JSON.stringify(transcript)).not.toContain('Started a new session.');
+    expect(appLog).toHaveBeenCalledWith('core:chat', 'warn', 'Chat clear failed after closing the previous session', {
+      meta: { result: 'clear_failed' },
+    });
     expect(onEnded).toHaveBeenCalledExactlyOnceWith('error', 1);
     expect(runtime.getState()).toBe('sleeping');
     expect(runtime.isRunning()).toBe(false);

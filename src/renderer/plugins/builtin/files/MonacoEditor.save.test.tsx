@@ -129,6 +129,21 @@ beforeEach(() => {
 });
 
 describe('MonacoEditor save baseline', () => {
+  it.each([
+    ['a BOM', '\uFEFFone\ntwo\n'],
+    ['mixed line endings', 'one\r\ntwo\nthree\r\n'],
+    ['a BOM and lone CRs', '\uFEFFone\rtwo\r'],
+  ])('round-trips %s on save before and after an edit', async (_label, value) => {
+    const { onSave } = await renderEditor({ value });
+    await act(async () => { lastEditor().commands.get(SAVE)!(); });
+    expect(onSave).toHaveBeenLastCalledWith(value);
+
+    act(() => lastEditor().type(lastEditor().getValue().replace('one', 'edited')));
+    await act(async () => { lastEditor().commands.get(SAVE)!(); });
+    expect(onSave).toHaveBeenLastCalledWith(value.replace('one', 'edited'));
+    expect(isModelDirty('a.ts')).toBe(false);
+  });
+
   it('keeps the draft dirty when the save resolves false', async () => {
     const onSave = vi.fn(async () => false);
     const { onDirtyChange } = await renderEditor({ onSave });

@@ -76,6 +76,7 @@ export interface ReceiveHandoffSnapshotOptions {
   authorize(): Promise<void>;
   request(request: HandoffTransferRequest): Promise<unknown>;
   progress?(bytesDone: number, totalBytes: number): Promise<void>;
+  verificationProgress?(): void;
 }
 
 /** File lengths are durable resume offsets. Every final byte is independently verified. */
@@ -151,7 +152,7 @@ export async function receiveHandoffSnapshot(options: ReceiveHandoffSnapshotOpti
     }
     await options.authorize(); await stage.check();
     const verified = await verifyHandoffSnapshot(stage.root, manifest, expected, bounds,
-      options.secretPolicy ? { policy: options.secretPolicy, handoffId: options.id } : undefined);
+      options.secretPolicy ? { policy: options.secretPolicy, handoffId: options.id } : undefined, options.verificationProgress);
     await options.authorize(); return verified;
   } catch (failure) {
     const error = failure instanceof HandoffSnapshotError || failure instanceof HandoffTransferInterrupted || failure instanceof HandoffTransferRefused ? failure : new HandoffSnapshotError('filesystem_failed');

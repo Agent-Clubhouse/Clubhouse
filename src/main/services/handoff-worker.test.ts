@@ -234,6 +234,20 @@ describe('deadlines after acceptance (#4428)', () => {
     expect(f.current().history.at(-1)?.reason).toBe('Handoff expired: no progress for 5 minutes while copying the files.');
   });
 
+  it('counts verification reads as progress and still expires a stalled verification (#5573)', async () => {
+    const f = fixture();
+    vi.mocked(f.options.receive!).mockImplementation(async (input) => {
+      for (let i = 0; i < 3; i++) { await pause(minutes(4)); input.verificationProgress?.(); }
+      return new Promise<never>(() => {});
+    });
+    const running = f.worker.run(f.id);
+    await vi.advanceTimersByTimeAsync(minutes(17) - 1);
+    expect(f.current().state).toBe('transferring');
+    await vi.advanceTimersByTimeAsync(1); await running;
+    expect(f.current()).toMatchObject({ state: 'failed', failure: { step: 'verification' } });
+    expect(f.options.apply).not.toHaveBeenCalled();
+  });
+
   it('never expires a long handoff that keeps making progress', async () => {
     const f = fixture();
     vi.mocked(f.options.receive!).mockImplementation(async (input) => {
