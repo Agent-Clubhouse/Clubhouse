@@ -5,6 +5,7 @@
  *
  * No OpenTelemetry imports: part of the main bundle.
  */
+import { exactModel } from '../../shared/telemetry/model-values';
 import { ATTR, ERROR_TYPES, type TelAttr } from '../../shared/telemetry/attributes';
 import type { ChatDriverAttempt, ChatStartFacts, ChatStartResult } from '../services/agent-runtime/chat-spawn';
 import { replaySpan, tel } from './facade';
@@ -38,12 +39,13 @@ export function modelFamily(model: string | undefined): Parameters<typeof ATTR.m
   if (m.includes('opus')) return 'opus';
   if (m.includes('sonnet')) return 'sonnet';
   if (m.includes('haiku')) return 'haiku';
+  if (m.startsWith('gpt-6')) return 'gpt-6';
   if (m.startsWith('gpt-5')) return 'gpt-5';
   return 'other';
 }
 
 export function spawnAttrs(f: SpawnFacts): TelAttr[] {
-  const attrs: TelAttr[] = [ATTR.orchestrator(orchestratorAttr(f.orchestrator)), ATTR.modelFamily(modelFamily(f.model))];
+  const attrs: TelAttr[] = [ATTR.orchestrator(orchestratorAttr(f.orchestrator)), ATTR.modelFamily(modelFamily(f.model)), ATTR.modelExact(exactModel(f.model))];
   if (f.runtime) attrs.push(ATTR.agentRuntime(f.runtime));
   if (f.hooksEnabled !== undefined) attrs.push(ATTR.hooksEnabled(f.hooksEnabled));
   if (f.wrapperApplied !== undefined) attrs.push(ATTR.wrapperApplied(f.wrapperApplied));

@@ -11,6 +11,7 @@
  * so the renderer can share it.
  */
 
+import { EXACT_MODELS, EFFORTS } from './model-values';
 import { IPC } from '../ipc-channels';
 
 /** Bump on breaking attribute changes; exported as `clubhouse.telemetry.schema`. */
@@ -42,7 +43,7 @@ import {
   USAGE_SOURCES,
 } from './helper-usage-contract';
 
-export const TELEMETRY_SCHEMA_VERSION = 1;
+export const TELEMETRY_SCHEMA_VERSION = 2;
 
 /** Maximum length of any exported string attribute (spec §5.1). */
 export const MAX_STRING_LENGTH = 128;
@@ -835,7 +836,12 @@ export const ATTR = {
   helperUsageTurnsMissing: intAttr('clubhouse.helper_usage.turns_missing'),
   helperUsageSubagentExcluded: boolAttr('clubhouse.helper_usage.subagent_excluded'),
   /** Bucketed from the model string; never the raw model name. */
-  modelFamily: enumAttr('clubhouse.model.family', ['opus', 'sonnet', 'haiku', 'gpt-5', 'default', 'other']),
+  // Model/turn additions: contiguous to simplify concurrent registry merges.
+  modelExact: enumAttr('clubhouse.model.exact', EXACT_MODELS),
+  turnEffort: enumAttr('clubhouse.turn.effort', EFFORTS),
+  contextTokens: intAttr('clubhouse.turn.context_tokens'),
+  contextLimit: intAttr('clubhouse.turn.context_limit'),
+  modelFamily: enumAttr('clubhouse.model.family', ['opus', 'sonnet', 'haiku', 'gpt-5', 'gpt-6', 'default', 'other']),
   /**
    * Who asked for a kill. Renderer kills over the agent IPC (including
    * quick-agent auto-stop) are `user`; `other` is a kill that reached the
@@ -1877,7 +1883,7 @@ export const METRICS = {
   'clubhouse.agent.tokens': {
     kind: 'counter', unit: '{token}', level: 'standard',
     description: 'Tokens used by chat turns, by type',
-    attributes: ['clubhouse.chat.driver', 'clubhouse.orchestrator', 'gen_ai.token.type'],
+    attributes: ['clubhouse.chat.driver', 'clubhouse.orchestrator', 'clubhouse.model.family', 'clubhouse.model.exact', 'clubhouse.turn.effort', 'gen_ai.token.type'],
   },
   'clubhouse.agent.cost': {
     kind: 'counter', unit: 'USD', level: 'standard',
