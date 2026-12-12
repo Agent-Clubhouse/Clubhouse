@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 vi.mock('../../voice/voice-credentials', () => ({ isVoiceEnabled: () => true, resolveVoiceKey: () => null }));
 
@@ -22,7 +22,7 @@ import { setDispatcherAgent, setDispatcherChatAgent, _resetDispatcherGateForTest
 import { registerVoiceOfferTools, VOICE_OFFER_REFUSED } from './voice-offer-tools';
 import { _resetGroupOfferSourcesForTesting, setGroupOfferSource, type GroupOfferLeg } from '../../voice/group/group-offer';
 
-let bound: ReturnType<typeof vi.fn>;
+let bound: Mock<(ok: boolean) => boolean>;
 const leg = (dispatcher = 'chat', ok = true): GroupOfferLeg => ({ dispatcherId: () => dispatcher, offerFloor: () => bound(ok) });
 
 beforeEach(() => {

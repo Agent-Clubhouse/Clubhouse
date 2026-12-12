@@ -3,7 +3,7 @@
  * annex-voice-broker.ts, the happy path and the event flow. Every default
  * dependency is mocked to fail, so a test passes only on what it injects.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./voice/voice-credentials', () => ({ isVoiceEnabled: () => false, isRemoteVoiceCallsAllowed: () => false, resolveVoiceKey: () => null }));
@@ -2994,7 +2994,7 @@ describe('a phone adds a Dispatcher to its call (#5189, voice-group-v1 §6)', ()
 
 describe('#5640 D2 hand-off (voice-group-v1 §21): a group leg offers the floor, and takes the cue', () => {
   const group = (extra: Record<string, unknown> = {}) => ({ group: { version: 1, callId: 'call-1', ...extra } });
-  type Bridged = { session: import('./voice/backend').VoiceBackendSession; offerFloor: ReturnType<typeof vi.fn> };
+  type Bridged = { session: import('./voice/backend').VoiceBackendSession; offerFloor: Mock<() => boolean> };
   async function leg(extra: Record<string, unknown> = { offerFloor: true }, over: Partial<AnnexVoiceBrokerDeps> = {}) {
     const bridged: Bridged[] = [];
     let source: (() => readonly import('./voice/group/group-offer').GroupOfferLeg[]) | null = null;
