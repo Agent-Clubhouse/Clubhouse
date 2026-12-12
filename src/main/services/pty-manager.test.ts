@@ -68,6 +68,7 @@ vi.mock('./pty-headless-terminal', () => ({
   ensure: vi.fn(),
   getSize: vi.fn(),
   feedData: vi.fn(),
+  feedSnapshot: vi.fn(),
   resize: vi.fn(),
   serialize: vi.fn().mockReturnValue(''),
   snapshot: vi.fn().mockResolvedValue(null),
@@ -409,11 +410,11 @@ describe('pty-manager', () => {
 
       mockActiveChange.listener?.(true);
 
-      expect(vi.mocked(headlessTerminal).ensure).toHaveBeenCalledWith(
-        'agent_hl_size', expect.objectContaining({ cols: 80, rows: 24 }),
+      // The backfill rebuilds the mirror from the snapshot, at its recorded sizes (#2381).
+      expect(vi.mocked(headlessTerminal).feedSnapshot).toHaveBeenCalledWith(
+        'agent_hl_size', getBufferSnapshot('agent_hl_size'), expect.objectContaining({ cols: 80, rows: 24 }),
       );
-      expect(vi.mocked(headlessTerminal).ensure.mock.invocationCallOrder[0])
-        .toBeLessThan(vi.mocked(headlessTerminal).feedData.mock.invocationCallOrder[0]);
+      expect(vi.mocked(headlessTerminal).feedData).not.toHaveBeenCalled();
     });
 
     it('creates a mirror for output after activation at the PTY size', async () => {
@@ -441,9 +442,9 @@ describe('pty-manager', () => {
 
       mockActiveChange.listener?.(true);
 
-      expect(vi.mocked(headlessTerminal).feedData).toHaveBeenCalledWith(
-        'agent_hl_backfill', 'existing output', getBufferSnapshot('agent_hl_backfill').seq,
-      );
+      const backfill = getBufferSnapshot('agent_hl_backfill');
+      expect(backfill.data).toBe('existing output');
+      expect(vi.mocked(headlessTerminal).feedSnapshot).toHaveBeenCalledWith('agent_hl_backfill', backfill, expect.any(Object));
     });
 
     it("disposes only this machine's mirrors when Annex deactivates, not the client's remote caches", async () => {

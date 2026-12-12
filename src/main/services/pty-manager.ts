@@ -395,7 +395,7 @@ annexEventBus.onActiveChange((active) => {
     // Agent mirrors already parse output while Annex is off for prompt detection.
     if (agentRegistry.get(session.agentId)?.runtime === 'pty' && headlessTerminal.getSize(session.agentId)) continue;
     const snapshot = getBufferSnapshot(session.agentId);
-    if (snapshot.data) mirrorOutput(session, snapshot.data, snapshot.seq);
+    if (snapshot.data) mirrorOutput(session, snapshot.data, snapshot.seq, snapshot);
   }
 });
 
@@ -412,11 +412,17 @@ function currentSize(session: ManagedSession): { cols: number; rows: number } {
   return { cols, rows };
 }
 
-function mirrorOutput(session: ManagedSession, data: string, seq = session.outputSeq): void {
-  headlessTerminal.ensure(session.agentId, { ...currentSize(session), windowsPty: localWindowsPty });
+/**
+ * `backfill` is the whole history at once (Annex turning on): the mirror is
+ * rebuilt from it, each part at the PTY size it was drawn at (#2381).
+ */
+function mirrorOutput(session: ManagedSession, data: string, seq = session.outputSeq, backfill?: PtyBufferSnapshot): void {
+  const size = { ...currentSize(session), windowsPty: localWindowsPty };
+  if (!backfill) headlessTerminal.ensure(session.agentId, size);
   const reg = agentRegistry.get(session.agentId);
   if (reg?.runtime !== 'pty') {
-    headlessTerminal.feedData(session.agentId, data, seq);
+    if (backfill) headlessTerminal.feedSnapshot(session.agentId, backfill, size);
+    else headlessTerminal.feedData(session.agentId, data, seq);
     return;
   }
   const report = (status: AgentDetailedStatus) => {
@@ -428,11 +434,13 @@ function mirrorOutput(session: ManagedSession, data: string, seq = session.outpu
     broadcastToAllWindows(IPC.AGENT.HOOK_EVENT, session.agentId, event);
     annexEventBus.emitHookEvent(session.agentId, event);
   };
-  headlessTerminal.feedData(session.agentId, data, seq, (screen) => {
+  const onScreen = (screen: string) => {
     if (sessions.get(session.agentId) !== session) return;
     const status = terminalPromptState.observe(session.agentId, reg.orchestrator, screen, report);
     if (status) report(status);
-  });
+  };
+  if (backfill) headlessTerminal.feedSnapshot(session.agentId, backfill, { ...size, onScreen });
+  else headlessTerminal.feedData(session.agentId, data, seq, onScreen);
 }
 
 /** Get the last activity timestamp for an agent's PTY session, or null if no session exists. */

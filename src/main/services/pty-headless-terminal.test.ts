@@ -79,9 +79,13 @@ describe('pty-headless-terminal', () => {
   });
 
   describe('resize', () => {
-    it('resizes existing terminal', () => {
+    it('resizes existing terminal once what was written before it is parsed (#2381)', () => {
       feedData('agent-r', 'data');
       resize('agent-r', 100, 50);
+      expect(mockResize).not.toHaveBeenCalled();
+      const [data, parsed] = mockWrite.mock.calls.at(-1)!;
+      expect(data).toBe('');
+      parsed();
       expect(mockResize).toHaveBeenCalledWith(100, 50);
     });
 
