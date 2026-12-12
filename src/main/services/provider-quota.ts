@@ -571,7 +571,9 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         const { syntheticReset: _prevSynthetic, ...rest } = target;
         entry.windows = [
           ...entry.windows.filter((w) => w !== target && w.name !== 'window'),
-          { ...rest, limitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
+          // The chosen bucket anchors reset/cooldown evidence, not the scope
+          // of a runtime failure that supplied no group or model identity.
+          { ...rest, limitReached: true, unscopedLimitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
         ];
       } else {
         entry.windows = [

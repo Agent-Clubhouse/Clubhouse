@@ -171,7 +171,7 @@ export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
     for (const bucket of group.buckets) {
       if (!isObj(bucket) || typeof bucket.name !== 'string' || typeof bucket.window !== 'string'
         || !finite(bucket.remaining_fraction) || bucket.remaining_fraction < 0 || bucket.remaining_fraction > 1
-        || (bucket.reset_time !== undefined && epochMs(bucket.reset_time) === undefined)) throw fail();
+        || (bucket.reset_time != null && epochMs(bucket.reset_time) === undefined)) throw fail();
       windows.push({
         name: 'agy_bucket',
         group: group.name,
@@ -180,7 +180,7 @@ export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
         usedPercent: percent(100 * (1 - bucket.remaining_fraction)),
         // Some model groups report usage without a reset time. Keep that
         // evidence without inventing a reset or discarding the other groups.
-        ...(bucket.reset_time !== undefined && { resetsAt: epochMs(bucket.reset_time) }),
+        ...(bucket.reset_time != null && { resetsAt: epochMs(bucket.reset_time) }),
         ...(bucket.remaining_fraction <= 0 && { limitReached: true }),
         asOf,
       });
