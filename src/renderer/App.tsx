@@ -41,7 +41,6 @@ import { ChromeTitleBar } from './chrome/ChromeTitleBar';
 import { ChromeBody } from './chrome/ChromeBody';
 import { RemoteProjectCloseHost } from './features/projects/RemoteProjectCloseHost';
 import { coreAppViewFor } from './chrome/coreAppViews';
-import { RepositoryImports } from './features/projects/RepositoryImports';
 
 export function App() {
   // ── Routing state (minimal selectors for view switching) ────────────────
@@ -304,7 +303,6 @@ export function App() {
         <FeedbackDialogHost />
         <FilePreviewHost />
         <ToastContainer />
-        <RepositoryImports />
       </div>
     );
   }
@@ -336,7 +334,6 @@ export function App() {
         <FeedbackDialogHost />
         <FilePreviewHost />
         <ToastContainer />
-        <RepositoryImports />
       </div>
     );
   }
@@ -391,7 +388,6 @@ export function App() {
         <FeedbackDialogHost />
         <FilePreviewHost />
         <ToastContainer />
-        <RepositoryImports />
       </div>
     );
   }
@@ -421,7 +417,6 @@ export function App() {
         <FeedbackDialogHost />
         <FilePreviewHost />
         <ToastContainer />
-        <RepositoryImports />
       </div>
     );
   }
@@ -451,7 +446,6 @@ export function App() {
       <FeedbackDialogHost />
       <FilePreviewHost />
       <ToastContainer />
-      <RepositoryImports />
     </div>
   );
 }

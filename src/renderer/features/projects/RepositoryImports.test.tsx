@@ -241,7 +241,7 @@ describe('repository import polling backoff (#4722, #4700)', () => {
   it('backs off local footer polling when idle and refreshes immediately when the modal opens', async () => {
     vi.useFakeTimers();
     const listImports = vi.mocked(window.clubhouse.project.listImports);
-    listImports.mockResolvedValue({ ok: true, value: [receipt({ phase: 'completed', progress: 100, cloneCompleted: true })] });
+    listImports.mockResolvedValue({ ok: true, value: [receipt({ phase: 'failed' })] });
     render(<RepositoryImports />);
     await act(async () => {});
     expect(listImports).toHaveBeenCalledTimes(1);
@@ -416,5 +416,30 @@ describe('repository import polling while an active import stops changing (#5436
     expect(vi.mocked(rendererLog).mock.calls[0]).toEqual(['core:project', 'warn', 'An active repository import has not changed for a long time']);
     await wait(20 * 60_000);
     expect(rendererLog).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('repository import launcher visibility', () => {
+  it.each(['fetching', 'failed', 'partial', 'interrupted'] as const)('shows %s imports as a compact inline action', async (phase) => {
+    vi.mocked(window.clubhouse.project.listImports).mockResolvedValue({ ok: true, value: [receipt({ phase })] });
+    const { container } = render(<RepositoryImports />);
+    const button = await screen.findByTestId('repository-imports-open');
+    expect(button.parentElement).toBe(container);
+    expect(button).toHaveAttribute('data-kind', 'quiet');
+    expect(button).toHaveClass('no-drag');
+    expect(screen.queryByTestId('repository-imports-bar')).not.toBeInTheDocument();
+  });
+
+  it.each(['completed', 'cancelled', null] as const)('hides the launcher for %s imports', async (phase) => {
+    vi.mocked(window.clubhouse.project.listImports).mockResolvedValue({ ok: true, value: phase ? [receipt({ phase })] : [] });
+    await act(async () => { render(<RepositoryImports />); });
+    expect(screen.queryByTestId('repository-imports-open')).not.toBeInTheDocument();
+  });
+
+  it('keeps completed receipts in the Settings panel', async () => {
+    vi.mocked(window.clubhouse.project.listImports).mockResolvedValue({ ok: true, value: [receipt({ phase: 'completed' })] });
+    render(<RepositoryImportsPanel machine={null} />);
+    expect(await screen.findByText('Import: completed')).toBeInTheDocument();
   });
 });

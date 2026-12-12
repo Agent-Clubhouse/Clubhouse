@@ -164,3 +164,14 @@ describe('ProjectPanelLayout – selector isolation', () => {
     expect(storeNames.has('usePluginStore'), 'Should check plugin layout').toBe(true);
   });
 });
+
+
+describe('Repository imports placement', () => {
+  it('lives in both existing title bars rather than an App footer row', () => {
+    const chromeTitleBar = parseFile(join(__dirname, '../chrome/ChromeTitleBar.tsx'));
+    const app = parseFile(join(__dirname, '../App.tsx'));
+    expect(collectJsxTagNames(titleBarAst)).toContain('RepositoryImports');
+    expect(collectJsxTagNames(chromeTitleBar)).toContain('RepositoryImports');
+    expect(collectJsxTagNames(app)).not.toContain('RepositoryImports');
+  });
+});

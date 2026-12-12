@@ -312,26 +312,24 @@ export function RepositoryImportsPanel({ machine, computer = null }: { machine: 
   return <RepositoryImportsContent machine={machine} computer={computer} state={state} />;
 }
 
-/**
- * Local active-import launcher bar. Remote computers no longer show a footer button
- * here; their repository imports live in Settings > Repository imports (#4700).
- */
+/** Compact local import action in the existing title bar. History lives in Settings. */
 export function RepositoryImports() {
   const machine = useDisplayedHost();
   const [open, setOpen] = useState(false);
   const state = useRepositoryImportsState(null, null, machine === null, open);
   const error = state.actionError ?? state.readError;
   if (machine !== null) return null;
-  if (!state.receipts.length && !error) return null;
+  const needsAttention = state.receipts.some((r) => r.retirement
+    ? r.retirement.phase === 'pending'
+    : ['failed', 'partial', 'interrupted'].includes(r.phase)
+      || r.agentCreation?.phase === 'failed' || r.agentCreation?.phase === 'reserved'
+      || r.agentCreation?.receiptSaved === false);
   const running = state.receipts.filter((r) => !r.retirement && ACTIVE.has(r.phase)).length;
   return (
     <>
-      {/* Reserve space below the pane: floating here covers chat send buttons. */}
-      <div className="flex-shrink-0 self-end px-3 py-2" data-testid="repository-imports-bar">
-        <Button onClick={() => { setOpen(true); state.onOpen(); }} data-testid="repository-imports-open">
+      {(running > 0 || needsAttention || error) && <Button kind="quiet" className="no-drag" onClick={() => { setOpen(true); state.onOpen(); }} data-testid="repository-imports-open">
           Repository imports{running ? ` (${running} running)` : ''}
-        </Button>
-      </div>
+        </Button>}
       <Modal open={open} onClose={() => setOpen(false)} title="Repository imports" width="w-[600px]" testId="repository-imports">
         <RepositoryImportsContent machine={null} computer={null} state={state} onClose={() => setOpen(false)} />
       </Modal>

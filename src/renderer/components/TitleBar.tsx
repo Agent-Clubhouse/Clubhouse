@@ -1,3 +1,4 @@
+import { RepositoryImports } from '../features/projects/RepositoryImports';
 import { useProjectStore } from '../stores/projectStore';
 import { useUIStore } from '../stores/uiStore';
 import { usePluginStore } from '../plugins/plugin-store';
@@ -53,10 +54,11 @@ export function TitleBar() {
       : tabLabel;
 
   const isWin = window.clubhouse.platform === 'win32';
-  const titleBarClass = `h-[38px] flex-shrink-0 drag-region bg-ctp-mantle border-b border-surface-0 flex items-center justify-center${isWin ? ' win-overlay-padding' : ''}`;
+  const titleBarClass = `h-[38px] flex-shrink-0 drag-region bg-ctp-mantle border-b border-surface-0 flex items-center justify-center gap-2 px-3${isWin ? ' win-overlay-padding' : ''}`;
 
   return (
     <div className={titleBarClass}>
+      <RepositoryImports />
       <span className="text-xs text-ctp-subtext0 select-none" data-testid="title-bar">{titleText}</span>
     </div>
   );
