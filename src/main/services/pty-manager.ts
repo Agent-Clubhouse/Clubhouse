@@ -692,7 +692,7 @@ export async function spawn(agentId: string, cwd: string, binary: string, args: 
  * `beforeSpawn`: checked after the cwd check, the last await, just before
  * anything is replaced or spawned; throwing stops it there (#3613).
  */
-export async function spawnShell(id: string, projectPath: string, opts: { beforeSpawn?: () => void } = {}): Promise<void> {
+export async function spawnShell(id: string, projectPath: string, opts: { beforeSpawn?: () => void; onReplace?: () => void } = {}): Promise<void> {
   const envLoading = waitForShellEnvironment();
   const unresolvedEnv = envLoading ? await envLoading : null;
   await validateSpawnCwd(projectPath);
@@ -702,6 +702,8 @@ export async function spawnShell(id: string, projectPath: string, opts: { before
     const existing = sessions.get(id)!;
     try { existing.process.kill(); } catch {}
     cleanupSession(id);
+    // Before the new shell's first output: whoever held the old one is told now, not after.
+    opts.onReplace?.();
   }
 
   const isWin = process.platform === 'win32';

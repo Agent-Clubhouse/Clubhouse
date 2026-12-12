@@ -230,7 +230,7 @@ import * as eventReplay from './annex-event-replay';
 import * as permissionQueue from './annex-permission-queue';
 import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import * as controllerShellIdentity from './controller-shell-identity';
-import { registerControllerShellLookup } from './pty-shell-sessions';
+import { registerControllerShells } from './pty-shell-sessions';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { readKey as readPluginStorageKey, writeKey as writePluginStorageKey } from './plugin-storage';
 import { groupProjectRegistry } from './group-project-registry';
@@ -2800,8 +2800,9 @@ function sameDevice(a: ShellDevice | null, b: ShellDevice | null): boolean {
  */
 interface DetachedShell { device: ShellDevice; deadline: number; timer: ReturnType<typeof setTimeout> }
 const detachedShells = new Map<string, DetachedShell>();
-// Local terminal input refuses a controller's shell, attached, claimed or waiting for its device.
-registerControllerShellLookup((id) => shellOwners.has(id) || detachedShells.has(id));
+// Local terminal input refuses a controller's shell, attached, claimed or waiting for its device; a local
+// terminal that replaces one ends the controller's claim as the shell's exit would.
+registerControllerShells({ has: (id) => shellOwners.has(id) || detachedShells.has(id), end: (id, exitCode) => { endShellClaim(id, exitCode); } });
 /** How long a detached shell waits for its device. Advertised as `shellReattach.graceSeconds`. */
 const SHELL_REATTACH_GRACE_MS = 5 * 60_000;
 /** Why a device's detached shell ended, so its reattach is told rather than answered not found. Bounded and short-lived. */
@@ -2812,6 +2813,24 @@ const SHELL_TOMBSTONE_MS = 60 * 60_000;
 const MAX_SHELL_TOMBSTONES_PER_DEVICE = 256;
 const MAX_SHELL_TOMBSTONES = 4096;
 const tombstoneKey = (fingerprint: string, sessionId: string) => `${fingerprint}\n${sessionId}`;
+
+/**
+ * A controller's shell under `id` ended: a detached one leaves its device a tombstone, an attached one tells
+ * its owner it exited. Either way no controller holds it any more. False when no controller held it.
+ */
+function endShellClaim(id: string, exitCode: number): boolean {
+  const detached = undetachShell(id);
+  if (detached) {
+    addShellTombstone(id, { device: detached.device, code: 'session_exited', exitCode, at: Date.now() });
+    return true;
+  }
+  const shellOwner = shellOwners.get(id);
+  if (!shellOwner) return false;
+  shellOwners.delete(id);
+  shellReservations.delete(id);
+  safeSend(shellOwner, JSON.stringify({ type: 'pty:exit', payload: { agentId: id, exitCode } }));
+  return true;
+}
 
 function addShellTombstone(sessionId: string, tombstone: ShellTombstone): void {
   const key = tombstoneKey(tombstone.device.fingerprint, sessionId);
@@ -12770,18 +12789,7 @@ function startServer(strict = false): Promise<void> {
   });
 
   unsubPtyExit = annexEventBus.onPtyExit((agentId, exitCode) => {
-    const detached = undetachShell(agentId);
-    if (detached) {
-      addShellTombstone(agentId, { device: detached.device, code: 'session_exited', exitCode, at: Date.now() });
-      return;
-    }
-    const shellOwner = shellOwners.get(agentId);
-    if (shellOwner) {
-      shellOwners.delete(agentId);
-      shellReservations.delete(agentId);
-      safeSend(shellOwner, JSON.stringify({ type: 'pty:exit', payload: { agentId, exitCode } }));
-      return;
-    }
+    if (endShellClaim(agentId, exitCode)) return;
     detailedStatusCache.delete(agentId);
     permissionQueue.clearForAgent(agentId);
     eventReplay.clearForAgent(agentId);

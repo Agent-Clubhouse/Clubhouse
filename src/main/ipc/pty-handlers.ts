@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as ptyManager from '../services/pty-manager';
-import { isControllerShell } from '../services/pty-shell-sessions';
+import { endControllerShell, isControllerShell } from '../services/pty-shell-sessions';
 import { numberArg, stringArg, withHostValidatedArgs, withHostValidatedListener } from './validation';
 
 /** Maximum bytes for a single pty:write call (64 KB — generous for paste, bounded for safety). */
@@ -9,7 +9,9 @@ const PTY_WRITE_MAX_LENGTH = 64 * 1024;
 
 export function registerPtyHandlers(): void {
   ipcMain.handle(IPC.PTY.SPAWN_SHELL, withHostValidatedArgs([stringArg(), stringArg()], async (_event, id: string, projectPath: string) => {
-    await ptyManager.spawnShell(id, projectPath);
+    // A local terminal that replaces a remote controller's shell under this id takes it over: the controller is
+    // told its shell exited, so this window's typing reaches the new one.
+    await ptyManager.spawnShell(id, projectPath, { onReplace: () => endControllerShell(id, 1) });
   }, IPC.PTY.SPAWN_SHELL));
 
   ipcMain.on(IPC.PTY.WRITE, withHostValidatedListener([stringArg(), stringArg({ minLength: 0, maxLength: PTY_WRITE_MAX_LENGTH })], (_event, agentId: string, data: string) => {

@@ -677,6 +677,17 @@ describe('pty-manager', () => {
       expect(mockProcess.onData).toHaveBeenCalled();
     });
 
+    it('tells onReplace when it replaces a session under the id, before the new shell starts, and only then', async () => {
+      const pty = await import('node-pty');
+      const onReplace = vi.fn();
+      await spawnShell('shell-replaced', '/project', { onReplace });
+      expect(onReplace).not.toHaveBeenCalled();
+      vi.mocked(pty.spawn).mockClear();
+      await spawnShell('shell-replaced', '/project', { onReplace });
+      expect(onReplace).toHaveBeenCalledTimes(1);
+      expect(onReplace.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(pty.spawn).mock.invocationCallOrder[0]);
+    });
+
     it('kills existing session with same id', async () => {
       await spawnShell('shell-dup', '/project');
       await spawnShell('shell-dup', '/project');

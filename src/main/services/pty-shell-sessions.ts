@@ -16,14 +16,24 @@ export function isShellSession(id: string): boolean {
   return lookup(id);
 }
 
-let controllerLookup: (id: string) => boolean = () => false;
+interface ControllerShells {
+  has(id: string): boolean;
+  /** The shell under `id` ended or was replaced: its controller is told it exited and holds it no longer. */
+  end(id: string, exitCode: number): void;
+}
+let controllerShells: ControllerShells = { has: () => false, end: () => {} };
 
-/** The Annex server says which shell ids belong to a remote controller. */
-export function registerControllerShellLookup(fn: (id: string) => boolean): void {
-  controllerLookup = fn;
+/** The Annex server says which shell ids belong to a remote controller, and ends a claim. */
+export function registerControllerShells(shells: ControllerShells): void {
+  controllerShells = shells;
 }
 
 /** True while `id` is a remote controller's shell (attached or waiting to be reattached): private to that controller. */
 export function isControllerShell(id: string): boolean {
-  return controllerLookup(id);
+  return controllerShells.has(id);
+}
+
+/** A local terminal took over `id`: the controller whose shell it replaced holds it no longer. */
+export function endControllerShell(id: string, exitCode: number): void {
+  controllerShells.end(id, exitCode);
 }

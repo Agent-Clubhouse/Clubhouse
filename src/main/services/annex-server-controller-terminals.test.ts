@@ -1340,6 +1340,51 @@ describe('annex-server', () => {
         expect(body.terminal).toEqual({ version: 1, projectShell: true, agentShell: true, agentAttach: true, maxShellsPerConnection: 8, maxInputLength: 65536 });
       });
 
+      it('a controller\'s shell is one for local input while attached and while detached, until its real exit', async () => {
+        const { isControllerShell } = await import('./pty-shell-sessions');
+        const shells = fakeShells();
+        await startAndPair();
+        const ws = await connectAs(PHONE);
+        expect(await spawn(ws, { sessionId: 'kept', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+        expect(isControllerShell('kept')).toBe(true);
+        drop(ws);
+        expect(annexServer._testing.shellOwners.has('kept')).toBe(false);
+        expect(annexServer._testing.detachedShells.has('kept')).toBe(true);
+        expect(isControllerShell('kept')).toBe(true);
+        shells.exit('kept', 0);
+        expect(isControllerShell('kept')).toBe(false);
+        const live = await connectAs(PHONE);
+        await spawn(live, { sessionId: 'live', projectId: 'p' });
+        expect(isControllerShell('live')).toBe(true);
+        shells.exit('live', 0);
+        expect(isControllerShell('live')).toBe(false);
+      });
+
+      it('a local terminal that replaces a controller\'s shell ends its claim: the owner hears it exited, a detached one\'s device gets a tombstone', async () => {
+        const { endControllerShell, isControllerShell } = await import('./pty-shell-sessions');
+        fakeShells();
+        await startAndPair();
+        const ws = await connectAs(PHONE);
+        await spawn(ws, { sessionId: 'utility_durable_x', projectId: 'p' });
+        ws.send.mockClear();
+        // What the local SPAWN_SHELL does at the moment it replaces the session.
+        endControllerShell('utility_durable_x', 1);
+        expect(isControllerShell('utility_durable_x')).toBe(false);
+        expect(annexServer._testing.shellOwners.has('utility_durable_x')).toBe(false);
+        expect(sent(ws)).toEqual([{ type: 'pty:exit', payload: { agentId: 'utility_durable_x', exitCode: 1 } }]);
+
+        const parked = await connectAs(PHONE);
+        await spawn(parked, { sessionId: 'utility_durable_y', projectId: 'p' });
+        drop(parked);
+        expect(isControllerShell('utility_durable_y')).toBe(true);
+        endControllerShell('utility_durable_y', 1);
+        expect(isControllerShell('utility_durable_y')).toBe(false);
+        // Its device asking for it back hears it exited, not not-found.
+        const back = await connectAs(PHONE);
+        back.emit('message', JSON.stringify({ type: 'pty:reattach-shell', payload: { sessionId: 'utility_durable_y', cols: 80, rows: 24 } }));
+        await vi.waitFor(() => expect(sent(back).some((m) => m.payload?.message === 'session_exited')).toBe(true));
+      });
+
       it('PROOF: a login prompt survives the phone leaving for the browser; the same PID takes the pasted code', async () => {
         const shells = fakeShells();
         await startAndPair();
