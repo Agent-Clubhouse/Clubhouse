@@ -181,10 +181,15 @@ export function checkConfirmedHost(confirmedHost: string | undefined, host: stri
   return 'refuse';
 }
 
-async function ensureIdentity(settings: TelemetrySettings): Promise<TelemetryIdentity> {
-  if (isValidIdentity(settings)) return { installId: settings.installId, hashSalt: settings.hashSalt };
+async function ensureIdentity(settings: TelemetrySettings): Promise<TelemetryIdentity & Pick<TelemetrySettings, 'hashSaltSince'>> {
+  if (isValidIdentity(settings)) return { installId: settings.installId, hashSalt: settings.hashSalt, hashSaltSince: settings.hashSaltSince };
   // The local record's salt carries over (#2920): what's recorded keeps its hashes.
-  return adoptIdentity(async (identity, hashSaltSince) => { await updateTelemetrySettings((s) => ({ ...s, ...identity, hashSaltSince })); });
+  let adoptedSince: number | undefined;
+  const identity = await adoptIdentity(async (identity, hashSaltSince) => {
+    await updateTelemetrySettings((s) => ({ ...s, ...identity, hashSaltSince }));
+    adoptedSince = hashSaltSince;
+  });
+  return { ...identity, hashSaltSince: adoptedSince };
 }
 
 function startOfflinePrune(): void {
@@ -258,8 +263,10 @@ async function start(): Promise<boolean> {
     }));
     const destinations = built.filter((d): d is SdkDestination => d !== null);
     destinationStartErrors = errors;
+    let resolvedSettings = settings;
     for (const { id, host } of adopt) {
       await updateTelemetrySettings((s) => withDestination(s, id, (d) => ({ ...d, confirmedHost: host })));
+      resolvedSettings = withDestination(resolvedSettings, id, (d) => ({ ...d, confirmedHost: host }));
     }
     if (destinations.length === 0) {
       lastStartError = errors.values().next().value ?? describeDestinationError('missing_destination');
@@ -267,6 +274,9 @@ async function start(): Promise<boolean> {
       return false;
     }
     const identity = await ensureIdentity(settings);
+    // Fold in only the writes this startup acknowledged. Generation and overlap
+    // evidence still comes from before the first settings/credential wait.
+    resolvedSettings = { ...resolvedSettings, ...identity };
     const level = recordingLevel(destinations.map((d) => d.filter.level));
     const { startSdk } = await loadSdk();
 
@@ -300,7 +310,7 @@ async function start(): Promise<boolean> {
       diagLog: (lvl, message) => appLog(LOG_NS, lvl, `OpenTelemetry: ${message}`),
       exportLog: (lvl, message, meta) => appLog(LOG_NS, lvl, message, { meta }),
     });
-    rememberReplayRuntime(runtime, replayEvidence);
+    rememberReplayRuntime(runtime, replayEvidence, resolvedSettings);
     activeDestinations = destinations.map((d) => ({ id: d.id, kind: d.kind as TelemetryDestinationKind }));
     // Signals held for Framebriar go to Framebriar only, not to a destination the user turned on meanwhile.
     if (framebriarHoldTimer && !destinations.some((d) => d.kind === 'framebriar')) abortPending();
@@ -706,8 +716,9 @@ function captureReplaySettings(settings: TelemetrySettings) {
 type ReplayRuntimeEvidence = ReturnType<typeof captureReplaySettings>;
 const replayRuntimes = new WeakMap<TelemetryRuntime, ReplayRuntimeEvidence>();
 
-function rememberReplayRuntime(runtime: TelemetryRuntime, evidence: ReplayRuntimeEvidence): void {
+function rememberReplayRuntime(runtime: TelemetryRuntime, evidence: ReplayRuntimeEvidence, resolvedSettings: TelemetrySettings): void {
   for (const [id, entry] of evidence.destinations) {
+    entry.key = replaySettingsKey(resolvedSettings, id);
     entry.usable &&= entry.generation === destinationGeneration(id) && !destinationChanges.get(id);
   }
   replayRuntimes.set(runtime, evidence);
