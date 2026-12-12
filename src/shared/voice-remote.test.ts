@@ -126,3 +126,20 @@ describe('#5639: the group block\'s Dispatcher agent id', () => {
     expect(read).not.toHaveProperty('agentId');
   });
 });
+
+describe('#5734: the group block\'s relay flag', () => {
+  const block = (extra: Record<string, unknown> = {}) => ({ availability: { group: {
+    version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live', audioRecipient: 'GPT-Live Inc.',
+    voice: 'v', voiceLabel: 'V', activePerMin: null, requiresDataChannel: false, ...extra,
+  } } });
+
+  it('keeps relay: true from a paired computer\'s catalog', () => {
+    expect(groupAvailabilityFromCatalog(block({ relay: true }))?.relay).toBe(true);
+  });
+
+  it.each([['absent (an older host)', undefined], ['false', false], ['a string', 'true'], ['a number', 1]])('drops it when %s, and keeps the block', (_name, relay) => {
+    const read = groupAvailabilityFromCatalog(block(relay === undefined ? {} : { relay }));
+    expect(read).not.toBeNull();
+    expect(read).not.toHaveProperty('relay');
+  });
+});

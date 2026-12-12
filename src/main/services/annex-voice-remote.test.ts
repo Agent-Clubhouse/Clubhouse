@@ -514,6 +514,24 @@ describe('a group call leg (#5189, voice-group-v1 §4)', () => {
     const plain = await caller({}, old).c.availability(MACHINE, ['group_call']);
     expect(plain.ok && 'group' in plain).toBe(false);
   });
+
+  it('#5734: relay is read only behind the group_call capability; without it, a relay: true block gives no group and no relay', async () => {
+    const availability = { dispatcherId: 'd1', voice: { enabled: true, provider: 'GPT-Live', providerAvailable: true, allowPairedCalls: true, disclosureVersion: VOICE_DISCLOSURE_VERSION, reasons: [] } };
+    const groupBlock = {
+      version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live',
+      audioRecipient: 'OpenAI', voice: 'v1', voiceLabel: 'Voice 1', activePerMin: 0.1, requiresDataChannel: false, relay: true,
+    };
+    const body = { providers: [], availability: { ...availability, group: groupBlock } };
+    const without = fakeHost({ GET: { status: 200, body } });
+    const read = await caller({}, without).c.availability(MACHINE, ['provider_reason']);
+    expect(without.calls[0].input.path).not.toContain('group_call');
+    expect(read.ok).toBe(true);
+    expect('group' in read).toBe(false);
+    expect(JSON.stringify(read)).not.toContain('"relay"');
+    const withCapability = fakeHost({ GET: { status: 200, body } });
+    const grouped = await caller({}, withCapability).c.availability(MACHINE, ['group_call']);
+    expect(grouped).toMatchObject({ ok: true, group: { relay: true } });
+  });
 });
 
 describe('the group delegation verdict (#5189 ruling 6, 1d)', () => {
