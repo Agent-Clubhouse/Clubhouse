@@ -4713,7 +4713,7 @@ describe('agent-system', () => {
 
     it('a plain shell running under an agent\'s id is not the agent running', async () => {
       const { registerShellSessionLookup } = await import('./pty-shell-sessions');
-      mockPtyIsRunning.mockImplementation((id: string) => id === 'durable_squatted' || id === 'pty_agent');
+      mockPtyIsRunning.mockImplementation(((id: string) => id === 'durable_squatted' || id === 'pty_agent') as never);
       registerShellSessionLookup((id) => id === 'durable_squatted');
       try {
         expect(isAgentRunning('durable_squatted')).toBe(false);
