@@ -1992,7 +1992,11 @@ export async function killAgent(
   if (!opts.quickAutoExit && agentRegistry.get(agentId)?.runtime !== 'headless' && !headlessManager.isHeadless(agentId)) noteQuickAgentStop(agentId);
   try {
     // A chat start in progress is cancelled (and its runtime stopped) here.
-    if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure })) return;
+    if (await cancelChatStart(agentId, { throwOnFailure: opts.throwOnFailure })) {
+      // Cancellation has already broadcast the exit. A restart still needs its writes.
+      if (opts.waitForExit) await sessionCaptureFor(agentId);
+      return;
+    }
     assertRemoteManagementAuthority();
     opts.beforeStop?.();
     const tracked = agentRegistry.get(agentId);
