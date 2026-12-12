@@ -1,9 +1,10 @@
 import * as path from 'node:path';
+import { statSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { ESLint, Linter } from 'eslint';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { requireDisableDescription } from '../../eslint-rules/require-disable-description.mjs';
-import { assertCompletedDisableAudit, auditDisableDescriptions, createAuditReport, listAuditFiles, verifyDisableDescriptions } from './audit-disable-descriptions.mjs';
+import { assertCompletedDisableAudit, auditDisableDescriptions, createAuditReport, listAuditFiles, readVerifyMeasurements, verifyDisableDescriptions } from './audit-disable-descriptions.mjs';
 import { startDisableAudit } from './run-disable-audit';
 
 const root = path.resolve(__dirname, '../..');
@@ -133,22 +134,75 @@ describe('ESLint disable descriptions', () => {
   it('publishes the phase before real ESLint work and keeps completed totals separate', async () => {
     const report = createAuditReport();
     const snapshots: typeof report[] = [];
-    await auditDisableDescriptions(root, report, ['scripts/ci/disable-descriptions.test.ts'], (partial: typeof report) => {
-      snapshots.push(structuredClone(partial));
+    const files = ['scripts/ci/disable-descriptions.test.ts', 'scripts/ci/check-windows-paths.mjs', 'scripts/ci/audit-disable-descriptions.mjs'];
+    const bytes = files.map(file => statSync(path.join(root, file)).size);
+    let clock = 0;
+    const durations = [40, 10, 40];
+    const originalVerify = Linter.prototype.verify;
+    const time = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    // Keep real parsing/rule execution, with deterministic completed-call timings.
+    const verify = vi.spyOn(Linter.prototype, 'verify').mockImplementation(function (this: Linter, ...args: Parameters<Linter['verify']>) {
+      const messages = originalVerify.apply(this, args);
+      clock += durations.shift()!;
+      return messages;
     });
-    expect(snapshots.map(partial => partial.timing.phase)).toEqual(['setup', 'ignore', 'read', 'config', 'verify', 'finalize']);
+    try {
+      await auditDisableDescriptions(root, report, files, (partial: typeof report) => {
+        snapshots.push(structuredClone(partial));
+      });
+    } finally {
+      verify.mockRestore();
+      time.mockRestore();
+    }
+    expect(snapshots.map(partial => partial.timing.phase)).toEqual([
+      'setup', ...files.flatMap(() => ['ignore', 'read', 'config', 'verify', 'finalize']),
+    ]);
     const verifying = snapshots.find(partial => partial.timing.phase === 'verify')!;
     expect(verifying.spent.configCalls).toBe(1);
     expect(verifying.spent.verifyCalls).toBe(0);
     expect(verifying.auditedCount).toBe(0);
+    expect(verifying.spent.verifyLastIndex).toBe(0);
+    const second = snapshots.filter(partial => partial.timing.phase === 'finalize')[1];
+    expect(second.spent).toMatchObject({
+      verifyLastMs: 10, verifyLastIndex: 2, verifyLastBytes: bytes[1],
+      verifyMaxMs: 40, verifyMaxIndex: 1, verifyMaxBytes: bytes[0], verifiedBytes: bytes[0] + bytes[1],
+    });
     expect(snapshots.every(partial => partial.spent.complete === 0)).toBe(true);
     assertCompletedDisableAudit(report);
-    expect(report.spent.ignoreCalls).toBe(1);
-    expect(report.spent.readCalls).toBe(1);
-    expect(report.spent.verifyCalls).toBe(1);
+    expect(report.spent.ignoreCalls).toBe(3);
+    expect(report.spent.readCalls).toBe(3);
+    expect(report.spent.verifyCalls).toBe(3);
+    expect(report.spent).toMatchObject({
+      verifyMs: 90, verifyLastMs: 40, verifyLastIndex: 3, verifyLastBytes: bytes[2],
+      verifyMaxMs: 40, verifyMaxIndex: 1, verifyMaxBytes: bytes[0], verifiedBytes: bytes.reduce((sum, size) => sum + size, 0),
+    });
     expect(report.timing.elapsedMs).toBeGreaterThanOrEqual(
       report.spent.setupMs + report.spent.ignoreMs + report.spent.readMs + report.spent.configMs + report.spent.verifyMs,
     );
+  });
+
+  it('bounds completed verify measurements without making them an acceptance oracle', () => {
+    const spent = {
+      ...createAuditReport().spent, verifyCalls: 2, verifyMs: 50,
+      verifyLastMs: 10, verifyLastIndex: 3, verifyLastBytes: 10,
+      verifyMaxMs: 40, verifyMaxIndex: 1, verifyMaxBytes: 20, verifiedBytes: 30,
+    };
+    expect(readVerifyMeasurements(spent, 3, 30)).toMatchObject({ verifiedBytes: 30, verifyLastIndex: 3, verifyMaxIndex: 1 });
+    const invalid: Partial<typeof spent>[] = [
+      { verifyLastMs: NaN }, { verifyLastMs: -1 }, { verifyMaxMs: Infinity }, { verifyMaxMs: 51 }, { verifyMaxMs: 9 },
+      { verifyLastIndex: 4 }, { verifyLastIndex: 1 }, { verifyMaxIndex: 0 }, { verifyMaxIndex: 1.5 }, { verifyMaxIndex: 3 },
+      { verifyLastBytes: -1 }, { verifyLastBytes: 31 }, { verifiedBytes: 29 }, { verifiedBytes: 31 }, { verifiedBytes: Infinity },
+    ];
+    for (const change of invalid) expect(readVerifyMeasurements({ ...spent, ...change }, 3, 30)).toBeUndefined();
+    expect(readVerifyMeasurements({ ...spent, verifyMaxBytes: 16 * 1024 * 1024 + 1, verifiedBytes: 17 * 1024 * 1024 }, 3, 17 * 1024 * 1024)).toBeUndefined();
+    expect(readVerifyMeasurements({ ...spent, verifyCalls: 9, verifyLastIndex: 9, verifiedBytes: 128 * 1024 * 1024 + 1 }, 9, 128 * 1024 * 1024 + 1)).toBeUndefined();
+    expect(readVerifyMeasurements({ ...createAuditReport().spent, verifyLastIndex: 1 }, 1, 0)).toBeUndefined();
+    const report = {
+      ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1, verifyLastMs: NaN },
+      timing: { phase: 'done', candidateIndex: 0, elapsedMs: 0 },
+    };
+    expect(() => assertCompletedDisableAudit(report)).not.toThrow();
+    expect(() => assertCompletedDisableAudit({ ...report, fatal: [{ message: 'planted fatal' }] })).toThrow(/planted fatal/);
   });
 
   it('audits tracked linted source even when a directive would disable the guard itself', async ({ signal, onTestFinished }) => {

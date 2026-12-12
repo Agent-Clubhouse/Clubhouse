@@ -2,7 +2,7 @@
 import { fork, spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { assertCompletedDisableAudit, auditPhases, createAuditReport } from './audit-disable-descriptions.mjs';
+import { assertCompletedDisableAudit, auditPhases, createAuditReport, readVerifyMeasurements } from './audit-disable-descriptions.mjs';
 
 type Report = ReturnType<typeof createAuditReport>;
 const ROOT = path.resolve(__dirname, '../..');
@@ -199,9 +199,11 @@ export function startDisableAudit(files: string[], {
       latest = {
         ...createAuditReport(), candidateCount, auditedCount: auditedCount!, totalBytes: totalBytes!,
         spent: {
+          ...createAuditReport().spent,
           setupMs: spent.setupMs, ignoreCalls: spent.ignoreCalls, ignoreMs: spent.ignoreMs,
           readCalls: spent.readCalls, readMs: spent.readMs, configCalls: spent.configCalls,
           configMs: spent.configMs, verifyCalls: spent.verifyCalls, verifyMs: spent.verifyMs, complete: 0,
+          ...readVerifyMeasurements(spent, timing.candidateIndex, totalBytes!),
         },
         timing: { phase: timing.phase, candidateIndex: timing.candidateIndex, elapsedMs: timing.elapsedMs },
       };
@@ -237,14 +239,20 @@ export function startDisableAudit(files: string[], {
     const { spent } = report;
     return `${prefix}setup_ms=${Math.round(spent.setupMs)} ${prefix}ignore_calls=${spent.ignoreCalls} ${prefix}ignore_ms=${Math.round(spent.ignoreMs)} ${prefix}read_calls=${spent.readCalls} ${prefix}read_ms=${Math.round(spent.readMs)} ${prefix}config_calls=${spent.configCalls} ${prefix}config_ms=${Math.round(spent.configMs)} ${prefix}verify_calls=${spent.verifyCalls} ${prefix}verify_ms=${Math.round(spent.verifyMs)}`;
   };
+  const verifyMeasurements = (report: Report, prefix = '') => {
+    const measured = readVerifyMeasurements(report.spent, report.candidateCount, report.totalBytes);
+    return `${prefix}verify_completed_bytes=${measured?.verifiedBytes ?? 'na'}`
+      + ` ${prefix}verify_last_ms=${measured ? Math.round(measured.verifyLastMs) : 'na'} ${prefix}verify_last_candidate=${measured?.verifyLastIndex ?? 'na'} ${prefix}verify_last_bytes=${measured?.verifyLastBytes ?? 'na'}`
+      + ` ${prefix}verify_max_ms=${measured ? Math.round(measured.verifyMaxMs) : 'na'} ${prefix}verify_max_candidate=${measured?.verifyMaxIndex ?? 'na'} ${prefix}verify_max_bytes=${measured?.verifyMaxBytes ?? 'na'}`;
+  };
   return {
     result, stop,
     diagnostic: () => {
       const report = accepted ? validFinal! : latest;
       return `disable-audit ${metrics(report)} complete=${accepted ? 1 : 0} cleanup=${cleanup}`
         + ` report_source=${accepted ? 'accepted_final' : progressAt === undefined ? 'none' : 'partial'} partial_phase=${latest.timing.phase} partial_candidate=${latest.timing.candidateIndex} partial_elapsed_ms=${Math.round(latest.timing.elapsedMs)} progress_age_ms=${duration(performance.now(), progressAt)}`
-        + `${accepted ? ` ${metrics(latest, 'partial_')}` : ''}`
-        + ` final_received=${resultAt === undefined ? 0 : 1} final_valid=${validFinal ? 1 : 0}${validFinal ? ` ${metrics(validFinal, 'final_')} final_elapsed_ms=${Math.round(validFinal.timing.elapsedMs)}` : ''}`
+        + ` ${verifyMeasurements(latest, 'partial_')}${accepted ? ` ${metrics(latest, 'partial_')}` : ''}`
+        + ` final_received=${resultAt === undefined ? 0 : 1} final_valid=${validFinal ? 1 : 0}${validFinal ? ` ${metrics(validFinal, 'final_')} final_elapsed_ms=${Math.round(validFinal.timing.elapsedMs)} ${verifyMeasurements(validFinal, 'final_')}` : ''}`
         + ` fork_ms=${duration(forkReturned, started)} spawn_ms=${duration(spawnedAt, started)} startup_ready_ms=${duration(readyAt, started)}`
         + ` result_to_disconnect_ms=${duration(disconnectedAt, resultAt)} result_to_exit_ms=${duration(exitedAt, resultAt)} result_to_close_ms=${duration(closedAt, resultAt)}`
         + ` teardown_ms=${duration(stoppedAt, stopAt)} teardown_state=${stopAt === undefined ? 'not_needed' : stoppedAt === undefined ? 'pending' : 'settled'} teardown_root_close_ms=${duration(closedAt, stopAt)} root_closed=${closed ? 1 : 0}`

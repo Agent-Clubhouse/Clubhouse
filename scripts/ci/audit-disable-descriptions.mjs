@@ -17,9 +17,31 @@ export function createAuditReport() {
   return {
     candidateCount: 0, auditedCount: 0, totalBytes: 0,
     missing: [], fatal: [], errors: [],
-    spent: { setupMs: 0, ignoreCalls: 0, ignoreMs: 0, readCalls: 0, readMs: 0, configCalls: 0, configMs: 0, verifyCalls: 0, verifyMs: 0, complete: 0 },
+    spent: {
+      setupMs: 0, ignoreCalls: 0, ignoreMs: 0, readCalls: 0, readMs: 0, configCalls: 0, configMs: 0, verifyCalls: 0, verifyMs: 0, complete: 0,
+      verifyLastMs: 0, verifyLastIndex: 0, verifyLastBytes: 0,
+      verifyMaxMs: 0, verifyMaxIndex: 0, verifyMaxBytes: 0, verifiedBytes: 0,
+    },
     timing: { phase: 'idle', candidateIndex: 0, elapsedMs: 0 },
   };
+}
+
+/** Validate diagnostic scalars only; these never decide final-report acceptance. */
+export function readVerifyMeasurements(spent, candidateCount, totalBytes) {
+  const { verifyLastMs, verifyLastIndex, verifyLastBytes, verifyMaxMs, verifyMaxIndex, verifyMaxBytes, verifiedBytes } = spent;
+  if ([verifyLastMs, verifyMaxMs].some(ms => !Number.isFinite(ms) || ms < 0 || ms > spent.verifyMs)
+    || verifyLastMs > verifyMaxMs
+    || [verifyLastIndex, verifyMaxIndex].some(index => !Number.isSafeInteger(index) || index < 0 || index > candidateCount)
+    || verifyMaxIndex > verifyLastIndex
+    || (verifyMaxIndex === verifyLastIndex && (verifyMaxMs !== verifyLastMs || verifyMaxBytes !== verifyLastBytes))
+    || [verifyLastBytes, verifyMaxBytes].some(bytes => !Number.isSafeInteger(bytes) || bytes < 0 || bytes > 16 * 1024 * 1024 || bytes > verifiedBytes)
+    || !Number.isSafeInteger(verifiedBytes) || verifiedBytes < 0 || verifiedBytes > totalBytes
+    || verifiedBytes > 128 * 1024 * 1024 || verifiedBytes > spent.verifyCalls * 16 * 1024 * 1024
+    || (verifyMaxIndex !== verifyLastIndex && verifyMaxBytes + verifyLastBytes > verifiedBytes)) return;
+  if (spent.verifyCalls === 0) {
+    if ([verifyLastMs, verifyLastIndex, verifyLastBytes, verifyMaxMs, verifyMaxIndex, verifyMaxBytes, verifiedBytes].some(value => value !== 0)) return;
+  } else if (verifyLastIndex < spent.verifyCalls || verifyMaxIndex === 0) return;
+  return { verifyLastMs, verifyLastIndex, verifyLastBytes, verifyMaxMs, verifyMaxIndex, verifyMaxBytes, verifiedBytes };
 }
 
 /** Keep the real per-file parser and ESLint's directive semantics. */
@@ -85,8 +107,22 @@ export async function auditDisableDescriptions(cwd, report, files, progress = ()
     snapshot('verify', index + 1);
     const verifyStart = performance.now();
     const messages = verifyDisableDescriptions(linter, config.languageOptions, absolute, code);
-    report.spent.verifyMs += performance.now() - verifyStart;
+    const verifyMs = performance.now() - verifyStart;
+    report.spent.verifyMs += verifyMs;
     report.spent.verifyCalls += 1;
+    // Completed calls only, including calls returning fatal/missing messages.
+    // Indices are 1-based positions in the unchanged candidate list (0 = none).
+    // Bytes use the existing capped pre-read stat size, not text length. On ties
+    // max keeps the first candidate. Neither last nor max describes in-flight work.
+    report.spent.verifyLastMs = verifyMs;
+    report.spent.verifyLastIndex = index + 1;
+    report.spent.verifyLastBytes = bytes;
+    report.spent.verifiedBytes += bytes;
+    if (report.spent.verifyMaxIndex === 0 || verifyMs > report.spent.verifyMaxMs) {
+      report.spent.verifyMaxMs = verifyMs;
+      report.spent.verifyMaxIndex = index + 1;
+      report.spent.verifyMaxBytes = bytes;
+    }
     report.auditedCount += 1;
     snapshot('finalize', index + 1);
     for (const message of messages) {
