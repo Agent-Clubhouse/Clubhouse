@@ -306,6 +306,68 @@ describe('group voice IPC: data ports for a backend that needs one (Azure Voice 
     expect(hasActiveVoiceDataPort(portId)).toBe(true);
   });
 
+  describe('#5376: the gap while an ended call tears down', () => {
+    let release!: () => void;
+    beforeEach(() => {
+      // The leg's teardown is held open until the test releases it (the bound never fires: setTimer is inert).
+      const stopped = new Promise<void>((resolve) => { release = resolve; });
+      coordinator = new GroupCallCoordinator({
+        isEnabled: () => enabled,
+        sources: () => [localLegSource(backend, { hostId: H, label: 'Atlas', instructions: () => 'rules', voice: () => 'azure-voice-a' })],
+        bridge: () => ({ stop: () => stopped }),
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+      });
+      h.coordinator = coordinator;
+    });
+
+    async function endingCall() {
+      const { event, consentId } = await prepared();
+      const old = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+      expect(await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: { ...fakeOffer('x'), dataPortId: old } })).toMatchObject({ ok: true });
+      // Ended, not yet torn down: not awaited.
+      const ending = call(IPC.VOICE_GROUP.END_ALL, event);
+      await vi.waitFor(() => expect(coordinator.active).toBe(false));
+      return { event, old, ending };
+    }
+
+    it('a port prepared for the next call in that gap survives the ended call\'s last snapshot', async () => {
+      const { event, ending } = await endingCall();
+      const next = await call(IPC.VOICE_GROUP.PREPARE, event, [H]) as { ok: boolean };
+      expect(next.ok).toBe(true);
+      const port = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+      release();
+      await ending;
+      // Prepared while no call was active: not a rejoin port, so the ended call doesn't take it.
+      expect(hasActiveVoiceDataPort(port)).toBe(true);
+    });
+
+    it('a fast restart in that gap isn\'t refused as a second data port, and the ended call\'s port doesn\'t linger', async () => {
+      const { event, old, ending } = await endingCall();
+      await call(IPC.VOICE_GROUP.PREPARE, event, [H]);
+      const prep = await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H) as Prep;
+      expect(prep).toMatchObject({ ok: true });
+      const port = prep.value.dataChannel!.portId;
+      expect(hasActiveVoiceDataPort(port)).toBe(true);
+      release();
+      await ending;
+      // (i): skipped as "in use" in the gap, the ended call's port is still closed by the end.
+      expect(hasActiveVoiceDataPort(old)).toBe(false);
+      expect(hasActiveVoiceDataPort(port)).toBe(true);
+    });
+  });
+
+  it('#5376: while a call is active, no prepare-media replaces its live port: not another window\'s, not the owner\'s for a live host', async () => {
+    const { event, consentId } = await prepared();
+    const live = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: { ...fakeOffer('x'), dataPortId: live } });
+    expect(coordinator.active).toBe(true);
+    expect(await call(IPC.VOICE_GROUP.PREPARE_MEDIA, createMockHostEvent({ id: 99 }), H)).toMatchObject({ ok: false, code: 'not_owner' });
+    // The leg is live, not paused: there is nothing to rejoin.
+    expect(await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)).toMatchObject({ ok: false, code: 'unknown_host' });
+    expect(hasActiveVoiceDataPort(live)).toBe(true);
+  });
+
   describe('#5376: one data port per window', () => {
     const H2 = 'second-azure';
     beforeEach(() => {

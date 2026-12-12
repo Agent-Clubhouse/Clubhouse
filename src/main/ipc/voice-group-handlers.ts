@@ -441,7 +441,13 @@ export function registerVoiceGroupHandlers(): void {
       if (portSender !== event.sender.id) closePreparedPorts('replaced');
       // A window holds one data port at a time: a new one would close a port this window still uses
       // for another leg, or prepared for another host (#5376). Refused, so that leg isn't broken.
-      const inUse = [...legPorts.values(), ...handedOverPorts.values(), ...[...preparedPorts].filter(([h]) => h !== hostId).map(([, p]) => p)];
+      // Legs' ports count only while the call is active. Once it has ended they belong to a call that is
+      // tearing down (up to its bound): they aren't in use, and the ended snapshot still closes every one.
+      // A 1:1 call's handed-over port always counts: it is live while an Add takes it over.
+      const inUse = [
+        ...(coordinator.active ? legPorts.values() : []), ...handedOverPorts.values(),
+        ...[...preparedPorts].filter(([h]) => h !== hostId).map(([, p]) => p),
+      ];
       if (inUse.some((p) => hasActiveVoiceDataPort(p))) return ONE_DATA_PORT;
       const previous = preparedPorts.get(hostId);
       if (previous) { closeVoiceDataPort(previous, 'replaced'); unprepare(hostId); }
