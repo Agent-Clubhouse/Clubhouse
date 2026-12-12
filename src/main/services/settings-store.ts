@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { persist } from '../telemetry/persist';
 import { remoteManagementPrecondition } from './remote-management-authority';
+import type { TelemetryMutationToken } from '../telemetry/mutation-lock';
 
 export interface LoadedSettingsSnapshot<T> {
   readonly value: Readonly<T>;
@@ -32,6 +33,9 @@ export interface SettingsCommitPrecondition {
   check(): void;
   /** Private exact candidate after atomic rename, never a grant or a retry instruction. */
   atomicCommitted?(body: string): void;
+  /** Main-only opt-in. Existing callers retain their ordinary persistence path. */
+  telemetryMutation?: TelemetryMutationToken;
+  logicalCommit?(commit: () => void): void;
 }
 
 const settingsStoreResetters = new Set<() => void>();
@@ -578,8 +582,9 @@ export function createSettingsStore<T>(
         await replaceFile(filePath, serialized, options?.mode, precondition);
       }))
       .catch((err) => {
-        console.error(`[settings-store] Write to ${filename} failed — cache may diverge from disk:`, err instanceof Error ? err.message : err);
-        throw err;
+        const failure = precondition?.logicalCommit ? new Error('Conditional settings persistence failed.') : err;
+        console.error(`[settings-store] Write to ${filename} failed — cache may diverge from disk:`, failure instanceof Error ? failure.message : failure);
+        throw failure;
       });
     pendingWrite = writeTask;
     return writeTask;
@@ -630,7 +635,9 @@ export function createSettingsStore<T>(
       return Object.freeze(cachedSettings!) as T;
     },
     save(settings: T, precondition?: SettingsCommitPrecondition) {
+      const logicalCommit = precondition?.logicalCommit;
       precondition = remoteManagementPrecondition(precondition);
+      if (logicalCommit) precondition = { ...precondition!, logicalCommit };
       precondition?.check();
       // Even save-before-get must preserve an unreadable existing file.
       if (!cacheLoaded) loadSettings();
@@ -638,9 +645,12 @@ export function createSettingsStore<T>(
       const previous = options?.rollBackFailedSaves || precondition ? store.get() : undefined;
       const previousDisplaySnapshot = displaySnapshot;
       const attempted = cloneSettings(settings);
-      cachedSettings = attempted;
-      displaySnapshot = options?.displaySnapshot ? { value: attempted as Readonly<T>, primary: attempted !== null && typeof attempted === 'object' && !Array.isArray(attempted) ? cloneSettings(attempted) as Record<string, unknown> : 'unreadable', origin: 'accepted-save', observedAt: Date.now() } : undefined;
-      cacheLoaded = true;
+      const commit = () => {
+        cachedSettings = attempted;
+        displaySnapshot = options?.displaySnapshot ? { value: attempted as Readonly<T>, primary: attempted !== null && typeof attempted === 'object' && !Array.isArray(attempted) ? cloneSettings(attempted) as Record<string, unknown> : 'unreadable', origin: 'accepted-save', observedAt: Date.now() } : undefined;
+        cacheLoaded = true;
+      };
+      if (logicalCommit) logicalCommit(commit); else commit();
       const queued = queueWrite(attempted, precondition);
       const written = previous === undefined ? queued : queued.catch((err) => {
         // Unless something newer has replaced it since.
@@ -676,7 +686,9 @@ export function createSettingsStore<T>(
       return result;
     },
     update(fn: (current: T) => T, precondition?: SettingsCommitPrecondition): Promise<T> {
+      const logicalCommit = precondition?.logicalCommit;
       precondition = remoteManagementPrecondition(precondition);
+      if (logicalCommit) precondition = { ...precondition!, logicalCommit };
       const result = updateLock.catch(() => {}).then(async (): Promise<T> => {
         if (precondition) { await precondition.prepare(); precondition.check(); }
         const current = store.get();

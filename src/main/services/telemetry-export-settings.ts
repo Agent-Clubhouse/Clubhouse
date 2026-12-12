@@ -1,10 +1,13 @@
 /** Dispatcher projection of the existing telemetry controls. Credentials never leave this module. */
-import { createHash } from 'node:crypto';
 import type { TelemetryLevel } from '../../shared/telemetry/attributes';
 import type { OtlpHeaderInput, TelemetryStatus } from '../../shared/telemetry/settings-types';
 import type { SettingsCommitPrecondition } from './settings-store';
-import { findDestination, getTelemetrySettings, legacySecrets, validateDestination } from '../telemetry/settings';
-import { readSecrets } from '../telemetry/secret-store';
+import { findDestination, readTelemetrySettingsSnapshot, updateTelemetrySettings, legacySecrets, resolveDestination, validateDestination, withDestination, migrateLegacySecrets } from '../telemetry/settings';
+import { readSecrets, getSecureStorageState } from '../telemetry/secret-store';
+import { peekStoredFlag } from './experimental-settings';
+import { app } from 'electron';
+import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
+import { assertTelemetryMutation, telemetryLogicalCommit, telemetryRevisionFingerprint, telemetryTargetFingerprint, withBoundTelemetryOperation, withTelemetryMutation, type BoundTelemetryOperation, type TelemetryMutationToken } from '../telemetry/mutation-lock';
 import { currentFramebriarExport } from '../telemetry/destinations/framebriar-source';
 
 export type ExportKind = 'azure' | 'otlp';
@@ -23,7 +26,6 @@ export class TelemetryExportError extends Error {
 }
 const invalid = (): never => { throw new TelemetryExportError(); };
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 /** Even malformed persisted host fields cannot turn a host-only result into a URL. */
 export function exportHost(value: unknown): string | null {
@@ -72,127 +74,210 @@ export function projectExportStatus(status: TelemetryStatus) {
     }),
   };
 }
-export async function readTelemetryExport() {
-  try { return projectExportStatus(await (await import('../telemetry/control')).getStatus()); }
-  catch { throw new TelemetryExportError(); } // telemetry-exempt: fixed error only; underlying errors can carry credentials
+export async function readTelemetryExport(token?: TelemetryMutationToken) {
+  try {
+    if (!token) await ready();
+    return await withTelemetryMutation('snapshot', async own => {
+      const captured = await snapshot(own);
+      const runtime = await import('../telemetry/bootstrap');
+      const { getRuntime } = await import('../telemetry/facade');
+      const health = getRuntime()?.destinationHealth() ?? {};
+      const active = new Set(runtime.getActiveDestinations().map(d => d.id));
+      return {
+        schema_version: 1 as const, running: runtime.isRunning(), export_paused: captured.settings.exportSuspended !== undefined,
+        destinations: (['azure', 'otlp'] as const).map(kind => {
+          const entry = findDestination(captured.settings, kind);
+          const target = targetOf(resolveDestination(entry, captured.settings, captured.secrets));
+          const enabled = !!entry?.enabled && captured.settings.consentVersion >= TELEMETRY_CONSENT_VERSION;
+          const record = health[kind];
+          const current = runtime.currentExportTargetMatches(kind, captured.settings, captured.secrets);
+          const state = !enabled || captured.settings.exportSuspended !== undefined ? 'off'
+            : active.has(kind) ? !current ? 'pending' : record?.lastFailure ? 'failing' : record?.lastSuccessAt ? 'ok' : 'pending'
+            : runtime.getDestinationStartError(kind) ? 'error' : 'pending';
+          return { kind, label: kind === 'azure' ? 'Application Insights' : 'OTLP', endpoint_host: target?.endpoint_host ?? null,
+            configured: !!target, enabled, detail_level: entry && ['errors', 'standard', 'detailed'].includes(entry.level) ? entry.level : 'standard',
+            connection_string: kind === 'azure' && captured.secrets.connectionString ? 'set' : 'not set',
+            headers: kind === 'otlp' && entry?.otlp?.headerNames.some(name => typeof captured.secrets.otlpHeaders?.[name] === 'string') ? 'set' : 'not set',
+            health: { state, ...(current && number(record?.lastSuccessAt) !== undefined ? { last_success_at: record!.lastSuccessAt } : {}),
+              ...(current && number(record?.lastFailureAt) !== undefined ? { last_failure_at: record!.lastFailureAt } : {}) },
+          };
+        }),
+      };
+    }, token);
+  } catch { throw new TelemetryExportError(); } // telemetry-exempt: fixed error only; source failures can carry credentials
 }
 
-async function snapshot() {
-  const control = await import('../telemetry/control');
-  const status = await control.getStatus(); // Existing readiness, migration and storage path.
-  const settings = getTelemetrySettings();
-  const secrets = { ...legacySecrets(settings), ...await readSecrets() };
-  return { control, status, settings, secrets };
+function immutable<T>(value: T): T {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) immutable(child);
+    Object.freeze(value);
+  }
+  return value;
 }
-export async function prepareTelemetryExport(change: ExportChange) {
+function targetOf(config: ReturnType<typeof resolveDestination>) {
+  const validation = validateDestination(config);
+  if (!validation.ok || !config) return null;
+  const url = validation.url;
+  return { kind: config.kind, scheme: url.protocol.slice(0, -1), host: url.hostname,
+    port: Number(url.port || (url.protocol === 'https:' ? 443 : 80)), endpoint_host: url.host };
+}
+function followIdentity() {
+  const source = currentFramebriarExport();
+  if (!source) return { followHost: null, followSession: null, followTarget: null, followUrls: [] as string[] };
+  const urls = (['traces', 'metrics', 'logs'] as const).map(signal => new URL(source.options(signal).url));
+  if (urls.some(url => url.protocol !== 'https:' || url.host !== urls[0].host || url.username || url.password)
+    || exportHost(source.host) !== urls[0].host) return invalid();
+  const url = urls[0];
+  return { followHost: url.host, followSession: source.sessionId,
+    followTarget: { kind: 'framebriar', scheme: 'https', host: url.hostname, port: Number(url.port || 443), endpoint_host: url.host },
+    followUrls: urls.map(value => value.href) };
+}
+async function snapshot(token: TelemetryMutationToken) {
+  assertTelemetryMutation(token);
+  const settings = structuredClone(readTelemetrySettingsSnapshot());
+  const secrets = structuredClone({ ...legacySecrets(settings), ...await readSecrets() });
+  const storage = await getSecureStorageState();
+  const optIn = peekStoredFlag('telemetry');
+  const follow = followIdentity();
+  assertTelemetryMutation(token);
+  return immutable({ settings, secrets, storage, optIn, ...follow });
+}
+async function ready() {
+  await app.whenReady();
+  await migrateLegacySecrets();
+}
+export async function prepareTelemetryExport(input: ExportChange) {
   try {
-    const current = await snapshot();
-    const entry = findDestination(current.settings, change.destination);
-    if (!entry) return invalid();
-    let host = exportHost(current.status.destinations.find(d => d.kind === change.destination)?.host);
-    const previousHost = host;
-    let otlp: { endpoint: string; headers: OtlpHeaderInput[] } | undefined;
-    if (change.destination === 'otlp' && (change.endpoint !== undefined || change.headers !== undefined)) {
-      otlp = { endpoint: change.endpoint ?? entry.otlp?.endpoint ?? '', headers: change.headers ?? (entry.otlp?.headerNames ?? []).map(name => ({ name })) };
-      const headers: Record<string, string> = Object.create(null);
-      const names = new Set<string>();
-      for (const header of otlp.headers) {
-        const name = header.name.trim();
-        if (names.has(name.toLowerCase())) return invalid();
-        names.add(name.toLowerCase());
-        const value = header.value ?? current.secrets.otlpHeaders?.[name];
-        if (typeof value !== 'string') return invalid();
-        headers[name] = value;
+    await ready();
+    const change = immutable(validateExportChange(input as unknown as Record<string, unknown>));
+    return await withTelemetryMutation('snapshot', async token => {
+      const current = await snapshot(token);
+      const entry = findDestination(current.settings, change.destination);
+      if (!entry) return invalid();
+      const previous = targetOf(resolveDestination(entry, current.settings, current.secrets));
+      let settings = structuredClone(current.settings);
+      const secrets = structuredClone(current.secrets);
+      let otlp: { endpoint: string; headers: OtlpHeaderInput[] } | undefined;
+      if (change.connection_string !== undefined) secrets.connectionString = change.connection_string.trim();
+      if (change.destination === 'otlp' && (change.endpoint !== undefined || change.headers !== undefined)) {
+        const headers: OtlpHeaderInput[] = change.headers ?? (entry.otlp?.headerNames ?? []).map(name => ({ name }));
+        const values: Record<string, string> = Object.create(null);
+        const names = new Set<string>();
+        for (const header of headers) {
+          const name = header.name.trim();
+          if (names.has(name.toLowerCase())) return invalid();
+          names.add(name.toLowerCase());
+          const value = header.value ?? current.secrets.otlpHeaders?.[name];
+          if (typeof value !== 'string') return invalid();
+          values[name] = value;
+        }
+        otlp = { endpoint: (change.endpoint ?? entry.otlp?.endpoint ?? '').trim(), headers: Object.entries(values).map(([name, value]) => ({ name, value })) };
+        secrets.otlpHeaders = Object.keys(values).length ? values : undefined;
+        settings = withDestination(settings, 'otlp', d => ({ ...d, otlp: { endpoint: otlp!.endpoint, headerNames: Object.keys(values), temporality: d.otlp?.temporality ?? 'cumulative' } }));
       }
-      const validation = validateDestination({ kind: 'otlp', endpoint: otlp.endpoint, headers });
-      if (!validation.ok) return invalid();
-      host = exportHost(validation.host);
-    }
-    if (change.connection_string !== undefined) {
-      const validation = validateDestination({ kind: 'azure', connectionString: change.connection_string });
-      if (!validation.ok) return invalid();
-      host = exportHost(validation.host);
-    }
-    if ((change.enabled === true || change.test_connection === true || otlp || change.connection_string !== undefined) && !host) return invalid();
-    const usesSecrets = change.destination === 'azure' || (otlp?.headers.length ?? entry.otlp?.headerNames.length ?? 0) > 0;
-    if (usesSecrets && current.status.secureStorage === 'unavailable' && (otlp || change.connection_string !== undefined || change.enabled === true)) return invalid();
-    const follow = current.status.destinations.find(d => d.kind === 'framebriar');
-    const followHost = follow?.configured && !follow.userOff ? exportHost(follow.host) : null;
-    const hosts = [...new Set([
-      ...(host ? [host] : []),
-      ...current.status.destinations.filter(d => current.settings.destinations.some(entry => entry.id === d.id && entry.enabled) && d.kind !== change.destination).map(d => exportHost(d.host)).filter((h): h is string => !!h),
-      ...(change.enabled === true && followHost ? [followHost] : []),
-    ])].sort();
-    const weak = usesSecrets && current.status.secureStorage === 'weak' && !current.status.weakStorageAccepted;
-    const preview = {
-      destination: change.destination, endpoint_host: host, recipient_hosts: hosts,
-      ...(change.enabled !== undefined ? { enabled: change.enabled } : {}),
-      ...(change.detail_level !== undefined ? { detail_level: change.detail_level } : {}),
-      connection_string: change.connection_string === undefined ? 'not changed' : 'set',
-      headers: change.headers === undefined ? 'not changed' : change.headers.length ? 'set' : 'not set',
-      test_connection: change.test_connection === true,
-      consent: change.enabled === true && !current.status.consentAccepted,
-      weak_storage: weak,
-    };
-    // Hash only. No secret or raw status is retained in an approval request.
-    const state = hash([current.settings, current.secrets, current.status.secureStorage, followHost]);
-    return { change, otlp, host, previousHost, followHost, preview, state };
-  } catch { throw new TelemetryExportError(); } // telemetry-exempt: fixed error; never the source message
+      const desiredEntry = findDestination(settings, change.destination)!;
+      const target = targetOf(resolveDestination(desiredEntry, settings, secrets));
+      // Every selected backend has a resolved identity, including Azure. No status-message host is trusted.
+      if (!target) return invalid();
+      const host = target.endpoint_host;
+      const usesSecrets = change.destination === 'azure' || (desiredEntry.otlp?.headerNames.length ?? 0) > 0;
+      if (usesSecrets && current.storage === 'unavailable' && (otlp || change.connection_string !== undefined || change.enabled === true)) return invalid();
+      const weak = usesSecrets && current.storage === 'weak' && !settings.weakStorageAccepted;
+      const consent = change.enabled === true && settings.consentVersion < TELEMETRY_CONSENT_VERSION;
+      settings = withDestination(settings, change.destination, d => ({ ...d,
+        ...(change.detail_level !== undefined ? { level: change.detail_level } : {}),
+        ...(change.enabled !== undefined ? { enabled: change.enabled } : {}),
+        ...((otlp || change.enabled === true || (change.connection_string !== undefined && entry.enabled)) ? { confirmedHost: host } : {}),
+      }));
+      if (change.enabled === true) settings = { ...settings, consentVersion: Math.max(settings.consentVersion, TELEMETRY_CONSENT_VERSION) };
+      if (weak) settings = { ...settings, weakStorageAccepted: true };
+      const follow = findDestination(settings, 'framebriar');
+      const followHost = follow && !follow.framebriar?.userOff ? current.followHost : null;
+      if (followHost && change.enabled === true) settings = withDestination(settings, 'framebriar', d => ({ ...d, confirmedHost: followHost }));
+      if (follow) settings = withDestination(settings, 'framebriar', d => ({ ...d, enabled: !!followHost && settings.exportSuspended === undefined && settings.consentVersion >= TELEMETRY_CONSENT_VERSION && d.confirmedHost === followHost }));
+      const targets = settings.destinations.filter(d => d.enabled && d.kind !== 'framebriar').map(d => targetOf(resolveDestination(d, settings, secrets)));
+      if (targets.some(t => t === null)) return invalid();
+      const hosts = [...new Set([host, ...targets.map(t => t!.endpoint_host), ...(followHost && (change.enabled === true || follow?.enabled) ? [followHost] : [])])].sort();
+      const preview = {
+        destination: change.destination, endpoint_host: host, previous_endpoint_host: previous?.endpoint_host ?? null,
+        recipient_hosts: hosts, recipient_targets: [target, ...targets.filter(t => t!.kind !== change.destination), ...(followHost && hosts.includes(followHost) && current.followTarget ? [current.followTarget] : [])],
+        ...(change.enabled !== undefined ? { enabled: change.enabled } : {}),
+        ...(change.detail_level !== undefined ? { detail_level: change.detail_level } : {}),
+        connection_string: change.connection_string === undefined ? 'not changed' : 'set',
+        headers: change.headers === undefined ? 'not changed' : change.headers.length ? 'set' : 'not set',
+        test_connection: change.test_connection === true, consent, weak_storage: weak,
+      };
+      return immutable({ change, otlp, host, previousHost: previous?.endpoint_host ?? null, followHost, preview,
+        before: current, settings, secrets, target, state: telemetryRevisionFingerprint(current) });
+    });
+  } catch { throw new TelemetryExportError(); } // telemetry-exempt: fixed errors only
 }
 export type ExportPlan = Awaited<ReturnType<typeof prepareTelemetryExport>>;
 
-/** Only invoked after the tool consumes a real person's exact-call approval. */
+/** Preview waits own no lock. After approval, all supported writers serialize through completion. */
 export async function applyTelemetryExport(plan: ExportPlan, assertAuthorized: () => void) {
   const completed: string[] = [];
   try {
     assertAuthorized();
-    if ((await prepareTelemetryExport(plan.change)).state !== plan.state) return invalid();
-    const { control } = await snapshot();
-    const check = () => {
-      assertAuthorized();
-      // New recipients after preview must never be covered by an old consent.
-      const settings = getTelemetrySettings();
-      for (const d of settings.destinations) {
-        if (!d.enabled) continue;
-        const candidate = d.kind === 'otlp' ? exportHost(new URL(d.otlp?.endpoint ?? '').host)
-          : d.kind === 'framebriar' ? exportHost(currentFramebriarExport()?.host) : null;
-        // An approved replacement passes through its original host before
-        // the save and its new host afterward, including when followed by Off.
-        if (d.id === plan.change.destination && d.kind === 'otlp' && plan.otlp) {
-          if (candidate !== plan.previousHost && candidate !== plan.host) invalid();
-          continue;
+    const control = await import('../telemetry/control');
+    return await withTelemetryMutation('dispatcher', async token => {
+      if (telemetryRevisionFingerprint(await snapshot(token)) !== plan.state) return invalid();
+      const check = () => {
+        assertTelemetryMutation(token); assertAuthorized();
+        // The replacement may pass through A then B while this holder saves it.
+        // Other supported writers cannot change settings, secrets or opt-in until release.
+        if (telemetryTargetFingerprint(followIdentity()) !== telemetryTargetFingerprint({ followHost: plan.before.followHost,
+          followSession: plan.before.followSession, followTarget: plan.before.followTarget, followUrls: plan.before.followUrls })) invalid();
+      };
+      const wasEnabled = findDestination(plan.before.settings, plan.change.destination)!.enabled;
+      const replacing = wasEnabled && (plan.change.connection_string !== undefined || !!plan.otlp || plan.change.detail_level !== undefined);
+      // Persist Off before changing a live destination's configuration. A partial
+      // multi-file save can therefore never auto-start an old URL with new credentials.
+      const preparationSettings = replacing ? immutable(withDestination(plan.settings, plan.change.destination, d => ({ ...d, enabled: false }))) : plan.settings;
+      const bound: BoundTelemetryOperation = { token, settings: preparationSettings, secrets: plan.secrets, check, finished: false, accepted: false };
+      return withBoundTelemetryOperation(bound, async () => {
+        const precondition: SettingsCommitPrecondition = { telemetryMutation: token, prepare: async () => {}, check,
+          logicalCommit: commit => telemetryLogicalCommit(token, check, commit), atomicCommitted: () => { completed.push('settings'); } };
+        const secretPreconditions = { settings: precondition, secret: { telemetryMutation: token, check,
+          logicalCommit: (commit: () => void) => telemetryLogicalCommit(token, check, commit), committed: () => { completed.push('credentials'); } } };
+        const ack = { host: plan.host, followHost: plan.followHost ?? undefined, consent: plan.preview.consent, weakStorage: plan.preview.weak_storage };
+        const accept = (result: { ok: boolean }) => { if (!result.ok) invalid(); };
+        check();
+        if (replacing) {
+          await updateTelemetrySettings(s => withDestination(s, plan.change.destination, d => ({ ...d, enabled: false })), precondition);
+          // An internal reconfiguration pause is not a user Off/On or a history offer.
+          const runtime = await import('../telemetry/bootstrap');
+          // Preserve the existing identity path: a first startup happens only
+          // after configuration is durable, never during an idle preparation.
+          if (runtime.isRunning()) await runtime.restartTelemetry({ clearOffline: plan.change.connection_string !== undefined });
+          completed.push('paused_for_change');
+          // Any remaining runtime has only the unchanged, approved recipients.
+          bound.accepted = true;
         }
-        if (candidate && !plan.preview.recipient_hosts.includes(candidate)) invalid();
-      }
-      if (plan.change.enabled === true && !findDestination(settings, 'framebriar')?.framebriar?.userOff) {
-        const follow = exportHost(currentFramebriarExport()?.host);
-        if (follow !== plan.followHost) invalid();
-      }
-    };
-    const precondition: SettingsCommitPrecondition = { prepare: async () => {}, check, atomicCommitted: () => { completed.push('settings'); } };
-    const secretPreconditions = { settings: precondition, secret: { check, committed: () => { completed.push('credentials'); } } };
-    const ack = { host: plan.host ?? undefined, followHost: plan.followHost ?? undefined, consent: plan.preview.consent, weakStorage: plan.preview.weak_storage };
-    const accept = (result: { ok: boolean }) => { if (!result.ok) invalid(); };
-    if (plan.change.connection_string !== undefined) {
-      check(); accept(await control.saveAzureConnectionString(plan.change.connection_string, ack, secretPreconditions)); completed.push('connection_string');
-    }
-    if (plan.otlp) { check(); accept(await control.saveOtlpConfig(plan.otlp, ack, secretPreconditions)); completed.push('otlp'); }
-    if (plan.change.detail_level !== undefined) {
-      check(); const entry = findDestination(getTelemetrySettings(), plan.change.destination)!;
-      accept(await control.setFilter(plan.change.destination, plan.change.detail_level, entry.preset, precondition)); completed.push('detail_level');
-    }
-    if (plan.change.enabled !== undefined) {
-      check(); accept(await control.setEnabled(plan.change.destination, plan.change.enabled, ack, { settings: precondition, optIn: precondition, afterOptIn: check })); completed.push('enabled');
-    }
-    let test;
-    if (plan.change.test_connection === true) {
-      check(); const report = await control.sendTest(plan.change.destination, check);
-      test = { ok: report.ok === true, ...(number(report.latencyMs) !== undefined ? { latency_ms: report.latencyMs } : {}),
-        ...(number(report.httpStatus) !== undefined ? { http_status: report.httpStatus } : {}), outcome: report.ok ? 'accepted' : 'not_accepted' };
-    }
-    return { ok: true, completed, ...(test ? { test } : {}), settings: await readTelemetryExport() };
+        if (plan.change.connection_string !== undefined) { accept(await control.saveAzureConnectionString(plan.secrets.connectionString!, ack, secretPreconditions)); completed.push('connection_string'); }
+        if (plan.otlp) { check(); accept(await control.saveOtlpConfig(plan.otlp, ack, secretPreconditions)); completed.push('otlp'); }
+        if (plan.change.detail_level !== undefined) { check(); accept(await control.setFilter(plan.change.destination, plan.change.detail_level, findDestination(plan.settings, plan.change.destination)!.preset, precondition)); completed.push('detail_level'); }
+        const finalBound: BoundTelemetryOperation = { token, settings: plan.settings, secrets: plan.secrets, check, finished: false, accepted: false };
+        return withBoundTelemetryOperation(finalBound, async () => {
+          if (replacing && findDestination(plan.settings, plan.change.destination)!.enabled) {
+            check(); await updateTelemetrySettings(s => withDestination(s, plan.change.destination, d => ({ ...d, enabled: true })), precondition);
+            if (!(await (await import('../telemetry/bootstrap')).restartTelemetry())) invalid();
+            completed.push('enabled');
+          } else if (plan.change.enabled !== undefined) { check(); accept(await control.setEnabled(plan.change.destination, plan.change.enabled, ack, { settings: precondition, optIn: precondition, afterOptIn: check })); completed.push('enabled'); }
+          let test;
+          if (plan.change.test_connection === true) {
+            check(); const report = await control.sendTest(plan.change.destination, check); check();
+            test = { ok: report.ok === true, destination: plan.change.destination, endpoint_host: plan.host,
+              ...(number(report.latencyMs) !== undefined ? { latency_ms: report.latencyMs } : {}), ...(number(report.httpStatus) !== undefined ? { http_status: report.httpStatus } : {}), outcome: report.ok ? 'accepted' : 'not_accepted' };
+          }
+          const settings = await readTelemetryExport(token);
+          check(); finalBound.accepted = true; bound.accepted = true;
+          return { ok: true, completed, ...(test ? { test } : {}), settings };
+        });
+      });
+    });
   } catch {
-    // telemetry-exempt: partial commits are reported explicitly without the source exception
+    // telemetry-exempt: report partial durable completion, never roll another writer back
     return { ok: false, completed, outcome: completed.length ? 'partially_applied' : 'not_applied', message: new TelemetryExportError().message };
   }
 }

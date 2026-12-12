@@ -7,6 +7,7 @@ import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { NEW_CHROME_FLAG } from '../../shared/chrome-flag';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
 import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
+import { noteTelemetryMutation, withTelemetryMutation } from '../telemetry/mutation-lock';
 
 /**
  * Flags that were removed, the marker each leaves when it was on, and whether
@@ -86,14 +87,20 @@ let savesInFlight = 0;
 let unreadableBeforeSaves = false;
 
 async function updateFlags(fn: (current: ExperimentalSettings) => ExperimentalSettings, precondition?: SettingsCommitPrecondition): Promise<void> {
-  if (savesInFlight === 0) unreadableBeforeSaves = fileUnreadableNow();
-  savesInFlight++;
-  try {
-    await store.update(fn, precondition);
-    chatTipCachedLoadUncertain = false;
-  } finally {
-    savesInFlight--;
-  }
+  return withTelemetryMutation('opt-in', async token => {
+    if (savesInFlight === 0) unreadableBeforeSaves = fileUnreadableNow();
+    savesInFlight++;
+    try {
+      await store.update(current => {
+        const next = fn(current);
+        if (current.telemetry !== next.telemetry) noteTelemetryMutation('opt-in', token);
+        return next;
+      }, precondition);
+      chatTipCachedLoadUncertain = false;
+    } finally {
+      savesInFlight--;
+    }
+  }, precondition?.telemetryMutation);
 }
 
 /**
