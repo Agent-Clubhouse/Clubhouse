@@ -240,6 +240,15 @@ describe('versioned destination operation interleavings', () => {
     expect(identityWrites).toBe(1);
     expect(h.requests).toEqual([]); noLeak(result);
   });
+  it('records first consent through the normal enable path for a retained pre-consent On entry', async () => {
+    await settings.updateTelemetrySettings(s => ({ ...settings.withDestination(s, 'azure', d => ({ ...d, enabled: true })), consentVersion: 0 }));
+    const plan = await prepareTelemetryExport({ destination: 'azure', connection_string: CS(HOST_B, SECRET_B), enabled: true, test_connection: true });
+    expect(plan.preview.consent).toBe(true);
+    const result = await applyTelemetryExport(plan, () => {});
+    expect(result).toMatchObject({ ok: true, test: { ok: true } });
+    expect(settings.getTelemetrySettings().consentVersion).toBeGreaterThanOrEqual(TELEMETRY_CONSENT_VERSION);
+    expect(experimental.peekStoredFlag('telemetry')).toBe('true'); noLeak(result);
+  });
   it('reports partial persistence without overwriting a newer secret or dispatching the failed target', async () => {
     await active('otlp');
     const plan = await prepareTelemetryExport({ destination: 'otlp', endpoint: 'https://collector-b.example', headers: [{ name: 'authorization', value: SECRET_B }] });

@@ -229,7 +229,8 @@ export async function applyTelemetryExport(plan: ExportPlan, assertAuthorized: (
         if (telemetryTargetFingerprint(followIdentity()) !== telemetryTargetFingerprint({ followHost: plan.before.followHost,
           followSession: plan.before.followSession, followTarget: plan.before.followTarget, followUrls: plan.before.followUrls })) invalid();
       };
-      const wasEnabled = findDestination(plan.before.settings, plan.change.destination)!.enabled;
+      const wasEnabled = findDestination(plan.before.settings, plan.change.destination)!.enabled
+        && plan.before.settings.consentVersion >= TELEMETRY_CONSENT_VERSION && plan.before.settings.exportSuspended === undefined;
       const replacing = wasEnabled && (plan.change.connection_string !== undefined || !!plan.otlp || plan.change.detail_level !== undefined);
       // Persist Off before changing a live destination's configuration. A partial
       // multi-file save can therefore never auto-start an old URL with new credentials.
@@ -260,7 +261,9 @@ export async function applyTelemetryExport(plan: ExportPlan, assertAuthorized: (
         const finalBound: BoundTelemetryOperation = { token, settings: plan.settings, secrets: plan.secrets, check, finished: false, accepted: false };
         return withBoundTelemetryOperation(finalBound, async () => {
           if (replacing && findDestination(plan.settings, plan.change.destination)!.enabled) {
-            check(); await updateTelemetrySettings(s => withDestination(s, plan.change.destination, d => ({ ...d, enabled: true })), precondition);
+            check(); await updateTelemetrySettings(s => ({ ...withDestination(s, plan.change.destination, d => ({ ...d, enabled: true })),
+              consentVersion: Math.max(s.consentVersion, plan.settings.consentVersion), weakStorageAccepted: s.weakStorageAccepted || plan.settings.weakStorageAccepted,
+            }), precondition);
             if (!(await (await import('../telemetry/bootstrap')).restartTelemetry())) invalid();
             completed.push('enabled');
           } else if (plan.change.enabled !== undefined) { check(); accept(await control.setEnabled(plan.change.destination, plan.change.enabled, ack, { settings: precondition, optIn: precondition, afterOptIn: check })); completed.push('enabled'); }
