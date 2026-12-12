@@ -182,7 +182,10 @@ describe('event export policy', () => {
     const r = start([{
       id: 'otlp', kind: 'otlp', filter: { level: 'standard', preset: 'all' }, exporters: {
         spanExporter: new InMemorySpanExporter(),
-        logExporter: { export: (logs, cb) => { batches++; received += logs.length; cb({ code: ExportResultCode.FAILED }); }, shutdown: async () => {} },
+        logExporter: {
+          export: (logs, cb) => { batches++; received += logs.length; cb({ code: ExportResultCode.FAILED }); },
+          shutdown: async () => {}, forceFlush: async () => {},
+        },
         metricExporter: new InMemoryMetricExporter(AggregationTemporality.DELTA),
       },
     }]);
