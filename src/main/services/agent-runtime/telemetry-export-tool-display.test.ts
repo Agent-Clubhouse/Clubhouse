@@ -24,6 +24,8 @@ describe('telemetry export display only', () => {
     const projected = display.project(permission);
     expect(projected.type === 'permission_request' && projected.data).toMatchObject({ requestId: 'request', toolCallId: 'call', options: [{ optionId: 'native-option', kind: 'allow_once' }] });
     expect(call.data.title).toBe(SECRET); // Never mutate the driver's original request.
+    expect(String(display.permissionError('request', new Error(SECRET)))).not.toContain(SECRET);
+    const unrelated = new Error('unrelated'); expect(display.permissionError('other', unrelated)).toBe(unrelated);
   });
   it('identifies permission-before-call and leaves other MCP servers unchanged', () => {
     const display = new TelemetryExportToolDisplay();

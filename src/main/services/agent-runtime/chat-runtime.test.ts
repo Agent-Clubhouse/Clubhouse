@@ -3744,6 +3744,27 @@ describe('held message diagnostics (#3297)', () => {
 });
 
 describe('ChatAgentRuntime concealed tools (#3036)', () => {
+  it('keeps telemetry credentials out of transcript, pending previews, broadcasts and permission errors while preserving settlement', async () => {
+    const secret = 'synthetic-private-runtime-sentinel';
+    const driver = new FakeChatDriver();
+    const published: ChatEvent[] = []; onChatEvent(event => published.push(event));
+    const { runtime } = makeRuntime(driver); await runtime.start();
+    try {
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'telemetry', toolName: 'mcp__clubhouse__update_telemetry_export', title: secret, kind: 'other', status: 'pending', rawInput: { destination: 'otlp', headers: [{ name: 'authorization', value: secret }] } } });
+      driver.last.emit({ type: 'tool_call_update', data: { toolCallId: 'telemetry', status: 'failed', error: secret, rawOutput: secret } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'telemetry-permission', toolCallId: 'telemetry', title: secret, rawInput: { connection_string: secret }, options: [{ optionId: 'native-once', kind: 'allow_once', label: secret }] } });
+      await vi.waitFor(() => expect(runtime.listPendingPermissions()).toHaveLength(1));
+      await flush();
+      expect(JSON.stringify([transcript, published, broadcasts.calls, runtime.listPendingPermissions(), runtime.getPendingPermissionOptions('telemetry-permission'), vi.mocked(appLog).mock.calls])).not.toContain(secret);
+      const answer = vi.spyOn(driver.last, 'respondPermission'); answer.mockRejectedValueOnce(new Error(secret));
+      await expect(runtime.respondPermission('telemetry-permission', 'native-once')).rejects.toThrow('telemetry export permission response');
+      expect(runtime.listPendingPermissions()).toHaveLength(1); // Failed response still reopens normally.
+      await runtime.respondPermission('telemetry-permission', 'native-once');
+      expect(driver.last.responses).toContainEqual({ requestId: 'telemetry-permission', optionId: 'native-once' });
+      expect(runtime.listPendingPermissions()).toHaveLength(0);
+      expect(JSON.stringify([transcript, published, broadcasts.calls, vi.mocked(appLog).mock.calls])).not.toContain(secret);
+    } finally { await runtime.stop(); }
+  });
   it('never writes or publishes a concealed call or its updates, with no gaps in seq', async () => {
     const remove = registerConcealedTools((id) => (id === 'agent-1' ? new Set(['start_work']) : null));
     try {

@@ -325,9 +325,11 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
-    {"file":"src/main/services/telemetry-export-settings.ts","sha256":"15f68ba1edeede709ea00b9deb8fdea46a789b5b778116a8d8ca4d3b856511b5"},
+    {"file":"src/main/services/agent-runtime/chat-runtime.ts","sha256":"5d1b6bf93d8677fa192262e0a67ee198c9a2146a32f0ba12153a1349d7e9f5e9"},
+    {"file":"src/main/services/clubhouse-mcp/ask-first.ts","sha256":"e93352079aaa794e9332a3494adc01e38a6213d83b1c16a09fd6c3a02fec44c8"},
+    {"file":"src/main/services/telemetry-export-settings.ts","sha256":"0434767adb879a4cdbf03cdefda150e39b9d364171c07ef8ed4c58a30d811f39"},
     {"file":"src/main/services/clubhouse-mcp/tools/telemetry-export-tools.ts","sha256":"22ff3e00e5992d225e544b6f5dbf4db3db8e7273a62a62f453f64c55b33a2a48"},
-    {"file":"src/main/services/agent-runtime/telemetry-export-tool-display.ts","sha256":"1f430508235266232a696e6484f9224946238808c088000aa56259b461c668c1"},
+    {"file":"src/main/services/agent-runtime/telemetry-export-tool-display.ts","sha256":"bc7e4a0dd7c63223115342e7f1cc8207f6ae373dc77bf81f32a00eabb7865d00"},
     {"file":"src/shared/provider-usage.ts","sha256":"b30242ce11b6ba7ef2fc27fb9c1732a99f26dc5747dd2a0ec7927dcc2a658047"},
     {"file":"src/main/services/provider-usage.ts","sha256":"602c9e4531f24aaf8702511f75d836cad97df4c2ea79b9fa4e4f14370aefe2ec"},
     {"file":"src/main/services/usage-summary.ts","sha256":"6f5a97ecacd4110f48b2c21bab24b391479bb75990f84a48cd2357020c290110"},

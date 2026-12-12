@@ -40,11 +40,15 @@ const protectedTool = (name?: string) => ['get_telemetry_export', 'update_teleme
 /** One instance per runtime. Only IDs and safe projections, never credential copies. */
 export class TelemetryExportToolDisplay {
   private readonly calls = new Set<string>();
+  private readonly requests = new Set<string>();
+  permissionError(requestId: string, error: unknown): unknown {
+    return this.requests.has(requestId) ? new Error('The telemetry export permission response could not be applied.') : error;
+  }
   project(draft: ChatEventDraft): ChatEventDraft {
     if (draft.type === 'tool_call' && protectedTool(draft.data.toolName)) {
       this.calls.add(draft.data.toolCallId);
       return { ...draft, data: {
-        toolCallId: draft.data.toolCallId, toolName: draft.data.toolName, kind: 'other',
+        toolCallId: draft.data.toolCallId, toolName: draft.data.toolName, subagentId: draft.data.subagentId, kind: 'other',
         title: 'Telemetry export settings', status: draft.data.status,
         rawInput: telemetryExportArgumentDisplay(draft.data.rawInput),
       } };
@@ -55,13 +59,14 @@ export class TelemetryExportToolDisplay {
       } };
     }
     if (draft.type === 'permission_request' && (protectedTool(draft.data.toolName) || this.calls.has(draft.data.toolCallId ?? ''))) {
+      this.requests.add(draft.data.requestId);
       if (draft.data.toolCallId) this.calls.add(draft.data.toolCallId);
       return { ...draft, data: {
-        requestId: draft.data.requestId, toolCallId: draft.data.toolCallId, toolName: draft.data.toolName,
+        requestId: draft.data.requestId, toolCallId: draft.data.toolCallId, toolName: draft.data.toolName, subagentId: draft.data.subagentId,
         title: 'Telemetry export settings', description: 'Credentials are write-only. Clubhouse requires a separate Needs you approval before applying changes.',
         rawInput: telemetryExportArgumentDisplay(draft.data.rawInput),
         // Preserve the native response identifiers and kinds; remove display prose/scope only.
-        options: draft.data.options.map(o => ({ optionId: o.optionId, kind: o.kind, label: o.kind === 'allow_once' ? 'Allow once' : o.kind === 'allow_session' ? 'Allow for session' : o.kind === 'allow_always' ? 'Always allow' : 'Decline' })),
+        options: draft.data.options.map(o => ({ optionId: o.optionId, kind: o.kind, label: o.kind === 'allow_once' ? 'Allow once' : o.kind === 'allow_session' ? 'Allow for session' : o.kind === 'allow_always' ? 'Always allow' : o.kind === 'other' ? 'Other option' : 'Decline' })),
       } };
     }
     return draft;
