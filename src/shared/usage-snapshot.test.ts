@@ -3,6 +3,7 @@ import { SNAPSHOT_OBSERVED_AT, SNAPSHOT_READ_AT, SNAPSHOT_RESET_AT, usageSummary
 import { BUILTIN_PROVIDER_IDS } from './providers/descriptors';
 import { projectProviderUsage } from './provider-usage-report';
 import { createUsageSnapshot, projectUsageSample, type UsageValue } from './usage-snapshot';
+import { classifyQuota, QUOTA_STALE_MS, type QuotaWindow } from './helper-routing';
 
 const create = (summary = usageSummaryFixture(), readAt = SNAPSHOT_READ_AT) => createUsageSnapshot(summary, { id: 'snapshot-1', readAt });
 
@@ -98,6 +99,73 @@ describe('usage snapshot contract', () => {
     expect(row.pools[0].windows[0].freshness).toEqual({ stale: true, reason: 'stale' });
     expect(row.pools[0].windows[0].used).toMatchObject({ status: 'not_reported', value: null, reason: 'invalid_reading' });
     expect(row.pools[0].windows[0].remaining.value).toBeNull();
+  });
+
+  describe('classifier incomplete evidence', () => {
+    const now = Date.parse(SNAPSHOT_READ_AT);
+    const cases: Array<{ name: string; weekly: QuotaWindow; filtered: boolean }> = [
+      { name: 'stale', weekly: { name: 'week', usedPercent: 42, asOf: now - QUOTA_STALE_MS - 1 }, filtered: true },
+      { name: 'expired', weekly: { name: 'week', usedPercent: 42, asOf: now, resetsAt: now - 1 }, filtered: true },
+      { name: 'invalid reset', weekly: { name: 'week', usedPercent: 42, asOf: now, resetsAt: NaN }, filtered: true },
+      { name: 'invalid percentage retained by classifier', weekly: { name: 'week', usedPercent: 101, asOf: now }, filtered: false },
+      { name: 'future timestamp retained by classifier', weekly: { name: 'week', usedPercent: 42, asOf: now + 1 }, filtered: false },
+    ];
+
+    it.each(cases)('preserves $name weekly evidence without guessing why it is incomplete', ({ weekly, filtered }) => {
+      const quota = classifyQuota([weekly, { name: '5h', usedPercent: 10, asOf: now }], now);
+      expect(quota.incompleteWindows).toEqual(['weekly']);
+      expect(quota.weekly === null).toBe(filtered);
+      const summary = usageSummaryFixture();
+      summary.providers[0].quota = { ...quota, source: 'cli_query' };
+      const bundle = create(summary);
+      const provider = bundle.snapshot.providers[0];
+      const window = provider.pools[0].windows.find((item) => item.id === 'weekly')!;
+      expect(provider.quota.incompleteWindows).toEqual(['weekly']);
+      expect(window).toMatchObject({ incomplete: true, observedAt: null, resetsAt: null, limitReached: null,
+        freshness: { stale: null, reason: 'incomplete' },
+        used: { status: 'not_reported', value: null, reason: 'incomplete' },
+        remaining: { status: 'not_reported', value: null, reason: 'incomplete' } });
+      expect(bundle.dispatcher.value.providers[0].quota.weekly.reason).toBe('incomplete');
+      const fiveHour = provider.pools[0].windows.find((item) => item.id === 'fiveHour')!;
+      expect(fiveHour).toMatchObject({ incomplete: false, used: { status: 'reported', value: 10 }, remaining: { status: 'reported', value: 90 } });
+    });
+
+    it('distinguishes an omitted incomplete window from one never reported', () => {
+      const summary = usageSummaryFixture();
+      summary.providers[0].quota = { ...classifyQuota([{ name: '5h', usedPercent: 10, asOf: now }], now), source: 'cli_query' };
+      const provider = create(summary).snapshot.providers[0];
+      expect(provider.quota.incompleteWindows).toEqual([]);
+      expect(provider.pools[0].windows.some((window) => window.id === 'weekly')).toBe(false);
+    });
+
+    it('keeps the exact incomplete model window identity from the classifier', () => {
+      const summary = usageSummaryFixture();
+      const quota = classifyQuota([
+        { name: 'week:Sonnet', usedPercent: 42, asOf: now - QUOTA_STALE_MS - 1 },
+        { name: '5h', usedPercent: 10, asOf: now },
+      ], now, { model: 'Sonnet' });
+      expect(quota.incompleteWindows).toEqual(['model:Sonnet']);
+      summary.providers[0].quota = { ...quota, source: 'cli_query' };
+      const provider = create(summary).snapshot.providers[0];
+      expect(provider.quota.incompleteWindows).toEqual(['model:Sonnet']);
+      expect(provider.pools[0].windows.find((window) => window.id === 'model:Sonnet')).toMatchObject({
+        incomplete: true, used: { status: 'not_reported', value: null, reason: 'incomplete' },
+      });
+    });
+
+    it('preserves a broad other category without guessing which current duration it belongs to', () => {
+      const summary = usageSummaryFixture();
+      const quota = classifyQuota([
+        { name: '90m', usedPercent: 42, asOf: now - QUOTA_STALE_MS - 1 },
+        { name: '30m', usedPercent: 8, asOf: now },
+      ], now);
+      expect(quota.incompleteWindows).toEqual(['other']);
+      summary.providers[0].quota = { ...quota, source: 'cli_query' };
+      const provider = create(summary).snapshot.providers[0];
+      expect(provider.quota.incompleteWindows).toEqual(['other']);
+      expect(provider.pools[0].windows).toHaveLength(1);
+      expect(provider.pools[0].windows[0]).toMatchObject({ id: 'other:0', incomplete: false, used: { status: 'reported', value: 8 } });
+    });
   });
 
   it('keeps every provider explicit with disabled logging and no lines', () => {

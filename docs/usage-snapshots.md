@@ -30,6 +30,12 @@ must evaluate dates against its current decision time rather than treating an
 old peek's freshness as current. A reset, stale observation, missing timestamp,
 or future timestamp stays explicit. Percentage scales are never absolute token
 or credit allowances. An unreported reached flag remains null, not false.
+Classifier `incompleteWindows` evidence survives even when the corresponding
+window was filtered out. Exact weekly, 5-hour and model identities retain a
+window with unreported measurements and reason `incomplete`; retained objects
+with that marker are also suppressed. No stale/reset/invalid cause or sibling
+observation time is inferred from the marker. Broad `other` evidence remains
+at provider level because it cannot identify a particular remaining duration.
 
 Legacy token rollups supply neither last-event time nor a collection watermark.
 Those fields remain null, and token freshness and collection coverage remain

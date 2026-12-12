@@ -1,7 +1,7 @@
 /** Staged usage contract and pure projections. No collection, routing policy or export. */
-import { QUOTA_STALE_MS, type QuotaSource, type QuotaState, type QuotaUnknownReason, type QuotaView } from './helper-routing';
+import { QUOTA_STALE_MS, type QuotaSource, type QuotaState, type QuotaUnknownReason, type QuotaView, type QuotaWindowName } from './helper-routing';
 import { PROVIDER_DESCRIPTORS, type BuiltinProviderId } from './providers/descriptors';
-import { quotaBars, type QuotaBar } from './quota-pace';
+import { FIVE_HOUR_WINDOW_MS, WEEKLY_WINDOW_MS, quotaBars, type QuotaBar } from './quota-pace';
 import type { ProviderUsageReport } from './provider-usage';
 import { projectProviderUsage } from './provider-usage-report';
 import type { UsageRollupFigure, UsageRollupTotals } from './usage-rollup.mjs';
@@ -11,12 +11,12 @@ import type { UsageBaseline, UsageCompleteness, UsageDedup, UsageFigures, UsageS
 export const USAGE_SNAPSHOT_VERSION = 1;
 export type UsageUnit = 'tokens' | 'percent' | 'credits' | 'requests' | 'records' | 'turns' | 'calls' | 'runs' | 'unknown';
 export type UsageValueSource = 'local_rollup' | 'cli_query' | 'session_event' | 'none' | UsageSource;
-export type UsageValueReason = 'not_reported' | 'invalid_reading' | 'no_usage_logged' | 'logging_disabled' | 'pool_attribution_unavailable' | 'not_in_legacy_summary';
+export type UsageValueReason = 'not_reported' | 'incomplete' | 'invalid_reading' | 'no_usage_logged' | 'logging_disabled' | 'pool_attribution_unavailable' | 'not_in_legacy_summary';
 
 export interface UsageFreshness {
   /** Evaluated at the containing snapshot's readAt. Null means unknown, not fresh. */
   stale: boolean | null;
-  reason: 'stale' | 'reset' | 'missing_timestamp' | 'future_timestamp' | 'collection_watermark_missing' | null;
+  reason: 'stale' | 'reset' | 'incomplete' | 'missing_timestamp' | 'future_timestamp' | 'collection_watermark_missing' | null;
 }
 
 interface UsageValueEvidence<U extends UsageUnit> {
@@ -51,6 +51,8 @@ export interface UsageWindowSnapshot {
   observedAt: string | null;
   resetsAt: string | null;
   freshness: UsageFreshness;
+  /** The classifier knew this window, but its measurement is unusable for an unspecified cause. */
+  incomplete: boolean;
   used: UsageValue<'percent'>;
   remaining: UsageValue<'percent'>;
   /** Legacy quota contains no absolute token/credit/request allowance. */
@@ -77,6 +79,8 @@ export interface UsageProviderSnapshot {
     source: QuotaSource;
     observedAt: string | null;
     freshness: UsageFreshness;
+    /** Includes broad categories that cannot be assigned to a particular remaining window. */
+    incompleteWindows: QuotaWindowName[];
   };
   tokens: UsageTokenFigures;
   counts: {
@@ -161,22 +165,38 @@ function tokens(usage: UsageRollupTotals | undefined, reason: UsageValueReason):
   return figures;
 }
 
+/** Restore only identities the classifier actually names; "other" identifies a category, not one window. */
+function snapshotQuotaBars(provider: UsageSummaryProvider): QuotaBar[] {
+  const bars = quotaBars(provider.quota);
+  for (const name of new Set(provider.quota?.incompleteWindows ?? [])) {
+    if (name === 'other' || bars.some((bar) => bar.key === name)) continue;
+    if (name !== 'weekly' && name !== 'fiveHour' && !name.startsWith('model:')) continue;
+    const model = name.startsWith('model:') ? name.slice('model:'.length) : null;
+    bars.push({ key: name, label: name === 'weekly' ? 'Weekly' : name === 'fiveHour' ? '5-hour' : `Weekly, ${model}`,
+      limitName: name === 'weekly' ? 'weekly limit' : name === 'fiveHour' ? '5-hour limit' : `${model} weekly limit`,
+      windowMs: name === 'fiveHour' ? FIVE_HOUR_WINDOW_MS : WEEKLY_WINDOW_MS, usedPercent: null, resetsAt: null });
+  }
+  return bars;
+}
+
 function windowSnapshot(bar: QuotaBar, provider: UsageSummaryProvider, now: number): UsageWindowSnapshot {
-  const observedAt = timestamp(provider.windowReadAt?.[bar.key] ?? provider.quota?.asOf);
-  const resetsAt = timestamp(bar.resetsAt);
-  const freshness = quotaFreshness(observedAt, resetsAt, now);
+  const incomplete = provider.quota?.incompleteWindows?.some((name) => name === bar.key) === true;
+  // A fresh sibling's top-level asOf cannot vouch for a window the classifier omitted.
+  const observedAt = timestamp(provider.windowReadAt?.[bar.key] ?? (incomplete ? null : provider.quota?.asOf));
+  const resetsAt = incomplete ? null : timestamp(bar.resetsAt);
+  const freshness: UsageFreshness = incomplete ? { stale: null, reason: 'incomplete' } : quotaFreshness(observedAt, resetsAt, now);
   const source = provider.quota?.source ?? 'none';
-  const valid = typeof bar.usedPercent === 'number' && Number.isFinite(bar.usedPercent) && bar.usedPercent >= 0 && bar.usedPercent <= 100;
+  const valid = !incomplete && typeof bar.usedPercent === 'number' && Number.isFinite(bar.usedPercent) && bar.usedPercent >= 0 && bar.usedPercent <= 100;
   const metric = (complement: boolean): UsageValue<'percent'> => {
     const evidence: UsageValueEvidence<'percent'> = { unit: 'percent', observedAt, source,
       derivation: complement ? 'complement' : 'provider', freshness,
       coverage: { state: valid ? 'complete' : 'unknown', reportedRecords: null, missingRecords: null, scope: 'provider_account' } };
     return valid ? { ...evidence, status: 'reported', value: complement ? 100 - bar.usedPercent! : bar.usedPercent!, reason: null }
-      : { ...evidence, status: 'not_reported', value: null, reason: bar.usedPercent == null ? 'not_reported' : 'invalid_reading' };
+      : { ...evidence, status: 'not_reported', value: null, reason: incomplete ? 'incomplete' : bar.usedPercent == null ? 'not_reported' : 'invalid_reading' };
   };
   return { id: bar.key, label: bar.label, durationMs: bar.windowMs, startsAt: null, observedAt, resetsAt, freshness,
-    used: metric(false), remaining: metric(true), allowance: unavailable('unknown', 'not_in_legacy_summary'),
-    limitReached: bar.limitReached === true ? true : null };
+    incomplete, used: metric(false), remaining: metric(true), allowance: unavailable('unknown', 'not_in_legacy_summary'),
+    limitReached: !incomplete && bar.limitReached === true ? true : null };
 }
 
 /** Detach caller-owned objects before freezing every nested value and compatibility view. */
@@ -237,7 +257,7 @@ export function createUsageSnapshot(summary: UsageSummary, options: { id: string
     const usage = row?.usage;
     const reason = usage ? 'not_reported' : summary.linesRecorded === false ? 'logging_disabled' : 'no_usage_logged';
     const figures = tokens(usage, reason);
-    const bars = row ? quotaBars(row.quota) : [];
+    const bars = row ? snapshotQuotaBars(row) : [];
     const groups = [...new Set(bars.flatMap((bar) => bar.group === undefined ? [] : [bar.group]))];
     const pools: UsagePoolSnapshot[] = groups.map((group): UsagePoolSnapshot => ({
       id: `group:${group}`, name: group, kind: 'reported_group',
@@ -257,7 +277,8 @@ export function createUsageSnapshot(summary: UsageSummary, options: { id: string
         state: row?.quota?.state ?? 'unknown',
         reason: row?.quota?.unknownReason ?? (row?.quota ? null : descriptor.helperRouting.quota === 'unknown' ? 'not_supported' : 'not_read'),
         source: row?.quota?.source ?? 'none', observedAt: quotaObservedAt,
-        freshness: quotaFreshness(quotaObservedAt, timestamp(row?.quota?.resetsAt), Date.parse(readAt)) },
+        freshness: quotaFreshness(quotaObservedAt, timestamp(row?.quota?.resetsAt), Date.parse(readAt)),
+        incompleteWindows: [...new Set(row?.quota?.incompleteWindows ?? [])] },
       counts: { loggedRecords: loggedValue(usage?.turns, 'records', usage, usage ? 0 : null, reason),
         userTurns: unavailable('turns', 'not_in_legacy_summary'), modelCalls: unavailable('calls', 'not_in_legacy_summary'),
         completedRuns: unavailable('runs', 'not_in_legacy_summary') },
