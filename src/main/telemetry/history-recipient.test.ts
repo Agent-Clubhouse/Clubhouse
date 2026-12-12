@@ -2,9 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TelemetrySettings } from './settings';
 import type { TelemetrySecrets } from './secret-store';
 import type { TelemetryRuntime } from './types';
+import type { SettingsCommitPrecondition } from '../services/settings-store';
 
 const state = vi.hoisted(() => ({
   settings: {} as TelemetrySettings,
+  persisted: {} as TelemetrySettings,
+  settingsQueue: Promise.resolve() as Promise<unknown>,
+  metadataGate: undefined as Promise<void> | undefined,
+  metadataWaiting: false,
+  metadataPhases: [] as string[],
   secrets: {} as TelemetrySecrets,
   delivered: [] as Array<{ owner: string; count: number }>,
   queued: [] as Array<{ owner: string; send(): void }>,
@@ -14,9 +20,11 @@ const state = vi.hoisted(() => ({
   scanGate: undefined as Promise<void> | undefined,
   readGate: undefined as Promise<void> | undefined,
   sdkGate: undefined as Promise<void> | undefined,
+  sdkStarted: 0,
   secretGate: undefined as Promise<void> | undefined,
   secretStarted: 0,
   beforeMetadata: undefined as (() => void) | undefined,
+  beforeRename: undefined as (() => void) | undefined,
 }));
 const T0 = Date.parse('2026-11-08T10:00:00.000Z');
 const FILE = '/history-sentinel/telemetry-2026-11-08T10-00-00.000.jsonl';
@@ -30,11 +38,30 @@ const lines = () => [
 vi.mock('./settings', async (original) => ({
   ...await original<typeof import('./settings')>(),
   getTelemetrySettings: () => state.settings,
-  updateTelemetrySettings: async (fn: (s: TelemetrySettings) => TelemetrySettings, precondition?: { check(): void }) => {
-    precondition?.check();
-    state.beforeMetadata?.();
-    state.settings = fn(state.settings);
-    return state.settings;
+  // Model the store's serialized updater, provisional cache, queued write and
+  // pre-rename fence, including rollback of a rejected provisional candidate.
+  updateTelemetrySettings: (fn: (s: TelemetrySettings) => TelemetrySettings, precondition?: SettingsCommitPrecondition) => {
+    const update = state.settingsQueue.catch(() => {}).then(async () => {
+      if (precondition) { await precondition.prepare(); precondition.check(); state.metadataPhases.push('updater'); }
+      state.beforeMetadata?.();
+      const previous = state.settings;
+      const candidate = structuredClone(fn(previous));
+      precondition?.check();
+      state.settings = candidate;
+      try {
+        if (precondition) { await precondition.prepare(); precondition.check(); state.metadataPhases.push('write'); }
+        if (state.metadataGate) { state.metadataWaiting = true; await state.metadataGate; }
+        state.beforeRename?.();
+        if (precondition) { await precondition.prepare(); state.metadataPhases.push('rename'); precondition.check(); }
+        state.persisted = structuredClone(candidate);
+        return structuredClone(candidate);
+      } catch (err) {
+        if (precondition && state.settings === candidate) state.settings = previous;
+        throw err;
+      }
+    });
+    state.settingsQueue = update;
+    return update;
   },
   migrateLegacySecrets: async () => true,
   recordExportOptIn: async () => {},
@@ -65,7 +92,14 @@ vi.mock('./local-record-reader', () => ({ recordFilesNewestFirst: async () => {
   return [FILE];
 } }));
 vi.mock('./local-control', () => ({ getLogDir: () => '/history-sentinel', restartLocalRecording: async () => {}, syncLocalRecording: async () => {} }));
-vi.mock('./local-salt', () => ({ localSaltSince: () => 0 }));
+vi.mock('./local-salt', () => ({
+  localSaltSince: () => 0,
+  adoptIdentity: async (save: (identity: { installId: string; hashSalt: string }, since: number) => Promise<void>) => {
+    const identity = { installId: '22222222-3333-4444-8555-666666666666', hashSalt: Buffer.alloc(32, 1).toString('base64') };
+    await save(identity, 0);
+    return identity;
+  },
+}));
 vi.mock('../services/log-settings', () => ({ getSettings: () => ({ retention: 'medium' }) }));
 vi.mock('../services/log-service', () => ({ appLog: () => {} }));
 vi.mock('./offline', () => ({ getOfflineDir: () => '/offline-sentinel', countOfflineItems: async () => 0, deleteOfflineData: async () => {}, pruneOfflineDir: async () => {}, OFFLINE_PRUNE_INTERVAL_MS: 60_000 }));
@@ -93,7 +127,7 @@ vi.mock('./lazy-chunks', () => {
     return { spanExporter: exporter(), logExporter: exporter(), metricExporter: exporter() };
   };
   return {
-    loadSdk: async () => { if (state.sdkGate) await state.sdkGate; return import('./sdk'); },
+    loadSdk: async () => { state.sdkStarted++; if (state.sdkGate) await state.sdkGate; return import('./sdk'); },
     loadOtlpDestination: async () => ({ createOtlpExporters: (config: { endpoint: string; headers?: Record<string, string> }) => exporters(`${config.endpoint}|${config.headers?.authorization ?? 'A'}`) }),
     loadAzureDestination: async () => ({ createAzureExporters: (config: { connectionString: string }) => exporters(config.connectionString) }),
   };
@@ -103,6 +137,7 @@ import * as bootstrap from './bootstrap';
 import * as backfill from './backfill';
 import * as control from './control';
 import { getRuntime } from './facade';
+import { updateTelemetrySettings } from './settings';
 
 const azureString = (key = 'a', region = 'westus2-1') => `InstrumentationKey=00000000-0000-4000-8000-${key.repeat(12)};IngestionEndpoint=https://${region}.in.applicationinsights.azure.com/`;
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>((r) => { resolve = r; }); return { promise, resolve }; };
@@ -111,16 +146,22 @@ const total = () => state.delivered.reduce((n, x) => n + x.count, 0);
 const stopped = (id: string) => backfill.getBackfillStatus(id)?.state !== 'running';
 const resumePauses = () => { state.pauses.splice(0).forEach((resume) => resume()); };
 
-async function setup(kind: 'otlp' | 'azure' = 'otlp'): Promise<void> {
+async function setup(kind: 'otlp' | 'azure' = 'otlp', options: { identity?: boolean; enableInControl?: boolean; confirmedHost?: boolean } = {}): Promise<void> {
   state.settings = {
     consentVersion: 1, sampleRate: 1, installId: '11111111-2222-4333-8444-555555555555', hashSalt: Buffer.alloc(32, 1).toString('base64'), hashSaltSince: 0,
-    destinations: [{ id: kind, kind, enabled: true, level: 'standard', preset: 'all',
-      confirmedHost: kind === 'otlp' ? 'a.example' : 'westus2-1.in.applicationinsights.azure.com',
+    destinations: [{ id: kind, kind, enabled: !options.enableInControl, level: 'standard', preset: 'all',
+      confirmedHost: options.confirmedHost === false ? undefined : kind === 'otlp' ? 'a.example' : 'westus2-1.in.applicationinsights.azure.com',
       ...(kind === 'otlp' && { otlp: { endpoint: 'https://a.example', headerNames: ['authorization'], temporality: 'cumulative' } }),
     }],
   } as TelemetrySettings;
+  if (options.identity === false) {
+    delete state.settings.installId; delete state.settings.hashSalt; delete state.settings.hashSaltSince;
+  }
+  state.persisted = structuredClone(state.settings);
   state.secrets = { otlpHeaders: { authorization: 'A' }, connectionString: azureString() };
-  expect(await bootstrap.enableTelemetry()).toBe(true);
+  if (options.enableInControl) {
+    expect((await control.setEnabled(kind, true, { consent: true, host: kind === 'otlp' ? 'a.example' : 'westus2-1.in.applicationinsights.azure.com' })).ok).toBe(true);
+  } else expect(await bootstrap.enableTelemetry()).toBe(true);
   if (kind === 'azure') expect((await bootstrap.sendTestEvent(kind)).ok).toBe(true);
   backfill.noteDestinationEnabled(kind, kind, T0 + 10_000);
 }
@@ -138,7 +179,8 @@ async function firstBatch(id: string): Promise<void> {
 beforeEach(() => {
   state.delivered = []; state.queued = []; state.pauses = []; state.hold = false; state.fail = false;
   state.scanGate = undefined; state.readGate = undefined; state.sdkGate = undefined; state.secretGate = undefined;
-  state.secretStarted = 0; state.beforeMetadata = undefined;
+  state.secretStarted = 0; state.sdkStarted = 0; state.beforeMetadata = undefined; state.beforeRename = undefined;
+  state.settingsQueue = Promise.resolve(); state.metadataGate = undefined; state.metadataWaiting = false; state.metadataPhases = [];
   backfill._resetBackfillForTests();
   backfill._setBackfillLimitsForTests({ pauseMs: 53 });
   const original = global.setTimeout;
@@ -149,14 +191,61 @@ beforeEach(() => {
 });
 afterEach(async () => {
   state.beforeMetadata = undefined;
+  state.beforeRename = undefined;
   for (const id of ['otlp', 'azure']) backfill.cancelBackfill(id);
   resumePauses();
   await bootstrap.disableTelemetry();
   await wait(() => ['otlp', 'azure'].every(stopped));
+  await state.settingsQueue.catch(() => {});
   vi.restoreAllMocks();
 });
 
 describe('telemetry history recipient binding', () => {
+  it('sends existing local history on first enable after adopting the local identity', async () => {
+    await setup('otlp', { identity: false, enableInControl: true });
+    expect(state.settings).toMatchObject({ installId: '22222222-3333-4444-8555-666666666666', hashSalt: Buffer.alloc(32, 1).toString('base64'), hashSaltSince: 0 });
+    expect(await backfill.getBackfillOffer('otlp')).not.toBeNull();
+    await firstBatch('otlp'); resumePauses(); await wait(() => total() === 300); resumePauses();
+    await wait(() => stopped('otlp'));
+    expect(state.delivered.every((d) => d.owner === 'https://a.example|A')).toBe(true);
+  });
+
+  it('acknowledges startup-owned host confirmation without changing the captured destination', async () => {
+    await setup('otlp', { identity: false, confirmedHost: false });
+    expect(state.settings.destinations[0].confirmedHost).toBe('a.example');
+    await firstBatch('otlp');
+    expect(total()).toBe(256);
+  });
+
+  it('refuses raw replay synchronously while shutdown awaits its flush', async () => {
+    await setup();
+    const runtime = getRuntime()!;
+    const gate = deferred(); let flushing = false;
+    vi.spyOn(runtime, 'forceFlush').mockImplementation(async () => { flushing = true; await gate.promise; });
+    const shutdown = bootstrap.disableTelemetry();
+    try {
+      await wait(() => flushing);
+      expect((await runtime.replay!('otlp', lines())).ok).toBe(false);
+      expect(total()).toBe(0);
+    } finally { gate.resolve(); await shutdown; }
+  });
+
+  it.each(['secret', 'settings'] as const)('refuses a runtime constructed across a %s change', async (change) => {
+    await setup(); await bootstrap.disableTelemetry();
+    const gate = deferred(); state.sdkGate = gate.promise;
+    const starting = bootstrap.enableTelemetry();
+    try {
+      await wait(() => state.sdkStarted === 2);
+      if (change === 'secret') await replace('otlp', true);
+      else await updateTelemetrySettings((s) => ({ ...s, destinations: s.destinations.map((d) => ({
+        ...d, otlp: { ...d.otlp!, temporality: 'delta' },
+      })) }));
+    } finally { gate.resolve(); await starting; }
+    backfill.noteDestinationEnabled('otlp', 'otlp', T0 + 10_000);
+    expect((await backfill.startBackfill('otlp', 'all')).ok).toBe(false);
+    expect(total()).toBe(0);
+  });
+
   it.each(['otlp', 'azure'] as const)('keeps a paused %s Send with its approved recipient', async (kind) => {
     await setup(kind);
     await firstBatch(kind);
@@ -279,6 +368,31 @@ function captureDisabled(): DisabledTicket | null {
   return api.captureDestinationDisabled('otlp', { destination: state.settings.destinations[0], runtime: getRuntime() });
 }
 describe('telemetry history disabled ticket shared prerequisite', () => {
+  it('rechecks a ticket after an earlier queued metadata write completes', async () => {
+    await setup(); const ticket = captureDisabled()!;
+    const gate = deferred(); state.metadataGate = gate.promise;
+    const earlier = updateTelemetrySettings((s) => ({ ...s, lastVersion: 'sentinel' }));
+    await wait(() => state.metadataWaiting);
+    const finishing = ticket.finish(T0 + 20_000);
+    backfill.noteDestinationEnabled('otlp', 'otlp', T0 + 30_000);
+    state.metadataGate = undefined; gate.resolve();
+    await earlier; await finishing;
+    expect(state.persisted.destinations[0].backfilledThrough).toBeUndefined();
+    expect(state.settings.destinations[0].backfilledThrough).toBeUndefined();
+  });
+
+  it('rolls back superseded ticket metadata at the pre-rename fence', async () => {
+    await setup(); const ticket = captureDisabled()!;
+    state.beforeRename = () => {
+      state.beforeRename = undefined;
+      backfill.noteDestinationEnabled('otlp', 'otlp', T0 + 30_000);
+    };
+    await ticket.finish(T0 + 20_000);
+    expect(state.metadataPhases).toEqual(['updater', 'write', 'rename']);
+    expect(state.persisted.destinations[0].backfilledThrough).toBeUndefined();
+    expect(state.settings.destinations[0].backfilledThrough).toBeUndefined();
+  });
+
   it.each(['enable', 'replace'] as const)('skips a ticket superseded by %s at the queued metadata boundary', async (change) => {
     await setup(); const ticket = captureDisabled()!;
     const before = state.settings.destinations[0].backfilledThrough;
