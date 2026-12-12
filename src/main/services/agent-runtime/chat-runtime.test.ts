@@ -3540,6 +3540,90 @@ describe('held message diagnostics (#3297)', () => {
     ]);
   });
 
+  it('settles a send still out when a clear\'s close is refused once, as that attempt, and its late acceptance reopens nothing (#5187, #5580)', async () => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    const settled = vi.fn();
+    const scheduled = await runtime.sendMessage('synthetic clear-raced input', {
+      source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled },
+    });
+    // The provider handoff of the queued item stays out until the test lets it finish.
+    let finishHandoff!: () => void;
+    const handoff = new Promise<void>((resolve) => { finishHandoff = resolve; });
+    const send = old.send.bind(old);
+    let calls = 0;
+    Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => {
+      const delivery = await send(...args);
+      if (++calls === 1) await handoff;
+      return delivery;
+    } });
+    const provisional = () => transcript.filter((e) => e.type === 'queue_state'
+      && e.data.transition.status === 'delivery_unknown' && e.data.transition.durable === false);
+    const durable = () => transcript.filter((e) => e.type === 'queue_state'
+      && e.data.transition.status === 'delivery_unknown' && e.data.transition.durable === undefined);
+    try {
+      old.emit({ type: 'turn_ended', data: {} });
+      await flush();
+      expect(textsSent(old)).toEqual(['synthetic clear-raced input']);
+      const sessionId = runtime.getSessionId();
+      vi.spyOn(old, 'close').mockRejectedValueOnce(new Error('synthetic clear close refused'));
+      await expect(runtime.clearContext()).rejects.toThrow('synthetic clear close refused');
+      await flush();
+      // The old session is back, same conversation and generation.
+      expect(runtime.isRunning()).toBe(true);
+      expect(runtime.isSwappingSession()).toBe(false);
+      expect(runtime.getSessionId()).toBe(sessionId);
+      expect(runtime.getRuntimeGeneration()).toBe(1);
+      expect(driver.sessions).toEqual([old]);
+      // Let go of before the close, the send still out settled uncertain once, as its own attempt and generation.
+      expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({ messageId: scheduled.messageId, reason: 'clearContext' })]);
+      expect(settled.mock.calls).toEqual(uncertainOnce);
+      const { attemptId } = settled.mock.calls[0][1] as { attemptId: string };
+      expect(deliveryUnknown.calls).toEqual([{ agentId: 'agent-1', sessionId, messageIds: [scheduled.messageId], attemptId }]);
+      expect(provisional().map((e) => e.data)).toEqual([
+        expect.objectContaining({ transition: { messageIds: [scheduled.messageId], status: 'delivery_unknown', durable: false } }),
+      ]);
+      expect(durable().map((e) => e.data)).toEqual([
+        expect.objectContaining({ transition: { messageIds: [scheduled.messageId], status: 'delivery_unknown' } }),
+      ]);
+      expect(warnings()).toHaveLength(1);
+      expect(transcript.indexOf(provisional()[0])).toBeLessThan(transcript.indexOf(durable()[0]));
+      expect(transcript.indexOf(durable()[0])).toBeLessThan(transcript.indexOf(warnings()[0]));
+      // The restored session takes fresh input at once.
+      const later = await runtime.sendMessage('synthetic later input', { source: 'user' });
+      expect(later.delivery).toBe('prompt');
+      expect(textsSent(old)).toEqual(['synthetic clear-raced input', 'synthetic later input']);
+      // The old handoff completes late: diagnostic only.
+      finishHandoff();
+      await flush();
+      expect(logs('Queued chat message late outcome')).toEqual([expect.objectContaining({ messageId: scheduled.messageId, outcome: 'accepted' })]);
+      expect(runtime.getPendingWorkDiagnostic()).toMatchObject({ uncertainCount: 0 });
+      expect(settled.mock.calls).toEqual(uncertainOnce);
+      expect(deliveryUnknown.calls).toHaveLength(1);
+      expect(provisional()).toHaveLength(1);
+      expect(durable()).toHaveLength(1);
+      expect(warnings()).toHaveLength(1);
+      expect(statusesOf(scheduled.messageId)).toEqual(['queued', 'dispatching', 'delivery_unknown', 'delivery_unknown']);
+      // The new input is untouched by the old attempt and sent once.
+      expect(statusesOf(later.messageId)).not.toContain('delivery_unknown');
+      expect(transcript.filter((e) => e.type === 'user_message' && e.data.messageId === later.messageId)).toHaveLength(1);
+      expect(textsSent(old)).toEqual(['synthetic clear-raced input', 'synthetic later input']);
+      // A clear that does close the session settles nothing more.
+      await runtime.clearContext();
+      await flush();
+      expect(old.closed).toBe(true);
+      expect(driver.sessions).toHaveLength(2);
+      expect(settled.mock.calls).toEqual(uncertainOnce);
+      expect(deliveryUnknown.calls).toHaveLength(1);
+      expect(provisional()).toHaveLength(1);
+      expect(durable()).toHaveLength(1);
+      expect(warnings()).toHaveLength(1);
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/synthetic (clear-raced|later) input/);
+    } finally {
+      finishHandoff();
+    }
+  });
+
   it('warns at the oldest-message threshold with only active tool ids and names, never titles or inputs', async () => {
     const { runtime, driver } = await running({ systemPrompt: 'private system prompt' });
     driver.last.emit({ type: 'tool_call', data: {
