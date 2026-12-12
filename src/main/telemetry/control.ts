@@ -30,6 +30,7 @@ import {
 } from '../../shared/telemetry/settings-types';
 import { TELEMETRY_LEVELS, type TelemetryLevel } from '../../shared/telemetry/attributes';
 import {
+  beginDestinationChange,
   describeDestinationError,
   disableTelemetry,
   enableTelemetry,
@@ -281,15 +282,20 @@ export async function saveAzureConnectionString(
     };
   }
   preconditions?.secret.check();
-  const saveSecret = (s: TelemetrySecrets) => ({ ...s, connectionString: connectionString.trim() });
-  await (preconditions ? updateSecrets(saveSecret, preconditions.secret) : updateSecrets(saveSecret));
-  if (storage === 'weak_ok') {
-    const acceptWeak = (s: TelemetrySettings) => ({ ...s, weakStorageAccepted: true });
-    await (preconditions ? updateTelemetrySettings(acceptWeak, preconditions.settings) : updateTelemetrySettings(acceptWeak));
-  }
-  if (azureActive && host) {
-    const confirmHost = (s: TelemetrySettings) => withDestination(s, 'azure', (d) => ({ ...d, confirmedHost: host }));
-    await (preconditions ? updateTelemetrySettings(confirmHost, preconditions.settings) : updateTelemetrySettings(confirmHost));
+  const finishChange = beginDestinationChange('azure');
+  try {
+    const saveSecret = (s: TelemetrySecrets) => ({ ...s, connectionString: connectionString.trim() });
+    await (preconditions ? updateSecrets(saveSecret, preconditions.secret) : updateSecrets(saveSecret));
+    if (storage === 'weak_ok') {
+      const acceptWeak = (s: TelemetrySettings) => ({ ...s, weakStorageAccepted: true });
+      await (preconditions ? updateTelemetrySettings(acceptWeak, preconditions.settings) : updateTelemetrySettings(acceptWeak));
+    }
+    if (azureActive && host) {
+      const confirmHost = (s: TelemetrySettings) => withDestination(s, 'azure', (d) => ({ ...d, confirmedHost: host }));
+      await (preconditions ? updateTelemetrySettings(confirmHost, preconditions.settings) : updateTelemetrySettings(confirmHost));
+    }
+  } finally {
+    finishChange();
   }
   // A new resource: nothing queued for the old one may be sent to it.
   if (isRunning() && azure?.enabled) await restartTelemetry({ clearOffline: true });
@@ -387,18 +393,23 @@ export async function saveOtlpConfig(
   }
 
   preconditions?.secret.check();
-  const saveHeaders = (s: TelemetrySecrets) => ({ ...s, otlpHeaders: Object.keys(values).length ? values : undefined });
-  await (preconditions ? updateSecrets(saveHeaders, preconditions.secret) : updateSecrets(saveHeaders));
-  const saveSettings = (s: TelemetrySettings) => withDestination(
-    acceptWeakStorage ? { ...s, weakStorageAccepted: true } : s,
-    'otlp',
-    (d) => ({
-      ...d,
-      otlp: { endpoint, headerNames: names, temporality: d.otlp?.temporality ?? 'cumulative' },
-      confirmedHost: ack?.host === validation.host ? validation.host : d.confirmedHost,
-    }),
-  );
-  await (preconditions ? updateTelemetrySettings(saveSettings, preconditions.settings) : updateTelemetrySettings(saveSettings));
+  const finishChange = beginDestinationChange('otlp');
+  try {
+    const saveHeaders = (s: TelemetrySecrets) => ({ ...s, otlpHeaders: Object.keys(values).length ? values : undefined });
+    await (preconditions ? updateSecrets(saveHeaders, preconditions.secret) : updateSecrets(saveHeaders));
+    const saveSettings = (s: TelemetrySettings) => withDestination(
+      acceptWeakStorage ? { ...s, weakStorageAccepted: true } : s,
+      'otlp',
+      (d) => ({
+        ...d,
+        otlp: { endpoint, headerNames: names, temporality: d.otlp?.temporality ?? 'cumulative' },
+        confirmedHost: ack?.host === validation.host ? validation.host : d.confirmedHost,
+      }),
+    );
+    await (preconditions ? updateTelemetrySettings(saveSettings, preconditions.settings) : updateTelemetrySettings(saveSettings));
+  } finally {
+    finishChange();
+  }
   if (activeOtlp && isRunning()) await restartTelemetry();
   return done();
 }
