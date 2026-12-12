@@ -386,13 +386,20 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     try {
       const env = { ...shellEnv, ...envOverride };
       const launch = resolveProcessLaunch(binary, ['--version'], env);
-      await execFileAsync(launch.binary, launch.args, {
+      const { stdout } = await execFileAsync(launch.binary, launch.args, {
         timeout: 10000,
         shell: false,
         windowsVerbatimArguments: launch.windowsVerbatimArguments,
         env,
       });
+      const version = String(stdout ?? '').trim();
+      // Written only once this check knows the version, so a check still running never hides another's
+      // answer. Before the read: a newly installed Codex gets no flags until its own list is in.
+      this.lastVersion = version || undefined;
+      await this.featuresFor(binary, version, env);
     } catch {
+      // A Codex that doesn't run now may not be the one an earlier check listed.
+      this.lastVersion = undefined;
       return {
         available: false,
         error: `Found Codex at ${binary} but it failed to execute. Reinstall with: npm install -g @openai/codex`,
@@ -419,6 +426,61 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
    */
   desktopControlOffArgs(): string[] {
     return ['--disable', 'plugins'];
+  }
+
+  /**
+   * The `codex --version` output the latest availability check read;
+   * every spawn runs one first. Undefined when that check failed.
+   */
+  private lastVersion: string | undefined;
+  /** `codex features list` per `codex --version` output. Only lists that were read: a failed read is tried again. */
+  private readonly featuresByVersion = new Map<string, ReadonlySet<string>>();
+  /** Reads under way, so checks running together share one. */
+  private readonly featureReads = new Map<string, Promise<ReadonlySet<string> | null>>();
+
+  /** The installed Codex's feature keys (#3781). Token-free and local; null on any failure. */
+  private async featuresFor(binary: string, version: string, env: Record<string, string>): Promise<ReadonlySet<string> | null> {
+    if (!version) return null;
+    const known = this.featuresByVersion.get(version);
+    if (known) return known;
+    let read = this.featureReads.get(version);
+    if (!read) {
+      read = this.readFeatures(binary, env, version).finally(() => this.featureReads.delete(version));
+      this.featureReads.set(version, read);
+    }
+    return read;
+  }
+
+  private async readFeatures(binary: string, env: Record<string, string>, version: string): Promise<ReadonlySet<string> | null> {
+    let features: ReadonlySet<string>;
+    try {
+      const launch = resolveProcessLaunch(binary, ['features', 'list'], env);
+      const { stdout } = await execFileAsync(launch.binary, launch.args, {
+        timeout: CODEX_FEATURES_LIST_TIMEOUT_MS,
+        shell: false,
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
+        env,
+      });
+      features = parseCodexFeatureList(String(stdout ?? ''));
+    } catch {
+      // telemetry-exempt: without the list no feature flag is passed, and the start goes on as before.
+      // Not kept, so the next start tries again.
+      return null;
+    }
+    this.featuresByVersion.set(version, features);
+    return features;
+  }
+
+  /**
+   * Codex's own sub-agent tools (`multi_agent`, and `multi_agent_v2` that a
+   * model's catalogue can turn on) give a helper a "message the parent" that
+   * goes nowhere in Clubhouse (#3781). Codex fails to start on a feature key it
+   * doesn't know, so each is turned off only when the installed Codex lists
+   * it; with no list, nothing is passed.
+   */
+  nativeSubagentsOffArgs(): string[] {
+    const features = this.lastVersion ? this.featuresByVersion.get(this.lastVersion) : undefined;
+    return NATIVE_SUBAGENT_FEATURES.filter((key) => features?.has(key)).flatMap((key) => ['--disable', key]);
   }
 
   async buildSpawnCommand(opts: SpawnOpts): Promise<SpawnCommandResult> {
@@ -448,6 +510,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     if (opts.contextWindow) args.push('-c', `model_context_window=${opts.contextWindow}`);
     if (opts.effort) args.push('-c', `model_reasoning_effort=${opts.effort}`);
     if (opts.noDesktopControl) args.push(...this.desktopControlOffArgs());
+    if (opts.noNativeSubagents) args.push(...this.nativeSubagentsOffArgs());
 
     // The mission/prompt is a bare positional argument for Codex (unlike
     // Claude Code's -p flag), so it must stay last even after buildMcpArgs()
@@ -884,9 +947,11 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     // takes [SESSION_ID] [PROMPT] positionals.  Note it accepts NEITHER
     // `--sandbox` nor `--ask-for-approval` (unlike plain `exec`), so the only
     // autonomy control available on this path is the bypass flag.
-    const args = opts.resume
+    // Feature flags are global, so they go before `exec` (#3781).
+    const args = [...(opts.noNativeSubagents ? this.nativeSubagentsOffArgs() : [])];
+    args.push(...opts.resume
       ? ['exec', 'resume', opts.sessionId ? opts.sessionId : '--last', prompt, '--json']
-      : ['exec', prompt, '--json'];
+      : ['exec', prompt, '--json']);
 
     assertExecutionPolicy(this.id, 'headless', opts, opts.resume);
     if (hasExecutionPolicy(opts)) {
@@ -918,4 +983,23 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       createEventNormalizer: createCodexHeadlessNormalizer,
     };
   }
+}
+
+/** Codex's own sub-agent features, turned off for helpers and the Dispatcher when listed (#3781). */
+const NATIVE_SUBAGENT_FEATURES = ['multi_agent', 'multi_agent_v2'] as const;
+/** `codex features list` is local and quick; past this, no flag is passed. */
+export const CODEX_FEATURES_LIST_TIMEOUT_MS = 5_000;
+
+/**
+ * Feature keys from `codex features list`: the first word of each row, a
+ * snake_case key. Rows for a removed feature are left out, since turning
+ * one off isn't something to rely on.
+ */
+export function parseCodexFeatureList(output: string): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const line of output.split(/\r?\n/)) {
+    const key = /^\s*([a-z][a-z0-9_]*)(?=\s|$)/.exec(line)?.[1];
+    if (key && !/\bremoved\b/i.test(line.slice(line.indexOf(key) + key.length))) keys.add(key);
+  }
+  return keys;
 }

@@ -43,6 +43,8 @@ export interface SpawnOpts extends ExecutionPolicy {
   contextWindow?: string;
   /** Start without the CLI's own desktop and browser control (desktopControlOffArgs). The Dispatcher (#3185). */
   noDesktopControl?: boolean;
+  /** Start without the CLI's own sub-agent tools (nativeSubagentsOffArgs). Helpers and the Dispatcher (#3781). */
+  noNativeSubagents?: boolean;
 }
 
 export interface HeadlessOpts extends SpawnOpts {
@@ -560,4 +562,13 @@ export interface OrchestratorProvider {
    * that ships such control and can switch it off per session has it.
    */
   desktopControlOffArgs?(): string[];
+
+  /**
+   * Optional: CLI args that start a session without the CLI's own sub-agent
+   * and collaboration tools, for an agent that reports and delegates through
+   * Clubhouse instead: helpers and the Dispatcher (#3781). Empty when the
+   * installed CLI isn't known to accept them, since an unknown flag can stop
+   * the start.
+   */
+  nativeSubagentsOffArgs?(): string[];
 }
