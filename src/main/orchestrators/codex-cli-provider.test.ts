@@ -60,7 +60,7 @@ import * as fsp from 'fs/promises';
 import * as childProcess from 'child_process';
 import { getShellEnvironment, invalidateShellEnvironmentCache, refreshShellEnvironment } from '../util/shell';
 import { appLog } from '../services/log-service';
-import { CodexCliProvider, parseCodexDebugModels } from './codex-cli-provider';
+import { CodexCliProvider, parseCodexCliVersion, parseCodexDebugModels, supportsNativeSubagentsOff } from './codex-cli-provider';
 import { getBridgeScriptPath } from '../services/clubhouse-mcp/injection';
 import { buildHookCurlCommand } from './shared';
 import { skillsFolderOf } from '../../shared/skills-folder';
@@ -370,6 +370,60 @@ describe('CodexCliProvider', () => {
       expect(args).toEqual(['--disable', 'plugins']);
       expect(trailingArgs).toEqual(['Go']);
       expect(provider.desktopControlOffArgs()).toEqual(['--disable', 'plugins']);
+    });
+  });
+
+  describe('buildSpawnCommand — no native sub-agents (#3781)', () => {
+    const SUBAGENTS_OFF = ['--disable', 'multi_agent', '--disable', 'multi_agent_v2'];
+    const original = vi.mocked(childProcess.execFile).getMockImplementation();
+    // promisify on a plain mock resolves its first value, so that value carries stdout.
+    const versionIs = (output: string | Error) => vi.mocked(childProcess.execFile).mockImplementation(((...a: unknown[]) => {
+      const cb = a.at(-1) as (...r: unknown[]) => void;
+      return output instanceof Error ? cb(output) : cb(null, { stdout: output, stderr: '' });
+    }) as never);
+    afterEach(() => { vi.mocked(childProcess.execFile).mockImplementation(original as never); });
+
+    it('turns Codex\'s own sub-agents off on a version known to accept both keys, with the mission still last', async () => {
+      versionIs('codex-cli 0.177.1\n');
+      expect((await provider.checkAvailability()).available).toBe(true);
+      const { args, trailingArgs } = await provider.buildSpawnCommand({ cwd: '/p', noNativeSubagents: true, mission: 'Go' });
+      expect(args).toEqual(SUBAGENTS_OFF);
+      expect(trailingArgs).toEqual(['Go']);
+      expect(provider.nativeSubagentsOffArgs()).toEqual(SUBAGENTS_OFF);
+    });
+
+    it('passes nothing when not asked, whatever the version', async () => {
+      versionIs('codex-cli 0.177.1');
+      await provider.checkAvailability();
+      expect((await provider.buildSpawnCommand({ cwd: '/p' })).args).toEqual([]);
+    });
+
+    it.each([
+      ['an older Codex', 'codex-cli 0.176.9'],
+      ['a version it can\'t read', 'codex-cli dev-build'],
+    ])('passes nothing for %s: an unknown feature key would stop the start', async (_label, output) => {
+      versionIs(output);
+      await provider.checkAvailability();
+      expect((await provider.buildSpawnCommand({ cwd: '/p', noNativeSubagents: true })).args).toEqual([]);
+    });
+
+    it('passes nothing before any availability check', async () => {
+      expect((await new CodexCliProvider().buildSpawnCommand({ cwd: '/p', noNativeSubagents: true })).args).toEqual([]);
+    });
+
+    it('forgets the version when a later check fails', async () => {
+      versionIs('codex-cli 0.177.1');
+      await provider.checkAvailability();
+      versionIs(new Error('exec failed'));
+      expect((await provider.checkAvailability()).available).toBe(false);
+      expect(provider.nativeSubagentsOffArgs()).toEqual([]);
+    });
+
+    it('reads the version and compares it to the floor', () => {
+      expect(parseCodexCliVersion('codex-cli 0.177.1\n')).toBe('0.177.1');
+      expect(parseCodexCliVersion('codex-cli')).toBeUndefined();
+      for (const version of ['0.177.0', '0.177.1', '0.200.0', '1.0.0']) expect(supportsNativeSubagentsOff(version)).toBe(true);
+      for (const version of ['0.176.99', '0.166.0', undefined, '']) expect(supportsNativeSubagentsOff(version)).toBe(false);
     });
   });
 

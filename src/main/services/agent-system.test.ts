@@ -1388,6 +1388,27 @@ describe('agent-system', () => {
       }
     });
 
+    it('starts helpers and the Dispatcher without the CLI\'s own sub-agents, in chat and the terminal (#3781)', async () => {
+      const subagentsOff = ['--disable', 'multi_agent', '--disable', 'multi_agent_v2'];
+      Object.assign(mockProvider, { desktopControlOffArgs: vi.fn(() => ['--disable', 'plugins']), nativeSubagentsOffArgs: vi.fn(() => subagentsOff) });
+      try {
+        await spawnAgent({ agentId: 'agent-1', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'Go' });
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).not.toHaveProperty('extraArgs');
+        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0]).not.toHaveProperty('noNativeSubagents');
+
+        await spawnAgent({ agentId: 'agent-2', projectPath: '/project', cwd: '/project', kind: 'quick', mission: 'Go', parentAgentId: 'orch-1' });
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).toMatchObject({ extraArgs: subagentsOff });
+        expect(mockProvider.buildSpawnCommand).toHaveBeenLastCalledWith(expect.objectContaining({ noNativeSubagents: true }));
+
+        await spawnAgent({ agentId: 'agent-3', projectPath: '/dispatcher-folder', cwd: '/dispatcher-folder', kind: 'quick', mission: 'Go' });
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0]).toMatchObject({ extraArgs: ['--disable', 'plugins', ...subagentsOff] });
+        expect(mockProvider.buildSpawnCommand).toHaveBeenLastCalledWith(expect.objectContaining({ noDesktopControl: true, noNativeSubagents: true }));
+      } finally {
+        delete (mockProvider as { desktopControlOffArgs?: unknown }).desktopControlOffArgs;
+        delete (mockProvider as { nativeSubagentsOffArgs?: unknown }).nativeSubagentsOffArgs;
+      }
+    });
+
     describe('every tool up front, never behind tool search (#3615)', () => {
       beforeEach(() => { dispatcherOn.value = true; });
       afterEach(() => { dispatcherOn.value = false; });
@@ -2021,6 +2042,17 @@ describe('agent-system', () => {
       expect(mockInjectClubhouseMcp).not.toHaveBeenCalled();
       expect(mockSnapshotFile).not.toHaveBeenCalledWith('agent-1', path.join('/project', '.codex', 'config.toml'));
       expect(Object.keys(flagsFromBuild()!).sort()).toEqual(['clubhouse', 'github']);
+    });
+
+    it.each([
+      ['a helper', { parentAgentId: 'orch-1' }, true],
+      ['a plain agent', {}, false],
+    ])('asks the CLI to start %s without its own sub-agents only when it is a helper (#3781)', async (_label, own, off) => {
+      withConfig(own);
+      await spawn();
+      const opts = (mockCodexProvider.buildSpawnCommand as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as Record<string, unknown>;
+      if (off) expect(opts).toMatchObject({ noNativeSubagents: true });
+      else expect(opts).not.toHaveProperty('noNativeSubagents');
     });
 
     it('tells the person through the setup notice when project MCP servers were left out (D10)', async () => {

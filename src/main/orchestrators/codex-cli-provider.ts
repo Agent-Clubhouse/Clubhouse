@@ -386,12 +386,15 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     try {
       const env = { ...shellEnv, ...envOverride };
       const launch = resolveProcessLaunch(binary, ['--version'], env);
-      await execFileAsync(launch.binary, launch.args, {
+      // Unknown until this check says otherwise: a failed check never leaves an older answer behind.
+      this.checkedVersion = undefined;
+      const { stdout } = await execFileAsync(launch.binary, launch.args, {
         timeout: 10000,
         shell: false,
         windowsVerbatimArguments: launch.windowsVerbatimArguments,
         env,
       });
+      this.checkedVersion = parseCodexCliVersion(String(stdout));
     } catch {
       return {
         available: false,
@@ -421,6 +424,20 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     return ['--disable', 'plugins'];
   }
 
+  /** The version the last availability check ran (`codex --version`); every spawn runs one first. */
+  private checkedVersion: string | undefined;
+
+  /**
+   * Codex's own sub-agent tools (`multi_agent`, and `multi_agent_v2` that a
+   * model's catalogue can turn on) give a helper a "message the parent" that
+   * goes nowhere in Clubhouse (#3781). Codex fails to start on a feature key it
+   * doesn't know, so they're only turned off on a version known to have both;
+   * otherwise nothing is passed.
+   */
+  nativeSubagentsOffArgs(): string[] {
+    return supportsNativeSubagentsOff(this.checkedVersion) ? ['--disable', 'multi_agent', '--disable', 'multi_agent_v2'] : [];
+  }
+
   async buildSpawnCommand(opts: SpawnOpts): Promise<SpawnCommandResult> {
     const binary = this.findBinary();
     const args: string[] = [];
@@ -448,6 +465,7 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     if (opts.contextWindow) args.push('-c', `model_context_window=${opts.contextWindow}`);
     if (opts.effort) args.push('-c', `model_reasoning_effort=${opts.effort}`);
     if (opts.noDesktopControl) args.push(...this.desktopControlOffArgs());
+    if (opts.noNativeSubagents) args.push(...this.nativeSubagentsOffArgs());
 
     // The mission/prompt is a bare positional argument for Codex (unlike
     // Claude Code's -p flag), so it must stay last even after buildMcpArgs()
@@ -918,4 +936,22 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       createEventNormalizer: createCodexHeadlessNormalizer,
     };
   }
+}
+
+/** `codex-cli 0.177.1` → `0.177.1`; undefined when there's no version in it. */
+export function parseCodexCliVersion(output: string): string | undefined {
+  return /\b(\d+\.\d+\.\d+)\b/.exec(output)?.[1];
+}
+
+/** First Codex known to accept `--disable multi_agent` and `--disable multi_agent_v2` (checked on 0.177.1, #3781). */
+export const CODEX_NATIVE_SUBAGENTS_OFF_MIN: readonly [number, number, number] = [0, 177, 0];
+
+export function supportsNativeSubagentsOff(version: string | undefined): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');
+  if (!match) return false;
+  const parts = match.slice(1, 4).map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (parts[i]! !== CODEX_NATIVE_SUBAGENTS_OFF_MIN[i]) return parts[i]! > CODEX_NATIVE_SUBAGENTS_OFF_MIN[i]!;
+  }
+  return true;
 }

@@ -120,6 +120,8 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   kind: 'durable' | 'quick';
   name?: string;
   parentAgentId?: string;
+  /** Set by spawnAgent for a helper or the Dispatcher: start without the CLI's own sub-agents (#3781). */
+  nativeSubagentsOff?: boolean;
   /** Main-process launch provenance, set before a process can emit events. */
   quickOwner?: QuickAgentOwner;
   chain?: string[];
@@ -1133,6 +1135,10 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
     assertDispatcherCanStart(params);
     // The Dispatcher acts through the Clubhouse MCP, never by driving the app's windows (#3185).
     const desktopControlOff = isDispatcherPath(params.projectPath) ? provider.desktopControlOffArgs?.() ?? [] : [];
+    // Helpers report with message_parent and the Dispatcher delegates through Clubhouse: the CLI's own
+    // sub-agents would reach no one in Clubhouse, or run outside its grants (#3781).
+    const nativeSubagentsOff = isDispatcherPath(params.projectPath) || !!(params.parentAgentId || durableConfig?.parentAgentId);
+    const launchExtraArgs = [...desktopControlOff, ...(nativeSubagentsOff ? provider.nativeSubagentsOffArgs?.() ?? [] : [])];
     // The Dispatcher chat's own tools skip the CLI's check; Clubhouse's grants still apply (#3578).
     // Its folder and its agent id both, as the gate checked above: no other agent in that folder gets them.
     const preapprovedClubhouseTools = preapprovedClubhouseToolsFor(params.kind, isDispatcherChatPath(params.projectPath) && isTrackedDispatcherChat(params.agentId));
@@ -1164,7 +1170,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
           strictResume: p.strictResume,
           sessionId: p.sessionId,
           interactive: p.interactive,
-          ...(desktopControlOff.length > 0 && { extraArgs: desktopControlOff }),
+          ...(launchExtraArgs.length > 0 && { extraArgs: launchExtraArgs }),
           ...(preapprovedClubhouseTools && { preapprovedClubhouseTools }),
           ...(loadAllTools && { loadAllTools }),
           beforeCreate: p.beforeCreate,
@@ -1391,7 +1397,7 @@ async function spawnAgentInner(start: AgentStart, facts: SpawnFacts, quickRun?: 
         agentRegistry.reportLaunchAccess(params.agentId, { ...lowered, access: startable });
       }
     }
-    await spawnPtyAgent(params, provider, allowedTools, commandPrefix, wrapperConfig, resolvedMcpIds, resolvedMcpConfigs, facts, quickManaged,
+    await spawnPtyAgent(nativeSubagentsOff ? { ...params, nativeSubagentsOff } : params, provider, allowedTools, commandPrefix, wrapperConfig, resolvedMcpIds, resolvedMcpConfigs, facts, quickManaged,
       quickRun ? (identity) => observeQuickRuntime(() => !!identity && ptyManager.processIdentity(params.agentId) === identity) : undefined, recoveryAttempt);
     if (durableAutoSwitched && !params.autoFailoverSwitch) noteDurableAgentAutoSwitch(params.agentId);
     if (freshAutoDecision) {
@@ -1591,6 +1597,7 @@ async function spawnPtyAgent(
       // A quick agent someone follows (a phone start, an action below Auto) runs as a session it can ask in, not one-shot.
       interactive: params.kind === 'durable' || !!params.interactive,
       ...(isDispatcherPath(params.projectPath) && { noDesktopControl: true }),
+      ...(params.nativeSubagentsOff && { noNativeSubagents: true }),
     })),
   ]));
 
