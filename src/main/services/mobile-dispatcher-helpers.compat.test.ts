@@ -27,8 +27,25 @@ import { OUTER_TOOL_INPUT_MAX_BYTES } from './annex-chat-bounds';
 import { forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
 
 type Context = Parameters<NonNullable<ReturnType<typeof resolveAnnexHttpRoute>>['handler']>[0];
+type Refusal = Extract<ReturnType<Context['reauthorize']>, { ok: false }>;
 type State = { agents: Array<typeof fixture.row> };
 type AgentStateCapability = { version: number; dispatcherHelpers?: { version: number } };
+
+const heldIdentityReads = new Set<() => void>();
+function holdIdentityRead(outcome: 'non-helper' | 'helper' | 'unavailable') {
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  heldIdentityReads.add(release);
+  vi.mocked(helpers.dispatcherHelperIdentity).mockImplementationOnce(async () => {
+    entered();
+    await held;
+    if (outcome === 'unavailable') throw new Error('fixture store unavailable');
+    return { ids: new Set(outcome === 'helper' ? [HELPER] : []), sessionIds: new Set<string>() };
+  });
+  return { started, release };
+}
 
 /**
  * Small contract oracle, not a Swift runtime test. Pinned to Go merge 5696286bf:
@@ -53,7 +70,8 @@ function phoneCards(capability: AgentStateCapability | undefined, readState: () 
 }
 
 /** Real route and body parser, with an in-memory request/response and admitted fixture principal. */
-async function callRoute(method: string, url: string, body?: unknown, authorized = true) {
+async function callRoute(method: string, url: string, body?: unknown, authorized: boolean | (() => boolean) = true,
+  refusal: Refusal = { ok: false, status: 403, error: 'peer_not_paired', message: 'Pair this device again.' }) {
   const route = resolveAnnexHttpRoute(method, url);
   expect(route).toBeDefined();
   const req = Object.assign(new EventEmitter(), { headers: {}, destroyed: false, socket: { remoteAddress: '127.0.0.1' } });
@@ -70,9 +88,9 @@ async function callRoute(method: string, url: string, body?: unknown, authorized
     req: req as unknown as http.IncomingMessage, res: res as unknown as http.ServerResponse,
     method, url, mobilePrincipal: principal.fingerprint, principal,
     requireMtls: () => false,
-    reauthorize: () => authorized
+    reauthorize: () => (typeof authorized === 'function' ? authorized() : authorized)
       ? { ok: true, fingerprint: principal.fingerprint, principal, peer: {} as AnnexPeer }
-      : { ok: false, status: 403, error: 'peer_not_paired', message: 'Pair this device again.' },
+      : refusal,
     trackOperation: operation => { operations.push(operation); },
   };
   await route!.handler(ctx, url.match(route!.pattern)!);
@@ -100,6 +118,8 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
     vi.spyOn(Date, 'now').mockReturnValue(fixture.row.pendingPermissionEvent.ts);
   });
   afterEach(() => {
+    for (const release of heldIdentityReads) release();
+    heldIdentityReads.clear();
     for (const pending of permissionQueue.listPending()) permissionQueue.resolvePermission(pending.requestId, 'deny');
     forgetReviewedBy('fixture-phone');
     helpers._resetDispatcherHelperIdentityForTest();
@@ -172,6 +192,81 @@ describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixture
   });
 
   describe('desktop response controls independent of the phone UI', () => {
+    describe('authorization after the helper identity read', () => {
+      const REVIEWED_AGENT = 'ordinary_reviewed_fixture';
+      const RESPONSE_PATH = `/api/v1/agents/${REVIEWED_AGENT}/permission-response`;
+      const refusals: Refusal[] = [
+        { ok: false, status: 401, error: 'unauthorized', message: 'Connect with the certificate this device was paired with.' },
+        { ok: false, status: 403, error: 'peer_not_paired', message: 'Pair this device again.' },
+      ];
+
+      it.each(refusals)('keeps a reviewed non-helper request pending when authorization becomes $status', async refusal => {
+        const pending = permissionQueue.createPermission(REVIEWED_AGENT, 'Write', { content: 'x'.repeat(OUTER_TOOL_INPUT_MAX_BYTES + 1) });
+        const event = queuedPermissionReview(permissionQueue.listPendingForAgent(REVIEWED_AGENT)[0]);
+        rememberReviewed('fixture-phone', _testing.mobileEpoch(), event);
+        const reviewedDigest = fullEventDigest(event);
+        const resolvePermission = vi.spyOn(permissionQueue, 'resolvePermissionDetailed');
+        const held = holdIdentityRead('non-helper');
+        let authorized = true;
+        const response = callRoute('POST', RESPONSE_PATH,
+          { requestId: pending.requestId, decision: 'allow', reviewedDigest }, () => authorized, refusal);
+        try {
+          await held.started;
+          expect(wasReviewed('fixture-phone', _testing.mobileEpoch(), event, reviewedDigest)).toBe(true);
+          authorized = false;
+          held.release();
+          expect(await response).toEqual({ status: refusal.status, body: { error: refusal.error, message: refusal.message } });
+          expect(resolvePermission).not.toHaveBeenCalled();
+          expect(permissionQueue.listPendingForAgent(REVIEWED_AGENT).map(item => item.requestId)).toEqual([pending.requestId]);
+        } finally {
+          held.release();
+          await response;
+        }
+      });
+
+      it('resolves a reviewed non-helper request when authorization remains current', async () => {
+        const pending = permissionQueue.createPermission(REVIEWED_AGENT, 'Write', { content: 'x'.repeat(OUTER_TOOL_INPUT_MAX_BYTES + 1) });
+        const event = queuedPermissionReview(permissionQueue.listPendingForAgent(REVIEWED_AGENT)[0]);
+        rememberReviewed('fixture-phone', _testing.mobileEpoch(), event);
+        const reviewedDigest = fullEventDigest(event);
+        const held = holdIdentityRead('non-helper');
+        const response = callRoute('POST', RESPONSE_PATH,
+          { requestId: pending.requestId, decision: 'allow', reviewedDigest }, () => true);
+        try {
+          await held.started;
+          expect(wasReviewed('fixture-phone', _testing.mobileEpoch(), event, reviewedDigest)).toBe(true);
+          held.release();
+          expect(await response).toEqual({ status: 200, body: { ok: true, requestId: pending.requestId, decision: 'allow' } });
+          await expect(pending.decision).resolves.toBe('allow');
+          expect(permissionQueue.listPendingForAgent(REVIEWED_AGENT)).toEqual([]);
+        } finally {
+          held.release();
+          await response;
+        }
+      });
+
+      it.each(['non-helper', 'helper', 'unavailable'] as const)(
+        'uses the authorization refusal before the %s input response', async outcome => {
+          const pending = queued({ content: 'x'.repeat(OUTER_TOOL_INPUT_MAX_BYTES + 1) });
+          const resolvePermission = vi.spyOn(permissionQueue, 'resolvePermissionDetailed');
+          const held = holdIdentityRead(outcome);
+          let authorized = true;
+          const response = callRoute('POST', fixture.responsePath,
+            { requestId: pending.requestId, decision: 'allow' }, () => authorized);
+          try {
+            await held.started;
+            authorized = false;
+            held.release();
+            expect(await response).toEqual({ status: 403, body: { error: 'peer_not_paired', message: 'Pair this device again.' } });
+            expect(resolvePermission).not.toHaveBeenCalled();
+            expect(permissionQueue.listPendingForAgent(HELPER).map(item => item.requestId)).toEqual([pending.requestId]);
+          } finally {
+            held.release();
+            await response;
+          }
+        });
+    });
+
     it.each([fixture.allow, fixture.deny])('accepts a complete request with %j and refuses a repeated answer', async body => {
       const pending = queued();
       const request = { ...body, requestId: pending.requestId };
