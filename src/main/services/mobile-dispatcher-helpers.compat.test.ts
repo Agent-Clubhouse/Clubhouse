@@ -1,0 +1,234 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// Register the server's isolated leaves first. No server is started in this suite.
+import './__fixtures__/annex-server-mocks';
+import type * as http from 'http';
+import type { AnnexPeer } from '../../shared/types';
+import { EventEmitter } from 'events';
+import fixture from '../../../test/fixtures/annex-mobile/dispatcher-helper-permissions-v1.json';
+import capabilitiesFixture from '../../../test/fixtures/annex-mobile/capabilities.json';
+
+vi.mock('./project-store', async original => ({
+  ...await original<typeof import('./project-store')>(),
+  list: vi.fn(async () => []),
+}));
+vi.mock('./agent-config', async original => ({
+  ...await original<typeof import('./agent-config')>(),
+  listDurable: vi.fn(async () => []),
+  peekDurableConfigsComplete: vi.fn(async () => ({ agents: [], complete: true })),
+  onAgentConfigChanged: vi.fn(() => () => {}),
+  agentConfigGeneration: vi.fn(() => 0),
+}));
+
+import { _testing, resolveAnnexHttpRoute } from './annex-server';
+import * as helpers from './mobile-dispatcher-helpers';
+import * as dispatcher from './mobile-dispatcher';
+import * as permissionQueue from './annex-permission-queue';
+import { OUTER_TOOL_INPUT_MAX_BYTES } from './annex-chat-bounds';
+import { forgetReviewedBy, fullEventDigest, queuedPermissionReview, rememberReviewed, wasReviewed } from './annex-full-events';
+
+type Context = Parameters<NonNullable<ReturnType<typeof resolveAnnexHttpRoute>>['handler']>[0];
+type State = { agents: Array<typeof fixture.row> };
+type AgentStateCapability = { version: number; dispatcherHelpers?: { version: number } };
+
+/**
+ * Small contract oracle, not a Swift runtime test. Pinned to Go merge 5696286bf:
+ * Annex/Annex/Transport/AnnexCommands.swift:526-544 (capability gate),
+ * Annex/Annex/Companion/Domain/CompanionDispatcherHelperPermission.swift:33-41 (row, marker),
+ * Annex/Annex/Companion/Adapters/CompanionChatProjector.swift:475-504,522-524 (card fields).
+ * These literals deliberately do not import desktop wire constants.
+ */
+function phoneCards(capability: AgentStateCapability | undefined, readState: () => State) {
+  if (!capability || capability.version < 1 || (capability.dispatcherHelpers?.version ?? 0) < 1) return [];
+  return readState().agents.filter(row => row.controllerHelper && row.agentId
+    && row.pendingPermissionEvent?.type === 'permission_request').map(row => {
+    const data = row.pendingPermissionEvent.data;
+    return {
+      agentId: row.agentId, label: row.agentLabel, requestId: data.requestId,
+      title: data.title, toolName: data.toolName, detail: `$ ${data.rawInput.command}`,
+      allowLabel: data.options.find(option => option.kind === 'allow_once')?.label ?? 'Allow',
+      denyLabel: data.options.find(option => option.kind === 'reject_once')?.label ?? 'Deny',
+      canAllow: !Object.prototype.hasOwnProperty.call(data.rawInput, 'toolInputTruncated'),
+    };
+  });
+}
+
+/** Real route and body parser, with an in-memory request/response and admitted fixture principal. */
+async function callRoute(method: string, url: string, body?: unknown, authorized = true) {
+  const route = resolveAnnexHttpRoute(method, url);
+  expect(route).toBeDefined();
+  const req = Object.assign(new EventEmitter(), { headers: {}, destroyed: false, socket: { remoteAddress: '127.0.0.1' } });
+  let status = 0;
+  let response: unknown;
+  const operations: Promise<unknown>[] = [];
+  const res = {
+    headersSent: false, destroyed: false, writableEnded: false,
+    writeHead(code: number) { status = code; res.headersSent = true; },
+    end(text: string) { response = JSON.parse(text); res.writableEnded = true; },
+  };
+  const principal: Context['principal'] = { fingerprint: 'fixture-phone', pin: 'fixture-pin', role: 'controller', via: 'direct' };
+  const ctx: Context = {
+    req: req as unknown as http.IncomingMessage, res: res as unknown as http.ServerResponse,
+    method, url, mobilePrincipal: principal.fingerprint, principal,
+    requireMtls: () => false,
+    reauthorize: () => authorized
+      ? { ok: true, fingerprint: principal.fingerprint, principal, peer: {} as AnnexPeer }
+      : { ok: false, status: 403, error: 'peer_not_paired', message: 'Pair this device again.' },
+    trackOperation: operation => { operations.push(operation); },
+  };
+  await route!.handler(ctx, url.match(route!.pattern)!);
+  if (body !== undefined) {
+    req.emit('data', Buffer.from(JSON.stringify(body)));
+    req.emit('end');
+  }
+  await Promise.all(operations);
+  expect(res.writableEnded).toBe(true);
+  return { status, body: response };
+}
+
+const HELPER = fixture.row.agentId;
+const STATE_PATH = fixture.agentState.path;
+const post = (body: unknown, path = fixture.responsePath, authorized = true) => callRoute('POST', path, body, authorized);
+const queued = (toolInput = { command: 'npm test' } as Record<string, unknown>) =>
+  permissionQueue.createPermission(HELPER, 'Bash', toolInput, 'Scout Riley: Run the tests');
+
+describe('Dispatcher helper phone compatibility (Go 5696286bf, synthetic fixtures)', () => {
+  beforeEach(() => {
+    vi.spyOn(helpers, 'runningDispatcherHelpers').mockResolvedValue([{ id: HELPER, name: 'Scout Riley' }]);
+    vi.spyOn(helpers, 'dispatcherHelperIdentity').mockResolvedValue({ ids: new Set([HELPER]), sessionIds: new Set() });
+    vi.spyOn(dispatcher, 'activeDispatcher').mockReturnValue(null);
+    vi.spyOn(dispatcher, 'dispatcherRecord').mockReturnValue({ name: 'Navi' } as NonNullable<ReturnType<typeof dispatcher.dispatcherRecord>>);
+    vi.spyOn(Date, 'now').mockReturnValue(fixture.row.pendingPermissionEvent.ts);
+  });
+  afterEach(() => {
+    for (const pending of permissionQueue.listPending()) permissionQueue.resolvePermission(pending.requestId, 'deny');
+    forgetReviewedBy('fixture-phone');
+    helpers._resetDispatcherHelperIdentityForTest();
+  });
+
+  describe('unsupported capability and older readers', () => {
+    const unsupported: Array<AgentStateCapability | undefined> = [undefined, fixture.legacyAgentState,
+      { version: 0, dispatcherHelpers: { version: 1 } }, { version: 1, dispatcherHelpers: { version: 0 } }];
+    it.each(unsupported)('keeps the helper consumer dormant for %j', capability => {
+      const read = vi.fn(() => ({ agents: [fixture.row] }));
+      expect(phoneCards(capability, read)).toEqual([]);
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it('advertises the exact v1 block consumed by the phone', () => {
+      expect(capabilitiesFixture.response.body.agentState).toEqual(fixture.agentState);
+      expect(phoneCards(fixture.agentState, () => ({ agents: [fixture.row] }))).toHaveLength(1);
+    });
+
+    it('omits idle requests and never requires an older reader to add helper agents', async () => {
+      const answer = await callRoute('GET', STATE_PATH);
+      expect(answer.status).toBe(200);
+      const state = answer.body as State;
+      expect(state.agents).toHaveLength(1);
+      expect(state.agents[0]).not.toHaveProperty('pendingPermissionEvent');
+      expect(phoneCards(fixture.agentState, () => state)).toEqual([]);
+      // Pre-helper catch-up only patches cached agents; it never builds a catalog from state.
+      // CompanionLiveService.swift:2205,2215-2227. An unknown helper is left alone.
+      const cachedAgentIDs = ['ordinary_fixture'];
+      expect(state.agents.filter(row => cachedAgentIDs.includes(row.agentId))).toEqual([]);
+    });
+
+    it.each(['buffer', 'shell-busy'])('refuses the helper %s read even for an older client', async suffix => {
+      expect(await callRoute('GET', `/api/v1/agents/${HELPER}/${suffix}`)).toEqual({
+        status: 404, body: { error: 'agent_not_found' },
+      });
+    });
+  });
+
+  describe('permission data displayed by the phone', () => {
+    it('emits the exact card fields and oldest request, with no helper session', async () => {
+      const first = queued();
+      vi.mocked(Date.now).mockReturnValue(fixture.row.pendingPermissionEvent.ts + 1);
+      queued({ command: 'npm run lint' });
+      const answer = await callRoute('GET', STATE_PATH);
+      expect(answer.status).toBe(200);
+      const state = answer.body as State;
+      const expected = structuredClone(fixture.row);
+      expected.pendingPermissionEvent.data.requestId = first.requestId;
+      expect(state.agents).toEqual([expected]);
+      expect(phoneCards(fixture.agentState, () => state)).toEqual([{
+        agentId: HELPER, label: 'Navi needs approval: Run the tests', requestId: first.requestId,
+        title: 'Run the tests', toolName: 'Bash', detail: '$ npm test',
+        allowLabel: 'Allow', denyLabel: 'Deny', canAllow: true,
+      }]);
+    });
+
+    it('puts the deny-only marker inside rawInput and keeps the bounded display fields', async () => {
+      const input = { command: 'npm test', content: 'x'.repeat(OUTER_TOOL_INPUT_MAX_BYTES + 1) };
+      const pending = queued(input);
+      const answer = await callRoute('GET', STATE_PATH);
+      expect(answer.status).toBe(200);
+      const state = answer.body as State;
+      expect(state.agents[0].pendingPermissionEvent.data.rawInput).toEqual({
+        command: 'npm test', toolInputTruncated: { originalBytes: Buffer.byteLength(JSON.stringify(input)) },
+      });
+      expect(phoneCards(fixture.agentState, () => state)[0]).toMatchObject({ requestId: pending.requestId, detail: '$ npm test', canAllow: false });
+      expect(permissionQueue.listPendingForAgent(HELPER)[0].toolInput).toEqual(input);
+    });
+  });
+
+  describe('desktop response controls independent of the phone UI', () => {
+    it.each([fixture.allow, fixture.deny])('accepts a complete request with %j and refuses a repeated answer', async body => {
+      const pending = queued();
+      const request = { ...body, requestId: pending.requestId };
+      expect(await post(request)).toEqual({ status: 200, body: { ok: true, ...request } });
+      await expect(pending.decision).resolves.toBe(body.decision);
+      expect(await post(request)).toEqual({ status: 404, body: { error: 'request_not_found' } });
+    });
+
+    it.each([{}, { reviewedDigest: 'fixture-digest', toolInputTruncated: false, decision: 'allow', controllerHelper: false }])(
+      'refuses an allow for truncated helper input regardless of client display or review fields %j', async extra => {
+        const pending = queued({ command: 'npm test', content: 'x'.repeat(OUTER_TOOL_INPUT_MAX_BYTES + 1) });
+        expect(await post({ ...extra, requestId: pending.requestId, decision: 'allow' })).toEqual({ status: 409, body: { error: 'incomplete_representation' } });
+        expect(permissionQueue.listPendingForAgent(HELPER)).toHaveLength(1);
+        expect(await post({ requestId: pending.requestId, decision: 'deny' })).toEqual({ status: 200, body: { ok: true, requestId: pending.requestId, decision: 'deny' } });
+        await expect(pending.decision).resolves.toBe('deny');
+      });
+
+    it('keeps truncated requests deny-only while helper ownership is unavailable', async () => {
+      vi.mocked(helpers.dispatcherHelperIdentity).mockRejectedValue(new Error('fixture store unavailable'));
+      const pending = queued({ content: 'x'.repeat(OUTER_TOOL_INPUT_MAX_BYTES + 1) });
+      expect(await post({ requestId: pending.requestId, decision: 'allow' })).toEqual({ status: 409, body: { error: 'incomplete_representation' } });
+      expect((await post({ requestId: pending.requestId, decision: 'deny' })).status).toBe(200);
+    });
+
+    it('keeps a truncated helper deny-only even with a matching server review record', async () => {
+      const pending = queued({ content: 'x'.repeat(OUTER_TOOL_INPUT_MAX_BYTES + 1) });
+      expect(await callRoute('GET', `/api/v1/agents/${HELPER}/permissions/${pending.requestId}`)).toEqual({
+        status: 404, body: { error: 'agent_not_found' },
+      });
+      // Synthetic prior review: ordinary queued requests can use this, helpers stay deny-only.
+      const event = queuedPermissionReview(permissionQueue.listPendingForAgent(HELPER)[0]);
+      rememberReviewed('fixture-phone', _testing.mobileEpoch(), event);
+      const reviewedDigest = fullEventDigest(event);
+      expect(wasReviewed('fixture-phone', _testing.mobileEpoch(), event, reviewedDigest)).toBe(true);
+      expect(await post({ requestId: pending.requestId, decision: 'allow', reviewedDigest })).toEqual({
+        status: 409, body: { error: 'incomplete_representation' },
+      });
+      expect((await post({ requestId: pending.requestId, decision: 'deny' })).status).toBe(200);
+    });
+
+    it('binds responses to the queued agent and rechecks the admitted principal after the body', async () => {
+      const pending = queued();
+      const body = { requestId: pending.requestId, decision: 'deny' };
+      expect(await post(body, '/api/v1/agents/ordinary_fixture/permission-response')).toEqual({ status: 403, body: { error: 'agent_mismatch' } });
+      expect((await post(body, fixture.responsePath, false)).status).toBe(403);
+      expect(permissionQueue.listPendingForAgent(HELPER)).toHaveLength(1);
+      expect((await post(body)).status).toBe(200);
+    });
+
+    it.each(['allow_once', 'allow_session', 'allow_always', 'reject_once', 'cancel_turn'])('refuses option kind %s as a response decision', async decision => {
+      const pending = queued();
+      expect(await post({ requestId: pending.requestId, decision })).toEqual({ status: 400, body: { error: 'invalid_decision' } });
+      expect(permissionQueue.listPendingForAgent(HELPER)).toHaveLength(1);
+    });
+
+    it('refuses a missing request id', async () => {
+      expect(await post({ decision: 'deny' })).toEqual({ status: 400, body: { error: 'missing_request_id' } });
+    });
+  });
+});
