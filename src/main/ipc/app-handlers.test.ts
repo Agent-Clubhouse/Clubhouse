@@ -245,6 +245,16 @@ describe('app-handlers', () => {
 
   // --- Core ---
 
+  it('the update gate lists agents with pending work counted, as the remote restart checks them (#4703)', () => {
+    const live: LiveAgentInfo[] = [{
+      agentId: 'accepted-not-started', projectPath: 'project', orchestrator: 'claude-code',
+      runtime: 'chat', isWorking: true, lastActivity: null, resumeStrategy: 'auto',
+    }];
+    vi.mocked(getLiveAgentsForUpdate).mockReturnValue(live);
+    expect(handleHandlers.get(IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE)!({})).toBe(live);
+    expect(getLiveAgentsForUpdate).toHaveBeenCalledWith({ includePendingWork: true });
+  });
+
   describe('update gate actions', () => {
     const liveAgent: LiveAgentInfo = {
       agentId: 'update-agent', projectPath: 'project', orchestrator: 'claude-code',
