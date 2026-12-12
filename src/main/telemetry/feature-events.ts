@@ -47,7 +47,7 @@ function knownCli(cli: string | null): ProviderTelemetryCode | 'other' {
 
 const EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
-/** A start's decision: closed codes and a model family, never the raw model id. */
+/** A start's decision: closed codes, model family and bounded canonical model enum; never arbitrary ids. */
 export function helperRouted(routing: HelperRouting): void {
   const { requested, resolved, source } = routing;
   const chosen = resolved.provider;

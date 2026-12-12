@@ -45,7 +45,10 @@ export function modelFamily(model: string | undefined): Parameters<typeof ATTR.m
 }
 
 export function spawnAttrs(f: SpawnFacts): TelAttr[] {
-  const attrs: TelAttr[] = [ATTR.orchestrator(orchestratorAttr(f.orchestrator)), ATTR.modelFamily(modelFamily(f.model)), ATTR.modelExact(exactModel(f.model))];
+  const model = exactModel(f.model);
+  // A requested alias establishes a family, not the actual model version.
+  const exact = ['opus', 'sonnet', 'haiku', 'best', 'fable', 'opusplan'].includes(model) ? 'other' : model;
+  const attrs: TelAttr[] = [ATTR.orchestrator(orchestratorAttr(f.orchestrator)), ATTR.modelFamily(modelFamily(f.model)), ATTR.modelExact(exact)];
   if (f.runtime) attrs.push(ATTR.agentRuntime(f.runtime));
   if (f.hooksEnabled !== undefined) attrs.push(ATTR.hooksEnabled(f.hooksEnabled));
   if (f.wrapperApplied !== undefined) attrs.push(ATTR.wrapperApplied(f.wrapperApplied));
