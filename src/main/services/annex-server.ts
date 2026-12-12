@@ -228,6 +228,7 @@ import * as themeService from './theme-service';
 import { getActiveTheme, resolveAnnexTheme, type AnnexTheme } from './active-theme-store';
 import * as eventReplay from './annex-event-replay';
 import * as permissionQueue from './annex-permission-queue';
+import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { readKey as readPluginStorageKey, writeKey as writePluginStorageKey } from './plugin-storage';
 import { groupProjectRegistry } from './group-project-registry';
@@ -8914,7 +8915,7 @@ async function handleMobileCapabilitiesRoute(ctx: AnnexRouteContext): Promise<vo
     providerControlV2: { version: 2, requestContractVersion: 2, preview: 'agent.providerPreview', change: 'agent.providerChange', selection: 'tagged_model_nullable_effort', applyStartsAgent: false, managedDelivery: 'codex_terminal_no_skills', managedPlatform: managedProviderPlatformCapability() },
     providerStartV2: { version: 2, requestContractVersion: 2, command: 'agent.start', requiredPreconditions: ['expectedProvider', 'expectedNextWake', 'expectedState'], managedDelivery: 'codex_terminal_no_skills', managedPlatform: managedProviderPlatformCapability(), creationEvidence: 'pty_created_selection' },
     // Every agent's live state in one read, for catching up after a reconnect.
-    agentState: { version: 1, path: '/api/v1/mobile/agents/state' },
+    agentState: { version: 1, path: '/api/v1/mobile/agents/state', dispatcherHelpers: { version: 1 } },
     // Machine-qualified agent addresses (#3063): a command's agentId may carry the machine.
     agentAddress: { version: 1, format: '{agentId}@{machine}', snapshotField: 'machine', wrongMachineCode: 'wrong_machine' },
     // Annex Network (#3062): the machines in this phone's network, and joining through the phone.
@@ -9138,6 +9139,17 @@ async function handleMobileAgentStateRoute(ctx: AnnexRouteContext): Promise<void
         status: isAgentRunning(d.id) ? 'running' : 'sleeping',
         hasSession: !!d.lastSessionId, lastActivityAt: lastActivityAt(d.id, d.createdAt),
         ...state(d.id),
+      });
+    }
+    // A running Dispatcher helper's approvals, under a fixed label; its chat routes stay closed (#5685).
+    for (const helperId of await mobileDispatcherHelpers.runningDispatcherHelperIds()) {
+      const { sessionId, detailedStatus, pendingPermission } = state(helperId);
+      const pendingPermissionEvent = mobileDispatcherHelpers.oldestPermissionEvent(helperId, sessionId, permissionQueue.listPendingForAgent(helperId));
+      agents.push({
+        agentId: helperId, projectId: DISPATCHER_PROJECT_ID, kind: 'durable', status: 'running',
+        controllerHelper: true, agentLabel: mobileDispatcherHelpers.DISPATCHER_HELPER_LABEL,
+        detailedStatus, pendingPermission, pendingQuestion: false, lastActivityAt: lastActivityAt(helperId),
+        ...(pendingPermissionEvent && { pendingPermissionEvent }),
       });
     }
     for (const quick of trackedQuickAgents.values()) {
