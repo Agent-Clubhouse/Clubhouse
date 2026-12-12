@@ -71,6 +71,7 @@ const localRecording = vi.hoisted(() => ({ restarts: 0 }));
 vi.mock('./local-control', async (importActual) => ({ ...await importActual<typeof import('./local-control')>(), restartLocalRecording: async () => { localRecording.restarts++; } }));
 vi.mock('./local-salt', () => ({ deleteLocalSalt: () => { localSalt.deleted++; } }));
 vi.mock('./bootstrap', () => ({
+  beginDestinationChange: () => () => {},
   isRunning: () => state.running,
   getLastStartError: () => undefined,
   getDestinationStartError: (id: string) => state.startErrors[id],
