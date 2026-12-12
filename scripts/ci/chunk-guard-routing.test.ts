@@ -97,7 +97,7 @@ describe('chunk guard wiring in Validate', () => {
     expect(job).toContain(`if: \${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}`);
     expect(job).toContain('CLUBHOUSE_MAIN_BUNDLE_FACTS: ${{ runner.temp }}/main-bundle-facts/main-bundle-facts.json');
     expect(job).toContain("PREPARE_MAIN_BUNDLE: ${{ needs.build.result != 'success' }}");
-    expect(job).toContain('if ! timeout --kill-after=5s 290s node scripts/main-bundle-facts.js --write "$CLUBHOUSE_MAIN_BUNDLE_FACTS"; then');
+    expect(job).toContain('if ! node scripts/main-bundle-facts.js --write "$CLUBHOUSE_MAIN_BUNDLE_FACTS"; then');
     expect(job).toContain('npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts scripts/check-voice-chunk.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml\n');
     expect(job.match(/node scripts\/main-bundle-facts.js --write/g)).toHaveLength(1);
     expect(job.match(/npm test -- scripts\/check-claude-sdk-chunk.test.ts/g)).toHaveLength(1);
@@ -123,13 +123,13 @@ describe('chunk guard wiring in Validate', () => {
   });
 
   it.skipIf(process.platform === 'win32').each([
-    ['unit-only', true, '', 'success', 0, ['deadline', 'build', 'guards']],
+    ['unit-only', true, '', 'success', 0, ['build', 'guards']],
     ['Build app facts', false, '{"ready":true}', 'success', 0, ['guards']],
     ['missing download', false, '', 'success', 1, ['guards']],
     ['malformed download', false, 'broken', 'success', 1, ['guards']],
-    ['failed preparation', true, '{"ready":true}', 'failure', 1, ['deadline', 'build', 'guards']],
-    ['preparation deadline', true, '', 'timeout', 1, ['deadline', 'guards']],
-    ['preparation failure with stale facts', true, '{"ready":true}', 'timeout', 1, ['deadline', 'guards']],
+    ['failed preparation', true, '{"ready":true}', 'failure', 1, ['build', 'guards']],
+    ['preparation deadline', true, '', 'timeout', 1, ['build', 'guards']],
+    ['preparation failure with stale facts', true, '{"ready":true}', 'stale', 1, ['build', 'guards']],
   ] as const)('executes the actual %s guard step with one preparation and no silent fallback', async (_route, prepare, seed, outcome, status, calls) => {
     const job = workflowJob('copilot-sdk-chunk');
     const step = job.slice(job.indexOf('      - id: chunk-guards'));
@@ -141,15 +141,12 @@ describe('chunk guard wiring in Validate', () => {
       const log = path.join(dir, 'calls');
       if (seed) writeFileSync(facts, seed);
       const shim = (name: string, body: string) => writeFileSync(path.join(dir, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
-      shim('timeout', `echo deadline >> "$CALLS"
-[ "$1" = '--kill-after=5s' ] && [ "$2" = '290s' ]
-shift 2
-if [ "$BUILD_OUTCOME" = timeout ]; then exit 124; fi
-exec "$@"`);
       shim('node', `echo build >> "$CALLS"
 [ "$*" = "scripts/main-bundle-facts.js --write $CLUBHOUSE_MAIN_BUNDLE_FACTS" ]
+if [ "$BUILD_OUTCOME" = stale ]; then exit 1; fi
 rm -f "$CLUBHOUSE_MAIN_BUNDLE_FACTS"
 if [ "$BUILD_OUTCOME" = failure ]; then exit 1; fi
+if [ "$BUILD_OUTCOME" = timeout ]; then exit 124; fi
 printf '%s' '{"ready":true}' > "$CLUBHOUSE_MAIN_BUNDLE_FACTS"`);
       shim('npm', `echo guards >> "$CALLS"
 [ "$*" = 'test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts scripts/check-voice-chunk.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml' ]

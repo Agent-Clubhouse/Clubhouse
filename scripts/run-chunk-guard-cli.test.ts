@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDir } from '../test/temp-dir';
-import { runChunkGuardCli } from './run-chunk-guard-cli';
+import { runChunkGuardCli, runChunkGuardProcess } from './run-chunk-guard-cli';
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(removeTestTempDir)); });
@@ -113,4 +113,50 @@ describe('runChunkGuardCli', () => {
 
     await expectGone(worker);
   });
+});
+
+// Real POSIX processes, not command shims. The worker acknowledges readiness
+// only after installing its TERM handler; cancellation happens after that ack.
+describe.skipIf(process.platform === 'win32')('shared preparation process group', () => {
+  it.each(['exit-first', 'abort', 'timeout', 'escalate'] as const)('joins a TERM-ignoring descendant after %s before removing scratch', async mode => {
+    const worker = `
+      process.on('SIGTERM', () => {});
+      process.send('ready');
+      setTimeout(() => process.exit(0), 25_000);
+    `;
+    const dir = standIn(
+      ...(mode === 'escalate' ? ["process.on('SIGTERM', () => {});"] : []),
+      `const worker = spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
+      "worker.once('message', () => {",
+      "  writeFileSync(path.join(tmpdir(), 'bundle.js'), 'owned output');",
+      "  writeFileSync('ready.tmp', JSON.stringify({ pids: [process.pid, worker.pid], scratch: tmpdir() }));",
+      "  renameSync('ready.tmp', 'ready.json');",
+      ...(mode === 'exit-first' ? ['  process.exit(0);'] : []),
+      '});',
+      LINGER,
+    );
+    const abort = new AbortController();
+    // Give both Node processes time to start before the real deadline. Only
+    // this case waits for it; the abort case is driven by the readiness barrier.
+    const result = runChunkGuardProcess('guard.mjs', [], { cwd: dir, signal: abort.signal, timeoutMs: 10_000 });
+    const outcome = mode === 'exit-first'
+      ? expect(result).resolves.toHaveProperty('stdout')
+      : expect(result).rejects.toThrow(mode !== 'timeout' ? 'was aborted' : 'timed out after 10000 ms');
+    let state: { pids: number[]; scratch: string } | undefined;
+    try {
+      await vi.waitFor(() => {
+        state = JSON.parse(readFileSync(path.join(dir, 'ready.json'), 'utf8'));
+        expect(state?.pids).toHaveLength(2);
+      }, { timeout: 8_000 });
+      if (mode === 'abort' || mode === 'escalate') abort.abort();
+      await outcome;
+      // No eventual-wait assertion here: the supervisor must already have
+      // joined the group before resolving/rejecting and deleting its scratch.
+      for (const pid of state!.pids) expect(() => process.kill(pid, 0)).toThrow();
+      expect(existsSync(state!.scratch)).toBe(false);
+    } finally {
+      abort.abort();
+      await result.catch(() => {});
+    }
+  }, 30_000);
 });

@@ -13,11 +13,49 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const EMIT_ENV = 'CLUBHOUSE_EMIT_MAIN_BUNDLE_FACTS';
 const READ_ENV = 'CLUBHOUSE_MAIN_BUNDLE_FACTS';
-const FORMAT = 1;
+const FORMAT = 2;
+
+/** Independently snapshot checkout inputs; artifact metadata never chooses them. */
+function expectedBundleIdentity(root = ROOT, target = 'electron-main') {
+  const files = [];
+  function visit(relative) {
+    const file = path.join(root, relative);
+    if (!fs.existsSync(file)) return;
+    if (fs.statSync(file).isDirectory()) {
+      for (const name of fs.readdirSync(file).sort()) {
+        if (name !== 'node_modules' && name !== '.git') visit(path.join(relative, name));
+      }
+    } else files.push(relative.replaceAll('\\', '/'));
+  }
+  visit('src');
+  visit('scripts');
+  visit('assets');
+  for (const name of fs.readdirSync(root).sort()) {
+    if (/^(webpack\..*|forge\.config\.ts|tsconfig.*\.json|package(-lock)?\.json|\.npmrc)$/.test(name)) visit(name);
+  }
+  const digest = (names) => {
+    const hash = createHash('sha256');
+    for (const name of names.sort()) {
+      const bytes = fs.readFileSync(path.join(root, name));
+      hash.update(name + '\0' + bytes.length + '\0').update(bytes);
+    }
+    return hash.digest('hex');
+  };
+  let revision = null;
+  try { revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000 }).trim(); } catch { /* content identity also covers source archives and fixtures */ }
+  return {
+    revision, node: process.versions.node, platform: process.platform, arch: process.arch,
+    buildSha: process.env.CLUBHOUSE_BUILD_SHA?.trim() || revision || process.env.GITHUB_SHA?.trim() || null,
+    target, entry: ['src/main/index.ts'],
+    config: digest(files.filter((name) => !name.includes('/'))), inputs: digest(files),
+  };
+}
 /** The app's main entry, which a real main bundle holds in its entry chunk. */
 const APP_ENTRY = /[\\/]src[\\/]main[\\/]index\.ts$/;
 
@@ -32,6 +70,13 @@ function collectBundleFacts(compilation) {
   }
   return {
     format: FORMAT,
+    identity: {
+      ...expectedBundleIdentity(compilation.options.context ?? ROOT),
+      // Stamp the compiler's actual target and entry, not just the files which
+      // normally configure them. Readers expect the production app profile.
+      target: compilation.options.target,
+      entry: (compilation.options.entry?.main?.import ?? []).map((file) => path.relative(compilation.options.context ?? ROOT, path.resolve(compilation.options.context ?? ROOT, file)).replaceAll('\\', '/')).sort(),
+    },
     mode: compilation.options.mode,
     // Emitted (minified) bytes, which is what ships in app.asar.
     assets: compilation.getAssets().map(({ name, source }) => ({ name, size: source.size() })),
@@ -47,10 +92,13 @@ class MainBundleFactsPlugin {
   }
 
   apply(compiler) {
+    const expected = expectedBundleIdentity(compiler.context, compiler.options.target);
     compiler.hooks.afterEmit.tap('MainBundleFacts', (compilation) => {
       if (compilation.errors.length) return;
+      const facts = collectBundleFacts(compilation);
+      if (JSON.stringify(facts.identity) !== JSON.stringify(expected)) throw new Error('Main bundle inputs changed during compilation');
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify(collectBundleFacts(compilation)));
+      fs.writeFileSync(this.file, JSON.stringify(facts));
     });
   }
 }
@@ -67,7 +115,7 @@ function createBundleFactsPlugins(env = process.env) {
  * Reads facts a build wrote. Throws on anything a guard could pass vacuously:
  * a missing or cut-off file, a development build, or a bundle without the app.
  */
-function readBundleFacts(file) {
+function readBundleFacts(file, expected = expectedBundleIdentity()) {
   const unusable = (why) => new Error(`Main bundle facts at ${file} are not usable: ${why}`);
   let facts;
   try {
@@ -76,6 +124,10 @@ function readBundleFacts(file) {
     throw unusable(err.message);
   }
   if (facts?.format !== FORMAT) throw unusable(`format ${facts?.format}, expected ${FORMAT}`);
+  const identityFields = ['revision', 'node', 'platform', 'arch', 'buildSha', 'target', 'entry', 'config', 'inputs'];
+  if (!facts.identity || identityFields.some((key) => JSON.stringify(facts.identity[key]) !== JSON.stringify(expected[key]))) {
+    throw unusable('checkout/config/input identity mismatch');
+  }
   if (facts.mode !== 'production') throw unusable(`a ${facts.mode} build, so chunk sizes would mean nothing`);
   // Validate the complete graph before any guard can pass on partial/NaN data.
   const id = (value) => typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value));
@@ -124,7 +176,7 @@ function modulesInEntry(facts, pattern) {
 }
 
 /** Load the TypeScript webpack config with a minimal transpile-only hook. */
-function loadMainConfig() {
+function loadTypeScriptModule(filename) {
   const ts = require('typescript');
   const previous = require.extensions['.ts'];
   require.extensions['.ts'] = (module, filename) => {
@@ -136,7 +188,7 @@ function loadMainConfig() {
     module._compile(outputText, filename);
   };
   try {
-    return require(path.join(ROOT, 'webpack.main.config.ts')).mainConfig;
+    return require(filename);
   } finally {
     if (previous) require.extensions['.ts'] = previous;
     else delete require.extensions['.ts'];
@@ -146,7 +198,7 @@ function loadMainConfig() {
 /** Builds `overrides` on the production main config, as the guards need it. */
 function buildFromMainConfig(overrides) {
   const config = {
-    ...loadMainConfig(),
+    ...loadTypeScriptModule(path.join(ROOT, 'webpack.main.config.ts')).mainConfig,
     context: ROOT,
     mode: 'production',
     target: 'electron-main',
@@ -184,14 +236,14 @@ async function mainBundleFacts(env = process.env) {
 }
 
 /** Prepare one shared compilation, never reusing an inherited facts path. */
-async function writeMainBundleFacts(file, build = mainBundleFacts) {
+async function writeMainBundleFacts(file, build = mainBundleFacts, expected = expectedBundleIdentity()) {
   // A failed preparation must not leave an earlier passing bundle behind.
   fs.rmSync(file, { force: true });
   const { facts } = await build({});
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
     fs.writeFileSync(file, JSON.stringify(facts));
-    readBundleFacts(file);
+    readBundleFacts(file, expected);
   } catch (err) {
     fs.rmSync(file, { force: true });
     throw err;
@@ -201,6 +253,7 @@ async function writeMainBundleFacts(file, build = mainBundleFacts) {
 module.exports = {
   EMIT_ENV,
   READ_ENV,
+  expectedBundleIdentity,
   collectBundleFacts,
   createBundleFactsPlugins,
   readBundleFacts,
@@ -214,15 +267,29 @@ module.exports = {
 
 if (require.main === module) {
   const [, , flag, file, ...extra] = process.argv;
-  if (flag !== '--write' || !file || extra.length) {
+  if (!['--write', '--write-child'].includes(flag) || !file || extra.length) {
     console.error('Usage: node scripts/main-bundle-facts.js --write <file>');
     process.exitCode = 1;
+  } else if (flag === '--write-child') {
+    writeMainBundleFacts(path.resolve(file)).catch((err) => { console.error(err); process.exitCode = 1; });
   } else {
-    writeMainBundleFacts(path.resolve(file)).then(() => {
+    // The supervisor, outside the compiler process group, owns its scratch and
+    // waits for group termination before cleanup. Reuse the guard CLI boundary.
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    process.on('SIGTERM', cancel);
+    process.on('SIGINT', cancel);
+    const { runChunkGuardProcess } = loadTypeScriptModule(path.join(ROOT, 'scripts/run-chunk-guard-cli.ts'));
+    runChunkGuardProcess(__filename, ['--write-child', path.resolve(file)], { signal: abort.signal }).then(() => {
+      readBundleFacts(path.resolve(file));
       console.log(`Prepared shared production main bundle facts: ${file}`);
     }).catch((err) => {
+      fs.rmSync(path.resolve(file), { force: true });
       console.error(err);
       process.exitCode = 1;
+    }).finally(() => {
+      process.removeListener('SIGTERM', cancel);
+      process.removeListener('SIGINT', cancel);
     });
   }
 }

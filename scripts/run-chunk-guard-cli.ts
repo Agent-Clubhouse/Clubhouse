@@ -1,5 +1,6 @@
 /**
- * Runs a webpack chunk guard's `--json` CLI in its own Node process (#4725).
+ * Supervises chunk guard CLIs and shared main preparation in their own Node
+ * process groups, with externally owned scratch (#4725, #5452).
  *
  * The daily run's V8 coverage instruments the Vitest worker, and the guards'
  * builds overran their 300 s deadline inside it. Vitest leaves child processes
@@ -17,8 +18,9 @@ import path from 'node:path';
 const ROOT = path.resolve(__dirname, '..');
 /** Under the guards' 300 s case deadline, so the build is stopped and reported first. */
 const TIMEOUT_MS = 290_000;
-/** How long output may stay open after the CLI exits, if something outlived it. */
+/** Total time to join the child, its pipes and its group after termination starts. */
 const DRAIN_MS = 5_000;
+const ESCALATE_MS = 250;
 /** spawnSync blocks the worker, so a stuck taskkill must not outlast the case deadline. */
 const TASKKILL_MS = 5_000;
 const OUTPUT_TAIL = 64 * 1024;
@@ -31,7 +33,7 @@ export interface ChunkGuardCliOptions {
   signal?: AbortSignal;
 }
 
-export async function runChunkGuardCli<Report>(script: string, options: ChunkGuardCliOptions = {}): Promise<Report> {
+export async function runChunkGuardProcess(script: string, args: string[], options: ChunkGuardCliOptions = {}): Promise<{ stdout: string; stderr: string }> {
   const { cwd = ROOT, env = process.env, timeoutMs = TIMEOUT_MS, signal } = options;
   signal?.throwIfAborted();
   // The CLIs build under os.tmpdir(). A stopped CLI can't remove its own output,
@@ -42,7 +44,7 @@ export async function runChunkGuardCli<Report>(script: string, options: ChunkGua
     delete childEnv.NODE_V8_COVERAGE;
     const posix = process.platform !== 'win32';
     // Its own process group on POSIX, so minifier workers and the smoke run stop with it.
-    const child = spawn(process.execPath, [path.resolve(cwd, script), '--json'], {
+    const child = spawn(process.execPath, [path.resolve(cwd, script), ...args], {
       cwd, env: childEnv, detached: posix, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });
     let stdout = '';
@@ -50,10 +52,10 @@ export async function runChunkGuardCli<Report>(script: string, options: ChunkGua
     child.stdout.setEncoding('utf8').on('data', (text: string) => { stdout = (stdout + text).slice(-OUTPUT_TAIL); });
     child.stderr.setEncoding('utf8').on('data', (text: string) => { stderr = (stderr + text).slice(-OUTPUT_TAIL); });
 
-    const killTree = () => {
+    const killTree = (signal: NodeJS.Signals = 'SIGKILL') => {
       if (child.pid === undefined) return;
       if (posix) {
-        try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group has already exited */ }
+        try { process.kill(-child.pid, signal); } catch { /* the group has already exited */ }
       } else if (child.exitCode === null && child.signalCode === null) {
         // taskkill can only walk the tree while its root is alive.
         const killed = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: TASKKILL_MS });
@@ -62,29 +64,68 @@ export async function runChunkGuardCli<Report>(script: string, options: ChunkGua
     };
 
     let stopped: string | undefined;
-    const stop = (reason: string) => { stopped = reason; killTree(); };
+    let escalation: NodeJS.Timeout | undefined;
+    let joinUntil: number | undefined;
+    let joinTimer: NodeJS.Timeout | undefined;
+    let rejectJoin: ((error: Error) => void) | undefined;
+    const armJoin = () => {
+      if (joinUntil !== undefined) return;
+      joinUntil = Date.now() + DRAIN_MS;
+      joinTimer = setTimeout(() => {
+        killTree();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        rejectJoin?.(new Error(`${script} child did not close within ${DRAIN_MS} ms of termination`));
+      }, DRAIN_MS);
+    };
+    const stop = (reason: string) => {
+      stopped ??= reason;
+      killTree('SIGTERM');
+      armJoin();
+      // This timer belongs to the supervisor, not the direct child. A child
+      // exiting on TERM cannot cancel the KILL of a TERM-ignoring descendant.
+      escalation ??= setTimeout(() => killTree(), ESCALATE_MS);
+    };
     const onAbort = () => stop('was aborted');
     const deadline = setTimeout(() => stop(`timed out after ${timeoutMs} ms`), timeoutMs);
-    let drain: NodeJS.Timeout | undefined;
     signal?.addEventListener('abort', onAbort, { once: true });
-    process.once('exit', killTree);
+    const onExit = () => killTree();
+    process.once('exit', onExit);
+    if (signal?.aborted) onAbort();
 
     let code: number | null;
     let killedBy: NodeJS.Signals | null;
     try {
       [code, killedBy] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve, reject) => {
+        rejectJoin = reject;
         child.once('error', reject);
         child.once('exit', () => {
           killTree();
-          drain = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, DRAIN_MS);
+          armJoin();
         });
         child.once('close', (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
       });
     } finally {
       clearTimeout(deadline);
-      clearTimeout(drain);
+      clearTimeout(joinTimer);
+      clearTimeout(escalation);
       signal?.removeEventListener('abort', onAbort);
-      process.removeListener('exit', killTree);
+      process.removeListener('exit', onExit);
+      killTree();
+      // close joins the direct child and its output streams. POSIX groups can
+      // outlive that child even with all pipes closed, so join the group too.
+      if (posix && child.pid !== undefined) {
+        const until = joinUntil ?? Date.now() + DRAIN_MS;
+        while (true) {
+          try { process.kill(-child.pid, 0); } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ESRCH') break;
+            throw err;
+          }
+          killTree();
+          if (Date.now() >= until) throw new Error(`${script} process group did not exit within ${DRAIN_MS} ms`);
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      }
     }
 
     const output = `\n--- stderr ---\n${stderr}\n--- stdout ---\n${stdout}`;
@@ -92,13 +133,18 @@ export async function runChunkGuardCli<Report>(script: string, options: ChunkGua
       const outcome = stopped ?? (killedBy ? `was killed by ${killedBy}` : `exited with code ${code}`);
       throw new Error(`${script} ${outcome}${output}`);
     }
-    try {
-      // The report is the last thing printed, and only its opening brace starts a line.
-      return JSON.parse(stdout.slice(stdout.lastIndexOf('\n{') + 1)) as Report;
-    } catch {
-      throw new Error(`${script} printed no JSON report${output}`);
-    }
+    return { stdout, stderr };
   } finally {
     rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+/** Preserve the individual guard CLI's report contract on the shared supervisor. */
+export async function runChunkGuardCli<Report>(script: string, options: ChunkGuardCliOptions = {}): Promise<Report> {
+  const { stdout, stderr } = await runChunkGuardProcess(script, ['--json'], options);
+  try {
+    return JSON.parse(stdout.slice(stdout.lastIndexOf('\n{') + 1)) as Report;
+  } catch {
+    throw new Error(`${script} printed no JSON report\n--- stderr ---\n${stderr}\n--- stdout ---\n${stdout}`);
   }
 }

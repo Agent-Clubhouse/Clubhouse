@@ -1034,9 +1034,9 @@ jobs:
         run: |
           preparation_status=0
           if [ "$PREPARE_MAIN_BUNDLE" = 'true' ]; then
-            # Bound the compiler and its workers; still run every named test on
-            # failure so each guard reports the missing/unusable shared facts.
-            if ! timeout --kill-after=5s 290s node scripts/main-bundle-facts.js --write "$CLUBHOUSE_MAIN_BUNDLE_FACTS"; then
+            # The script reuses the guard process-group/scratch supervisor.
+            # Still run every named test if preparation fails.
+            if ! node scripts/main-bundle-facts.js --write "$CLUBHOUSE_MAIN_BUNDLE_FACTS"; then
               preparation_status=1
               echo "::error::Shared production main build failed; chunk guards will report the unusable facts."
             fi
