@@ -72,16 +72,18 @@ export class HandoffCommandStore implements HandoffCommandStorage {
     }
     return this.committed;
   }
-  private change(update: (file: CommandFile) => void, beforeChange?: () => void): Promise<void> {
+  /** Publish any retry-clock change under the same lock, only once the notice is durable. */
+  private change(update: (file: CommandFile) => void | (() => void), beforeChange?: () => void): Promise<void> {
     const precondition = handoffControlPrecondition();
     const work = async () => {
       assertHandoffControlAuthority();
       beforeChange?.();
       const next = structuredClone(this.snapshot());
-      update(next);
+      const afterSave = update(next);
       const checked = parseFile(next);
       await this.disk.save(checked, precondition);
       this.committed = checked;
+      if (afterSave) afterSave();
     };
     const result = this.lock.then(work, work);
     this.lock = result;
@@ -109,6 +111,10 @@ export class HandoffCommandStore implements HandoffCommandStorage {
       file.notices = file.notices.filter((notice) => retained.has(notice.key.split(':')[0]));
       file.acknowledgements = Object.fromEntries(Object.entries(file.acknowledgements ?? {}).filter(([id]) => retained.has(id)));
       file.undelivered = file.undelivered?.filter((id) => retained.has(id));
+      return () => {
+        const pending = new Set(file.notices.filter((notice) => notice.state === 'claimed').map((notice) => `${notice.key}:${notice.version}`));
+        for (const key of this.claimedAt.keys()) if (!pending.has(key)) this.claimedAt.delete(key);
+      };
     });
   }
   async claimNotice(key: string, version: number): Promise<boolean> {
@@ -118,10 +124,13 @@ export class HandoffCommandStore implements HandoffCommandStorage {
       const now = Date.now(), since = now - (this.claimedAt.get(`${key}:${version}`) ?? -Infinity);
       if (notice && (notice.version > version
         || notice.version === version && (notice.state === 'delivered' || since >= 0 && since < NOTICE_CLAIM_MS))) return;
-      this.claimedAt.set(`${key}:${version}`, now);
       file.notices = file.notices.filter((item) => item.key !== key);
       file.notices.push({ key, version, state: 'claimed' });
-      claimed = true;
+      return () => {
+        if (notice) this.claimedAt.delete(`${key}:${notice.version}`);
+        this.claimedAt.set(`${key}:${version}`, Date.now());
+        claimed = true;
+      };
     });
     return claimed;
   }
@@ -129,7 +138,7 @@ export class HandoffCommandStore implements HandoffCommandStorage {
     return this.change((file) => {
       const notice = file.notices.find((item) => item.key === key && item.version === version);
       if (notice) notice.state = 'delivered';
-      this.claimedAt.delete(`${key}:${version}`);
+      return () => { this.claimedAt.delete(`${key}:${version}`); };
     });
   }
   hasNotice(key: string, version: number): boolean {
