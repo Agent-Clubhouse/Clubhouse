@@ -49,7 +49,7 @@ import { _resetBackfillForTests, _setBackfillLimitsForTests, cancelBackfill, dis
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.parse('2026-11-08T12:00:00.000Z');
 const base = (ms: number) => new Date(ms).toISOString().replace(/:/g, '-').replace(/Z$/, '');
-const event = (ms: number, name = 'clubhouse.audit.setting') => JSON.stringify({ t: 'event', ts: new Date(ms).toISOString(), name, severity: 'info', attrs: {} });
+const event = (ms: number, name = 'clubhouse.audit.setting') => JSON.stringify({ t: 'event', exportPolicy: 'exportable', ts: new Date(ms).toISOString(), name, severity: 'info', attrs: {} });
 const session = (ms: number) => JSON.stringify({ t: 'session', v: 4, ts: new Date(ms).toISOString(), scope: 'clubhouse', temporality: 'delta' });
 
 function writeRun(startMs: number, lines: string[], chunk?: number): void {
