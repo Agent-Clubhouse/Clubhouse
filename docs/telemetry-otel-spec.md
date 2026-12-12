@@ -789,7 +789,7 @@ The Windows path patterns are tested on the Windows CI runner with real `C:\User
 | `host.arch` | `arm64` / `amd64` |
 | `process.runtime.version` | Node version |
 | `clubhouse.electron.version` | Electron version |
-| `clubhouse.telemetry.schema` | integer, starts at `1`; bump on breaking attribute changes |
+| `clubhouse.telemetry.schema` | integer, currently `2`; bump on breaking attribute changes |
 | `clubhouse.annex.role` | `none` / `satellite` / `controller` / `both` |
 
 `clubhouse.telemetry.level` (`errors` / `standard` / `detailed`) is not on the shared resource: with several destinations it differs per destination, so each destination stamps its own level onto every span and log record it receives (§6.11).
@@ -1789,3 +1789,13 @@ These recur across hot spots. No single span catches them, so each gets a rule i
 ## Annex tracing v1 amendment
 
 The authenticated host tracing changes in [annex-distributed-tracing.md](annex-distributed-tracing.md) supersede the Detailed-only REST span and export-only propagation descriptions above. REST and bounded WS command spans now record at Standard. Ephemeral UUID v4 peer-instance/connection/attempt span attributes are permitted; hardware, account and stable host identities remain excluded.
+
+### Model and context attributes (schema 2)
+
+Chat token metrics carry `clubhouse.orchestrator` (provider CLI), `clubhouse.model.family`, `clubhouse.model.exact` and `clubhouse.turn.effort`. Spawn and routing records retain the family and add exact model. Exact models use the static catalog vocabulary in `src/shared/telemetry/model-values.ts`; dashed Claude versions normalize to dotted versions and `[1m]` is removed. Unknown/custom ids become `other`; aliases stay aliases until the provider reports a resolved model. Effort uses a closed enum.
+
+Chat turn spans and Dispatcher turn events also carry `clubhouse.turn.context_tokens` and `clubhouse.turn.context_limit` when reported: nonnegative safe integers, never metric dimensions. Context used is reset each turn and comes only from provider context usage, not an inferred sum of input and cached tokens. Limits come from context usage or session effective limits. Model changes invalidate context evidence. Missing usage stays absent. Schema 2 identifies the expanded token metric dimensions. No content, names or paths are collected.
+
+Reviewed provider catalog inputs are pinned in `src/shared/telemetry/model-catalog.fixture.ts` with completeness tests. Gemini/Antigravity ids use explicit static entries. Claude `best`, `fable` and `opusplan` remain deliberate alias buckets, rather than guessing a resolved model or mixing a multi-model policy into a version. Live and custom catalog ids never update this vocabulary.
+
+Spawn records use `clubhouse.model.exact=other` for family/alias-only inputs (including `opus`), because a spawn request does not establish the actual version. Resolved canonical version ids retain their exact enum. Routing/session records may retain the documented alias buckets without guessing a version.

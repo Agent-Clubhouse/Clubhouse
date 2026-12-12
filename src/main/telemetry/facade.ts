@@ -28,6 +28,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { scoped } from './trace-context';
 import { wireTraceparent } from './trace-context';
 import { getDiagSink } from './diag-sink';
+import { eventExportPolicy, isExportableEventPolicy } from './event-policy';
 import {
   NOOP_SPAN,
   errorTypeOf,
@@ -224,8 +225,9 @@ export const tel = {
   },
 
   event(name: EventName, attrs?: TelAttr[], opts?: EventOptions): void {
+    const policy = eventExportPolicy(opts?.localOnly);
     toLocal((l) => l.event(name, attrs, opts));
-    if (opts?.localOnly) return;
+    if (!isExportableEventPolicy(policy)) return;
     // The local record's detail never reaches the SDK (#2920).
     const { detail: _detail, detailIds: _detailIds, ...sdkOpts } = opts ?? {};
     const exportOpts = opts && Object.keys(sdkOpts).length > 0 ? sdkOpts : undefined;

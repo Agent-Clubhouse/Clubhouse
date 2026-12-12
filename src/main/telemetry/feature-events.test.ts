@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EXACT_MODELS } from '../../shared/telemetry/model-values';
 import { abortPending } from './facade';
 import { setProducingRuntime } from './__test-utils__/producing-runtime';
 import { helperAutoCooldown, helperAutoRefused, helperPresetsChanged, helperQuotaRead, helperRouted, isSettingsKey, popoutOpened, recordToolsList, settingsChanged, SETTINGS_KEYS_EXCLUDED, themeChanged } from './feature-events';
@@ -99,7 +100,7 @@ describe('marketplace classifiers', () => {
 describe('helper routing events (#2671)', () => {
   afterEach(() => { events.length = 0; abortPending(); setProducingRuntime(null); });
 
-  it('a decision has closed codes and a model family, never a raw model id', () => {
+  it('a decision buckets unknown models and effort without leaking raw ids', () => {
     setProducingRuntime(runtime());
     helperRouted({
       mode: 'preset', balanced: false, decidedAt: 'now', policyVersion: 1, fallback: 'builtin_preset', context: { status: 'none' },
@@ -121,6 +122,8 @@ describe('helper routing events (#2671)', () => {
       'clubhouse.helper_routing.fallback': 'builtin_preset',
       'clubhouse.helper_routing.policy_version': 1,
     });
+    expect(event.attrs['clubhouse.model.exact']).toBe('other');
+    expect(JSON.stringify(event.attrs)).not.toContain('claude-secret-internal-9');
     expect(JSON.stringify(event.attrs)).not.toContain('secret');
   });
 
@@ -159,7 +162,11 @@ describe('Auto events (#2671)', () => {
       'clubhouse.helper_routing.quota_age': 'over_15m',
       'clubhouse.helper_quota.state': 'unknown',
     });
-    expect(JSON.stringify(events[0].attrs)).not.toContain('gpt-6.1-sol');
+    expect(events[0].attrs['clubhouse.model.exact']).toBe('gpt-6.1-sol');
+    expect(EXACT_MODELS).toContain(events[0].attrs['clubhouse.model.exact']);
+    const { ['clubhouse.model.exact']: canonical, ...otherAttrs } = events[0].attrs;
+    expect(canonical).toBe('gpt-6.1-sol');
+    expect(JSON.stringify(otherAttrs)).not.toContain('gpt-6.1-sol');
   });
 
   it('refusals, cooldowns and quota reads are codes', () => {
