@@ -60,7 +60,7 @@ import * as fsp from 'fs/promises';
 import * as childProcess from 'child_process';
 import { getShellEnvironment, invalidateShellEnvironmentCache, refreshShellEnvironment } from '../util/shell';
 import { appLog } from '../services/log-service';
-import { CodexCliProvider, parseCodexCliVersion, parseCodexDebugModels, supportsNativeSubagentsOff } from './codex-cli-provider';
+import { CODEX_FEATURES_LIST_TIMEOUT_MS, CodexCliProvider, parseCodexDebugModels, parseCodexFeatureList } from './codex-cli-provider';
 import { getBridgeScriptPath } from '../services/clubhouse-mcp/injection';
 import { buildHookCurlCommand } from './shared';
 import { skillsFolderOf } from '../../shared/skills-folder';
@@ -375,35 +375,60 @@ describe('CodexCliProvider', () => {
 
   describe('buildSpawnCommand — no native sub-agents (#3781)', () => {
     const SUBAGENTS_OFF = ['--disable', 'multi_agent', '--disable', 'multi_agent_v2'];
+    const LIST = [
+      'apps                       stable       true',
+      'code_mode_host             stable       true',
+      'collaboration_modes        removed      false',
+      'multi_agent                deprecated   true',
+      'multi_agent_v2             stable       false',
+    ].join('\n');
     const original = vi.mocked(childProcess.execFile).getMockImplementation();
+    const cli = { version: 'codex-cli 0.177.1' as string, features: LIST as string | Error };
     // promisify on a plain mock resolves its first value, so that value carries stdout.
-    const versionIs = (output: string | Error) => vi.mocked(childProcess.execFile).mockImplementation(((...a: unknown[]) => {
-      const cb = a.at(-1) as (...r: unknown[]) => void;
-      return output instanceof Error ? cb(output) : cb(null, { stdout: output, stderr: '' });
-    }) as never);
+    beforeEach(() => {
+      cli.version = 'codex-cli 0.177.1';
+      cli.features = LIST;
+      vi.mocked(childProcess.execFile).mockClear();
+      vi.mocked(childProcess.execFile).mockImplementation(((...a: unknown[]) => {
+        const cb = a.at(-1) as (...r: unknown[]) => void;
+        const args = a[1] as string[];
+        if (args[0] === '--version') return cb(null, { stdout: `${cli.version}\n`, stderr: '' });
+        if (args[0] === 'features' && args[1] === 'list') {
+          return cli.features instanceof Error ? cb(cli.features) : cb(null, { stdout: cli.features, stderr: '' });
+        }
+        return cb(new Error('not found'));
+      }) as never);
+    });
     afterEach(() => { vi.mocked(childProcess.execFile).mockImplementation(original as never); });
+    const featureReads = () => vi.mocked(childProcess.execFile).mock.calls.filter((c) => (c[1] as string[])?.[0] === 'features');
 
-    it('turns Codex\'s own sub-agents off on a version known to accept both keys, with the mission still last', async () => {
-      versionIs('codex-cli 0.177.1\n');
+    it('turns off each sub-agent feature the installed Codex lists, with the mission still last', async () => {
       expect((await provider.checkAvailability()).available).toBe(true);
       const { args, trailingArgs } = await provider.buildSpawnCommand({ cwd: '/p', noNativeSubagents: true, mission: 'Go' });
       expect(args).toEqual(SUBAGENTS_OFF);
       expect(trailingArgs).toEqual(['Go']);
-      expect(provider.nativeSubagentsOffArgs()).toEqual(SUBAGENTS_OFF);
+      // Local and bounded: a short timeout, never a shell.
+      expect(featureReads()[0]![2]).toMatchObject({ timeout: CODEX_FEATURES_LIST_TIMEOUT_MS, shell: false });
     });
 
-    it('passes nothing when not asked, whatever the version', async () => {
-      versionIs('codex-cli 0.177.1');
+    it('passes only the key a Codex still lists', async () => {
+      cli.features = LIST.split('\n').filter((row) => !row.startsWith('multi_agent ')).join('\n');
+      await provider.checkAvailability();
+      expect(provider.nativeSubagentsOffArgs()).toEqual(['--disable', 'multi_agent_v2']);
+    });
+
+    it('passes nothing when not asked', async () => {
       await provider.checkAvailability();
       expect((await provider.buildSpawnCommand({ cwd: '/p' })).args).toEqual([]);
     });
 
     it.each([
-      ['an older Codex', 'codex-cli 0.176.9'],
-      ['a version it can\'t read', 'codex-cli dev-build'],
-    ])('passes nothing for %s: an unknown feature key would stop the start', async (_label, output) => {
-      versionIs(output);
-      await provider.checkAvailability();
+      ['the list fails', new Error('Error: unknown command')],
+      ['the list times out', Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' })],
+      ['the list has neither key', 'apps   stable   true'],
+    ])('passes nothing when %s, and the start goes on', async (_label, features) => {
+      cli.features = features;
+      expect((await provider.checkAvailability()).available).toBe(true);
       expect((await provider.buildSpawnCommand({ cwd: '/p', noNativeSubagents: true })).args).toEqual([]);
     });
 
@@ -411,19 +436,27 @@ describe('CodexCliProvider', () => {
       expect((await new CodexCliProvider().buildSpawnCommand({ cwd: '/p', noNativeSubagents: true })).args).toEqual([]);
     });
 
-    it('forgets the version when a later check fails', async () => {
-      versionIs('codex-cli 0.177.1');
+    it('reads the list once per version, and again when the version changes', async () => {
       await provider.checkAvailability();
-      versionIs(new Error('exec failed'));
+      await provider.checkAvailability();
+      expect(featureReads()).toHaveLength(1);
+      cli.version = 'codex-cli 0.178.0';
+      cli.features = 'multi_agent_v2   stable   false';
+      await provider.checkAvailability();
+      expect(featureReads()).toHaveLength(2);
+      expect(provider.nativeSubagentsOffArgs()).toEqual(['--disable', 'multi_agent_v2']);
+    });
+
+    it('forgets the features when a later check fails', async () => {
+      await provider.checkAvailability();
+      vi.mocked(childProcess.execFile).mockImplementation(((...a: unknown[]) => (a.at(-1) as (e: Error) => void)(new Error('exec failed'))) as never);
       expect((await provider.checkAvailability()).available).toBe(false);
       expect(provider.nativeSubagentsOffArgs()).toEqual([]);
     });
 
-    it('reads the version and compares it to the floor', () => {
-      expect(parseCodexCliVersion('codex-cli 0.177.1\n')).toBe('0.177.1');
-      expect(parseCodexCliVersion('codex-cli')).toBeUndefined();
-      for (const version of ['0.177.0', '0.177.1', '0.200.0', '1.0.0']) expect(supportsNativeSubagentsOff(version)).toBe(true);
-      for (const version of ['0.176.99', '0.166.0', undefined, '']) expect(supportsNativeSubagentsOff(version)).toBe(false);
+    it('reads feature keys from the list, leaving out removed ones and headers', () => {
+      expect([...parseCodexFeatureList(`FEATURE   STAGE   ENABLED\n${LIST}\n\n`)].sort())
+        .toEqual(['apps', 'code_mode_host', 'multi_agent', 'multi_agent_v2']);
     });
   });
 

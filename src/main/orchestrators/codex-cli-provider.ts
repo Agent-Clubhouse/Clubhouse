@@ -387,14 +387,14 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       const env = { ...shellEnv, ...envOverride };
       const launch = resolveProcessLaunch(binary, ['--version'], env);
       // Unknown until this check says otherwise: a failed check never leaves an older answer behind.
-      this.checkedVersion = undefined;
+      this.checkedFeatures = null;
       const { stdout } = await execFileAsync(launch.binary, launch.args, {
         timeout: 10000,
         shell: false,
         windowsVerbatimArguments: launch.windowsVerbatimArguments,
         env,
       });
-      this.checkedVersion = parseCodexCliVersion(String(stdout));
+      this.checkedFeatures = await this.featuresFor(binary, String(stdout ?? '').trim(), env);
     } catch {
       return {
         available: false,
@@ -424,18 +424,46 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
     return ['--disable', 'plugins'];
   }
 
-  /** The version the last availability check ran (`codex --version`); every spawn runs one first. */
-  private checkedVersion: string | undefined;
+  /**
+   * The feature keys of the Codex the last availability check ran; every
+   * spawn runs one first. Null when they couldn't be read.
+   */
+  private checkedFeatures: ReadonlySet<string> | null = null;
+  /** `codex features list`, read once per `codex --version` output. Null when it couldn't be read. */
+  private readonly featuresByVersion = new Map<string, ReadonlySet<string> | null>();
+
+  /** The installed Codex's feature keys (#3781). Token-free and local; null on any failure. */
+  private async featuresFor(binary: string, version: string, env: Record<string, string>): Promise<ReadonlySet<string> | null> {
+    if (!version) return null;
+    if (this.featuresByVersion.has(version)) return this.featuresByVersion.get(version)!;
+    let features: ReadonlySet<string> | null = null;
+    try {
+      const launch = resolveProcessLaunch(binary, ['features', 'list'], env);
+      const { stdout } = await execFileAsync(launch.binary, launch.args, {
+        timeout: CODEX_FEATURES_LIST_TIMEOUT_MS,
+        shell: false,
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
+        env,
+      });
+      features = parseCodexFeatureList(String(stdout ?? ''));
+    } catch {
+      // telemetry-exempt: without the list no feature flag is passed, and the start goes on as before.
+      features = null;
+    }
+    this.featuresByVersion.set(version, features);
+    return features;
+  }
 
   /**
    * Codex's own sub-agent tools (`multi_agent`, and `multi_agent_v2` that a
    * model's catalogue can turn on) give a helper a "message the parent" that
    * goes nowhere in Clubhouse (#3781). Codex fails to start on a feature key it
-   * doesn't know, so they're only turned off on a version known to have both;
-   * otherwise nothing is passed.
+   * doesn't know, so each is turned off only when the installed Codex lists
+   * it; with no list, nothing is passed.
    */
   nativeSubagentsOffArgs(): string[] {
-    return supportsNativeSubagentsOff(this.checkedVersion) ? ['--disable', 'multi_agent', '--disable', 'multi_agent_v2'] : [];
+    const features = this.checkedFeatures;
+    return NATIVE_SUBAGENT_FEATURES.filter((key) => features?.has(key)).flatMap((key) => ['--disable', key]);
   }
 
   async buildSpawnCommand(opts: SpawnOpts): Promise<SpawnCommandResult> {
@@ -938,20 +966,21 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
   }
 }
 
-/** `codex-cli 0.177.1` → `0.177.1`; undefined when there's no version in it. */
-export function parseCodexCliVersion(output: string): string | undefined {
-  return /\b(\d+\.\d+\.\d+)\b/.exec(output)?.[1];
-}
+/** Codex's own sub-agent features, turned off for helpers and the Dispatcher when listed (#3781). */
+const NATIVE_SUBAGENT_FEATURES = ['multi_agent', 'multi_agent_v2'] as const;
+/** `codex features list` is local and quick; past this, no flag is passed. */
+export const CODEX_FEATURES_LIST_TIMEOUT_MS = 5_000;
 
-/** First Codex known to accept `--disable multi_agent` and `--disable multi_agent_v2` (checked on 0.177.1, #3781). */
-export const CODEX_NATIVE_SUBAGENTS_OFF_MIN: readonly [number, number, number] = [0, 177, 0];
-
-export function supportsNativeSubagentsOff(version: string | undefined): boolean {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');
-  if (!match) return false;
-  const parts = match.slice(1, 4).map(Number);
-  for (let i = 0; i < 3; i++) {
-    if (parts[i]! !== CODEX_NATIVE_SUBAGENTS_OFF_MIN[i]) return parts[i]! > CODEX_NATIVE_SUBAGENTS_OFF_MIN[i]!;
+/**
+ * Feature keys from `codex features list`: the first word of each row, a
+ * snake_case key. Rows for a removed feature are left out, since turning
+ * one off isn't something to rely on.
+ */
+export function parseCodexFeatureList(output: string): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const line of output.split(/\r?\n/)) {
+    const key = /^\s*([a-z][a-z0-9_]*)(?=\s|$)/.exec(line)?.[1];
+    if (key && !/\bremoved\b/i.test(line.slice(line.indexOf(key) + key.length))) keys.add(key);
   }
-  return true;
+  return keys;
 }
