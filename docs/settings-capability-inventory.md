@@ -246,6 +246,17 @@ it and stays unclassified.
 `log-settings.ts` and `local-control.ts` are pinned. This review adds no new
 capability.
 
+The specialized `app.telemetry-export.dispatcher` entry separately classifies
+`get_telemetry_export` and `update_telemetry_export`. They reuse the existing
+telemetry controls, validator and encrypted secret store. Reads expose hosts,
+levels, on/off, closed health states and set/not-set credential status only.
+Writes require the existing app settings ability and exact-call human approval
+in Needs you, including when the ability is Allow; the preview names recipients
+and consent/storage warnings. No new remote, helper-content or history-export
+authority is added. Both privacy display integrations must be installed before
+the write tool admits a call. Source pins cover the service, schema and display
+projection. Independent review and live desktop/provider acceptance are deferred.
+
 ### About (`app.about`)
 
 This review lists every component in `AboutSettingsView.tsx`. The panels the

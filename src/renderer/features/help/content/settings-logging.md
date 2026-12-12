@@ -92,6 +92,12 @@ The retention tier sets how long files are kept and how much space they can use 
 
 Retention runs at startup (even with **Record locally** off), when recording starts, every hour while recording, and each time a file reaches 2 MB and continues in a new one. The oldest files are deleted first, and a file that is being written is never deleted. It also deletes the `session-*.jsonl` logs that earlier versions wrote to the same folder.
 
+## Dispatcher telemetry export settings
+
+Ask the Dispatcher to read or change Application Insights or OTLP export with `get_telemetry_export` and `update_telemetry_export`. Reads show the destination host, detail level, on/off, health, and whether credentials are set. Credentials are write-only: no connection string, instrumentation key or header value is shown back, including masked fragments. Keep credentials out of chat and memory.
+
+Every change and connection test waits for your own tap in **Needs you**, even when **Change app settings** is set to Allow. Review the real recipient hosts and any telemetry consent or weak-storage warning before approving. HTTPS is required except for a loopback collector on this computer. Tests send a test event only to an enabled destination. These tools never send recorded history. Turn off **See app settings** or **Change app settings** in Dispatcher abilities to stop the corresponding access.
+
 ## Sending recorded history to a new destination
 
 When you turn on a telemetry destination under **Telemetry export** in **Settings > Logging**, Clubhouse can offer to send it the history this computer already recorded. It's never sent unless you choose **Send**.

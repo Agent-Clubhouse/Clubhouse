@@ -121,6 +121,10 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   "global:get_group_project_management": [
     "$.additionalProperties: unsupported keyword",
   ],
+  "global:get_telemetry_export": [
+    "$.additionalProperties: unsupported keyword",
+    "$.properties: empty object",
+  ],
   "global:get_voice_settings": [
     "$.properties: empty object",
   ],
@@ -306,6 +310,10 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   ],
   "global:update_group_project": [
     "$.additionalProperties: unsupported keyword",
+  ],
+  "global:update_telemetry_export": [
+    "$.additionalProperties: unsupported keyword",
+    "$.headers.items.additionalProperties: unsupported keyword",
   ],
   "global:update_voice_settings": [
     "$.additionalProperties: unsupported keyword",

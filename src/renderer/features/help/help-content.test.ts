@@ -4,6 +4,13 @@ import { useChromeFlagStore } from '../../chrome/chromeFlag';
 import { PREPARE_HANDOFF_SKILL_MD } from '../../../shared/prepare-handoff-skill';
 
 describe('help-content', () => {
+  it('explains write-only Dispatcher telemetry export and human approval in both layouts', () => {
+    for (const sections of [HELP_SECTIONS, CHROME_HELP_SECTIONS]) {
+      const article = sections.flatMap(section => section.topics).find(topic => topic.id === 'settings-logging')!.content;
+      expect(article).toContain('get_telemetry_export'); expect(article).toContain('update_telemetry_export');
+      expect(article).toContain('write-only'); expect(article).toContain('Needs you'); expect(article).toContain('never send recorded history');
+    }
+  });
   it('has 6 sections', () => {
     expect(HELP_SECTIONS).toHaveLength(6);
   });

@@ -1,0 +1,118 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TelemetryStatus } from '../../shared/telemetry/settings-types';
+import type { TelemetrySettings } from '../telemetry/settings';
+
+const h = vi.hoisted(() => ({ settings: {} as TelemetrySettings, secrets: {} as { connectionString?: string; otlpHeaders?: Record<string, string> },
+  status: {} as TelemetryStatus, saveAzure: vi.fn(), saveOtlp: vi.fn(), filter: vi.fn(), enabled: vi.fn(), test: vi.fn(), get: vi.fn(), appLog: vi.fn(), rendererLog: vi.fn(), span: vi.fn() }));
+vi.mock('../telemetry/settings', async original => ({ ...await original<typeof import('../telemetry/settings')>(), getTelemetrySettings: () => h.settings }));
+vi.mock('../telemetry/secret-store', () => ({ readSecrets: async () => h.secrets, getSecretPath: () => '', getSecureStorageState: async () => 'available' }));
+vi.mock('../telemetry/control', () => ({ getStatus: h.get, saveAzureConnectionString: h.saveAzure, saveOtlpConfig: h.saveOtlp,
+  setFilter: h.filter, setEnabled: h.enabled, sendTest: h.test }));
+vi.mock('./log-service', () => ({ appLog: h.appLog, rendererLog: h.rendererLog }));
+vi.mock('../telemetry/facade', () => ({ tel: { exception: h.span, event: h.span, startSpan: h.span } }));
+
+import { applyTelemetryExport, exportHost, prepareTelemetryExport, projectExportStatus, readTelemetryExport, TelemetryExportError, validateExportChange } from './telemetry-export-settings';
+import { TELEMETRY_SETTINGS } from '../../shared/settings-definitions';
+import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
+
+const SENTINEL = 'synthetic-private-telemetry-sentinel';
+const CS = `InstrumentationKey=12345678-1234-1234-1234-123456789abc;IngestionEndpoint=https://westus.applicationinsights.azure.com/;Extra=${SENTINEL}`;
+beforeEach(() => {
+  vi.clearAllMocks();
+  h.settings = structuredClone(TELEMETRY_SETTINGS.defaults);
+  h.settings.consentVersion = TELEMETRY_CONSENT_VERSION;
+  h.secrets = { connectionString: CS, otlpHeaders: { authorization: SENTINEL } };
+  h.settings.destinations.find(d => d.kind === 'otlp')!.otlp = { endpoint: 'https://collector.example/private', headerNames: ['authorization'], temporality: 'cumulative' };
+  h.status = {
+    running: true, exportPaused: false, consentAccepted: true, secureStorage: 'available', weakStorageAccepted: false,
+    azure: { configured: true, ikeyLast4: SENTINEL }, otlp: { configured: true, endpoint: `https://collector.example/${SENTINEL}`, headers: [{ name: SENTINEL, last4: SENTINEL }], temporality: 'cumulative' },
+    destinations: ['azure', 'otlp'].map(kind => ({ id: kind, kind, enabled: false, configured: true, level: 'standard', preset: 'all', host: kind === 'azure' ? 'westus.applicationinsights.azure.com' : 'collector.example', health: { state: 'failing', message: SENTINEL, lastSuccessAt: 42 }, label: SENTINEL, active: false })),
+  } as TelemetryStatus;
+  h.get.mockImplementation(async () => h.status);
+  for (const fn of [h.saveAzure, h.saveOtlp, h.filter, h.enabled]) fn.mockResolvedValue({ ok: true, status: h.status, message: SENTINEL });
+  h.test.mockResolvedValue({ ok: false, httpStatus: 401, latencyMs: 12, message: SENTINEL });
+});
+const noEcho = (value: unknown) => {
+  expect(JSON.stringify(value)).not.toContain(SENTINEL);
+  for (const fn of [h.appLog, h.rendererLog, h.span]) expect(JSON.stringify(fn.mock.calls)).not.toContain(SENTINEL);
+};
+
+describe('write-only telemetry settings', () => {
+  it('projects only hosts, closed health states and set/not-set credentials', async () => {
+    const status = await readTelemetryExport();
+    expect(status.destinations[0]).toMatchObject({ kind: 'azure', connection_string: 'set', endpoint_host: 'westus.applicationinsights.azure.com', health: { state: 'failing', last_success_at: 42 } });
+    expect(status.destinations[1]).toMatchObject({ kind: 'otlp', headers: 'set', endpoint_host: 'collector.example' });
+    noEcho(status);
+    for (const value of ['https://collector.example/path', 'collector.example/private', `user:${SENTINEL}@collector.example`, `collector.example?${SENTINEL}`]) expect(exportHost(value)).toBeNull();
+    h.status.destinations[1].host = `collector.example/${SENTINEL}`;
+    noEcho(projectExportStatus(h.status));
+  });
+  it.each(['http://remote.example', 'http://127.0.0.2', 'ftp://localhost', `https://user:${SENTINEL}@collector.example`])('reuses existing endpoint validation: %s', async endpoint => {
+    await expect(prepareTelemetryExport(validateExportChange({ destination: 'otlp', endpoint }))).rejects.toThrow(TelemetryExportError);
+    expect(h.saveOtlp).not.toHaveBeenCalled();
+  });
+  it.each(['https://collector.example', 'http://localhost:4318', 'http://127.0.0.1:4318', 'http://[::1]:4318'])('accepts existing HTTPS/loopback contract: %s', async endpoint => {
+    const plan = await prepareTelemetryExport(validateExportChange({ destination: 'otlp', endpoint }));
+    expect(plan.preview.endpoint_host).toBe(new URL(endpoint).host);
+    expect(plan.otlp?.headers).toEqual([{ name: 'authorization' }]);
+    noEcho(plan.preview);
+  });
+  it.each([
+    { destination: 'azure', endpoint: SENTINEL }, { destination: 'otlp', connection_string: SENTINEL },
+    { destination: 'azure', connection_string: `InstrumentationKey=${SENTINEL}` }, { destination: 'azure', enabled: SENTINEL },
+    { destination: 'otlp', headers: [{ name: 'authorization', value: SENTINEL, extra: SENTINEL }] },
+    { destination: 'azure', detail_level: SENTINEL }, { destination: 'azure', [SENTINEL]: true }, { destination: 'otlp' },
+  ])('rejects invalid fields without reflecting them', args => {
+    try { validateExportChange(args); throw new Error('expected refusal'); } catch (error) { expect(error).toBeInstanceOf(TelemetryExportError); noEcho(String(error)); }
+  });
+  it.each([[{ name: `bad ${SENTINEL}`, value: SENTINEL }], [{ name: 'host', value: SENTINEL }], [{ name: 'a', value: SENTINEL }, { name: 'A', value: SENTINEL }], [{ name: 'missing' }]].map(headers => [headers]))('rejects malformed, reserved, duplicate or missing headers without echo', async headers => {
+    const error = await prepareTelemetryExport(validateExportChange({ destination: 'otlp', headers })).catch(e => e);
+    expect(error).toBeInstanceOf(TelemetryExportError); noEcho(String(error));
+  });
+  it('retains endpoint for headers-only changes and clears an explicitly empty header set', async () => {
+    const plan = await prepareTelemetryExport(validateExportChange({ destination: 'otlp', headers: [] }));
+    expect(plan.otlp).toEqual({ endpoint: 'https://collector.example/private', headers: [] });
+  });
+  it('names every recipient, initial consent and weak-storage warning before side effects', async () => {
+    h.status.consentAccepted = false; h.status.secureStorage = 'weak';
+    h.status.destinations[1].enabled = true;
+    h.status.destinations.push({ kind: 'framebriar', host: 'feedback.example', configured: true, enabled: false } as TelemetryStatus['destinations'][number]);
+    const plan = await prepareTelemetryExport(validateExportChange({ destination: 'azure', connection_string: CS, enabled: true }));
+    expect(plan.preview).toMatchObject({ consent: true, weak_storage: true, recipient_hosts: ['collector.example', 'feedback.example', 'westus.applicationinsights.azure.com'] });
+    noEcho(plan.preview);
+    expect(h.saveAzure).not.toHaveBeenCalled(); expect(h.enabled).not.toHaveBeenCalled(); expect(h.test).not.toHaveBeenCalled();
+  });
+  it('refuses unavailable secret storage without saving', async () => {
+    h.status.secureStorage = 'unavailable';
+    await expect(prepareTelemetryExport(validateExportChange({ destination: 'azure', connection_string: CS }))).rejects.toThrow(TelemetryExportError);
+    expect(h.saveAzure).not.toHaveBeenCalled();
+  });
+  it('delegates only approved operations and keeps the existing filter preset', async () => {
+    const plan = await prepareTelemetryExport(validateExportChange({ destination: 'otlp', headers: [{ name: 'authorization', value: SENTINEL }], detail_level: 'errors', enabled: false, test_connection: true }));
+    const check = vi.fn();
+    const result = await applyTelemetryExport(plan, check);
+    expect(h.saveOtlp).toHaveBeenCalledWith(plan.otlp, expect.objectContaining({ host: 'collector.example' }), expect.any(Object));
+    expect(h.filter).toHaveBeenCalledWith('otlp', 'errors', 'all', expect.any(Object));
+    expect(h.enabled).toHaveBeenCalledWith('otlp', false, expect.any(Object), expect.any(Object));
+    expect(h.test).toHaveBeenCalledWith('otlp', expect.any(Function));
+    expect(check).toHaveBeenCalled(); expect(result).toMatchObject({ test: { ok: false, outcome: 'not_accepted', http_status: 401 } }); noEcho(result);
+  });
+  it('rejects stale state and authorization at the effect boundary', async () => {
+    const plan = await prepareTelemetryExport(validateExportChange({ destination: 'azure', enabled: false }));
+    h.secrets.connectionString += ';changed=true';
+    expect(await applyTelemetryExport(plan, () => {})).toMatchObject({ ok: false, outcome: 'not_applied' });
+    expect(h.enabled).not.toHaveBeenCalled();
+    const fresh = await prepareTelemetryExport(plan.change);
+    const result = await applyTelemetryExport(fresh, () => { throw new Error(SENTINEL); });
+    expect(result).toMatchObject({ ok: false }); noEcho(result); expect(h.enabled).not.toHaveBeenCalled();
+  });
+  it('reports partial completion and strips secret-bearing errors, results, logs and telemetry attributes', async () => {
+    const plan = await prepareTelemetryExport(validateExportChange({ destination: 'azure', connection_string: CS, enabled: false }));
+    h.enabled.mockRejectedValue(new Error(SENTINEL));
+    const result = await applyTelemetryExport(plan, () => {});
+    expect(result).toMatchObject({ ok: false, outcome: 'partially_applied', completed: ['connection_string'] }); noEcho(result);
+    h.get.mockRejectedValue(new Error(SENTINEL));
+    await expect(readTelemetryExport()).rejects.toThrow(TelemetryExportError);
+    noEcho(await readTelemetryExport().catch(String));
+  });
+});
