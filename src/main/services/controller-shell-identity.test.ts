@@ -115,6 +115,38 @@ describe('controller shell ids against the agent inventory', () => {
     await agentConfig.flushAgentConfig(projectA);
   });
 
+  describe('a registered project whose folder is missing (ENOENT on the folder itself)', () => {
+    const missing = () => path.join(root, 'unmounted', 'project');
+
+    it('has no agents: it no longer blocks an unrelated shell', async () => {
+      registered(projectA, missing());
+      await expect(shellIdMayNameAgent('s1')).resolves.toBe(false);
+      // Its siblings are still read: an agent of a present project is refused.
+      await expect(shellIdMayNameAgent('durable_a')).resolves.toBe(true);
+    });
+
+    it('still refuses its live or last-known ids, from memory', async () => {
+      registered(projectA, missing());
+      vi.mocked(knownAgent).mockImplementation(((id: string) => (id === 'durable_unmounted' ? { projectPath: missing() } : undefined)) as never);
+      vi.mocked(agentRegistry.get).mockImplementation(((id: string) => (id === 'durable_live_unmounted' ? { runtime: 'pty' } : undefined)) as never);
+      await expect(shellIdMayNameAgent('durable_unmounted')).resolves.toBe(true);
+      await expect(shellIdMayNameAgent('durable_live_unmounted')).resolves.toBe(true);
+    });
+
+    it('once remounted, its agents are refused again (a shell started meanwhile gets no delivery: pty-manager.test)', async () => {
+      registered(projectA, missing());
+      await expect(shellIdMayNameAgent('durable_remounted')).resolves.toBe(false);
+      await writeAgents(missing(), [agent('durable_remounted')]);
+      await expect(shellIdMayNameAgent('durable_remounted')).resolves.toBe(true);
+    });
+
+    it('a folder that is there but whose agents file can\'t be read still refuses', async () => {
+      await writeAgents(missing(), '{ not json');
+      registered(projectA, missing());
+      await expect(shellIdMayNameAgent('s1')).resolves.toBe(true);
+    });
+  });
+
   describe('fails closed when the inventory can\'t be read completely', () => {
     it('an unreadable project list', async () => {
       vi.mocked(projectStore.peekProjectsChecked).mockResolvedValue({ readable: false, projects: [] });
@@ -128,9 +160,21 @@ describe('controller shell ids against the agent inventory', () => {
       await expect(shellIdMayNameAgent('s1')).resolves.toBe(true);
     });
 
-    it('a registered project whose folder is gone (a cold or unmounted project)', async () => {
-      registered(projectA, path.join(root, 'unmounted'));
-      await expect(shellIdMayNameAgent('s1')).resolves.toBe(true);
+    it('a registered project whose folder can\'t be checked (not ENOENT on the folder itself)', async () => {
+      // A path through a file: ENOTDIR (ENOENT on Windows, which has no such code).
+      await fsp.writeFile(path.join(root, 'a-file'), '');
+      registered(projectA, path.join(root, 'a-file', 'project'));
+      await expect(shellIdMayNameAgent('s1')).resolves.toBe(process.platform !== 'win32');
+    });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a registered project whose folder is denied (EACCES)', async () => {
+      const locked = path.join(root, 'locked');
+      await writeAgents(path.join(locked, 'project'), [agent('durable_locked')]);
+      registered(projectA, path.join(locked, 'project'));
+      await fsp.chmod(locked, 0o000);
+      try {
+        await expect(shellIdMayNameAgent('s1')).resolves.toBe(true);
+      } finally { await fsp.chmod(locked, 0o700); }
     });
 
     it('a project whose agents file doesn\'t parse, or that falls back to its backup', async () => {
@@ -161,7 +205,8 @@ describe('controller shell ids against the agent inventory', () => {
     });
 
     it('a retained last-known agent still refuses while its project can\'t be read', async () => {
-      registered(projectA, path.join(root, 'unmounted'));
+      registered(projectA, path.join(root, 'a-file', 'project'));
+      await fsp.writeFile(path.join(root, 'a-file'), '');
       vi.mocked(knownAgent).mockImplementation(((id: string) => (id === 'durable_gone' ? { projectPath: path.join(root, 'unmounted') } : undefined)) as never);
       expect(shellIdNamesKnownAgent('durable_gone')).toBe(true);
       await expect(shellIdMayNameAgent('durable_gone')).resolves.toBe(true);

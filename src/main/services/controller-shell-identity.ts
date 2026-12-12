@@ -31,7 +31,8 @@ export function shellIdNamesKnownAgent(id: string): boolean {
  * True unless every place an agent's id can come from was read completely and
  * none has it: all registered projects, the Dispatcher's two stores and its
  * helpers. An unreadable project list, project or store, or a project list that
- * changed while it was read, answers true.
+ * changed while it was read, answers true. A project or store folder that is
+ * missing (ENOENT on the folder itself) has no agents.
  */
 export async function shellIdMayNameAgent(id: string): Promise<boolean> {
   if (shellIdNamesKnownAgent(id)) return true;
@@ -42,7 +43,10 @@ export async function shellIdMayNameAgent(id: string): Promise<boolean> {
     if (!readable) return true;
     for (const project of projects) {
       const { agents, complete } = await agentConfig.peekDurableConfigsComplete(project.path);
-      if (!complete || agents.some((agent) => agent.id === id)) return true;
+      if (agents.some((agent) => agent.id === id)) return true;
+      // A project folder that isn't there (unmounted, deleted) has no agents that can start; its live and
+      // last-known ids are still caught from memory above. Any other failure, or a file that can't be read, refuses.
+      if (!complete && !await folderMissing(project.path)) return true;
     }
     for (const store of [getDispatcherPath(), getDispatcherChatPath()]) {
       const { agents, complete } = await agentConfig.peekDurableConfigsComplete(store);

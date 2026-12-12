@@ -705,6 +705,17 @@ describe('pty-manager', () => {
       expect(isShellSession('durable_sleeping')).toBe(false);
     });
 
+    it('a shell started while its id\'s project was unmounted gets no delivery once the project is back and the agent is known', async () => {
+      const { getAgentRuntime } = await import('./agent-runtime');
+      await spawnShell('durable_remounted', '/project');
+      // Remounted: the agent is known again and something tries to reach it.
+      agentRegistry.register('durable_remounted', { projectPath: '/remounted', orchestrator: 'claude-code', runtime: 'pty' } as never);
+      try {
+        expect(getAgentRuntime('durable_remounted')).toBeUndefined();
+        expect(mockProcess.write).not.toHaveBeenCalled();
+      } finally { agentRegistry.untrack('durable_remounted'); }
+    });
+
     it('an agent terminal stays the agent\'s runtime, including one started over a shell under its id', async () => {
       const { getAgentRuntime } = await import('./agent-runtime');
       const { isShellSession } = await import('./pty-shell-sessions');
