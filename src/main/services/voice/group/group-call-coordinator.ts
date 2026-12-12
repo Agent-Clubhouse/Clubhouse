@@ -1678,6 +1678,13 @@ export class GroupCallCoordinator {
           this.armWatchdog(leg.id);
         }
         break;
+      case 'voice_started':
+        // #5720: the voice's audio started, ahead of its first words. The floor is taken now, by heard()'s own
+        // rules (who is next, the floor free, room in the exchange), so the snapshot names who is heard before
+        // the audio plays. Anything else waits for the words: the transcript path then cuts or stops it, and
+        // its heard() is a no-op for a holder whose floor was taken here.
+        if (this.floor.audible !== null || !this.floor.heard(leg.id)) return;
+        break;
       default:
         // Delegations, usage, mode and errors are the leg's own bridge's business.
         return;

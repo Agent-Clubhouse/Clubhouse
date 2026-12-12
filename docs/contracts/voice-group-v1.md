@@ -340,9 +340,13 @@ j. **What the phone sends and plays** (the phone side's answers, 2026-12-11).
      - Today it does this for answers and announcements: the floor is
        taken before the text reaches the provider, and the snapshot goes
        out in the same step.
-     - For a leg's direct reply to the person, it is taken on the reply's
-       first transcript words, which can trail the audio, so the phone may
-       miss the start of that reply. This is a known gap (#5720).
+     - For a leg's direct reply to the person on an Azure Voice Live leg
+       of the primary, it is taken when the reply's audio starts, at or
+       before its first words. On a GPT-Live leg or a paired computer's leg, no
+       audio-start event reaches the primary, so it is still taken on the
+       reply's first transcript words. Those can trail the audio, so the
+       phone may miss the start of that reply. That part of the gap stays
+       open (#5720).
      - It is cleared on `drained`, a cut, Interrupt, the person's words,
        mute, or the leg pausing or leaving (and at call end), with the
        drain watchdog as the backstop.

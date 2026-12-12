@@ -29,6 +29,13 @@ export type VoiceEvent =
    * which goes on.
    */
   | { type: 'speech_started'; utterance?: string }
+  /**
+   * The voice's audio for a response started: once per response, before or
+   * with its first words, and never for a response that only calls a tool.
+   * Optional: a backend that can't tell sends none, and the voice's first
+   * transcript words stand for it (#5720).
+   */
+  | { type: 'voice_started' }
   /** The voice hands the person's request to Clubhouse. Answer it with answer(id, …). */
   | { type: 'delegation'; id: string }
   /** The backend paused the session after a quiet spell, or resumed it. Billing follows. */

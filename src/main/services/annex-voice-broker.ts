@@ -1141,7 +1141,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         .catch(logFailure('Voice call log not started'));
       call.offs.push(live.onEvent((event) => {
         if (call.state !== 'live') return;
-        // Any word, mode change, usage report or delegation from the backend is media activity.
+        // Any word, voice start, mode change, usage report or delegation from the backend is media activity.
         call.lastMedia = now();
         call.quiet.heard(event);
         if (event.type === 'transcript') {
