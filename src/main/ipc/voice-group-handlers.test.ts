@@ -284,6 +284,73 @@ describe('group voice IPC: data ports for a backend that needs one (Azure Voice 
     await call(IPC.VOICE_GROUP.CANCEL_PREPARED, event);
     expect(hasActiveVoiceDataPort(portId)).toBe(false);
   });
+
+  it('#5376: a port prepared for a rejoin and never claimed closes when the call ends', async () => {
+    const { event, consentId } = await prepared();
+    const first = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: { ...fakeOffer('x'), dataPortId: first } });
+    (backend.last as FakeVoiceSession).end({ reason: 'connection_lost' });
+    await vi.waitFor(() => expect(coordinator.snapshot()!.participants[0].status).toBe('paused'));
+    // The window gets ready to rejoin, then the call ends before it does.
+    const rejoinPort = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    expect(hasActiveVoiceDataPort(rejoinPort)).toBe(true);
+    await call(IPC.VOICE_GROUP.END_ALL, event);
+    // At once, not after the unclaimed timeout.
+    expect(hasActiveVoiceDataPort(rejoinPort)).toBe(false);
+  });
+
+  it('#5376: a port prepared before a call starts isn\'t a rejoin port: the start claims it', async () => {
+    const { event, consentId } = await prepared();
+    const portId = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+    expect(await call(IPC.VOICE_GROUP.START, event, consentId, { [H]: { ...fakeOffer('x'), dataPortId: portId } })).toMatchObject({ ok: true });
+    expect(hasActiveVoiceDataPort(portId)).toBe(true);
+  });
+
+  describe('#5376: one data port per window', () => {
+    const H2 = 'second-azure';
+    beforeEach(() => {
+      // Two Dispatchers on this computer whose backend needs a data channel: not reachable from the app today.
+      coordinator = new GroupCallCoordinator({
+        isEnabled: () => enabled,
+        sources: () => [
+          localLegSource(backend, { hostId: H, label: 'Atlas', instructions: () => 'rules', voice: () => 'azure-voice-a' }),
+          localLegSource(backend, { hostId: H2, label: 'Nova', instructions: () => 'rules', voice: () => 'azure-voice-b' }),
+        ],
+        bridge: () => ({ stop: async () => undefined }),
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+      });
+      h.coordinator = coordinator;
+    });
+
+    it('prepare-media refuses a second host rather than close the port prepared for the first', async () => {
+      const event = createMockHostEvent({ id: 41 });
+      await call(IPC.VOICE_GROUP.PREPARE, event, [H, H2]);
+      const first = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+      expect(await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H2)).toMatchObject({ ok: false, code: 'bad_media' });
+      expect(hasActiveVoiceDataPort(first)).toBe(true);
+      // Preparing the same host again still replaces its own port.
+      const again = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+      expect(again).not.toBe(first);
+      expect(hasActiveVoiceDataPort(first)).toBe(false);
+      expect(hasActiveVoiceDataPort(again)).toBe(true);
+    });
+
+    it('a rejoin\'s prepare-media never replaces another leg\'s live port', async () => {
+      const event = createMockHostEvent({ id: 41 });
+      const consent = await call(IPC.VOICE_GROUP.PREPARE, event, [H, H2]) as { value: { id: string } };
+      const live = ((await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H)) as Prep).value.dataChannel!.portId;
+      // Only Atlas's offer has the port (the fake backend doesn't check Nova's), so Atlas's leg holds it live.
+      const started = await call(IPC.VOICE_GROUP.START, event, consent.value.id, { [H]: { ...fakeOffer('x'), dataPortId: live }, [H2]: fakeOffer('y') }) as { ok: boolean };
+      expect(started.ok).toBe(true);
+      expect(hasActiveVoiceDataPort(live)).toBe(true);
+      // Nova's leg pauses; getting ready to rejoin it would need a second port in this window.
+      backend.sessions.find((x) => x.media.dataPortId === undefined)!.end({ reason: 'connection_lost' });
+      await vi.waitFor(() => expect(coordinator.snapshot()!.participants.some((p) => p.status === 'paused')).toBe(true));
+      expect(await call(IPC.VOICE_GROUP.PREPARE_MEDIA, event, H2)).toMatchObject({ ok: false, code: 'bad_media' });
+      expect(hasActiveVoiceDataPort(live)).toBe(true);
+    });
+  });
 });
 
 describe('review of #5345: ownership moves only on admission', () => {
