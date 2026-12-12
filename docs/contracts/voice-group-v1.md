@@ -936,6 +936,7 @@ VoiceBrokerGroupStart.offerFloor?: true
   - Anything else is `session_gone`, or `bad_request` for a malformed body.
   - `cueSeq` must be above the last one this session took. The session keeps only that number, for its own lifetime. A repeated, older or out-of-order cue gets `applied: false`.
   - The computer also refuses a cue while its leg is speaking.
+    - "Speaking" is an approximation: a leg counts as speaking for 1.5 s (`GROUP_LEG_SPEAKING_MS`) after its last voice delta, until the person speaks. The provider doesn't report when playback ends. This fails closed: a leg heard that recently gets `applied: false`, and **Failure** above applies. This computer's own leg uses the same check.
 - **Who the routes accept.** `/group/relay` and `/group/cue` accept any paired device that owns the leg session. The effect stays within that session. A desktop-only restriction would need a device kind the server owns, and one-to-one pairings don't have one today (#5726).
 - **The cue's words are fixed:** "<from> asked if you have anything to add. Answer briefly, or stay silent if you have nothing useful."
   - `<from>` is the offering participant's label from the primary's snapshot. Both computers treat it as untrusted quoted data, as for the relay's `from`: redacted, cut to 64 characters, folded to one line, brackets stripped.
