@@ -369,7 +369,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/theme-service.ts","sha256":"ec91a5d0520e4eec8e28318990b6a7954c3de67c866586e6003f6b521d92901a"},
     {"file":"src/main/services/clubhouse-mcp/tools/theme-tools.ts","sha256":"4c14bd573dec8c85a07ddcf5b44d93f838deccef51f552761b57c6e43b2e2ddb"},
     {"file":"src/main/services/voice-control-settings.ts","sha256":"263ad078ed1ead401cb303aced6470350e82e16ea25c47ebe1de2e5d98bcc928"},
-    {"file":"src/main/services/clubhouse-mcp/tools/voice-settings-tools.ts","sha256":"dcea07de5a759103fa5a4fcf3b1303939eaadd8ac14973afe3b322b3279a9a16"},
+    {"file":"src/main/services/clubhouse-mcp/tools/voice-settings-tools.ts","sha256":"c91ffc1363026f0bf740c9d84e6bfccecf96e16281cfdc33bee8ca89c6fc741c"},
     {"file":"src/main/services/remote-editor-preferences-source.ts","sha256":"363d131e4f43c02777498b9db8fb510b0feecf8ec77a0afd688d453c4d483e58"},
     {"file":"src/main/services/html-preview-permissions.ts","sha256":"654589fc5c1b4f9bc87afbef40148e6e947f06747c42c89389e43247cb1bf12c"},
     {"file":"src/main/ipc/html-preview-handlers.ts","sha256":"c76a1700b27f73229a5c333193317b149ba16968f36e0efc630b53ddb13d0740"},
