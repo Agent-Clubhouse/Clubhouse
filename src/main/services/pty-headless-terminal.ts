@@ -8,10 +8,18 @@
  * look nothing like what the satellite user sees. By processing output
  * through a headless xterm in real time, we can serialize the terminal
  * state exactly as it would appear if the user were local.
+ *
+ * Writes, resizes and snapshots go through one ordered queue: xterm's own
+ * write buffer, which parses writes in order and runs each write's callback
+ * before parsing the next one. A resize is applied from such a callback, so
+ * it lands after everything written before it is parsed and before anything
+ * written after it (#2381). Resizing at once would reflow output that xterm
+ * hasn't parsed yet at the new size.
  */
 import { Terminal } from '@xterm/headless';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import type { WindowsPtyInfo } from '../../shared/windows-pty';
+import { snapshotSegments, type PtyBufferSnapshot } from '../../shared/pty-snapshot';
 
 interface HeadlessSession {
   terminal: Terminal;
@@ -20,6 +28,9 @@ interface HeadlessSession {
   seq: number | undefined;
   /** Pending `snapshot` calls, settled if the terminal is disposed first. */
   waiters: Set<() => void>;
+  /** The size once everything queued is parsed: the last resize asked for. */
+  cols: number;
+  rows: number;
 }
 
 export interface HeadlessOptions {
@@ -49,7 +60,7 @@ function create(agentId: string, options: HeadlessOptions): HeadlessSession {
   const serializer = new SerializeAddon();
   terminal.loadAddon(serializer);
 
-  const session: HeadlessSession = { terminal, serializer, seq: undefined, waiters: new Set() };
+  const session: HeadlessSession = { terminal, serializer, seq: undefined, waiters: new Set(), cols: terminal.cols, rows: terminal.rows };
   sessions.set(agentId, session);
   return session;
 }
@@ -73,8 +84,8 @@ export function ensure(agentId: string, options: HeadlessOptions = {}): boolean 
 export function reset(agentId: string, options: HeadlessOptions = {}): void {
   const old = sessions.get(agentId);
   const merged: HeadlessOptions = {
-    cols: options.cols ?? old?.terminal.cols,
-    rows: options.rows ?? old?.terminal.rows,
+    cols: options.cols ?? old?.cols,
+    rows: options.rows ?? old?.rows,
     windowsPty: options.windowsPty ?? (old?.terminal.options.windowsPty?.backend
       ? old.terminal.options.windowsPty as WindowsPtyInfo
       : undefined),
@@ -90,6 +101,11 @@ export function reset(agentId: string, options: HeadlessOptions = {}): void {
  */
 export function feedData(agentId: string, data: string, seq?: number, onScreen?: (screen: string) => void): void {
   const session = sessions.get(agentId) ?? create(agentId, {});
+  write(agentId, session, data, onScreen);
+  if (seq !== undefined) session.seq = seq;
+}
+
+function write(agentId: string, session: HeadlessSession, data: string, onScreen?: (screen: string) => void): void {
   if (!onScreen) session.terminal.write(data);
   else session.terminal.write(data, () => {
     if (sessions.get(agentId) !== session) return;
@@ -100,24 +116,55 @@ export function feedData(agentId: string, data: string, seq?: number, onScreen?:
     }
     onScreen(lines.join('\n').slice(-16_384));
   });
-  if (seq !== undefined) session.seq = seq;
+}
+
+/** Queue a resize behind everything written so far (see the top of this file). */
+function queueResize(session: HeadlessSession, cols: number, rows: number): void {
+  if (session.cols === cols && session.rows === rows) return;
+  session.cols = cols;
+  session.rows = rows;
+  // A disposed terminal never runs it, and nothing written later is parsed before it.
+  session.terminal.write('', () => { session.terminal.resize(cols, rows); });
 }
 
 /**
- * Resize the headless terminal to match the live PTY dimensions.
- * Call this whenever pty:resize is processed.
+ * Resize the headless terminal to match the live PTY dimensions, once
+ * everything fed before is parsed. Call this whenever pty:resize is processed.
  */
 export function resize(agentId: string, cols: number, rows: number): void {
   const session = sessions.get(agentId);
-  if (session) {
-    session.terminal.resize(cols, rows);
-  }
+  if (session) queueResize(session, cols, rows);
 }
 
-/** The headless terminal's size, or undefined when there is none. */
+/**
+ * Replace the session's terminal with one built from a PTY buffer snapshot,
+ * each recorded segment written at the size it was drawn at (#2354, #2381),
+ * ending at the snapshot's last size. Everything is queued at once, so live
+ * output and resizes that follow land after the replay, in order. A snapshot
+ * without sizes is written at `options.cols`/`rows`.
+ */
+export function feedSnapshot(
+  agentId: string,
+  snapshot: PtyBufferSnapshot,
+  options: HeadlessOptions & { onScreen?: (screen: string) => void } = {},
+): void {
+  const segments = snapshotSegments(snapshot);
+  const first = segments.find((segment) => segment.cols && segment.rows);
+  const { onScreen, ...size } = options;
+  reset(agentId, { ...size, ...(first && { cols: first.cols, rows: first.rows }) });
+  const session = sessions.get(agentId)!;
+  segments.forEach((segment, i) => {
+    if (segment.cols && segment.rows) queueResize(session, segment.cols, segment.rows);
+    const last = i === segments.length - 1;
+    if (segment.data || (onScreen && last)) write(agentId, session, segment.data, last ? onScreen : undefined);
+  });
+  session.seq = snapshot.seq;
+}
+
+/** The headless terminal's size once what is queued is parsed, or undefined when there is none. */
 export function getSize(agentId: string): { cols: number; rows: number } | undefined {
   const session = sessions.get(agentId);
-  return session ? { cols: session.terminal.cols, rows: session.terminal.rows } : undefined;
+  return session ? { cols: session.cols, rows: session.rows } : undefined;
 }
 
 export interface SnapshotLimit {

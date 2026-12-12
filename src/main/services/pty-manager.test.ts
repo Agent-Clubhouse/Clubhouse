@@ -68,6 +68,7 @@ vi.mock('./pty-headless-terminal', () => ({
   ensure: vi.fn(),
   getSize: vi.fn(),
   feedData: vi.fn(),
+  feedSnapshot: vi.fn(),
   resize: vi.fn(),
   serialize: vi.fn().mockReturnValue(''),
   snapshot: vi.fn().mockResolvedValue(null),
@@ -109,7 +110,7 @@ import * as headlessTerminal from './pty-headless-terminal';
 import { appLog } from './log-service';
 import { PTY_RENDER_LOG_NS, _resetForTests as resetRenderDiag } from './pty-render-diagnostics';
 import { HOST_SESSION_ENV_FIXTURE, USER_CLAUDE_CONFIG_FIXTURE } from '../util/__fixtures__/host-session-env';
-import { resyncOffset } from '../../shared/pty-snapshot';
+import { resyncOffset, snapshotSegments } from '../../shared/pty-snapshot';
 
 // Helper: spawn and immediately fire resize to clear pendingCommands
 // so that onData callbacks start buffering data.
@@ -217,23 +218,28 @@ describe('pty-manager', () => {
       const id = 'mode_activation'; await spawnAndActivate(id); const data = latestData();
       data(enabled); data('x'.repeat(cap)); data('\x1b[mvisible');
       const snapshot = getBufferSnapshot(id);
-      vi.mocked(headlessTerminal.feedData).mockClear();
+      expect(snapshot.data).toBe(enabled + '\x1b[mvisible');
+      vi.mocked(headlessTerminal.feedData).mockClear(); vi.mocked(headlessTerminal.feedSnapshot).mockClear();
       vi.mocked(annexEventBus.isActive).mockReturnValue(true); mockActiveChange.listener!(true);
-      const callsForId = () => vi.mocked(headlessTerminal.feedData).mock.calls.filter(([agentId]) => agentId === id);
-      expect(callsForId()).toEqual([[id, enabled + '\x1b[mvisible', snapshot.seq]]);
-      const ensureIndex = vi.mocked(headlessTerminal.ensure).mock.calls.findIndex(([agentId]) => agentId === id);
-      const feedIndex = vi.mocked(headlessTerminal.feedData).mock.calls.findIndex(([agentId]) => agentId === id);
-      expect(vi.mocked(headlessTerminal.ensure).mock.invocationCallOrder[ensureIndex])
-        .toBeLessThan(vi.mocked(headlessTerminal.feedData).mock.invocationCallOrder[feedIndex]);
+      const liveFor = () => vi.mocked(headlessTerminal.feedData).mock.calls.filter(([agentId]) => agentId === id);
+      const seedsFor = () => vi.mocked(headlessTerminal.feedSnapshot).mock.calls.filter(([agentId]) => agentId === id);
+      // The mirror is rebuilt from that one snapshot (#2381), modes prelude included: its
+      // size segments cover the whole data, so the mirror is fed exactly these bytes.
+      expect(seedsFor()).toEqual([[id, snapshot, expect.objectContaining({ cols: 120, rows: 30 })]]);
+      expect(snapshotSegments(snapshot).map((segment) => segment.data).join('')).toBe(enabled + '\x1b[mvisible');
+      expect(liveFor()).toEqual([]);
       data('\x1b[?2004lLIVE');
-      expect(callsForId().at(-1)).toEqual([id, '\x1b[?2004lLIVE', getBufferSnapshot(id).seq]);
-      expect(callsForId()).toHaveLength(2);
+      expect(liveFor()).toEqual([[id, '\x1b[?2004lLIVE', getBufferSnapshot(id).seq]]);
+      expect(vi.mocked(headlessTerminal.feedSnapshot).mock.invocationCallOrder[0])
+        .toBeLessThan(vi.mocked(headlessTerminal.feedData).mock.invocationCallOrder[0]!);
+      expect(seedsFor()).toHaveLength(1);
       vi.mocked(annexEventBus.isActive).mockReturnValue(false); mockActiveChange.listener!(false);
       expect(headlessTerminal.dispose).toHaveBeenCalledWith(id); expect(headlessTerminal.disposeAll).not.toHaveBeenCalled();
       data('x'.repeat(cap)); data('\nnew');
       const next = getBufferSnapshot(id); expect(next.data).toBe('\x1b[?1hnew');
       vi.mocked(annexEventBus.isActive).mockReturnValue(true); mockActiveChange.listener!(true);
-      expect(callsForId().at(-1)).toEqual([id, next.data, next.seq]); expect(callsForId()).toHaveLength(3);
+      expect(seedsFor().at(-1)).toEqual([id, next, expect.any(Object)]); expect(seedsFor()).toHaveLength(2);
+      expect(liveFor()).toHaveLength(1);
     });
 
     it('starts a respawn with fresh mode state rather than inheriting an evicted checkpoint', async () => {
@@ -409,11 +415,11 @@ describe('pty-manager', () => {
 
       mockActiveChange.listener?.(true);
 
-      expect(vi.mocked(headlessTerminal).ensure).toHaveBeenCalledWith(
-        'agent_hl_size', expect.objectContaining({ cols: 80, rows: 24 }),
+      // The backfill rebuilds the mirror from the snapshot, at its recorded sizes (#2381).
+      expect(vi.mocked(headlessTerminal).feedSnapshot).toHaveBeenCalledWith(
+        'agent_hl_size', getBufferSnapshot('agent_hl_size'), expect.objectContaining({ cols: 80, rows: 24 }),
       );
-      expect(vi.mocked(headlessTerminal).ensure.mock.invocationCallOrder[0])
-        .toBeLessThan(vi.mocked(headlessTerminal).feedData.mock.invocationCallOrder[0]);
+      expect(vi.mocked(headlessTerminal).feedData).not.toHaveBeenCalled();
     });
 
     it('creates a mirror for output after activation at the PTY size', async () => {
@@ -441,9 +447,9 @@ describe('pty-manager', () => {
 
       mockActiveChange.listener?.(true);
 
-      expect(vi.mocked(headlessTerminal).feedData).toHaveBeenCalledWith(
-        'agent_hl_backfill', 'existing output', getBufferSnapshot('agent_hl_backfill').seq,
-      );
+      const backfill = getBufferSnapshot('agent_hl_backfill');
+      expect(backfill.data).toBe('existing output');
+      expect(vi.mocked(headlessTerminal).feedSnapshot).toHaveBeenCalledWith('agent_hl_backfill', backfill, expect.any(Object));
     });
 
     it("disposes only this machine's mirrors when Annex deactivates, not the client's remote caches", async () => {
