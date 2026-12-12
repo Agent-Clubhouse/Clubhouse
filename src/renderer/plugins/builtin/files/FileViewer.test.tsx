@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { FileViewer, clearFileCache, revealLabel } from './FileViewer';
 import { fileState } from './state';
 import { createMockAPI } from '../../testing';
+import { tel } from '../../../telemetry';
 import { formatShortcut } from '../../../components/Tooltip';
 
 // Track the last onSave callback passed to MonacoEditor so tests can trigger saves
@@ -169,6 +170,40 @@ describe('FileViewer', () => {
     await change('CHANGED ON DISK', '/project/dir/hello.ts', () => { clearFileCache(); });
     expect(updateSavedContent).not.toHaveBeenCalled();
     expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'AS OPENED');
+  });
+
+  it('a cancelled activation cannot displace the entry being reloaded by the watcher', async () => {
+    const api = createViewerAPI();
+    let callback!: Parameters<typeof api.files.watch>[1];
+    api.files.watch = vi.fn((_glob, listener) => { callback = listener; return { dispose() {} }; });
+    let finishOldLoad!: (value: string) => void;
+    let finishWatch!: (value: string) => void;
+    vi.mocked(api.files.readFile).mockImplementationOnce(() => new Promise(resolve => { finishOldLoad = resolve; }));
+    render(<FileViewer api={api} />);
+    selectFile('hello.ts');
+    await waitFor(() => expect(finishOldLoad).toBeTypeOf('function'));
+    selectFile('other.ts');
+    await screen.findByTestId('monaco-editor');
+    selectFile('hello.ts');
+    await waitFor(() => expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'console.log("hello")'));
+
+    vi.mocked(api.files.readFile).mockImplementationOnce(() => new Promise(resolve => { finishWatch = resolve; }));
+    act(() => { callback([{ type: 'modified', path: '/project/hello.ts' }]); });
+    await waitFor(() => expect(finishWatch).toBeTypeOf('function'));
+    await act(async () => { finishOldLoad('STALE'); });
+    await act(async () => { finishWatch('LATEST'); });
+    expect(screen.getByTestId('monaco-editor')).toHaveAttribute('data-source', 'LATEST');
+  });
+
+  it('only reports a save conflict for the reload that survives', async () => {
+    const { change } = await openWatched('dir/hello.ts');
+    act(() => fileState.setTabDirty(fileState.getTabByPath('dir/hello.ts')!.id, true));
+    const event = vi.spyOn(tel, 'event');
+    let release!: (content: string) => void;
+    await change('FIRST', 'dir/hello.ts', undefined, () => new Promise(resolve => { release = resolve; }));
+    await change('SECOND', 'dir/hello.ts');
+    await act(async () => { release('FIRST'); });
+    expect(event.mock.calls.filter(([name]) => name === 'clubhouse.editor.save_conflict')).toHaveLength(1);
   });
 
   it('skips the stale read when the earlier stat completes last', async () => {

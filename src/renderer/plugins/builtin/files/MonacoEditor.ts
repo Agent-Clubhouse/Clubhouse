@@ -147,10 +147,13 @@ export function getSaveContent(filePath: string): SaveContent | null {
   return { content: bom + draft, normalizeTo: model.getEOL() === '\n' ? 'LF' : 'CRLF' };
 }
 
-export function isModelDirty(filePath: string): boolean {
+export function isModelDirty(filePath: string, options?: { ignorePendingReload: boolean }): boolean {
   const cached = modelCache.get(filePath);
-  if (!cached) return false;
-  return differs(cached, cached.savedContent);
+  if (!cached || !differs(cached, cached.savedContent)) return false;
+  // A detached model still has the last applied text while its disk baseline
+  // advances. The watcher must distinguish that lag from edits to the model.
+  if (!options?.ignorePendingReload || cached.syncedValue === cached.savedContent) return true;
+  return differs(cached, cached.syncedValue);
 }
 
 // ── Editor Component ─────────────────────────────────────────────────
