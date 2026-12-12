@@ -119,7 +119,7 @@ export async function prepareTelemetryExport(change: ExportChange) {
     const followHost = follow?.configured && !follow.userOff ? exportHost(follow.host) : null;
     const hosts = [...new Set([
       ...(host ? [host] : []),
-      ...current.status.destinations.filter(d => d.enabled && d.kind !== change.destination).map(d => exportHost(d.host)).filter((h): h is string => !!h),
+      ...current.status.destinations.filter(d => current.settings.destinations.some(entry => entry.id === d.id && entry.enabled) && d.kind !== change.destination).map(d => exportHost(d.host)).filter((h): h is string => !!h),
       ...(change.enabled === true && followHost ? [followHost] : []),
     ])].sort();
     const weak = usesSecrets && current.status.secureStorage === 'weak' && !current.status.weakStorageAccepted;
@@ -162,7 +162,7 @@ export async function applyTelemetryExport(plan: ExportPlan, assertAuthorized: (
         if (follow !== plan.followHost) invalid();
       }
     };
-    const precondition: SettingsCommitPrecondition = { prepare: async () => {}, check };
+    const precondition: SettingsCommitPrecondition = { prepare: async () => {}, check, atomicCommitted: () => { completed.push('settings'); } };
     const secretPreconditions = { settings: precondition, secret: { check, committed: () => { completed.push('credentials'); } } };
     const ack = { host: plan.host ?? undefined, followHost: plan.followHost ?? undefined, consent: plan.preview.consent, weakStorage: plan.preview.weak_storage };
     const accept = (result: { ok: boolean }) => { if (!result.ok) invalid(); };

@@ -76,6 +76,7 @@ describe('write-only telemetry settings', () => {
   it('names every recipient, initial consent and weak-storage warning before side effects', async () => {
     h.status.consentAccepted = false; h.status.secureStorage = 'weak';
     h.status.destinations[1].enabled = true;
+    h.settings.destinations.find(d => d.kind === 'otlp')!.enabled = true;
     h.status.destinations.push({ kind: 'framebriar', host: 'feedback.example', configured: true, enabled: false } as TelemetryStatus['destinations'][number]);
     const plan = await prepareTelemetryExport(validateExportChange({ destination: 'azure', connection_string: CS, enabled: true }));
     expect(plan.preview).toMatchObject({ consent: true, weak_storage: true, recipient_hosts: ['collector.example', 'feedback.example', 'westus.applicationinsights.azure.com'] });
