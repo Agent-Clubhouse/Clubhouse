@@ -447,7 +447,8 @@ describe('#5720: the floor is taken when the voice starts, before its words', ()
     expect(t.snaps.length).toBe(before + 1);
     expect(t.snaps.at(-1)!.audibleId).toBe(a);
     expect(t.snaps.at(-1)!.transcript.filter((e) => e.speaker === 'Atlas')).toEqual([]);
-    expect(status(t)).toEqual({ Atlas: 'speaking', Nova: 'listening' });
+    // Nova is neither heard nor next: 'waiting', exactly as when the first words take the floor (below).
+    expect(status(t)).toEqual({ Atlas: 'speaking', Nova: 'waiting' });
     // The first words find the floor already held: heard() keeps it, nothing is cut or stopped.
     sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure.' });
     expect(t.last().audibleId).toBe(a);
@@ -503,6 +504,7 @@ describe('#5720: the floor is taken when the voice starts, before its words', ()
     sa.emit({ type: 'transcript', speaker: 'voice', delta: 'Sure.' });
     expect(t.snaps.length).toBeGreaterThan(before);
     expect(t.last().audibleId).toBe(a);
+    expect(status(t)).toEqual({ Atlas: 'speaking', Nova: 'waiting' });
     expect(sa.cancels).toBe(0);
   });
 });
