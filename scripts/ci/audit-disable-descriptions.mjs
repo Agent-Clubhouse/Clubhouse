@@ -11,12 +11,14 @@ import { requireDisableDescription } from '../../eslint-rules/require-disable-de
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const ruleId = 'clubhouse-comments/require-disable-description';
 const extensions = '**/*.{js,cjs,mjs,jsx,ts,tsx,cts,mts}';
+export const auditPhases = ['idle', 'setup', 'ignore', 'read', 'config', 'verify', 'finalize', 'done'];
 
 export function createAuditReport() {
   return {
     candidateCount: 0, auditedCount: 0, totalBytes: 0,
     missing: [], fatal: [], errors: [],
-    spent: { configCalls: 0, configMs: 0, verifyCalls: 0, verifyMs: 0, complete: 0 },
+    spent: { setupMs: 0, ignoreCalls: 0, ignoreMs: 0, readCalls: 0, readMs: 0, configCalls: 0, configMs: 0, verifyCalls: 0, verifyMs: 0, complete: 0 },
+    timing: { phase: 'idle', candidateIndex: 0, elapsedMs: 0 },
   };
 }
 
@@ -44,30 +46,49 @@ export function listAuditFiles(cwd) {
 }
 
 export async function auditDisableDescriptions(cwd, report, files, progress = () => {}) {
-  const eslint = new ESLint({ cwd });
-  const linter = new Linter({ cwd });
+  const started = performance.now();
+  const snapshot = (phase, candidateIndex) => {
+    report.timing = { phase, candidateIndex, elapsedMs: performance.now() - started };
+    progress(report);
+  };
   report.candidateCount = files.length;
   assert(files.length <= 10_000, 'Directive audit exceeds 10,000 candidate files');
-  progress(report);
-  for (const file of files) {
+  snapshot('setup', 0);
+  const setupStart = performance.now();
+  const eslint = new ESLint({ cwd });
+  const linter = new Linter({ cwd });
+  report.spent.setupMs = performance.now() - setupStart;
+  for (const [index, file] of files.entries()) {
     const absolute = path.join(cwd, file);
-    if (await eslint.isPathIgnored(absolute)) continue;
+    snapshot('ignore', index + 1);
+    const ignoreStart = performance.now();
+    // The first ignore check can load config; explicit configMs alone excludes it.
+    const ignored = await eslint.isPathIgnored(absolute);
+    report.spent.ignoreMs += performance.now() - ignoreStart;
+    report.spent.ignoreCalls += 1;
+    if (ignored) continue;
+    snapshot('read', index + 1);
+    const readStart = performance.now();
     const bytes = fs.statSync(absolute).size;
     assert(bytes <= 16 * 1024 * 1024, `${file}: directive audit exceeds 16 MiB file cap`);
     report.totalBytes += bytes;
     assert(report.totalBytes <= 128 * 1024 * 1024, 'Directive audit exceeds 128 MiB total cap');
     const code = fs.readFileSync(absolute, 'utf8');
+    report.spent.readMs += performance.now() - readStart;
+    report.spent.readCalls += 1;
     if (!code.includes('eslint-disable')) continue;
+    snapshot('config', index + 1);
     const configStart = performance.now();
     const config = await eslint.calculateConfigForFile(absolute);
     report.spent.configMs += performance.now() - configStart;
     report.spent.configCalls += 1;
+    snapshot('verify', index + 1);
     const verifyStart = performance.now();
     const messages = verifyDisableDescriptions(linter, config.languageOptions, absolute, code);
     report.spent.verifyMs += performance.now() - verifyStart;
     report.spent.verifyCalls += 1;
     report.auditedCount += 1;
-    progress(report);
+    snapshot('finalize', index + 1);
     for (const message of messages) {
       if (message.fatal) report.fatal.push({ file, line: message.line, message: message.message });
       if (message.ruleId === ruleId) report.missing.push({ file, line: message.line, message: message.message });
@@ -75,6 +96,7 @@ export async function auditDisableDescriptions(cwd, report, files, progress = ()
     assert(report.fatal.length === 0, `${file}: fatal directive audit parse: ${JSON.stringify(report.fatal)}`);
   }
   report.spent.complete = 1;
+  report.timing = { phase: 'done', candidateIndex: files.length, elapsedMs: performance.now() - started };
 }
 
 /** Treat a missing/incomplete/malformed report as failure, even after exit 0. */
@@ -89,9 +111,14 @@ export function assertCompletedDisableAudit(report) {
   for (const key of ['configCalls', 'verifyCalls']) {
     assert(report.spent[key] === report.auditedCount, `Invalid audit ${key}`);
   }
-  for (const key of ['configMs', 'verifyMs']) {
+  for (const key of ['ignoreCalls', 'readCalls']) {
+    assert(Number.isSafeInteger(report.spent[key]) && report.spent[key] >= 0 && report.spent[key] <= report.candidateCount, `Invalid audit ${key}`);
+  }
+  for (const key of ['setupMs', 'ignoreMs', 'readMs', 'configMs', 'verifyMs']) {
     assert(Number.isFinite(report.spent[key]) && report.spent[key] >= 0, `Invalid audit ${key}`);
   }
+  assert(report.timing && report.timing.phase === 'done' && report.timing.candidateIndex === report.candidateCount
+    && Number.isFinite(report.timing.elapsedMs) && report.timing.elapsedMs >= 0, 'Invalid audit final timing');
   for (const key of ['missing', 'fatal', 'errors']) {
     assert(Array.isArray(report[key]) && report[key].length === 0, `Directive audit ${key}: ${JSON.stringify(report[key])}`);
   }
@@ -99,12 +126,14 @@ export function assertCompletedDisableAudit(report) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   assert(process.send, 'The directive audit must run through its IPC parent');
+  // Parent receipt measures observed startup, including module loading and IPC.
+  process.send({ type: 'ready' });
   process.once('message', async ({ files }) => {
     const report = createAuditReport();
     try {
       assert(Array.isArray(files) && files.every(file => typeof file === 'string'), 'Invalid audit file list');
-      await auditDisableDescriptions(root, report, files, ({ candidateCount, auditedCount, totalBytes, spent }) => {
-        process.send({ type: 'progress', candidateCount, auditedCount, totalBytes, spent });
+      await auditDisableDescriptions(root, report, files, ({ candidateCount, auditedCount, totalBytes, spent, timing }) => {
+        process.send({ type: 'progress', candidateCount, auditedCount, totalBytes, spent, timing });
       });
       assertCompletedDisableAudit(report);
     } catch (error) {
