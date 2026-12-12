@@ -342,6 +342,18 @@ describe('annex-server', () => {
       }
     });
 
+    it('a controller\'s shell is known as one while it is owned, for local terminal input to refuse', async () => {
+      const { isControllerShell } = await import('./pty-shell-sessions');
+      await startAndPair();
+      const ws = await connect();
+      expect(isControllerShell('s1')).toBe(false);
+      expect(await spawn(ws, { sessionId: 's1', projectId: 'p' })).toMatchObject({ type: 'pty:spawn-shell:ack' });
+      expect(isControllerShell('s1')).toBe(true);
+      expect(isControllerShell('s2')).toBe(false);
+      annexServer._testing.shellOwners.delete('s1');
+      expect(isControllerShell('s1')).toBe(false);
+    });
+
     it('an ordinary shell id is unaffected: the spawn\'s own check passes and the shell is owned', async () => {
       vi.mocked(projectStore.projectRegistryMutationState).mockReturnValue({ generation: 0, pending: false });
       vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (_id: string, _cwd: string, opts?: { beforeSpawn?: () => void }) => { opts?.beforeSpawn?.(); }) as never);

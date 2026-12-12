@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as ptyManager from '../services/pty-manager';
+import { isControllerShell } from '../services/pty-shell-sessions';
 import { numberArg, stringArg, withHostValidatedArgs, withHostValidatedListener } from './validation';
 
 /** Maximum bytes for a single pty:write call (64 KB — generous for paste, bounded for safety). */
@@ -12,10 +13,13 @@ export function registerPtyHandlers(): void {
   }, IPC.PTY.SPAWN_SHELL));
 
   ipcMain.on(IPC.PTY.WRITE, withHostValidatedListener([stringArg(), stringArg({ minLength: 0, maxLength: PTY_WRITE_MAX_LENGTH })], (_event, agentId: string, data: string) => {
+    // A remote controller's shell is private to it: typing in this window never reaches it.
+    if (isControllerShell(agentId)) return;
     ptyManager.write(agentId, data);
   }, IPC.PTY.WRITE));
 
   ipcMain.on(IPC.PTY.WRITE_BINARY, withHostValidatedListener([stringArg(), stringArg({ minLength: 0, maxLength: PTY_WRITE_MAX_LENGTH })], (_event, agentId: string, data: string) => {
+    if (isControllerShell(agentId)) return;
     ptyManager.writeBinary(agentId, data);
   }, IPC.PTY.WRITE_BINARY));
 

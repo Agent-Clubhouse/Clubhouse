@@ -230,6 +230,7 @@ import * as eventReplay from './annex-event-replay';
 import * as permissionQueue from './annex-permission-queue';
 import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
 import * as controllerShellIdentity from './controller-shell-identity';
+import { registerControllerShellLookup } from './pty-shell-sessions';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { readKey as readPluginStorageKey, writeKey as writePluginStorageKey } from './plugin-storage';
 import { groupProjectRegistry } from './group-project-registry';
@@ -2799,6 +2800,8 @@ function sameDevice(a: ShellDevice | null, b: ShellDevice | null): boolean {
  */
 interface DetachedShell { device: ShellDevice; deadline: number; timer: ReturnType<typeof setTimeout> }
 const detachedShells = new Map<string, DetachedShell>();
+// Local terminal input refuses a controller's shell, attached, claimed or waiting for its device.
+registerControllerShellLookup((id) => shellOwners.has(id) || detachedShells.has(id));
 /** How long a detached shell waits for its device. Advertised as `shellReattach.graceSeconds`. */
 const SHELL_REATTACH_GRACE_MS = 5 * 60_000;
 /** Why a device's detached shell ended, so its reattach is told rather than answered not found. Bounded and short-lived. */

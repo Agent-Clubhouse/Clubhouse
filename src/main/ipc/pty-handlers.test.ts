@@ -69,6 +69,20 @@ describe('pty-handlers', () => {
     expect(ptyManager.write).toHaveBeenCalledWith('agent-1', 'ls\n');
   });
 
+  it('WRITE and WRITE_BINARY never reach a remote controller\'s shell, whatever id it holds', async () => {
+    const { registerControllerShellLookup } = await import('../services/pty-shell-sessions');
+    registerControllerShellLookup((id) => id === 'durable_squatted');
+    try {
+      onHandlers.get(IPC.PTY.WRITE)!({}, 'durable_squatted', 'a secret\r');
+      onHandlers.get(IPC.PTY.WRITE_BINARY)!({}, 'durable_squatted', '\x1b[M !!');
+      expect(ptyManager.write).not.toHaveBeenCalled();
+      expect(ptyManager.writeBinary).not.toHaveBeenCalled();
+      // Everything else this window types into still goes through.
+      onHandlers.get(IPC.PTY.WRITE)!({}, 'agent-1', 'ls\n');
+      expect(ptyManager.write).toHaveBeenCalledWith('agent-1', 'ls\n');
+    } finally { registerControllerShellLookup(() => false); }
+  });
+
   it('WRITE_BINARY delegates to ptyManager.writeBinary', () => {
     const handler = onHandlers.get(IPC.PTY.WRITE_BINARY)!;
     handler({}, 'agent-1', '\x1b[M !!');

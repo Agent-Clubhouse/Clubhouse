@@ -15,3 +15,15 @@ export function registerShellSessionLookup(fn: (id: string) => boolean): void {
 export function isShellSession(id: string): boolean {
   return lookup(id);
 }
+
+let controllerLookup: (id: string) => boolean = () => false;
+
+/** The Annex server says which shell ids belong to a remote controller. */
+export function registerControllerShellLookup(fn: (id: string) => boolean): void {
+  controllerLookup = fn;
+}
+
+/** True while `id` is a remote controller's shell (attached or waiting to be reattached): private to that controller. */
+export function isControllerShell(id: string): boolean {
+  return controllerLookup(id);
+}
