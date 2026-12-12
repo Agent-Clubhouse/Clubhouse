@@ -1,3 +1,4 @@
+import { RepositoryImports } from './features/projects/RepositoryImports';
 import { FilePreviewHost } from './components/FilePreviewHost';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TitleBar } from './components/TitleBar';
@@ -315,6 +316,7 @@ export function App() {
         <div ref={bannerRef}>
           <PermissionViolationBanner />
           <UpdateBanner />
+          <RepositoryImports variant="bar" />
           <ResumeBanner
             sessions={resumeSessions}
             onManualResume={resumeFromBanner}
@@ -371,6 +373,7 @@ export function App() {
         <div ref={bannerRef}>
           <PermissionViolationBanner />
           <UpdateBanner />
+          <RepositoryImports variant="bar" />
           <ResumeBanner
             sessions={resumeSessions}
             onManualResume={resumeFromBanner}
@@ -400,6 +403,7 @@ export function App() {
         <div ref={bannerRef}>
           <PermissionViolationBanner />
           <UpdateBanner />
+          <RepositoryImports variant="bar" />
           <ResumeBanner
             sessions={resumeSessions}
             onManualResume={resumeFromBanner}
@@ -428,6 +432,7 @@ export function App() {
       <div ref={bannerRef}>
         <PermissionViolationBanner />
         <UpdateBanner />
+        <RepositoryImports variant="bar" />
         <ResumeBanner
           sessions={resumeSessions}
           onManualResume={resumeFromBanner}

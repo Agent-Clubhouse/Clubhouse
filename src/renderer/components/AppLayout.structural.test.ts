@@ -167,11 +167,14 @@ describe('ProjectPanelLayout – selector isolation', () => {
 
 
 describe('Repository imports placement', () => {
-  it('lives in both existing title bars rather than an App footer row', () => {
+  it('lives in the update notice area rather than title bars', () => {
     const chromeTitleBar = parseFile(join(__dirname, '../chrome/ChromeTitleBar.tsx'));
     const app = parseFile(join(__dirname, '../App.tsx'));
-    expect(collectJsxTagNames(titleBarAst)).toContain('RepositoryImports');
-    expect(collectJsxTagNames(chromeTitleBar)).toContain('RepositoryImports');
-    expect(collectJsxTagNames(app)).not.toContain('RepositoryImports');
+    const notices = parseFile(join(__dirname, '../features/app/AppNotices.tsx'));
+    expect(collectJsxTagNames(notices)).toContain('RepositoryImports');
+    expect(collectJsxTagNames(notices)).toContain('UpdateBanner');
+    expect(collectJsxTagNames(titleBarAst)).not.toContain('RepositoryImports');
+    expect(collectJsxTagNames(chromeTitleBar)).not.toContain('RepositoryImports');
+    expect(collectJsxTagNames(app)).toContain('RepositoryImports');
   });
 });

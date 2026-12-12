@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ImportStatus, ImportRetirementReview } from '../../../shared/project-import';
+import { NoticeCard } from '../../components/NoticeCard';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { useProjectStore } from '../../stores/projectStore';
@@ -312,8 +313,8 @@ export function RepositoryImportsPanel({ machine, computer = null }: { machine: 
   return <RepositoryImportsContent machine={machine} computer={computer} state={state} />;
 }
 
-/** Compact local import action in the existing title bar. History lives in Settings. */
-export function RepositoryImports() {
+/** Local import notice in the same sidebar stack as app updates. History lives in Settings. */
+export function RepositoryImports({ variant = 'card' }: { variant?: 'card' | 'bar' } = {}) {
   const machine = useDisplayedHost();
   const [open, setOpen] = useState(false);
   const state = useRepositoryImportsState(null, null, machine === null, open);
@@ -325,11 +326,16 @@ export function RepositoryImports() {
       || r.agentCreation?.phase === 'failed' || r.agentCreation?.phase === 'reserved'
       || r.agentCreation?.receiptSaved === false);
   const running = state.receipts.filter((r) => !r.retirement && ACTIVE.has(r.phase)).length;
+  const action = <Button kind="quiet" onClick={() => { setOpen(true); state.onOpen(); }} data-testid="repository-imports-open">
+    Repository imports{running ? ` (${running} running)` : ''}
+  </Button>;
   return (
     <>
-      {(running > 0 || needsAttention || error) && <Button kind="quiet" className="no-drag" onClick={() => { setOpen(true); state.onOpen(); }} data-testid="repository-imports-open">
-          Repository imports{running ? ` (${running} running)` : ''}
-        </Button>}
+      {(running > 0 || needsAttention || error) && (variant === 'card'
+        ? <NoticeCard tone={needsAttention || error ? 'warning' : 'neutral'} title="Repository imports" testId="repository-imports-notice" actions={action}>
+            {needsAttention || error ? 'Needs attention' : `${running} running`}
+          </NoticeCard>
+        : action)}
       <Modal open={open} onClose={() => setOpen(false)} title="Repository imports" width="w-[600px]" testId="repository-imports">
         <RepositoryImportsContent machine={null} computer={null} state={state} onClose={() => setOpen(false)} />
       </Modal>

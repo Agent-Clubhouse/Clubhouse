@@ -1,4 +1,3 @@
-import { RepositoryImports } from '../features/projects/RepositoryImports';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
@@ -349,7 +348,6 @@ export function ChromeTitleBar() {
         )}
       </div>
 
-      <RepositoryImports />
 
       {/* At least 80px between the tabs and the breadcrumb stays empty and draggable. */}
       <div className="flex-shrink-0 w-[80px] self-stretch" />
