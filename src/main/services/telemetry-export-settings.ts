@@ -90,6 +90,7 @@ export async function prepareTelemetryExport(change: ExportChange) {
     const entry = findDestination(current.settings, change.destination);
     if (!entry) return invalid();
     let host = exportHost(current.status.destinations.find(d => d.kind === change.destination)?.host);
+    const previousHost = host;
     let otlp: { endpoint: string; headers: OtlpHeaderInput[] } | undefined;
     if (change.destination === 'otlp' && (change.endpoint !== undefined || change.headers !== undefined)) {
       otlp = { endpoint: change.endpoint ?? entry.otlp?.endpoint ?? '', headers: change.headers ?? (entry.otlp?.headerNames ?? []).map(name => ({ name })) };
@@ -135,7 +136,7 @@ export async function prepareTelemetryExport(change: ExportChange) {
     };
     // Hash only. No secret or raw status is retained in an approval request.
     const state = hash([current.settings, current.secrets, current.status.secureStorage, followHost]);
-    return { change, otlp, host, followHost, preview, state };
+    return { change, otlp, host, previousHost, followHost, preview, state };
   } catch { throw new TelemetryExportError(); } // telemetry-exempt: fixed error; never the source message
 }
 export type ExportPlan = Awaited<ReturnType<typeof prepareTelemetryExport>>;
@@ -155,6 +156,12 @@ export async function applyTelemetryExport(plan: ExportPlan, assertAuthorized: (
         if (!d.enabled) continue;
         const candidate = d.kind === 'otlp' ? exportHost(new URL(d.otlp?.endpoint ?? '').host)
           : d.kind === 'framebriar' ? exportHost(currentFramebriarExport()?.host) : null;
+        // An approved replacement passes through its original host before
+        // the save and its new host afterward, including when followed by Off.
+        if (d.id === plan.change.destination && d.kind === 'otlp' && plan.otlp) {
+          if (candidate !== plan.previousHost && candidate !== plan.host) invalid();
+          continue;
+        }
         if (candidate && !plan.preview.recipient_hosts.includes(candidate)) invalid();
       }
       if (plan.change.enabled === true && !findDestination(settings, 'framebriar')?.framebriar?.userOff) {

@@ -107,6 +107,43 @@ describe('write-only telemetry settings', () => {
     const result = await applyTelemetryExport(fresh, () => { throw new Error(SENTINEL); });
     expect(result).toMatchObject({ ok: false }); noEcho(result); expect(h.enabled).not.toHaveBeenCalled();
   });
+  it.each([undefined, false])('replaces an enabled OTLP host before applying enabled=%s', async enabled => {
+    const entry = h.settings.destinations.find(d => d.kind === 'otlp')!;
+    entry.enabled = true;
+    h.status.destinations.find(d => d.kind === 'otlp')!.enabled = true;
+    const endpoint = `https://replacement.example/${SENTINEL}`;
+    const plan = await prepareTelemetryExport(validateExportChange({ destination: 'otlp', endpoint, ...(enabled === undefined ? {} : { enabled }) }));
+    expect(plan.preview.recipient_hosts).toEqual(['replacement.example']);
+    const effects: string[] = [];
+    h.saveOtlp.mockImplementation(async (input, _ack, preconditions) => {
+      preconditions.secret.check(); // Original enabled host is still configured here.
+      effects.push('save');
+      entry.otlp!.endpoint = input.endpoint;
+      preconditions.settings.check(); // Replacement host is now configured.
+      return { ok: true };
+    });
+    h.enabled.mockImplementation(async (_destination, on, _ack, preconditions) => {
+      preconditions.settings.check();
+      effects.push('disable'); entry.enabled = on;
+      return { ok: true };
+    });
+    const result = await applyTelemetryExport(plan, () => {});
+    expect(result.ok).toBe(true);
+    expect(effects).toEqual(enabled === false ? ['save', 'disable'] : ['save']);
+    expect(entry.otlp!.endpoint).toBe(endpoint); expect(entry.enabled).toBe(enabled !== false);
+    noEcho(result);
+  });
+  it('refuses a third OTLP host outside the approved replacement transition', async () => {
+    const entry = h.settings.destinations.find(d => d.kind === 'otlp')!;
+    entry.enabled = true;
+    const plan = await prepareTelemetryExport(validateExportChange({ destination: 'otlp', endpoint: 'https://replacement.example' }));
+    h.saveOtlp.mockImplementation(async (_input, _ack, preconditions) => {
+      entry.otlp!.endpoint = 'https://unexpected.example';
+      preconditions.settings.check();
+      return { ok: true };
+    });
+    expect(await applyTelemetryExport(plan, () => {})).toMatchObject({ ok: false });
+  });
   it('reports partial completion and strips secret-bearing errors, results, logs and telemetry attributes', async () => {
     const plan = await prepareTelemetryExport(validateExportChange({ destination: 'azure', connection_string: CS, enabled: false }));
     h.enabled.mockRejectedValue(new Error(SENTINEL));

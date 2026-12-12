@@ -327,7 +327,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "contractSources": [
     {"file":"src/main/services/agent-runtime/chat-runtime.ts","sha256":"5d1b6bf93d8677fa192262e0a67ee198c9a2146a32f0ba12153a1349d7e9f5e9"},
     {"file":"src/main/services/clubhouse-mcp/ask-first.ts","sha256":"e93352079aaa794e9332a3494adc01e38a6213d83b1c16a09fd6c3a02fec44c8"},
-    {"file":"src/main/services/telemetry-export-settings.ts","sha256":"0434767adb879a4cdbf03cdefda150e39b9d364171c07ef8ed4c58a30d811f39"},
+    {"file":"src/main/services/telemetry-export-settings.ts","sha256":"14091726bccbab04e9b66f228f26da5464edf69a6ef8622e1ccf6f86909f1436"},
     {"file":"src/main/services/clubhouse-mcp/tools/telemetry-export-tools.ts","sha256":"22ff3e00e5992d225e544b6f5dbf4db3db8e7273a62a62f453f64c55b33a2a48"},
     {"file":"src/main/services/agent-runtime/telemetry-export-tool-display.ts","sha256":"bc7e4a0dd7c63223115342e7f1cc8207f6ae373dc77bf81f32a00eabb7865d00"},
     {"file":"src/shared/provider-usage.ts","sha256":"b30242ce11b6ba7ef2fc27fb9c1732a99f26dc5747dd2a0ec7927dcc2a658047"},
