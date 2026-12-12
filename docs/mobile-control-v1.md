@@ -449,7 +449,7 @@ Capabilities advertise `agentState:{version:1,path:"/api/v1/mobile/agents/state"
 - Terminal buffer and busy reads still answer for terminals the desktop knows aren't helpers.
 - `POST …/permission-response` refuses `allow` with 409 `incomplete_representation` for any agent's cut request, even after a full review. Deny still works.
 
-The bodies are the usual ones, with no separate code for this case, so retry later instead of treating the agent as gone. Nothing is reset or repaired automatically. Access comes back once the desktop reads the complete record again, for example after it next saves it.
+The bodies are the usual ones, with no separate code for this case, so retry later instead of treating the agent as gone. Helper approval rows may also be missing from the state read meanwhile. This state isn't cleared by any reset; access comes back once the desktop reads the complete record again, for example after it next saves it.
 
 When a durable agent's process exits (stopped, idle-slept, crashed; terminal or chat), the desktop broadcasts `pty:exit` and then `{type:"agent:status",payload:{id,agentId,kind:"durable",status:"sleeping",detailedStatus:null,lastActivityAt},seq}`. Exiting drops the agent's earlier events from replay, so this frame is what a replaying phone sees.
 
