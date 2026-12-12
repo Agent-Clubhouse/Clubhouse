@@ -1910,7 +1910,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       markFederationInputOwnershipUnknown(this.agentId);
     }
     const federation = prepareFederationInputs(this.agentId, federationInputs, wanted, submissionSessionId);
-    const attemptId = opts.attemptId ?? this.newId();
+    // Attempt ids are internal and never shown: drawn apart from newId, so they shift no session, message or turn id.
+    const attemptId = opts.attemptId ?? randomUUID();
     try {
       opts.beforeInput?.();
       if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
@@ -2323,7 +2324,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.dispatchInFlight = { item: next, session };
         this.armQueueExpiry();
         this.logQueueChange('dispatched', next);
-        if (!next.attemptId) next.attemptId = this.newId();
+        if (!next.attemptId) next.attemptId = randomUUID();
         attemptId = next.attemptId;
         const sending = this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending, undefined,
           () => { dispatchAttempted = true; }, (seen) => { receipt = seen; }, { attemptId, onHandoffEntered: () => { handoffEntered = true; } });

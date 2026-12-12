@@ -2377,7 +2377,7 @@ describe('held message diagnostics (#3297)', () => {
     runtimes.push(runtime);
     await runtime.start();
     const old = driver.last;
-    old.emit({ type: 'turn_started', turnId: 'synthetic-held-turn', data: { nativeTurnId: 'native-held' } });
+    old.emit({ type: 'turn_started', turnId: 'synthetic-held-turn', data: { trigger: 'prompt', nativeTurnId: 'native-held' } });
     await flush();
     const settled = vi.fn();
     const scheduled = await runtime.sendMessage('synthetic uncertain input', {
@@ -2615,7 +2615,7 @@ describe('held message diagnostics (#3297)', () => {
       } });
       const sentText = (session: typeof old) => session.sent.flatMap((s) => s.content.map((b) => (b.type === 'text' ? b.text : '')));
       try {
-        old.emit({ type: 'turn_ended', data: {} });
+        old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
         await flush();
         expect(sentText(old)).toEqual(['synthetic scheduled input']);
         expect(logs('Queued chat message dispatched')).toEqual([expect.objectContaining({ messageId: scheduled.messageId })]);
@@ -2682,7 +2682,7 @@ describe('held message diagnostics (#3297)', () => {
     const close = old.close.bind(old);
     // The transport fails the outstanding send as part of closing, before the runtime's end runs.
     vi.spyOn(old, 'close').mockImplementationOnce(async () => { refuse(new Error('synthetic transport closed')); await flush(); await close(); });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     expect(old.sent).toHaveLength(1);
     await runtime.stop();
@@ -2720,7 +2720,7 @@ describe('held message diagnostics (#3297)', () => {
       await close();
     });
     try {
-      old.emit({ type: 'turn_ended', data: {} });
+      old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
       await flush();
       expect(hooks).toBe(1);
       const stopping = runtime.stop({ throwOnFailure: true }).then(() => undefined, (error: unknown) => error);
@@ -2772,7 +2772,7 @@ describe('held message diagnostics (#3297)', () => {
     });
     const send = old.send.bind(old);
     Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return new Promise<never>(() => {}); } });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     expect(old.sent).toHaveLength(1);
     expect(runtime.hasPendingWork()).toBe(true);
@@ -2783,9 +2783,9 @@ describe('held message diagnostics (#3297)', () => {
     expect(next.delivery).toBe('queued');
     const before = transcript.length;
     // A backlog, then the end (or failure), all while the send is still out.
-    old.emit({ type: 'turn_started', turnId: 'synthetic-backlog-turn', data: {} });
+    old.emit({ type: 'turn_started', turnId: 'synthetic-backlog-turn', data: { trigger: 'prompt' } });
     old.emit({ type: 'agent_message', data: { messageId: 'synthetic-m1', text: 'synthetic reply' } });
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-backlog-turn', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-backlog-turn', data: { stopReason: 'end_turn' } });
     // AsyncQueue fails reads before its buffer, and only once no reader waits:
     // the failure follows a handled backlog and one more event.
     if (how === 'stream failure') await flush();
@@ -2831,7 +2831,7 @@ describe('held message diagnostics (#3297)', () => {
       const texts = (session: typeof s1) => session.sent.flatMap((s) => s.content.map((b) => (b.type === 'text' ? b.text : '')));
       let releaseB: (() => void) | undefined;
       try {
-        s1.emit({ type: 'turn_ended', data: {} });
+        s1.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
         await flush();
         expect(texts(s1)).toEqual(['synthetic first-session input']);
         if (ending === 'replacement fails') {
@@ -2849,7 +2849,7 @@ describe('held message diagnostics (#3297)', () => {
           const s2 = driver.last;
           expect(s2).not.toBe(s1);
           expect(runtime.hasPendingWork()).toBe(false);
-          s2.emit({ type: 'turn_started', data: {} });
+          s2.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
           await flush();
           const settledB = vi.fn();
           await runtime.sendMessage('synthetic second-session input', {
@@ -2858,7 +2858,7 @@ describe('held message diagnostics (#3297)', () => {
           const heldB = new Promise<void>((resolve) => { releaseB = resolve; });
           const sendB = s2.send.bind(s2);
           Object.assign(s2, { send: async (...args: Parameters<typeof s2.send>) => { const delivery = await sendB(...args); await heldB; return delivery; } });
-          s2.emit({ type: 'turn_ended', data: {} });
+          s2.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
           await flush();
           expect(texts(s2)).toEqual(['synthetic second-session input']);
           expect(runtime.hasPendingWork()).toBe(true);
@@ -2871,8 +2871,8 @@ describe('held message diagnostics (#3297)', () => {
           await flush();
           expect(settledB.mock.calls).toEqual([['delivered']]);
           expect(texts(s2)).toEqual(['synthetic second-session input']);
-          s2.emit({ type: 'turn_started', data: {} });
-          s2.emit({ type: 'turn_ended', data: {} });
+          s2.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+          s2.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
           await flush();
           expect(runtime.hasPendingWork()).toBe(false);
           await runtime.stop();
@@ -2914,7 +2914,7 @@ describe('held message diagnostics (#3297)', () => {
     } });
     vi.spyOn(old, 'close').mockRejectedValueOnce(new Error('synthetic close failed'));
     try {
-      old.emit({ type: 'turn_ended', data: {} });
+      old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
       await flush();
       expect(textsSent(old)).toEqual(['synthetic uncertain input']);
       await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('synthetic close failed');
@@ -2946,7 +2946,7 @@ describe('held message diagnostics (#3297)', () => {
   it('correlates an uncertain dispatch on a kept session only with the native turn it was accepted into, holding no input', async () => {
     const { runtime, old, settled, scheduled, accept } = await receiptRunning();
     vi.spyOn(old, 'close').mockRejectedValueOnce(new Error('synthetic close failed'));
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: { stopReason: 'end_turn' } });
     await flush();
     expect(textsSent(old)).toEqual(['synthetic uncertain input']);
     await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('synthetic close failed');
@@ -2963,20 +2963,20 @@ describe('held message diagnostics (#3297)', () => {
     await flush();
     expect(uncertain()).toBe(1);
     // Not its turn: a generic turn, a system turn naming it, another native turn.
-    old.emit({ type: 'turn_started', turnId: 'synthetic-generic', data: {} });
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-generic', data: {} });
+    old.emit({ type: 'turn_started', turnId: 'synthetic-generic', data: { trigger: 'prompt' } });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-generic', data: { stopReason: 'end_turn' } });
     old.emit({ type: 'turn_started', turnId: 'synthetic-system', data: { trigger: 'system', nativeTurnId: 'native-u' } });
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-system', data: {} });
-    old.emit({ type: 'turn_started', turnId: 'synthetic-other', data: { nativeTurnId: 'native-other' } });
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-other', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-system', data: { stopReason: 'end_turn' } });
+    old.emit({ type: 'turn_started', turnId: 'synthetic-other', data: { trigger: 'prompt', nativeTurnId: 'native-other' } });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-other', data: { stopReason: 'end_turn' } });
     await flush();
     expect(uncertain()).toBe(1);
     // Its own native turn starts; an end under another turn id is not its end.
-    old.emit({ type: 'turn_started', turnId: 'synthetic-u', data: { nativeTurnId: 'native-u' } });
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-mismatch', data: {} });
+    old.emit({ type: 'turn_started', turnId: 'synthetic-u', data: { trigger: 'prompt', nativeTurnId: 'native-u' } });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-mismatch', data: { stopReason: 'end_turn' } });
     await flush();
     expect(uncertain()).toBe(1);
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-u', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-u', data: { stopReason: 'end_turn' } });
     await flush();
     expect(uncertain()).toBe(0);
     expect(logs('Uncertain queued chat dispatch matched its finished native turn')).toHaveLength(1);
@@ -2994,7 +2994,7 @@ describe('held message diagnostics (#3297)', () => {
       await flush();
       throw new Error('synthetic close failed');
     });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('synthetic close failed');
     await flush();
@@ -3005,8 +3005,8 @@ describe('held message diagnostics (#3297)', () => {
     });
     expect(later.delivery).toBe('queued');
     // Nothing reads the session's events any more, so nothing can show it is live.
-    old.emit({ type: 'turn_started', data: {} });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     expect(old.sent).toHaveLength(0);
     // A retried stop ends it; the held input was never sent, so it is dropped once.
@@ -3042,7 +3042,7 @@ describe('held message diagnostics (#3297)', () => {
           if (++calls > 1) return delivery;
           return new Promise<never>((_, reject) => { refuse = reject; });
         } });
-        old.emit({ type: 'turn_ended', data: {} });
+        old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
         await flush();
         expect(old.sent).toHaveLength(1);
         if (order === 'refused, then the stream ends') {
@@ -3093,7 +3093,7 @@ describe('held message diagnostics (#3297)', () => {
     const internals = runtime as unknown as { drainQueue: () => Promise<void> };
     // The turn ends without its own drain, so two drains can start in the same tick.
     const skipped = vi.spyOn(internals, 'drainQueue').mockResolvedValueOnce(undefined);
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     skipped.mockRestore();
     expect(old.sent).toHaveLength(0);
@@ -3114,7 +3114,7 @@ describe('held message diagnostics (#3297)', () => {
       await drains;
       await flush();
       old.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
-      old.emit({ type: 'turn_ended', data: {} });
+      old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
       await flush();
       expect(old.sent.map((s) => s.content)).toEqual(['synthetic first queued', 'synthetic second queued'].map((text) => [{ type: 'text', text }]));
     } finally {
@@ -3143,7 +3143,7 @@ describe('held message diagnostics (#3297)', () => {
       };
       throw new Error('synthetic close failed');
     });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     expect(old.sent).toHaveLength(1);
     // Already let go of when the failure was reported, and nothing replaced it.
@@ -3174,8 +3174,8 @@ describe('held message diagnostics (#3297)', () => {
     try {
       await flush();
       for (let i = 0; i < 80; i++) {
-        old.emit({ type: 'turn_started', turnId: `synthetic-${i}`, data: { nativeTurnId: `native-${i}` } });
-        old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: {} });
+        old.emit({ type: 'turn_started', turnId: `synthetic-${i}`, data: { trigger: 'prompt', nativeTurnId: `native-${i}` } });
+        old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: { stopReason: 'end_turn' } });
         await flush();
       }
       const submissions = (runtime as unknown as { nativeSubmissions: WeakMap<object, { observed: Map<string, unknown> }> }).nativeSubmissions.get(old);
@@ -3203,8 +3203,8 @@ describe('held message diagnostics (#3297)', () => {
     const sending = runtime.sendMessage('synthetic slow input', { source: 'user' });
     await flush();
     for (let i = 0; i < 80; i++) {
-      old.emit({ type: 'turn_started', turnId: `synthetic-${i}`, data: { nativeTurnId: `native-${i}` } });
-      old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: {} });
+      old.emit({ type: 'turn_started', turnId: `synthetic-${i}`, data: { trigger: 'prompt', nativeTurnId: `native-${i}` } });
+      old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: { stopReason: 'end_turn' } });
       await flush();
     }
     // native-3 started and ended long ago; it is no longer remembered.
@@ -3214,10 +3214,10 @@ describe('held message diagnostics (#3297)', () => {
     expect(runtime.hasPendingWork()).toBe(false);
     expect(logs('Chat input receipt names a turn that may have been forgotten; ownership unknown')).toEqual([{ agentId: 'agent-1' }]);
     // The queue is not held behind a start that will never come.
-    old.emit({ type: 'turn_started', turnId: 'synthetic-busy', data: { nativeTurnId: 'native-busy' } });
+    old.emit({ type: 'turn_started', turnId: 'synthetic-busy', data: { trigger: 'prompt', nativeTurnId: 'native-busy' } });
     await flush();
     await runtime.sendMessage('synthetic next input', { source: 'action', delivery: 'queued' });
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-busy', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-busy', data: { stopReason: 'end_turn' } });
     await flush();
     expect(textsSent(old)).toEqual(['synthetic slow input', 'synthetic next input']);
   });
@@ -3227,7 +3227,7 @@ describe('held message diagnostics (#3297)', () => {
   it('never resolves an uncertain dispatch on a system turn its receipt names, and reports it as active work only while it may run', async () => {
     const { runtime, old, settled, scheduled, accept } = await receiptRunning();
     vi.spyOn(old, 'close').mockRejectedValueOnce(new Error('synthetic close failed'));
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: { stopReason: 'end_turn' } });
     await flush();
     expect(textsSent(old)).toEqual(['synthetic uncertain input']);
     await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('synthetic close failed');
@@ -3241,7 +3241,7 @@ describe('held message diagnostics (#3297)', () => {
     await flush();
     accept({ delivery: 'prompt', nativeTurn: { id: 'native-u', completed: false } });
     await flush();
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-system', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-system', data: { stopReason: 'end_turn' } });
     await flush();
     expect(logs('Uncertain queued chat dispatch matched its finished native turn')).toEqual([]);
     // A provider's own turn carries none of the input: nothing more can show it, and nothing waits on it.
@@ -3254,7 +3254,7 @@ describe('held message diagnostics (#3297)', () => {
   // is not an end, a mismatched end ends nothing, and a system start never resolves it.
   it.each(['prompt', 'system'] as const)('reads a receipt arriving during the close from the %s start it names', async (trigger) => {
     const { runtime, old, settled, scheduled, accept } = await receiptRunning();
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: { stopReason: 'end_turn' } });
     await flush();
     expect(textsSent(old)).toEqual(['synthetic uncertain input']);
     // The turn the receipt will name starts while the send is still out.
@@ -3271,10 +3271,10 @@ describe('held message diagnostics (#3297)', () => {
     const uncertain = () => runtime.getPendingWorkDiagnostic().uncertainCount;
     // A running start may still carry it; a system start never does.
     expect(uncertain()).toBe(trigger === 'prompt' ? 1 : 0);
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-mismatch', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-mismatch', data: { stopReason: 'end_turn' } });
     await flush();
     expect(uncertain()).toBe(trigger === 'prompt' ? 1 : 0);
-    old.emit({ type: 'turn_ended', turnId: 'synthetic-u', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-u', data: { stopReason: 'end_turn' } });
     await flush();
     expect(uncertain()).toBe(0);
     expect(logs('Uncertain queued chat dispatch matched its finished native turn')).toHaveLength(trigger === 'prompt' ? 1 : 0);
@@ -3290,7 +3290,7 @@ describe('held message diagnostics (#3297)', () => {
     const { runtime, driver } = await running({ beforePrompt: () => (++hooks === 1 ? new Promise<void>((resolve) => { releaseHook = resolve; }) : Promise.resolve()) });
     const old = driver.last;
     await runtime.sendMessage('synthetic old queued', { source: 'action', delivery: 'queued' });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     expect(hooks).toBe(1);
     try {
@@ -3298,10 +3298,10 @@ describe('held message diagnostics (#3297)', () => {
       await flush();
       const next = driver.last;
       expect(next).not.toBe(old);
-      next.emit({ type: 'turn_started', turnId: 'synthetic-new-turn', data: {} });
+      next.emit({ type: 'turn_started', turnId: 'synthetic-new-turn', data: { trigger: 'prompt' } });
       await flush();
       await runtime.sendMessage('synthetic new queued', { source: 'action', delivery: 'queued' });
-      next.emit({ type: 'turn_ended', turnId: 'synthetic-new-turn', data: {} });
+      next.emit({ type: 'turn_ended', turnId: 'synthetic-new-turn', data: { stopReason: 'end_turn' } });
       await flush();
       expect(textsSent(next)).toEqual(['synthetic new queued']);
     } finally {
@@ -3324,7 +3324,7 @@ describe('held message diagnostics (#3297)', () => {
     const internals = runtime as unknown as Internals;
     await runtime.sendMessage('synthetic queued input', { source: 'action', delivery: 'queued' });
     vi.spyOn(internals, 'drainAfterTurn').mockResolvedValueOnce(undefined);
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     expect(runtime.getState()).toBe('idle');
     expect(old.sent).toHaveLength(0);
@@ -3360,7 +3360,7 @@ describe('held message diagnostics (#3297)', () => {
         stage: 'rpc_pre_admission', code: 'rpc_invalid_params', attemptId: whose === 'this attempt' ? options?.attemptId : 'synthetic-other-attempt',
       });
     } });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     expect(seen?.attemptId).toBe('synthetic-attempt');
     if (whose === 'this attempt') {
@@ -3390,7 +3390,7 @@ describe('held message diagnostics (#3297)', () => {
     await runtime.sendMessage('synthetic scheduled input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled } });
     const send = old.send.bind(old);
     Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return new Promise<never>(() => {}); } });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     const stopping = runtime.stop();
     await flush();
@@ -3431,7 +3431,7 @@ describe('held message diagnostics (#3297)', () => {
       await send(...args);
       return new Promise<never>((_resolve, reject) => { rejectSend = reject; });
     } });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     const sessionId = runtime.getSessionId();
     const stopping = runtime.stop();
@@ -3482,7 +3482,7 @@ describe('held message diagnostics (#3297)', () => {
     const queued = await runtime.sendMessage('synthetic scheduled input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: vi.fn() } });
     const send = old.send.bind(old);
     Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return new Promise<never>(() => {}); } });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     await runtime.stop();
     await flush();
@@ -3507,7 +3507,7 @@ describe('held message diagnostics (#3297)', () => {
     const queued = await runtime.sendMessage('synthetic scheduled input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: vi.fn() } });
     const send = old.send.bind(old);
     Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return new Promise<never>(() => {}); } });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     await runtime.stop();
     await flush();
@@ -3529,7 +3529,7 @@ describe('held message diagnostics (#3297)', () => {
     const queued = await runtime.sendMessage('synthetic scheduled input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: vi.fn() } });
     const send = old.send.bind(old);
     Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return new Promise<never>(() => {}); } });
-    old.emit({ type: 'turn_ended', data: {} });
+    old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
     const stopping = runtime.stop();
     await flush();
@@ -3571,7 +3571,7 @@ describe('held message diagnostics (#3297)', () => {
     const durable = () => transcript.filter((e) => e.type === 'queue_state'
       && e.data.transition.status === 'delivery_unknown' && e.data.transition.durable === undefined);
     try {
-      old.emit({ type: 'turn_ended', data: {} });
+      old.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
       await flush();
       expect(textsSent(old)).toEqual(['synthetic clear-raced input']);
       const sessionId = runtime.getSessionId();
