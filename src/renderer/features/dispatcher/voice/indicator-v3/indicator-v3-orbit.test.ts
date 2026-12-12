@@ -262,49 +262,49 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
     }
   });
 
-  it('enforces face density, alpha-weighted coverage <= 2.5%, radius <= 1.5px, alpha <= 0.5, and middle-third exclusion across all states and viewports', () => {
-    const cases: Array<[number, number]> = [
-      [1160, 400],
-      [280, 260],
-      [56, 56],
-    ];
-    for (const [w, h] of cases) {
-      const L = layoutForV3(w, h)!;
-      const dust = dustForV3(L, DEFAULT_SEED);
-      const poses = allocatePoses(dust.length);
-      let maxFrontCount = 0;
-      let maxCoverage = 0;
-      let maxRadius = 0;
-      let maxAlpha = 0;
-      let minDistFrac = Infinity;
-      let sawOccluded = false;
-      let sawFront = false;
+  // One case per viewport, so no single case carries all three under the 15 s budget: the
+  // nightly coverage run timed the combined case out (#4529). Each still checks every state
+  // and step, with its own locals and bounds.
+  it.each([
+    { w: 1160, h: 400 },
+    { w: 280, h: 260 },
+    { w: 56, h: 56 },
+  ])('enforces face density, alpha-weighted coverage <= 2.5%, radius <= 1.5px, alpha <= 0.5, and middle-third exclusion across all states at the $w x $h viewport', ({ w, h }) => {
+    const L = layoutForV3(w, h)!;
+    const dust = dustForV3(L, DEFAULT_SEED);
+    const poses = allocatePoses(dust.length);
+    let maxFrontCount = 0;
+    let maxCoverage = 0;
+    let maxRadius = 0;
+    let maxAlpha = 0;
+    let minDistFrac = Infinity;
+    let sawOccluded = false;
+    let sawFront = false;
 
-      for (const state of ['idle', 'listen', 'think', 'speak'] as const) {
-        let clock = createClock(state, false);
-        const props = makeProps(state, { level: state === 'speak' ? 1 : 0 });
-        for (let step = 0; step <= 240; step++) {
-          clock = stepClock(clock, (step * 1000) / 20, props);
-          evaluatePosesV3(dust, poses, L, clock, coronaAlpha(clock));
-          const m = faceMetrics(poses, L);
-          if (m.occludedCount > 0) sawOccluded = true;
-          if (m.frontCount > 0) sawFront = true;
-          maxFrontCount = Math.max(maxFrontCount, m.frontCount);
-          maxCoverage = Math.max(maxCoverage, m.alphaWeightedCoverage);
-          maxRadius = Math.max(maxRadius, m.maxFaceRadiusPx);
-          maxAlpha = Math.max(maxAlpha, m.maxFaceAlpha);
-          minDistFrac = Math.min(minDistFrac, m.minFrontDistFrac);
-        }
+    for (const state of ['idle', 'listen', 'think', 'speak'] as const) {
+      let clock = createClock(state, false);
+      const props = makeProps(state, { level: state === 'speak' ? 1 : 0 });
+      for (let step = 0; step <= 240; step++) {
+        clock = stepClock(clock, (step * 1000) / 20, props);
+        evaluatePosesV3(dust, poses, L, clock, coronaAlpha(clock));
+        const m = faceMetrics(poses, L);
+        if (m.occludedCount > 0) sawOccluded = true;
+        if (m.frontCount > 0) sawFront = true;
+        maxFrontCount = Math.max(maxFrontCount, m.frontCount);
+        maxCoverage = Math.max(maxCoverage, m.alphaWeightedCoverage);
+        maxRadius = Math.max(maxRadius, m.maxFaceRadiusPx);
+        maxAlpha = Math.max(maxAlpha, m.maxFaceAlpha);
+        minDistFrac = Math.min(minDistFrac, m.minFrontDistFrac);
       }
-
-      expect(sawOccluded).toBe(true);
-      expect(sawFront).toBe(true);
-      expect(maxFrontCount).toBeLessThanOrEqual(FACE_COUNT_CAP[L.tier]);
-      expect(maxCoverage).toBeLessThanOrEqual(MAX_FACE_COVERAGE);
-      expect(maxRadius).toBeLessThanOrEqual(MAX_FACE_RADIUS_PX + 1e-6);
-      expect(maxAlpha).toBeLessThanOrEqual(MAX_FACE_ALPHA + 1e-6);
-      expect(minDistFrac).toBeGreaterThan(MIDDLE_THIRD_FRAC);
     }
+
+    expect(sawOccluded).toBe(true);
+    expect(sawFront).toBe(true);
+    expect(maxFrontCount).toBeLessThanOrEqual(FACE_COUNT_CAP[L.tier]);
+    expect(maxCoverage).toBeLessThanOrEqual(MAX_FACE_COVERAGE);
+    expect(maxRadius).toBeLessThanOrEqual(MAX_FACE_RADIUS_PX + 1e-6);
+    expect(maxAlpha).toBeLessThanOrEqual(MAX_FACE_ALPHA + 1e-6);
+    expect(minDistFrac).toBeGreaterThan(MIDDLE_THIRD_FRAC);
   });
 
   it('fades every mote to alpha 0 before elliptical containment (rx, ry) across all states', () => {

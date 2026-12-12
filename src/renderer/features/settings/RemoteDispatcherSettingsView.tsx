@@ -17,6 +17,7 @@ import {
   settingsTextArea,
 } from './SettingsLayout';
 import { remoteControlReason } from './remoteCapabilityReasons';
+import { RemoteVoiceSettingsSection } from './RemoteVoiceSettingsSection';
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -393,6 +394,12 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
               )}
             </SettingsBlock>
           </SettingsSection>
+          <RemoteVoiceSettingsSection
+            fingerprint={satellite?.fingerprint || satelliteId}
+            hostName={hostName}
+            connected={connected}
+            generation={satellite?.connectionGeneration ?? 0}
+          />
         </>
       )}
 
@@ -411,14 +418,6 @@ export function RemoteDispatcherSettingsView({ satelliteId, hostName }: { satell
         <SettingsField
           label="Connected agents"
           help={remoteControlReason('app.dispatcher.open-card', hostName)}
-          disabled
-        />
-      </SettingsSection>
-
-      <SettingsSection title="Lead">
-        <SettingsField
-          label="Network lead"
-          help={remoteControlReason('app.dispatcher.lead', hostName)}
           disabled
         />
       </SettingsSection>

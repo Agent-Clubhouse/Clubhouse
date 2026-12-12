@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { Action } from '../../../shared/actions';
+import type { EngineState } from './engine';
 
 const stores = vi.hoisted(() => new Map<string, { atomic?: boolean; onLoad?: (r: { raw: string } | { error: unknown }) => void }>());
 const backup = vi.hoisted(() => vi.fn());
@@ -39,6 +41,24 @@ describe('actions store', () => {
     await history.purgeGroupProject!('gp1');
     history.put(run);
     expect(history.list()).toEqual([]);
+  });
+  // #4437: both loaders copy a list of known fields, so one left out is lost at
+  // the next launch. Required<> makes a new field a type error here until it's added.
+  it('keeps every saved Action field across a reload', () => {
+    const action: Required<Action> = {
+      id: 'a', name: 'Tell lead', trigger: { kind: 'event', event: 'agent.slept', source: { kind: 'agent', agentId: 'lead' } },
+      steps: [{ kind: 'message', agentId: 'pm', text: 'Check' }], overlap: 'queue', owner: { kind: 'group_project', groupProjectId: 'gp1' },
+      quickAccess: 'none', enabled: false, endsAt: 100, maxRuns: 5, runsUsed: 2, offReason: 'Off', problem: 'Failed', subscription: true,
+      createdAt: 1, updatedAt: 2,
+    };
+    expect(sanitizeActions(JSON.parse(JSON.stringify([action])))).toEqual([action]);
+  });
+  it('keeps every saved engine state field across a reload', () => {
+    const state: Required<EngineState> = {
+      nextAt: { a: 10 }, waits: [{ actionId: 'a', agentId: 'lead', sourceAgentId: 'quick', device: { id: 'd', name: 'Mac', kind: 'computer' }, startedAt: 1, dueAt: 2, chain: ['b'], detail: 'x' }],
+      lastUse: 3, lastFiredDate: { a: '2026-11-09' }, throttleStarts: { a: [4] }, hourlyStarts: { a: [5] }, idleFiredAt: { a: 6 },
+    };
+    expect(migrations.get('actions.json')!(JSON.parse(JSON.stringify({ actions: [], state })))).toEqual({ version: 1, actions: [], state });
   });
   it('retains a group project owner across reload and rejects missing project ids', () => {
     const action = { id: 'a', name: 'Check', trigger: { kind: 'once', at: 100 }, steps: [{ kind: 'notify', text: 'Check' }], owner: { kind: 'group_project', groupProjectId: 'gp1' }, enabled: true, overlap: 'skip', createdAt: 1, updatedAt: 1 };

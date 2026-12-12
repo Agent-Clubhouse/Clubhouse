@@ -25,7 +25,7 @@
 import type { PermissionLevel } from '../../../shared/chat/capabilities';
 import type { SpawnOpts } from '../types';
 
-export class AntigravityAccessError extends Error {}
+export class AntigravityAccessError extends Error { readonly telemetryName = 'AntigravityAccessError'; }
 
 /** The level a terminal launch starts at, from `access` or the legacy free-agent pair. */
 export function antigravityStartLevel(opts: Pick<SpawnOpts, 'access' | 'freeAgentMode' | 'permissionMode'>): PermissionLevel {

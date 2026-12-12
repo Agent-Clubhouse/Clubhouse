@@ -27,7 +27,7 @@ vi.mock('./settings', () => ({
 import * as path from 'path';
 import { forceFlushTelemetry, getLocalSink, isTelemetryActive, tel, telemetryLevel } from './facade';
 import { diag, getDiagSink, isDiagActive } from './diag';
-import { _resetLocalRecordingForTests, isDiagRecordingWanted, isLocalRecordingWanted, localRecordSalt, migrateLocalLevel, readLocalEvents, runRetention, runStartupRetention, syncLocalRecording } from './local-control';
+import { _resetLocalRecordingForTests, isDiagRecordingWanted, isLocalRecordingWanted, localRecordSalt, migrateLocalLevel, readLocalEvents, restartLocalRecording, runRetention, runStartupRetention, syncLocalRecording } from './local-control';
 import { LOG_RETENTION_TIERS } from '../../shared/types';
 import { TELEMETRY_CONSENT_VERSION } from '../../shared/telemetry/settings-types';
 
@@ -149,6 +149,30 @@ describe('local recording control', () => {
     logSettings.getSettings.mockReturnValue({ ...base, enabled: false });
     await syncLocalRecording();
     expect(getDiagSink()).toBeNull();
+  });
+
+  it.each([
+    ['a settings change', () => {
+      logSettings.getSettings.mockReturnValue({ ...base, telemetryRecording: false });
+      return syncLocalRecording();
+    }],
+    ['a fresh start', () => restartLocalRecording()],
+  ])('loses no diag line written while the recorder restarts for %s (#2407)', async (_why, restart) => {
+    await syncLocalRecording();
+    const first = getDiagSink();
+    diag('core:pty', 'error', 'before the restart');
+
+    const restarting = restart();
+    diag('core:pty', 'error', 'during the restart');
+    await restarting;
+    diag('core:pty', 'error', 'after the restart');
+    await forceFlushTelemetry();
+
+    expect(getDiagSink()).not.toBe(first);
+    const written = fsp.appendFile.mock.calls.map((c) => (c as unknown as [string, string])[1]).join('');
+    for (const msg of ['before the restart', 'during the restart', 'after the restart']) {
+      expect(written.split(msg)).toHaveLength(2);
+    }
   });
 
   it('stops when logging is turned off at runtime, flushing what it had', async () => {

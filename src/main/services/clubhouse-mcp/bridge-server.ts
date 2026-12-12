@@ -30,6 +30,28 @@ let server: http.Server | null = null;
 let serverPort = 0;
 let readyPromise: Promise<number> | null = null;
 
+/**
+ * One start's readiness. A stop or a newer start rejects the one it replaces,
+ * so nobody waits on it forever, and a replaced start's listen or error
+ * callback never publishes a port or settles the newer one.
+ */
+interface Readiness {
+  promise: Promise<number> | null;
+  reject: (err: Error) => void;
+  settled: boolean;
+}
+let readiness: Readiness | null = null;
+
+function replaceReadiness(why: string): void {
+  const replaced = readiness;
+  readiness = null;
+  if (!replaced || replaced.settled) return;
+  replaced.settled = true;
+  // It may have no waiter left: this rejection is never an unhandled one.
+  replaced.promise?.catch((): undefined => undefined);
+  replaced.reject(new Error(why));
+}
+
 /** Active SSE connections keyed by agentId. */
 const sseConnections = new Map<string, Set<http.ServerResponse>>();
 
@@ -515,11 +537,22 @@ export function start(): Promise<number> {
     for (const boundAgentId of agentsWiredTo(agentId)) notifyToolsChanged(boundAgentId);
   });
 
-  readyPromise = new Promise((resolve, reject) => {
-    server = http.createServer(handleRequest);
+  replaceReadiness('MCP bridge server start replaced by a newer start');
+  const own: Readiness = { promise: null, reject: () => undefined, settled: false };
+  readiness = own;
+  const ready = new Promise<number>((resolve, reject) => {
+    own.reject = reject;
+    const ownServer = http.createServer(handleRequest);
+    server = ownServer;
 
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server?.address();
+    ownServer.listen(0, '127.0.0.1', () => {
+      // Replaced by a stop or a newer start: never publish this server's port.
+      if (readiness !== own) {
+        try { ownServer.close(); } catch { /* telemetry-exempt: a replaced server that is already closed */ }
+        return;
+      }
+      own.settled = true;
+      const addr = ownServer.address();
       if (addr && typeof addr === 'object') {
         serverPort = addr.port;
         appLog('core:mcp', 'info', `MCP bridge server listening on 127.0.0.1:${serverPort}`, {
@@ -533,19 +566,24 @@ export function start(): Promise<number> {
       }
     });
 
-    server.on('error', (err: Error) => {
+    ownServer.on('error', (err: Error) => {
       appLog('core:mcp', 'error', 'MCP bridge server error', {
         meta: { error: err.message, stack: err.stack },
       });
+      own.settled = true;
+      // Settles only this start's readiness, never a newer one.
       reject(err);
     });
   });
-
+  own.promise = ready;
+  readyPromise = ready;
   return readyPromise;
 }
 
 export function stop(): void {
   unsubscribeAll();
+  // A start still waiting on its listen is over: its waiters get a rejection.
+  replaceReadiness('MCP bridge server stopped');
 
   // Close all SSE connections
   for (const connections of sseConnections.values()) {

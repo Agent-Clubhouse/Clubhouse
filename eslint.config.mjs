@@ -67,7 +67,6 @@ const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/hub/CrossProjectAgentPicker.tsx',
   'src/renderer/plugins/builtin/hub/HubPane.tsx',
   'src/renderer/plugins/builtin/hub/main.ts',
-  'src/renderer/plugins/builtin/review/host.ts',
   'src/renderer/plugins/builtin/sessions/main.ts',
   'src/renderer/plugins/builtin/terminal/TerminalCanvasWidget.tsx',
 ]);
@@ -212,6 +211,20 @@ export default tseslint.config(
     files: ['src/main/services/annex-server.ts'],
     plugins: { 'clubhouse-annex': { rules: { 'ws-handler-safe-send': wsHandlerSafeSend } } },
     rules: { 'clubhouse-annex/ws-handler-safe-send': 'error' },
+  },
+  {
+    // The Annex client's requests go through its transport module, annex-request.ts (#4406).
+    // A named import of request/get from http(s) is caught by the client's TLS source check.
+    files: ['src/main/services/annex-client*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-properties': ['error',
+        { object: 'https', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'https', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'http', property: 'request', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+        { object: 'http', property: 'get', message: 'The Annex client makes its HTTP requests through annex-request.ts, which settles each one and pins its TLS (#4406).' },
+      ],
+    },
   },
   {
     files: [

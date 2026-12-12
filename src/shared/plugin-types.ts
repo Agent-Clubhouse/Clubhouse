@@ -223,7 +223,7 @@ export const PERMISSION_DESCRIPTIONS: Record<PluginPermission, string> = {
   'agent-config.permissions': 'Modify agent permission allow/deny rules (elevated)',
   'agents.free-agent-mode': 'Start agents above Ask first, at Auto-accept edits, Auto or Full access (elevated)',
   'agent-config.mcp': 'Inject MCP server configurations into project agents (elevated)',
-  sounds: 'Register and manage custom notification sound packs',
+  sounds: 'Nothing: Clubhouse no longer supports sound packs',
   theme: 'Read the current theme and subscribe to theme changes',
   workspace: 'Read and write files in the plugin workspace directory',
   'workspace.watch': 'Watch workspace files and directories for changes',
@@ -331,7 +331,7 @@ export interface PluginContributes {
   settings?: PluginSettingDeclaration[];
   storage?: PluginStorageDeclaration;
   help?: PluginHelpContribution;
-  /** Declare a sound pack that ships with this plugin. */
+  /** Accepted so older manifests load; sound packs are no longer supported. */
   sounds?: PluginSoundPackDeclaration;
   /** Declare color themes that ship with this plugin (v0.7+). */
   themes?: PluginThemeDeclaration[];
@@ -924,6 +924,8 @@ export interface FilesAPI {
   /**
    * Watch files matching a glob pattern for changes (v0.7+, requires files.watch permission).
    * Callback receives batched file events. Returns a Disposable to stop watching.
+   * Changes inside node_modules, .git, .webpack, dist, .next and __pycache__ are
+   * left out unless the folder appears as a literal path segment in the glob.
    */
   watch(glob: string, callback: (events: FileEvent[]) => void): Disposable;
   /**
@@ -1124,12 +1126,13 @@ export interface ProcessAPI {
 }
 
 // ── Sounds API ────────────────────────────────────────────────────────
+// Sound packs were removed; every call resolves without doing anything.
 export interface SoundsAPI {
-  /** Register a sound pack from this plugin. Uses the plugin's sounds/ directory. */
+  /** Does nothing; kept so existing plugins keep working. */
   registerPack(name?: string): Promise<void>;
-  /** Unregister the sound pack from this plugin. */
+  /** Does nothing; kept so existing plugins keep working. */
   unregisterPack(): Promise<void>;
-  /** List all available sound packs (user + plugin). */
+  /** Always resolves to an empty list. */
   listPacks(): Promise<Array<{ id: string; name: string; source: 'user' | 'plugin' }>>;
 }
 

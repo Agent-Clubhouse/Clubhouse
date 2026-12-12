@@ -137,6 +137,15 @@ describe('ChromeBody Dispatcher view (#2538)', () => {
     expect(screen.getByTestId('first-run')).toBeTruthy();
   });
 
+  it('does not take an unreadable project list for a fresh install (#4474)', async () => {
+    await act(async () => { useProjectStore.setState({ projects: [], activeProjectId: null, projectsError: 'EACCES' }); });
+    await renderSettled(<ChromeBody />);
+    expect(screen.queryByTestId('first-run')).toBeNull();
+    expect(screen.getByTestId('project-list-unreadable')).toBeTruthy();
+    await act(async () => { useProjectStore.setState({ projectsError: null }); });
+    expect(screen.getByTestId('first-run')).toBeTruthy();
+  });
+
   it('keeps the project fallback from closing it', async () => {
     await act(async () => { useProjectStore.setState({ activeProjectId: null }); });
     await act(async () => { useUIStore.setState({ dispatcherOpen: true }); });

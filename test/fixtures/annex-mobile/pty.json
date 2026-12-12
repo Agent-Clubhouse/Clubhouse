@@ -243,6 +243,48 @@
       }
     },
     {
+      "name": "resize: invalid_size",
+      "replies": [
+        {
+          "payload": {
+            "agentId": "shell_1",
+            "message": "invalid_size",
+            "op": "pty:resize"
+          },
+          "type": "error"
+        }
+      ],
+      "request": {
+        "payload": {
+          "agentId": "shell_1",
+          "cols": 0,
+          "rows": 24
+        },
+        "type": "pty:resize"
+      }
+    },
+    {
+      "name": "input: host_restarting",
+      "replies": [
+        {
+          "payload": {
+            "agentId": "shell_1",
+            "code": "pty:input_refused",
+            "message": "host_restarting",
+            "op": "pty:input"
+          },
+          "type": "error"
+        }
+      ],
+      "request": {
+        "payload": {
+          "agentId": "shell_1",
+          "data": "ls\r"
+        },
+        "type": "pty:input"
+      }
+    },
+    {
       "name": "input: too long",
       "replies": [
         {

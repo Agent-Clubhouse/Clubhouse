@@ -31,7 +31,7 @@ import {
   type RemoteTelemetryStatus,
 } from '../../../shared/remote-telemetry-parity';
 import type { TelemetryAcknowledgements, TelemetryConfirmation, TelemetryDestinationKind } from '../../../shared/telemetry/settings-types';
-import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention, type SoundPackInfo, type SpawnMode } from '../../../shared/types';
+import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention, type SpawnMode } from '../../../shared/types';
 import { PLAN_PROVIDERS, UsagePlanLimits } from './UsagePlanLimits';
 import { isQuotaAnswer, nextShownQuota, type ShownQuotas } from './usage-quota-cache';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '../../../shared/usage-summary';
@@ -47,7 +47,6 @@ import { SelectedAvailability } from './RemoteHostAvailabilityPanel';
 import { SelectedStartup } from './RemoteStartupStatusPanel';
 import { RemoteAgentAppDefaults } from './RemoteAgentAppDefaults';
 import { RemoteNotificationSettings } from './RemoteNotificationSettings';
-import { SoundPackImportPanel } from './RemoteSoundPackImport';
 import { ManagedTemplatesField } from './RemoteManagedTemplates';
 import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 import { Recovery } from './RemotePairingRecoveryPanel';
@@ -837,56 +836,11 @@ export function RemoteKeyboardShortcutsSettingsView({ fingerprint, hostName, con
   );
 }
 
-export function RemoteNotificationsSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
-  const lifetime = useRemoteHumanLifetime(fingerprint);
-  const [packs, setPacks] = useState<SoundPackInfo[] | null>(null);
-  const [packsError, setPacksError] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const packsAttemptRef = useRef(0);
-
-  const loadPacks = useCallback(async () => {
-    if (!connected) return;
-    const attempt = ++packsAttemptRef.current;
-    setPacksError(null);
-    try {
-      const res = await window.clubhouse.annexClient.appListSoundPacks(fingerprint);
-      if (attempt !== packsAttemptRef.current) return;
-      setPacks(Array.isArray(res?.packs) ? res.packs : []);
-    } catch {
-      if (attempt !== packsAttemptRef.current) return;
-      setPacksError(`Could not read installed sound packs on ${hostName}.`);
-    }
-  }, [fingerprint, hostName, connected]);
-
-  useEffect(() => {
-    packsAttemptRef.current++;
-    setPacks(null);
-    setPacksError(null);
-    setConfirmDeleteId(null);
-    if (connected) void loadPacks();
-    return () => { packsAttemptRef.current++; };
-  }, [fingerprint, connected, generation, loadPacks]);
-
-  const handleDeletePack = async (packId: string) => {
-    if (!connected || deletingId) return;
-    setDeletingId(packId);
-    setPacksError(null);
-    try {
-      await window.clubhouse.annexClient.appDeleteSoundPack(fingerprint, packId);
-      setConfirmDeleteId(null);
-      await loadPacks();
-    } catch {
-      setPacksError(`Could not delete sound pack "${packId}" on ${hostName}.`);
-    } finally {
-      setDeletingId(null);
-    }
-  };
-
+export function RemoteNotificationsSettingsView({ fingerprint, hostName, connected }: RemotePageProps) {
   return (
     <SettingsPage
       title="Notifications & alerts"
-      description="Read-only notification preferences and sound pack management."
+      description="Read-only notification preferences."
       testId="remote-notifications-settings"
     >
       {connected ? (
@@ -899,54 +853,9 @@ export function RemoteNotificationsSettingsView({ fingerprint, hostName, connect
         </SettingsSection>
       )}
 
-      <SettingsSection title="Installed sound packs">
-        {packsError && <p role="alert" className={settingsError}>{packsError}</p>}
-        {connected && packs && packs.length === 0 && (
-          <SettingsBlock>
-            <p className={settingsHelp}>No sound packs installed on {hostName}.</p>
-          </SettingsBlock>
-        )}
-        {connected && packs && packs.map((pack) => (
-          <SettingsField
-            key={pack.id}
-            label={pack.name}
-            help={`${pack.source === 'plugin' ? 'Plugin pack' : 'User pack'} · ${Object.keys(pack.sounds).length} sound(s)`}
-          >
-            {pack.source === 'user' && (
-              confirmDeleteId === pack.id ? (
-                <div className="flex items-center gap-2">
-                  <Button kind="danger" disabled={deletingId !== null} onClick={() => void handleDeletePack(pack.id)}>
-                    Confirm delete
-                  </Button>
-                  <Button kind="ghost" disabled={deletingId !== null} onClick={() => setConfirmDeleteId(null)}>
-                    Cancel
-                  </Button>
-                </div>
-              ) : (
-                <Button kind="ghost" disabled={deletingId !== null} onClick={() => setConfirmDeleteId(pack.id)}>
-                  Delete
-                </Button>
-              )
-            )}
-          </SettingsField>
-        ))}
-      </SettingsSection>
-
-      <SettingsSection title="Sound packs">
-        <SettingsBlock>
-          <SoundPackImportPanel
-            key={fingerprint}
-            host={fingerprint}
-            label={hostName}
-            generation={lifetime}
-            connected={connected}
-          />
-        </SettingsBlock>
-      </SettingsSection>
-
       <SettingsSection title="Local only settings">
         <SettingsField
-          label="Editing notifications, badges and active sound packs"
+          label="Editing notifications and badges"
           help={remoteSurfaceReason('app.notifications', hostName)}
           disabled
         />
@@ -1603,7 +1512,7 @@ export function RemoteExperimentalSettingsView({ fingerprint, hostName, connecte
       <div className="mt-[22px]">
         <RemoteCatalogField settingKey="experimental.goobers" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="experimental.dispatcherDebug" hostName={hostName} controller={controller} connected={connected} />
-        <RemoteCatalogField settingKey="experimental.antigravityProvider" hostName={hostName} controller={controller} connected={connected} />
+        <RemoteCatalogField settingKey="experimental.voiceGroupCalls" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="app.restart" hostName={hostName} controller={controller} connected={connected} />
       </div>
     </SettingsPage>

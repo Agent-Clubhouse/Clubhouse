@@ -13,6 +13,7 @@ import { scanHandoffGitHistory } from './handoff-git-bundle';
 import { handoffGitPlatformFlags, reportHandoffGitFailure } from './handoff-git-diagnostics';
 import { handoffGitFile, handoffGitLocation } from './handoff-git-paths';
 import { createHandoffQuarantine } from './handoff-quarantine';
+import { removeHandoffTemporary } from './handoff-cleanup';
 const exec = promisify(execFile);
 
 /** Acquires objects only after receiver-side checks. It never checks out or alters an existing branch. */
@@ -139,6 +140,7 @@ export async function receiveHandoffCommit(options: {
     if (!await hasCommit()) throw new HandoffSnapshotError('hash_mismatch');
     return { commit, source };
   } finally {
-    await ownedQuarantine.cleanup();
+    // The age-based sweep removes an external quarantine left behind; a nested one goes with staging.
+    await removeHandoffTemporary('quarantine', () => ownedQuarantine.cleanup());
   }
 }

@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const W = vi.hoisted(() => ({ quota: {} as Record<string, unknown>, samples: {} as Record<string, unknown>, windows: [] as unknown[] }));
+const W = vi.hoisted(() => ({ quota: {} as Record<string, unknown>, pools: undefined as unknown[] | undefined, samples: {} as Record<string, unknown>, windows: [] as unknown[] }));
 vi.mock('../orchestrators', async (importOriginal) => ({
   ...await importOriginal<typeof import('../orchestrators')>(),
   getProvider: (id: string) => ({ id, readPlanQuota: async () => ({ kind: 'windows', windows: W.windows }) }),
 }));
 vi.mock('./helper-routing', () => ({
-  readHelperRouting: async () => ({ providers: { 'codex-cli': { autoEligible: true, quota: W.quota } } }),
+  readHelperRouting: async () => ({ providers: { 'codex-cli': { autoEligible: true, quota: W.quota, ...(W.pools && { pools: W.pools }) } } }),
   updateHelperPresets: vi.fn(),
   HelperRoutingError: class extends Error {},
 }));
@@ -30,6 +30,7 @@ describe('mobileHelperRouting projections (#5044)', () => {
   beforeEach(() => {
     vi.spyOn(Date, 'now').mockReturnValue(now);
     _resetProviderQuotaForTesting();
+    W.pools = undefined;
     W.samples = { weekly: rising, fiveHour: rising };
     W.quota = { state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(), weekly: window, fiveHour: window };
   });
@@ -55,6 +56,23 @@ describe('mobileHelperRouting projections (#5044)', () => {
     const entry = (await mobileHelperRouting({})).providers['codex-cli'];
     expect(entry.quota.weekly?.resetsAt).toBeNull();
     expect(Object.keys(entry.projections ?? {})).toEqual(['fiveHour']);
+  });
+
+  it('hides a local cooldown reset inside a pool as well (#5689)', async () => {
+    W.windows = [{ name: 'week', usedPercent: 30, resetsAt, asOf: now }];
+    await readProviderQuota('codex-cli');
+    await noteProviderFailure('codex-cli', 'quota');
+    const estimate = new Date(now + AUTO_COOLDOWN_QUOTA_MS).toISOString();
+    const view = peekProviderQuota('codex-cli');
+    expect(view.weekly?.resetsAt).toBe(estimate);
+    const real = { ...view, weekly: { usedPercent: 30, resetsAt: new Date(resetsAt).toISOString() } };
+    W.pools = [{ id: 'Pool A', quota: view }, { id: 'Pool B', quota: real }];
+
+    const entry = (await mobileHelperRouting({})).providers['codex-cli'];
+    const pools = 'pools' in entry ? entry.pools : undefined;
+    expect(pools?.map((pool) => pool.id)).toEqual(['Pool A', 'Pool B']);
+    expect(pools?.[0].quota.weekly?.resetsAt).toBeNull();
+    expect(pools?.[1].quota.weekly?.resetsAt).toBe(new Date(resetsAt).toISOString());
   });
 
   it('otherwise sends what the usage page computes for the same reading', async () => {

@@ -27,6 +27,9 @@ import * as fs from 'fs';
 // write and every notification-receipt replace waits this long on real timers, so fake
 // setTimeout can neither stall nor skip it. Board and registry writes keep normal speed.
 const SLOW_IO_MS = 300;
+// Each test chains many real board, ledger and receipt writes on top of that delay, and a
+// loaded Windows runner ran this file at over three times its local time (#4596).
+const TEST_TIMEOUT_MS = 30_000;
 const RECEIPTS_FILE = 'group-project-notification-receipts.json';
 const realSetTimeout = globalThis.setTimeout;
 const realDelay = (ms: number) => new Promise<void>((resolve) => { realSetTimeout(resolve, ms); });
@@ -131,8 +134,19 @@ async function reconnectAndFireWakeSummary(agentId: string): Promise<void> {
   }
   await _whenDeliveryIdleForTesting();
 }
+// A timed-out test is not cancelled: vitest stops waiting, but the body keeps running and would
+// reconnect, restore mocks and reset the host inside the next test. Teardown waits for it first.
+let testBody: Promise<void> = Promise.resolve();
+function tracked(body: () => Promise<void>): () => Promise<void> {
+  return () => {
+    const running = body();
+    testBody = running.catch((): void => undefined);
+    return running;
+  };
+}
 beforeEach(() => { injectSlowIo(); });
 afterEach(async () => {
+  await testBody;
   vi.useRealTimers();
   fx.alive = false;
   // restart() drains first, so no member work or receipt write outlives this test's home directory.
@@ -142,7 +156,7 @@ afterEach(async () => {
     fx.home = '';
   }
 });
-it('reconnects after loss of all delivery memory with one unread summary, then persists its receipt', async () => {
+it('reconnects after loss of all delivery memory with one unread summary, then persists its receipt', tracked(async () => {
   fx.home = await fsp.mkdtemp(path.join(os.tmpdir(), 'gp-delivery-'));
   const gp = await groupProjectHost.create('Restart');
   await initializeNotified(gp.id, 'dev', gp.seq!);
@@ -171,9 +185,9 @@ it('reconnects after loss of all delivery memory with one unread summary, then p
   await _whenDeliveryIdleForTesting();
   expect(fx.send).toHaveBeenCalledTimes(1);
   expect(await lastNotified(gp.id, 'dev')).toBe(second.seq);
-}, 12_000);
+}), TEST_TIMEOUT_MS);
 
-it('positive control: the same reconnect observation delivers when the persisted cursor lags the board', async () => {
+it('positive control: the same reconnect observation delivers when the persisted cursor lags the board', tracked(async () => {
   fx.home = await fsp.mkdtemp(path.join(os.tmpdir(), 'gp-stale-cursor-'));
   const gp = await groupProjectHost.create('StaleCursor');
   const first = await groupProjectHost.post(gp.id, 'qa', 'general', 'one');
@@ -191,9 +205,9 @@ it('positive control: the same reconnect observation delivers when the persisted
   expect(fx.send.mock.calls[0][0]).toContain('1 new message');
   expect(await lastNotified(gp.id, 'dev')).toBe(second.seq);
   expect((await readPersistedReceipts()).notified[JSON.stringify([gp.id, 'dev'])]).toBe(second.seq);
-}, 10_000);
+}), TEST_TIMEOUT_MS);
 
-it('upgrades without replaying history, then notifies a genuinely new post', async () => {
+it('upgrades without replaying history, then notifies a genuinely new post', tracked(async () => {
   fx.home = await fsp.mkdtemp(path.join(os.tmpdir(), 'gp-upgrade-'));
   const gp = await groupProjectHost.create('Upgrade');
   const old = await groupProjectHost.post(gp.id, 'qa', 'general', 'history');
@@ -207,4 +221,4 @@ it('upgrades without replaying history, then notifies a genuinely new post', asy
   expect(fx.send).toHaveBeenCalledTimes(1);
   expect(fx.send.mock.calls[0][0]).toContain('1 new message');
   expect(await lastNotified(gp.id, 'dev')).toBe(fresh.seq);
-}, 10_000);
+}), TEST_TIMEOUT_MS);

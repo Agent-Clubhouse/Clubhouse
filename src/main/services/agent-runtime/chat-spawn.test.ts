@@ -43,6 +43,8 @@ vi.mock('../agent-registry', () => ({ agentRegistry: registry, untrackAgent: vi.
 vi.mock('../config-pipeline', () => ({ snapshotFile: vi.fn(), restoreForAgent: vi.fn() }));
 vi.mock('../clubhouse-mcp/bridge-server', () => ({
   waitReady: vi.fn(async () => 4321),
+  // A cancelled chat start must leave the shared bridge running.
+  stop: vi.fn(),
   NONCE_HEADER: 'X-Clubhouse-Nonce',
   agentEndpointUrl: (port: number, agentId: string) => `http://127.0.0.1:${port}/mcp/${agentId}`,
 }));
@@ -66,7 +68,7 @@ vi.mock('./chat-version-policy', async (importActual) => {
   return { ...actual, evaluateCliVersion: vi.fn(actual.evaluateCliVersion) };
 });
 
-import { levelForFreeAgent, findChatSessionFor, tryStartChatAgent, isLoginRequiredError, cancelChatStart, hasChatStartInFlight, stopAllChatAgents, type ChatStartFacts } from './chat-spawn';
+import { levelForFreeAgent, findChatSessionFor, tryStartChatAgent, isLoginRequiredError, cancelChatStart, hasChatStartInFlight, stopAllChatAgents, untilCancelled, type ChatStartFacts } from './chat-spawn';
 import { whenSessionCapturesSettled, sessionCaptureFor } from '../session-capture-barrier';
 import { takeChatStartFailure } from './stale-session';
 import { untrackAgent } from '../agent-registry';
@@ -74,7 +76,7 @@ import { appLog } from '../log-service';
 import { registerChatDriver, clearChatDrivers } from './chat-drivers';
 import { getAgentRuntime, clearChatRuntimes, isChatAgent, registerChatRuntime } from './index';
 import { FakeChatDriver } from './fake-chat-driver';
-import { ChatAgentRuntime, type ChatAgentRuntimeOptions } from './chat-runtime';
+import { ChatAgentRuntime, ChatStartCancelledError, type ChatAgentRuntimeOptions } from './chat-runtime';
 import type { DurableAgentConfig } from '../../../shared/types';
 import { chatIdleTimeoutMs, clearAgentIdleSleep, setAgentIdleSleep } from '../chat-idle-settings';
 import { clearHelperSpawning, markHelperSpawning, resetHelperSpawning } from '../helper-activity';
@@ -84,7 +86,7 @@ import { appendChatEvent, listChatSessions, readChatTranscript } from './chat-tr
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 import { noteKillRequest } from './sleep-reason';
 import { IPC } from '../../../shared/ipc-channels';
-import { waitReady as waitMcpBridgeReady } from '../clubhouse-mcp/bridge-server';
+import { waitReady as waitMcpBridgeReady, stop as stopMcpBridge } from '../clubhouse-mcp/bridge-server';
 import { setProducingRuntime } from '../../telemetry/__test-utils__/producing-runtime';
 import pkg from '../../../../package.json';
 import type { TelemetryRuntime } from '../../telemetry/types';
@@ -495,6 +497,146 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     expect(start.mock.calls[0][0]).not.toHaveProperty('preapprovedClubhouseTools');
   });
 
+  describe('a chat start waiting on the MCP bridge', () => {
+    describe('with a bridge whose readiness never settles', () => {
+      const flushMacrotasks = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+      /** Runs `run`, then lets a turn pass, and returns any unhandled rejections seen meanwhile. */
+      async function unhandledRejectionsDuring(run: () => Promise<void>): Promise<unknown[]> {
+        const seen: unknown[] = [];
+        const onUnhandled = (reason: unknown) => { seen.push(reason); };
+        process.on('unhandledRejection', onUnhandled);
+        try {
+          await run();
+          await flushMacrotasks();
+          await flushMacrotasks();
+        } finally {
+          process.off('unhandledRejection', onUnhandled);
+        }
+        return seen;
+      }
+
+      it('a cancel settles the start at once, removes its abort listener, leaves the bridge alone and admits nothing', async () => {
+        const add = vi.spyOn(EventTarget.prototype, 'addEventListener');
+        const remove = vi.spyOn(EventTarget.prototype, 'removeEventListener');
+        /** add's call count when the start began waiting on the bridge. */
+        let waitBegan = -1;
+        vi.mocked(waitMcpBridgeReady).mockImplementation(() => {
+          waitBegan = add.mock.calls.length;
+          return new Promise<number>(() => { /* never ready */ });
+        });
+        const driver = new FakeChatDriver();
+        const driverStart = vi.spyOn(driver, 'start');
+        registerChatDriver(driver);
+        let result: string | undefined;
+        const unhandled = await unhandledRejectionsDuring(async () => {
+          const pending = tryStartChatAgent(params, provider, undefined, null);
+          await vi.waitFor(() => expect(waitBegan).toBeGreaterThanOrEqual(0));
+          expect(await cancelChatStart('agent-1')).toBe(true);
+          result = await pending;
+        });
+        // The abort listeners the bridge wait added on the start's signal, each removed again.
+        const abortListeners = add.mock.calls
+          .map((call, i) => ({ type: call[0], listener: call[1], target: add.mock.contexts[i] }))
+          .slice(waitBegan)
+          .filter((entry) => entry.type === 'abort' && entry.target instanceof AbortSignal);
+        expect(abortListeners).toHaveLength(1);
+        expect(remove.mock.calls.some((call, i) => call[0] === 'abort' && call[1] === abortListeners[0].listener && remove.mock.contexts[i] === abortListeners[0].target)).toBe(true);
+        expect(result).toBe('cancelled');
+        expect(unhandled).toEqual([]);
+        expect(driverStart).not.toHaveBeenCalled();
+        expect(injectClubhouseMcp).not.toHaveBeenCalled();
+        expect(stopMcpBridge).not.toHaveBeenCalled();
+        expect(hasChatStartInFlight('agent-1')).toBe(false);
+      });
+
+      it('a late readiness for a replaced start admits nothing and leaves the newer start as it is', async () => {
+        let releaseFirst!: (port: number) => void;
+        vi.mocked(waitMcpBridgeReady).mockImplementationOnce(() => new Promise<number>((resolve) => { releaseFirst = resolve; }));
+        const driver = new FakeChatDriver();
+        const driverStart = vi.spyOn(driver, 'start');
+        registerChatDriver(driver);
+        const unhandled = await unhandledRejectionsDuring(async () => {
+          const first = tryStartChatAgent(params, provider, undefined, null);
+          await vi.waitFor(() => expect(releaseFirst).toBeTypeOf('function'));
+          const second = tryStartChatAgent(params, provider, undefined, null);
+          // The replaced start returns without its readiness ever arriving.
+          expect(await first).toBe('cancelled');
+          expect(await second).toBe('chat');
+          releaseFirst(9999);
+        });
+        expect(unhandled).toEqual([]);
+        expect(driverStart).toHaveBeenCalledTimes(1);
+        expect(driver.last.startOptions!.mcpHttpEndpoints).toEqual({ clubhouse: expect.objectContaining({ url: expect.stringContaining(':4321/') }) });
+        expect(injectClubhouseMcp).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), 9999, expect.anything());
+        expect(stopMcpBridge).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('untilCancelled', () => {
+    const flushMacrotasks = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+    function watchedSignal() {
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const remove = vi.spyOn(controller.signal, 'removeEventListener');
+      const listeners = () => ({
+        added: add.mock.calls.filter((call) => call[0] === 'abort').map((call) => call[1]),
+        removed: remove.mock.calls.filter((call) => call[0] === 'abort').map((call) => call[1]),
+      });
+      return { controller, listeners };
+    }
+
+    it('passes a value through and removes its abort listener', async () => {
+      const { controller, listeners } = watchedSignal();
+      await expect(untilCancelled(Promise.resolve(7), controller.signal)).resolves.toBe(7);
+      const { added, removed } = listeners();
+      expect(added).toHaveLength(1);
+      expect(removed).toEqual(added);
+    });
+
+    it('passes a rejection through and removes its abort listener', async () => {
+      const { controller, listeners } = watchedSignal();
+      await expect(untilCancelled(Promise.reject(new Error('synthetic bridge failure')), controller.signal)).rejects.toThrow('synthetic bridge failure');
+      const { added, removed } = listeners();
+      expect(added).toHaveLength(1);
+      expect(removed).toEqual(added);
+    });
+
+    it('rejects as cancelled on abort while what it waits on never settles, and removes its listener', async () => {
+      const { controller, listeners } = watchedSignal();
+      const waiting = untilCancelled(new Promise<number>(() => { /* never ready */ }), controller.signal);
+      controller.abort();
+      await expect(waiting).rejects.toBeInstanceOf(ChatStartCancelledError);
+      const { added, removed } = listeners();
+      expect(added).toHaveLength(1);
+      expect(removed).toEqual(added);
+    });
+
+    it('ignores a late result or failure after the abort, with no unhandled rejection', async () => {
+      const seen: unknown[] = [];
+      const onUnhandled = (reason: unknown) => { seen.push(reason); };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const { controller } = watchedSignal();
+        let fail!: (err: Error) => void;
+        const waiting = untilCancelled(new Promise<number>((_resolve, reject) => { fail = reject; }), controller.signal);
+        controller.abort();
+        await expect(waiting).rejects.toBeInstanceOf(ChatStartCancelledError);
+        fail(new Error('synthetic late failure'));
+        // Already cancelled: it doesn't wait, adds no listener, and a later failure is still handled.
+        const { controller: before, listeners } = watchedSignal();
+        before.abort();
+        await expect(untilCancelled(Promise.reject(new Error('synthetic late failure')), before.signal)).rejects.toBeInstanceOf(ChatStartCancelledError);
+        expect(listeners().added).toEqual([]);
+        await flushMacrotasks();
+        await flushMacrotasks();
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+      expect(seen).toEqual([]);
+    });
+  });
+
   it('passes every-tool-up-front to the driver only when the start asks for it (#3615)', async () => {
     const driver = new FakeChatDriver();
     const start = vi.spyOn(driver, 'start');
@@ -755,6 +897,23 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
       registerChatDriver(driver);
       expect(await tryStartChatAgent({ ...params, resume: true, sessionId: 'n9' }, provider, undefined, null)).toBe('terminal');
       expect(recorded('clubhouse.agent.resume_outcome')).toEqual([]);
+    });
+
+    it('retains the previous session for an explicit resume after a failed clear (#5580)', async () => {
+      const driver = new FakeChatDriver();
+      registerChatDriver(driver);
+      const start = { ...params, mission: undefined };
+      expect(await tryStartChatAgent(start, provider, undefined, null)).toBe('chat');
+      const previous = driver.last.nativeSessionId!;
+      vi.spyOn(driver, 'start').mockRejectedValueOnce(new Error('replacement failed'));
+      await expect(getAgentRuntime(params.agentId)!.clearContext()).rejects.toThrow('replacement failed');
+      expect(recorded('clubhouse.agent.session_capture')).toEqual([
+        expect.objectContaining({ 'clubhouse.session.capture.result': 'kept_previous', 'process.exit.code': 1 }),
+      ]);
+      expect(agentConfig.touchSessionEntry).toHaveBeenCalledExactlyOnceWith('/p', params.agentId, previous, provider.id);
+      expect(await tryStartChatAgent({ ...start, resume: true, sessionId: previous }, provider, undefined, null)).toBe('chat');
+      expect(driver.last.startOptions?.resumeNativeSessionId).toBe(previous);
+      await getAgentRuntime(params.agentId)!.stop();
     });
 
     it('a fresh start records no resume outcome; its end records the provider-reported capture', async () => {
@@ -1504,7 +1663,7 @@ describe('overlapping chat starts (#2087)', () => {
     await getAgentRuntime('agent-1')?.stop();
   });
 
-  it('a kill during the driver probe untracks the agent and starts nothing', async () => {
+  it('a kill during the driver probe tracks the sleep write and immediately publishes the same exit (#5731)', async () => {
     const driver = new FakeChatDriver();
     let finishProbe!: () => void;
     vi.spyOn(driver, 'probe').mockImplementation(() => new Promise((resolve) => {
@@ -1515,16 +1674,27 @@ describe('overlapping chat starts (#2087)', () => {
     const started = tryStartChatAgent(params, provider, undefined, null);
     await vi.waitFor(() => expect(finishProbe).toBeDefined());
 
+    await whenSessionCapturesSettled();
+    let finishWrite!: () => void;
+    const write = new Promise<void>(resolve => { finishWrite = resolve; });
+    agentConfig.updateDurableConfig.mockReturnValueOnce(write);
     noteKillRequest('agent-1', { trigger: 'user' });
-    expect(await cancelChatStart('agent-1')).toBe(true);
+    try {
+      expect(await cancelChatStart('agent-1')).toBe(true);
+      expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-1', 0);
+      expect(agentConfig.updateDurableConfig).toHaveBeenCalledWith('/p', 'agent-1', { lastSleep: { reason: 'user', at: expect.any(String) } });
+      expect(sessionCaptureFor('agent-1')).toBeDefined();
+    } finally {
+      finishWrite();
+      finishProbe();
+      await whenSessionCapturesSettled();
+    }
     expect(untrackAgent).toHaveBeenCalledWith('agent-1');
-    expect(exitBroadcast.broadcastAgentExit).toHaveBeenCalledWith('agent-1', 0);
     // The reason goes out before the exit, so the renderer shows Sleeping, not "couldn't start" (#2127).
     const reasonAt = vi.mocked(broadcastToAllWindows).mock.invocationCallOrder[
       vi.mocked(broadcastToAllWindows).mock.calls.findIndex((c) => c[0] === IPC.AGENT.AGENT_SLEEP_REASON)];
     expect(vi.mocked(broadcastToAllWindows)).toHaveBeenCalledWith(IPC.AGENT.AGENT_SLEEP_REASON, 'agent-1', expect.objectContaining({ reason: 'user' }));
     expect(reasonAt).toBeLessThan(exitBroadcast.broadcastAgentExit.mock.invocationCallOrder.at(-1)!);
-    finishProbe();
     expect(await started).toBe('cancelled');
     expect(start).not.toHaveBeenCalled();
     expect(fallbackNotices()).toEqual([]);

@@ -6,6 +6,7 @@ import { COPILOT_ACP_REMOVED_NOTICE_KEY, PREVIEW_ONLY_EXPERIMENTAL_FLAGS, STRUCT
 import { RICH_CHAT_CONTENT_FLAG } from '../../shared/chat';
 import { NEW_CHROME_FLAG } from '../../shared/chrome-flag';
 import { isGraduatedFlagOn } from '../../shared/graduated-flags';
+import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
 
 /**
  * Flags that were removed, the marker each leaves when it was on, and whether
@@ -95,13 +96,17 @@ async function updateFlags(fn: (current: ExperimentalSettings) => ExperimentalSe
   }
 }
 
-/** Off while the file can't be read: a saved false in it is an opt-out, so it isn't guessed away. */
-const OFF_WHEN_UNREADABLE = ['chat', RICH_CHAT_CONTENT_FLAG, NEW_CHROME_FLAG];
+/**
+ * Off while the file can't be read: a saved false in it is an opt-out, so it isn't guessed away.
+ * Each has a switch outside Experimental, so a false written over the file has a way back.
+ * Azure Voice Live needs voice too, so it is off with it.
+ */
+const OFF_WHEN_UNREADABLE = ['chat', RICH_CHAT_CONTENT_FLAG, NEW_CHROME_FLAG, VOICE_DISPATCHER_FLAG];
 
 /** What those read as, for the renderer and for a write over the file: a choice in it isn't guessed away. */
 const offWhenUnreadable = (): ExperimentalSettings => Object.fromEntries(OFF_WHEN_UNREADABLE.map((key) => [key, false]));
 
-/** Chat or rich content: on unless saved off, and off while the file can't be read. */
+/** Chat, rich content or voice: on unless saved off, and off while the file can't be read. */
 export function isGraduatedFeatureOn(key: string): boolean {
   return !savedSettingsUnreadable() && isGraduatedFlagOn(getSettings(), key);
 }

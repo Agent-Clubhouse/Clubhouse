@@ -26,7 +26,8 @@ import { appLog } from '../log-service';
 /** What the voice model is told; appended to the voice instructions. Kept with the shared delegation rules. */
 export { END_CALL_INSTRUCTION } from './voice-delegation';
 
-export const GOODBYE_LINE = "Okay, I'll hang up now. Goodbye.";
+/** Kept to one word (#5479): the call ends once it has played, so a longer line only holds the call open. */
+export const GOODBYE_LINE = 'Bye!';
 export const WAITING_REQUEST_LINE = "I'm still waiting on the answer to your last request. Should I hang up anyway?";
 export const WAITING_PERSON_LINE = 'Something in Clubhouse is still waiting on you. Should I hang up anyway?';
 export const STAYING_LINE = "Okay, I'm still here.";
@@ -43,10 +44,17 @@ export function unclearHangUpLine(rest: string): string {
 }
 /** How long "hang up anyway?" stays open. */
 export const END_CALL_CONFIRM_MS = 10_000;
-/** Time for the goodbye to be heard before the call ends when no playback-drain signal is wired. */
-export const GOODBYE_GRACE_MS = 2_500;
+/**
+ * Time for the goodbye to be heard before the call ends when no playback-drain
+ * signal is wired, and the floor before a drain can end it. GOODBYE_LINE is one
+ * word, so this and the cap stay short (#5479): the call ends about as soon as
+ * the goodbye has played, even when the caller never reports the drain.
+ */
+export const GOODBYE_GRACE_MS = 1_500;
 /** Safety cap while waiting for the goodbye audio to finish playing before ending the call. */
-export const GOODBYE_CAP_MS = 8_000;
+export const GOODBYE_CAP_MS = 4_000;
+/** How long the person's words to "hang up anyway?" are collected after they go quiet. */
+export const CONFIRM_INPUT_QUIET_MS = 2_500;
 
 /** Lower case words, without punctuation. */
 function words(text: string): string {
@@ -104,6 +112,15 @@ function sentencesOf(text: string): string[] {
   return text.split(/[.!;]+/).map((s) => s.trim()).filter(Boolean);
 }
 
+/**
+ * Sentences, split at commas too: how a transcription punctuates the same
+ * words ("Okay, that's it for now, bye" or "Okay. That's it for now. Bye.")
+ * must not decide whether they are a hang-up (#5479).
+ */
+function partsOf(text: string): string[] {
+  return text.split(/[.!;,]+/).map((s) => s.trim()).filter(Boolean);
+}
+
 /** A sentence that adds nothing to a goodbye: polite words, a plain acknowledgement, a closing or a goodbye itself. */
 function isClosing(sentence: string): boolean {
   const c = core(sentence);
@@ -119,9 +136,11 @@ function isClosing(sentence: string): boolean {
 export function isHangUp(text: string): boolean {
   if (isHangUpPhrase(text)) return true;
   if (text.includes('?') || NOT_A_HANG_UP.test(words(text))) return false;
-  const sentences = sentencesOf(text);
-  const last = sentences.pop() ?? '';
-  return sentences.length > 0 && isHangUpPhrase(last) && sentences.every(isClosing);
+  const parts = partsOf(text);
+  const last = parts.pop() ?? '';
+  // "Yes, that's it" answers a question: it confirms, it doesn't say goodbye (#5480 review).
+  if (/^(?:that's|that is) (?:it|all)$/.test(core(last)) && parts.some((p) => ACK.has(core(p)))) return false;
+  return parts.length > 0 && isHangUpPhrase(last) && parts.every(isClosing);
 }
 
 /**
@@ -200,7 +219,7 @@ export class VoiceEndCall {
       this.drainPending = true;
       return;
     }
-    this.finishEnd();
+    this.finishEnd('drain');
   }
 
   /**
@@ -282,8 +301,8 @@ export class VoiceEndCall {
       const yes = isConfirmYes(this.heard);
       this.decision(yes ? 'consumed' : 'refused', yes ? 'person_confirmed' : 'confirmation_not_yes');
       this.lapse();
-      if (yes && !this.ending) { this.ending = true; this.finishEnd(); }
-    }, GOODBYE_GRACE_MS);
+      if (yes && !this.ending) { this.ending = true; this.finishEnd('confirmed'); }
+    }, CONFIRM_INPUT_QUIET_MS);
   }
 
   private clearConfirmInput(): void {
@@ -323,23 +342,30 @@ export class VoiceEndCall {
       this.floorTimer = this.setTimer(() => {
         this.floorTimer = null;
         this.floorElapsed = true;
-        if (this.drainPending) this.finishEnd();
+        if (this.drainPending) this.finishEnd('drain');
       }, GOODBYE_GRACE_MS);
       this.endTimer = this.setTimer(() => {
         this.endTimer = null;
-        this.finishEnd();
+        this.finishEnd('cap');
       }, GOODBYE_CAP_MS);
       return;
     }
     this.endTimer = this.setTimer(() => {
       this.endTimer = null;
-      this.finishEnd();
+      this.finishEnd('grace');
     }, GOODBYE_GRACE_MS);
   }
 
-  private finishEnd(): void {
+  /**
+   * `after` says what let the call end: the goodbye played ('drain'), the cap
+   * ran out ('cap'), the fixed grace without a drain hook ('grace'), or the
+   * person's spoken yes ('confirmed'). Logged so a spoken hang-up is told apart
+   * from the end button, which ends with the same reason (#5479).
+   */
+  private finishEnd(after: 'drain' | 'cap' | 'grace' | 'confirmed'): void {
     if (this.ended) return;
     this.ended = true;
+    appLog('voice:end-call', 'info', 'Voice hang-up ending the call', { meta: { after } });
     if (this.floorTimer !== null) { this.clearTimer(this.floorTimer); this.floorTimer = null; }
     if (this.endTimer !== null) { this.clearTimer(this.endTimer); this.endTimer = null; }
     this.deps.end();

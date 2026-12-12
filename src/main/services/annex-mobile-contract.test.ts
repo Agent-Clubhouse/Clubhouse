@@ -28,6 +28,7 @@ import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
 import { noteSessionCaptureFailure, clearSessionCaptures } from './session-capture-barrier';
 import { _resetProviderQuotaForTesting, noteProviderFailure } from './provider-quota';
 import { readUsageSummary } from './usage-summary';
+import { _forgetSentPermissionsForTest } from './annex-chat-bounds';
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { _settleHelperRoutingForTesting } from './helper-routing';
 import type { HelperStartWarning } from '../../shared/helper-routing';
@@ -102,6 +103,7 @@ const W = vi.hoisted(() => ({
   iconsUnavailable: false,
   iconDir: null as string | null,
   spawnShellError: null as string | null,
+  ptyWriteRestarting: false,
   ptyData: [] as Array<(id: string, data: string, seq: number) => void>,
   ptyExit: [] as Array<(id: string, code: number) => void>,
   peers: new Map<string, any>(),
@@ -287,11 +289,31 @@ vi.mock('./agent-runtime/checkpoint-tracker', async (importOriginal) => ({
   ...await importOriginal<typeof import('./agent-runtime/checkpoint-tracker')>(),
   isRevertRunning: async (id: string) => W.revert.has(id),
 }));
-vi.mock('./agent-runtime/chat-transcript', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./agent-runtime/chat-transcript')>(),
-  readChatTranscript: async (agentId: string) => W.transcripts[agentId] ?? [],
-  listChatSessions: async (agentId: string) => W.sessions[agentId] ?? [],
-}));
+vi.mock('./agent-runtime/chat-transcript', async (importOriginal) => {
+  const folds = await import('../../shared/chat/session-folds');
+  type Page = import('../../shared/chat/runtime').RuntimeTranscriptPage;
+  type PageOptions = import('../../shared/chat/runtime').RuntimeTranscriptPageOptions;
+  type Event = import('../../shared/chat').ChatEvent;
+  return {
+    ...await importOriginal<typeof import('./agent-runtime/chat-transcript')>(),
+    readChatTranscript: async (agentId: string) => W.transcripts[agentId] ?? [],
+    // The ranged reads (#4449) over the same in-memory transcripts: the session's events,
+    // filtered as a page asks, with its fold. The routes cut them to a page as before.
+    readChatTranscriptPage: async (agentId: string, opts: PageOptions): Promise<Page> => {
+      const all = (W.transcripts[agentId] ?? []) as Event[];
+      const id = opts.sessionId ?? all[all.length - 1]?.sessionId;
+      const session = all.filter((e) => e.sessionId === id);
+      const shown = session.map((e) => (opts.shown ? opts.shown(e) : e)).filter((e): e is Event => !!e && (opts.beforeSeq === undefined || e.seq < opts.beforeSeq));
+      const fold = folds.chatSessionFold();
+      if (opts.whole) for (const e of session) if (folds.SESSION_FOLD_TYPES.has(e.type)) folds.foldChatSession(fold, e);
+      return { sessionId: id ?? null, lastSeq: session[session.length - 1]?.seq, events: shown, ...(opts.whole && { fold }) };
+    },
+    readChatTranscriptEvent: async (agentId: string, opts: { sessionId?: string; eventSessionId: string; seq: number }) => (
+      opts.sessionId !== undefined && opts.sessionId !== opts.eventSessionId ? undefined
+        : ((W.transcripts[agentId] ?? []) as Event[]).find((e) => e.sessionId === opts.eventSessionId && e.seq === opts.seq)),
+    listChatSessions: async (agentId: string) => W.sessions[agentId] ?? [],
+  };
+});
 vi.mock('./project-state-store', async () => {
   const shared = await import('../../shared/project-state');
   let state = shared.DEFAULT_PROJECT_STATE;
@@ -563,7 +585,7 @@ vi.mock('./pty-manager', () => ({
   isRunning: (id: string) => W.running.has(id),
   isStopping: () => false,
   getShellCwd: (id: string) => W.shellCwds.get(id),
-  write: () => {},
+  write: () => { if (W.ptyWriteRestarting) throw new AgentWorkClosedError(); },
   resize: () => {},
   spawnShell: async () => { if (W.spawnShellError) throw new Error(W.spawnShellError); },
   killShell: () => true,
@@ -887,7 +909,7 @@ import { getDispatcherState } from './dispatcher/dispatcher-service';
 import { ChatAgentRuntime } from './agent-runtime/chat-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
-import { findSenderAgent, messageDisplay, MINIMAL_CHAT_CAPABILITIES, sentPartName, type ChatCapabilities } from '../../shared/chat';
+import { ChatNonAdmissionError, findSenderAgent, messageDisplay, MINIMAL_CHAT_CAPABILITIES, sentPartName, type ChatCapabilities, type ChatDriverSendOptions, type ContentBlock, type MessageDelivery } from '../../shared/chat';
 import { agentAvatarSpec, agentInitials, initialsTextColor } from '../../shared/agent-avatar';
 import { AGENT_COLORS } from '../../shared/name-generator';
 import { MobileCommandService as V1HostCommandService } from './provider-control-v1-host.fixture';
@@ -896,6 +918,7 @@ import { _setConfirmationSaltForTesting } from './mobile-dispatcher-settings';
 import { MOBILE_COMMAND_TYPES } from '../../shared/mobile-control';
 import { CHAT_EVENT_TYPES, type ChatEvent } from '../../shared/chat';
 import { annexPtyHost } from '../../shared/annex-pty';
+import { AgentWorkClosedError } from './launch-gate';
 
 // ── Fixture output ───────────────────────────────────────────────────────────
 
@@ -1379,7 +1402,12 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
   }, TEST_TIMEOUT_MS);
   afterAll(() => { annexServer.stop(); clearChatRuntimes(); });
   // restoreMocks clears the clock between tests.
-  beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(NOW); });
+  beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    // The fixtures are stamped from NOW, a fixed date, while the record started at the real load time.
+    // Cover them, as if sent since start, so approvals don't depend on today's date.
+    _forgetSentPermissionsForTest(0);
+  });
 
   it('capabilities', async () => {
     const res = await send('GET', '/api/v1/mobile/capabilities');
@@ -2150,6 +2178,10 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     await step('resize', ws, { type: 'pty:resize', payload: { agentId: 'shell_1', cols: 80, rows: 24 } }, 0);
     await step('input: session_not_found', other, { type: 'pty:input', payload: { agentId: 'shell_1', data: 'ls\r' } });
     await step('resize: session_not_found', other, { type: 'pty:resize', payload: { agentId: 'shell_1', cols: 80, rows: 24 } });
+    await step('resize: invalid_size', ws, { type: 'pty:resize', payload: { agentId: 'shell_1', cols: 0, rows: 24 } });
+    W.ptyWriteRestarting = true;
+    await step('input: host_restarting', ws, { type: 'pty:input', payload: { agentId: 'shell_1', data: 'ls\r' } });
+    W.ptyWriteRestarting = false;
     await step('input: too long', ws, { type: 'pty:input', payload: { agentId: 'shell_1', data: 'x'.repeat(65537) } });
     cases[cases.length - 1].request = { type: 'pty:input', payload: { agentId: 'shell_1', data: '<65537 × "x">' } };
     // Shell output and exit go only to the connection that owns the shell.
@@ -2695,7 +2727,10 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const failed = await run('failed', steerless, async (turn, driver, runtime) => {
       await turn('turn_started');
       await runtime.sendMessage('Never sent.', { source: 'annex' });
-      driver.last.send = async () => { throw new Error('driver refused'); };
+      // The driver proves, for this very attempt and before any write, that it was never admitted: a definite failure (#5187).
+      driver.last.send = async (_content: ContentBlock[], _delivery: MessageDelivery, _beforeInput?: () => void, options?: ChatDriverSendOptions) => {
+        throw new ChatNonAdmissionError('driver refused', { stage: 'before_write', code: 'transport_not_writable', attemptId: options?.attemptId });
+      };
       await turn('turn_ended', 'failed');
     });
     expect(failed.filter((e) => e.type === 'queue_state').map((e) => (e.data as any).transition.status)).toEqual(['queued', 'dispatching', 'failed']);

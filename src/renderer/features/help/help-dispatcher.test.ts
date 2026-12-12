@@ -5,10 +5,11 @@ describe('Dispatcher help as it ships (#2584)', () => {
   it('uses the labels and defaults on main', () => {
     const content = DISPATCHER_TOPIC.content;
     for (const part of [
-      '**Turned off**', '**Link tripped**', '**Link paused**', "**This computer's earlier chat**", '**Send later**',
+      '**Turned off**', '**Link tripped**', '**Link paused**',
       'default to Allow for the Dispatcher and the agents connected to it', 'rename and restart any agent', 'deletes an agent',
-      '**What it\'s told**', '**Other computers**', '**Lead**',
+      '**What it\'s told**', '**Other computers**',
     ]) expect(content, part).toContain(part);
-    expect(content).not.toMatch(/non-disposed|This machine's earlier chat|Ask first for agents connected to it|under \*\*Manage\*\*/);
+    // Lead is retired (#5646): its setting and the follower pane are gone.
+    expect(content).not.toMatch(/\*\*Lead\*\*|earlier chat|Take back|Send later|non-disposed|This machine's earlier chat|Ask first for agents connected to it|under \*\*Manage\*\*/);
   });
 });

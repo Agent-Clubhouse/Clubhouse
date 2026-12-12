@@ -58,6 +58,8 @@ import {
   useAnnexClientStore,
   initAnnexClientListener,
   PAIRING_UNAVAILABLE_ERROR,
+  REMOTE_SIZE_REFUSED_MESSAGE,
+  _resetSizeRefusalsForTests,
   type DiscoveredService,
   type SatelliteConnection,
 } from './annexClientStore';
@@ -1204,6 +1206,150 @@ describe('annexClientStore', () => {
     callback!({ satelliteId: 'sat-1', type, payload: { message: 'Host refused mutation' } });
     expect(useToastStore.getState().toasts.some(t => t.message.includes('Host refused mutation'))).toBe(true);
     cleanup();
+  });
+
+  describe('a remote computer refusing a terminal size (#4409)', () => {
+    let receive: (event: { satelliteId: string; type: string; payload: unknown }) => void;
+    let changed: (satellites: SatelliteConnection[]) => void;
+    let off: () => void;
+    let toast: ReturnType<typeof vi.spyOn>;
+    const sat = SATELLITE.id;
+    const refused = (extra: Record<string, unknown> = {}) => ({ message: 'invalid_size', op: 'pty:resize', ...extra });
+    const notices = () => toast.mock.calls.filter(([message]) => message === REMOTE_SIZE_REFUSED_MESSAGE).length;
+    const failures = () => toast.mock.calls.filter(([message]) => String(message).startsWith('Remote action failed')).map(([message]) => message);
+
+    beforeEach(() => {
+      _resetSizeRefusalsForTests();
+      mockAnnexClient.onSatelliteEvent.mockImplementationOnce((listener) => { receive = listener; return vi.fn(); });
+      mockAnnexClient.onSatellitesChanged.mockImplementationOnce((listener) => { changed = listener; return vi.fn(); });
+      mockAnnexClient.getSatellites.mockResolvedValueOnce([SATELLITE]);
+      useAnnexClientStore.setState({ satellites: [SATELLITE] });
+      toast = vi.spyOn(useToastStore.getState(), 'addToast');
+      off = initAnnexClientListener();
+    });
+    afterEach(() => { off(); toast.mockRestore(); _resetSizeRefusalsForTests(); });
+
+    it('shows the neutral notice once per terminal, and asks for nothing again', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      expect(notices()).toBe(1);
+      expect(toast).toHaveBeenCalledWith(REMOTE_SIZE_REFUSED_MESSAGE, 'error');
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a2' }) });
+      expect(notices()).toBe(2);
+      expect(failures()).toEqual([]);
+      // No retry, and no other size is tried.
+      expect(mockAnnexClient.ptyResize).not.toHaveBeenCalled();
+      // The notice says only that it was refused.
+      expect(REMOTE_SIZE_REFUSED_MESSAGE).toBe('The remote computer refused this terminal size.');
+    });
+
+    it('takes the refusal from either error route and from a code field', () => {
+      receive({ satelliteId: sat, type: 'canvas:mutation:error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'error', payload: { code: 'invalid_size', message: 'Size refused', op: 'pty:resize', agentId: 'a2' } });
+      expect(notices()).toBe(2);
+      expect(failures()).toEqual([]);
+    });
+
+    it('keeps one notice per host for a refusal naming no terminal, apart from named ones', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: '' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'x'.repeat(257) }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 7 }) });
+      expect(notices()).toBe(1);
+      // A named terminal still gets its own, and a refusal naming none can't hide it.
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'undefined' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      expect(notices()).toBe(3);
+      receive({ satelliteId: 'other-host', type: 'error', payload: refused() });
+      expect(notices()).toBe(4);
+    });
+
+    it('leaves every other failure as it was', () => {
+      receive({ satelliteId: sat, type: 'error', payload: { message: 'invalid_size' } });
+      receive({ satelliteId: sat, type: 'error', payload: { message: 'session_not_found', op: 'pty:resize', agentId: 'a1' } });
+      receive({ satelliteId: sat, type: 'error', payload: { message: 'invalid_size', op: 'pty:input', agentId: 'a1' } });
+      receive({ satelliteId: sat, type: 'canvas:mutation:error', payload: { message: 'Host refused mutation' } });
+      receive({ satelliteId: sat, type: 'error', payload: { code: 'busy', message: 'invalid_size', op: 'pty:resize', agentId: 'a1' } });
+      expect(notices()).toBe(0);
+      expect(failures()).toEqual([
+        'Remote action failed: invalid_size', 'Remote action failed: session_not_found', 'Remote action failed: invalid_size',
+        'Remote action failed: Host refused mutation', 'Remote action failed: invalid_size',
+      ]);
+    });
+
+    it('shows a notice again once the host disconnected', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      changed([{ ...SATELLITE, state: 'disconnected' }]);
+      changed([SATELLITE]);
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      expect(notices()).toBe(4);
+    });
+
+    it('forgets a terminal that left the host\'s snapshot, and only that one', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'gone' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'kept' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      receive({ satelliteId: sat, type: 'snapshot', payload: {
+        protocolVersion: ANNEX_PROTOCOL_VERSION, agentRunStateVersion: 1,
+        projects: [{ id: 'p1', name: 'Synthetic', path: '/synthetic' }],
+        agents: { p1: [{ id: 'kept', projectId: 'p1', name: 'kept', kind: 'durable', color: '', status: 'running' }] },
+        quickAgents: {}, theme: {}, orchestrators: {}, pendingPermissions: [], lastSeq: 1,
+      } });
+      expect(notices()).toBe(3);
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'gone' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'kept' }) });
+      receive({ satelliteId: sat, type: 'error', payload: refused() });
+      expect(notices()).toBe(4);
+    });
+
+    const shells = ['canvas-widget-terminal:w1', 'plugin:terminal:shell-1'];
+    const refuseShells = () => { for (const id of shells) receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: id }) }); };
+
+    it('keeps a shell\'s notice across snapshots, which never list shells', () => {
+      refuseShells();
+      receive({ satelliteId: sat, type: 'snapshot', payload: {
+        protocolVersion: ANNEX_PROTOCOL_VERSION, agentRunStateVersion: 1,
+        projects: [{ id: 'p1', name: 'Synthetic', path: '/synthetic' }],
+        agents: { p1: [] }, quickAgents: {}, theme: {}, orchestrators: {}, pendingPermissions: [], lastSeq: 1,
+      } });
+      refuseShells();
+      expect(notices()).toBe(2);
+      changed([{ ...SATELLITE, state: 'disconnected' }]);
+      changed([SATELLITE]);
+      refuseShells();
+      expect(notices()).toBe(4);
+    });
+
+    it.each([
+      ['pty:exit', 'agentId'],
+      ['pty:close:ack', 'sessionId'],
+    ])('shows a shell\'s notice again after its %s, and only that shell\'s', (type, field) => {
+      refuseShells();
+      receive({ satelliteId: 'other-host', type, payload: { [field]: shells[1] } });
+      receive({ satelliteId: sat, type, payload: { [field]: shells[0] } });
+      refuseShells();
+      expect(notices()).toBe(3);
+    });
+
+    it('keeps an agent\'s notice when its process exits', () => {
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      receive({ satelliteId: sat, type: 'pty:exit', payload: { agentId: 'a1', exitCode: 0 } });
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a1' }) });
+      expect(notices()).toBe(1);
+    });
+
+    it('holds at most 256 shown refusals, oldest first', () => {
+      for (let i = 0; i < 300; i++) receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: `a${i}` }) });
+      expect(notices()).toBe(300);
+      // The newest are still held; the oldest can show again.
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a299' }) });
+      expect(notices()).toBe(300);
+      receive({ satelliteId: sat, type: 'error', payload: refused({ agentId: 'a0' }) });
+      expect(notices()).toBe(301);
+      expect(_resetSizeRefusalsForTests()).toBe(256);
+    });
   });
 
   describe('sendAgentWake', () => {

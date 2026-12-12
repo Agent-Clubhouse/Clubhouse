@@ -15,7 +15,12 @@ const h = vi.hoisted(() => ({
   known: new Map<string, { projectPath: string; name: string; parentAgentId?: string; scribe?: true }>(),
   dispatcherName: 'Rosie',
   allowDispatcherSelf: false,
+  chatState: undefined as string | undefined,
+  hookWaiting: new Set<string>(),
+  queued: new Set<string>(),
+  running: new Set<string>(),
 }));
+vi.mock('../annex-permission-queue', () => ({ listPendingForAgent: (id: string) => (h.queued.has(id) ? [{ agentId: id }] : []) }));
 
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events');
@@ -36,16 +41,17 @@ vi.mock('./remote-targets', () => ({
   currentRemoteReceipt: (_owner: unknown, _dispatcher: unknown, receipt: unknown) => receipt,
 }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
-vi.mock('../agent-system', () => ({ isAgentRunning: () => false }));
+vi.mock('../agent-system', () => ({ isAgentRunning: (id: string) => h.running.has(id) }));
 vi.mock('../annex-device-presence', () => ({ devicePresenceOnline: () => undefined }));
 vi.mock('../annex-devices', () => ({ listDevices: () => [] }));
 vi.mock('../group-project-registry', () => ({ groupProjectRegistry: { getSync: () => null } }));
 vi.mock('../group-project-host', () => ({ groupProjectHost: { isThisMachine: () => true, list: async () => [], post: vi.fn() } }));
-vi.mock('../agent-runtime', () => ({ getAgentRuntime: () => undefined, isAgentStoppingError: () => false }));
+vi.mock('../agent-runtime', () => ({ getAgentRuntime: () => (h.chatState ? { kind: 'chat', getState: () => h.chatState } : undefined), isAgentStoppingError: () => false }));
 vi.mock('../app-event-bus', () => ({
   onAppEvent: (fn: (event: AppEvent) => void) => { h.events.add(fn); return () => { h.events.delete(fn); }; },
   publishAppEvent: vi.fn((event: AppEventInput) => { for (const fn of h.events) fn({ at: Date.now(), ...event } as AppEvent); }),
   setAgentChain: vi.fn(),
+  isHookWaiting: (id: string) => h.hookWaiting.has(id),
 }));
 vi.mock('../app-event-sources', () => ({ knownAgent: (id: string) => h.known.get(id), knownAgents: () => h.known }));
 vi.mock('../clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [] } }));
@@ -107,6 +113,7 @@ import {
   getAction,
   listActions,
   readActionDetailsForAgent,
+  readsActionBoard,
   readSelectedActionDetailsPageForAgent,
   listAppActions,
   observeActions,
@@ -121,6 +128,7 @@ import {
 import { ActionError } from '../../../shared/actions';
 import { app, powerMonitor } from 'electron';
 import { publishAppEvent } from '../app-event-bus';
+import { clearLastSleepReasons, forgetLastSleepReason, noteLastSleepReason } from '../agent-runtime/last-sleep-reason';
 
 const message = (text: string) => [{ kind: 'message', agentId: 'disp', text }];
 const nightly = { kind: 'schedule', preset: 'daily', cron: '30 3 * * *', missed: 'once' };
@@ -180,9 +188,30 @@ beforeEach(async () => {
   h.focused = true;
   h.idle = 0;
   h.sleepSeconds = 0;
+  h.chatState = undefined;
+  h.hookWaiting.clear();
+  h.queued.clear();
+  h.running.clear();
   vi.mocked(powerMonitor.getSystemIdleTime).mockClear();
   vi.mocked(publishAppEvent).mockClear();
   await startActions();
+});
+it('judges a board watcher\'s reader with the running engine\'s rights, failing closed (#3672)', async () => {
+  const board = { trigger: { kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId: 'gp1' } } } as const;
+  // Watching no board: nothing to withhold.
+  expect(readsActionBoard({ kind: 'agent', agentId: 'disp' }, { trigger: idle })).toBe(true);
+  // People read everything, as the engine's history does.
+  expect(readsActionBoard({ kind: 'user' }, board)).toBe(true);
+  // No group here, so no membership: neither an agent nor the Dispatcher, even holding its defaults.
+  expect(readsActionBoard({ kind: 'agent', agentId: 'disp' }, board)).toBe(false);
+  expect(readsActionBoard({ kind: 'dispatcher' }, board)).toBe(false);
+  h.allowDispatcherSelf = true;
+  expect(readsActionBoard({ kind: 'dispatcher' }, board)).toBe(false);
+  expect(readsActionBoard({ kind: 'agent', agentId: 'disp' }, { trigger: { ...board.trigger, source: { kind: 'group_project', groupProjectId: '' } } })).toBe(false);
+  // No engine, no answer: it never falls back to yes.
+  stopActions();
+  expect(() => readsActionBoard({ kind: 'agent', agentId: 'disp' }, board)).toThrow('Actions are still starting');
+  expect(() => readsActionBoard({ kind: 'dispatcher' }, board)).toThrow('Actions are still starting');
 });
 it('remote human management uses user ownership and rejects a stale saved definition', async () => {
   const input = { name: 'Host fixture', trigger: { kind: 'schedule', preset: 'daily', cron: '0 9 * * *', missed: 'skip' }, steps: [{ kind: 'notify', text: 'Mock notification' }] } as const;
@@ -403,6 +432,27 @@ describe('Clubhouse’s own actions (#3040)', () => {
     expect(actionHistory(upkeep.id)).toEqual([]);
   });
 
+  // #4437: builds before the fix dropped the subscription mark on load.
+  it.each([
+    ['unchanged', 20],
+    ['with a new delay', 120],
+  ])('restores a subscription saved without its mark in place, %s', async (_name, delayMinutes) => {
+    const before = ensureAppSubscription('Idle upkeep', { trigger: idle, note: 'tidy up', enabled: true });
+    stopActions();
+    h.saved.actions = (h.saved.actions as Array<Record<string, unknown>>).map(({ subscription: _lost, ...rest }) => rest);
+    const wait = { actionId: before.id, agentId: 'disp', startedAt: Date.now(), dueAt: Date.now() + 20 * 60_000, chain: [], detail: 'idle' };
+    h.saved.state = { nextAt: {}, waits: [wait] };
+    await startActions();
+
+    const after = ensureAppSubscription('Idle upkeep', { trigger: { ...idle, delayMinutes }, note: 'tidy up', enabled: true });
+
+    expect(after.id).toBe(before.id);
+    expect(after.subscription).toBe(true);
+    expect(listAppActions()).toHaveLength(1);
+    // The same definition keeps the wait in progress; a changed one starts over.
+    expect((h.saved.state as { waits: unknown[] }).waits).toEqual(delayMinutes === 20 ? [wait] : []);
+  });
+
   it('ensuring the same definition again changes nothing; a new one replaces it in place', () => {
     const first = ensureAppAction('Upkeep', { trigger: nightly, steps: message('tidy up'), overlap: 'skip', enabled: true });
     const again = ensureAppAction('Upkeep', { trigger: nightly, steps: message('tidy up'), overlap: 'skip', enabled: true });
@@ -518,3 +568,76 @@ async function triggerHidden(id: string): Promise<void> {
   await startActions();
   await flush();
 }
+
+describe('whether an agent still waits on you (#5482)', () => {
+  const waits = { kind: 'event', event: 'agent.waiting', source: { kind: 'agent', agentId: 'worker' }, delayMinutes: 5 } as const;
+
+  async function afterDelay(set: () => void) {
+    h.known.set('worker', { projectPath: '/p', name: 'worker' });
+    const action = createAction({ trigger: waits, steps: [{ kind: 'notify', text: 'Still waiting' }] }, { kind: 'user' });
+    publishAppEvent({ type: 'agent.waiting', agentId: 'worker', via: 'chat', reason: 'question' });
+    h.running.add('worker');
+    set();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    return actionHistory(action.id).map((run) => (run as { outcome?: string }).outcome);
+  }
+
+  it.each(['waiting_permission', 'waiting_input'])('reads a chat agent in %s as waiting', async (state) => {
+    expect(await afterDelay(() => { h.chatState = state; })).not.toContain('cancelled');
+  });
+
+  it('reads a chat agent that moved on as not waiting, whatever its hooks last said', async () => {
+    h.hookWaiting.add('worker');
+    expect(await afterDelay(() => { h.chatState = 'running'; })).toEqual(['cancelled']);
+  });
+
+  it('reads a terminal agent from its hooks', async () => {
+    expect(await afterDelay(() => { h.hookWaiting.add('worker'); })).not.toContain('cancelled');
+  });
+
+  it('reads a terminal agent with a request still held open as waiting', async () => {
+    expect(await afterDelay(() => { h.queued.add('worker'); })).not.toContain('cancelled');
+  });
+
+  it('reads an answered terminal agent as not waiting', async () => {
+    expect(await afterDelay(() => {})).toEqual(['cancelled']);
+  });
+
+  it('reads an agent whose process ended as not waiting, whatever was left behind', async () => {
+    expect(await afterDelay(() => { h.hookWaiting.add('worker'); h.queued.add('worker'); h.running.delete('worker'); })).toEqual(['cancelled']);
+  });
+});
+
+describe('why an agent went to sleep reaches "goes idle" (#5506)', () => {
+  const idleWorker = { kind: 'event', event: 'agent.idle', source: { kind: 'agent', agentId: 'worker' }, delayMinutes: 30 } as const;
+
+  async function afterSleep(sleep: () => void) {
+    clearLastSleepReasons();
+    h.known.set('worker', { projectPath: '/p', name: 'worker' });
+    h.running.add('worker');
+    const action = createAction({ trigger: idleWorker, steps: [{ kind: 'notify', text: 'Idle' }] }, { kind: 'user' });
+    publishAppEvent({ type: 'turn.ended', agentId: 'worker', via: 'chat', outcome: 'completed' });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    sleep();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    await flush();
+    return actionHistory(action.id).map((run) => (run as { outcome?: string }).outcome);
+  }
+
+  it('runs after an automatic idle sleep', async () => {
+    expect(await afterSleep(() => { h.running.delete('worker'); noteLastSleepReason('worker', 'idle'); })).toEqual(['done']);
+  });
+
+  it('is cancelled after a stop by the person', async () => {
+    expect(await afterSleep(() => { h.running.delete('worker'); noteLastSleepReason('worker', 'user'); })).toEqual(['cancelled']);
+  });
+
+  it('is cancelled when an earlier idle sleep was followed by a wake and a stop that recorded no reason', async () => {
+    expect(await afterSleep(() => {
+      // An earlier idle sleep, then a wake (agent-system forgets the reason), then a stop that recorded nothing.
+      noteLastSleepReason('worker', 'idle');
+      forgetLastSleepReason('worker');
+      h.running.delete('worker');
+    })).toEqual(['cancelled']);
+  });
+});

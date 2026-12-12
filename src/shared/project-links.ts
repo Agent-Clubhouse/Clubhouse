@@ -18,6 +18,13 @@ export const PROJECT_LINKS_CAPABILITIES_PATH = '/api/v1/network/project-links-ca
 export const PROJECT_LINKS_SYNC_PATH = '/api/v1/network/project-links';
 export const PROJECT_LINKS_PAGE_SIZE = 200;
 export const PROJECT_LINKS_MAX_RECORDS = 200_000;
+/** How long after a computer is removed from the network its unlinks and Keep separate choices are kept. */
+export const PROJECT_LINKS_REMOVED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/**
+ * Per removed computer whose tombstones were collected: the time it was removed.
+ * A record naming it from then or earlier isn't taken again.
+ */
+export type ForgottenComputers = Record<string, number>;
 const FP = /^[0-9a-f]{2}(?::[0-9a-f]{2}){15,31}$/i;
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 512 && ![...v].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
@@ -77,11 +84,49 @@ export function mergeProjectLinkRecords(current: ProjectLinkRecord[], incoming: 
     if (!previous || compareProjectLinkChanges(r, previous) > 0) { pairs.set(key, r); changed = true; }
   }
   if (!changed) return current;
-  // Tombstones intentionally have no GC yet. Deleting them without network-wide
-  // acknowledgement would let an offline replica resurrect an old link. The
-  // record cap refuses further growth instead of silently dropping history.
+  // A change made here that would pass the cap is refused. Records arriving from
+  // elsewhere go through mergeIncomingProjectLinkRecords, which never throws for size.
   if (pairs.size > PROJECT_LINKS_MAX_RECORDS) throw new Error('Too many project link records.');
   return [...pairs.entries()].sort(([a], [b]) => compare(a, b)).map(([, r]) => r);
+}
+/**
+ * Merge records another source holds. Pairs held here always update. A new pair
+ * is left out when it is from before a forgotten computer's removal, or when
+ * there is no room: `skipped` counts only the latter.
+ */
+export function mergeIncomingProjectLinkRecords(current: ProjectLinkRecord[], incoming: readonly ProjectLinkRecord[],
+  forgotten: ForgottenComputers = {}, max = PROJECT_LINKS_MAX_RECORDS): { records: ProjectLinkRecord[]; skipped: number } {
+  const stale = (r: ProjectLinkRecord) => r.projects.some((p) => r.at <= (forgotten[p.machine] ?? -1));
+  if (current.length + incoming.length <= max && !incoming.some(stale)) return { records: mergeProjectLinkRecords(current, incoming), skipped: 0 };
+  const held = new Set(current.map((r) => projectLinkPairKey(...r.projects)));
+  let room = max - held.size, skipped = 0;
+  const taken: ProjectLinkRecord[] = [];
+  for (const r of incoming) {
+    const key = projectLinkPairKey(...r.projects);
+    if (!held.has(key)) {
+      if (stale(r)) continue;
+      if (room <= 0) { skipped++; continue; }
+      held.add(key); room--;
+    }
+    taken.push(r);
+  }
+  return { records: mergeProjectLinkRecords(current, taken), skipped };
+}
+/**
+ * Drop the tombstones that name a removed computer and date from before its
+ * removal. Whatever such a tombstone beat is at least as old, so remembering
+ * the removal time (`forgotten`) keeps all of it out. Links are never dropped.
+ */
+export function collectProjectLinkTombstones(records: ProjectLinkRecord[], removed: ReadonlyMap<string, number>,
+  forgotten: ForgottenComputers = {}): { records: ProjectLinkRecord[]; forgotten: ForgottenComputers } {
+  const next = { ...forgotten };
+  const kept = records.filter((r) => {
+    if (r.linked) return true;
+    const gone = r.projects.map((p) => p.machine).filter((machine) => r.at <= (removed.get(machine) ?? -1));
+    for (const machine of gone) next[machine] = Math.max(next[machine] ?? 0, removed.get(machine)!);
+    return gone.length === 0;
+  });
+  return kept.length === records.length ? { records, forgotten } : { records: kept, forgotten: next };
 }
 /**
  * Disjoint display groups. Concurrent overlapping merges must never reunite a

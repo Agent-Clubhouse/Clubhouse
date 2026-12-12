@@ -22,7 +22,7 @@ import { useAnnexClientStore } from '../stores/annexClientStore';
 
 export function createAgentsAPI(ctx: PluginContext, manifest?: PluginManifest): AgentsAPI {
   // A local agent's sessions live under its own project. App-scope plugins
-  // (Review, Canvas) have no ctx.projectPath, so fall back to that project.
+  // (such as Canvas) have no ctx.projectPath, so fall back to that project.
   const sessionProjectPath = (agentId: string): string | undefined => {
     if (ctx.projectPath) return ctx.projectPath;
     const projectId = useAgentStore.getState().agents[agentId]?.projectId;

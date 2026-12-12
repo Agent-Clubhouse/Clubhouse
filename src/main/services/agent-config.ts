@@ -981,6 +981,7 @@ async function renameAgentsFile(from: string, to: string, beforeRename: () => vo
 }
 
 class AgentConfigBackupGuardError extends Error {
+  readonly telemetryName = 'AgentConfigBackupGuardError';
   constructor(message = 'Primary agent records were committed, but backup refresh was refused after its authority retired.') { super(message); }
 }
 
@@ -993,6 +994,7 @@ class ImportedBackupGuardError extends AgentConfigBackupGuardError {
 
 /** A durable-config update refused for one field's value (#5335). Keeps the plain Error name, so messages read as before. */
 export class DurableConfigValidationError extends Error {
+  readonly telemetryName = 'DurableConfigValidationError';
   constructor(readonly field: string, message: string) { super(message); }
 }
 
@@ -1774,11 +1776,15 @@ export function clearAgentConfigCache(projectPath?: string): void {
 
 const projectInitializations = new Map<string, Promise<void>>();
 
-/** Healthy-record migrations belong to initialization, never to a passive read. */
-export function initializeDurableProject(projectPath: string): Promise<void> {
+/**
+ * Healthy-record migrations belong to initialization, never to a passive read.
+ * `turn` holds the work back; waiters are told to wait from the start.
+ */
+export function initializeDurableProject(projectPath: string, turn?: Promise<void>): Promise<void> {
   const existing = projectInitializations.get(projectPath);
   if (existing) return existing;
   const initialize = (async () => {
+    if (turn) await turn;
     const pending = configCache.get(projectPath);
     // An already active project's local edits are authoritative until flush.
     // Initialization must not turn a passive waiter into a persistence barrier.
@@ -1811,16 +1817,39 @@ export function initializeDurableProject(projectPath: string): Promise<void> {
   return initialize;
 }
 
-/** App/project initialization stays available when one project's storage needs deliberate recovery. */
+/** How long the start-up pass waits on one project before it starts the next. */
+const SLOW_PROJECT_MS = 2_000;
+
+async function settledOrSlow(done: Promise<void>, projectPath: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([done, new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      appLog('core:agent-config', 'warn', 'A project is slow to initialize; starting the next one', { meta: { projectPath } });
+      resolve();
+    }, SLOW_PROJECT_MS);
+  })]);
+  clearTimeout(timer);
+}
+
+/**
+ * App/project initialization stays available when one project's storage needs deliberate recovery.
+ *
+ * The window doesn't wait for this (#4460), so every project is registered
+ * here at once: a read or a creation for one still waiting its turn waits too.
+ * Turns keep the list order, which decides who keeps an agent ID that two
+ * projects share. A slow project gives up its place and finishes on its own.
+ */
 export async function initializeDurableProjects(projects: readonly { path: string }[]): Promise<void> {
-  for (const project of projects) {
-    try { await initializeDurableProject(project.path); }
-    catch (err) {
+  let turn: Promise<void> | undefined;
+  await Promise.all(projects.map((project) => {
+    const done = initializeDurableProject(project.path, turn).catch((err: unknown) => {
       appLog('core:agent-config', 'warn', 'Agent settings need verification before initialization; showing available records without recovery', {
         meta: { projectPath: project.path, error: err instanceof Error ? err.message : String(err) },
       });
-    }
-  }
+    });
+    turn = (turn ?? Promise.resolve()).then(() => settledOrSlow(done, project.path));
+    return done;
+  }));
 }
 
 export async function listDurable(projectPath: string): Promise<DurableAgentConfig[]> {
@@ -1846,6 +1875,8 @@ export async function listDurableChecked(projectPath: string): Promise<{ agents:
  * more records. Never load, repair or write. An unusable backup is not offered.
  */
 export async function getBackupInfo(projectPath: string): Promise<{ backupAgents: DurableAgentConfig[]; currentCount: number; recoveryRequired?: boolean } | null> {
+  // Records initialization is about to normalize aren't a reason to offer recovery (#4460).
+  await projectInitializations.get(projectPath)?.catch(() => {});
   const cached = configCache.get(projectPath);
   if (cached?.dirty || cached?.pendingFlush) return null;
   let current: DurableAgentConfig[] | undefined;
@@ -3555,6 +3586,10 @@ export async function beginDurableCreation(
   options: DurableCreationRunOptions = {},
 ): Promise<DurableCreationHandle> {
   assertControllerHelperStore(projectPath, params);
+  // A project still being initialized has its saved records verified first
+  // (#4460): a write from here would make initialization skip that.
+  const initializing = projectInitializations.get(projectPath);
+  if (initializing) await initializing.catch(() => {});
   const { name, color, model, effort, routing, orchestrator, mcpIds, mcpConfigs } = params;
   const contextWindow = options.contextWindow;
   if (contextWindow !== undefined) {

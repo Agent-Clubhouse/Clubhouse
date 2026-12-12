@@ -32,8 +32,8 @@ import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
 import { PtyAgentRuntime } from './agent-runtime/pty-runtime';
 import { registerChatRuntime, unregisterChatRuntime } from './agent-runtime';
 import { createFederatedRequests, FEDERATED_REQUEST_LIMITS } from './dispatcher-federation-requests';
-import { federationTurnInputs, prepareFederationInput, startFederationTurnTracking, withFederationInput, withFederationInputs } from './dispatcher-federation-context';
-import { _setLocalWorkStoreForTesting, _settleLocalWorkForTesting, activateLocalCausalInput, createLocalWorkStore, localCausalInputs, localOutputInputs, withLocalCausalCall, withLocalCausalInput, LOCAL_WORK_MAX_BYTES } from './dispatcher-federation-local-work';
+import { federationTurnInputs, federationAncestryKnown, requireKnownFederationTurnInputs, prepareFederationInput, startFederationTurnTracking, withFederationInput, withFederationInputs } from './dispatcher-federation-context';
+import { _setLocalWorkStoreForTesting, _settleLocalWorkForTesting, activateLocalCausalInput, createLocalWorkStore, bindLocalCausalInputs, localCallInputs, localCausalInputs, localOutputInputs, withLocalCausalCall, withLocalCausalInput, LOCAL_WORK_MAX_BYTES } from './dispatcher-federation-local-work';
 import { deliverHelperUpdate, flushHelperUpdates, _resetHelperDeliveryForTesting } from './clubhouse-mcp/tools/helper-delivery';
 import { forgetHookTurn, publishFromHookEvent } from './app-event-bus';
 
@@ -85,6 +85,48 @@ afterEach(async () => {
   _setLocalWorkStoreForTesting(); vi.restoreAllMocks(); removeTestTempDirSync(fixture.base);
 });
 describe('durable local delegation through real chat-runtime/ALS input', () => {
+  it('allows local-only ambiguity but refuses uncertain foreign ancestry before a local record or child write', async () => {
+    const controller = desktop('controller'); const child = desktop('synthetic-child');
+    await controller.runtime.start(); await child.runtime.start();
+    await bindLocalCausalInputs('controller', 'synthetic-history-worker', 'synthetic-past-task', 'synthetic-past-payload', [remote(2, 'synthetic-preserved-history')], true);
+    await controller.runtime.sendMessage('synthetic first local input', { source: 'user' });
+    await controller.runtime.sendMessage('synthetic second local input', { source: 'user' });
+    await controller.turn(); await controller.end();
+    expect(federationAncestryKnown('controller')).toBe(true);
+    expect(withLocalCausalCall('controller', {}, () => localCallInputs())).toEqual([]);
+    await withLocalCausalCall('controller', {}, () => child.runtime.sendMessage('synthetic known-empty ordinary work', { source: 'mcp' }));
+    expect(child.driver.last.sent).toHaveLength(1);
+    await withFederationInput(remote(3, 'synthetic-uncertain-foreign'), () => controller.runtime.sendMessage('synthetic foreign work', { source: 'mcp' }));
+    expect(federationAncestryKnown('controller')).toBe(false);
+    // A store instance caches its first read, and the runtime writes through its own retained store.
+    // Each read here opens a fresh instance on the saved file, so these oracles observe real writes.
+    await _settleLocalWorkForTesting();
+    const readLedger = () => createLocalWorkStore().get(); const before = readLedger();
+    expect(before.records.some((record) => record.inputs.some((input) => input.id === 'synthetic-preserved-history'))).toBe(true);
+    expect(before.currentInputs?.controller?.map((input) => input.id)).toEqual(['synthetic-uncertain-foreign']);
+    const write = vi.fn(async (save: () => Promise<void>) => save()); fixture.saveHook = write;
+    await controller.turn(); // UNKNOWN must not publish a known-empty durable checkpoint.
+    expect(write).not.toHaveBeenCalled();
+    expect(readLedger()).toEqual(before);
+    expect(() => withLocalCausalCall('controller', {}, () => localCallInputs())).toThrow('Causal input ancestry is unknown');
+    await expect(withLocalCausalCall('controller', { task_id: 'synthetic-unknown' }, () => child.runtime.sendMessage('synthetic forbidden fresh root', { source: 'mcp' })))
+      .rejects.toThrow('Causal input ancestry is unknown');
+    expect(child.driver.last.sent).toHaveLength(1);
+    expect(write).not.toHaveBeenCalled();
+    expect(readLedger()).toEqual(before);
+    fixture.saveHook = undefined;
+    await controller.runtime.clearContext();
+    expect(requireKnownFederationTurnInputs('controller')).toEqual([]);
+    await controller.runtime.sendMessage('synthetic known-empty reset input', { source: 'user' });
+    await controller.turn();
+    expect(readLedger().currentInputs?.controller).toBeUndefined();
+    expect(readLedger().records.some((record) => record.inputs.some((input) => input.id === 'synthetic-preserved-history'))).toBe(true);
+    await withLocalCausalCall('controller', {}, () => child.runtime.sendMessage('synthetic post-reset ordinary work', { source: 'mcp' }));
+    expect(child.driver.last.sent.map((item) => item.content)).toEqual([
+      [{ type: 'text', text: 'synthetic known-empty ordinary work' }], [{ type: 'text', text: 'synthetic post-reset ordinary work' }],
+    ]);
+  });
+
   it('keeps independent assignments independent when their task labels and result text repeat', async () => {
     const controller = desktop('controller'); const worker = desktop('worker'); await controller.start(); await worker.start();
     for (const depth of [6, 0]) {

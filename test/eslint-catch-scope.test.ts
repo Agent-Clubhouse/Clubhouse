@@ -388,7 +388,6 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/agents/chat/useChatSession.ts',
     'src/main/services/canvas-layout/elk-layout.ts',
     'src/main/services/group-project-notice-ledger/durability.ts',
-    'src/main/services/group-project-notice-ledger/pages.ts',
   ])('lints representative real file in newly enforced tree without catch-rule errors: %s', async file => {
     const [result] = await eslint.lintFiles([path.join(root, file)]);
     expect(result.fatalErrorCount).toBe(0);

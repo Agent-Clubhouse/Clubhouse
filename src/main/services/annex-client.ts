@@ -38,7 +38,6 @@ import { receiveRemoteShellReply, retireRemoteShellRequests } from './remote-she
 import { SNAPSHOT_VERSIONS, acceptsSnapshotVersion, snapshotVersionProblem } from '../../shared/annex-snapshot-protocol';
 import type { RemoteActionsCatalog, RemoteActionHistory, RemoteActionIntent, RemoteActionReceipt, RemoteActionAdmission } from '../../shared/remote-actions';
 import type { HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsReceipt, RemoteHelperSettings } from '../../shared/remote-helper-settings';
-import { isSoundPackImportAdmission, isSoundPackImportCapabilities, isSoundPackImportCatalog, isSoundPackImportReceipt, type SoundPackImportInput, type SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatFile, uploadRemoteChatImage } from './annex-chat-images';
@@ -80,18 +79,14 @@ import {
   APP_ORCHESTRATORS_HOOK_SERVER_PATH,
   APP_ORCHESTRATORS_PATH,
   APP_SESSION_SETTINGS_PATH,
-  APP_SOUND_PACKS_PATH,
   APP_THEME_PATH,
   APP_UPDATE_STATUS_PATH,
-  appSoundPackDeletePath,
   appUsageSummaryPath,
   isValidAppParityRevision,
   isValidFeedbackHeldToken,
   isValidFeedbackInvitation,
-  isValidSoundPackId,
   type RemoteDefaultAccessRequest,
   type RemoteDefaultAccessResponse,
-  type RemoteDeleteSoundPackResponse,
   type RemoteExperimentalSettingsResponse,
   type RemoteHeadlessSettingsPatch,
   type RemoteHeadlessSettingsResponse,
@@ -105,7 +100,6 @@ import {
   type RemoteOrchestratorSettingsResponse,
   type RemoteSessionSettingsPatch,
   type RemoteSessionSettingsResponse,
-  type RemoteSoundPacksResponse,
   type RemoteThemeResponse,
   type RemoteThemeSaveRequest,
   type RemoteUpdateStatusResponse,
@@ -308,16 +302,11 @@ import {
 import {
   checkRemoteDispatcherBehavior,
   completeRemoteDispatcherSetup,
-  followRemoteDispatcherLeadAgain,
   listRemoteConnectableAgents,
-  queueRemoteMessageForLead,
   readRemoteAgentCard,
-  readRemoteDispatcherLead,
   readRemoteDispatcherTeaching,
   saveRemoteAgentCard,
-  setRemoteDispatcherLead,
   setRemoteDispatcherSetupStatus,
-  takeBackRemoteDispatcherFromLead,
   tryRemoteDispatcherPersonality,
 } from './annex-dispatcher-parity-client';
 import type { AgentCardFields } from '../../shared/dispatcher-agent-card';
@@ -401,13 +390,12 @@ import { isRemoteAgentChanges, isRemoteChangesQuery, REMOTE_CHANGES_MAX_BYTES, t
  * peer list. Manages per-satellite state machines and mTLS WebSocket connections.
  * Stores snapshots per satellite and forwards events to the renderer via IPC.
  */
-import * as https from 'https';
 import type { PermissionResolveOutcome } from '../../shared/permission-types';
 import { applyFetchedIcons, fetchLeftOutIcons, newRemoteIconState, type IconFetchResult, type IconKind, type RemoteIconState } from './remote-icon-fetch';
-import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
+import { ANNEX_FRAME_MAX_BYTES, ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
-import * as http from 'http';
-import * as net from 'net';
+import type * as http from 'http';
+import { bracketHost, pinnedPost, plainGet, requestOnce, requestOverRoute } from './annex-request';
 import * as tls from 'tls';
 import type Bonjour from 'bonjour-service';
 import type { Browser, Service as RemoteService } from 'bonjour-service';
@@ -1194,44 +1182,22 @@ function headerInt(res: Pick<http.IncomingMessage, 'headers'>, name: string): nu
   return Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
-/** An icon through the satellite's authenticated icon route, as a data URL. */
+/**
+ * An icon through the satellite's authenticated icon route, as a data URL. It goes by the client's
+ * one request (#4406), which takes the stream's route: direct while connected, else the control link.
+ */
 function fetchSatelliteIcon(sat: SatelliteConnectionInternal, stream: SatelliteStream | undefined, kind: IconKind, id: string): Promise<IconFetchResult> {
   if (!stream || !satelliteStreamCurrent(sat, stream)) return Promise.resolve({ status: 'failed' });
-  if (stream.via === 'reverse') {
-    return requestSatelliteRaw(sat.fingerprint, {
-      method: 'GET', path: `/api/v1/icons/${kind}/${encodeURIComponent(id)}`, timeoutMs: 10_000, maxResponseBytes: REMOTE_ICON_MAX_BYTES,
-    }).then((response): IconFetchResult => {
-      if (response.status === 404) return { status: 'missing' };
-      const type = String(response.headers['content-type'] ?? '');
-      if (response.status !== 200 || !type.startsWith('image/')) return { status: 'failed' };
-      return { status: 'ok', dataUrl: `data:${type};base64,${response.body.toString('base64')}` };
-    }).catch((error): IconFetchResult => {
-      appLog('core:annex-client', 'warn', 'Reverse icon request failed', { meta: { fingerprint: sat.fingerprint, error: String(error) } });
-      return { status: 'failed' };
-    });
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-  return new Promise<IconFetchResult>((resolve) => {
-    let settled = false;
-    const once = (result: IconFetchResult) => { if (!settled) { settled = true; resolve(result); } };
-    const req = https.get(satelliteUrl(sat, `/api/v1/icons/${kind}/${encodeURIComponent(id)}`), { ...tlsOptions, timeout: 10_000 }, (res) => {
-      if (res.statusCode === 404) { res.resume(); once({ status: 'missing' }); return; }
-      if (res.statusCode !== 200) { drainRefusal(sat, res); once({ status: 'failed' }); return; }
-      const type = String(res.headers['content-type'] ?? '');
-      if (!type.startsWith('image/')) { res.resume(); once({ status: 'failed' }); return; }
-      const chunks: Buffer[] = [];
-      let size = 0;
-      res.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > REMOTE_ICON_MAX_BYTES) { res.destroy(); once({ status: 'failed' }); return; }
-        chunks.push(chunk);
-      });
-      res.on('end', () => once({ status: 'ok', dataUrl: `data:${type};base64,${Buffer.concat(chunks).toString('base64')}` }));
-      res.on('error', () => once({ status: 'failed' }));
-      res.on('close', () => once({ status: 'failed' }));
-    });
-    req.on('error', () => once({ status: 'failed' }));
-    req.on('timeout', () => { req.destroy(); once({ status: 'failed' }); });
+  return requestSatelliteRaw(sat.fingerprint, {
+    method: 'GET', path: `/api/v1/icons/${kind}/${encodeURIComponent(id)}`, timeoutMs: 10_000, maxResponseBytes: REMOTE_ICON_MAX_BYTES,
+  }).then((response): IconFetchResult => {
+    if (response.status === 404) return { status: 'missing' };
+    const type = String(response.headers['content-type'] ?? '');
+    if (response.status !== 200 || !type.startsWith('image/')) return { status: 'failed' };
+    return { status: 'ok', dataUrl: `data:${type};base64,${response.body.toString('base64')}` };
+  }).catch((error): IconFetchResult => {
+    appLog('core:annex-client', 'warn', 'Icon request failed', { meta: { fingerprint: sat.fingerprint, via: stream.via, error: String(error) } });
+    return { status: 'failed' };
   });
 }
 
@@ -1252,59 +1218,22 @@ function fetchSatelliteLeftOutIcons(sat: SatelliteConnectionInternal): void {
   );
 }
 
+/** The agent's terminal buffer, by the client's one request (#4406): direct while connected, else the control link. */
 function fetchSatelliteBuffer(sat: SatelliteConnectionInternal, agentId: string): Promise<SatelliteBuffer | null> {
-  if (sat.state !== 'connected' && reverseControllerReadReady(sat.fingerprint)) {
-    return requestSatelliteRaw(sat.fingerprint, {
-      method: 'GET', path: `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`, timeoutMs: 5000,
-    }).then((response): SatelliteBuffer | null => {
-      if (response.status === 503) return { data: '', unavailable: true };
-      if (response.status !== 200) return null;
-      const cols = headerInt(response, ANNEX_BUFFER_HEADERS.cols), rows = headerInt(response, ANNEX_BUFFER_HEADERS.rows);
-      return { data: response.body.toString('utf8'), seq: headerInt(response, ANNEX_BUFFER_HEADERS.seq),
-        ...(cols && rows && { cols, rows }),
-      };
-    }).catch((error): null => {
-      appLog('core:annex-client', 'warn', 'Reverse agent buffer request failed', { meta: { fingerprint: sat.fingerprint, agentId, error: String(error) } });
-      return null;
-    });
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-  const satelliteId = sat.id;
-
-  return new Promise<SatelliteBuffer | null>((resolve) => {
-    let resolved = false;
-    const once = (val: SatelliteBuffer | null) => { if (!resolved) { resolved = true; resolve(val); } };
-    const url = satelliteUrl(sat, `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`);
-    const req = https.get(url, { ...tlsOptions, timeout: 5000 }, (res) => {
-      if (res.statusCode === 503) {
-        res.resume();
-        once({ data: '', unavailable: true });
-        return;
-      }
-      if (res.statusCode !== 200) {
-        drainRefusal(sat, res);
-        once(null);
-        return;
-      }
-      const cols = headerInt(res, ANNEX_BUFFER_HEADERS.cols);
-      const rows = headerInt(res, ANNEX_BUFFER_HEADERS.rows);
-      const meta = {
-        seq: headerInt(res, ANNEX_BUFFER_HEADERS.seq),
-        ...(cols && rows && { cols, rows }),
-      };
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => once({ data: Buffer.concat(chunks).toString('utf-8'), ...meta }));
-      // A connection reset mid-body ends with 'close' and no 'end'. Without
-      // this the shared seed would never settle.
-      res.on('error', () => once(null));
-      res.on('close', () => once(null));
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'Agent buffer fetch failed', { meta: { satelliteId, agentId, error: err.message } });
-      once(null);
-    });
-    req.on('timeout', () => { req.destroy(); once(null); });
+  return requestSatelliteRaw(sat.fingerprint, {
+    // The host sends at most a frame's worth (annex-server's readBoundedPtyBuffer), so more is refused here.
+    // The limit also sets the cap: 8 MiB at the floor rate, about 128 s, rather than 20 × 5 s.
+    method: 'GET', path: `/api/v1/agents/${encodeURIComponent(agentId)}/buffer`, timeoutMs: 5000, maxResponseBytes: ANNEX_FRAME_MAX_BYTES,
+  }).then((response): SatelliteBuffer | null => {
+    if (response.status === 503) return { data: '', unavailable: true };
+    if (response.status !== 200) return null;
+    const cols = headerInt(response, ANNEX_BUFFER_HEADERS.cols), rows = headerInt(response, ANNEX_BUFFER_HEADERS.rows);
+    return { data: response.body.toString('utf8'), seq: headerInt(response, ANNEX_BUFFER_HEADERS.seq),
+      ...(cols && rows && { cols, rows }),
+    };
+  }).catch((error): null => {
+    appLog('core:annex-client', 'warn', 'Agent buffer request failed', { meta: { satelliteId: sat.id, fingerprint: sat.fingerprint, agentId, error: String(error) } });
+    return null;
   });
 }
 
@@ -1557,12 +1486,6 @@ export function satelliteKeyFor(machine: string): string | undefined {
   return satelliteFor(machine)?.fingerprint;
 }
 
-/** That machine's Dispatcher chat agent, from its last snapshot (#3352); undefined while it's off or unknown. */
-export function machineDispatcherAgentId(machine: string): string | undefined {
-  const agent = (satelliteFor(machine)?.snapshot as { dispatcher?: { agent?: { id?: unknown } | null } | null } | null | undefined)?.dispatcher?.agent;
-  return typeof agent?.id === 'string' ? agent.id : undefined;
-}
-
 /** The name this machine knows `machine` by. */
 export function machineAlias(machine: string): string | undefined {
   return satelliteFor(machine)?.alias || undefined;
@@ -1572,29 +1495,8 @@ export function machineAlias(machine: string): string | undefined {
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Wrap bare IPv6 literals in brackets so they're valid in a URL authority.
- * mDNS/Bonjour discovery can hand back link-local IPv6 addresses (e.g.
- * `fe80::…`); interpolating one unbracketed makes `new URL()`, http(s).request,
- * and `new WebSocket()` throw `ERR_INVALID_URL`. IPv4 addresses and hostnames
- * pass through unchanged.
- */
-export function bracketHost(host: string): string {
-  return net.isIPv6(host) ? `[${host}]` : host;
-}
-
 function httpGet(host: string, port: number, path: string, signal: AbortSignal): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = http.get(`http://${bracketHost(host)}:${port}${path}`, { signal }, (res) => {
-      // Collect raw bytes and decode once — per-chunk string coercion corrupts
-      // multi-byte UTF-8 characters split across chunk boundaries.
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer | string) => { chunks.push(typeof c === 'string' ? Buffer.from(c) : c); });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }));
-    });
-    req.on('error', reject);
-    req.setTimeout(10_000, () => { req.destroy(); reject(new Error('timeout')); });
-  });
+  return plainGet(host, port, path, signal, 10_000, 'timeout');
 }
 
 /**
@@ -1725,12 +1627,6 @@ function noteRestRefusal(sat: SatelliteConnectionInternal, status: number | unde
   if (refusal) markNeedsPairing(sat, refusal);
 }
 
-/** Drains a non-200 REST answer, noting a pairing refusal. */
-function drainRefusal(sat: SatelliteConnectionInternal, res: http.IncomingMessage): void {
-  if (res.statusCode !== 401) { res.resume(); return; }
-  void readSmallBody(res).then((text) => noteRestRefusal(sat, res.statusCode, text));
-}
-
 function readSmallBody(res: http.IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
@@ -1777,7 +1673,8 @@ async function identifyService(service: RemoteService, signal: AbortSignal): Pro
 
   // V2 services have a pairingPort in TXT
   const pPort = txt.pairingPort ? parseInt(txt.pairingPort, 10) : service.port;
-  if (!pPort) return null;
+  // A port from the network: anything outside 1-65535 can't be dialed.
+  if (!Number.isInteger(pPort) || pPort < 1 || pPort > 65_535) return null;
 
   try {
     const res = await httpGet(host, pPort, '/api/v1/identity', signal);
@@ -1892,7 +1789,7 @@ async function connectToSatellite(sat: SatelliteConnectionInternal): Promise<voi
       else annexPeers.noteReached(sat.fingerprint, sat.host, sat.mainPort);
       sat.candidateIndex = 0;
       // The membership channel (#3060), to the same address and certificate.
-      networkChannel.connectTo(sat.fingerprint, sat.host, sat.mainPort, pinnedTlsOptionsFor(sat.fingerprint));
+      networkChannel.connectTo(sat.fingerprint, sat.host, sat.mainPort, pinnedTlsOptionsFor(sat.fingerprint), { keep: true });
       // The control connection (#3613 P3), so it can send requests back over this route. Only to an
       // active desktop member, only while this machine serves; an older Clubhouse refuses it and nothing changes.
       annexControl.connectTo(sat.fingerprint, sat.host, sat.mainPort, pinnedTlsOptionsFor(sat.fingerprint), annexPeers.getPeer(sat.fingerprint)?.tlsCertificateFingerprint);
@@ -3151,7 +3048,6 @@ export function requestFileRead(fingerprint: string, projectId: string, path: st
  * Fetch group project bulletin digest from a satellite via HTTPS REST.
  */
 export function requestBulletinDigest(fingerprint: string, groupProjectId: string, since?: DigestSince): Promise<unknown[]> {
-  const sat = satellites.get(fingerprint);
   const params = new URLSearchParams();
   // A satellite predating per-channel read state ignores `sinceChannels` and
   // answers with no cutoff — everything unread, the pre-#1555 behaviour —
@@ -3164,71 +3060,18 @@ export function requestBulletinDigest(fingerprint: string, groupProjectId: strin
   }
   for (const [key, value] of Object.entries(encoded.params)) params.set(key, value);
   const qs = params.toString() ? `?${params.toString()}` : '';
-  if (!sat || sat.state !== 'connected') {
-    return reverseControllerReadReady(fingerprint)
-      ? requestReverseArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/digest${qs}`, 'Bulletin digest')
-      : Promise.resolve([]);
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<unknown[]>((resolve) => {
-    const url = satelliteUrl(sat, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/digest${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode !== 200) { drainRefusal(sat, res); resolve([]); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); }
-        catch (err) {
-          appLog('core:annex-client', 'warn', 'Bulletin digest response JSON parse failed', { meta: { fingerprint, error: String(err) } });
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'Bulletin digest request failed', { meta: { fingerprint, error: err.message } });
-      resolve([]);
-    });
-    req.on('timeout', () => { req.destroy(); resolve([]); });
-  });
+  return requestSatelliteArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/digest${qs}`, 'Bulletin digest');
 }
 
 /**
  * Fetch group project bulletin topic messages from a satellite via HTTPS REST.
  */
 export function requestBulletinTopicMessages(fingerprint: string, groupProjectId: string, topic: string, since?: string, limit?: number): Promise<unknown[]> {
-  const sat = satellites.get(fingerprint);
   const params = new URLSearchParams();
   if (since) params.set('since', since);
   if (limit !== undefined) params.set('limit', String(limit));
   const qs = params.toString() ? `?${params.toString()}` : '';
-  if (!sat || sat.state !== 'connected') {
-    return reverseControllerReadReady(fingerprint)
-      ? requestReverseArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}${qs}`, 'Bulletin topic messages')
-      : Promise.resolve([]);
-  }
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<unknown[]>((resolve) => {
-    const url = satelliteUrl(sat, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode !== 200) { drainRefusal(sat, res); resolve([]); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); }
-        catch (err) {
-          appLog('core:annex-client', 'warn', 'Bulletin topic messages response JSON parse failed', { meta: { fingerprint, error: String(err) } });
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'Bulletin topic messages request failed', { meta: { fingerprint, error: err.message } });
-      resolve([]);
-    });
-    req.on('timeout', () => { req.destroy(); resolve([]); });
-  });
+  return requestSatelliteArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/topics/${encodeURIComponent(topic)}${qs}`, 'Bulletin topic messages');
 }
 
 /**
@@ -3262,39 +3105,16 @@ export function requestBulletinAllMessages(
   if (since) params.set('since', since);
   if (limit !== undefined) params.set('limit', String(limit));
   const qs = params.toString() ? `?${params.toString()}` : '';
-
-  const sat = satellites.get(fingerprint);
-  if (!sat || sat.state !== 'connected') {
-    return reverseControllerReadReady(fingerprint)
-      ? requestReverseArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/messages${qs}`, 'Bulletin messages')
-      : Promise.resolve([]);
-  }
-
-  const tlsOptions = pinnedTlsOptionsFor(sat.fingerprint);
-
-  return new Promise<unknown[]>((resolve) => {
-    const url = satelliteUrl(sat, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/messages${qs}`);
-    const req = https.get(url, { ...tlsOptions, timeout: 10000 }, (res) => {
-      if (res.statusCode !== 200) { drainRefusal(sat, res); resolve([]); return; }
-      const chunks: Buffer[] = [];
-      res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); }
-        catch (err) {
-          appLog('core:annex-client', 'warn', 'Bulletin all-messages response JSON parse failed', { meta: { fingerprint, error: String(err) } });
-          resolve([]);
-        }
-      });
-    });
-    req.on('error', (err) => {
-      appLog('core:annex-client', 'warn', 'Bulletin all-messages request failed', { meta: { fingerprint, error: err.message } });
-      resolve([]);
-    });
-    req.on('timeout', () => { req.destroy(); resolve([]); });
-  });
+  return requestSatelliteArray(fingerprint, `/api/v1/group-projects/${encodeURIComponent(groupProjectId)}/bulletin/messages${qs}`, 'Bulletin messages');
 }
 
-async function requestReverseArray(fingerprint: string, path: string, label: string): Promise<unknown[]> {
+/**
+ * A JSON array read from a satellite, on whichever route it has (#4406): through
+ * requestSatelliteRaw, so it settles, has a deadline and ends with the connection.
+ * Anything but a 200 with JSON is an empty list, as these reads always gave.
+ */
+async function requestSatelliteArray(fingerprint: string, path: string, label: string): Promise<unknown[]> {
+  if (satelliteFor(fingerprint)?.state !== 'connected' && !reverseControllerReadReady(fingerprint)) return [];
   try {
     const response = await requestSatelliteRaw(fingerprint, { method: 'GET', path, timeoutMs: 10_000 });
     if (response.status !== 200) return [];
@@ -3758,64 +3578,21 @@ async function requestSatelliteRaw(fingerprint: string, input: SatelliteRequest)
   const requestId = randomUUID();
   satelliteRequests.add(lease);
   try {
-    const response = route.via === 'reverse'
-      ? await annexControl.request(key, input, { signal, requestId, timeoutMs: input.timeoutMs, maxResponseBytes: input.maxResponseBytes }).catch((error: unknown) => {
-        // Retiring the lease aborts the request locally; that is the route or its authority going, not a caller's cancel.
-        if (error instanceof annexControl.ControlRequestError && error.code === 'cancelled' && !input.signal?.aborted && lease.controller.signal.aborted) {
-          throw new annexControl.ControlRequestError(leaseRetirement(lease), error.indeterminate, error.requestId);
-        }
-        throw error;
-      })
-      : await new Promise<SatelliteResponse>((resolve, reject) => {
-        let settled = false;
-        const onAbort = () => fail(new Error('Annex request aborted.'));
-        const fail = (error: Error) => {
-          if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); reject(error); }
-        };
-        const tlsOptions = pinnedTlsOptionsFor(key);
-        signal.addEventListener('abort', onAbort, { once: true });
-        if (signal.aborted) { onAbort(); return; }
-        try {
-          const req = https.request(`https://${bracketHost(route.route.host)}:${route.route.port}${input.path}`, {
-            ...tlsOptions, method: input.method, timeout: input.timeoutMs, signal,
-            headers: { ...input.headers, [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())!, ...(input.body !== undefined && { 'Content-Length': Buffer.byteLength(input.body) }) },
-          }, (res) => {
-            const chunks: Buffer[] = [];
-            let bytes = 0;
-            res.on('error', fail);
-            res.on('data', (chunk: Buffer) => {
-              if (settled || signal.aborted) return;
-              bytes += chunk.byteLength;
-              if (input.maxResponseBytes !== undefined && bytes > input.maxResponseBytes) {
-                const error = new Error('Annex response exceeds its byte limit.');
-                fail(error);
-                req.destroy(error);
-                return;
-              }
-              chunks.push(chunk);
-            });
-            res.on('end', () => {
-              if (settled || signal.aborted) return;
-              settled = true;
-              signal.removeEventListener('abort', onAbort);
-              resolve({ status: res.statusCode ?? 0, headers: res.headers ?? {}, body: Buffer.concat(chunks) });
-            });
-            res.on('close', () => { if (!settled) fail(new Error('Annex response closed before completion.')); });
-          });
-          req.on('error', fail);
-          req.on('timeout', () => { fail(new Error('Timeout')); req.destroy(); });
-          if (input.body !== undefined) req.write(input.body);
-          req.end();
-        } catch (error) {
-          signal.removeEventListener('abort', onAbort);
-          throw error;
-        }
-      });
+    const response = await requestOverRoute(
+      route.via === 'direct' ? { via: 'direct', host: route.route.host, port: route.route.port, tlsOptions: pinnedTlsOptionsFor(key) } : { via: 'reverse', fingerprint: key },
+      input,
+      {
+        signal, requestId,
+        // The client retired this request's lease (its route or authority went), and the caller didn't cancel it.
+        retirement: () => (!input.signal?.aborted && lease.controller.signal.aborted ? leaseRetirement(lease) : null),
+        clientHeaders: () => ({ [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! }),
+      },
+    );
     if (signal.aborted || !satelliteRequestCurrent(lease)) {
-      if (route.via === 'reverse') throw new annexControl.ControlRequestError(
+      const retired = new annexControl.ControlRequestError(
         input.signal?.aborted ? 'cancelled' : leaseRetirement(lease), !['GET', 'HEAD'].includes(input.method), requestId,
       );
-      throw new Error('Annex request aborted.');
+      throw route.via === 'reverse' ? retired : Object.assign(retired, { message: 'Annex request aborted.' });
     }
     if (response.headers?.[ANNEX_SERVER_HEADER] !== undefined && lease.trust === controllerReadTrust(key)) {
       const pin = annexPeers.getPeer(key)?.tlsCertificateFingerprint;
@@ -4731,16 +4508,6 @@ export const remoteDispatcherParity = {
     completeRemoteDispatcherSetup(requestSatelliteRaw, machine, input),
   tryPersonality: (machine: string, req: TryItOutRequest) =>
     tryRemoteDispatcherPersonality(requestSatelliteRaw, machine, req),
-  getLead: (machine: string) =>
-    readRemoteDispatcherLead(requestSatelliteRaw, machine),
-  setLead: (machine: string, leadMachine: string | null) =>
-    setRemoteDispatcherLead(requestSatelliteRaw, machine, leadMachine),
-  takeBack: (machine: string) =>
-    takeBackRemoteDispatcherFromLead(requestSatelliteRaw, machine),
-  followAgain: (machine: string) =>
-    followRemoteDispatcherLeadAgain(requestSatelliteRaw, machine),
-  queueForLead: (machine: string, text: string) =>
-    queueRemoteMessageForLead(requestSatelliteRaw, machine, text),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
@@ -4800,11 +4567,6 @@ export async function requestUpdateRecovery(fingerprint: string, action?: Update
   }
 }
 
-/**
- * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
- * with `resume`), for the lead Dispatcher's outbox (#3353). Main only: the
- * renderer's chat commands can't start agents.
- */
 /** A host's own refusal of an update command, in the host's fixed wording. */
 export class RemoteAppUpdateRefusal extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = 'RemoteAppUpdateRefusal'; }
@@ -4842,33 +4604,10 @@ export function checkRemoteAppUpdate(fingerprint: string): Promise<unknown> {
   return remoteAppUpdateCommand(fingerprint, 'app.update.check', 'The target computer did not confirm an update check. Check its update status before retrying.');
 }
 
-/** The lead outbox persists this epoch before its one dispatch attempt. */
-export function leadOutboxEpoch(fingerprint: string): Promise<string> {
-  return currentEpoch(fingerprint, true);
-}
-
-/** One POST to the saved host incarnation. Never refresh or replay an ambiguous delivery. */
-export async function sendLeadOutboxCommand(fingerprint: string, command: Record<string, unknown>, commandId: string, epoch: string): Promise<unknown> {
-  if (command.type !== 'chat.send' && command.type !== 'agent.start') throw new Error('Unsupported lead delivery');
-  const response = await satelliteJson(fingerprint, 'POST', '/api/v1/mobile/commands?receiptVersion=1', { ...command, version: 1, epoch, commandId });
-  const receipt = response.body as import('../../shared/mobile-control').MobileReceipt | null;
-  // An explicit stale-epoch refusal proves this POST did not execute.
-  if (response.status === 409 && receipt?.version === 1 && receipt.status === 'rejected' && receipt.commandId === commandId && receipt.error?.code === 'epoch_mismatch') return receipt;
-  return validLeadReceipt(receipt, commandId, epoch) ? receipt : null;
-}
-
-function validLeadReceipt(value: unknown, commandId: string, epoch: string): value is import('../../shared/mobile-control').MobileReceipt {
-  const receipt = value as import('../../shared/mobile-control').MobileReceipt | null;
-  return receipt?.version === 1 && receipt.commandId === commandId && receipt.epoch === epoch
-    && ['completed', 'pending', 'failed', 'rejected'].includes(receipt.status);
-}
-
-/** Missing or retired receipts are uncertain, never permission to send again. */
-export async function readLeadOutboxReceipt(fingerprint: string, epoch: string, commandId: string): Promise<import('../../shared/mobile-control').MobileReceipt | null> {
-  const response = await satelliteJson(fingerprint, 'GET', `/api/v1/mobile/command-receipt?epoch=${encodeURIComponent(epoch)}&commandId=${encodeURIComponent(commandId)}`);
-  return (response.status === 200 || response.status === 202) && validLeadReceipt(response.body, commandId, epoch) ? response.body : null;
-}
-
+/**
+ * Wakes a satellite's sleeping chat agent with a first message (`agent.start`
+ * with `resume`). Main only: the renderer's chat commands can't start agents.
+ */
 export function wakeChatAgentWithMessage(fingerprint: string, agentId: string, message: string, commandId: string): Promise<unknown> {
   return postMobileCommand(fingerprint, { type: 'agent.start', agentId, resume: true, message }, commandId);
 }
@@ -5008,7 +4747,7 @@ function isPlainParseRefusal(body: unknown): boolean {
 }
 
 async function postMobileCommand(fingerprint: string, command: Record<string, unknown>, commandId?: string): Promise<unknown> {
-  // A caller that retries across connections (the lead's outbox, #3353) keeps one id, so the satellite takes it once.
+  // A caller that retries across connections keeps one id, so the satellite takes it once.
   if (command.type === 'agent.spawn' && command.contractVersion === 2) {
     const epoch = command.epoch;
     if (typeof epoch !== 'string' || !epoch || epoch.length > 128 || (/[\s]/.test(epoch) || Array.from(epoch).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) throw new Error('A reviewed host epoch is required for quick-start choices. Reload the form.');
@@ -6022,20 +5761,6 @@ export async function requestAppUsageSummary(
   return res as unknown as UsageSummary;
 }
 
-export async function requestAppSoundPacks(fingerprint: string): Promise<RemoteSoundPacksResponse> {
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_SOUND_PACKS_PATH);
-  if (
-    !isPlainRecordValue(res)
-    || !Array.isArray(res.packs)
-    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
-  ) {
-    throw new Error('Invalid sound packs response');
-  }
-  return res.truncated === true
-    ? { packs: res.packs as RemoteSoundPacksResponse['packs'], truncated: true }
-    : { packs: res.packs as RemoteSoundPacksResponse['packs'] };
-}
-
 export async function requestAppUpdateStatus(fingerprint: string): Promise<RemoteUpdateStatusResponse> {
   const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_UPDATE_STATUS_PATH);
   if (!isPlainRecordValue(res) || typeof res.state !== 'string' || typeof res.currentVersion !== 'string') {
@@ -6145,18 +5870,6 @@ export async function requestSaveAppSessionSettings(
     patch as unknown as Record<string, unknown>,
   );
   return assertValidSessionSettingsResponse(res);
-}
-
-export async function requestDeleteAppSoundPack(
-  fingerprint: string,
-  packId: string,
-): Promise<RemoteDeleteSoundPackResponse> {
-  if (!isValidSoundPackId(packId) || packId.startsWith('plugin:')) throw new Error('Invalid packId');
-  const res = await satelliteHttpsRequest(fingerprint, 'DELETE', appSoundPackDeletePath(packId));
-  if (!isPlainRecordValue(res) || res.deleted !== true || typeof res.packId !== 'string') {
-    throw new Error('Invalid sound pack delete response');
-  }
-  return { deleted: true, packId: res.packId };
 }
 
 export async function requestAppFeedbackStatus(fingerprint: string): Promise<FeedbackStatus> {
@@ -7471,23 +7184,8 @@ async function pairOverTls(target: {
 }
 
 function pinnedJsonPost(host: string, port: number, urlPath: string, tlsOptions: tls.ConnectionOptions, data: unknown): Promise<{ status: number; body: string }> {
-  const json = JSON.stringify(data);
-  return new Promise((resolve, reject) => {
-    const req = https.request(`https://${bracketHost(host)}:${port}${urlPath}`, {
-      ...tlsOptions,
-      method: 'POST',
-      agent: false,
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json), [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! },
-    }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => { chunks.push(c); });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }));
-    });
-    req.on('error', reject);
-    req.setTimeout(10_000, () => { req.destroy(); reject(new Error('Timed out pairing with that computer')); });
-    req.write(json);
-    req.end();
-  });
+  return pinnedPost(host, port, urlPath, tlsOptions, JSON.stringify(data),
+    { [ANNEX_CLIENT_HEADER]: serializeAnnexClientHeader(localAnnexClientInfo())! }, 10_000, 'Timed out pairing with that computer');
 }
 
 /**
@@ -7626,6 +7324,10 @@ export function stopClient(): void {
   flushPeerObservations();
 }
 
+/** Test helper: the settle-once reader pairing and discovery use. */
+export const _requestOnceForTesting = requestOnce;
+export { bracketHost, DIRECT_RESPONSE_CAP_FACTOR, DIRECT_RESPONSE_FLOOR_BYTES_PER_SECOND, directResponseCapMs } from './annex-request';
+
 /** For testing only: register a connected satellite without a socket. */
 export function _addConnectedSatelliteForTesting(fingerprint: string, snapshot: SatelliteSnapshot | null = null): void {
   satellites.set(fingerprint, {
@@ -7746,62 +7448,6 @@ export async function submitAgentHelperTemplate(host: string, target: AgentHelpe
 export async function requestAgentHelperTemplateOutcome(host: string, target: AgentHelperTemplateTarget, operation: string) {
   const result = await agentHelperTemplateRequest(host, `agent-helper-template/operations/${encodeURIComponent(operation)}`);
   if (!isAgentHelperTemplateReceipt(result, target, operation)) throw new Error('agent_helper_template_invalid_response'); return result;
-}
-
-/** Each call uses one original authenticated transport lease; never retries a mutation or returns a dial. */
-async function soundPackImportRequest(host: string, route: string, body?: unknown): Promise<unknown> {
-  const response = await requestSatelliteRaw(host, { method: body === undefined ? 'GET' : 'POST', path: `/api/v1/sound-pack-imports${route}`,
-    ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 30_000, maxResponseBytes: 128 * 1024 });
-  if (response.status !== 200 && response.status !== 202) {
-    let code = response.status === 404 ? 'sound_pack_not_supported_or_outcome_unknown' : 'sound_pack_request_refused';
-    try { const raw: unknown = JSON.parse(response.body.toString('utf8')); if (raw && typeof raw === 'object' && 'error' in raw
-      && typeof raw.error === 'string' && /^sound_pack_[a-z_]{1,80}$/.test(raw.error)) code = raw.error; }
-    catch { /* telemetry-exempt: arbitrary host errors are never shown. */ }
-    throw new Error(code);
-  }
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
-  catch { throw new Error('sound_pack_invalid_response'); }
-}
-export async function requestSoundPackImportCapabilities(host: string) {
-  const result = await soundPackImportRequest(host, '/capabilities');
-  if (!isSoundPackImportCapabilities(result)) throw new Error('sound_pack_invalid_response');
-  return result;
-}
-export async function requestSoundPackImportCatalog(host: string) {
-  const result = await soundPackImportRequest(host, '');
-  if (!isSoundPackImportCatalog(result)) throw new Error('sound_pack_invalid_response');
-  return result;
-}
-const soundPackReviewLeases = new Map<string, { host: string; token: string; current: () => boolean; expires: number; used: boolean }>();
-export async function reviewSoundPackImport(host: string, input: SoundPackImportInput) {
-  for (const [id, entry] of soundPackReviewLeases) if (entry.expires <= performance.now()) soundPackReviewLeases.delete(id);
-  if (soundPackReviewLeases.size >= 128) throw new Error('sound_pack_import_busy');
-  const fingerprint = host.toLowerCase(), satellite = satelliteFor(fingerprint);
-  const via = directSatelliteReady(fingerprint) ? 'direct' : reverseControllerReadReady(fingerprint) ? 'reverse' : undefined;
-  if (!via) throw new Error('sound_pack_transport_retired');
-  const lease: SatelliteRequestLease = { fingerprint, via, trust: controllerReadTrust(fingerprint), satellite,
-    connectionEpoch: satellite ? connectionEpochs.get(satellite.id) ?? 0 : 0,
-    linkEpoch: annexControl.getAcceptedLinkEpoch(fingerprint), controller: new AbortController() };
-  const expires = performance.now() + 5 * 60_000;
-
-  const result = await soundPackImportRequest(host, '/reviews', input);
-  if (!isSoundPackImportAdmission(result, input)) throw new Error('sound_pack_invalid_response');
-  if (!satelliteRequestCurrent(lease)) throw new Error('sound_pack_transport_retired');
-  soundPackReviewLeases.set(result.operation, { host: fingerprint, token: result.admission, current: () => satelliteRequestCurrent(lease), expires, used: false });
-  return result;
-}
-export async function submitSoundPackImport(host: string, input: SoundPackImportCommit) {
-  const lease = soundPackReviewLeases.get(input.operation);
-  if (!lease || lease.host !== host.toLowerCase() || lease.token !== input.admission || lease.used || lease.expires <= performance.now() || !lease.current()) throw new Error('sound_pack_transport_retired');
-  lease.used = true; // Even a lost result permits only a GET, never a second POST from this admission.
-  const result = await soundPackImportRequest(host, '/operations', { operation: input.operation, admission: input.admission });
-  if (!isSoundPackImportReceipt(result, input.operation)) throw new Error('sound_pack_invalid_response');
-  return result;
-}
-export async function requestSoundPackImportOutcome(host: string, operation: string) {
-  const result = await soundPackImportRequest(host, `/operations/${encodeURIComponent(operation)}`);
-  if (!isSoundPackImportReceipt(result, operation)) throw new Error('sound_pack_invalid_response');
-  return result;
 }
 
 /** Explicit human request only. A lost reply is uncertain; never retry a POST. */

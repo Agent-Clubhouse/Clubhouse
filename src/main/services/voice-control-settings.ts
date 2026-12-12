@@ -1,22 +1,22 @@
 /**
  * Voice settings the Dispatcher can read and change through MCP (#5312): this
- * computer's voice on/off, provider, voice and "Allow calls from paired
- * devices". The tools in clubhouse-mcp/tools/voice-settings-tools only ask for
+ * computer's voice on/off, provider, voice, nonsecret Azure configuration and
+ * "Allow calls from paired devices". The tools in clubhouse-mcp/tools/voice-settings-tools only ask for
  * the grant and approval; what is valid, and what is saved, is decided here.
  *
- * Nothing here reads or returns a key, token, endpoint or tenant, starts a
- * call, opens the microphone or answers an approval. Changes go through the
- * same stores and follow-ups as Settings does.
+ * Nothing here reads or returns a key or token, starts a call, opens the
+ * microphone or answers an approval. Endpoint/tenant readback is status only.
+ * Changes go through the same stores and follow-ups as Settings does.
  */
-import { AZURE_VOICE_LIVE_PROVIDER_ID, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../shared/voice';
+import { AZURE_VOICE_LIVE_PROVIDER_ID, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, normalizeAzureTenantId, normalizeAzureVoiceEndpoint } from '../../shared/voice';
 import { IPC } from '../../shared/ipc-channels';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { settingsChanged } from '../telemetry/feature-events';
 import { dispatcherEnablement } from './dispatcher/dispatcher-settings';
 import * as experimental from './experimental-settings';
-import { isPreviewEligible } from './preview-eligible';
 import { withSettingsSurface } from './settings-audit';
-import { saveVoiceSettingsChoice, voiceSettingsState } from './voice/voice-backends';
+import { availableVoiceBackends, saveVoiceSettingsUpdate, selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
+import { readVoiceChoices } from './voice/voice-settings';
 import { isRemoteVoiceCallsAllowed, isVoiceEnabled } from './voice/voice-credentials';
 
 export const VOICE_CONTROL_SCHEMA_VERSION = 1;
@@ -39,14 +39,17 @@ export interface VoiceControlProvider {
   can_take_paired_calls: boolean;
   /** Azure Voice Live only: its endpoint isn't set yet (never the endpoint itself). */
   needs_config?: true;
+  /** Nonsecret saved configuration only; not authentication or service availability. */
+  azure_config?: { configured: boolean; tenant_configured: boolean };
 }
 
 export interface VoiceControlReadback {
   schema_version: typeof VOICE_CONTROL_SCHEMA_VERSION;
   /** Voice is on and this build honours it. */
   enabled: boolean;
-  /** Voice is a preview feature: a build that isn't eligible reads every flag as off and refuses changes. */
+  /** Kept for older readers. Voice left Experimental for v1.0, so every build has it: always true. */
   available_in_this_build: boolean;
+  /** Read the way each is honoured: voice on unless saved off; Azure always offered (with voice); paired calls only when saved on. */
   flags: { voice: boolean; azure_voice_live: boolean; paired_calls: boolean };
   dispatcher_enabled: boolean;
   provider: string;
@@ -63,27 +66,36 @@ export interface VoiceControlReadback {
 
 export function readVoiceControlSettings(): VoiceControlReadback {
   const flags = experimental.getSettings();
-  const state = voiceSettingsState();
-  const selected = state.providers.find((p) => p.id === state.provider) ?? state.providers[0];
-  const canTake = selected ? selected.pairedDevicesUnavailable !== true : false;
+  const selected = selectedVoiceBackend().info;
+  const choices = readVoiceChoices();
+  const canTake = selected.id !== AZURE_VOICE_LIVE_PROVIDER_ID;
   const allowed = isRemoteVoiceCallsAllowed();
   return {
     schema_version: VOICE_CONTROL_SCHEMA_VERSION,
     enabled: isVoiceEnabled(),
-    available_in_this_build: isPreviewEligible(),
-    flags: { voice: flags[VOICE_DISPATCHER_FLAG] === true, azure_voice_live: flags.voiceAzureLive === true, paired_calls: flags[VOICE_REMOTE_CALLS_FLAG] === true },
+    available_in_this_build: true,
+    flags: {
+      // The same reading as enabled: off while the saved flags can't be read.
+      voice: isVoiceEnabled(),
+      // Kept for older readers. A saved voiceAzureLive came from a removed preview switch and is ignored.
+      azure_voice_live: true,
+      paired_calls: flags[VOICE_REMOTE_CALLS_FLAG] === true,
+    },
     dispatcher_enabled: dispatcherEnablement().enabled,
-    provider: state.provider,
-    voice: selected?.voice ?? '',
-    providers: state.providers.map((p) => ({
+    provider: selected.id,
+    voice: selectedVoice(selected),
+    providers: availableVoiceBackends().map(({ info: p }) => ({
       id: p.id,
       label: p.label,
-      selected: p.id === state.provider,
-      voice: p.voice,
+      selected: p.id === selected.id,
+      voice: selectedVoice(p),
       default_voice: p.defaultVoice,
       voices: p.voices.map((v) => ({ id: v.id, label: v.label ?? v.id })),
-      can_take_paired_calls: p.pairedDevicesUnavailable !== true,
-      ...(p.id === AZURE_VOICE_LIVE_PROVIDER_ID && p.needsConfig ? { needs_config: true as const } : {}),
+      can_take_paired_calls: p.id !== AZURE_VOICE_LIVE_PROVIDER_ID,
+      ...(p.id === AZURE_VOICE_LIVE_PROVIDER_ID ? {
+        ...(!choices.azureEndpoint ? { needs_config: true as const } : {}),
+        azure_config: { configured: !!choices.azureEndpoint, tenant_configured: !!choices.azureTenantId },
+      } : {}),
     })),
     paired_calls: { allowed, selected_provider_can_take: canTake, usable: allowed && canTake },
   };
@@ -94,9 +106,11 @@ export interface VoiceControlChange {
   paired_calls?: boolean;
   provider?: string;
   voice?: string;
+  azure_endpoint?: string;
+  azure_tenant_id?: string;
 }
 
-const CHANGE_KEYS = ['enabled', 'paired_calls', 'provider', 'voice'];
+const CHANGE_KEYS = ['enabled', 'paired_calls', 'provider', 'voice', 'azure_endpoint', 'azure_tenant_id'];
 const ID = /^[A-Za-z0-9_:-]{1,64}$/;
 
 function offMessage(what: string, enabled: boolean | undefined): string {
@@ -117,27 +131,45 @@ export function validateVoiceControlChange(args: Record<string, unknown>): Voice
   if (!Object.keys(args).some((key) => args[key] !== undefined)) {
     throw new VoiceControlError(`Give at least one of ${CHANGE_KEYS.join(', ')}. Read the current values and choices with get_voice_settings.`);
   }
+  const change: VoiceControlChange = {};
   for (const key of ['enabled', 'paired_calls'] as const) {
-    if (args[key] !== undefined && typeof args[key] !== 'boolean') throw new VoiceControlError(`${key} must be true or false.`);
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'boolean') throw new VoiceControlError(`${key} must be true or false.`);
+    change[key] = value;
   }
   for (const key of ['provider', 'voice'] as const) {
-    if (args[key] !== undefined && (typeof args[key] !== 'string' || !ID.test(args[key] as string))) {
-      throw new VoiceControlError(`${key} must be an id from get_voice_settings.`);
-    }
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || !ID.test(value)) throw new VoiceControlError(`${key} must be an id from get_voice_settings.`);
+    change[key] = value;
   }
-  const change = args as VoiceControlChange;
+  if (args.azure_endpoint !== undefined) {
+    const raw = args.azure_endpoint;
+    const endpoint = typeof raw === 'string' && raw.length <= 256
+      ? (raw.trim() === '' ? '' : normalizeAzureVoiceEndpoint(raw))
+      : null;
+    if (endpoint === null) throw new VoiceControlError('azure_endpoint must be an https custom-subdomain Azure Foundry resource endpoint with no project path, credentials, query or fragment, or "" to clear it.');
+    change.azure_endpoint = endpoint;
+  }
+  if (args.azure_tenant_id !== undefined) {
+    const raw = args.azure_tenant_id;
+    const tenant = typeof raw === 'string' && raw.length <= 64 ? normalizeAzureTenantId(raw) : null;
+    if (tenant === null) throw new VoiceControlError('azure_tenant_id must be a tenant GUID, or "" to clear it.');
+    change.azure_tenant_id = tenant;
+  }
 
-  if (!isPreviewEligible()) {
-    throw new VoiceControlError('Voice is a preview feature and isn\'t available in this build, so its settings can\'t be changed.');
-  }
   if (experimental.savedSettingsUnreadable()) {
-    throw new VoiceControlError('Experimental settings couldn\'t be read, so nothing was changed. Open Settings > Experimental to repair them first.');
+    throw new VoiceControlError('Voice settings couldn\'t be read, so nothing was changed.');
   }
 
   const state = readVoiceControlSettings();
   const enabledAfter = change.enabled ?? state.enabled;
   const providerId = change.provider ?? state.provider;
   const provider = state.providers.find((p) => p.id === providerId);
+  if (change.azure_endpoint !== undefined || change.azure_tenant_id !== undefined) {
+    if (!enabledAfter) throw new VoiceControlError(offMessage('Azure configuration', change.enabled));
+  }
   if (change.provider !== undefined || change.voice !== undefined) {
     if (!enabledAfter) throw new VoiceControlError(offMessage('the provider or voice', change.enabled));
   }
@@ -178,10 +210,20 @@ export function applyVoiceControlChange(agentId: string, change: VoiceControlCha
     }
     const providerId = change.provider ?? before.provider;
     const voiceChange = change.voice !== undefined && change.voice !== before.providers.find((p) => p.id === providerId)?.voice;
-    if ((change.provider !== undefined && change.provider !== before.provider) || voiceChange) {
-      await saveVoiceSettingsChoice({ provider: providerId, ...(change.voice !== undefined ? { voice: change.voice } : {}) });
+    const choices = readVoiceChoices();
+    const endpointChange = change.azure_endpoint !== undefined && change.azure_endpoint !== (choices.azureEndpoint ?? '');
+    const tenantChange = change.azure_tenant_id !== undefined && change.azure_tenant_id !== (choices.azureTenantId ?? '');
+    const choiceChange = (change.provider !== undefined && change.provider !== before.provider) || voiceChange;
+    if (choiceChange || endpointChange || tenantChange) {
+      await saveVoiceSettingsUpdate({
+        ...(choiceChange ? { provider: providerId, ...(change.voice !== undefined ? { voice: change.voice } : {}) } : {}),
+        ...(endpointChange ? { azureEndpoint: change.azure_endpoint } : {}),
+        ...(tenantChange ? { azureTenantId: change.azure_tenant_id } : {}),
+      });
       if (providerId !== before.provider) changed.push('provider');
       if (voiceChange) changed.push('voice');
+      if (endpointChange) changed.push('azure_endpoint');
+      if (tenantChange) changed.push('azure_tenant_id');
     }
     if (change.paired_calls !== undefined && change.paired_calls !== before.flags.paired_calls) {
       await experimental.setStoredFlag(VOICE_REMOTE_CALLS_FLAG, change.paired_calls);

@@ -692,7 +692,7 @@ describe('public Dispatcher repository import (#2808)', { timeout: REAL_GIT_FLOW
     const receipt = { id: crypto.randomUUID(), plan, phase: 'failed' as const, failedAt: 'initializing' as const,
       reason: 'history_unavailable', cloneCompleted: false, updatedAt: Date.now(), agentCreated: false as const, agentStarted: false as const };
     await store.update(state => { state.receipts.push(receipt); });
-    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher', () => 'live');
     fs.mkdirSync(destination);
     const project = (await registerProjectFolder(destination)).project;
     return { receipt, project };

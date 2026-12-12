@@ -18,6 +18,7 @@ import { ProjectStartPage } from './pages/ProjectStartPage';
 import { ProjectHome } from './pages/ProjectChanges';
 import { FirstRun } from './pages/FirstRun';
 import { SatelliteStartPage } from './pages/SatelliteStartPage';
+import { ProjectListUnreadable } from '../features/projects/ProjectListUnreadable';
 import { NewAgentPage } from './pages/NewAgentPage';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
@@ -72,6 +73,7 @@ function useShowsStartPage(projectId: string | null): boolean {
 export function ChromeBody() {
   const projects = useProjectStore((s) => s.projects);
   const projectsLoaded = useProjectStore((s) => s.projectsLoaded);
+  const projectsError = useProjectStore((s) => s.projectsError);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const explorerTab = useUIStore((s) => s.explorerTab);
   const activeHostId = useUIStore((s) => s.activeHostId);
@@ -172,7 +174,10 @@ export function ChromeBody() {
   const activeProject = projects.find((p) => p.id === activeProjectId);
   const startPage = useShowsStartPage(activeProjectId) && !!activeProject;
   // Not before the project list loads, or first run would flash on every launch.
-  const firstRun = projectsLoaded && projects.length === 0 && !activeHostId;
+  const noLocalProjects = projectsLoaded && projects.length === 0 && !activeHostId;
+  // An unreadable list is not a fresh install (#4474).
+  const firstRun = noLocalProjects && !projectsError;
+  const listUnreadable = noLocalProjects && !!projectsError;
   const inPane = !isSettings && !isHelp && !appPluginId && !showDispatcher;
   const page = tourOpen || restoringDispatcher ? null : showNewAgent ? 'new_agent' : !inPane ? null : activeProjectId ? (startPage ? 'start_page' : null)
     : activeHostId ? 'satellite_start' : (firstRun ? 'first_run' : null);
@@ -200,12 +205,13 @@ export function ChromeBody() {
     if (!activeProjectId) {
       if (activeHostId) return <SatelliteStartPage activeHostId={activeHostId} />;
       // With projects, the fallback above selects one on the next render.
+      if (listUnreadable) return <ProjectListUnreadable />;
       return firstRun ? <FirstRun /> : null;
     }
     if (startPage && activeProject) return <ProjectHome project={activeProject} overview={<ProjectStartPage project={activeProject} />} />;
     // A tab's own list lives in the sidebar (spec §4.6), so the pane is just the tab's content.
     return <MainContentView />;
-  }, [tourOpen, showNewAgent, newAgent, isSettings, isHelp, appPluginId, showDispatcher, activeProjectId, activeHostId, firstRun, startPage, activeProject]);
+  }, [tourOpen, showNewAgent, newAgent, isSettings, isHelp, appPluginId, showDispatcher, activeProjectId, activeHostId, firstRun, listUnreadable, startPage, activeProject]);
 
 
   return (

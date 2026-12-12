@@ -103,7 +103,8 @@ const refuse = (status: number, error: string): ManagedReadsReply => ({ status, 
 const revoked = (): ManagedReadsReply => refuse(403, 'authorization_revoked');
 
 function mapManagedError(err: unknown): ManagedReadsReply | null {
-  if (!(err instanceof Error) || err.constructor?.name !== 'ManagedError') return null;
+  // By the property, not the class name: the packaged build renames classes (#5393).
+  if (!(err instanceof Error) || (err as { isManagedError?: unknown }).isManagedError !== true) return null;
   const code = (err as { code?: unknown }).code;
   if (typeof code !== 'string' || !MANAGED_ERROR_CODES.has(code as ManagedErrorCode)) return null;
   const status = code === 'not_found' ? 404

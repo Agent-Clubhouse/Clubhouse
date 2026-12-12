@@ -182,14 +182,8 @@ describe('getBuiltinPlugins catch-all', () => {
     }
   });
 
-  it('always includes the review plugin (no experimental flag needed)', () => {
-    const plugins = getBuiltinPlugins();
-    const ids = plugins.map((p) => p.manifest.id);
-    expect(ids).toContain('review');
-  });
-
-  it('auto-enables the review plugin by default', () => {
-    const defaultIds = getDefaultEnabledIds();
-    expect(defaultIds.has('review')).toBe(true);
+  it('no longer ships or enables the removed Review plugin (#5495)', () => {
+    expect(getBuiltinPlugins({ goobers: true }).map((p) => p.manifest.id)).not.toContain('review');
+    expect(getDefaultEnabledIds({ goobers: true }).has('review')).toBe(false);
   });
 });

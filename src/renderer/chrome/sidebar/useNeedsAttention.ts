@@ -26,7 +26,7 @@ import { describeGrantRequests, grantRequestsByAgent, useGrantRequestStore } fro
 import { useDispatcherAgentId, useDispatcherStore, visibleRequestAgentId } from '../../features/dispatcher/dispatcherStore';
 import { useDispatcherHelpers } from '../../features/dispatcher/dispatcherHelpers';
 import { dispatcherNeedsYouLine } from '../../features/dispatcher/RemoteApprovals';
-import { useFollowerApprovals } from '../../features/dispatcher/leadStore';
+import { useFollowerApprovals } from '../../features/dispatcher/remoteApprovalRows';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
 import { useOrderedShallow } from '../../hooks/useOrderedShallow';
 import { mergeQueueAndChatPermissions, permissionRequestMessage, isWaitingReason, needsAttentionKey, mergeNeedsAttention, selectNeedsAttention, selectRemoteNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';

@@ -172,3 +172,12 @@ it.each(['arrival', 'flush'] as const)('skips an ELOOP leaf at %s and flushes va
   expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'src/a.txt' }]);
   expect(sink.error).not.toHaveBeenCalled(); expect(watcher.close).not.toHaveBeenCalled();
 });
+it('drops dependency and build churn before queueing, so an install cannot reset the stream (#1696)', async () => {
+  await open();
+  for (let i = 0; i <= LIMIT.pending; i++) callback('rename', `node_modules/pkg/file-${i}.js`);
+  callback('change', 'dist/app.js');
+  await settledEvent('change', 'src/a.txt'); await vi.advanceTimersByTimeAsync(LIMIT.debounceMs);
+  await until(() => vi.mocked(sink.events).mock.calls.length === 1 || vi.mocked(sink.reset).mock.calls.length > 0);
+  expect(sink.reset).not.toHaveBeenCalled();
+  expect(sink.events).toHaveBeenCalledExactlyOnceWith([{ type: 'modified', path: 'src/a.txt' }]);
+});

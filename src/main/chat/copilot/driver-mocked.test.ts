@@ -25,7 +25,8 @@ vi.mock('./sdk-loader', () => ({
     },
   }),
 }));
-import { COPILOT_EAGER_TOOL_CEILING, CopilotSdkChatDriver } from './driver';
+import { COPILOT_EAGER_TOOL_CEILING, CopilotSdkChatDriver, copilotCeilingExclusions } from './driver';
+import { DISPATCHER_CORE_TOOLS, DISPATCHER_MENTIONED_TOOLS, isDispatcherCoreTool } from '../../services/dispatcher/dispatcher-internal-tools';
 
 const sdkSession = () => ({
   sessionId: 'fake-session',
@@ -314,9 +315,9 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     expect(warned()[0][2]).toEqual({ agentId: 'fixture', total: COPILOT_EAGER_TOOL_CEILING + 1, ceiling: COPILOT_EAGER_TOOL_CEILING });
     expect(JSON.stringify(warned())).not.toContain('secret_tool');
     expect(String(warned()[0][1])).toContain('#3641');
-    fake.configs[0].events.onEvent({ type: 'session.idle', data: {} });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(getCurrentMetadata).not.toHaveBeenCalled();
+    // It keeps checking, since a sleep can bring the count back down (#3641), but says so once.
+    count = COPILOT_EAGER_TOOL_CEILING + 2;
+    await idle();
     expect(warned()).toHaveLength(1);
     await session.close();
   });
@@ -381,6 +382,284 @@ describe('Copilot SDK callback wiring with fake transport', () => {
     expect(usage.map((u) => [u.scope, u.coverage])).toEqual([['turn', 'inclusive'], ['session', 'inclusive']]);
     expect(usage[0].tokens).toMatchObject({ input: 150, output: 15, cachedInput: 0, total: 165 });
     expect(usage[0].tokens).not.toHaveProperty('reasoning');
+  });
+});
+
+/**
+ * A fake runtime catalog for #3641: the CLI's own tools, the user's MCP server
+ * and the Clubhouse bridge, with the session's exclusions applied the way the
+ * runtime applies tools.excludedTools (`mcp:<model-facing name>`). Until the
+ * session's tools are initialized, getCurrentMetadata answers null, as the
+ * runtime does.
+ */
+function fakeCatalog(opts: { own?: number; user?: number; clubhouse: string[]; initialized?: boolean }) {
+  const own = Array.from({ length: opts.own ?? 20 }, (_, i) => ({ name: `builtin_${i}`, description: 'd' }));
+  const user = Array.from({ length: opts.user ?? 0 }, (_, i) => ({ name: `mine-tool_${i}`, description: 'd', mcpServerName: 'mine', mcpToolName: `tool_${i}` }));
+  const state = { clubhouse: [...opts.clubhouse], excluded: [] as string[], initialized: opts.initialized ?? true, history: [] as number[] };
+  const clubhouse = () => state.clubhouse.map((bare) => ({ name: `clubhouse-${bare}`, description: 'd', mcpServerName: 'clubhouse', mcpToolName: bare }));
+  const all = () => [...own, ...user, ...clubhouse()];
+  const visible = () => all().filter((t) => !state.excluded.includes(`mcp:${t.name}`));
+  const getCurrentMetadata = vi.fn(async () => {
+    if (!state.initialized) return { tools: null };
+    const tools = visible();
+    // Over the ceiling the runtime defers every MCP tool and adds its search.
+    return { tools: tools.length > COPILOT_EAGER_TOOL_CEILING ? [...tools.map((t) => ('mcpServerName' in t ? { ...t, deferLoading: true } : t)), { name: 'tool_search_tool', description: 's' }] : tools };
+  });
+  const initializeAndValidate = vi.fn(async () => { state.initialized = true; return {}; });
+  const update = vi.fn(async (params: { tools?: { excludedTools?: string[] } }) => {
+    state.excluded = [...(params.tools?.excludedTools ?? [])];
+    // What the session offers after each update: a window over the ceiling would show here.
+    state.history.push(visible().length);
+    return {};
+  });
+  /** What the model gets up front: every visible tool at or under the ceiling, none of the MCP ones over it. */
+  const upFront = () => {
+    const tools = visible();
+    return tools.length > COPILOT_EAGER_TOOL_CEILING ? tools.filter((t) => !('mcpServerName' in t)).map((t) => t.name) : tools.map((t) => t.name);
+  };
+  return { state, all, visible, upFront, getCurrentMetadata, initializeAndValidate, update };
+}
+
+/** Wire tools as tool-registry buildToolName names them, for a connected agent. */
+const wires = (agent: string) => ['send_message', 'read_output', 'get_status', 'sleep_agent', 'check_connectivity', 'read_card', 'set_model'].map((s) => `clubhouse__${agent}_1_0__${s}`);
+/** Clubhouse tools outside the core set, which the Dispatcher's text never mentions. */
+const extras = (n: number) => Array.from({ length: n }, (_, i) => `extra_tool_${String(i).padStart(3, '0')}`);
+const CORE = [...DISPATCHER_CORE_TOOLS];
+/** Tools the Dispatcher's text names that aren't core, such as list_remote_requests. */
+const MENTIONED = ['list_remote_requests', 'triage_remote_request', 'report_remote_request', 'list_other_dispatchers', 'list_handoffs', 'subscribe'];
+/** The fake runtime answers at once, so a fit's RPCs settle within a few microtasks. */
+const settleFit = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+
+describe('Copilot Dispatcher above the eager-tool ceiling (#3641)', () => {
+  it('pins the Dispatcher\'s core tools and counts every connection tool as core', () => {
+    expect([...DISPATCHER_CORE_TOOLS].sort()).toEqual([
+      'answer_helper_question', 'connect_agents', 'create_managed_agent', 'delete_agents', 'disconnect_agents', 'dispose_helper', 'hand_off',
+      'inspect_helper', 'list_abilities', 'list_agents', 'list_connections', 'list_helpers', 'list_pending_approvals', 'list_projects',
+      'notify_user', 'read_memory', 'search_memory', 'sleep_helper', 'start_helper', 'start_work', 'tell_user', 'voice_call_context',
+      'wake_helper', 'write_memory',
+    ]);
+    for (const wire of [...wires('worker'), 'group__g_1__post_message', 'browser__b1__navigate', 'terminal__t1__run']) expect(isDispatcherCoreTool(wire)).toBe(true);
+    for (const other of ['list_settings', 'update_agent', 'clubhouse__not_a_wire', 'run_action']) expect(isDispatcherCoreTool(other)).toBe(false);
+  });
+
+  it('reads the tools the Dispatcher is told to use from its instructions and skills', () => {
+    for (const name of MENTIONED) expect(DISPATCHER_MENTIONED_TOOLS.has(name)).toBe(true);
+    for (const name of extras(3)) expect(DISPATCHER_MENTIONED_TOOLS.has(name)).toBe(false);
+  });
+
+  it('hides nothing at or under the ceiling', () => {
+    for (const n of [0, 1, COPILOT_EAGER_TOOL_CEILING - 1, COPILOT_EAGER_TOOL_CEILING]) {
+      const catalog = fakeCatalog({ own: 0, clubhouse: extras(n) });
+      expect(copilotCeilingExclusions(catalog.all())).toEqual({ total: n, exclude: [], fits: true });
+    }
+    // tool_search_tool doesn't count toward it.
+    const atCeiling = fakeCatalog({ own: 0, clubhouse: extras(COPILOT_EAGER_TOOL_CEILING) }).all();
+    expect(copilotCeilingExclusions([...atCeiling, { name: 'tool_search_tool' }]).exclude).toEqual([]);
+  });
+
+  it('hides exactly the overflow, only from non-core Clubhouse tools, never core, user or CLI tools', () => {
+    for (const over of [1, 7, 30]) {
+      const catalog = fakeCatalog({ own: 20, user: 15, clubhouse: [...CORE, ...wires('a'), ...wires('b'), ...extras(COPILOT_EAGER_TOOL_CEILING - 20 - 15 - CORE.length - 14 + over)] });
+      const { total, exclude, fits } = copilotCeilingExclusions(catalog.all());
+      expect(total).toBe(COPILOT_EAGER_TOOL_CEILING + over);
+      expect(fits).toBe(true);
+      expect(exclude).toHaveLength(over);
+      for (const name of exclude) expect(name).toMatch(/^clubhouse-extra_tool_\d{3}$/);
+      // The most recently listed go first, so the same catalog always hides the same tools.
+      expect(exclude).toEqual(copilotCeilingExclusions(catalog.all()).exclude);
+    }
+  });
+
+  it('hides tools the Dispatcher\'s text mentions only after every tool it doesn\'t', () => {
+    // Mentioned tools listed last, where list order alone would hide them first; 12 over the ceiling.
+    const crowded = fakeCatalog({ own: COPILOT_EAGER_TOOL_CEILING - CORE.length - 10 - MENTIONED.length + 12, clubhouse: [...CORE, ...extras(10), ...MENTIONED] });
+    const { exclude, fits } = copilotCeilingExclusions(crowded.all());
+    expect(fits).toBe(true);
+    expect(exclude).toHaveLength(crowded.all().length - COPILOT_EAGER_TOOL_CEILING);
+    // Every unmentioned tool first, then mentioned ones, most recently listed first.
+    expect(exclude.slice(0, 10).sort()).toEqual(extras(10).map((n) => `clubhouse-${n}`));
+    expect(exclude.slice(10)).toEqual(MENTIONED.slice().reverse().slice(0, exclude.length - 10).map((n) => `clubhouse-${n}`));
+  });
+
+  it('hides nothing when hiding every non-core Clubhouse tool still wouldn\'t fit', () => {
+    const catalog = fakeCatalog({ own: 20, user: 100, clubhouse: [...CORE, ...extras(5)] });
+    expect(copilotCeilingExclusions(catalog.all())).toEqual({ total: 20 + 100 + CORE.length + 5, exclude: [], fits: false });
+  });
+
+  const start = async (catalog: ReturnType<typeof fakeCatalog>, opts: { loadAllTools?: boolean; defaults?: Record<string, unknown> } = {}) => {
+    const send = vi.fn(async () => 'message-1');
+    fake.create.mockImplementationOnce(async (config) => {
+      fake.configs.push(config);
+      const s = sdkSession();
+      return { ...s, send, rpc: { ...s.rpc, tools: { getCurrentMetadata: catalog.getCurrentMetadata, initializeAndValidate: catalog.initializeAndValidate }, options: { update: catalog.update } } };
+    });
+    const log = vi.fn();
+    const session = await new CopilotSdkChatDriver({ log, ...(opts.defaults && { sessionDefaults: opts.defaults }) })
+      .start({ agentId: 'dispatcher', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'fake', level: 'ask', loadAllTools: opts.loadAllTools ?? true });
+    const config = fake.configs.at(-1);
+    const emit = async (type: string) => {
+      config.events.onEvent({ type, data: {} });
+      await settleFit();
+    };
+    return { session, log, emit, send };
+  };
+  const coreNames = (catalog: ReturnType<typeof fakeCatalog>) => catalog.all().filter((t) => 'mcpToolName' in t && isDispatcherCoreTool(String(t.mcpToolName))).map((t) => t.name);
+  const warns = (log: ReturnType<typeof vi.fn>) => log.mock.calls.filter(([level]) => level === 'warn');
+
+  it('fits before the start returns, initializing tools first, so the first message never goes over the ceiling', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(100)], initialized: false });
+    const { session } = await start(catalog);
+    // No event yet: the start itself built the tool list and fitted it.
+    expect(catalog.initializeAndValidate).toHaveBeenCalled();
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    for (const name of coreNames(catalog)) expect(catalog.upFront()).toContain(name);
+    await session.close();
+  });
+
+  it('starts a turn only once a fit under way has applied, so the message goes out on the fitted list', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(100)] });
+    const { session, send, emit } = await start(catalog);
+    // A wake lands and the runtime's answer about it is slow.
+    catalog.state.clubhouse.push(...wires('w1'));
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => { answer = resolve; });
+    catalog.getCurrentMetadata.mockImplementationOnce(async () => { await slow; return { tools: catalog.visible() }; });
+    await emit('session.tools_updated');
+    const sent = session.send([{ type: 'text', text: 'go' }], 'prompt');
+    await settleFit();
+    expect(send).not.toHaveBeenCalled();
+    answer();
+    await sent;
+    expect(send).toHaveBeenCalledTimes(1);
+    // The wake's wire tools were fitted before the message went out.
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    expect(catalog.upFront().filter((n) => n.endsWith('__send_message'))).toHaveLength(1);
+    await session.close();
+  });
+
+  it('treats an uninitialized tool list as unknown, not empty', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(100)], initialized: false });
+    catalog.initializeAndValidate.mockImplementation(async () => ({}));
+    const { session, emit } = await start(catalog);
+    expect(catalog.update).not.toHaveBeenCalled();
+    // Once the runtime has built it, the next check fits it.
+    catalog.state.initialized = true;
+    await emit('session.tools_updated');
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    await session.close();
+  });
+
+  it('keeps every core Dispatcher tool up front with more than 120 tools loaded, and offers the rest when a sleep makes room', async () => {
+    // 20 CLI tools, 10 of the user's, the core set, one awake agent's wire tools and enough other Clubhouse tools to cross.
+    const catalog = fakeCatalog({ own: 20, user: 10, clubhouse: [...CORE, ...wires('w1'), ...extras(COPILOT_EAGER_TOOL_CEILING - 20 - 10 - CORE.length - 7 + 9)], initialized: false });
+    expect(catalog.all()).toHaveLength(COPILOT_EAGER_TOOL_CEILING + 9);
+    // Without the fit, the defect: every Clubhouse tool behind search.
+    expect(catalog.upFront()).not.toContain('clubhouse-create_managed_agent');
+
+    const { session, log, emit } = await start(catalog);
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    for (const name of coreNames(catalog)) expect(catalog.upFront()).toContain(name);
+    expect(catalog.upFront()).toContain('clubhouse-create_managed_agent');
+    expect(catalog.upFront()).toContain('clubhouse-start_work');
+    expect(catalog.upFront().filter((n) => n.startsWith('mine-'))).toHaveLength(10);
+    expect(catalog.state.excluded).toHaveLength(9);
+    for (const entry of catalog.state.excluded) expect(entry).toMatch(/^mcp:clubhouse-extra_tool_/);
+
+    // A second agent wakes: 7 more wire tools, and the runtime says its tools changed.
+    catalog.state.clubhouse.push(...wires('w2'));
+    await emit('session.tools_updated');
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    for (const name of coreNames(catalog)) expect(catalog.upFront()).toContain(name);
+    expect(catalog.upFront().filter((n) => n.endsWith('__send_message'))).toHaveLength(2);
+    expect(catalog.state.excluded).toHaveLength(16);
+
+    // Both sleep: room again, so nothing stays hidden that needn't be.
+    catalog.state.clubhouse = catalog.state.clubhouse.filter((n) => !n.includes('__'));
+    await emit('session.idle');
+    expect(catalog.state.excluded).toHaveLength(2);
+    expect(catalog.visible()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    // Each refit was one update, never everything shown in between.
+    expect(catalog.update).toHaveBeenCalledTimes(3);
+    expect(catalog.state.history.every((n) => n <= COPILOT_EAGER_TOOL_CEILING)).toBe(true);
+    expect(warns(log)).toEqual([]);
+    // Counts only in the log, never a tool name.
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/extra_tool|mine-tool/);
+    await session.close();
+  });
+
+  it('never duplicates a tool or hides one twice across repeated changes', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(100)] });
+    const { session, emit } = await start(catalog);
+    for (const type of ['session.idle', 'session.tools_updated', 'session.idle', 'session.mcp_server_tools_loaded']) {
+      await emit(type);
+      const names = catalog.visible().map((t) => t.name);
+      expect(new Set(names).size).toBe(names.length);
+      expect(new Set(catalog.state.excluded).size).toBe(catalog.state.excluded.length);
+      expect(names).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    }
+    // An unchanged list asks the runtime for nothing more.
+    expect(catalog.update).toHaveBeenCalledTimes(1);
+    await session.close();
+  });
+
+  it('applies no exclusions when hiding can\'t make it fit, and shows again what it hid once that happens', async () => {
+    const crowded = fakeCatalog({ own: 20, user: 100, clubhouse: [...CORE, ...extras(5)] });
+    const first = await start(crowded);
+    await first.emit('session.idle');
+    expect(crowded.update).not.toHaveBeenCalled();
+    expect(crowded.state.excluded).toEqual([]);
+    expect(warns(first.log)).toHaveLength(1);
+    expect(warns(first.log)[0][2]).toEqual({ agentId: 'dispatcher', total: 20 + 100 + CORE.length + 5, ceiling: COPILOT_EAGER_TOOL_CEILING });
+    await first.session.close();
+
+    // Fitting at first, then a user server grows past what hiding can make up.
+    const growing = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(100)] });
+    const second = await start(growing);
+    expect(growing.state.excluded).toHaveLength(20 + CORE.length + 100 - COPILOT_EAGER_TOOL_CEILING);
+    growing.state.clubhouse.push(...Array.from({ length: 110 }, (_, i) => `clubhouse__agent${i}_1_0__send_message`));
+    await second.emit('session.tools_updated');
+    expect(growing.state.excluded).toEqual([]);
+    await second.session.close();
+  });
+
+  it('changes nothing at or under the ceiling, and nothing for a start that doesn\'t load every tool', async () => {
+    const at = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(COPILOT_EAGER_TOOL_CEILING - 20 - CORE.length)] });
+    const first = await start(at);
+    await first.emit('session.idle');
+    await first.emit('session.tools_updated');
+    expect(at.update).not.toHaveBeenCalled();
+    expect(at.upFront()).toHaveLength(COPILOT_EAGER_TOOL_CEILING);
+    await first.session.close();
+
+    const over = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(200)] });
+    const other = await start(over, { loadAllTools: false });
+    await other.emit('session.idle');
+    await other.emit('session.tools_updated');
+    expect(over.getCurrentMetadata).not.toHaveBeenCalled();
+    expect(over.initializeAndValidate).not.toHaveBeenCalled();
+    expect(over.update).not.toHaveBeenCalled();
+    await other.session.close();
+  });
+
+  it('keeps the exclusions the session started with under its own', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(110)] });
+    const { session } = await start(catalog, { defaults: { tools: { excludedTools: ['builtin:web_fetch'] } } });
+    expect(catalog.state.excluded[0]).toBe('builtin:web_fetch');
+    expect(catalog.state.excluded.slice(1).every((e) => e.startsWith('mcp:clubhouse-extra_tool_'))).toBe(true);
+    await session.close();
+  });
+
+  it('falls back to the runtime\'s search with exactly one count-only warning when the runtime refuses to hide tools', async () => {
+    const catalog = fakeCatalog({ own: 20, clubhouse: [...CORE, ...extras(110)] });
+    catalog.update.mockRejectedValue(new Error('synthetic refusal with detail'));
+    const { session, log, emit } = await start(catalog);
+    catalog.state.clubhouse.push('extra_more');
+    await emit('session.idle');
+    expect(catalog.update).toHaveBeenCalledTimes(1);
+    expect(warns(log)).toHaveLength(1);
+    expect(warns(log)[0][2]).toEqual({ agentId: 'dispatcher', total: 20 + CORE.length + 110, ceiling: COPILOT_EAGER_TOOL_CEILING, hidingRefused: true });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic refusal');
+    await session.close();
   });
 });
 
@@ -451,6 +730,61 @@ describe('Copilot question/reasoning boundary investigation (#4251)', () => {
     expect(events.filter(event => event.type === 'question' || event.type === 'question_resolved')).toEqual([]);
     expect(events.filter(event => event.type === 'agent_message')).toMatchObject([{ data: { text: boundary.prose } }]);
     expect(events.filter(event => event.type === 'agent_thought')).toMatchObject([{ data: { text: boundary.thoughtFinal } }, { data: { text: boundary.thoughtDuring } }, { data: { text: boundary.thoughtAfter } }]);
+  });
+});
+
+describe('Copilot open tool calls (#4486)', () => {
+  async function open() {
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: path.resolve('synthetic'), binaryPath: 'fake', level: 'ask' });
+    const events: ChatEventDraft[] = [];
+    const reading = (async () => { for await (const event of session.events) events.push(event); })();
+    const config = fake.configs[0];
+    const emit = (type: string, data: Record<string, unknown> = {}, agentId?: string) => config.events.onEvent({ type, data, ...(agentId && { agentId }) });
+    const kept = session as unknown as Record<'tools' | 'agents', Map<string, unknown>>;
+    return { session, events, reading, config, emit, kept };
+  }
+
+  it('does not bind a question to a call left open by an interrupted turn', async () => {
+    const { session, events, reading, config, emit, kept } = await open();
+    try {
+      await session.send([{ type: 'text', text: 'first' }], 'prompt');
+      emit('tool.execution_start', { toolCallId: 'stale', toolName: 'ask_user', arguments: {} });
+      emit('abort');
+      emit('session.idle', { aborted: true });
+      expect(kept.tools.size).toBe(0);
+      await session.send([{ type: 'text', text: 'second' }], 'prompt');
+      void config.interaction.onUserInputRequest({ question: 'Which?', allowFreeform: true });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'question')).toBe(true));
+      const question = events.find((event) => event.type === 'question');
+      expect(question?.type === 'question' && question.data.toolCallId).toBeUndefined();
+    } finally { await session.close(); await reading; }
+  });
+
+  it('still reports a subagent call that finishes after the run went idle', async () => {
+    const { session, events, reading, emit, kept } = await open();
+    try {
+      await session.send([{ type: 'text', text: 'go' }], 'prompt');
+      emit('subagent.started', { toolCallId: 'task', agentName: 'helper' }, 'agent-1');
+      emit('tool.execution_start', { toolCallId: 'main', toolName: 'view', arguments: {} });
+      emit('tool.execution_start', { toolCallId: 'sub', toolName: 'view', arguments: {} }, 'agent-1');
+      emit('session.idle');
+      expect([...kept.tools.keys()]).toEqual(['sub']);
+      emit('tool.execution_complete', { toolCallId: 'sub', success: true, result: { content: 'ok' } }, 'agent-1');
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'tool_call_update' && event.data.toolCallId === 'sub')).toBe(true));
+      expect(kept.tools.size).toBe(0);
+    } finally { await session.close(); await reading; }
+  });
+
+  it('remembers only recent subagents', async () => {
+    const { session, events, reading, emit, kept } = await open();
+    try {
+      await session.send([{ type: 'text', text: 'go' }], 'prompt');
+      for (let i = 0; i < 1000; i++) emit('subagent.started', { toolCallId: `task-${i}`, agentName: 'helper' }, `agent-${i}`);
+      expect(kept.agents.size).toBeLessThanOrEqual(256);
+      emit('assistant.message', { messageId: 'late', content: 'done' }, 'agent-999');
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'agent_message')).toBe(true));
+      expect(events.find((event) => event.type === 'agent_message')).toMatchObject({ data: { subagentId: 'task-999' } });
+    } finally { await session.close(); await reading; }
   });
 });
 
@@ -571,5 +905,36 @@ describe('Copilot pre-write NonAdmission contract (#5187)', () => {
     expect(err).toBeInstanceOf(Error);
     expect(isChatNonAdmissionError(err)).toBe(false);
     await session.close();
+  });
+});
+
+describe('Copilot sandbox state reports (#3885)', () => {
+  const state = (revision: number, enabled: boolean, extra: Record<string, unknown> = {}) => ({
+    type: 'session.sandbox_state_changed',
+    data: { incarnation: 1, revision, config: { enabled }, configSource: 'managed', autoApproveBypass: false, disabledForSession: false, sessionOverride: null },
+    ...extra,
+  });
+
+  it('says what the provider reports, skips stale and subagent reports, and leaves the level alone', async () => {
+    const session = await new CopilotSdkChatDriver().start({ agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'full_access' });
+    const drafts: Array<{ type: string; data: any }> = [];
+    const done = (async () => { for await (const d of session.events) drafts.push(d as never); })();
+    const emit = (event: unknown) => (fake.configs[0] as any).events.onEvent(event);
+
+    emit(state(2, true));
+    emit(state(1, false)); // older than the last one
+    emit(state(2, false)); // a repeat of its revision
+    emit(state(3, true)); // newer, nothing different to say
+    emit(state(4, false, { agentId: 'subagent-1' }));
+    emit(state(5, false));
+    await session.close();
+    await done;
+
+    expect(drafts.filter((d) => d.type === 'notice' && d.data.code === 'sandbox_state').map((d) => d.data.message)).toEqual([
+      'Copilot reports its sandbox is on, which can limit what this level allows.',
+      'Copilot reports its sandbox is off.',
+    ]);
+    expect(drafts.filter((d) => d.type === 'mode_changed')).toEqual([]);
+    expect(drafts.filter((d) => d.type === 'protocol_unknown')).toEqual([]);
   });
 });

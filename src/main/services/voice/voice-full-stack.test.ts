@@ -23,7 +23,7 @@ const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=ice-pwd:offerpwdsentinel\r\n
 const ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\na=ice-pwd:answerpwdsentinel\r\n';
 
 const shell = vi.hoisted(() => ({ env: {} as Record<string, string> }));
-const flags = vi.hoisted(() => ({ voice: true, dispatcher: true, dispatcherName: 'Juniper' }));
+const flags = vi.hoisted(() => ({ voice: true, spokenApprovals: true, dispatcher: true, dispatcherName: 'Juniper' }));
 const disk = vi.hoisted(() => new Map<string, unknown>());
 const registry = vi.hoisted(() => ({ runtimes: new Map<string, unknown>() }));
 const openai = vi.hoisted(() => ({
@@ -48,8 +48,10 @@ vi.mock('../../util/shell', () => ({
   readLoginShellEnvironmentUncached: async () => shell.env,
 }));
 vi.mock('../experimental-settings', () => ({
-  getSettings: () => ({ voiceDispatcher: flags.voice }),
-  isGraduatedFeatureOn: () => false,
+  // Spoken approvals is its own opt-in (off unless saved true); this suite turns it on except where it says.
+  getSettings: () => ({ voiceDispatcher: flags.voice, voiceSpokenApprovals: flags.spokenApprovals }),
+  // Voice graduated (v1.0) and is read here; other graduated features stay off in this suite.
+  isGraduatedFeatureOn: (key: string) => (key === 'voiceDispatcher' ? flags.voice : false),
 }));
 // Settings files in memory: the disclosure and the usage counts.
 vi.mock('../settings-store', () => ({
@@ -119,7 +121,7 @@ import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
 import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { ANSWER_TAKEN_LINE, CHECKING_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
-import { isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
+import { handOverVoiceSession, isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
 import {
   ALLOWED_LINE, CONFIRM_GRACE_MS, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, SPOKEN_CHARS_PER_SECOND, TAP_LINE,
 } from './consent-arbiter';
@@ -187,6 +189,7 @@ function expectNoSecretsOut(...rendererSaw: unknown[]): void {
 beforeEach(async () => {
   shell.env = { OPENAI_API_KEY: FAKE_KEY };
   flags.voice = true;
+  flags.spokenApprovals = true;
   flags.dispatcher = true;
   flags.dispatcherName = 'Juniper';
   waitingElsewhere.mine = 0;
@@ -297,13 +300,14 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     expectNoSecretsOut(started, window.send.mock.calls);
   });
 
-  it('a tap-only ask (a Clubhouse tool) is never answered by voice: it says a tap is needed, and "approve it" is a queued message', async () => {
+  it('an ask that can\'t be read back in full is never answered by voice: it says a tap is needed, and "approve it" is a queued message', async () => {
     const respond = vi.spyOn(transport, 'respondToPermission');
     const window = appWindow();
     await startCall(window);
-    personSays('dispose the helper', 'item_1');
+    personSays('print the helper', 'item_1');
     await until(() => expect(transport.sent).toHaveLength(1));
-    transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'mcp__clubhouse__dispose_helper', input: { helper: 'secret-helper' }, suggestions: [] } as never);
+    // $ can't be read back faithfully: a read-back limit, so this one prompt waits for a tap.
+    transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'echo $SECRET_HELPER' }, suggestions: [] } as never);
     await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, expect.stringContaining(TAP_LINE)]));
     voiceSpeaksAndFinishes();
 
@@ -319,7 +323,7 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     expect(JSON.stringify(transport.sent)).not.toContain('Voice call transcript');
     expect(respond).not.toHaveBeenCalled();
     expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
-    expect(JSON.stringify(spoken())).not.toMatch(/secret|dispose_helper/);
+    expect(JSON.stringify(spoken())).not.toMatch(/secret/i);
     expectNoSecretsOut(window.send.mock.calls);
   });
 
@@ -422,8 +426,31 @@ describe('without what it needs, a call never reaches OpenAI', () => {
   });
 });
 
+describe('Spoken approvals off (the default): approvals wait for a tap', () => {
+  it('a call gets tap-only instructions and no approval listener, and a yes allows nothing', async () => {
+    flags.spokenApprovals = false;
+    const respond = vi.spyOn(transport, 'respondToPermission');
+    await startCall();
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string) as { session: { instructions: string } };
+    expect(body.session.instructions).toContain('A spoken yes never answers one, so never invite one.');
+    expect(body.session.instructions).not.toContain('spoken yes works');
+    personSays('run the tests', 'item_1');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'npm test' }, suggestions: [] } as never);
+    await until(() => expect(runtime.listPendingPermissions()).toHaveLength(1));
+    expect(listVoiceApprovals()).toEqual([]);
+    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    personSays('yes, allow it');
+    vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
+    await settle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
+  });
+});
+
 describe('voice approvals on a live call: the person\'s own yes, after the question', () => {
-  const QUESTION = 'You can say yes to allow this once. I want to run npm test. Should I allow it?';
+  /** The line the voice is given: the app's read-back of the actual request, with its code (set once the request is waiting). */
+  let QUESTION = '';
 
   /** The Dispatcher asks to run a command during a delegated turn; the voice speaks the question as its answer. */
   async function askedToRunTests(): Promise<ReturnType<typeof vi.spyOn>> {
@@ -432,6 +459,9 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     personSays('run the tests', 'item_1');
     await until(() => expect(transport.sent).toHaveLength(1));
     transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'npm test' }, suggestions: [] } as never);
+    await until(() => expect(listVoiceApprovals()).toHaveLength(1));
+    QUESTION = `You can say yes to allow this once. ${listVoiceApprovals()[0].question}`;
+    expect(QUESTION).toMatch(/^You can say yes to allow this once\. I want to run npm test, check code [a-z]+ [a-z]+\. Should I allow it\?$/);
     await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, QUESTION]));
     expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(true);
     return respond;
@@ -441,7 +471,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
   it('a mic affirmative right after the question allows exactly that request, once; a tap after is refused', async () => {
     const respond = await askedToRunTests();
     voiceSpeaksAndFinishes(QUESTION);
-    personSays('yeah, that sounds good');
+    personSays('sounds good');
     await answerAndSettle();
     await until(() => expect(respond).toHaveBeenCalledTimes(1));
     expect(respond.mock.calls[0]).toEqual(['perm-1', expect.objectContaining({ behavior: 'allow' })]);
@@ -452,9 +482,11 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     personSays('yes');
     await answerAndSettle();
     expect(respond).toHaveBeenCalledTimes(1);
-    const logged = vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'Permission approved by voice');
-    expect(logged).toHaveLength(1);
-    expect(logged[0][3]).toMatchObject({ meta: { requestId: 'perm-1', agentId: 'dispatcher-chat', tool: 'Bash', utterance: 'yeah, that sounds good' } });
+    const logged = (msg: string) => vi.mocked(appLog).mock.calls.filter((c) => c[2] === msg).map((c) => (c[3] as { meta: Record<string, unknown> }).meta);
+    expect(logged('Voice approval attempted')).toEqual([expect.objectContaining({ requestId: 'perm-1', agentId: 'dispatcher-chat', decision: 'allow_once', source: 'voice' })]);
+    expect(logged('Voice approval settled')).toEqual([expect.objectContaining({ requestId: 'perm-1', outcome: 'answered' })]);
+    // No words, command or path in any receipt line.
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls.filter((c) => String(c[2]).startsWith('Voice approval')))).not.toMatch(/sounds good|npm test/);
     // The reply rides on the next line the voice says.
     personSays('thanks', 'item_2');
     await until(() => expect(spoken('item_2')[0]).toBe(`${CHECKING_LINE} ${ALLOWED_LINE}`));
@@ -473,7 +505,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
   it('the yes that answered the question is not handed to the Dispatcher as a request', async () => {
     const respond = await askedToRunTests();
     voiceSpeaksAndFinishes(QUESTION);
-    personSays('yes, go ahead', 'item_2');
+    personSays('go ahead', 'item_2');
     await until(() => expect(spoken('item_2')).toEqual([ANSWER_TAKEN_LINE]));
     await answerAndSettle();
     await until(() => expect(respond).toHaveBeenCalledTimes(1));
@@ -525,7 +557,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     const respond = await askedToRunTests();
     openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'I want to run' });
     personSays('yes');
-    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: ' npm test. Should I allow it?' });
+    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: QUESTION.slice(QUESTION.indexOf('I want to run') + 'I want to run'.length) });
     vi.advanceTimersByTime(OUTPUT_QUIET_MS);
     await answerAndSettle();
     expect(respond).not.toHaveBeenCalled();
@@ -588,6 +620,47 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     await answerAndSettle();
     expect(respond).not.toHaveBeenCalled();
     expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+  });
+
+  it('Spoken approvals turned off mid-call means nothing is allowed', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    flags.spokenApprovals = false;
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    expect(listVoiceApprovals()).toEqual([]);
+  });
+
+  it('a handover to a group call ends listening: a yes after it answers nothing, and the prompt waits for a tap', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    const handed = await handOverVoiceSession(SESSION_ID);
+    expect(handed).not.toBeNull();
+    try {
+      // The backend session goes on (now the group call's), so the mic transcript still arrives.
+      expect(handed!.session.isClosed).toBe(false);
+      vi.mocked(appLog).mockClear();
+      personSays('yes');
+      await answerAndSettle();
+      expect(respond).not.toHaveBeenCalled();
+      expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
+      // The call's approval handle closed with the 1:1 call: nothing is listed or answerable by voice.
+      expect(listVoiceApprovals()).toEqual([]);
+      expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+      // No answer was attempted, so no receipt claims one: no attempt, no answered settlement, no execution.
+      const receipts = vi.mocked(appLog).mock.calls.filter((c) => String(c[2]).startsWith('Voice approval'));
+      expect(receipts.filter((c) => c[2] === 'Voice approval attempted')).toEqual([]);
+      expect(receipts.filter((c) => c[2] === 'Voice approval executed')).toEqual([]);
+      expect(receipts.filter((c) => c[2] === 'Voice approval settled' && (c[3] as { meta: { outcome: string } }).meta.outcome === 'answered')).toEqual([]);
+      // The tap still works.
+      await runtime.respondPermission('perm-1', 'allow');
+      expect(respond).toHaveBeenCalledTimes(1);
+    } finally {
+      await handed?.session.close();
+      handed?.release();
+    }
   });
 
   it('with no live call, nothing is listed and nothing can be approved', async () => {

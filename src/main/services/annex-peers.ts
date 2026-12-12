@@ -18,7 +18,7 @@ import { isAnnexLoopback } from '../../shared/annex-problems';
 import { formatAddress, hostPortsWithFallback, isPrivateHost, KNOWN_HOSTS_MAX, parseTypedHost, rememberHost, withPrivateHost } from './annex-reach';
 import type { DisplayInput, DisplayReceipt, DisplayValue } from './display-settings';
 import type { AnnexHeldRoutes, AnnexPeer, AnnexPeerListing } from '../../shared/types';
-import { announceEndedPairings, configurePairingBindings, defaultPairingBindingHost, retireAllPairings, retireEndedPairings, type EndedPairing } from './pairing-bindings';
+import { EVERY_PAIRING, announceEndedPairings, configurePairingBindings, defaultPairingBindingHost, retireAllPairings, retireEndedPairings, type EndedPairing } from './pairing-bindings';
 import { getIdentity } from './annex-identity';
 
 // ---------------------------------------------------------------------------
@@ -121,6 +121,11 @@ function savePeers(peers: AnnexPeer[], change: DeviceChange = 'topology', observ
   announceEndedPairings(ended);
 }
 
+/** For the explicit Reset, before it changes anything. Throws if a recovery copy can't be saved. */
+export function keepUnreadablePairingCopies(): void {
+  annexPeerStore().keepUnreadableCopies();
+}
+
 /** Only the existing, locally confirmed Reset Annex action may replace unreadable trust. */
 export function resetPeerStore(): void {
   // A reset ends every pairing, not the certificate history: what can be read is recorded first.
@@ -133,13 +138,20 @@ export function resetPeerStore(): void {
       readable = [];
     }
   }
+  // Read before the save below clears it. A store that can't be read lists no rows, so
+  // rows cached from it are not the whole list: they can't stand for every saved pairing.
+  const unreadable = annexPeerStore().readOnly;
+  // Before anything is ended or replaced; a failed copy stops the reset here.
+  annexPeerStore().keepUnreadableCopies();
   recordCertificatesOf([], readable);
-  // An unreadable store has no rows to name: every pairing counts as ended.
-  const ended = cached ? retireEndedPairings(cached, []) : (retireAllPairings(), []);
+  // Nothing readable to name: every pairing counts as ended. Rows that were cached still end by name, so they're announced.
+  if (!cached || unreadable) retireAllPairings();
+  const ended = cached ? retireEndedPairings(cached, []) : [];
   annexPeerStore().save([], true);
   cachedPeers = [];
   devicesChanged();
-  announceEndedPairings(ended);
+  // Every pairing ended without names: what switches off with a pairing reads again.
+  announceEndedPairings(!cached || unreadable ? [...ended, EVERY_PAIRING] : ended);
 }
 
 /** Local Settings refresh can recognize a user-repaired file; status peeks never do IO. */

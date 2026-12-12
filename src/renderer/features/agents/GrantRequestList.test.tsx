@@ -5,6 +5,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import type { GrantRequest } from '../../../shared/grant-requests';
 import { describeGrantRequests, useGrantRequestStore } from '../../stores/grantRequestStore';
+import { useAgentStore } from '../../stores/agentStore';
+import { useToastStore } from '../../stores/toastStore';
 import { GrantRequestList } from './GrantRequestList';
 import { GrantRequestDialog } from './GrantRequestDialog';
 
@@ -306,5 +308,36 @@ describe('the review dialog keeps its answers in one place (#3606)', () => {
     expect(footer).toContainElement(alert);
     expect(footer.querySelector('[role="alert"]')!.compareDocumentPosition(screen.getByTestId('grant-request-decline')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId('grant-request-decline')).toBeEnabled());
+  });
+});
+
+describe('answering for an agent that isn\'t running (#4442)', () => {
+  const setStatus = (status: 'running' | 'sleeping' | 'error') => useAgentStore.setState({
+    agents: { a1: { id: 'a1', projectId: 'p', name: 'Ada', kind: 'durable', status, color: 'blue' } as never },
+  });
+  const toasts = () => useToastStore.getState().toasts.map((t) => t.message);
+  beforeEach(() => { useToastStore.setState({ toasts: [] }); });
+
+  it.each(['sleeping', 'error'] as const)('says a %s agent gets the answer when it next starts', async (status) => {
+    setStatus(status);
+    useGrantRequestStore.getState().add(request());
+    render(<GrantRequestList agentId="a1" agentName="Ada" />);
+    fireEvent.click(screen.getByTestId('grant-request-allow'));
+    await waitFor(() => expect(toasts()).toEqual(['Ada isn\'t running. It gets your answer when it next starts.']));
+  });
+
+  it('says nothing extra for a running agent, or for an answer no agent hears', async () => {
+    setStatus('running');
+    useGrantRequestStore.getState().add(request());
+    const { unmount } = render(<GrantRequestList agentId="a1" agentName="Ada" />);
+    fireEvent.click(screen.getByTestId('grant-request-decline'));
+    await waitFor(() => expect(useGrantRequestStore.getState().requests.g1).toBeUndefined());
+    unmount();
+    setStatus('sleeping');
+    useGrantRequestStore.getState().add(request({ requestId: 'h1', kind: 'call', toolName: 'handoff.by_hand.send', target: undefined }));
+    render(<GrantRequestList agentId="a1" agentName="Ada" />);
+    fireEvent.click(screen.getByTestId('grant-request-decline'));
+    await waitFor(() => expect(useGrantRequestStore.getState().requests.h1).toBeUndefined());
+    expect(toasts()).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import React from 'react';
 import type { PluginContext, TerminalAPI, Disposable } from '../../shared/plugin-types';
 import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
+import { capRemotePtySize } from '../../shared/terminal-geometry';
 import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { remoteTerminalAgentId } from './remote-terminal-target';
 import { satellitePtyDataBus, satellitePtyExitBus, useAnnexClientStore } from '../stores/annexClientStore';
@@ -106,7 +107,9 @@ export function createTerminalAPI(ctx: PluginContext): TerminalAPI {
     },
     resize(sessionId: string, cols: number, rows: number): void {
       if (isRemote && remoteParts) {
-        window.clubhouse.annexClient.ptyResize(remoteParts.satelliteId, fullId(sessionId), cols, rows);
+        // Within the remote size limits (#4409); a size that isn't a whole pair requests nothing.
+        const size = capRemotePtySize({ cols, rows });
+        if (size) window.clubhouse.annexClient.ptyResize(remoteParts.satelliteId, fullId(sessionId), size.cols, size.rows);
         return;
       }
       window.clubhouse.pty.resize(fullId(sessionId), cols, rows);

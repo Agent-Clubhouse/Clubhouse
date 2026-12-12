@@ -18,9 +18,9 @@ import { createMorphState, stepMorphState, type MorphState } from './indicator-v
 
 // Sample the real draw path without rendering every display frame: 83 ms is
 // below stepClock's 140 ms clamp, so the same simulated streams still advance.
-// The clock-only loop test separately checks three minutes at 60 fps.
+// The clock-only loop test separately checks three minutes at 60 fps, and one
+// short case here runs the full path at 60 fps, where a frame is only 16.7 ms.
 const FPS = 12;
-const FRAME_MS = 1000 / FPS;
 
 /** A canvas context that accepts every call the frame path makes and draws nothing. */
 function noopCtx(width: number, height: number, hooks: { arc?: () => void } = {}): CanvasRenderingContext2D {
@@ -55,7 +55,8 @@ function noopCtx(width: number, height: number, hooks: { arc?: () => void } = {}
 interface CallFrame { status: CallIndicatorStatus; speaking: boolean; level: unknown; state?: unknown }
 
 /** The V3 component's loop, minus React and the DOM: the same host callbacks CosmicIndicatorV3 wires. */
-function v3Harness(stream: (ms: number) => CallFrame, opts: { arc?: () => void; onFrameError?: (e: unknown) => void } = {}) {
+function v3Harness(stream: (ms: number) => CallFrame, opts: { arc?: () => void; onFrameError?: (e: unknown) => void; fps?: number } = {}) {
+  const frameMs = 1000 / (opts.fps ?? FPS);
   const pending = new Map<number, (now: number) => void>();
   let id = 1;
   let now = 0;
@@ -89,12 +90,12 @@ function v3Harness(stream: (ms: number) => CallFrame, opts: { arc?: () => void; 
     onFrameError: opts.onFrameError,
   });
   const frame = () => {
-    now += FRAME_MS;
+    now += frameMs;
     const cbs = [...pending.values()];
     pending.clear();
     for (const cb of cbs) cb(now);
   };
-  return { loop, scene, frame, draws: () => draws, morph: () => morph, now: () => now };
+  return { loop, scene, frame, frameMs, draws: () => draws, morph: () => morph, now: () => now };
 }
 
 /** Sum of how far every mote moved since `prev`, in CSS px. NaN counts as no movement. */
@@ -116,7 +117,7 @@ const snapshot = (scene: SceneV3) => scene.poses.map((p) => ({ x: p.x, y: p.y })
 function watchdog(h: ReturnType<typeof v3Harness>, seconds: number, windowMs = 500) {
   h.loop.resize();
   h.frame();
-  const perWindow = Math.round(windowMs / FRAME_MS);
+  const perWindow = Math.round(windowMs / h.frameMs);
   let prevPoses = snapshot(h.scene);
   let prevOrbit = h.loop.clock.orbitPhase;
   let prevDraws = h.draws();
@@ -145,6 +146,12 @@ describe('Cosmic V3 keeps animating on any backend stream (#5365)', () => {
       return { status: 'ended', speaking: false, level: undefined };
     });
     watchdog(h, 30);
+  });
+
+  it('at 60 fps every 16.7 ms frame draws and advances the clock', () => {
+    const h = v3Harness((ms) => ({ status: 'active', speaking: Math.floor(ms / 500) % 2 === 1, level: 0.3 }), { fps: 60 });
+    watchdog(h, 2);
+    expect(h.loop.clock.realClock).toBeCloseTo(2, 6);
   });
 
   it('missing, NaN, infinite, negative and zero levels never stop it, through speak and listen', () => {

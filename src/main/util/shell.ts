@@ -1,6 +1,16 @@
 import { execSync, execFile } from 'child_process';
 
 let cachedShellEnv: Record<string, string> | null = null;
+/**
+ * The login-shell read in flight, shared by everyone who waits for one (#5511): the pre-warm,
+ * an availability check's refresh, a spawn waiting for either. `done` settles when it answers;
+ * `replace` makes its answer replace a cache that was filled meanwhile. Null when none is running.
+ */
+let pendingRead: { done: Promise<void>; replace: boolean } | null = null;
+
+/** How long a spawn waits for the pre-warm. Longer than that read's own 5 s
+ *  timeout, which a shell that ignores the signal can outlast. */
+export const SHELL_ENV_WAIT_MS = 6000;
 
 /** Parse raw `env` output into a key-value record */
 function parseEnvOutput(raw: string): Record<string, string> {
@@ -54,28 +64,108 @@ export function isShellEnvironmentCached(): boolean {
   return process.platform === 'win32' || cachedShellEnv !== null;
 }
 
+/** The environment when the login shell can't be read: Clubhouse's own. */
+function fallbackEnv(): Record<string, string> {
+  return cleanInheritedEnv({ ...process.env } as Record<string, string>);
+}
+
+/**
+ * Starts reading the login shell with execFile, which doesn't block the main process, or joins
+ * the read already running. Until it answers, any cache stays as it was, so nothing reads a
+ * partial environment. POSIX only.
+ */
+function readShellAsync(replace: boolean): Promise<void> {
+  if (pendingRead) {
+    pendingRead.replace ||= replace;
+    return pendingRead.done;
+  }
+  const shell = process.env.SHELL || '/bin/zsh';
+  let settle: () => void = () => {};
+  const read = { done: new Promise<void>((resolve) => { settle = resolve; }), replace };
+  let answered = false;
+  const answer = (err: Error | null, stdout: string) => {
+    answered = true;
+    if (pendingRead === read) pendingRead = null;
+    // A sync read that filled the cache meanwhile is as fresh, unless a refresh asked for this one.
+    // A failed read keeps a cache it finds: complete, if older.
+    if (!cachedShellEnv || read.replace) {
+      if (!err) cachedShellEnv = cleanInheritedEnv({ ...process.env, ...parseEnvOutput(stdout) } as Record<string, string>);
+      else if (!cachedShellEnv) cachedShellEnv = fallbackEnv();
+    }
+    // Waiters resume after this returns, so they see the cache.
+    settle();
+  };
+  try {
+    execFile(shell, ['-ilc', 'env'], { encoding: 'utf-8', timeout: 5000 }, (err, stdout) => answer(err, stdout));
+  } catch (err) {
+    // telemetry-exempt: a shell that can't be started reads as a failed read; Clubhouse's own environment applies.
+    answer(err instanceof Error ? err : new Error(String(err)), '');
+  }
+  if (!answered) pendingRead = read;
+  return read.done;
+}
+
 /** Pre-warm the shell environment cache asynchronously.
  *  Call this early in app startup so the cache is populated before the first
  *  agent wake. Uses execFile (non-blocking) instead of execSync so it doesn't
  *  block the main process during startup. */
 export function preWarmShellEnvironment(): void {
-  if (cachedShellEnv || process.platform === 'win32') {
-    // Already cached or not needed on Windows
-    if (!cachedShellEnv && process.platform === 'win32') {
-      cachedShellEnv = cleanInheritedEnv({ ...process.env } as Record<string, string>);
-    }
+  if (cachedShellEnv) return;
+  if (process.platform === 'win32') {
+    cachedShellEnv = fallbackEnv();
     return;
   }
+  void readShellAsync(false);
+}
 
-  const shell = process.env.SHELL || '/bin/zsh';
-  execFile(shell, ['-ilc', 'env'], { encoding: 'utf-8', timeout: 5000 }, (err, stdout) => {
-    // Don't overwrite if getShellEnv() was called synchronously while we were waiting
-    if (cachedShellEnv) return;
-    if (err) {
-      cachedShellEnv = cleanInheritedEnv({ ...process.env } as Record<string, string>);
-    } else {
-      cachedShellEnv = cleanInheritedEnv({ ...process.env, ...parseEnvOutput(stdout) } as Record<string, string>);
-    }
+/**
+ * The shell environment, read without blocking the main process: the cache, or else the read
+ * already running (the pre-warm's), or a new one. For async paths that would otherwise make
+ * getShellEnvironment() run the login shell synchronously, such as an availability check at
+ * start-up (#5511).
+ */
+export async function loadShellEnvironment(): Promise<Record<string, string>> {
+  if (cachedShellEnv) return cachedShellEnv;
+  if (process.platform === 'win32') return getShellEnv();
+  await readShellAsync(false);
+  return getShellEnv();
+}
+
+/**
+ * Read the login shell again without blocking the main process, and make the answer the cache
+ * everything uses: an availability check's way to pick up a variable added after launch (#5511).
+ * Checks running together share one read. Until it answers, the old environment stays in use; a
+ * spawn that waits through waitForShellEnvironment() gets the new one.
+ */
+export async function refreshShellEnvironment(): Promise<Record<string, string>> {
+  // Windows has no login shell: rebuild from Clubhouse's own environment, as invalidating did.
+  if (process.platform === 'win32') return (cachedShellEnv = fallbackEnv());
+  await readShellAsync(true);
+  return getShellEnv();
+}
+
+/**
+ * For spawn paths that can run before the pre-warm has finished: wait for it
+ * rather than let getShellEnvironment() block on its own read (#1638).
+ *
+ * Null when there is nothing to wait for, so those paths keep their timing.
+ * Otherwise resolves to null once the read has answered (call
+ * getShellEnvironment()), or, if it hasn't within SHELL_ENV_WAIT_MS, to a copy
+ * of Clubhouse's own environment for this one spawn. That copy isn't cached.
+ */
+export function waitForShellEnvironment(): Promise<Record<string, string> | null> | null {
+  // A refresh in flight is waited for too, so a start gets the environment it reads (#5511).
+  // A pre-warm that a sync read beat to the cache can't change it, so that one isn't.
+  const read = pendingRead && (!cachedShellEnv || pendingRead.replace) ? pendingRead.done : null;
+  if (!read) return null;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      resolve(cachedShellEnv ? null : cleanInheritedEnv({ ...process.env } as Record<string, string>));
+    }, SHELL_ENV_WAIT_MS);
+    void read.then(() => {
+      clearTimeout(timer);
+      resolve(null);
+    });
   });
 }
 
@@ -106,6 +196,8 @@ export function readLoginShellEnvironmentUncached(): Promise<Record<string, stri
  *  since the app launched (e.g. user added an API key to their shell config). */
 export function invalidateShellEnvironmentCache(): void {
   cachedShellEnv = null;
+  // The next read starts afresh; one still running answers its own waiters.
+  pendingRead = null;
 }
 
 /**

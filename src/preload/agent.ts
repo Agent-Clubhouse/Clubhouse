@@ -221,9 +221,12 @@ export const agent = {
     managedTemplate?: { id: string; agentName: string };
   }) => ipcRenderer.invoke(IPC.AGENT.SPAWN_AGENT, params),
 
-  /** `waitForExit`: resolve once the PTY exited and its session id is saved (restart-with-resume). */
-  killAgent: (agentId: string, projectPath: string, waitForExit?: boolean) =>
-    ipcRenderer.invoke(IPC.AGENT.KILL_AGENT, agentId, projectPath, waitForExit),
+  /**
+   * `waitForExit`: resolve once the PTY exited and its session id is saved (restart-with-resume).
+   * `quickAutoExit`: the exit a terminal quick agent is sent after its turn finished, not a person's stop (#4447).
+   */
+  killAgent: (agentId: string, projectPath: string, waitForExit?: boolean, quickAutoExit?: boolean) =>
+    ipcRenderer.invoke(IPC.AGENT.KILL_AGENT, agentId, projectPath, waitForExit, quickAutoExit),
 
   getModelOptions: (projectPath: string, orchestrator?: string) =>
     ipcRenderer.invoke(IPC.AGENT.GET_MODEL_OPTIONS, projectPath, orchestrator),

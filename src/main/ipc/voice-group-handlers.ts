@@ -10,26 +10,34 @@
  * - Data ports (Azure Voice Live legs): prepare-media allocates one bound to
  *   this window before the offer is made; start or rejoin claims it with that
  *   offer; it closes when its leg pauses or ends, the call ends, or the page
- *   leaves. Its frames use the existing voice:data-port-* relay, which checks
- *   sender and window on every message. One data-channel leg per window.
+ *   leaves. A port prepared for a rejoin and never claimed closes when the
+ *   call ends (#5376). Its frames use the existing voice:data-port-* relay,
+ *   which checks sender and window on every message. One data-channel leg per
+ *   window: a window holds one data port at a time, so prepare-media refuses
+ *   rather than replace a port this window already uses for another leg.
  */
 import { BrowserWindow, ipcMain, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL, isVoiceMediaOffer, type VoiceMediaOffer } from '../../shared/voice';
 import {
   GROUP_CALL_ERROR_CODES, GROUP_CALL_MAX_OFFERS, GROUP_CALL_MAX_PARTICIPANTS,
-  type GroupCallCandidate, type GroupCallConsentRequest, type GroupCallErrorCode, type GroupCallMediaPrep, type GroupCallResult,
+  type GroupCallCandidate, type GroupCallConsentRequest, type GroupCallErrorCode, type GroupCallHosts, type GroupCallMediaPrep, type GroupCallResult,
   type GroupCallSnapshot, type GroupCallStartedView,
 } from '../../shared/voice-group';
 import { appLog } from '../services/log-service';
 import type { GroupCallCoordinator } from '../services/voice/group/group-call-coordinator';
+import { installGroupRemoteTransport } from '../services/voice/group/group-remote-transport';
 import { grantMicToken } from '../services/voice/mic-token';
 import {
-  claimVoiceDataPort, closeVoiceDataPort, createVoiceDataPort, type VoiceDataPortSender,
+  claimVoiceDataPort, closeVoiceDataPort, createVoiceDataPort, hasActiveVoiceDataPort, type VoiceDataPortSender,
 } from '../services/voice/voice-data-port';
 import { arrayArg, booleanArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 
-/** The coordinator pulls in the agent system through the bridge, so it loads on first use. */
+/**
+ * The coordinator pulls in the agent system through the bridge, so it loads on first use. The
+ * paired-call transport its remote legs use is installed at registration (startup), so the phone's
+ * group routes, which load the service on their own, have it too.
+ */
 const groupService = () => import('../services/voice/group/group-call-service');
 
 const ID_MAX = 128;
@@ -38,12 +46,41 @@ const ID_MAX = 128;
 let owner: { sender: WebContents; left: boolean; off: () => void } | null = null;
 let unsubscribe: (() => void) | null = null;
 /** The confirmation main listed, and the window it was listed for: only that window can start with it. */
-let prepared: { consentId: string; senderId: number } | null = null;
+let prepared: { consentId: string; senderId: number; upgradeOf?: string } | null = null;
+
+/** Which window owns a live 1:1 call (voice-handlers registers it): only that window may turn it into a group call. */
+let oneToOneOwner: (sessionId: string) => number | null = () => null;
+export function setOneToOneOwnerLookup(lookup: (sessionId: string) => number | null): void {
+  oneToOneOwner = lookup;
+}
+
+/**
+ * The previous call's owner and snapshot listener go: its window is told
+ * nothing of a later call. Run when a call ends and before a new one is made.
+ */
+function releaseOwner(): void {
+  unsubscribe?.();
+  unsubscribe = null;
+  owner?.off();
+  owner = null;
+}
 /** Data ports made by prepare-media and not yet claimed, by host. All belong to `portSender`. */
 const preparedPorts = new Map<string, string>();
+/** Which of the prepared ports were made during a call, for a rejoin: they close when that call ends (#5376). */
+const rejoinPorts = new Set<string>();
 let portSender: number | null = null;
 /** Claimed data ports, by leg. */
 const legPorts = new Map<string, string>();
+/** A 1:1 call's data port, by its session id, from its hand-over until the Add that adopted it answers. */
+const handedOverPorts = new Map<string, string>();
+
+/**
+ * The 1:1 call's window handed its session over to a group call: its data port
+ * (Azure Voice Live) now belongs to the adopted leg, and closes with it.
+ */
+export function noteHandedOverDataPort(sessionId: string, portId: string): void {
+  handedOverPorts.set(sessionId, portId);
+}
 
 function windowIdOf(sender: WebContents): number | null {
   try {
@@ -71,6 +108,14 @@ function closePreparedPorts(reason: string, senderId?: number): void {
   if (senderId !== undefined && portSender !== senderId) return;
   for (const portId of preparedPorts.values()) closeVoiceDataPort(portId, reason);
   preparedPorts.clear();
+  rejoinPorts.clear();
+}
+
+/** Take the port prepared for this host off the prepared list (claimed, or closed by the caller). */
+function unprepare(hostId: string): void {
+  const portId = preparedPorts.get(hostId);
+  if (portId !== undefined) rejoinPorts.delete(portId);
+  preparedPorts.delete(hostId);
 }
 
 /** The owner's call is over: its legs' ports go, and its own prepared ones. */
@@ -80,11 +125,22 @@ function closeAllPorts(reason: string, senderId: number): void {
   legPorts.clear();
 }
 
-/** A leg that paused or ended (or a call that ended) gives its data port up. */
+/**
+ * A leg that paused or ended (or a call that ended) gives its data port up.
+ * A call that ended also closes the ports prepared for a rejoin and never
+ * claimed (#5376). A port prepared for the window's next call stays.
+ */
 function reapPorts(snapshot: GroupCallSnapshot): void {
+  if (snapshot.state === 'ended') {
+    for (const [hostId, portId] of [...preparedPorts]) {
+      if (!rejoinPorts.has(portId)) continue;
+      closeVoiceDataPort(portId, 'call_ended');
+      unprepare(hostId);
+    }
+  }
   for (const [legId, portId] of [...legPorts]) {
     const status = snapshot.participants.find((p) => p.id === legId)?.status;
-    if (snapshot.state === 'ended' || status === undefined || status === 'paused' || status === 'ended') {
+    if (snapshot.state === 'ended' || status === undefined || status === 'paused' || status === 'left' || status === 'ended') {
       closeVoiceDataPort(portId, 'session_ended');
       legPorts.delete(legId);
     }
@@ -105,14 +161,15 @@ function claimOfferPort(sender: WebContents, hostId: string, offer: VoiceMediaOf
     // The port prepared for this host is not used now. A port the offer merely names is never
     // touched: it may be another window's, and only its owner closes it.
     if (expected !== undefined && portSender === sender.id) closeVoiceDataPort(expected, 'invalid_claim');
-    preparedPorts.delete(hostId);
+    unprepare(hostId);
     return false;
   }
-  preparedPorts.delete(hostId);
+  unprepare(hostId);
   return true;
 }
 
 const BAD_PORT = { ok: false as const, code: 'bad_media' as const, message: 'The voice data channel was not valid for this window or call.' };
+const ONE_DATA_PORT = { ok: false as const, code: 'bad_media' as const, message: 'Only one Azure Voice Live Dispatcher can be on a call from one window.' };
 
 function fail(err: unknown): { ok: false; code: GroupCallErrorCode; message: string } {
   const code = (err as { code?: unknown } | null)?.code;
@@ -178,12 +235,18 @@ function claim(sender: WebContents, coordinator: Pick<GroupCallCoordinator, 'onS
   });
   owner = claimed;
   unsubscribe?.();
-  unsubscribe = coordinator.onSnapshot((snapshot: GroupCallSnapshot) => {
+  let callId: string | null = null;
+  const off = coordinator.onSnapshot((snapshot: GroupCallSnapshot) => {
     if (owner !== claimed) return;
+    // This window's call only: a later call's snapshots never reach it.
+    callId ??= snapshot.callId;
+    if (snapshot.callId !== callId) return;
     reapPorts(snapshot);
-    if (claimed.left || sender.isDestroyed()) return;
-    sender.send(IPC.VOICE_GROUP.SNAPSHOT, snapshot);
+    if (!claimed.left && !sender.isDestroyed()) sender.send(IPC.VOICE_GROUP.SNAPSHOT, snapshot);
+    // Its last snapshot sent, the ended call lets its window go.
+    if (snapshot.state === 'ended' && unsubscribe === off) releaseOwner();
   });
+  unsubscribe = off;
   return claimed;
 }
 
@@ -220,7 +283,115 @@ async function control(sender: WebContents, run: (svc: Awaited<ReturnType<typeof
   }
 }
 
+/** The paired-call transport for remote legs: the one caller windows share, and the paired computers. */
+async function productionRemoteTransport(): Promise<import('../services/voice/group/group-call-service').GroupRemoteTransport> {
+  const remote = await import('./voice-remote-handlers');
+  const annex = await import('../services/annex-client');
+  const caller = await remote.sharedRemoteVoiceCaller();
+  return {
+    owner: remote.GROUP_REMOTE_OWNER,
+    start: (owner, machine, offerSdp, resumeOf, group) => caller.start(owner, machine, offerSdp, resumeOf, group),
+    stop: (owner, sessionId) => caller.stop(owner, sessionId),
+    availability: (machine, capabilities) => caller.availability(machine, capabilities),
+    onEvent: (listener) => caller.onEvent(listener),
+    answerDelegation: (owner, sessionId, delegationId, proceed) => caller.answerGroupDelegation(owner, sessionId, delegationId, proceed),
+    relay: (owner, sessionId, relay) => caller.relayToGroupLeg(owner, sessionId, relay),
+    cue: (owner, sessionId, cue) => caller.cueGroupLeg(owner, sessionId, cue),
+    computers: () => annex.getSatellites().map((sat) => ({
+      machine: sat.fingerprint.toLowerCase(),
+      label: sat.alias || sat.host || 'Paired computer',
+      state: annex.remoteVoicePeerState(sat.fingerprint),
+    })),
+  };
+}
+
 export function registerVoiceGroupHandlers(): void {
+  installGroupRemoteTransport(productionRemoteTransport);
+  ipcMain.handle(IPC.VOICE_GROUP.HOSTS, withHostValidatedArgs(
+    [],
+    async (): Promise<GroupCallHosts> => (await groupService()).groupCallHosts(),
+    IPC.VOICE_GROUP.HOSTS,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.PREPARE_ADD, withHostValidatedArgs(
+    [stringArg({ minLength: 1, maxLength: ID_MAX })],
+    async (event, hostId): Promise<GroupCallResult<GroupCallConsentRequest>> => {
+      const coordinator = (await groupService()).groupCallCoordinator();
+      if (coordinator.active && !isOwner(event.sender)) return NOT_OWNER;
+      try {
+        const consent = coordinator.prepareAdd(hostId);
+        // A 1:1 call becomes a group call only from the window that owns it.
+        if (consent.upgradeOf !== undefined && oneToOneOwner(consent.upgradeOf) !== event.sender.id) {
+          coordinator.cancelPrepared();
+          return NOT_OWNER;
+        }
+        prepared = { consentId: consent.id, senderId: event.sender.id, ...(consent.upgradeOf !== undefined && { upgradeOf: consent.upgradeOf }) };
+        return { ok: true, value: consent };
+      } catch (err) {
+        // telemetry-exempt: answered as a fixed code; unexpected errors are logged in fail().
+        return fail(err);
+      }
+    },
+    IPC.VOICE_GROUP.PREPARE_ADD,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.ADD, withHostValidatedArgs(
+    [stringArg({ minLength: 1, maxLength: ID_MAX }), offerArg(), stringArg({ minLength: 1, maxLength: ID_MAX, optional: true })],
+    async (event, consentId, offer, relayToken): Promise<GroupCallResult<GroupCallStartedView>> => {
+      const coordinator = (await groupService()).groupCallCoordinator();
+      const upgrading = !coordinator.active;
+      if (!upgrading && !isOwner(event.sender)) return NOT_OWNER;
+      if (prepared?.consentId !== consentId || prepared.senderId !== event.sender.id) {
+        return { ok: false, code: 'no_consent', message: 'Confirm where your audio goes before adding a Dispatcher.' };
+      }
+      const upgradeOf = prepared.upgradeOf;
+      prepared = null;
+      if (upgrading && (upgradeOf === undefined || oneToOneOwner(upgradeOf) !== event.sender.id)) {
+        coordinator.cancelPrepared();
+        closePreparedPorts('add_failed', event.sender.id);
+        return NOT_OWNER;
+      }
+      // A new call from a 1:1 one: the previous call's window hears nothing of it.
+      if (upgrading) releaseOwner();
+      const hostId = coordinator.pendingAddHost();
+      if (hostId === null || !claimOfferPort(event.sender, hostId, offer)) {
+        coordinator.cancelPrepared();
+        closePreparedPorts('add_failed', event.sender.id);
+        return hostId === null ? { ok: false, code: 'no_consent', message: 'Confirm where your audio goes before adding a Dispatcher.' } : BAD_PORT;
+      }
+      closePreparedPorts('unused', event.sender.id);
+      try {
+        const started = await coordinator.add(consentId, offer, relayToken);
+        // Snapshots go to this window only once the Add answered ok; an upgraded 1:1 call is this window's now.
+        if (upgrading) claim(event.sender, coordinator);
+        const added = started.legs.find((l) => l.hostId === hostId);
+        const adopted = started.legs.find((l) => l.adopted);
+        const adoptedPort = handedOverPorts.get(started.callId);
+        handedOverPorts.delete(started.callId);
+        if (adopted && adoptedPort !== undefined) legPorts.set(adopted.id, adoptedPort);
+        if (offer.dataPortId !== undefined) {
+          if (added && !added.failed) legPorts.set(added.id, offer.dataPortId);
+          else closeVoiceDataPort(offer.dataPortId, 'start_failed');
+        }
+        const now = coordinator.snapshot();
+        if (now) {
+          reapPorts(now);
+          if (upgrading && !event.sender.isDestroyed()) event.sender.send(IPC.VOICE_GROUP.SNAPSHOT, now);
+        }
+        return { ok: true, value: started };
+      } catch (err) {
+        // telemetry-exempt: answered as a fixed code; unexpected errors are logged in fail(). A refused Add changes nothing.
+        if (offer.dataPortId !== undefined) closeVoiceDataPort(offer.dataPortId, 'start_failed');
+        // A 1:1 session adopted and then lost while the Add finished: its port goes with it.
+        for (const [sessionId, portId] of handedOverPorts) { closeVoiceDataPort(portId, 'session_ended'); handedOverPorts.delete(sessionId); }
+        return fail(err);
+      }
+    },
+    IPC.VOICE_GROUP.ADD,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.LEG_MEDIA_LOST, withHostValidatedArgs(
+    [stringArg({ minLength: 1, maxLength: ID_MAX })],
+    (event, legId) => control(event.sender, (svc) => svc.groupCallCoordinator().legMediaLost(legId)),
+    IPC.VOICE_GROUP.LEG_MEDIA_LOST,
+  ));
   ipcMain.handle(IPC.VOICE_GROUP.CANDIDATES, withHostValidatedArgs(
     [],
     async (): Promise<GroupCallCandidate[]> => (await groupService()).groupCallCoordinator().candidates(),
@@ -268,18 +439,30 @@ export function registerVoiceGroupHandlers(): void {
       if (windowId === null) return { ok: false, code: 'failed', message: 'Voice requires an active Clubhouse window.' };
       // Ports from another window, or an earlier prepare for this host, go.
       if (portSender !== event.sender.id) closePreparedPorts('replaced');
+      // A window holds one data port at a time: a new one would close a port this window still uses
+      // for another leg, or prepared for another host (#5376). Refused, so that leg isn't broken.
+      // Legs' ports count only while the call is active. Once it has ended they belong to a call that is
+      // tearing down (up to its bound): they aren't in use, and the ended snapshot still closes every one.
+      // A 1:1 call's handed-over port always counts: it is live while an Add takes it over.
+      const inUse = [
+        ...(coordinator.active ? legPorts.values() : []), ...handedOverPorts.values(),
+        ...[...preparedPorts].filter(([h]) => h !== hostId).map(([, p]) => p),
+      ];
+      if (inUse.some((p) => hasActiveVoiceDataPort(p))) return ONE_DATA_PORT;
       const previous = preparedPorts.get(hostId);
-      if (previous) closeVoiceDataPort(previous, 'replaced');
+      if (previous) { closeVoiceDataPort(previous, 'replaced'); unprepare(hostId); }
       const { portId } = createVoiceDataPort(portSenderOf(event.sender, windowId));
       portSender = event.sender.id;
       preparedPorts.set(hostId, portId);
+      // Made during a call: for a rejoin, and closed if that call ends first.
+      if (coordinator.active) rejoinPorts.add(portId);
       return { ok: true, value: { dataChannel: { portId, label: AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL } } };
     },
     IPC.VOICE_GROUP.PREPARE_MEDIA,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.START, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: ID_MAX }), offersArg()],
-    async (event, consentId, offers): Promise<GroupCallResult<GroupCallStartedView>> => {
+    [stringArg({ minLength: 1, maxLength: ID_MAX }), offersArg(), stringArg({ minLength: 1, maxLength: ID_MAX, optional: true })],
+    async (event, consentId, offers, relayToken): Promise<GroupCallResult<GroupCallStartedView>> => {
       const coordinator = (await groupService()).groupCallCoordinator();
       if (coordinator.active) return { ok: false, code: 'busy', message: 'A group call is already on.' };
       // Only this window's own confirmation starts a call. Another window's attempt leaves it untouched.
@@ -305,7 +488,7 @@ export function registerVoiceGroupHandlers(): void {
       // happens before the start's first await, so a page that leaves mid-start ends what it started.
       const admission: { page: { left: boolean } | null } = { page: null };
       try {
-        const started = await coordinator.start(consentId, offers, { onAdmitted: () => { admission.page = claim(event.sender, coordinator); } });
+        const started = await coordinator.start(consentId, offers, { onAdmitted: () => { admission.page = claim(event.sender, coordinator); }, relayToken });
         for (const leg of started.legs) {
           const portId = claimedPorts.get(leg.hostId);
           claimedPorts.delete(leg.hostId);
@@ -367,9 +550,14 @@ export function registerVoiceGroupHandlers(): void {
     IPC.VOICE_GROUP.INTERRUPT,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.PICK, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: ID_MAX })],
-    (event, legId) => control(event.sender, (svc) => svc.groupCallCoordinator().pickNext(legId)),
+    [stringArg({ minLength: 1, maxLength: ID_MAX }), booleanArg({ optional: true })],
+    (event, legId, keep) => control(event.sender, (svc) => svc.groupCallCoordinator().pickNext(legId, keep === true ? 'sticky' : 'turn')),
     IPC.VOICE_GROUP.PICK,
+  ));
+  ipcMain.handle(IPC.VOICE_GROUP.AUTO, withHostValidatedArgs(
+    [],
+    (event) => control(event.sender, (svc) => svc.groupCallCoordinator().autoNext()),
+    IPC.VOICE_GROUP.AUTO,
   ));
   ipcMain.handle(IPC.VOICE_GROUP.MUTE, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: ID_MAX }), booleanArg()],
@@ -395,11 +583,14 @@ export function registerVoiceGroupHandlers(): void {
 
 /** Tests only. */
 export function _resetVoiceGroupHandlersForTesting(): void {
+  oneToOneOwner = () => null;
   owner?.off();
   owner = null;
   prepared = null;
   preparedPorts.clear();
+  rejoinPorts.clear();
   legPorts.clear();
+  handedOverPorts.clear();
   portSender = null;
   unsubscribe?.();
   unsubscribe = null;

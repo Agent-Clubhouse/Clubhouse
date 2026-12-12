@@ -408,12 +408,15 @@ export async function updateProjectTemplate(
     })
     : await service.pushTemplate(templateId, r.next, choice.targets);
   const failed: Array<{ agentId: string; message: string }> = [];
+  const applied: Array<{ projectPath: string; agentId: string }> = [];
   for (const t of results) {
     if (t.failed) { failed.push({ agentId: t.agentId, message: t.failed }); continue; }
-    try { await applySettings(t.projectPath, t.agentId, t.settings); }
-    catch (err) { /* telemetry-exempt: reported per agent to the person */ failed.push({ agentId: t.agentId, message: err instanceof Error ? err.message : String(err) }); }
+    try {
+      await applySettings(t.projectPath, t.agentId, t.settings);
+      if (Object.keys(t.settings).length > 0) applied.push({ projectPath: t.projectPath, agentId: t.agentId });
+    } catch (err) { /* telemetry-exempt: reported per agent to the person */ failed.push({ agentId: t.agentId, message: err instanceof Error ? err.message : String(err) }); }
   }
-  await service.setTemplateProjectHash(templateId, { projectHash: r.hash });
+  await service.setTemplateProjectHash(templateId, { projectHash: r.hash, ...(applied.length > 0 && { applied }) });
   return { failed };
 }
 

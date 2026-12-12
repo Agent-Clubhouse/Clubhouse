@@ -1,7 +1,7 @@
 {
   "name": "clubhouse",
   "productName": "Clubhouse",
-  "version": "0.43.0-beta.16",
+  "version": "0.43.0-beta.18",
   "description": "A place to hangout with your agent BFFs",
   "main": ".webpack/main",
   "private": true,
@@ -9,6 +9,7 @@
     "start": "electron-forge start",
     "package": "electron-forge package",
     "make": "electron-forge make",
+    "check:renderer-chunks": "node scripts/check-renderer-chunks.mjs",
     "publish": "electron-forge publish",
     "lint": "eslint .",
     "test": "vitest run",
@@ -77,6 +78,7 @@
     "events": "3.3.0",
     "fork-ts-checker-webpack-plugin": "^9.2.0",
     "jsdom": "^28.1.0",
+    "minimizer-webpack-plugin": "^5.13.1",
     "monaco-editor-webpack-plugin": "^7.1.1",
     "node-loader": "^2.1.0",
     "postcss": "^8.5.34",
@@ -89,9 +91,9 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.332",
+    "@anthropic-ai/claude-agent-sdk": "0.3.336",
     "@azure/monitor-opentelemetry-exporter": "1.0.0-beta.46",
-    "@microsoft/copilot-sdk": "2.0.4",
+    "@microsoft/copilot-sdk": "2.0.7",
     "@opentelemetry/api": "1.9.1",
     "@opentelemetry/api-logs": "0.221.0",
     "@opentelemetry/context-async-hooks": "2.10.0",

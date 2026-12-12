@@ -51,6 +51,8 @@ interface PendingEntry extends PendingPermission {
 
 const pending = new Map<string, PendingEntry>();
 const claimed = new WeakSet<PendingEntry>();
+/** Decided entries whose creator has not heard yet: a claim in between loses to that decision. */
+const deciding = new Set<string>();
 
 /** Listener called when a new permission request is created. */
 type PermissionRequestListener = (permission: PendingPermission) => void;
@@ -205,20 +207,31 @@ export function resolvePermissionDetailed(
       source,
     },
   });
+  deciding.add(requestId);
   entry.resolve(decision);
+  // Queued after resolve(), so the creator's callback runs first.
+  queueMicrotask(() => deciding.delete(requestId));
   changed();
   return { status: 'resolved' };
 }
 
+/**
+ * 'busy': another answer holds the request. 'gone': the queue no longer offers
+ * it (cleared, withdrawn or expired), so nobody can answer it from here.
+ */
+export type PermissionClaim = { release: () => void } | 'busy' | 'gone';
+
 /** Reserve the mirrored entry while chat submits an answer; releasing never recreates a withdrawn entry. */
-export function claimPermission(requestId: string, expectedAgentId: string): (() => void) | undefined {
+export function claimPermission(requestId: string, expectedAgentId: string): PermissionClaim {
   const entry = pending.get(requestId);
-  if (!entry || claimed.has(entry) || entry.agentId !== expectedAgentId || Date.now() >= entry.createdAt + entry.timeoutMs) {
-    appLog(NS, 'warn', 'Permission claim rejected', { meta: { requestId, expectedAgentId } });
-    return undefined;
-  }
+  const refuse = (result: 'busy' | 'gone') => {
+    appLog(NS, 'warn', 'Permission claim rejected', { meta: { requestId, expectedAgentId, result } });
+    return result;
+  };
+  if (deciding.has(requestId) || (entry && (claimed.has(entry) || entry.agentId !== expectedAgentId))) return refuse('busy');
+  if (!entry || Date.now() >= entry.createdAt + entry.timeoutMs) return refuse('gone');
   claimed.add(entry);
-  return () => { claimed.delete(entry); };
+  return { release: () => { claimed.delete(entry); } };
 }
 
 /**
@@ -305,6 +318,7 @@ export function reset(): void {
     entry.resolve('timeout');
   }
   pending.clear();
+  deciding.clear();
   listeners.clear();
   if (count > 0) changed();
   changeListeners.clear();

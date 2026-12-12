@@ -35,15 +35,32 @@ export type BuilderTarget =
   };
 
 /**
+ * A save that failed. `showing` is `edit` until a re-read succeeds: the write
+ * may or may not have happened, so what's on screen isn't known to be saved.
+ */
+export interface SaveFailure { save: number; reason: string; showing: 'edit' | 'saved' }
+
+/**
  * The agent's setup, loaded and saved per change, or a draft held by the caller.
  * Loads follow the agent's ids, not the target object, so a parent's render
  * doesn't reload it. Every load and save takes a sequence number, and a load
  * that started before the latest save is dropped, so it can't put back an
  * older setup over a newer edit.
  */
-export function useBuilderSetup(target: BuilderTarget): { setup: SetupDraft | null; save: (next: SetupDraft) => Promise<void>; error: string | null; reload: () => void } {
+export function useBuilderSetup(target: BuilderTarget): {
+  setup: SetupDraft | null;
+  save: (next: SetupDraft) => Promise<void>;
+  /** From reading the setup. A failed save has its own slot, so a re-read can't erase it. */
+  error: string | null;
+  saveFailure: SaveFailure | null;
+  dismissSaveFailure: () => void;
+  reload: () => void;
+} {
   const [loaded, setLoaded] = useState<SetupDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saveFailure, setSaveFailure] = useState<SaveFailure | null>(null);
+  const saves = useRef(0);
+  const failed = useRef(0);
   const projectPath = target.kind === 'agent' ? target.agent.projectPath : undefined;
   const agentId = target.kind === 'agent' ? target.agent.agentId : undefined;
   const seq = useRef(0);
@@ -55,12 +72,14 @@ export function useBuilderSetup(target: BuilderTarget): { setup: SetupDraft | nu
         if (mine !== seq.current) return;
         setLoaded(s ? { blocks: s.blocks, skills: s.skills, mcps: s.mcps, ...(s.templateId && { templateId: s.templateId }) } : null);
         setError(null);
+        setSaveFailure((f) => f && { ...f, showing: 'saved' });
       })
       .catch((err) => { /* telemetry-exempt: shown to the person */ if (mine === seq.current) setError(errorText(err)); });
   }, [projectPath, agentId]);
   useEffect(() => {
     if (!projectPath || !agentId) return;
     setLoaded(null);
+    setSaveFailure(null);
     reload();
     const off = managed().onChanged(reload);
     return () => { seq.current++; off(); };
@@ -69,24 +88,32 @@ export function useBuilderSetup(target: BuilderTarget): { setup: SetupDraft | nu
     if (!projectPath || !agentId) return;
     // Loads already under way read the setup from before this save.
     seq.current++;
+    const mine = ++saves.current;
     setLoaded(next);
     try {
       await unwrap(managed().saveSetup(projectPath, agentId, next));
       // And so may a load that started while it was saving.
       seq.current++;
       setError(null);
+      // An earlier save that finishes late says nothing about a later one that failed.
+      setSaveFailure((f) => (f && f.save > mine ? f : null));
+      // The bump above dropped any re-read of that later failure. With nothing newer in flight, read again.
+      if (failed.current > mine && failed.current === saves.current) reload();
     } catch (err) {
       if (!(err instanceof ManagedUiError) || err.code === 'failed') {
         reportChromeActionFailed('managed_setup_save', err);
       }
-      setError(errorText(err));
+      setError(null);
+      // An older refusal answering late must not replace a newer one, here or in the message.
+      failed.current = Math.max(failed.current, mine);
+      setSaveFailure((f) => (f && f.save > mine ? f : { save: mine, reason: errorText(err), showing: 'edit' }));
       reload();
     }
   }, [projectPath, agentId, reload]);
   if (target.kind === 'draft') {
-    return { setup: target.value, save: async (next) => target.onChange(next), error: null, reload: () => {} };
+    return { setup: target.value, save: async (next) => target.onChange(next), error: null, saveFailure: null, dismissSaveFailure: () => {}, reload: () => {} };
   }
-  return { setup: loaded, error, reload, save };
+  return { setup: loaded, error, saveFailure, dismissSaveFailure: () => setSaveFailure(null), reload, save };
 }
 
 /** The skills among `ids` that the library knows, with the folder each installs to. */
@@ -106,7 +133,7 @@ const listKey = (kind: ManagedPartKind): 'blocks' | 'skills' | 'mcps' => (kind =
  * templates.
  */
 export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: BuilderTab }) {
-  const { setup, save, error } = useBuilderSetup(target);
+  const { setup, save, error, saveFailure, dismissSaveFailure } = useBuilderSetup(target);
   const blocks = useManagedParts('block');
   const skills = useManagedParts('skill');
   const mcps = useManagedParts('mcp');
@@ -195,7 +222,16 @@ export function ManagedBuilder({ target, tab }: { target: BuilderTarget; tab: Bu
 
   return (
     <div data-testid={`managed-builder-${tab}`} className="flex flex-col gap-3">
+      {saveFailure && (
+        <p role="alert" className="text-xs text-ctp-error" data-testid="managed-save-failure">
+          {saveFailure.showing === 'saved' ? `Couldn't save. Showing the setup that's saved now. ${saveFailure.reason}` : `Couldn't save. ${saveFailure.reason}`}
+          {saveFailure.showing === 'saved' && (
+            <>{' '}<button type="button" onClick={dismissSaveFailure} className="text-ctp-link hover:underline cursor-pointer focus-ring">Dismiss</button></>
+          )}
+        </p>
+      )}
       {(error || actionError) && <p role="alert" className="text-xs text-ctp-error">{error ?? actionError}</p>}
+      {saveFailure?.showing === 'edit' && error && <p className="text-xs text-ctp-warning">These values may not be saved.</p>}
       {(tab === 'instructions' || tab === 'skills' || tab === 'mcp') && repoParts(tab === 'instructions' ? 'block' : tab === 'skills' ? 'skill' : 'mcp')}
       {tab === 'instructions' && (
         <div className="flex flex-col gap-4 min-w-0">

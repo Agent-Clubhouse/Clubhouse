@@ -253,7 +253,8 @@ describe('with the flag off', () => {
   it('answers missing without reading the environment', async () => {
     h.env = { OPENAI_API_KEY: ENV_KEY };
     h.fresh = { OPENAI_API_KEY: ENV_KEY };
-    await saveSettings({});
+    // Voice is on unless saved off since v1.0, so off means a saved false.
+    await saveSettings({ [VOICE_DISPATCHER_FLAG]: false });
     vi.mocked(getShellEnvironment).mockClear();
     vi.mocked(readLoginShellEnvironmentUncached).mockClear();
     expect(await call(IPC.VOICE.GET_KEY_STATUS)).toEqual({ enabled: false, key: 'missing', keySource: SOURCE });

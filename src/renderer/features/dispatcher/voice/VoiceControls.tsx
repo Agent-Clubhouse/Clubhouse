@@ -7,6 +7,9 @@ import { VoiceCallOverlay, type VoiceCallOverlayProps } from './VoiceCallOverlay
 import type { LevelMeterDeps } from './useAudioLevel';
 import { voiceTranscript } from './voice-transcript';
 import { useVoiceCallStore, voiceCall } from './voiceCallStore';
+import { GroupCallScreen, useGroupAddPanel } from './group/GroupCallScreen';
+import { groupCall, useGroupCallStore } from './group/groupCallStore';
+import { useVoiceGroupCallsFlag } from './group/useVoiceGroupCallsFlag';
 
 interface Props {
   /**
@@ -28,6 +31,9 @@ interface Props {
  * leaving the view never ends it (#5158): the call goes on in the pill, and
  * Expand brings this screen back. A call starts from the chat composer's call
  * button (VoiceCallButton, #5161).
+ *
+ * With group calls on (#5189), a live call has an Add control; once it is a
+ * group call this slot shows the group screen instead.
  */
 export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMotion }: Props) {
   useEffect(() => voiceCall.attachView(), []);
@@ -41,12 +47,20 @@ export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMot
   const since = useVoiceCallStore((s) => s.since);
   const ready = useVoiceCallStore((s) => s.ready);
   const chime = useVoiceCallStore((s) => s.chime);
+  // Until the group call's first picture arrives, the call screen stays as it was.
+  const grouped = useVoiceCallStore((s) => s.grouped);
+  const pictured = useGroupCallStore((s) => s.snapshot !== null);
+  const groupOn = useVoiceGroupCallsFlag();
+  const addPanel = useGroupAddPanel(groupOn && phase === 'live');
   // While the call screen is up, everything behind it is inert: Tab stays on the screen.
   const screenUp = screen === 'shown' || screen === 'ended';
   useEffect(() => { onScreenChange?.(screenUp); }, [screenUp, onScreenChange]);
   // Going away with the screen up (another view opened): what was behind it comes back.
   useEffect(() => () => onScreenChange?.(false), [onScreenChange]);
   if (!screenUp) return null;
+  if (grouped && pictured && screen === 'shown') {
+    return <GroupCallScreen addOn={groupOn} approvals={approvals?.(voiceCall.hide)} levelDeps={levelDeps} reducedMotion={reducedMotion} />;
+  }
   return (
     <CallScreen
       status={screen === 'ended' ? 'ended' : phase === 'starting' ? 'connecting' : mode === 'standby' ? 'standby' : 'active'}
@@ -60,6 +74,8 @@ export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMot
       since={since}
       endedMessage={screen === 'ended' ? error : null}
       approvals={screen === 'shown' ? approvals?.(voiceCall.hide) : undefined}
+      onAdd={groupOn && phase === 'live' && screen === 'shown' ? () => { void groupCall.toggleAdd(); } : undefined}
+      addPanel={screen === 'shown' ? addPanel : undefined}
       onHangUp={voiceCall.hangUp}
       onHide={voiceCall.hide}
       onClose={voiceCall.close}

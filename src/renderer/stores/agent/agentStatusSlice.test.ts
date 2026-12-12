@@ -61,6 +61,22 @@ describe('agentStatusSlice – handleHookEvent', () => {
     vi.restoreAllMocks();
   });
 
+  // #4448: these report on work already under way, so one that arrives after the
+  // exit must not read as a wake.
+  it.each(['permission_resolved', 'post_tool'] as const)('a late %s leaves an exited agent asleep', (kind) => {
+    initSlice({
+      agents: { 'agent-1': { id: 'agent-1', name: 'Test Agent', projectId: 'proj-1', status: 'sleeping', kind: 'durable', color: 'blue', exitCode: 1 } as any },
+      agentSpawnedAt: { 'agent-1': 100 },
+    });
+
+    slice.handleHookEvent('agent-1', { kind, toolName: 'Bash', timestamp: Date.now() });
+
+    expect(state.agents['agent-1'].status).toBe('sleeping');
+    expect(state.agents['agent-1'].exitCode).toBe(1);
+    expect(state.agentSpawnedAt['agent-1']).toBe(100);
+    expect(state.agentDetailedStatus['agent-1']).toBeUndefined();
+  });
+
   it('sets needs_permission on permission_request event', () => {
     slice.handleHookEvent('agent-1', {
       kind: 'permission_request',

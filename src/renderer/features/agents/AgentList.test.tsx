@@ -126,6 +126,16 @@ describe('AgentList dropdown', () => {
     window.clubhouse.pty.onData = vi.fn().mockReturnValue(() => {});
   });
 
+  it('says the agents are loading, not "No agents yet", until they arrive (#4460)', () => {
+    useAgentStore.setState({ agents: {}, activeAgentId: null, loadingAgentLists: { 'proj-1': true } });
+    render(<AgentList />);
+    expect(screen.getByRole('status')).toHaveTextContent('Loading agents…');
+    expect(screen.queryByText('No agents yet')).not.toBeInTheDocument();
+    act(() => { useAgentStore.setState({ loadingAgentLists: {} }); });
+    expect(screen.queryByText('Loading agents…')).not.toBeInTheDocument();
+    expect(screen.getByText('No agents yet')).toBeInTheDocument();
+  });
+
   it('shows both Durable and Quick Agent options in dropdown', () => {
     render(<AgentList />);
     const buttons = screen.getAllByRole('button');

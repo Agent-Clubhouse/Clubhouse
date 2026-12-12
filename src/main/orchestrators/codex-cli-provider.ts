@@ -31,7 +31,7 @@ import { cwdKey } from './copilot-session-store';
 import { createCodexHeadlessNormalizer } from './codex-headless-events';
 import { isInjectedClubhouseBridge } from '../services/clubhouse-mcp/injection';
 import { cliStateDir, homePath, testModelProbesDisabled, validateHookUrl, buildHookCurlCommand, parseJsonlFile } from './shared';
-import { getShellEnvironment, invalidateShellEnvironmentCache } from '../util/shell';
+import { getShellEnvironment, refreshShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import { appLog } from '../services/log-service';
 import { stripTerminalEscapes } from '../../shared/terminal-text';
@@ -368,9 +368,13 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
    * (catches broken installs / wrong arch) and to re-source the shell env.
    */
   async checkAvailability(envOverride?: Record<string, string>): Promise<{ available: boolean; error?: string }> {
+    // Re-source the shell environment so env vars added after app launch are picked up. The read
+    // doesn't block main, and checks running together share it (#5511). The binary lookup below
+    // then reads the cache rather than running the login shell itself.
+    const shellEnv = await refreshShellEnvironment();
     let binary: string;
     try {
-      binary = this.findBinary();
+      binary = await this.findBinaryAsync();
     } catch (err: unknown) {
       return {
         available: false,
@@ -378,12 +382,9 @@ export class CodexCliProvider extends BaseProvider implements HeadlessCapable, H
       };
     }
 
-    // Re-source the shell environment so env vars added after app launch are picked up.
-    invalidateShellEnvironmentCache();
-
     // Binary found — verify it actually runs (catches broken installs / wrong arch)
     try {
-      const env = { ...getShellEnvironment(), ...envOverride };
+      const env = { ...shellEnv, ...envOverride };
       const launch = resolveProcessLaunch(binary, ['--version'], env);
       await execFileAsync(launch.binary, launch.args, {
         timeout: 10000,

@@ -315,6 +315,7 @@ const TOOL_ANNOTATIONS: Partial<Record<'global' | BindingTargetKind, Readonly<Re
     inspect_helper: INTERNAL_READ,
     start_work: INTERNAL_DESTRUCTIVE,
     voice_call_context: INTERNAL_WRITE,
+    voice_offer_floor: INTERNAL_WRITE,
     read_memory: INTERNAL_READ,
     write_memory: INTERNAL_WRITE,
     list_abilities: INTERNAL_READ,

@@ -30,10 +30,9 @@ import { pluginEventBus } from './plugins/plugin-events';
 import { wasFoundRunning } from './stores/agent/agentUtils';
 import { useAppCanvasStore, getProjectCanvasStore, hasProjectCanvasStore, getKnownProjectIds } from './plugins/builtin/canvas/main';
 import { applyCanvasMutation } from './plugins/builtin/canvas/canvas-sync';
-import type { AgentHookEvent, AgentStatus, CanvasMutation, HelperDisposeRequest, SoundEvent, ResolvedProtocolAction } from '../shared/types';
+import type { AgentHookEvent, AgentStatus, CanvasMutation, HelperDisposeRequest, ResolvedProtocolAction } from '../shared/types';
 import { summarizeHeadlessTranscript } from '../shared/headless-transcript';
 import { fileState } from './plugins/builtin/files/state';
-import { useSoundStore } from './stores/soundStore';
 import { useSessionSettingsStore } from './stores/sessionSettingsStore';
 import { initAnnexListener } from './stores/annexStore';
 import { initAnnexClientListener } from './stores/annexClientStore';
@@ -556,12 +555,6 @@ function initHookEventListener(): () => void {
       const name = agent.name;
       useNotificationStore.getState().checkAndNotify(name, event.kind, event.toolName, agentId, agent.projectId);
 
-      // Play sound when a permission decision is sent back to the agent
-      if (event.kind === 'permission_resolved') {
-        const soundEvent = event.message === 'allow' ? 'permission-granted' : 'permission-denied';
-        useSoundStore.getState().playSound(soundEvent as SoundEvent, agent.projectId);
-      }
-
       // Plugins get every hook event here, a turn's end ('stop') included. The
       // start and exit events come from the status emitter and the exit listener.
       pluginEventBus.emit('agent:hook', {
@@ -586,7 +579,8 @@ function initHookEventListener(): () => void {
           if (runtime?.chat) return;
           const project = useProjectStore.getState().projects.find((p) => p.id === projectId);
           if (project) {
-            window.clubhouse.agent.killAgent(agentId, project.path).catch(() => {});
+            // The run's own end, not a person's stop: it still counts as finished (#4447).
+            window.clubhouse.agent.killAgent(agentId, project.path, undefined, true).catch(() => {});
           } else {
             window.clubhouse.pty.kill(agentId);
           }
@@ -716,12 +710,7 @@ function initAgentStatusEmitter(): () => void {
           name: agent.name,
         });
 
-        // Play wake/sleep sounds on status transitions
-        if (agent.status === 'running' && prevStatuses[id] === 'sleeping') {
-          useSoundStore.getState().playSound('agent-wake', agent.projectId);
-        } else if (agent.status === 'sleeping' && prevStatuses[id] === 'running') {
-          useSoundStore.getState().playSound('agent-sleep', agent.projectId);
-
+        if (agent.status === 'sleeping' && prevStatuses[id] === 'running') {
           // Prompt for session name if the setting is enabled for this project
           if (agent.kind === 'durable') {
             const project = useProjectStore.getState().projects.find((p) => p.id === agent.projectId);
@@ -738,21 +727,6 @@ function initAgentStatusEmitter(): () => void {
       }
     }
     prevStatuses = next;
-  });
-  return unsub;
-}
-
-// ─── Active Agent Sound Effects ───────────────────────────────────────────────
-
-function initActiveAgentSound(): () => void {
-  let prevActiveAgentId = useAgentStore.getState().activeAgentId;
-  const unsub = useAgentStore.subscribe((state) => {
-    const nextActiveAgentId = state.activeAgentId;
-    if (nextActiveAgentId && nextActiveAgentId !== prevActiveAgentId) {
-      const agent = state.agents[nextActiveAgentId];
-      useSoundStore.getState().playSound('agent-focus', agent?.projectId);
-    }
-    prevActiveAgentId = nextActiveAgentId;
   });
   return unsub;
 }
@@ -946,7 +920,6 @@ export function initAppEventBridge(): () => void {
   cleanups.push(initAnnexAgentUpdateListener());
   cleanups.push(initAgentStateBroadcast());
   cleanups.push(initAgentStatusEmitter());
-  cleanups.push(initActiveAgentSound());
   cleanups.push(initNotificationClearing());
   cleanups.push(initAgentAttentionListener());
   cleanups.push(initActionNoticeListener());

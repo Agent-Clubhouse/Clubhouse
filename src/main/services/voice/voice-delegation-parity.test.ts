@@ -66,18 +66,27 @@ describe('one persona and delegation source for every voice backend', () => {
    * #5375 changes them on purpose: LOCAL_ANSWER_RULE is a new line after the delegation scope,
    * and the end-call paragraph is rewritten as END_CALL_INSTRUCTION, now starting with
    * HANG_UP_RULE (never ask yourself whether to hang up; no "delegate the exact request").
-   * Together about 324 characters more. Any other change to what GPT-Live is sent must
-   * update this on purpose.
+   * Together about 324 characters more. #5479 then changes END_CALL_INSTRUCTION on purpose:
+   * a goodbye that comes back is said word for word, nothing added. #5660 then changes the
+   * default on purpose: Spoken approvals is off unless turned on, so the three read-back
+   * approval lines become the one tap-only line (TAP_ONLY_APPROVAL_RULES). With Spoken
+   * approvals on, GPT-Live is still sent exactly what #5479 pinned (e6c3b4ac…). Any other
+   * change to what GPT-Live is sent must update this on purpose.
    */
-  it('pins what GPT-Live is sent (changed on purpose by #5375)', () => {
-    const parts: string[] = [];
-    for (const name of NAMES) {
-      for (const greeting of [true, false]) {
-        const instructions = voiceInstructions(GPT_LIVE_DESCRIPTOR, name, { greeting });
-        parts.push(instructions, JSON.stringify(liveCreateBody(OFFER, { instructions, voice: 'marin', idleTimeoutS: 60 })));
+  it('pins what GPT-Live is sent (changed on purpose by #5375, #5479 and #5660)', () => {
+    const sent = (spokenApprovals?: boolean): string => {
+      const parts: string[] = [];
+      for (const name of NAMES) {
+        for (const greeting of [true, false]) {
+          const instructions = voiceInstructions(GPT_LIVE_DESCRIPTOR, name, spokenApprovals === undefined ? { greeting } : { greeting, spokenApprovals });
+          parts.push(instructions, JSON.stringify(liveCreateBody(OFFER, { instructions, voice: 'marin', idleTimeoutS: 60 })));
+        }
       }
-    }
-    expect(createHash('sha256').update(parts.join('\n')).digest('hex')).toBe('cfd97429e4f653ad832e8ffe4486283fcfaa012423e19b0152e2094640179e56');
+      return createHash('sha256').update(parts.join('\n')).digest('hex');
+    };
+    expect(sent()).toBe('35b8edde57ce97ee0035ab23ac687cbcb20bba9d5cd8a25e63855fdcbddf4821');
+    expect(sent(false)).toBe(sent());
+    expect(sent(true)).toBe('e6c3b4ac0d3bea646a4313ab419858e8eea313f926d4bec36b47b0a55a3226e7');
   });
 });
 

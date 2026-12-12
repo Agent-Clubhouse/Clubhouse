@@ -178,6 +178,10 @@ export function wakeDispatcher(req: WakeAgentRequest, options: { refreshRuntime?
   return inOrder(inboxId, async () => {
     if (!isDispatcherEnabled()) return { content: [{ type: 'text', text: `${req.targetName} is turned off.` }], isError: true };
     if (options.refreshRuntime) {
+      // A settings change only moves a controller that is already running to its new runtime.
+      // It never starts one that is asleep: that waits for real demand (#4368), so saving a
+      // setting such as Voice doesn't open a controller session.
+      if (!agentSystem.isAgentRunning(inboxId)) return { content: [{ type: 'text', text: `${req.targetName} is asleep; nothing to refresh.` }] };
       const registration = agentRegistry.get(inboxId);
       const idle = idleStarts.get(inboxId);
       if (registration && idle?.registration === registration && agentSystem.isAgentRunning(inboxId) && untouched(inboxId)) {

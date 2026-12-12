@@ -478,3 +478,163 @@ describe('the heartbeat', () => {
     expect(host.calls.length).toBe(before);
   });
 });
+
+describe('a group call leg (#5189, voice-group-v1 §4)', () => {
+  it('adds the group field and the provider_reason capability to the start, and nothing else', async () => {
+    const { c, host, log } = caller();
+    const result = await c.start(-1, MACHINE, OFFER, undefined, { version: 1, callId: 'call-1', catchUp: 'Person: hi' });
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(host.calls[0].input.body!)).toEqual({
+      offerSdp: OFFER, clientSessionId: 'client_1', disclosureVersion: VOICE_DISCLOSURE_VERSION,
+      capabilities: ['provider_reason'], group: { version: 1, callId: 'call-1', catchUp: 'Person: hi' },
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('Person: hi');
+    expectCleanLogs(log);
+  });
+
+  it('reads the host\'s group_calls_off refusal as its own code', async () => {
+    const host = fakeHost({ POST: { status: 409, body: { code: 'group_calls_off', message: 'x' } } });
+    const { c } = caller({}, host);
+    expect(await c.start(-1, MACHINE, OFFER, undefined, { version: 1, callId: 'c' })).toEqual({ ok: false, code: 'group_calls_off' });
+  });
+
+  it('asks the catalog for the group block, and reads it; a host without one has no group', async () => {
+    const availability = { dispatcherId: 'd1', voice: { enabled: true, provider: 'GPT-Live', providerAvailable: true, allowPairedCalls: true, disclosureVersion: VOICE_DISCLOSURE_VERSION, reasons: [] } };
+    const groupBlock = {
+      version: 1, enabled: false, reasons: ['group_calls_off', 'made_up'], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live',
+      audioRecipient: 'OpenAI', voice: 'v1', voiceLabel: 'Voice 1', activePerMin: 0.1, requiresDataChannel: false, extra: 'dropped',
+    };
+    const host = fakeHost({ GET: { status: 200, body: { providers: [], availability: { ...availability, group: groupBlock } } } });
+    const { c } = caller({}, host);
+    const read = await c.availability(MACHINE, ['provider_reason', 'group_call']);
+    expect(host.calls[0].input.path).toBe('/api/v1/mobile/voice/catalog?capabilities=provider_reason,group_call');
+    expect(read).toMatchObject({ ok: true, group: { enabled: false, reasons: ['group_calls_off'], label: 'Nova' } });
+    expect((read as unknown as { group: Record<string, unknown> }).group.extra).toBeUndefined();
+    const old = fakeHost({ GET: { status: 200, body: { providers: [], availability } } });
+    const plain = await caller({}, old).c.availability(MACHINE, ['group_call']);
+    expect(plain.ok && 'group' in plain).toBe(false);
+  });
+
+  it('#5734: relay is read only behind the group_call capability; without it, a relay: true block gives no group and no relay', async () => {
+    const availability = { dispatcherId: 'd1', voice: { enabled: true, provider: 'GPT-Live', providerAvailable: true, allowPairedCalls: true, disclosureVersion: VOICE_DISCLOSURE_VERSION, reasons: [] } };
+    const groupBlock = {
+      version: 1, enabled: true, reasons: [], label: 'Nova', providerId: 'gpt-live', providerLabel: 'GPT-Live',
+      audioRecipient: 'OpenAI', voice: 'v1', voiceLabel: 'Voice 1', activePerMin: 0.1, requiresDataChannel: false, relay: true,
+    };
+    const body = { providers: [], availability: { ...availability, group: groupBlock } };
+    const without = fakeHost({ GET: { status: 200, body } });
+    const read = await caller({}, without).c.availability(MACHINE, ['provider_reason']);
+    expect(without.calls[0].input.path).not.toContain('group_call');
+    expect(read.ok).toBe(true);
+    expect('group' in read).toBe(false);
+    expect(JSON.stringify(read)).not.toContain('"relay"');
+    const withCapability = fakeHost({ GET: { status: 200, body } });
+    const grouped = await caller({}, withCapability).c.availability(MACHINE, ['group_call']);
+    expect(grouped).toMatchObject({ ok: true, group: { relay: true } });
+  });
+});
+
+describe('the group delegation verdict (#5189 ruling 6, 1d)', () => {
+  it('POSTs exactly { delegationId, proceed } to the leg\'s host, for the owner\'s own live session only', async () => {
+    const { c, host } = caller();
+    await c.start(WIN, MACHINE, OFFER);
+    await c.answerGroupDelegation(WIN, 'vs_1', 'call_1', false);
+    await c.answerGroupDelegation(WIN + 1, 'vs_1', 'call_2', true);
+    await c.answerGroupDelegation(WIN, 'vs_9', 'call_3', true);
+    await c.answerGroupDelegation(WIN, 'vs_1', 'bad id', true);
+    const posts = host.calls.filter((x) => x.input.path.endsWith('/group/delegation'));
+    expect(posts).toEqual([{ machine: MACHINE, input: expect.objectContaining({
+      method: 'POST', path: '/api/v1/mobile/voice/session/vs_1/group/delegation', body: JSON.stringify({ delegationId: 'call_1', proceed: false }),
+    }) }]);
+    expect(posts[0].input.timeoutMs).toBeLessThanOrEqual(3_000);
+  });
+
+  it('never throws: a refusal or a failed request is logged by status or kind only', async () => {
+    const host = fakeHost({ 'POST /api/v1/mobile/voice/session/vs_1/group/delegation': new Error('boom secret') });
+    const { c, log } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.answerGroupDelegation(WIN, 'vs_1', 'call_1', true)).resolves.toBeUndefined();
+    expect(JSON.stringify(log.mock.calls)).not.toContain('boom secret');
+    expectCleanLogs(log);
+  });
+
+  it('voice.group.delegation reaches the owner as an event; a bad one is dropped', async () => {
+    const { c } = caller();
+    const heard = vi.fn();
+    c.onEvent(heard);
+    await c.start(WIN, MACHINE, OFFER);
+    c.receive(MACHINE, 'voice.group.delegation', { sessionId: 'vs_1', delegationId: 'call_1', words: 'never kept' });
+    c.receive(MACHINE, 'voice.group.delegation', { sessionId: 'vs_1', delegationId: 'a b' });
+    expect(heard.mock.calls).toEqual([[WIN, MACHINE, { type: 'voice.group.delegation', sessionId: 'vs_1', delegationId: 'call_1' }]]);
+  });
+});
+
+describe('#5640 phase 3: relaying a reply to a paired computer\'s leg', () => {
+  const RELAY = { callId: 'g1', from: 'Atlas', text: 'the build is green' };
+  const PATH = '/api/v1/mobile/voice/session/vs_1/group/relay';
+
+  it('POSTs exactly { callId, from, text } for the owner\'s own live session, and reads applied', async () => {
+    const host = fakeHost({ [`POST ${PATH}`]: { status: 200, body: { applied: true } } });
+    const { c } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.relayToGroupLeg(WIN, 'vs_1', RELAY)).resolves.toBe(true);
+    await expect(c.relayToGroupLeg(WIN + 1, 'vs_1', RELAY)).resolves.toBe(false);
+    await expect(c.relayToGroupLeg(WIN, 'vs_9', RELAY)).resolves.toBe(false);
+    const posts = host.calls.filter((x) => x.input.path.endsWith('/group/relay'));
+    expect(posts).toEqual([{ machine: MACHINE, input: expect.objectContaining({ method: 'POST', path: PATH, body: JSON.stringify(RELAY) }) }]);
+  });
+
+  it.each([
+    ['a refusal', { status: 409, body: { error: 'session_gone' } }],
+    ['applied false', { status: 200, body: { applied: false } }],
+    ['not JSON', { status: 200, body: 'nope' }],
+    ['a failed request', new Error('boom the build is green')],
+  ] as Array<[string, Reply]>)('%s is false, never a throw, and no words are logged', async (_label, reply) => {
+    const host = fakeHost({ [`POST ${PATH}`]: reply });
+    const { c, log } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.relayToGroupLeg(WIN, 'vs_1', RELAY)).resolves.toBe(false);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('the build is green');
+    expectCleanLogs(log);
+  });
+});
+
+describe('#5640 D2 hand-off (voice-group-v1 §21): the cue to a paired computer\'s leg, and its offers', () => {
+  const CUE = { callId: 'g1', cueSeq: 1, from: 'Atlas' };
+  const PATH = '/api/v1/mobile/voice/session/vs_1/group/cue';
+
+  it('POSTs exactly { callId, cueSeq, from } for the owner\'s own live session, and reads applied', async () => {
+    const host = fakeHost({ [`POST ${PATH}`]: { status: 200, body: { applied: true } } });
+    const { c } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.cueGroupLeg(WIN, 'vs_1', CUE)).resolves.toBe(true);
+    await expect(c.cueGroupLeg(WIN + 1, 'vs_1', CUE)).resolves.toBe(false);
+    await expect(c.cueGroupLeg(WIN, 'vs_9', CUE)).resolves.toBe(false);
+    const posts = host.calls.filter((x) => x.input.path.endsWith('/group/cue'));
+    expect(posts).toEqual([{ machine: MACHINE, input: expect.objectContaining({ method: 'POST', path: PATH, body: JSON.stringify(CUE) }) }]);
+  });
+
+  it.each([
+    ['a refusal', { status: 409, body: { error: 'session_gone' } }],
+    ['applied false', { status: 200, body: { applied: false } }],
+    ['not JSON', { status: 200, body: 'nope' }],
+    ['a failed request', new Error('boom Atlas')],
+  ] as Array<[string, Reply]>)('%s is false, never a throw, and no label is logged', async (_label, reply) => {
+    const host = fakeHost({ [`POST ${PATH}`]: reply });
+    const { c, log } = caller({}, host);
+    await c.start(WIN, MACHINE, OFFER);
+    await expect(c.cueGroupLeg(WIN, 'vs_1', CUE)).resolves.toBe(false);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('Atlas');
+    expectCleanLogs(log);
+  });
+
+  it('voice.group.offer reaches the owner as an event; a bad one is dropped', async () => {
+    const { c } = caller();
+    const heard = vi.fn();
+    c.onEvent(heard);
+    await c.start(WIN, MACHINE, OFFER);
+    c.receive(MACHINE, 'voice.group.offer', { sessionId: 'vs_1', delegationId: 'call_1', voiceAt: 12, words: 'never kept' });
+    c.receive(MACHINE, 'voice.group.offer', { sessionId: 'vs_1', delegationId: 'call_1', voiceAt: -1 });
+    expect(heard.mock.calls).toEqual([[WIN, MACHINE, { type: 'voice.group.offer', sessionId: 'vs_1', delegationId: 'call_1', voiceAt: 12 }]]);
+  });
+});

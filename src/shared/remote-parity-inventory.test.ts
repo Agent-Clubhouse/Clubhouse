@@ -246,7 +246,6 @@ it('backs the #4140/#4674 logging and read-only app settings channels with regis
     [IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE, 'GET', '/api/v1/app/experimental-settings', 'GET /api/v1/app/experimental-settings'],
     [IPC.APP.GET_HELPER_ROUTING, 'GET', '/api/v1/mobile/helper-routing', 'GET /api/v1/mobile/helper-routing'],
     [IPC.APP.GET_USAGE_SUMMARY, 'GET', '/api/v1/app/usage-summary', 'GET /api/v1/app/usage-summary'],
-    [IPC.APP.LIST_SOUND_PACKS, 'GET', '/api/v1/app/sound-packs', 'GET /api/v1/app/sound-packs'],
     [IPC.APP.GET_UPDATE_STATUS, 'GET', '/api/v1/app/update-status', 'GET /api/v1/app/update-status'],
   ];
   for (const [channel, method, routePath, template] of expected) {
@@ -268,7 +267,6 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
     [IPC.APP.SAVE_ORCHESTRATION_SETTINGS, 'PATCH', '/api/v1/app/orchestration-settings', 'PATCH /api/v1/app/orchestration-settings'],
     [IPC.APP.SAVE_SESSION_SETTINGS, 'PATCH', '/api/v1/app/session-settings', 'PATCH /api/v1/app/session-settings'],
     [IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, 'PATCH', '/api/v1/app/settings', 'PATCH /api/v1/app/settings'],
-    [IPC.APP.DELETE_SOUND_PACK, 'DELETE', '/api/v1/app/sound-packs/pack', 'DELETE /api/v1/app/sound-packs/:id'],
   ];
   for (const [channel, method, routePath, template] of expected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
@@ -283,6 +281,9 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
     'experimental.goobers',
     'experimental.dispatcherDebug',
     'experimental.antigravityProvider',
+    'experimental.voiceDispatcher',
+    'experimental.voiceRemoteCalls',
+    'experimental.voiceGroupCalls',
   ]) {
     expect(REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === key)?.kind, key).toBe('boolean');
   }
@@ -483,7 +484,7 @@ it('backs all 22 #4664 connection management and canvas navigation channels with
   expect(remainingConnections).toEqual([]);
 });
 
-it('backs all 13 #4663 dispatcher parity channels with registered routes and telemetry templates and leaves zero unclassified dispatcher:* channels', () => {
+it('backs the 8 remaining #4663 dispatcher parity channels with registered routes and telemetry templates and leaves zero unclassified dispatcher:* channels', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
     [IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS, 'GET', '/api/v1/dispatcher/connectable-agents', 'GET /api/v1/dispatcher/connectable-agents'],
     [IPC.DISPATCHER.GET_AGENT_CARD, 'GET', '/api/v1/dispatcher/agent-cards/agent', 'GET /api/v1/dispatcher/agent-cards/:id'],
@@ -493,11 +494,6 @@ it('backs all 13 #4663 dispatcher parity channels with registered routes and tel
     [IPC.DISPATCHER.SET_SETUP_STATUS, 'POST', '/api/v1/dispatcher/setup/status', 'POST /api/v1/dispatcher/setup/status'],
     [IPC.DISPATCHER.COMPLETE_SETUP, 'POST', '/api/v1/dispatcher/setup/complete', 'POST /api/v1/dispatcher/setup/complete'],
     [IPC.DISPATCHER.TRY_PERSONALITY, 'POST', '/api/v1/dispatcher/setup/try-personality', 'POST /api/v1/dispatcher/setup/try-personality'],
-    [IPC.DISPATCHER.GET_LEAD, 'GET', '/api/v1/dispatcher/lead', 'GET /api/v1/dispatcher/lead'],
-    [IPC.DISPATCHER.SET_LEAD, 'POST', '/api/v1/dispatcher/lead', 'POST /api/v1/dispatcher/lead'],
-    [IPC.DISPATCHER.TAKE_BACK, 'POST', '/api/v1/dispatcher/lead/take-back', 'POST /api/v1/dispatcher/lead/take-back'],
-    [IPC.DISPATCHER.FOLLOW_AGAIN, 'POST', '/api/v1/dispatcher/lead/follow-again', 'POST /api/v1/dispatcher/lead/follow-again'],
-    [IPC.DISPATCHER.QUEUE_FOR_LEAD, 'POST', '/api/v1/dispatcher/lead/outbox', 'POST /api/v1/dispatcher/lead/outbox'],
   ];
   for (const [channel, method, routePath, template] of expected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });

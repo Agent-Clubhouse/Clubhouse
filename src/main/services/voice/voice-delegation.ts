@@ -42,7 +42,7 @@ export const DELEGATION_TOOL_CALL_RULE = 'Decide for yourself and call it as soo
 export const HANG_UP_RULE = 'When the person says bye, goodbye, that is all, or hang up, even after thanks or other closing words, delegate it at once: Clubhouse ends the call. Never ask them yourself whether to hang up.';
 
 /** What the voice model is told about ending a call; part of every backend's instructions. */
-export const END_CALL_INSTRUCTION = `${HANG_UP_RULE} It is a call control request even when there is no work request. Do not answer the goodbye yourself; say only what comes back. If what comes back asks whether to hang up, delegate their answer too; never invent their confirmation.`;
+export const END_CALL_INSTRUCTION = `${HANG_UP_RULE} It is a call control request even when there is no work request. Do not answer the goodbye yourself: when a goodbye comes back, say exactly those words and nothing more. If what comes back asks whether to hang up, delegate their answer too; never invent their confirmation.`;
 
 /**
  * Answers to the voice's own questions stay with the voice (#5375): a bare

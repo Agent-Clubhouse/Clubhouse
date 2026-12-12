@@ -74,6 +74,10 @@ export function startLinkedProjectState(options: LinkedProjectStateOptions): Lin
       const current = options.projectState.get();
       await options.linked.writeWith((records) => legacyLinkedStateRecords(current, groups, self, records));
       const listed = options.listed ?? (() => true);
+      // An explicit edit queued behind that write is already in this computer's state;
+      // projecting before its record is saved would flick it back (#3592). A failed
+      // save is reported where it was written, and the projection stands.
+      await options.linked.settled();
       options.projectState.reproject((state) => projectLinkedState(state, groups, options.linked.index(), self, now(), listed));
     }).catch((err) => warn('Linked project state could not be applied', err));
   };

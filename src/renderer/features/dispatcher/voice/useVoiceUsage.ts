@@ -1,3 +1,4 @@
+// Not wired into the app yet: kept for #5160 (the voice settings usage card).
 import { useEffect, useState } from 'react';
 import { isVoiceUsageToday, type VoiceUsageToday } from '../../../../shared/voice';
 import type { VoicePhase } from './voice-call';

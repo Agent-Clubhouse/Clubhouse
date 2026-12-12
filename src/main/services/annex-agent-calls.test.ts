@@ -21,8 +21,8 @@ vi.mock('./annex-peers', () => ({ trustOf: (peer: Record<string, unknown>) => ({
 state.base = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-agent-calls-'));
 
 import {
-  AGENT_CALL_VERSION, agentDeliveryCapabilities, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardActionsRead, canContinueActionsRead, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall as receiveAgentCallNative, receiveDirections,
-  remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, federationExtraForShare, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
+  AGENT_CALL_VERSION, agentDeliveryCapabilities, LOOP_LIMIT, RATE_LIMIT, READINESS_RETRY_MS, currentRemoteCaller, captureRemoteCallAdmission, captureControllerPublication, receiveProjectCatalog, receiveActionsCatalog, forwardActionsRead, canContinueActionsRead, canContinueProjectRead, forwardProjectRead, forwardAgentCall, forwardPreparedAgentCall, receiveAgentCall as receiveAgentCallNative, receiveDirections,
+  remoteAgentName, shareForAnswer, startAgentCalls, _clearOutboxForTesting, syncDirectionsWith, waitingFor, flushOutbox, isNetworkComputer, getDelivery, reconcileDirectCall, receiveDirectCallReceipt, DirectCallReceiptStoreError,
   type DirectCallReceiptQuery, type AgentCallTransport, type RemoteCaller, type StartAgentCallsOptions,
   forwardGroupAgentCall, forwardWakeAgentCall, wakeCallFollowUpRefusal, forwardDispatcherRead, receiveDispatcherRead,
   groupCallFollowUpRefusal,
@@ -50,6 +50,7 @@ import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../shared/chat';
 import { authorizeQueuedAnnexCall } from './annex-agent-call-host';
 import { currentSettingsOrigin } from './settings-audit';
 import { devicesChanged } from './annex-device-signal';
+import * as annexPeers from './annex-peers';
 import { notePairingRenewed } from './annex-pairing-renewal';
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { _resetPairingBindingsForTesting, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
@@ -135,6 +136,120 @@ function useMemoryDeliveryStore(): AnnexDeliveryStore {
 function nextRetry(ms = 3_600_000): void {
   vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ms);
 }
+
+describe('main-only causal selection at the forwarding clone boundary', () => {
+  it.each(['ordinary', 'wake'] as const)('selects %s ancestry using an independent clone for every invocation', async (entry) => {
+    useMemoryDeliveryStore();
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+    const input = { message: 'synthetic clone boundary', nested: { value: 'synthetic' } };
+    const selections: Record<string, unknown>[] = [];
+    const cause = vi.fn((_caller: string, args?: Record<string, unknown>) => {
+      if (!args) throw new Error('Missing current arguments');
+      selections.push(args);
+      expect(args).not.toBe(input);
+      expect(args.nested).not.toBe(input.nested);
+      expect(args).toEqual(input);
+      return undefined; // Known-empty ancestry remains a valid ordinary operation.
+    });
+    const restore = setFederationRequestRouter({ cause, before: async () => {}, allowed: () => true, offer: async () => ok('unused') });
+    try {
+      const send = () => entry === 'ordinary'
+        ? forwardAgentCall('here', `there@${OTHER}`, 'Synthetic target', 'send_message', input)
+        : forwardWakeAgentCall('here', `there@${OTHER}`, 'Synthetic target', input, { authorize: () => true, current: () => true });
+      expect((await send()).isError).toBeFalsy();
+      expect((await send()).isError).toBeFalsy();
+      expect(selections).toHaveLength(2);
+      expect(selections[0]).not.toBe(selections[1]);
+      expect(selections[0]).toEqual(selections[1]);
+      expect(posts.filter(post => post.path.endsWith('/agent-call'))).toHaveLength(2);
+      expect(input).toEqual({ message: 'synthetic clone boundary', nested: { value: 'synthetic' } });
+    } finally { restore(); }
+  });
+
+  it.each(['ordinary', 'wake'] as const)('refuses unavailable %s selection before any durable or transport effect', async (entry) => {
+    const store = useMemoryDeliveryStore();
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+    const before = vi.fn(async () => {});
+    const restore = setFederationRequestRouter({ before, allowed: () => true, offer: async () => ok('unused'),
+      cause: () => { throw new Error('Synthetic unavailable ancestry'); },
+    });
+    try {
+      const prior = structuredClone(store.get());
+      const result = entry === 'ordinary'
+        ? await forwardAgentCall('here', `there@${OTHER}`, 'Synthetic target', 'send_message', { message: 'synthetic refusal' })
+        : await forwardWakeAgentCall('here', `there@${OTHER}`, 'Synthetic target', { message: 'synthetic refusal' }, { authorize: () => true, current: () => true });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('Synthetic unavailable ancestry');
+      expect(before).not.toHaveBeenCalled();
+      expect(posts).toEqual([]);
+      expect(store.get()).toEqual(prior);
+    } finally { restore(); }
+  });
+
+  it('retains compatibility with a zero-argument main-only resolver', async () => {
+    useMemoryDeliveryStore();
+    await setConnectionLink({ agentId: 'here' }, { agentId: 'there', machineId: OTHER }, true);
+    const resolver = vi.fn(() => undefined);
+    expect((await forwardPreparedAgentCall('here', `there@${OTHER}`, 'Synthetic target', 'send_message',
+      { message: 'synthetic zero-argument caller' }, now, undefined, undefined, undefined, resolver)).isError).toBeFalsy();
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(posts.filter(post => post.path.endsWith('/agent-call'))).toHaveLength(1);
+  });
+
+  it('carries the exact selected clone to before and refuses a stale selection before news or transport', async () => {
+    const store = useMemoryDeliveryStore();
+    let generation = 0, changeDuringDescribe = false;
+    stop();
+    stop = startFixture(store, { describeLocalAgent: async () => {
+      if (changeDuringDescribe) generation++;
+      return { name: 'Synthetic sender' };
+    } });
+    const restoreLookup = setFederationLookup((from, to) => ({ from, to, disabledTools: [], updatedAt: '' }));
+    const proofs = new WeakMap<object, number>();
+    const selections: Record<string, unknown>[] = [];
+    const newsWrites = vi.fn();
+    const before = vi.fn(async (_caller: string, _machine: string, _target: string,
+      _cause: import('../../shared/annex-delivery').AnnexCallContext | undefined, args: Record<string, unknown>) => {
+      if (!proofs.has(args) || proofs.get(args) !== generation) throw new Error('Synthetic stale causal selection');
+      newsWrites();
+    });
+    const restoreRouter = setFederationRequestRouter({ before, allowed: () => true, offer: async () => ok('unused'),
+      cause: (_caller, args) => {
+        if (!args) throw new Error('Missing current arguments');
+        proofs.set(args, generation); selections.push(args); return undefined;
+      },
+    });
+    const input = { message: 'identical synthetic news' };
+    const send = () => forwardAgentCall('here', `there@${OTHER}`, 'Synthetic controller', 'send_message', input);
+    try {
+      expect((await send()).isError).toBeFalsy();
+      expect(newsWrites).toHaveBeenCalledTimes(1);
+      const writes = posts.length, ledger = structuredClone(store.get());
+      changeDuringDescribe = true;
+      const refused = await send();
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toContain('Synthetic stale causal selection');
+      expect(newsWrites).toHaveBeenCalledTimes(1);
+      expect(posts).toHaveLength(writes);
+      expect(store.get()).toEqual(ledger);
+      expect(selections).toHaveLength(2);
+      expect(selections[0]).not.toBe(input);
+      expect(selections[1]).not.toBe(input);
+      expect(selections[0]).not.toBe(selections[1]);
+      expect(selections[0]).toEqual(selections[1]);
+      expect(before.mock.calls[0][4]).toBe(selections[0]);
+      expect(before.mock.calls[1][4]).toBe(selections[1]);
+      // Equal content is insufficient: the first call's proof cannot authorize
+      // another independently cloned operation that never selected a cause.
+      await expect(before('here', OTHER, 'there', undefined, structuredClone(input)))
+        .rejects.toThrow('Synthetic stale causal selection');
+      changeDuringDescribe = false;
+      expect((await send()).isError).toBeFalsy();
+      expect(newsWrites).toHaveBeenCalledTimes(2);
+      expect(posts).toHaveLength(writes + 1);
+    } finally { restoreRouter(); restoreLookup(); }
+  });
+});
 
 describe('ordinary remote wake continuations', () => {
   const target = `there@${OTHER}`;
@@ -2488,31 +2603,27 @@ describe('controller publication pairing boundaries (#3345)', () => {
   });
 });
 
-describe('more federation state on the same exchange (#3351)', () => {
-  it('sends extra beside the controller, and learns it only under the authenticated pairing, from a computer member', async () => {
+describe('an older build’s lead record on the exchange (#5646)', () => {
+  it('sends no extra, and an older peer’s extra.lead is ignored either way while the controller is still learned', async () => {
     stop();
-    const mine = { lead: { v: 1, lead: null, rev: 0 } };
     const theirs = { lead: { v: 1, lead: 'abc', rev: 2 } };
-    const learnExtra = vi.fn(async () => {});
+    const learn = vi.fn(async () => {});
     const epoch = () => ({ sender: state.peerPairing, receiver: state.pairing });
     respond = (urlPath) => urlPath.endsWith('/connections')
-      ? { status: 200, body: { directions: [], controller: null, extra: theirs, epoch: epoch() } }
+      ? { status: 200, body: { directions: [], controller: { agentId: 'c' }, extra: theirs, epoch: epoch() } }
       : { status: 503, body: {} };
     stop = startAgentCalls({ transport, runTool: async () => ok('unused'), describeLocalAgent: async () => undefined,
-      federation: { local: () => null, learn: async () => {}, extra: { local: () => mine, learn: learnExtra } } });
+      federation: { local: () => null, learn } });
     await syncDirectionsWith(OTHER);
-    expect(posts.find((p) => p.path.endsWith('/connections'))?.body.extra).toEqual(mine);
-    expect(learnExtra).toHaveBeenCalledWith(OTHER, theirs, expect.objectContaining({ epoch: { sender: state.pairing, receiver: state.peerPairing } }));
-    expect(federationExtraForShare()).toEqual(mine);
-    learnExtra.mockClear();
-    await receiveDirections(OTHER, { v: 1, directions: [], extra: theirs, epoch: epoch() });
-    expect(learnExtra).toHaveBeenCalledWith(OTHER, theirs, expect.any(Object));
-    learnExtra.mockClear();
-    // No pairing named, a stale pairing, or not a computer member: not learned.
-    await receiveDirections(OTHER, { v: 1, directions: [], extra: theirs });
-    await receiveDirections(OTHER, { v: 1, directions: [], extra: theirs, epoch: { sender: 'old', receiver: state.pairing } });
-    await receiveDirections(THIRD, { v: 1, directions: [], extra: theirs, epoch: epoch() });
-    expect(learnExtra).not.toHaveBeenCalled();
+    const sent = posts.find((p) => p.path.endsWith('/connections'))?.body;
+    expect(sent).toBeDefined();
+    expect(sent).not.toHaveProperty('extra');
+    // Learned only from `controller`, however many exchanges ran; `extra` never reaches it.
+    expect(learn).toHaveBeenCalled();
+    for (const args of learn.mock.calls as unknown[][]) expect(args.slice(0, 2)).toEqual([OTHER, { agentId: 'c' }]);
+    learn.mockClear();
+    expect(await receiveDirections(OTHER, { v: 1, directions: [], extra: theirs, epoch: epoch() })).toMatchObject({ applied: 0 });
+    expect(learn).not.toHaveBeenCalled();
   });
 });
 
@@ -2705,6 +2816,36 @@ describe('explicit unledgered remote project catalogs', () => {
   });
 });
 
+
+describe('project-read sender pairing lifetime', () => {
+  it.each(['incarnation', 'renewal'] as const)('ends a project-read continuation after pairing %s changes', async change => {
+    const peers = annexPeers.listPeers();
+    let peer = freshSavedPairing({ ...peers[0] });
+    vi.spyOn(annexPeers, 'listPeers').mockImplementation(() => [peer, ...peers.slice(1)]);
+    const followUp = { operationId: 'project-read', requestId: 'project-request' };
+    const pending = ok(JSON.stringify({ machine: { fingerprint: OTHER }, access: {
+      approvals: [{ ...followUp, expiresAt: new Date(Date.now() + 60000).toISOString() }],
+    } }));
+    const get = vi.fn<NonNullable<AgentCallTransport['readProjectCatalog']>>()
+      .mockResolvedValueOnce({ status: 200, body: { result: pending } })
+      .mockResolvedValue({ status: 200, body: { result: ok('fresh catalog') } });
+    transport.readProjectCatalog = get;
+    stop(); stop = startFixture();
+    try {
+      expect(await forwardProjectRead('here', OTHER, () => true)).toEqual(pending);
+      expect(canContinueProjectRead('here', OTHER, followUp)).toBe(true);
+      const original = peer;
+      if (change === 'incarnation') peer = freshSavedPairing({ ...peer });
+      if (change === 'renewal') notePairingRenewed(OTHER.toUpperCase());
+      expect(peer).toEqual(original);
+      expect(annexPeers.trustOf(peer)).toEqual(annexPeers.trustOf(original));
+      expect(canContinueProjectRead('here', OTHER, followUp)).toBe(false);
+      expect((await forwardProjectRead('here', OTHER, () => true, followUp)).isError).toBe(true);
+      expect(get).toHaveBeenCalledOnce();
+      expect(posts).toEqual([]);
+    } finally { delete transport.readProjectCatalog; }
+  });
+});
 
 describe('explicit nonretained Actions sender follow-ups', () => {
   const get = vi.fn<NonNullable<AgentCallTransport['readActionsCatalog']>>();

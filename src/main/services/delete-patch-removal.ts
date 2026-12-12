@@ -39,6 +39,7 @@ export interface PatchRemovalEffects {
   removeFolder(original: Readonly<OriginalPatchRemovalTarget>, immediatelyBeforeEffect: () => void): Promise<void>;
 }
 export class PatchRemovalError extends Error {
+  readonly telemetryName = 'PatchRemovalError';
   constructor(readonly outcome: PatchRemovalOutcome) { super(`patch_removal_${outcome.state}: ${outcome.reason ?? 'not_observed'}`); }
 }
 const reason = (error: unknown) => error instanceof Error ? error.message : 'removal_failed';

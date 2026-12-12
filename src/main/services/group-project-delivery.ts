@@ -292,10 +292,16 @@ function stateOf(groupProjectId: string, agentId: string, name: string): MemberS
   return state;
 }
 
-function runtimeGenerationFor(state: MemberState, runtime: object): number {
+/** The session generation a runtime reports itself, when it reports a valid one. */
+function explicitRuntimeGeneration(runtime: object): number | undefined {
   const candidate = runtime as { getRuntimeGeneration?: () => number; runtimeGeneration?: number };
   const explicit = candidate.getRuntimeGeneration?.() ?? candidate.runtimeGeneration;
-  if (typeof explicit === 'number' && Number.isSafeInteger(explicit) && explicit >= 1) {
+  return typeof explicit === 'number' && Number.isSafeInteger(explicit) && explicit >= 1 ? explicit : undefined;
+}
+
+function runtimeGenerationFor(state: MemberState, runtime: object): number {
+  const explicit = explicitRuntimeGeneration(runtime);
+  if (explicit !== undefined) {
     state.runtimeRef = runtime;
     state.runtimeGeneration = explicit;
     return explicit;
@@ -883,12 +889,20 @@ async function deliver(state: MemberState, batch: Batch, options?: { retryOfAtte
   const reservedIds = new Set(reserved.postIds);
   const notice: Batch = { messages: candidate.messages.filter((m) => reservedIds.has(m.id)) };
   const liveRuntime = getAgentRuntime(state.agentId);
-  if (!liveRuntime?.isRunning()) {
+  // Revalidate after the reservation write: a live runtime reporting another generation than the
+  // reserved one (a clear on the same runtime, or a replacement) gets nothing under this reservation.
+  // Its settlements would name that generation and be rejected as stale, leaving the attempt reserved
+  // for good. Released unsent, the notice waits as when stopped. Only a reported generation counts,
+  // whatever the object: a lookup may return a new generation-less object for the same live runtime
+  // (a terminal agent's), which sends as before, and the fallback counter is left as it was.
+  const running = !!liveRuntime?.isRunning();
+  const reported = running && liveRuntime ? explicitRuntimeGeneration(liveRuntime) : undefined;
+  if (!liveRuntime || !running || (reported !== undefined && reported !== runtimeGen)) {
     await settleDeliveryAttempt({
       attemptId: reserved.attemptId,
       expectedRuntimeGeneration: runtimeGen,
       outcome: 'replaced_unsent',
-      reason: 'runtime_stopped_before_send',
+      reason: running ? 'runtime_generation_changed_before_send' : 'runtime_stopped_before_send',
     }).catch(logReceiptFailure);
     state.asleep = merge(state.asleep, notice);
     count('held_asleep');

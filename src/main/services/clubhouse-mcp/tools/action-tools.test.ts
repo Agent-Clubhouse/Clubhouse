@@ -17,6 +17,11 @@ const h = vi.hoisted(() => ({
   activityModes: new Map<string, 'allow' | 'ask' | 'off'>(),
   deviceModes: new Map<string, 'allow' | 'ask' | 'off'>(),
   createModes: new Map<string, 'allow' | 'ask' | 'off'>(),
+  /** gp1's current members, and group_project.read per agent: as a member, or a by-id grant only (#3672). */
+  groupMembers: new Set<string>(),
+  groupReadModes: new Map<string, 'allow' | 'ask' | 'off'>(),
+  groupReadById: new Set<string>(),
+  rights: null as unknown,
   engine: null as unknown,
   history: new Map<string, unknown>(),
   /** Steps the engine ran, in order. */
@@ -78,7 +83,7 @@ vi.mock('../../actions', async () => {
         dispatcherAgentId: () => (h.dispatchers.has('dispatcher') ? 'dispatcher' : undefined),
       },
       steps: { run: async (step, ctx) => { h.stepCalls.push({ step, ctx }); return { kind: step.kind, outcome: 'done', detail: 'ok' }; } },
-      rights: createGrantRights({
+      rights: h.rights = createGrantRights({
         agentName,
         parentOf: (id) => h.known.get(id)?.parentAgentId,
         isConnected: (from, to) => h.wires.has(`${from}>${to}`),
@@ -100,11 +105,13 @@ vi.mock('../../actions', async () => {
             ...(mode ? [{ action: 'agent.watch' as const, target: { kind: 'app' as const }, mode }] : []),
             ...(deviceMode ? [{ action: 'device.read' as const, target: { kind: 'app' as const }, mode: deviceMode }] : []),
             ...(createMode ? [{ action: 'agent.create' as const, target: { kind: 'project' as const, project: 'own' as const }, mode: createMode }] : []),
+            ...(h.groupReadModes.has(id) ? [{ action: 'group_project.read' as const, target: { kind: 'group_project' as const, role: 'member' as const }, mode: h.groupReadModes.get(id)! }] : []),
+            ...(h.groupReadById.has(id) ? [{ action: 'group_project.read' as const, target: { kind: 'group_project' as const, id: 'gp1' }, mode: 'allow' as const }] : []),
           ] });
         },
         agentProjectPath: (id) => projects.find((p) => p.id === agentProjectId(id))?.path,
         projectPath: (id) => projects.find((p) => p.id === id)?.path,
-        groupProject: (id) => id === 'gp1' ? { members: new Set(['agent-a']), projectIds: new Set(['proj-1']), actions: true, deliver: true, wake: false } : undefined,
+        groupProject: (id) => id === 'gp1' ? { members: h.groupMembers, projectIds: new Set(['proj-1']), actions: true, deliver: true, wake: false } : undefined,
       }),
     });
   };
@@ -132,6 +139,17 @@ vi.mock('../../actions', async () => {
     actionHistory: vi.fn((id: string, reader?: ActionOwner) => (e().get(id)?.owner.kind === 'app' ? [] : e().history(id, reader).sort((x, y) => y.startedAt - x.startedAt))),
     canWatchAgentActivity: (reader: ActionOwner) => e().canWatchAgentActivity(reader),
     canReadDevices: (reader: ActionOwner) => e().canReadDevices(reader),
+    // As index.ts: the running engine's own rights, never a fallback to yes.
+    readsActionBoard: (reader: ActionOwner, action: Pick<Action, 'trigger'>) => {
+      const { trigger } = action;
+      if (trigger.kind !== 'event' || trigger.source.kind !== 'group_project') return true;
+      if (reader.kind !== 'agent' && reader.kind !== 'dispatcher') return true;
+      e();
+      const rights = h.rights as import('../../actions/engine').ActionRights;
+      return !!trigger.source.groupProjectId && rights.checkSource(reader, {
+        kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId: trigger.source.groupProjectId },
+      }) === null;
+    },
     actionNames: () => ({ agent: agentName, project: projectName }),
     projectIdOfAgent: agentProjectId,
     findProjectId: (ref: string, usable: (id: string) => boolean = () => true) =>
@@ -141,7 +159,7 @@ vi.mock('../../actions', async () => {
 
 import * as actions from '../../actions';
 import * as remoteActionReads from '../../annex-agent-calls';
-import { readActionCatalogForReader } from './action-reader';
+import { presentAction, readActionCatalogForReader } from './action-reader';
 import { ACTION_TOOL_PERMISSIONS, actionScope, registerActionTools } from './action-tools';
 import { callTool, getScopedToolList, isGlobalTool, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
@@ -183,6 +201,9 @@ describe('action tools', () => {
     h.activityModes.clear();
     h.deviceModes.clear();
     h.createModes.clear();
+    h.groupMembers.clear(); h.groupMembers.add('agent-a');
+    h.groupReadModes.clear();
+    h.groupReadById.clear();
     h.dispatchers.clear();
     h.trackedDispatchers.clear();
     h.known.clear();
@@ -255,6 +276,125 @@ describe('action tools', () => {
     expect(readActionCatalogForReader(reader).actions.map(row => row.id)).toEqual(expect.arrayContaining([device.id, activity.id]));
     expect(readActionCatalogForReader(reader).actions.find(row => row.id === ids['own-a'])).not.toHaveProperty('lastRun');
   });
+  describe('a board watcher for a reader who can\'t read its board (#3672)', () => {
+    const BOARD = { kind: 'event', event: 'group_project.message_posted', source: { kind: 'group_project', groupProjectId: 'gp1' } } as const;
+    const ACTIVITY = ['running', 'runsUsed', 'offReason', 'problem', 'lastRun', 'nextRunAt'];
+    /** agent-a's watcher on gp1, run to its limit: on record it has run, turned itself off, and when. */
+    async function spentWatcher(maxRuns = 1) {
+      const created = await call('agent-a', 'create_action', { name: 'PRIVATE-watcher', trigger: BOARD, steps: [NOTIFY], maxRuns });
+      expect(created.isError).toBe(false);
+      const id = created.body.action.id as string;
+      for (let i = 0; i < maxRuns; i++) { await call('agent-a', 'run_action', { id }); await flush(); }
+      expect(engine().get(id)).toMatchObject({ enabled: false, runsUsed: maxRuns, offReason: `Reached its ${maxRuns}-run limit` });
+      return id;
+    }
+    const row = (body: Record<string, any>, id: string) => body.actions.find((a: { id: string }) => a.id === id); // eslint-disable-line @typescript-eslint/no-explicit-any -- tool JSON
+    const expectWithheld = (projected: Record<string, unknown>) => {
+      for (const field of [...ACTIVITY, 'enabled', 'updatedAt']) expect(projected).not.toHaveProperty(field);
+      expect(projected).toMatchObject({ activity: 'withheld', maxRuns: expect.any(Number), trigger: BOARD });
+      expect(projected.description).not.toMatch(/remaining|Reached|run limit/);
+      expect(JSON.stringify(projected)).not.toMatch(/Reached its|Run now|runsUsed/);
+    };
+
+    it('withholds its activity, not its setup, from an agent that isn\'t a member, in every view and the counts', async () => {
+      const id = await spentWatcher();
+      // agent-b holds the default group_project.read, but isn't a member of gp1.
+      const listed = await call('agent-b', 'list_actions');
+      expectWithheld(row(listed.body, id));
+      expect(row(listed.body, id)).toMatchObject({ id, name: 'PRIVATE-watcher', owner: { kind: 'agent', agentId: 'agent-a' }, steps: [NOTIFY] });
+      expect(row(listed.body, id).description).toMatch(/Up to 1 run$/);
+      const catalog = readActionCatalogForReader({ kind: 'agent', agentId: 'agent-b' });
+      expectWithheld(catalog.actions.find(a => a.id === id) as never);
+      // The counts are of rows it can see, as before: nothing in them moves with what the watcher did.
+      expect(catalog.count).toBe(catalog.actions.length);
+      expect(catalog).toMatchObject({ hiddenCount: readActionCatalogForReader({ kind: 'agent', agentId: 'agent-a' }).hiddenCount });
+      const history = await call('agent-b', 'action_history', { id });
+      expectWithheld(history.body.action);
+      expect(history.body.runs).toEqual([]);
+      // Its owner, a member holding group_project.read, still sees all of it.
+      const own = await call('agent-a', 'list_actions');
+      expect(row(own.body, id)).toMatchObject({ enabled: false, runsUsed: 1, offReason: 'Reached its 1-run limit', lastRun: expect.any(Object), description: expect.stringContaining('0 of 1 runs remaining') });
+      expect(row(own.body, id)).not.toHaveProperty('activity');
+    });
+
+    it('does not take a by-id grant for membership', async () => {
+      const id = await spentWatcher();
+      h.groupReadById.add('agent-b');
+      expectWithheld(row((await call('agent-b', 'list_actions')).body, id));
+      expectWithheld(readActionCatalogForReader({ kind: 'agent', agentId: 'agent-b' }).actions.find(a => a.id === id) as never);
+    });
+
+    it('takes Ask first as no, and goes with membership as it changes', async () => {
+      const id = await spentWatcher();
+      h.groupReadModes.set('agent-a', 'ask');
+      expectWithheld(row((await call('agent-a', 'list_actions')).body, id));
+      h.groupReadModes.set('agent-a', 'allow');
+      expect(row((await call('agent-a', 'list_actions')).body, id)).toMatchObject({ runsUsed: 1 });
+      // Revoked: no longer a member, so even its owner gets the setup only.
+      h.groupMembers.delete('agent-a');
+      expectWithheld(row((await call('agent-a', 'list_actions')).body, id));
+      expectWithheld((await call('agent-a', 'action_history', { id })).body.action);
+    });
+
+    it('judges the Dispatcher by its own binding, not as a person', async () => {
+      const id = await spentWatcher();
+      expectWithheld(row((await call('dispatcher', 'list_actions')).body, id));
+      h.groupMembers.add('dispatcher');
+      expect(row((await call('dispatcher', 'list_actions')).body, id)).toMatchObject({ enabled: false, runsUsed: 1, offReason: 'Reached its 1-run limit' });
+      h.groupReadModes.set('dispatcher', 'ask');
+      expectWithheld(row((await call('dispatcher', 'list_actions')).body, id));
+    });
+
+    it('withholds the switch and its time even when no run limit or turn-off is on it', async () => {
+      const created = await call('agent-a', 'create_action', { trigger: BOARD, steps: [NOTIFY] });
+      const id = created.body.action.id as string;
+      await call('agent-a', 'update_action', { id, enabled: false });
+      const projected = row((await call('agent-b', 'list_actions')).body, id);
+      expect(projected).toMatchObject({ activity: 'withheld', trigger: BOARD });
+      for (const field of [...ACTIVITY, 'enabled', 'updatedAt']) expect(projected).not.toHaveProperty(field);
+      expect(projected).not.toHaveProperty('maxRuns');
+    });
+
+    it('gives the same fields for a watcher whatever it did: on, off by its owner, or turned off by Clubhouse', async () => {
+      const plain = (await call('agent-a', 'create_action', { trigger: BOARD, steps: [NOTIFY] })).body.action.id as string;
+      const switched = (await call('agent-a', 'create_action', { trigger: BOARD, steps: [NOTIFY] })).body.action.id as string;
+      await call('agent-a', 'update_action', { id: switched, enabled: false });
+      const spent = await spentWatcher();
+      await call('agent-a', 'update_action', { id: spent, maxRuns: null });
+      const listed = (await call('agent-b', 'list_actions')).body;
+      const keys = (id: string) => Object.keys(row(listed, id)).sort();
+      expect(keys(switched)).toEqual(keys(plain));
+      expect(keys(spent)).toEqual(keys(plain));
+      expect(row(listed, spent).description).toBe(row(listed, plain).description);
+    });
+
+    it('withholds a turn-off left behind once its limit was cleared', async () => {
+      const id = await spentWatcher();
+      await call('agent-a', 'update_action', { id, maxRuns: null });
+      expect(engine().get(id)).toMatchObject({ enabled: false, offReason: 'Reached its 1-run limit' });
+      const projected = row((await call('agent-b', 'list_actions')).body, id);
+      expect(projected).not.toHaveProperty('enabled');
+      expect(projected).not.toHaveProperty('updatedAt');
+      expect(JSON.stringify(projected)).not.toMatch(/Reached its/);
+    });
+
+    it('carries no activity field it was given, and invents none', () => {
+      const action = engine().create({ name: 'Watcher', trigger: BOARD, steps: [NOTIFY], maxRuns: 4, endsAt: Date.now() + 86_400_000 }, { kind: 'agent', agentId: 'agent-a' });
+      const lastRun = { id: 'PRIVATE-run', actionId: action.id, trigger: { kind: 'event', at: 1, detail: 'PRIVATE-post' }, chain: ['PRIVATE-cause'], startedAt: 1, outcome: 'failed', reason: 'PRIVATE-reason', steps: [] };
+      const view = { ...action, running: true, nextRunAt: 99, runsUsed: 3, offReason: 'PRIVATE-off', problem: 'PRIVATE-problem', lastRun } as never;
+      const projected = presentAction(view, { kind: 'agent', agentId: 'agent-b' });
+      expect(Object.keys(projected).sort()).toEqual(['activity', 'createdAt', 'description', 'endsAt', 'id', 'maxRuns', 'name', 'overlap', 'owner', 'steps', 'trigger'].sort());
+      expect(JSON.stringify(projected)).not.toMatch(/PRIVATE|remaining/);
+      expect(projected.description).toMatch(/^.+\. Ends .+\. Up to 4 runs$/);
+      // The same view, to a member: whole.
+      expect(presentAction(view, { kind: 'agent', agentId: 'agent-a' })).toMatchObject({ running: true, runsUsed: 3, offReason: 'PRIVATE-off', problem: 'PRIVATE-problem', description: expect.stringContaining('1 of 4 runs remaining') });
+      // Actions not yet started: no answer at all, rather than a guess either way.
+      h.unavailable = true;
+      expect(() => presentAction(view, { kind: 'agent', agentId: 'agent-b' })).toThrow('still starting');
+      h.unavailable = false;
+    });
+  });
+
   it('refuses an absent or human reader context instead of defaulting to Settings visibility', () => {
     expect(() => readActionCatalogForReader(undefined as never)).toThrow('explicit agent reader');
     expect(() => readActionCatalogForReader({ kind: 'user' })).toThrow('explicit agent reader');
@@ -907,7 +1047,7 @@ describe('action tools', () => {
   describe('update_action', () => {
     it('keeps the owner and every field left out', async () => {
       const r = await call('dispatcher', 'update_action', { id: ids['own-a'], steps: [{ kind: 'notify', text: 'changed' }] });
-      expect(actions.updateAction).toHaveBeenCalledWith(ids['own-a'], expect.objectContaining({ name: 'Action own-a', overlap: 'skip', enabled: true }));
+      expect(actions.updateAction).toHaveBeenCalledWith(ids['own-a'], expect.objectContaining({ name: 'Action own-a', overlap: 'skip', enabled: true }), { kind: 'dispatcher' });
       expect(r.body.action.owner).toEqual({ kind: 'agent', agentId: 'agent-a' });
       expect(r.body.action.steps).toEqual([{ kind: 'notify', text: 'changed' }]);
     });
@@ -924,7 +1064,7 @@ describe('action tools', () => {
 
     it('turns an action on or off like the Settings switch', async () => {
       const r = await call('agent-a', 'update_action', { id: ids['own-a'], enabled: false });
-      expect(actions.setActionEnabled).toHaveBeenCalledWith(ids['own-a'], false);
+      expect(actions.setActionEnabled).toHaveBeenCalledWith(ids['own-a'], false, { kind: 'agent', agentId: 'agent-a' });
       expect(actions.updateAction).not.toHaveBeenCalled();
       expect(r.body.action.enabled).toBe(false);
     });

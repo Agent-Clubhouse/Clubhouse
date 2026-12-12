@@ -111,6 +111,7 @@ function branchLine(b: BranchChanges | null | undefined): string {
 export function AgentBranches({ project, refreshKey }: { project: Project; refreshKey: unknown }) {
   const agents = useBranchAgents(project.id);
   const detailed = useAgentStatuses();
+  const loadingAgents = useAgentStore((s) => !!s.loadingAgentLists[project.id]);
   const branches = useAgentBranches(agents, refreshKey);
   const names = useMemo(() => Object.fromEntries(agents.map((a) => [a.id, a.name])), [agents]);
   const shared = useMemo(() => overlaps(branches, names), [branches, names]);
@@ -122,7 +123,7 @@ export function AgentBranches({ project, refreshKey }: { project: Project; refre
   };
 
   if (agents.length === 0) {
-    return <p className="px-4 py-3 text-xs text-ctp-overlay1">No agent here works in its own worktree, so there are no agent branches to compare.</p>;
+    return <p className="px-4 py-3 text-xs text-ctp-overlay1">{loadingAgents ? 'Loading agents…' : 'No agent here works in its own worktree, so there are no agent branches to compare.'}</p>;
   }
   return (
     <div className="flex flex-col py-1.5" data-testid="project-agent-branches">

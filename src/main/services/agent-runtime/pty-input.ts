@@ -7,6 +7,28 @@
 import * as ptyManager from '../pty-manager';
 import type { PasteSubmitTiming } from '../../orchestrators';
 import { AgentStoppingError } from './agent-stopping';
+import { hookTurnState, onAppEvent, reportsPromptHooks } from '../app-event-bus';
+import { appLog } from '../log-service';
+import { SubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
+
+export { SubmitUnconfirmedError, isSubmitUnconfirmedError, withoutSubmitConfirmation } from './submit-unconfirmed';
+
+/** Resolves true once this agent reports a submitted prompt, or false after `ms`. */
+function watchPromptSubmitted(agentId: string): { wait(ms: number): Promise<boolean>; stop(): void } {
+  let seen = false;
+  let wake: (() => void) | undefined;
+  const stop = onAppEvent((event) => {
+    if (event.type !== 'turn.started' || event.agentId !== agentId || !event.prompt) return;
+    seen = true; wake?.();
+  });
+  return {
+    stop,
+    wait: (ms) => seen ? Promise.resolve(true) : new Promise((resolve) => {
+      const timer = setTimeout(() => { wake = undefined; resolve(seen); }, ms);
+      wake = () => { clearTimeout(timer); wake = undefined; resolve(true); };
+    }),
+  };
+}
 
 /** Sleep helper for async delays. */
 export function sleep(ms: number): Promise<void> {
@@ -130,6 +152,21 @@ export async function submitAfterPaste(
   timing: PasteSubmitTiming,
   beforeInput?: () => void,
 ): Promise<void> {
+  // Only a turn known to have ended confirms: mid-turn input queues and reports later, and a turn
+  // silent for a long tool, a permission or a question reads as unknown, where a second Enter could answer it.
+  const confirm = timing.confirmSubmit && reportsPromptHooks(agentId) && hookTurnState(agentId) === 'idle' ? timing.confirmSubmit : undefined;
+  const watch = confirm && watchPromptSubmitted(agentId);
+  try {
+    await submitAfterPasteSteps(agentId, timing, beforeInput, watch && confirm ? { watch, ...confirm } : undefined);
+  } finally { watch?.stop(); }
+}
+
+async function submitAfterPasteSteps(
+  agentId: string,
+  timing: PasteSubmitTiming,
+  beforeInput: (() => void) | undefined,
+  confirm: { watch: ReturnType<typeof watchPromptSubmitted>; firstWaitMs: number; finalWaitMs: number } | undefined,
+): Promise<void> {
   const bufferBefore = ptyManager.getBuffer(agentId)?.length ?? 0;
 
   if (timing.quiescenceMs) {
@@ -143,6 +180,24 @@ export async function submitAfterPaste(
   }
   beforeInput?.();
   ptyManager.write(agentId, '\r');
+
+  if (confirm) {
+    const startedAt = Date.now();
+    let attempts = 1;
+    let confirmed = await confirm.watch.wait(confirm.firstWaitMs);
+    if (!confirmed) {
+      // The first Enter may only have accepted the paste preview.
+      beforeInput?.();
+      ptyManager.write(agentId, '\r');
+      attempts = 2;
+      confirmed = await confirm.watch.wait(confirm.finalWaitMs);
+    }
+    appLog('core:pty', confirmed ? 'info' : 'warn', 'Terminal input submission', {
+      meta: { agentId, outcome: confirmed ? 'confirmed' : 'unconfirmed', attempts, elapsedMs: Date.now() - startedAt },
+    });
+    if (!confirmed) throw new SubmitUnconfirmedError(agentId);
+    return;
+  }
 
   if (timing.quiescenceMs) {
     await waitForBufferQuiescence(agentId, {
@@ -185,6 +240,7 @@ export async function injectPtyText(
   beforeInput?: () => void,
 ): Promise<void> {
   if (ptyManager.isStopping(agentId)) throw new AgentStoppingError(agentId);
+  timing = withoutSubmitConfirmation(timing, text);
   if (text.includes('\n')) {
     if (beforeInput) {
       await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs, DEFAULT_POST_END_MARKER_DELAY_MS, beforeInput);

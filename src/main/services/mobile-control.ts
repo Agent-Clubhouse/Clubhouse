@@ -8,8 +8,9 @@ import { isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
 import { AgentResumeError, AgentTransitionError } from './agent-transition';
 import { withSettingsSurface, type SettingsAuditSurface } from './settings-audit';
 import { INPUT_WINDOW_NOTE, type ContextLimits } from '../../shared/context-window';
+import { controlsFold, foldControls, foldPending, pendingFold, pendingOf, type ControlsFold } from '../../shared/chat/session-folds';
 import { createHash, randomUUID } from 'crypto';
-import type { AgentRuntime, ChatCapabilities, ChatEvent, ContentBlock, PermissionLevel } from '../../shared/chat';
+import type { AgentRuntime, ChatCapabilities, ChatEvent, ContentBlock } from '../../shared/chat';
 import { CHAT_ATTACHMENTS_MAX, PERMISSION_LEVELS, switchNote } from '../../shared/chat';
 import { MOBILE_COMMAND_TYPES, MOBILE_GRANT_ANSWERS, type MobileChatControls, type MobileCommand, type MobileResponse } from '../../shared/mobile-control';
 import { AGENT_IDLE_SLEEP_MINUTES } from '../../shared/idle-sleep';
@@ -299,22 +300,11 @@ export class MobileCommandService {
 }
 
 export function pendingInteractions(events: ChatEvent[]) {
-  const permissions = new Map<string, Extract<ChatEvent, { type: 'permission_request' }>>();
-  const questions = new Map<string, Extract<ChatEvent, { type: 'question' }>>();
-  for (const event of events) {
-    if (event.type === 'permission_request') permissions.set(event.data.requestId, event);
-    if (event.type === 'permission_resolved') permissions.delete(event.data.requestId);
-    if (event.type === 'question') questions.set(event.data.requestId, event);
-    if (event.type === 'question_resolved') questions.delete(event.data.requestId);
-    if (event.type === 'session_ended') { permissions.clear(); questions.clear(); }
-  }
-  return { pendingPermissions: [...permissions.values()], pendingQuestions: [...questions.values()] };
+  const fold = pendingFold();
+  for (const event of events) foldPending(fold, event);
+  return pendingOf(fold);
 }
 
-/**
- * The composer's level, model and effort state for a session (#2462), folded
- * from its events the way the desktop chat store folds them.
- */
 /** What the session has reported of its context: its limits where the CLI gives them, else its usage's window. */
 function mobileContext(limits: ContextLimits | null, usage: { size: number; window?: 'input' | 'total' } | null): MobileChatControls['context'] {
   if (!limits && !usage) return null;
@@ -326,34 +316,19 @@ function mobileContext(limits: ContextLimits | null, usage: { size: number; wind
   };
 }
 
+/**
+ * The composer's level, model and effort state for a session (#2462), folded
+ * from its events the way the desktop chat store folds them.
+ */
 export function chatControls(events: ChatEvent[], caps: ChatCapabilities | undefined): MobileChatControls {
-  let model: string | null = null; let startModel: string | null = null; let modelUnknown = false;
-  let effort: string | null = null; let effortIsDefault = false; let effortReported = false;
-  let level: PermissionLevel | null = null;
-  let models: MobileChatControls['models'] = []; let efforts: string[] = []; let levelNames: MobileChatControls['levelNames'] = {};
-  let limits: ContextLimits | null = null; let usageContext: { size: number; window?: 'input' | 'total' } | null = null;
-  for (const event of events) {
-    if (event.type === 'session_started') {
-      startModel = event.data.model ?? null;
-      model = event.data.model ?? model; modelUnknown = false; level = event.data.level ?? level;
-      models = []; efforts = []; levelNames = {}; limits = null; usageContext = null;
-    } else if (event.type === 'session_info') {
-      const d = event.data;
-      startModel = startModel ?? d.model ?? null;
-      if (d.model !== undefined) { model = d.model; modelUnknown = d.model === null; }
-      models = d.models ?? models; efforts = d.efforts ?? efforts; levelNames = d.levelNames ?? levelNames;
-      // The CLI's handshake level (#4357); older transcripts sent it on a second session_started.
-      level = d.level ?? level;
-      // A reported effort is a chosen one; null leaves whether it's the default as it was (as the chat store does).
-      if (d.effort !== undefined) { effort = d.effort; if (d.effort !== null) effortIsDefault = false; effortReported = true; }
-      limits = d.contextLimits ?? limits;
-    } else if (event.type === 'usage' && event.data.context) {
-      usageContext = event.data.context;
-    } else if (event.type === 'model_changed') {
-      model = event.data.modelId; startModel = startModel ?? event.data.modelId; modelUnknown = false;
-      effort = event.data.effort ?? null; effortIsDefault = event.data.effortIsDefault === true; effortReported = true;
-    } else if (event.type === 'mode_changed') level = event.data.level;
-  }
+  const fold = controlsFold();
+  for (const event of events) foldControls(fold, event);
+  return chatControlsOf(fold, caps);
+}
+
+/** `chatControls` from an already folded session (a ranged transcript read keeps one, #4449). */
+export function chatControlsOf(fold: ControlsFold, caps: ChatCapabilities | undefined): MobileChatControls {
+  const { model, startModel, modelUnknown, effort, effortIsDefault, effortReported, level, models, efforts, levelNames, limits, usageContext } = fold;
   const modelSwitch = caps?.modelSwitch ?? 'none';
   const effortSwitch = caps?.effortSwitch ?? 'none';
   return {

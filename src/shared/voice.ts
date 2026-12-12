@@ -10,10 +10,18 @@
  * told about the backend comes from its descriptor (VoiceBackendInfo).
  */
 
-/** The preview-only experimental flag. Off unless turned on. */
+/**
+ * Voice in Settings > Dispatcher (graduated for v1.0): kept in
+ * experimental-settings.json. A missing key means on; a saved false stays off.
+ */
 export const VOICE_DISPATCHER_FLAG = 'voiceDispatcher';
 
-/** Separate preview-only flag enabling Azure Voice Live as a voice provider (requires voiceDispatcher too). */
+/**
+ * The old preview switch for Azure Voice Live. Since v1.0 the saved value is
+ * ignored: Azure is offered whenever voiceDispatcher is on, so a leftover false
+ * can't hide it with no switch to undo. Offered never selects it: GPT-Live stays
+ * the default provider. Kept for older readers of the remote settings rows.
+ */
 export const VOICE_AZURE_FLAG = 'voiceAzureLive';
 
 /** Stable provider id of the Azure Voice Live backend. */
@@ -29,12 +37,29 @@ export const AZURE_VOICE_LIVE_DEFAULT_MODEL = 'gpt-realtime';
 export const AZURE_VOICE_LIVE_TOKEN_SCOPE = 'https://ai.azure.com/.default';
 
 /**
- * Host setting: "Allow calls from paired devices". Off unless turned on, and
- * only counts while VOICE_DISPATCHER_FLAG is on. When off, a paired phone or
+ * Host setting: "Allow calls from paired devices". A permission, so it is off
+ * unless saved true, in every build, and only counts while VOICE_DISPATCHER_FLAG is on. When off, a paired phone or
  * computer calling this one's Dispatcher is refused as voice_off and a call
  * in progress ends (voice.ended revoked).
  */
 export const VOICE_REMOTE_CALLS_FLAG = 'voiceRemoteCalls';
+
+/**
+ * Host setting: "Spoken approvals". Off unless saved true, in every build, and
+ * only counts while VOICE_DISPATCHER_FLAG is on and the provider supports it
+ * (supportsVoiceApprovals). When off, approvals wait for a tap: no consent
+ * arbiter is made for a call, the gate refuses, and the voice is told so.
+ */
+export const VOICE_SPOKEN_APPROVALS_FLAG = 'voiceSpokenApprovals';
+
+/**
+ * Whether a call on this backend may answer approvals by voice, from the saved
+ * flags: the backend supports it (never Azure Voice Live) and Spoken approvals
+ * is saved true. Pure: the caller passes the flags it read.
+ */
+export function spokenApprovalsFor(info: { readonly supportsVoiceApprovals?: boolean }, flags: Readonly<Record<string, boolean>>): boolean {
+  return info.supportsVoiceApprovals === true && flags.voiceSpokenApprovals === true;
+}
 
 /** GPT-Live's key variable, read from the login shell's environment. Only its name lives in code. */
 export const VOICE_KEY_ENV_NAME = 'OPENAI_API_KEY';
@@ -143,6 +168,19 @@ export interface VoiceBackendInfo {
    */
   supportsOpeningPrompt?: boolean;
   /**
+   * Phase 3 (#5640): the backend can take another Dispatcher's finished words
+   * mid-call as background (its sessions have relayContext()). Omitted or
+   * false: a group call with it never offers the relay.
+   */
+  supportsRelay?: boolean;
+  /**
+   * #5640 D2 hand-off (voice-group-v1 §21): the backend can take the fixed
+   * offer-the-floor cue mid-call as session instructions (its sessions have
+   * cueContext()). Omitted or false: this computer never advertises
+   * `offerFloor`, and a group call with it never offers the floor.
+   */
+  supportsCue?: boolean;
+  /**
    * Main can stop the voice mid-sentence when the person talks over it (its
    * sessions have cancelSpeech()). Without it, the bridge still holds back
    * its own lines, but what the backend already took is spoken.
@@ -238,6 +276,10 @@ export const GPT_LIVE_DESCRIPTOR: GptLiveDescriptor = Object.freeze({
   supportsAnnounce: false,
   // `session.instructions.append` with `delegation_id: null` (gpt-live-backend.ts).
   supportsOpeningPrompt: true,
+  // Phase 3: the same `session.instructions.append`, fenced as background (group-instructions.ts).
+  supportsRelay: true,
+  // §21: the offer-the-floor cue, the same `session.instructions.append` (group-instructions.ts).
+  supportsCue: true,
   // GPT-Live has no client event that stops speech in progress. Its docs put
   // playback control at the client ("control playback at the client or media
   // relay": voice-server-controls guide, read 2026-12-07), and here audio
@@ -393,6 +435,13 @@ export function isVoiceDisclosureBinding(value: unknown): value is VoiceDisclosu
     && typeof v.session === 'string' && DISCLOSURE_SESSION_RE.test(v.session);
 }
 
+/**
+ * The disclosure line while Spoken approvals is on. One context serves every call
+ * from this computer (a group call checks the same acceptance), so it says where
+ * spoken approvals apply: only a call with your Dispatcher from this computer.
+ */
+export const SPOKEN_APPROVALS_ON_DISCLOSURE = "Spoken approvals are on for one-to-one calls with your Dispatcher from this computer: a clear yes on the call picks the waiting permission request's allow-once option, after the operation and its target are read back to you with a check code. The yes is tied to the whole request, including parts that aren't read out. It adds no new authority beyond the option it picks: an option that covers the rest of a turn says so, and one answer can allow more than one operation. A misheard word, another voice in the room or echo from your speakers can count as a yes. Group calls and calls from paired devices never answer approvals. Anything that can't be read back waits for a tap in Clubhouse.";
+
 /** Inputs needed to build deterministic provider-aware disclosure v3 bullets. */
 export interface VoiceDisclosureNoticeInput {
   provider: string;
@@ -406,6 +455,8 @@ export interface VoiceDisclosureNoticeInput {
   standbyPerMin: number | null;
   standbyAfterS: number;
   supportsVoiceApprovals?: boolean;
+  /** The host's Spoken approvals setting (VOICE_SPOKEN_APPROVALS_FLAG). Missing reads as off. */
+  spokenApprovals?: boolean;
   pairedDevicesUnavailable?: boolean;
 }
 
@@ -439,6 +490,8 @@ export function buildVoiceDisclosureBullets(input: VoiceDisclosureNoticeInput): 
   }
   if (input.supportsVoiceApprovals === false) {
     bullets.push('Voice never answers approvals or permission requests. Spoken approvals are off for this provider; approvals wait for a tap in Clubhouse.');
+  } else if (input.spokenApprovals === true) {
+    bullets.push(SPOKEN_APPROVALS_ON_DISCLOSURE);
   } else {
     bullets.push('Voice never answers approvals or permission requests. Those wait for you in Clubhouse.');
   }
