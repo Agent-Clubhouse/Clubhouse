@@ -325,11 +325,11 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/plugins/plugin-settings-renderer.tsx","sha256":"ce2132ec387df5a671ff10dbbb3b1186d2ca16bc83bf3c9f86519860b893d8e3"}
   ],
   "contractSources": [
-    {"file":"src/main/telemetry/control.ts","sha256":"d4bbcdc85f4d0b76f755196222f43e0c17225ffb2a080344a5420c51d297a177"},
+    {"file":"src/main/telemetry/control.ts","sha256":"e5d30a5d5505b3d6548bffc80665b6d8fa0a7324f3fe8584d208dd3dcc8d9e13"},
     {"file":"src/main/services/settings-store.ts","sha256":"18a1c4651ec9ec68751bc6134f00aeb3fab9840410825de2d868ce82dedba481"},
     {"file":"src/main/telemetry/secret-store.ts","sha256":"b6d44887ceedcb8f9184d0eec78cc304d6acefde54300846739a644a2d471862"},
     {"file":"src/main/telemetry/settings.ts","sha256":"ff43beac0b443546ee71f432a0ba6f934350f1bc65d1c33759da0f8f512d9728"},
-    {"file":"src/main/telemetry/bootstrap.ts","sha256":"76aed00906307efaebe886faed6a807c0c8ae891f9b5a47e4e86a0f80a41295c"},
+    {"file":"src/main/telemetry/bootstrap.ts","sha256":"198bd0a291183b6d75f4493db28a1ee357b109d30eec0b72379f03980561b2bb"},
     {"file":"src/main/telemetry/mutation-lock.ts","sha256":"026f350ab78d818cc3f8e6b607feff813e737d8af23e9d47e7af87fc9c299286"},
     {"file":"src/main/services/agent-runtime/chat-runtime.ts","sha256":"5d1b6bf93d8677fa192262e0a67ee198c9a2146a32f0ba12153a1349d7e9f5e9"},
     {"file":"src/main/services/clubhouse-mcp/ask-first.ts","sha256":"e93352079aaa794e9332a3494adc01e38a6213d83b1c16a09fd6c3a02fec44c8"},

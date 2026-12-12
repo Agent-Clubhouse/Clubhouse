@@ -210,7 +210,7 @@ describe('real Off bookkeeping after the dispatcher holder', () => {
     const original = settings.updateTelemetrySettings; let updates = 0;
     vi.spyOn(settings, 'updateTelemetrySettings').mockImplementation((fn, preconditions) => original(s => {
       const next = fn(s);
-      if (!preconditions && settings.findDestination(next, 'otlp')!.backfilledThrough !== settings.findDestination(s, 'otlp')!.backfilledThrough) {
+      if (!preconditions?.telemetryMutation && settings.findDestination(next, 'otlp')!.backfilledThrough !== settings.findDestination(s, 'otlp')!.backfilledThrough) {
         updates++; throw new Error(SECRET_B);
       }
       return next;
@@ -242,16 +242,23 @@ describe('real Off bookkeeping after the dispatcher holder', () => {
     const counts = beforeDisabledFinish(async () => {
       if (action === 'replace') expect(await control.saveOtlpConfig({ endpoint: 'https://collector-b.example', headers: [{ name: 'authorization', value: SECRET_B }] }, { host: 'collector-b.example' })).toMatchObject({ ok: true });
       expect(await control.setEnabled('otlp', true, { host: action === 'replace' ? 'collector-b.example' : 'collector-a.example' })).toMatchObject({ ok: true });
+      // The old exporter can complete late, but its running record must settle
+      // before the API admits another Send. Its result cannot mark the new
+      // generation; the captured Off ticket remains deferred throughout.
+      expect(await backfill.startBackfill('otlp', 'all')).toEqual({ ok: false, reason: 'already_running' });
+      oldResume.release();
+      await vi.waitFor(() => { expect(backfill.getBackfillStatus('otlp')?.state).toBe('cancelled'); });
+      expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.backfilledThrough).toBeUndefined();
+      expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!.backfillProgress).toBeUndefined();
       // A fresh human history-send choice, outside the tool, claims the new run.
       expect(await backfill.startBackfill('otlp', 'all')).toMatchObject({ ok: true });
       await newEntered.promise;
       if (action === 'cancel') backfill.cancelBackfill('otlp');
       newerStatus = structuredClone(backfill.getBackfillStatus('otlp'));
       newer = structuredClone(settings.findDestination(settings.getTelemetrySettings(), 'otlp')!);
-      oldResume.release();
-      // Allow the captured old completion to reach its updater/finalizer while
-      // the newer run is held at its fake exporter await.
-      await tick(); await withTelemetryMutation('settings', async () => {}); await tick();
+      // The old Off ticket now resumes while the newer run is held at its
+      // fake exporter await; only that newer run owns this destination ID.
+      await withTelemetryMutation('settings', async () => {});
       expect(backfill.getBackfillStatus('otlp')).toEqual(newerStatus);
       expect(settings.findDestination(settings.getTelemetrySettings(), 'otlp')).toEqual(newer);
     });
