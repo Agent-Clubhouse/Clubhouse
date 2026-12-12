@@ -310,9 +310,11 @@ describe('independent group exhaustion (#5760)', () => {
   it.each([false, true])('keeps the healthy group available regardless of group order (reversed: %s)', (reversed) => {
     const quota = reading(reversed ? [...AGY_GROUP_QUOTA_WINDOWS].reverse() : AGY_GROUP_QUOTA_WINDOWS);
     expect(quota.state).toBe('exhausted');
+    expect(quota.unscopedLimitReached).toBe(false);
     const healthy = antigravityAutoQuota('antigravity-cli', quota, now, { group: 'Gemini Models' });
     expect(healthy).toMatchObject({ state: 'known', weekly: { usedPercent: 0 }, fiveHour: { usedPercent: 0 } });
     expect(healthy.otherWindows).toBeUndefined();
+    expect(healthy.unscopedLimitReached).toBe(false);
     expect(antigravityAutoQuota('antigravity-cli', quota, now, { group: 'Claude and GPT models' }).state).toBe('exhausted');
     expect(antigravityAutoQuota('antigravity-cli', quota, now).state).toBe('exhausted');
     // Reprojecting the aggregate must preserve the original scope evidence.
@@ -341,5 +343,14 @@ describe('independent group exhaustion (#5760)', () => {
   it('preserves unscoped exhaustion in a reading without provenance or reached buckets', () => {
     const quota = reading(AGY_GROUP_QUOTA_WINDOWS.filter((w) => w.group === 'Gemini Models'));
     expect(antigravityAutoQuota('antigravity-cli', { ...quota, state: 'exhausted', resetsAt: new Date(now + 60_000).toISOString() }, now, { group: 'Gemini Models' }).state).toBe('exhausted');
+  });
+
+  it('conservatively exhausts a legacy remote reading without provenance even with reached buckets', () => {
+    const legacy = reading();
+    delete legacy.unscopedLimitReached;
+    const remote = JSON.parse(JSON.stringify(legacy)) as typeof legacy;
+    expect(remote).not.toHaveProperty('unscopedLimitReached');
+    expect(antigravityAutoQuota('antigravity-cli', remote, now, { model: 'gemini-3-pro' }).state).toBe('exhausted');
+    expect(poolQuota('antigravity-cli', remote, 'Gemini Models', now).quota.state).toBe('exhausted');
   });
 });
