@@ -2046,7 +2046,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.contextReplacement = replacement = Symbol();
     const old = this.session;
     this.session = undefined;
-    this.turnPublication?.release();
+    // The old boundary's publication hold stays until the close commits: if the close
+    // is refused the old session returns, and its half-observed boundary must still
+    // hold back provider handoff until afterEvent settles it.
     // Between closing the old session and opening the new one, isRunning() is
     // false; isSwappingSession() keeps the agent counted as a chat agent, so a
     // view asking "which runtime?" mid-clear doesn't get "terminal" (#2218).
@@ -2070,6 +2072,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         }
       }
       oldClosed = true;
+      // The old session is gone for good: waiters on its boundary now fail as a changed session.
+      this.turnPublication?.release();
       this.settleAllPermissions();
       this.answeredHere.clear();
       this.closedInFlight.clear();

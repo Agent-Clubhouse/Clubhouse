@@ -967,6 +967,59 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await cleanup(); }
   });
 
+  it('keeps a half-published turn end holding back delivery when the clear\'s close is refused and the old session returns', async () => {
+    const test = await setup();
+    const { driver, runtime, cleanup, own, assertLive, cancelled, restoreOnCleanup } = test;
+    let published!: () => void;
+    const publication = own(new Promise<void>((resolve) => { published = resolve; }));
+    restoreOnCleanup(runtime.onEvent((event) => { if (event.type === 'turn_ended' && event.turnId === 'synthetic-refused-turn') published(); }));
+    try {
+      const first = await withFederationInput({ ...remote, id: 'synthetic-first-cause' }, () => runtime.sendMessage('synthetic first input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-refused-turn', data: { trigger: 'prompt' } });
+      await flush();
+      const old = driver.last;
+      const append = holdTurnAppend(test, 'turn_ended', 'synthetic-refused-turn');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-refused-turn', data: { stopReason: 'end_turn' } });
+      await requireEntry(append.entry, publication, 'Synthetic half-published turn end', assertLive, cancelled);
+      let entered!: () => void;
+      const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+      let arrivalSettled = false;
+      const sending = own(withFederationInput({ ...remote, id: 'synthetic-concurrent-cause' }, () => runtime.sendMessage('synthetic concurrent remote', {
+        source: 'mcp', beforeInput: () => { assertLive(); entered(); },
+      })));
+      void sending.then(() => { arrivalSettled = true; });
+      await requireEntry(entry, sending, 'Synthetic concurrent delivery', assertLive, cancelled);
+      const refusal = new Error('synthetic refused close');
+      const closeSpy = vi.spyOn(old, 'close').mockRejectedValueOnce(refusal);
+      restoreOnCleanup(() => closeSpy.mockRestore());
+      const clearing = own(runtime.clearContext());
+      const cleared = await valueOf(clearing).then(() => undefined, (error: unknown) => error);
+      await flush();
+      // The close was refused: the old session returned, and its turn end is still unsettled.
+      expect(cleared).toBe(refusal);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(driver.sessions).toHaveLength(1);
+      expect(arrivalSettled).toBe(false);
+      expect(old.sent).toHaveLength(1);
+      append.release();
+      await valueOf(publication);
+      const later = await valueOf(sending);
+      // Only now does the boundary settle and the arrival take its normal disposition on the same session.
+      expect(later.delivery).toBe('prompt');
+      expect(old.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic first input' }], [{ type: 'text', text: 'synthetic concurrent remote' }],
+      ]);
+      expect(driver.sessions).toHaveLength(1);
+      expect(runtime.getTurnInputs('synthetic-refused-turn').map((input) => input.messageId)).toEqual([first.messageId]);
+      old.emit({ type: 'turn_started', turnId: 'synthetic-after-refusal-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-after-refusal-turn').map((input) => input.messageId)).toEqual([later.messageId]);
+      old.emit({ type: 'turn_ended', turnId: 'synthetic-after-refusal-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
   it.each([1, 2])('holds causal input behind %s separately queued native input turns', async (count) => {
     const { driver, runtime, cleanup } = await setup();
     try {
