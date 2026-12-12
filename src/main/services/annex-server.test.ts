@@ -139,6 +139,8 @@ import * as _eventReplay from './annex-event-replay';
 import { agentRegistry } from './agent-registry';
 import * as permissionQueue from './annex-permission-queue';
 import * as mobileDispatcherHelpers from './mobile-dispatcher-helpers';
+import * as mobileDispatcherModule from './mobile-dispatcher';
+import * as dispatcherPathsModule from './dispatcher/dispatcher-paths';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import * as pluginStorage from './plugin-storage';
 import * as fileServiceModule from './file-service';
@@ -3383,6 +3385,7 @@ describe('annex-server', () => {
     expect(keep).toBe(false);
     for (const e of events) await transcripts.appendChatEvent(e);
     const saved = vi.spyOn(transcripts, 'readChatTranscriptPage');
+    let notHelper: ReturnType<typeof vi.spyOn> | undefined;
     try {
       const { port } = await startAndPair();
       const page = await request(port, 'GET', '/api/v1/mobile/agents/a/chat');
@@ -3403,10 +3406,13 @@ describe('annex-server', () => {
       expect(saved).toHaveBeenCalledWith('a', expect.objectContaining({ sessionId: 'agy-chat' }));
       // The CLI surface already owns a screen buffer; it is not a native session transcript.
       vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: 'Antigravity CLI screen fixture', seq: 4 });
+      // The shared agent-config mock answers every folder with this project's agents; 'a' is not a Dispatcher helper.
+      notHelper = vi.spyOn(mobileDispatcherHelpers, 'dispatcherHelperIdentity').mockResolvedValue({ ids: new Set(), sessionIds: new Set() });
       const screen = await request(port, 'GET', '/api/v1/agents/a/buffer');
       expect(screen.status).toBe(200);
       expect(screen.body).toContain('Antigravity CLI screen fixture');
     } finally {
+      notHelper?.mockRestore();
       saved.mockRestore();
       clearChatRuntimes();
       fs.rmSync(agentDir, { recursive: true, force: true });
@@ -4643,12 +4649,21 @@ describe('annex-server', () => {
   describe('Dispatcher helper approval rows (#5685)', () => {
     const HELPER = 'dispatcher_helper_1';
     const ROUTE = '/api/v1/mobile/agents/state';
+    const HELPER_SESSION = 'helper-session-1';
+    const HELPER_NAME = 'Scout Riley';
     let running: ReturnType<typeof vi.spyOn>;
+    let identity: ReturnType<typeof vi.spyOn>;
+    let dispatcherRow: ReturnType<typeof vi.spyOn>;
+    const named = (name: string) => dispatcherRow.mockReturnValue({ config: { id: 'durable_dispatcher', name, createdAt: '2026-12-01T00:00:00.000Z' }, project: { id: '__dispatcher__', name: 'Dispatcher', path: '/d' } } as never);
     beforeEach(() => {
-      running = vi.spyOn(mobileDispatcherHelpers, 'runningDispatcherHelperIds').mockResolvedValue([HELPER]);
+      running = vi.spyOn(mobileDispatcherHelpers, 'runningDispatcherHelpers').mockResolvedValue([{ id: HELPER, name: HELPER_NAME }]);
+      dispatcherRow = vi.spyOn(mobileDispatcherModule, 'activeDispatcher').mockReturnValue(null);
+      identity = vi.spyOn(mobileDispatcherHelpers, 'dispatcherHelperIdentity').mockResolvedValue({ ids: new Set([HELPER]), sessionIds: new Set([HELPER_SESSION]) });
     });
     afterEach(() => {
       running.mockRestore();
+      identity.mockRestore();
+      dispatcherRow.mockRestore();
       for (const p of permissionQueue.listPending()) permissionQueue.resolvePermission(p.requestId, 'deny');
     });
     const rows = async (port: number, token: string) => {
@@ -4657,7 +4672,7 @@ describe('annex-server', () => {
       return (JSON.parse(res.body).agents as Array<Record<string, any>>).filter((a) => a.agentId === HELPER);
     };
 
-    it('advertises the capability and lists a running helper under the fixed label, never its name', async () => {
+    it('advertises the capability and lists a running helper as the Dispatcher, never by its own name', async () => {
       const { port, token } = await startAndPair();
       const caps = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities')).body);
       expect(caps.agentState).toEqual({ version: 1, path: ROUTE, dispatcherHelpers: { version: 1 } });
@@ -4665,9 +4680,41 @@ describe('annex-server', () => {
       expect(rest).toEqual([]);
       expect(row).toEqual({
         agentId: HELPER, projectId: '__dispatcher__', kind: 'durable', status: 'running',
-        controllerHelper: true, agentLabel: 'Dispatcher helper',
+        controllerHelper: true, agentLabel: 'Dispatcher is working',
         detailedStatus: null, pendingPermission: false, pendingQuestion: false, lastActivityAt: 0,
       });
+    });
+
+    it('labels a waiting helper as the Dispatcher asking, in the name its own row shows, and never names the helper', async () => {
+      named('Navi');
+      const { port, token } = await startAndPair();
+      permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' }, `${HELPER_NAME} (${HELPER}) needs model research`);
+      const res = await request(port, 'GET', ROUTE, undefined, authHeaders(token));
+      const agents = JSON.parse(res.body).agents as Array<Record<string, any>>;
+      expect(agents.find((a) => a.agentId === 'durable_dispatcher')).toMatchObject({ isDispatcher: true });
+      const row = agents.find((a) => a.agentId === HELPER)!;
+      expect(row.agentLabel).toBe('Navi needs approval: ( ) needs model research');
+      expect(JSON.stringify(row).toLowerCase()).not.toContain(HELPER_NAME.toLowerCase());
+      expect(row.agentLabel).not.toContain(HELPER);
+      expect(row.pendingPermissionEvent.data.title).not.toContain(HELPER);
+      expect(row.pendingPermissionEvent.data.title).toContain('needs model research');
+    });
+
+    it('bounds the label and falls back to "Dispatcher" without a readable name', async () => {
+      named(`Navi ${'n'.repeat(100)}`);
+      const { port, token } = await startAndPair();
+      permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' }, `Run\n${'x'.repeat(500)}`);
+      const [long] = await rows(port, token);
+      const [who, what] = long.agentLabel.split(' needs approval: ');
+      expect(who.length).toBeLessThanOrEqual(40);
+      expect(who.endsWith('…')).toBe(true);
+      expect(what.length).toBeLessThanOrEqual(80);
+      expect(what.startsWith('Run x')).toBe(true);
+      expect(what.endsWith('…')).toBe(true);
+      dispatcherRow.mockReturnValue(null);
+      expect((await rows(port, token))[0].agentLabel).toMatch(/^Dispatcher needs approval: Run x/);
+      named('   ');
+      expect((await rows(port, token))[0].agentLabel).toMatch(/^Dispatcher needs approval: /);
     });
 
     it('lists no helper row when no helper is running', async () => {
@@ -4729,6 +4776,123 @@ describe('annex-server', () => {
       expect(JSON.parse(settled.body)).toEqual({ error: 'request_not_found' });
     });
 
+    it('keeps the existing chat, sessions, runtime and full-event routes at 404 for a helper id', async () => {
+      const { port, token } = await startAndPair();
+      const get = (route: string) => request(port, 'GET', route, undefined, authHeaders(token));
+      for (const route of [
+        `/api/v1/mobile/agents/${HELPER}/chat`,
+        `/api/v1/mobile/agents/${HELPER}/chat/sessions`,
+        `/api/v1/mobile/agents/${HELPER}/chat/events/1?sessionId=${HELPER_SESSION}`,
+        `/api/v1/agents/${HELPER}/runtime`,
+        `/api/v1/agents/${HELPER}/sessions?projectId=__dispatcher__`,
+      ]) expect((await get(route)).status, route).toBe(404);
+    });
+
+    it('refuses a helper id or a helper session id on the transcript, summary, buffer, shell-busy and full-request routes', async () => {
+      const { port, token } = await startAndPair();
+      const pending = permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' });
+      const get = (route: string) => request(port, 'GET', route, undefined, authHeaders(token));
+      for (const route of [
+        `/api/v1/agents/${HELPER}/sessions/${HELPER_SESSION}/transcript?projectId=__dispatcher__`,
+        `/api/v1/agents/${HELPER}/sessions/other/summary?projectId=__dispatcher__`,
+        `/api/v1/agents/durable_1/sessions/${HELPER_SESSION}/transcript?projectId=__dispatcher__`,
+        `/api/v1/agents/durable_1/sessions/${HELPER_SESSION}/summary?projectId=__dispatcher__`,
+        `/api/v1/agents/${HELPER}/buffer`,
+        `/api/v1/agents/${HELPER}/shell-busy`,
+        `/api/v1/agents/${HELPER}/permissions/${pending.requestId}`,
+      ]) {
+        const res = await get(route);
+        expect(res.status, route).toBe(404);
+        expect(JSON.parse(res.body), route).toEqual({ error: 'agent_not_found' });
+      }
+      expect(permissionQueue.listPendingForAgent(HELPER)).toHaveLength(1);
+    });
+
+    it('passes an ordinary agent through those routes to their usual answers', async () => {
+      const { port, token } = await startAndPair();
+      const get = (route: string) => request(port, 'GET', route, undefined, authHeaders(token));
+      for (const kind of ['transcript', 'summary']) {
+        const res = await get(`/api/v1/agents/durable_1/sessions/ordinary/${kind}?projectId=no-such-project`);
+        expect([res.status, JSON.parse(res.body)], kind).toEqual([404, { error: 'project_not_found' }]);
+      }
+      const busy = await get('/api/v1/agents/durable_1/shell-busy');
+      expect(busy.status).toBe(200);
+      expect(busy.body).not.toContain('agent_not_found');
+      expect((await get('/api/v1/agents/durable_1/buffer')).status).not.toBe(404);
+      const full = await get('/api/v1/agents/durable_1/permissions/no-such-request');
+      expect(full.body).not.toContain('agent_not_found');
+    });
+
+    it('refuses when helper ownership cannot be read', async () => {
+      identity.mockRejectedValue(new Error('unreadable'));
+      const { port, token } = await startAndPair();
+      const res = await request(port, 'GET', '/api/v1/agents/unknown_term/shell-busy', undefined, authHeaders(token));
+      expect([res.status, JSON.parse(res.body)]).toEqual([404, { error: 'agent_not_found' }]);
+    });
+
+    describe('the real helper store read', () => {
+      let root: string;
+      let store: string;
+      let helpersPath: ReturnType<typeof vi.spyOn>;
+      const write = async (text: string) => { await fsp.mkdir(path.join(store, '.clubhouse'), { recursive: true }); await fsp.writeFile(path.join(store, '.clubhouse', 'agents.json'), text); };
+      beforeEach(async () => {
+        root = await fsp.mkdtemp(path.join(os.tmpdir(), 'annex-helper-store-'));
+        store = path.join(root, 'dispatcher-helpers');
+        helpersPath = vi.spyOn(dispatcherPathsModule, 'getDispatcherHelpersPath').mockReturnValue(store);
+        const native = await vi.importActual<typeof import('./agent-config')>('./agent-config');
+        vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockImplementation((p: string, o?: { strict?: boolean }) => native.peekDurableConfigsChecked(p, o));
+        identity.mockRestore();
+        running.mockResolvedValue([]);
+        mobileDispatcherHelpers._resetDispatcherHelperIdentityForTest();
+      });
+      afterEach(async () => {
+        helpersPath.mockRestore();
+        vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockReset();
+        annexServer._testing.trackedQuickAgents.delete('quick_known');
+        mobileDispatcherHelpers._resetDispatcherHelperIdentityForTest();
+        await fsp.rm(root, { recursive: true, force: true });
+      });
+      const get = (port: number, token: string, route: string) => request(port, 'GET', route, undefined, authHeaders(token));
+
+      it('a corrupt store refuses unknown ids on terminal, transcript and full-request routes, but not a known quick agent', async () => {
+        await write('{ not json');
+        const { port, token } = await startAndPair();
+        const pending = permissionQueue.createPermission('unknown_term', 'Bash', { command: 'ls' });
+        for (const route of [
+          '/api/v1/agents/unknown_term/buffer',
+          '/api/v1/agents/unknown_term/shell-busy',
+          '/api/v1/agents/unknown_term/sessions/s/transcript?projectId=no-such-project',
+          `/api/v1/agents/unknown_term/permissions/${pending.requestId}`,
+        ]) expect([(await get(port, token, route)).status, route]).toEqual([404, route]);
+        annexServer._testing.trackedQuickAgents.set('quick_known', { id: 'quick_known', projectId: 'p', status: 'running', spawnedAt: 0 } as never);
+        expect((await get(port, token, '/api/v1/agents/quick_known/shell-busy')).status).toBe(200);
+      });
+
+      it('a corrupt store refuses a truncated allow at settlement; deny still settles it', async () => {
+        await write('{ not json');
+        const { port, token } = await startAndPair();
+        const large = permissionQueue.createPermission('unknown_term', 'Write', { file_path: '/w/big.ts', content: 'x'.repeat(70 * 1024) });
+        const post = (decision: string) => request(port, 'POST', '/api/v1/agents/unknown_term/permission-response', { requestId: large.requestId, decision }, authHeaders(token));
+        expect((await post('allow')).status).toBe(409);
+        expect((await post('deny')).status).toBe(200);
+        await expect(large.decision).resolves.toBe('deny');
+      });
+
+      it('a missing store folder reads as no helpers: ordinary ids pass through', async () => {
+        const { port, token } = await startAndPair();
+        expect((await get(port, token, '/api/v1/agents/unknown_term/shell-busy')).status).toBe(200);
+        expect((await get(port, token, '/api/v1/agents/unknown_term/sessions/s/transcript?projectId=no-such-project')).body).toContain('project_not_found');
+      });
+
+      it('a valid store refuses its helper and passes another id', async () => {
+        await write(JSON.stringify([{ id: HELPER, name: HELPER_NAME, lastSessionId: 'cli-helper-1', controllerHelper: true }]));
+        const { port, token } = await startAndPair();
+        expect((await get(port, token, `/api/v1/agents/${HELPER}/buffer`)).status).toBe(404);
+        expect((await get(port, token, '/api/v1/agents/durable_1/sessions/cli-helper-1/summary?projectId=no-such-project')).status).toBe(404);
+        expect((await get(port, token, '/api/v1/agents/unknown_term/shell-busy')).status).toBe(200);
+      });
+    });
+
     it('still lists the row and its pending request after the phone reconnects', async () => {
       const first = await startAndPair();
       const pending = permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' });
@@ -4736,7 +4900,8 @@ describe('annex-server', () => {
       annexServer.stop();
       const again = await startAndPair();
       const after = (await rows(again.port, again.token))[0];
-      expect(after).toMatchObject({ agentLabel: 'Dispatcher helper', pendingPermission: true, pendingPermissionEvent: before.pendingPermissionEvent });
+      expect(after).toMatchObject({ agentLabel: before.agentLabel, pendingPermission: true, pendingPermissionEvent: before.pendingPermissionEvent });
+      expect(after.agentLabel).toBe('Dispatcher needs approval: Bash');
       expect(after.pendingPermissionEvent.data.requestId).toBe(pending.requestId);
       expect((await request(again.port, 'POST', `/api/v1/agents/${HELPER}/permission-response`, { requestId: pending.requestId, decision: 'deny' }, authHeaders(again.token))).status).toBe(200);
       await expect(pending.decision).resolves.toBe('deny');

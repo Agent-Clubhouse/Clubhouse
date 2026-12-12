@@ -1201,4 +1201,54 @@ it('gates save-patch review projection and answers by the negotiated phone viewe
     } finally { permissionQueue.resolvePermission(pending.requestId, 'deny'); }
   });
 
+  it('never allows a Dispatcher helper\'s over-limit request remotely, whatever was reviewed (#5685)', async () => {
+    const helpers = await import('./mobile-dispatcher-helpers');
+    const { fullEventDigest, queuedPermissionReview } = await import('./annex-full-events');
+    const HELPER = 'dispatcher_helper_review';
+    const isHelper = { now: false };
+    const identity = vi.spyOn(helpers, 'dispatcherHelperIdentity').mockImplementation(async () => ({ ids: new Set(isHelper.now ? [HELPER] : []), sessionIds: new Set<string>() }));
+    const big = () => ({ command: 'x'.repeat(2 * 1024 * 1024) });
+    const reviewed = permissionQueue.createPermission(HELPER, 'Bash', big(), undefined, 60_000);
+    const unread = permissionQueue.createPermission(HELPER, 'Bash', big(), undefined, 60_000);
+    const small = permissionQueue.createPermission(HELPER, 'Bash', { command: 'ls' }, undefined, 60_000);
+    const answer = (requestId: string, decision: string, reviewedDigest?: string, agentId = HELPER) =>
+      send('POST', `/api/v1/agents/${agentId}/permission-response`, { requestId, decision, reviewedDigest });
+    try {
+      // A full read taken before ownership was known still can't carry an allow through settlement.
+      const full = await send('GET', `/api/v1/agents/${HELPER}/permissions/${reviewed.requestId}`);
+      expect(full.status).toBe(200);
+      isHelper.now = true;
+      expect(await answer(reviewed.requestId, 'allow', full.body.digest)).toMatchObject({ status: 409, body: { error: 'incomplete_representation' } });
+
+      // A refused helper read leaves nothing reviewed: a matching digest is still refused once ownership reads differently.
+      expect(await send('GET', `/api/v1/agents/${HELPER}/permissions/${unread.requestId}`)).toMatchObject({ status: 404, body: { error: 'agent_not_found' } });
+      const request = permissionQueue.listPending().find((p) => p.requestId === unread.requestId)!;
+      isHelper.now = false;
+      expect((await answer(unread.requestId, 'allow', fullEventDigest(queuedPermissionReview(request)))).status).toBe(409);
+      isHelper.now = true;
+
+      // Deny still settles both.
+      expect((await answer(reviewed.requestId, 'deny')).status).toBe(200);
+      expect((await answer(unread.requestId, 'deny')).status).toBe(200);
+      expect(await reviewed.decision).toBe('deny');
+      expect(await unread.decision).toBe('deny');
+
+      // An ordinary helper request keeps its agent/request binding.
+      expect(await answer(small.requestId, 'allow', undefined, 'durable_term')).toMatchObject({ status: 403, body: { error: 'agent_mismatch' } });
+      expect((await answer(small.requestId, 'allow')).status).toBe(200);
+      expect(await small.decision).toBe('allow');
+      expect(await answer(small.requestId, 'allow')).toMatchObject({ status: 404, body: { error: 'request_not_found' } });
+
+      // An ordinary agent's over-limit request is unchanged: a full read lets it be allowed.
+      const ordinary = permissionQueue.createPermission('durable_term', 'Bash', big(), undefined, 60_000);
+      const ordinaryFull = await send('GET', `/api/v1/agents/durable_term/permissions/${ordinary.requestId}`);
+      expect(ordinaryFull.status).toBe(200);
+      expect((await answer(ordinary.requestId, 'allow', ordinaryFull.body.digest, 'durable_term')).status).toBe(200);
+      expect(await ordinary.decision).toBe('allow');
+    } finally {
+      for (const p of [reviewed, unread, small]) permissionQueue.resolvePermission(p.requestId, 'deny');
+      identity.mockRestore();
+    }
+  });
+
 });
