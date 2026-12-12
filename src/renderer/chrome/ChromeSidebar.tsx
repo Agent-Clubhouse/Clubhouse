@@ -968,11 +968,12 @@ export function ChromeSidebar() {
       {dispatcherAgentId && (
         <DispatcherHelpersRows
           helpers={dispatcherHelpers}
-          debugHelpers={debugHelpers}
+          debugHelpers={dispatcherDebug && dispatcherWorkId ? debugHelpers : []}
           activeId={dispatcherShown && !selectedRemoteMachine
             ? selectedDispatcherHelper ?? (dispatcherDebugTarget?.kind === 'helper' ? dispatcherDebugTarget.agentId : null)
             : null}
           onSelect={openDispatcherHelper}
+          onSelectDebugHelper={(agentId) => openDispatcherDebugTarget({ kind: 'helper', agentId })}
         />
       )}
       {dispatcherAgentId && dispatcherDebug && dispatcherWorkId && (

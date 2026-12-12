@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, within, act } from '@testing-library/react';
 import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './DispatcherRow';
 import type { InspectorControllerHelper } from '../../../shared/dispatcher-inspector';
-import { useDispatcherDebugStore } from '../../features/dispatcher/dispatcherDebug';
 import type { DispatcherHelperSummary } from '../../../shared/helper-ownership';
 import type { RemoteDispatcherPresence } from '../../../shared/dispatcher-presence';
 import { useAgentStore } from '../../stores/agentStore';
@@ -52,26 +51,57 @@ describe('the Dispatcher\'s row status (#3220)', () => {
 });
 
 describe('the debug controller row (#3220)', () => {
-  it('keeps disposed helpers out of debug details without adding inspector-only helpers to the sidebar', () => {
-    const live: InspectorControllerHelper = { agentId: 'live', name: 'Live helper', status: 'sleeping', provider: 'codex-cli', model: null, effort: null, createdAt: '2026-12-08T00:00:00Z', startedAt: null };
-    const disposed = { ...live, agentId: 'disposed', name: 'Disposed helper', disposedAt: '2026-12-08T01:00:00Z' };
-    const helpers = [live, disposed];
-    const { rerender } = render(<DispatcherHelpersRows
-      helpers={[{ agentId: live.agentId, name: live.name, task: null, status: { state: 'asleep', since: null, taps: 0, pendingTaps: 0 } }]}
-      debugHelpers={helpers}
-      activeId={null}
-      onSelect={() => {}}
-    />);
-    expect(screen.getByTestId('dispatcher-helper-live')).toBeTruthy();
-    expect(screen.queryByTestId('dispatcher-helper-disposed')).toBeNull();
-    useDispatcherDebugStore.getState().setOn(true);
-    useDispatcherDebugStore.getState().setHelpersAndScribes({ helpers, scribes: [] });
-    expect(useDispatcherDebugStore.getState().helpers).toEqual([live]);
-    expect(helpers).toHaveLength(2);
-    useDispatcherDebugStore.getState().setOn(false);
-    // Even a stale live inspector copy cannot restore a helper removed from normal summaries.
-    rerender(<DispatcherHelpersRows helpers={[]} debugHelpers={helpers} activeId={live.agentId} onSelect={() => {}} />);
+  const inspectorHelper: InspectorControllerHelper = {
+    agentId: 'live', name: 'scribe-audit-p1', status: 'running', provider: 'codex-cli', model: 'gpt-5', effort: null,
+    createdAt: '2026-12-08T00:00:00Z', startedAt: null,
+  };
+
+  it('keeps a live inspector-only generic helper visible once in debug and uses its existing selection callback', () => {
+    const onSelect = vi.fn();
+    const onSelectDebugHelper = vi.fn();
+    const { rerender } = render(<DispatcherHelpersRows helpers={[]} debugHelpers={[inspectorHelper, inspectorHelper]}
+      activeId="live" onSelect={onSelect} onSelectDebugHelper={onSelectDebugHelper} />);
+    const row = screen.getByTestId('dispatcher-debug-helper-live');
+    expect(screen.getAllByRole('treeitem')).toHaveLength(1);
+    expect(row).toHaveTextContent('scribe-audit-p1');
+    expect(row).toHaveAttribute('data-active', 'true');
+    fireEvent.click(row);
+    fireEvent.keyDown(within(row).getByRole('treeitem'), { key: 'Enter' });
+    expect(onSelectDebugHelper).toHaveBeenCalledTimes(2);
+    expect(onSelectDebugHelper).toHaveBeenLastCalledWith('live');
+    expect(onSelect).not.toHaveBeenCalled();
+    // Outside debug only normal summaries are supplied.
+    rerender(<DispatcherHelpersRows helpers={[]} activeId="live" onSelect={onSelect} />);
     expect(screen.queryByTestId('dispatcher-helpers')).toBeNull();
+  });
+
+  it('hides disposed and historical inspector-only entries, even with a stale live status', () => {
+    render(<DispatcherHelpersRows helpers={[]} debugHelpers={[
+      { ...inspectorHelper, agentId: 'disposed', status: 'disposed' },
+      { ...inspectorHelper, agentId: 'historical', status: 'sleeping', disposedAt: '2026-12-08T01:00:00Z' },
+      { ...inspectorHelper, agentId: 'stale-live', disposedAt: '2026-12-08T01:00:00Z' },
+    ]} activeId={null} onSelect={() => {}} />);
+    expect(screen.queryByTestId('dispatcher-helpers')).toBeNull();
+  });
+
+  it('shows overlap once using the normal summary name, task, status and selection callback', () => {
+    const onSelect = vi.fn();
+    const onSelectDebugHelper = vi.fn();
+    render(<DispatcherHelpersRows
+      helpers={[{ agentId: 'live', name: 'Summary name', task: 'Review the changes', status: { state: 'asleep', since: null, taps: 0, pendingTaps: 0 } }]}
+      debugHelpers={[inspectorHelper]}
+      activeId="live" onSelect={onSelect} onSelectDebugHelper={onSelectDebugHelper}
+    />);
+    const row = screen.getByTestId('dispatcher-helper-live');
+    expect(screen.getAllByRole('treeitem')).toHaveLength(1);
+    expect(screen.queryByTestId('dispatcher-debug-helper-live')).toBeNull();
+    expect(row).toHaveTextContent('Summary name');
+    expect(row).toHaveTextContent('Review the changes');
+    expect(row).toHaveTextContent('Asleep');
+    expect(row).toHaveTextContent('gpt-5');
+    fireEvent.click(row);
+    expect(onSelect).toHaveBeenCalledWith('live');
+    expect(onSelectDebugHelper).not.toHaveBeenCalled();
   });
   beforeEach(() => useChatStore.setState({ agents: {} } as never));
 

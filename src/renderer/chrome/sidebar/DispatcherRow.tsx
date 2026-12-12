@@ -8,7 +8,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useHoldChatItems } from '../../features/agents/chat/useChatSession';
 import { activeRunFailing } from '../../features/dispatcher/work-conversation';
-import { formatExpiryCountdown, formatModelBadge, formatScribeStatus } from '../../features/dispatcher/debug-format';
+import { formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeStatus } from '../../features/dispatcher/debug-format';
 import type { DispatcherDebugTarget } from '../../features/dispatcher/dispatcherDebug';
 import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
@@ -260,6 +260,37 @@ function DebugChildRow({ testId, kind, kindLabel, avatarLetter, name, dot, statu
   );
 }
 
+function ControllerHelperRow({ helper, active, providerName, onSelect }: {
+  helper: InspectorControllerHelper;
+  active: boolean;
+  providerName: (id: string | null) => string;
+  onSelect: () => void;
+}) {
+  useHoldChatItems(helper.agentId);
+  const inTurn = useChatStore((s) => !!s.agents[helper.agentId]?.turnStartedAt);
+  const failing = useChatStore((s) => activeRunFailing(s.agents[helper.agentId]));
+  const dot: AgentDot = helper.status !== 'running'
+    ? 'sleeping'
+    : inTurn ? 'working' : failing ? 'error' : 'idle';
+  const modelBadge = formatModelBadge(helper.provider, helper.model, helper.effort, providerName);
+  return (
+    <DebugChildRow
+      testId={`dispatcher-debug-helper-${helper.agentId}`}
+      kind="helper"
+      kindLabel="Helper"
+      avatarLetter="H"
+      name={helper.name}
+      dot={dot}
+      statusText={formatHelperStatus(helper.status)}
+      modelBadge={modelBadge}
+      expiryText={null}
+      dimmed={helper.status === 'disposed'}
+      active={active}
+      onSelect={onSelect}
+    />
+  );
+}
+
 function ScribeDebugRow({ scribe, active, nowMs, providerName, onSelect }: {
   scribe: InspectorScribeSummary;
   active: boolean;
@@ -298,7 +329,7 @@ function ScribeDebugRow({ scribe, active, nowMs, providerName, onSelect }: {
 
 /**
  * Scribe rows nested under the controller heading in debug mode (#4757).
- * Generic helpers are listed only by DispatcherHelpersRows from normal summaries.
+ * Generic helpers are listed once by DispatcherHelpersRows.
  * Rendered only under DispatcherWorkRow when Dispatcher debug is on.
  */
 export function DispatcherDebugChildRows({ scribes, activeTarget, onSelect }: {
@@ -404,17 +435,26 @@ function HelperOwnershipRow({ helper, now, active, modelBadge, onSelect }: {
  * task, state and time in it, and taps waiting for the Dispatcher. Picking one
  * opens its view, where a person can answer its permission prompt.
  */
-export function DispatcherHelpersRows({ helpers, debugHelpers = [], activeId, onSelect }: {
+export function DispatcherHelpersRows({ helpers, debugHelpers = [], activeId, onSelect, onSelectDebugHelper }: {
   helpers: DispatcherHelperSummary[];
-  /** Optional model details only; these never add helpers to the normal inventory. */
+  /** While debug is on, live generic helpers supplement summaries; summaries win on overlap. */
   debugHelpers?: InspectorControllerHelper[];
   activeId: string | null;
   onSelect: (agentId: string) => void;
+  onSelectDebugHelper?: (agentId: string) => void;
 }) {
   const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
   const providerName = (id: string | null) => id ? allOrchestrators.find((o) => o.id === id)?.displayName ?? id : '';
+  const liveDebugHelpers = new Map(debugHelpers
+    .filter((helper) => !helper.disposedAt && (helper.status === 'running' || helper.status === 'sleeping'))
+    .map((helper) => [helper.agentId, helper]));
+  const rows = new Map<string, { summary: DispatcherHelperSummary } | { inspector: InspectorControllerHelper }>();
+  for (const helper of helpers) rows.set(helper.agentId, { summary: helper });
+  for (const helper of liveDebugHelpers.values()) {
+    if (!rows.has(helper.agentId)) rows.set(helper.agentId, { inspector: helper });
+  }
   const [now, setNow] = useState(() => Date.now());
-  const shown = helpers.length > 0;
+  const shown = rows.size > 0;
   useEffect(() => {
     if (!shown) return;
     setNow(Date.now());
@@ -424,8 +464,18 @@ export function DispatcherHelpersRows({ helpers, debugHelpers = [], activeId, on
   if (!shown) return null;
   return (
     <div role="tree" aria-label="Dispatcher controller helpers" data-testid="dispatcher-helpers" className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5">
-      {helpers.map((helper) => {
-        const debugHelper = debugHelpers.find((h) => h.agentId === helper.agentId && !h.disposedAt && h.status !== 'disposed');
+      {[...rows].map(([agentId, row]) => {
+        if ('inspector' in row) {
+          return <ControllerHelperRow
+            key={agentId}
+            helper={row.inspector}
+            active={activeId === agentId}
+            providerName={providerName}
+            onSelect={() => (onSelectDebugHelper ?? onSelect)(agentId)}
+          />;
+        }
+        const helper = row.summary;
+        const debugHelper = liveDebugHelpers.get(agentId);
         const modelBadge = debugHelper ? formatModelBadge(debugHelper.provider, debugHelper.model, debugHelper.effort, providerName) : null;
         return (
           <HelperOwnershipRow

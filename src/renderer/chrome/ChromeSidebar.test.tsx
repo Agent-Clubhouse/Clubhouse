@@ -44,7 +44,7 @@ import { useAgentDetailsStore } from '../features/agents/details/detailsStore';
 import { _resetRemoteApprovalsForTesting } from '../features/dispatcher/remoteApprovalRows';
 import { useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../features/dispatcher/remoteDispatcherSelection';
-import { useDispatcherDebugStore } from '../features/dispatcher/dispatcherDebug';
+import { refreshDispatcherDebugHelpers, useDispatcherDebugStore } from '../features/dispatcher/dispatcherDebug';
 import { refreshDispatcherHelpers, useDispatcherHelpersStore } from '../features/dispatcher/dispatcherHelpers';
 import type { DispatcherHelperSummary } from '../../shared/helper-ownership';
 import { useGrantRequestStore } from '../stores/grantRequestStore';
@@ -1536,14 +1536,36 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       expect(item.getAttribute('aria-selected')).toBe('false');
     });
 
-    it('lists helpers once from normal summaries across debug toggles, selection and disposal, with scribes once (#4757)', async () => {
+    it('keeps a live inspector-only generic helper under the controller in debug, then hides it outside debug', async () => {
+      turnOn();
+      vi.spyOn(window.clubhouse.dispatcher, 'helperSummaries').mockResolvedValue([]);
+      vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({ helpers: [{
+        agentId: 'generic-audit', name: 'scribe-audit-p1', status: 'running', provider: 'codex-cli', model: null, effort: null,
+        createdAt: '2026-12-08T00:00:00Z', startedAt: null,
+      }], scribes: [] });
+      act(() => { useDispatcherDebugStore.getState().setOn(true); });
+      await renderSidebar(<ChromeSidebar />);
+      const group = screen.getByTestId('dispatcher-group');
+      expect(within(group).getAllByRole('treeitem', { name: 'Dispatcher controller' })).toHaveLength(1);
+      const row = screen.getByTestId('dispatcher-debug-helper-generic-audit');
+      expect(within(group).getAllByText('scribe-audit-p1')).toHaveLength(1);
+      expect(screen.queryByTestId('dispatcher-helpers-row')).toBeNull();
+      await act(async () => { fireEvent.click(row); });
+      expect(useDispatcherDebugStore.getState().debugTarget).toEqual({ kind: 'helper', agentId: 'generic-audit' });
+      expect(useDispatcherHelpersStore.getState().selected).toBeNull();
+      act(() => { useDispatcherDebugStore.getState().setOn(false); });
+      expect(screen.queryByTestId('dispatcher-debug-helper-generic-audit')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-work-row')).toBeNull();
+    });
+
+    it('lists overlapping helpers once across debug toggles, selection and disposal, with scribes once (#4757)', async () => {
       turnOn();
       const helpers: DispatcherHelperSummary[] = [
         { agentId: 'ctrl_h1', name: 'ci-triage', task: 'Fix the flaky test', status: { state: 'working', since: Date.now() - 12 * 60_000, taps: 0, pendingTaps: 0 } },
         { agentId: 'ctrl_h2', name: 'Writer', task: 'Write the notes', status: { state: 'asleep', since: null, taps: 0, pendingTaps: 0 } },
       ];
       const summaries = vi.spyOn(window.clubhouse.dispatcher, 'helperSummaries').mockResolvedValue(helpers);
-      vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({
+      const inspector = vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({
         helpers: [{
           agentId: 'ctrl_h1',
           name: 'ci-triage',
@@ -1652,9 +1674,14 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       await act(async () => { fireEvent.keyDown(within(helperRow).getByRole('treeitem'), { key: 'Enter' }); });
       expect(useDispatcherHelpersStore.getState().selected).toBe('ctrl_h1');
 
-      // A disposed helper leaves normal summaries; a stale inspector copy must not restore it.
+      // A disposed helper leaves both inventories, including a retained inspector history entry.
+      const debugState = useDispatcherDebugStore.getState();
+      inspector.mockResolvedValue({
+        helpers: debugState.helpers.map((helper) => ({ ...helper, disposedAt: '2026-12-08T01:00:00Z' })),
+        scribes: debugState.scribes,
+      });
       summaries.mockResolvedValue([helpers[1]]);
-      await act(async () => { await refreshDispatcherHelpers(); });
+      await act(async () => { await refreshDispatcherHelpers(); await refreshDispatcherDebugHelpers(); });
       expect(screen.queryByTestId('dispatcher-helper-ctrl_h1')).toBeNull();
       expect(screen.queryByTestId('dispatcher-debug-helper-ctrl_h1')).toBeNull();
       expect(screen.getAllByTestId('dispatcher-helper-ctrl_h2')).toHaveLength(1);
