@@ -31,7 +31,7 @@ const FILE = '/history-sentinel/telemetry-2026-11-08T10-00-00.000.jsonl';
 const lines = () => [
   JSON.stringify({ t: 'session', v: 4, ts: new Date(T0).toISOString(), scope: 'clubhouse', temporality: 'delta' }),
   ...Array.from({ length: 300 }, (_, i) => JSON.stringify({
-    t: 'event', ts: new Date(T0 + i + 1).toISOString(), name: 'clubhouse.audit.setting', severity: 'info', attrs: {},
+    t: 'event', ts: new Date(T0 + i + 1).toISOString(), name: 'clubhouse.audit.setting', severity: 'info', attrs: {}, exportPolicy: 'exportable',
   })),
 ];
 
@@ -206,6 +206,28 @@ afterEach(async () => {
 });
 
 describe('telemetry history recipient binding', () => {
+  it.each(['restart', 'filter', 'advanced'] as const)('refuses Start for an unstarted offer after a %s restart', async (change) => {
+    await setup();
+    expect(await backfill.getBackfillOffer('otlp')).not.toBeNull();
+    const runtime = getRuntime();
+    if (change === 'restart') expect(await bootstrap.restartTelemetry()).toBe(true);
+    else if (change === 'filter') expect((await control.setFilter('otlp', 'standard', 'all')).ok).toBe(true);
+    else expect((await control.setAdvanced({ otlpTemporality: 'delta' })).ok).toBe(true);
+    expect(getRuntime()).not.toBe(runtime);
+    expect(await backfill.startBackfill('otlp', 'all')).toEqual({ ok: false, reason: 'no_offer' });
+    expect(await backfill.getBackfillOffer('otlp')).toBeNull();
+    expect(total()).toBe(0);
+  });
+
+  it('hides an unstarted offer when its runtime is retired', async () => {
+    await setup();
+    expect(await backfill.getBackfillOffer('otlp')).not.toBeNull();
+    expect(await bootstrap.restartTelemetry()).toBe(true);
+    expect(await backfill.getBackfillOffer('otlp')).toBeNull();
+    expect(backfill.getBackfillStatus('otlp')).toBeNull();
+    expect(total()).toBe(0);
+  });
+
   it('sends existing local history on first enable after adopting the local identity', async () => {
     await setup('otlp', { identity: false, enableInControl: true });
     expect(state.settings).toMatchObject({ installId: '22222222-3333-4444-8555-666666666666', hashSalt: Buffer.alloc(32, 1).toString('base64'), hashSaltSince: 0 });
