@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { QuotaView } from '../../../shared/helper-routing';
 import type { UsageSummary, UsageSummaryProvider } from '../../../shared/usage-summary';
+import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
+import { rollupUsage } from '../../../shared/usage-rollup.mjs';
 import { USAGE_QUOTA_CACHE_KEY } from './usage-quota-cache';
 import { UsageSettingsView } from './UsageSettingsView';
 
@@ -41,8 +43,9 @@ describe('UsageSettingsView', () => {
     expect(screen.getByTestId('usage-quota-codex-cli').textContent).toContain('Weekly60% remaining');
     expect(screen.getByTestId('usage-quota-copilot-cli').textContent).toContain('unknown');
     expect(screen.getByTestId('usage-quota-copilot-cli').textContent).not.toMatch(/%/);
-    expect(screen.getByTestId('usage-tokens-codex-cli').textContent).toContain('3 turns, 100 input (90 cached), 5 output, unknown reasoning');
-    expect(screen.getByTestId('usage-tokens-copilot-cli').textContent).toContain('No usage logged');
+    expect(screen.getByTestId('usage-tokens-codex-cli').textContent).toContain('3 turns, 100 input, 90 cached input, cache writes not reported, 5 output, reasoning not reported');
+    expect(screen.getByTestId('usage-tokens-copilot-cli').textContent).toContain('Tokens not reported. No usage logged.');
+    expect(screen.getByTestId('usage-tokens-copilot-cli').textContent).toContain('Terminal usage is unsupported.');
     expect(screen.getByTestId('usage-role-helper').textContent).toContain('Helpers');
   });
 
@@ -53,13 +56,99 @@ describe('UsageSettingsView', () => {
     await waitFor(() => expect(get).toHaveBeenLastCalledWith(7));
     // Opening asks each CLI again once; changing the period doesn't.
     expect(get.mock.calls.filter((call) => call[1])).toEqual([[1, { refreshQuota: true }]]);
+    expect(screen.getByRole('option', { name: 'Today (UTC)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Last 7 days (UTC)' })).toBeInTheDocument();
+    expect(screen.getByText('Since 2026-11-24 (UTC)')).toBeInTheDocument();
   });
 
   it('says no usage was recorded, and why, instead of showing zeros', async () => {
     mount(async () => ({ ...base, noLines: true, linesRecorded: false, roles: [], providers: base.providers.map(({ usage: _u, ...p }) => p) }));
     expect((await screen.findByTestId('usage-no-lines')).textContent).toContain('Usage is recorded while Logging is on');
-    expect(screen.queryByTestId('usage-tokens-codex-cli')).toBeNull();
+    expect(screen.getByTestId('usage-tokens-codex-cli')).toHaveTextContent('Tokens not reported. No usage logged. Usage logging is off.');
     expect(screen.queryByTestId('usage-role-helper')).toBeNull();
+  });
+
+  describe('provider visibility', () => {
+    const providers = Object.values(PROVIDER_DESCRIPTORS);
+    const cases = [
+      { name: 'zero lines', lines: [], expected: 'Tokens not reported. No usage logged.' },
+      { name: 'only another provider logged', lines: [{ provider: 'codex-cli', input: 10, output: 2 }], expected: 'Tokens not reported. No usage logged.' },
+      { name: 'turns without token fields', lines: [{ provider: 'antigravity-cli' }], expected: '1 turn, input not reported' },
+      { name: 'unsupported terminal runs', lines: [
+        { provider: 'antigravity-cli', driver: 'terminal', coverage: 'not_supported' },
+        { provider: 'copilot-cli', driver: 'terminal', coverage: 'not_supported' },
+      ], expected: 'Terminal usage is unsupported.' },
+      { name: 'reported zero stays zero', lines: [{ provider: 'antigravity-cli', input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 }], expected: '1 turn, 0 input, 0 cached input, 0 cache writes, 0 output, 0 reasoning' },
+    ];
+
+    it('shows every descriptor before the summary is available', () => {
+      mount(() => new Promise<UsageSummary>(() => {}));
+      expect(screen.getAllByTestId(/^usage-tokens-/)).toHaveLength(providers.length);
+      for (const provider of providers) expect(screen.getByTestId(`usage-tokens-${provider.id}`)).toHaveTextContent('Reading…');
+    });
+
+    it.each(cases)('keeps every provider visible with $name', async ({ lines, expected }) => {
+      const rollup = rollupUsage(lines.map((meta, i) => ({
+        ns: 'core:usage', msg: 'Usage turn', ts: '2026-11-24T12:00:00.000Z',
+        meta: { agentId: 'a', sessionId: 's', turnId: `turn-${i}`, ...meta },
+      })), { groupBy: ['provider'] });
+      const summary: UsageSummary = {
+        ...base, noLines: rollup.noLines, roles: [],
+        providers: providers.map((provider) => ({
+          id: provider.id, name: provider.displayName, quotaKind: provider.helperRouting.quota,
+          usage: rollup.rows.find((row) => row.provider === provider.id),
+        })),
+      };
+      mount(async () => summary);
+      await waitFor(() => expect(screen.getByTestId('usage-tokens-antigravity-cli')).toHaveTextContent(expected));
+      expect(screen.getAllByTestId(/^usage-tokens-/)).toHaveLength(providers.length);
+      for (const provider of providers) {
+        const row = screen.getByTestId(`usage-tokens-${provider.id}`);
+        expect(row).toHaveTextContent(provider.displayName);
+        if (!lines.some((line) => line.provider === provider.id)) {
+          expect(row).toHaveTextContent('Tokens not reported. No usage logged.');
+          expect(row.textContent).not.toMatch(/\b0 (?:input|output|cache writes|reasoning)\b/);
+        }
+      }
+      for (const id of ['antigravity-cli', 'copilot-cli']) expect(screen.getByTestId(`usage-tokens-${id}`)).toHaveTextContent('Terminal usage is unsupported.');
+      if (lines.some((line) => line.provider === 'codex-cli')) expect(screen.getByTestId('usage-tokens-codex-cli')).toHaveTextContent('10 input');
+    });
+
+    it('shows partial token subtotals and cache writes', async () => {
+      mount(async () => ({ ...base, providers: [{ ...base.providers[0], usage: {
+        ...base.providers[0].usage!, cacheWrite: 7, missing: { input: 1, cacheWrite: 2 },
+      } }] }));
+      const row = await screen.findByText(/100 input \(partial\)/);
+      expect(row).toHaveTextContent('7 cache writes (partial)');
+      expect(row).toHaveTextContent('5 output');
+      expect(row).not.toHaveTextContent('5 output (partial)');
+    });
+  });
+
+  it('refreshes tokens for the selected UTC period as well as plan limits', async () => {
+    let updated = false;
+    const answers: Array<() => void> = [];
+    const get = mount((days) => {
+      const response = { ...base, days: days as 1 | 7, providers: [{ ...base.providers[0],
+        quota: { state: 'known' as const, source: 'cli_query' as const, asOf: new Date().toISOString(), weekly: { usedPercent: updated ? 20 : 40, resetsAt: null } },
+        usage: { ...base.providers[0].usage!, input: updated ? 250 : 100, cacheWrite: updated ? 15 : null },
+      }] };
+      return updated ? new Promise<UsageSummary>((resolve) => { answers.push(() => resolve(response)); }) : Promise.resolve(response);
+    });
+    await waitFor(() => expect(screen.getByTestId('usage-tokens-codex-cli')).toHaveTextContent('3 turns, 100 input'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    fireEvent.change(screen.getByTestId('usage-period'), { target: { value: '7' } });
+    await waitFor(() => expect(get).toHaveBeenLastCalledWith(7));
+    updated = true;
+    get.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(get.mock.calls).toEqual(expect.arrayContaining([[1, { refreshQuota: true }], [7]]));
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    await act(async () => { for (const answer of answers) answer(); });
+    expect(screen.getByTestId('usage-quota-codex-cli')).toHaveTextContent('80% remaining');
+    expect(screen.getByTestId('usage-tokens-codex-cli')).toHaveTextContent('250 input, 90 cached input, 15 cache writes');
+    expect(screen.getByTestId('usage-period')).toHaveValue('7');
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
   });
 
   describe('plan limits', () => {

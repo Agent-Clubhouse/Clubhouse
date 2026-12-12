@@ -69,6 +69,18 @@ services. It creates no generic settings key, write, remote-host access, polling
 credential reader or routing behavior. Live provider acceptance and independent
 credentials-adjacent review remain separate.
 
+## Local Usage visibility (#5761)
+
+The Usage page keeps a token row for every provider descriptor, including when
+the summary contains no usage lines. Formatting distinguishes unreported values,
+reported zero, per-figure partial subtotals and unsupported Antigravity/Copilot
+terminal usage, and includes cache writes. Period choices state UTC; Refresh
+reloads the selected token period as well as quota. The page and formatter source
+pins are updated with these changes. This is presentation only: no new collector,
+pool rows, routing policy, telemetry export or settings capability is introduced.
+Renderer regressions and the inventory suite are required; execution is deferred
+when the worktree has no installed test dependencies.
+
 ## Field-level reviews
 
 A page family leaves `pending-field-review` only with a `fieldReviews` entry and

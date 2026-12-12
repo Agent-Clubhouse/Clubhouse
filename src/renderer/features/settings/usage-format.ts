@@ -1,11 +1,11 @@
 /**
  * Plain text for Settings › Usage. A limit the provider can't report, or a
- * figure no turn reported, reads "unknown": never a percentage, never 0.
+ * figure no turn reported, reads "not reported": never a percentage, never 0.
  * Every CLI's limits read the same way, as percent remaining.
  */
 import { formatTokenCount } from '../../../shared/dispatcher-settings-page';
 import type { QuotaBar, QuotaProjection } from '../../../shared/quota-pace';
-import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
+import type { UsageRollupFigure, UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -117,20 +117,31 @@ export function projectionText(bar: Pick<QuotaBar, 'limitName'>, projection: Quo
   return `${rate}, ${bar.limitName} reached ${early(projection.earlyMs)}`;
 }
 
-const tokens = (n: number | null): string => (n === null ? 'unknown' : formatTokenCount(n));
+const TOKEN_LABELS: ReadonlyArray<readonly [UsageRollupFigure, string]> = [
+  ['input', 'input'], ['cachedInput', 'cached input'], ['cacheWrite', 'cache writes'], ['output', 'output'], ['reasoning', 'reasoning'],
+];
 
-/** "12 turns, 1.2M input (1.1M cached), 40K output, 9K reasoning", or "No usage logged". */
+/** Missing counts stay explicit; each subtotal with missing turns is marked partial. */
 export function usageText(t: UsageRollupTotals | undefined): string {
-  if (!t || t.turns === 0) return 'No usage logged';
+  if (!t || t.turns === 0) return 'Tokens not reported. No usage logged.';
   const turns = t.turns === 1 ? '1 turn' : `${t.turns} turns`;
-  const parts = [
-    `${tokens(t.input)} input${t.cachedInput !== null ? ` (${tokens(t.cachedInput)} cached)` : ''}`,
-    `${tokens(t.output)} output`,
-    `${tokens(t.reasoning)} reasoning`,
-  ];
+  const parts = TOKEN_LABELS.map(([key, label]) => {
+    const value = t[key];
+    if (value === null || value === undefined) return `${label} not reported`;
+    const partial = (t.missing[key] ?? 0) > 0 || t.turnsWithoutUsage > 0;
+    return `${formatTokenCount(value)} ${label}${partial ? ' (partial)' : ''}`;
+  });
   const none = t.turnsWithoutUsage > 0 ? `. ${t.turnsWithoutUsage} reported no usage` : '';
   const noId = t.turnsWithoutId > 0 ? `. ${t.turnsWithoutId === 1 ? '1 turn' : `${t.turnsWithoutId} turns`} had no id and may be counted twice` : '';
   return `${turns}, ${parts.join(', ')}${none}${noId}`;
+}
+
+/** Current terminal coverage; SDK/headless figures remain visible when reported. */
+export function providerUsageText(providerId: string, usage: UsageRollupTotals | undefined, linesRecorded: boolean): string {
+  const text = usageText(usage);
+  const logging = (!usage || usage.turns === 0) && !linesRecorded ? ' Usage logging is off.' : '';
+  const terminal = providerId === 'copilot-cli' || providerId === 'antigravity-cli' ? ' Terminal usage is unsupported.' : '';
+  return `${text}${(logging || terminal) && !text.endsWith('.') ? '.' : ''}${logging}${terminal}`;
 }
 
 const ROLE_NAMES: Record<string, string> = {

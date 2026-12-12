@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuotaBar } from '../../../shared/quota-pace';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
-import { asOfText, groupPlanBars, projectionText, remainingFill, remainingText, resetText, roleName, usageText } from './usage-format';
+import { asOfText, groupPlanBars, projectionText, providerUsageText, remainingFill, remainingText, resetText, roleName, usageText } from './usage-format';
 
 const totals = (over: Partial<UsageRollupTotals>): UsageRollupTotals => ({
   turns: 2, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 100, missing: {}, sources: {},
@@ -78,19 +78,37 @@ describe('plan limit text', () => {
 });
 
 describe('usageText', () => {
-  it('keeps unknown figures unknown and a reported zero as 0', () => {
-    expect(usageText(totals({}))).toBe('2 turns, 1.2M input (1.1M cached), 40K output, unknown reasoning');
-    expect(usageText(totals({ input: null, cachedInput: null, output: 0, turnsWithoutUsage: 1 }))).toBe('2 turns, unknown input, 0 output, unknown reasoning. 1 reported no usage');
+  it('labels missing figures as not reported and keeps reported zeros', () => {
+    expect(usageText(totals({}))).toBe('2 turns, 1.2M input, 1.1M cached input, cache writes not reported, 40K output, reasoning not reported');
+    expect(usageText(totals({ input: null, cachedInput: null, output: 0, turnsWithoutUsage: 1 }))).toBe('2 turns, input not reported, cached input not reported, cache writes not reported, 0 output (partial), reasoning not reported. 1 reported no usage');
+    expect(usageText(totals({ cacheWrite: 0, reasoning: 0 }))).toContain('0 cache writes, 40K output, 0 reasoning');
+  });
+
+  it('marks each incomplete subtotal partial without hiding other missing figures', () => {
+    expect(usageText(totals({ cacheWrite: 7, missing: { input: 1, cachedInput: 1, cacheWrite: 1, output: 1, reasoning: 2 } })))
+      .toBe('2 turns, 1.2M input (partial), 1.1M cached input (partial), 7 cache writes (partial), 40K output (partial), reasoning not reported');
+  });
+
+  it('keeps turns with no token figures explicit rather than zero', () => {
+    const text = usageText(totals({ input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null, turnsWithoutUsage: 2 }));
+    expect(text).toBe('2 turns, input not reported, cached input not reported, cache writes not reported, output not reported, reasoning not reported. 2 reported no usage');
+    expect(text).not.toMatch(/\b0\b/);
+  });
+
+  it('names unsupported terminal coverage without hiding supported chat figures', () => {
+    expect(providerUsageText('antigravity-cli', undefined, false)).toBe('Tokens not reported. No usage logged. Usage logging is off. Terminal usage is unsupported.');
+    expect(providerUsageText('copilot-cli', totals({}), true)).toBe(`${usageText(totals({}))}. Terminal usage is unsupported.`);
+    expect(providerUsageText('codex-cli', totals({}), false)).toBe(usageText(totals({})));
   });
 
   it('says when turns had no id, since a repeat of one can’t be told apart', () => {
-    expect(usageText(totals({ turnsWithoutId: 1 }))).toBe('2 turns, 1.2M input (1.1M cached), 40K output, unknown reasoning. 1 turn had no id and may be counted twice');
+    expect(usageText(totals({ turnsWithoutId: 1 }))).toBe('2 turns, 1.2M input, 1.1M cached input, cache writes not reported, 40K output, reasoning not reported. 1 turn had no id and may be counted twice');
     expect(usageText(totals({ turnsWithoutUsage: 1, turnsWithoutId: 2 }))).toMatch(/1 reported no usage\. 2 turns had no id and may be counted twice$/);
   });
 
   it('says no usage was logged rather than 0', () => {
-    expect(usageText(undefined)).toBe('No usage logged');
-    expect(usageText(totals({ turns: 0 }))).toBe('No usage logged');
+    expect(usageText(undefined)).toBe('Tokens not reported. No usage logged.');
+    expect(usageText(totals({ turns: 0 }))).toBe('Tokens not reported. No usage logged.');
   });
 
   it('names roles plainly', () => {

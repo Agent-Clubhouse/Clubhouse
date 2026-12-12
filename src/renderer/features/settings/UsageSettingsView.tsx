@@ -7,9 +7,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '../../components/Button';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
+import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
 import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas } from './usage-quota-cache';
-import { roleName, usageText } from './usage-format';
+import { providerUsageText, roleName, usageText } from './usage-format';
 import { PLAN_PROVIDERS, UsagePlanLimits } from './UsagePlanLimits';
 
 function usePlanLimits() {
@@ -61,14 +62,14 @@ function usePlanLimits() {
   }, [take, refreshId]);
 
   const refresh = () => { setRefreshing(true); setRefreshId((id) => id + 1); };
-  return { quotas, refreshing, missed, take, refresh };
+  return { quotas, refreshing, missed, take, refresh, refreshId };
 }
 
 export function UsageSettingsView() {
   const [days, setDays] = useState<UsageSummaryDays>(1);
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { quotas, refreshing, missed, take, refresh } = usePlanLimits();
+  const { quotas, refreshing, missed, take, refresh, refreshId } = usePlanLimits();
 
   useEffect(() => {
     let alive = true;
@@ -83,7 +84,7 @@ export function UsageSettingsView() {
       (err: unknown) => { if (alive) setError(`Couldn’t read usage. ${err instanceof Error ? err.message : String(err)}`); },
     );
     return () => { alive = false; };
-  }, [days, take]);
+  }, [days, take, refreshId]);
 
   const period = (
     <select
@@ -93,8 +94,8 @@ export function UsageSettingsView() {
       className="text-xs bg-ctp-mantle border border-surface-1 rounded px-1.5 py-0.5 text-ctp-text"
       data-testid="usage-period"
     >
-      <option value={1}>Today</option>
-      <option value={7}>Last 7 days</option>
+      <option value={1}>Today (UTC)</option>
+      <option value={7}>Last 7 days (UTC)</option>
     </select>
   );
 
@@ -117,8 +118,10 @@ export function UsageSettingsView() {
               : 'No usage recorded for this period. Usage is recorded while Logging is on, with core:usage on at Info or more detail.'}
           </p>
         )}
-        {summary && !summary.noLines && summary.providers.map((p) => (
-          <SettingsField key={p.id} label={p.name} help={usageText(p.usage)} testId={`usage-tokens-${p.id}`} />
+        {Object.values(PROVIDER_DESCRIPTORS).map((p) => (
+          <SettingsField key={p.id} label={p.displayName}
+            help={summary ? providerUsageText(p.id, summary.providers.find((row) => row.id === p.id)?.usage, summary.linesRecorded) : 'Reading…'}
+            testId={`usage-tokens-${p.id}`} />
         ))}
         {summary && !summary.noLines && summary.otherProviders.map((p) => (
           <SettingsField key={p.provider} label={p.provider} help={usageText(p)} />
@@ -134,7 +137,7 @@ export function UsageSettingsView() {
       )}
 
       <p className={`${settingsHelp} mt-4`}>
-        Copilot and Antigravity terminal runs aren’t counted. Input includes cached input.
+        Input includes cached input and cache writes.
       </p>
     </SettingsPage>
   );
