@@ -221,6 +221,8 @@ export interface PendingPermissionRequest {
   options: readonly PermissionOption[];
   subagentId?: string;
   reason?: PermissionReason;
+  /** The tool call the request is for, when the CLI says (to see whether it then ran). */
+  toolCallId?: string;
   /** When the runtime took the request (runtime clock, ms). */
   createdAt: number;
 }
@@ -1975,6 +1977,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       options: data.options.map((o) => ({ ...o })),
       ...(data.subagentId !== undefined && { subagentId: data.subagentId }),
       ...(data.reason !== undefined && { reason: data.reason }),
+      ...(data.toolCallId !== undefined && { toolCallId: data.toolCallId }),
       createdAt: this.now(),
     });
   }

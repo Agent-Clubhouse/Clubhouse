@@ -163,6 +163,8 @@ export interface PermissionItem extends ChatItemBase {
   kind: 'permission';
   request: PendingPermission;
   decision?: ChatEventDataMap['permission_resolved']['decision'];
+  /** Who answered it: 'voice' is a spoken approval on a call (#5680). */
+  by?: ChatEventDataMap['permission_resolved']['by'];
 }
 
 /** A question the agent asked, kept in the transcript with its answer once given. */
@@ -1059,7 +1061,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
     case 'permission_resolved': {
       // Its row, by id: every item belongs to the current session (a new one starts the items over).
       const row = findItemIndex(state.items, `permission:${sid}:${event.data.requestId}`);
-      if (row !== -1) state = { ...state, items: setItem(state.items, row, { ...(state.items[row] as PermissionItem), decision: event.data.decision }) };
+      if (row !== -1) state = { ...state, items: setItem(state.items, row, { ...(state.items[row] as PermissionItem), decision: event.data.decision, ...(event.data.by !== undefined && { by: event.data.by }) }) };
       const resolved = state.pendingPermissions.find((p) => p.requestId === event.data.requestId);
       const pendingPermissions = state.pendingPermissions.filter((p) => p.requestId !== event.data.requestId);
       // A plan approval (or denial) settles the plan card for that tool call.
