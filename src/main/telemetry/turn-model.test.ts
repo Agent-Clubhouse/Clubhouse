@@ -47,4 +47,30 @@ describe('bounded turn model evidence', () => {
     expect(bag()['clubhouse.model.exact']).toBe('other');
     expect(bag()['clubhouse.turn.context_limit']).toBeUndefined();
   });
+  it.each(['gpt-6.1-sol', null, 'custom-B'])('invalidates raw session_info replacement %s', replacement => {
+    const state = new TurnModel();
+    const fold = (type: string, data: unknown) => state.fold({ type, data } as ChatEvent);
+    const bag = () => Object.fromEntries(state.attributes().map(a => [a.key, a.value]));
+    fold('session_started', { provider: 'codex-cli', model: 'custom-A' });
+    fold('session_info', { effort: 'high' });
+    fold('usage', { context: { used: 1200, size: 200000 } });
+    fold('session_info', { model: 'custom-A' });
+    expect(bag()['clubhouse.turn.context_limit']).toBe(200000);
+    fold('turn_started', {});
+    expect(bag()['clubhouse.turn.context_limit']).toBe(200000);
+    fold('session_info', { model: replacement });
+    expect(bag()['clubhouse.turn.context_tokens']).toBeUndefined();
+    expect(bag()['clubhouse.turn.context_limit']).toBeUndefined();
+    expect(bag()['clubhouse.turn.effort']).toBe('none');
+    fold('session_info', { model: 'claude-opus-5-5', effort: 'low', contextLimits: { effectiveTokens: 100000 } });
+    expect(bag()['clubhouse.turn.context_limit']).toBe(100000);
+    expect(bag()['clubhouse.turn.effort']).toBe('low');
+  });
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN])('rejects invalid context evidence %s', value => {
+    const state = new TurnModel();
+    state.fold({ type: 'usage', data: { context: { used: value, size: value } } } as ChatEvent);
+    state.fold({ type: 'session_info', data: { contextLimits: { effectiveTokens: value } } } as ChatEvent);
+    expect(state.attributes().some(a => a.key.includes('context'))).toBe(false);
+  });
+
 });

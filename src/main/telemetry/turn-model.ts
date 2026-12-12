@@ -6,6 +6,9 @@ import { providerTelemetryCode } from '../../shared/providers/descriptors';
 import { modelFamily } from './spawn-telemetry';
 
 export class TurnModel {
+  // Retained only to detect replacements, including different custom ids in the same bucket.
+  // Never included in attributes or diagnostics.
+  private rawModel?: string | null;
   private model = exactModel();
   private effort = effortLevel();
   private provider = providerTelemetryCode('');
@@ -16,13 +19,23 @@ export class TurnModel {
     if (event.type === 'turn_started') this.used = undefined;
     if (event.type === 'session_started') {
       this.provider = providerTelemetryCode(event.data.provider);
+      this.rawModel = event.data.model;
       this.model = exactModel(event.data.model);
     } else if (event.type === 'session_info') {
-      if (event.data.model !== undefined) this.model = exactModel(event.data.model);
+      if (event.data.model !== undefined) {
+        if (event.data.model !== this.rawModel) {
+          this.used = undefined;
+          this.limit = undefined;
+          this.effort = effortLevel();
+        }
+        this.rawModel = event.data.model;
+        this.model = exactModel(event.data.model);
+      }
       if (event.data.effort !== undefined) this.effort = effortLevel(event.data.effort);
       const limit = event.data.contextLimits?.effectiveTokens;
       if (valid(limit)) this.limit = limit;
     } else if (event.type === 'model_changed') {
+      this.rawModel = event.data.modelId;
       this.model = exactModel(event.data.modelId);
       this.effort = effortLevel(event.data.effort);
       this.used = undefined;
