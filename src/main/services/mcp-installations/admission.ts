@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type {
   InstallationPlanEntry, InstallationReceipt, InstallationRef,
 } from '../../../shared/mcp-installation';
-import { permittedTools, publicName, type ReviewedTool } from './method-policy';
+import { permittedMethods, publicName, type ReviewedTool } from './method-policy';
 
 type Launch = InstallationReceipt['launch'];
 
@@ -16,6 +16,7 @@ export interface HostApproval {
   readonly resource: InstallationRef<'resource'>;
   readonly registration: InstallationRef<'registration'>;
   readonly binding: InstallationRef<'binding'>;
+  readonly family: InstallationRef<'family'>;
   readonly tools: readonly ReviewedTool[];
 }
 
@@ -38,7 +39,7 @@ function positive(n: number): boolean {
 }
 
 function pin(input: HostApproval) {
-  const { receipt, platform, start, routeApproved, alias, recipient, registration, binding, resource } = input;
+  const { receipt, platform, start, routeApproved, alias, recipient, registration, binding, family, resource } = input;
   const { launch, session, plan } = receipt;
   const { provider, driver, mode, adapterBuild, launchPolicyRevision, epoch } = plan;
   if (platform !== 'darwin' || start !== 'fresh' || routeApproved !== true || mode !== 'chat'
@@ -48,13 +49,14 @@ function pin(input: HostApproval) {
   if (entry.enabled !== true || ![entry.generation, entry.revision, entry.appliedRevision, entry.partRevision,
     entry.brokerPolicyVersion, entry.profileRevision, launchPolicyRevision, epoch.policy, epoch.authorization]
     .every(positive)) refuse();
-  if (![recipient, resource, registration, binding, launch, session, adapterBuild, epoch.boot, entry.installationId,
+  if (![recipient, resource, registration, binding, family, launch, session, adapterBuild, epoch.boot, entry.installationId,
     entry.agentIncarnation, entry.hostInstance, entry.projectRegistration, entry.partId]
     .every(id => typeof id === 'string' && id.trim().length > 0)) refuse();
-  const tools = permittedTools(input.tools);
+  const methods = permittedMethods(input.tools);
+  const tools = Object.freeze(methods.map(method => method.name));
   if (!tools.length) refuse();
   return Object.freeze({
-    entry, launch, session, alias, recipient, registration, binding, resource, tools,
+    entry, launch, session, alias, recipient, registration, binding, family, resource, tools, methods,
     epoch: Object.freeze({ ...epoch }), launchPolicyRevision, adapterBuild,
   });
 }
@@ -101,7 +103,8 @@ export class Admissions {
       const bound = read();
       if (bound.launch !== launch || bound.epoch.boot !== this.boot || this.#sessions.has(bound.session)) refuse();
       for (const { pin: other } of this.#open) {
-        if (other.registration === bound.registration || other.entry.installationId === bound.entry.installationId) refuse();
+        if (other.registration === bound.registration || other.family === bound.family
+          || other.entry.installationId === bound.entry.installationId) refuse();
       }
       const life = new AbortController();
       const expires = performance.now() + 30_000;
