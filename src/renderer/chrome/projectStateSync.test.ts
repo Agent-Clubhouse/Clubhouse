@@ -15,7 +15,6 @@ function fakeMain() {
   };
   return { api, hydrates, ops, broadcast: (change: ProjectStateChange) => onChange?.(change), subscribed: () => onChange !== null };
 }
-const flush = () => new Promise((r) => setTimeout(r, 0));
 const state = (s: Partial<ProjectState> = {}): ProjectState => ({ ...DEFAULT_PROJECT_STATE, ...s });
 
 describe('startProjectStateSync (#2458)', () => {
@@ -30,7 +29,7 @@ describe('startProjectStateSync (#2458)', () => {
     expect(main.api.applyStateOp).not.toHaveBeenCalled();
 
     main.hydrates[0].resolve(state({ pinnedProjectIds: ['main'] }));
-    await flush();
+    await vi.waitFor(() => expect(replace).toHaveBeenLastCalledWith(state({ pinnedProjectIds: ['main', 'a'], idleDays: 3 })));
     expect(main.ops.map((o) => [o.seq, o.op.type])).toEqual([[1, 'setPinned'], [2, 'setIdleDays']]);
     expect(replace).toHaveBeenLastCalledWith(state({ pinnedProjectIds: ['main', 'a'], idleDays: 3 }));
   });
@@ -40,7 +39,7 @@ describe('startProjectStateSync (#2458)', () => {
     const replace = vi.fn();
     const sync = startProjectStateSync(main.api, { legacy: () => state(), replace });
     main.hydrates[0].resolve(state());
-    await flush();
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith(state()));
     sync.send({ type: 'setPinned', projectId: 'mine', pinned: true });
     const clientId = main.ops[0].clientId;
 
@@ -60,10 +59,11 @@ describe('startProjectStateSync (#2458)', () => {
     const onError = vi.fn();
     const sync = startProjectStateSync(main.api, { legacy: () => state(), replace, onError });
     main.hydrates[0].resolve(state());
-    await flush();
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith(state()));
     sync.send({ type: 'setPinned', projectId: 'a', pinned: true });
-    main.ops[0].reject(new Error('no'));
-    await flush();
+    const refused = new Error('no');
+    main.ops[0].reject(refused);
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(refused));
     expect(replace).toHaveBeenLastCalledWith(state());
     expect(onError).toHaveBeenCalled();
   });
@@ -71,9 +71,11 @@ describe('startProjectStateSync (#2458)', () => {
   it('stays local when main has no project state', async () => {
     const main = fakeMain();
     const replace = vi.fn();
-    const sync = startProjectStateSync(main.api, { legacy: () => state(), replace, onError: vi.fn() });
-    main.hydrates[0].reject(new Error('no handler'));
-    await flush();
+    const onError = vi.fn();
+    const sync = startProjectStateSync(main.api, { legacy: () => state(), replace, onError });
+    const unavailable = new Error('no handler');
+    main.hydrates[0].reject(unavailable);
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(unavailable));
     sync.send({ type: 'setPinned', projectId: 'a', pinned: true });
     expect(main.api.applyStateOp).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
@@ -117,35 +119,56 @@ describe('chromeStore with the main-process sync (#2458)', () => {
     const fresh = await import('./chromeStore');
     localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify({ version: 2, pinnedProjectIds: ['stale'], sidebarWidth: 300 }));
     const main = fakeMain();
-    fresh.connectProjectStateSync(main.api);
-    // Main holds no pins (unpinned since): the same as this window's untouched defaults.
-    main.hydrates[0].resolve(state());
-    await flush();
-    fresh.ensureChromeStateLoaded();
-    expect(fresh.useChromeStore.getState()).toMatchObject({ pinnedProjectIds: [], sidebarWidth: 300 });
-    fresh.connectProjectStateSync(undefined);
+    const originalReplace = fresh.useChromeStore.getState().replaceProjectState;
+    const replace = vi.fn(originalReplace);
+    fresh.useChromeStore.setState({ replaceProjectState: replace });
+    try {
+      fresh.connectProjectStateSync(main.api);
+      // Main holds no pins (unpinned since): the same as this window's untouched defaults.
+      main.hydrates[0].resolve(state());
+      await vi.waitFor(() => {
+        expect(replace).toHaveBeenCalledWith(state());
+        expect(replace).toHaveReturnedWith(undefined);
+      });
+      fresh.ensureChromeStateLoaded();
+      expect(fresh.useChromeStore.getState()).toMatchObject({ pinnedProjectIds: [], sidebarWidth: 300 });
+    } finally {
+      fresh.connectProjectStateSync(undefined);
+      fresh.useChromeStore.setState({ replaceProjectState: originalReplace });
+    }
   });
 
   it('applies desktop actions at once and sends each one to main', async () => {
     const main = fakeMain();
-    connectProjectStateSync(main.api);
-    main.hydrates[0].resolve(state());
-    await flush();
-    const store = useChromeStore.getState();
-    store.togglePinned('p');
-    store.markProjectInactive('p'); // pinned: refused, nothing sent
-    store.markProjectInactive('q');
-    store.markProjectActive('q', 1_000);
-    store.markActivity('q', 2_000); // within the write interval: nothing sent
-    store.setIdleDays(30);
-    store.forgetProjects(['p']);
-    expect(useChromeStore.getState()).toMatchObject({ pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: { q: 1_000 }, idleDays: 30 });
-    expect(main.ops.map((o) => o.op)).toEqual([
-      { type: 'setPinned', projectId: 'p', pinned: true },
-      { type: 'setInactive', projectId: 'q', inactive: true, at: expect.any(Number) },
-      { type: 'setInactive', projectId: 'q', inactive: false, at: 1_000 },
-      { type: 'setIdleDays', days: 30 },
-      { type: 'forget', projectIds: ['p'] },
-    ]);
+    const originalReplace = useChromeStore.getState().replaceProjectState;
+    const replace = vi.fn(originalReplace);
+    useChromeStore.setState({ replaceProjectState: replace });
+    try {
+      connectProjectStateSync(main.api);
+      main.hydrates[0].resolve(state());
+      await vi.waitFor(() => {
+        expect(replace).toHaveBeenCalledWith(state());
+        expect(replace).toHaveReturnedWith(undefined);
+      });
+      const store = useChromeStore.getState();
+      store.togglePinned('p');
+      store.markProjectInactive('p'); // pinned: refused, nothing sent
+      store.markProjectInactive('q');
+      store.markProjectActive('q', 1_000);
+      store.markActivity('q', 2_000); // within the write interval: nothing sent
+      store.setIdleDays(30);
+      store.forgetProjects(['p']);
+      expect(useChromeStore.getState()).toMatchObject({ pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: { q: 1_000 }, idleDays: 30 });
+      expect(main.ops.map((o) => o.op)).toEqual([
+        { type: 'setPinned', projectId: 'p', pinned: true },
+        { type: 'setInactive', projectId: 'q', inactive: true, at: expect.any(Number) },
+        { type: 'setInactive', projectId: 'q', inactive: false, at: 1_000 },
+        { type: 'setIdleDays', days: 30 },
+        { type: 'forget', projectIds: ['p'] },
+      ]);
+    } finally {
+      connectProjectStateSync(undefined);
+      useChromeStore.setState({ replaceProjectState: originalReplace });
+    }
   });
 });
