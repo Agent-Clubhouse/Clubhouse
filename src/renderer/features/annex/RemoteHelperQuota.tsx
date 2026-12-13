@@ -13,9 +13,12 @@ function instant(value: unknown): string | null {
 interface Window { state: 'known' | 'missing' | 'invalid'; percent?: number | null; reset?: string | null; reached?: boolean }
 interface Row { provider: string; status: string; unknown: boolean; asOf: string | null; weekly: Window; fiveHour: Window; grouped?: boolean; capacity?: 'available' | 'exhausted' }
 interface Snapshot { serverTime: string; rows: Row[] }
+function isUsagePercent(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100);
+}
 function window(value: unknown, now: number): Window {
   if (value === undefined || value === null) return { state: 'missing' };
-  if (!object(value) || !(value.usedPercent === null || typeof value.usedPercent === 'number' && Number.isFinite(value.usedPercent) && value.usedPercent >= 0 && value.usedPercent <= 100)
+  if (!object(value) || !isUsagePercent(value.usedPercent)
     || !(value.limitReached === undefined || typeof value.limitReached === 'boolean')) return { state: 'invalid' };
   const reset = instant(value.resetsAt);
   if (value.resetsAt !== null && (!reset || Date.parse(reset) <= now)) return { state: 'invalid' };
