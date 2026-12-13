@@ -47,11 +47,38 @@ describe('linking the same project on two computers (#3066)', () => {
     expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual(['p1', 'p2']);
   });
 
-  it('leaves out a computer that was unpaired, though its list is still in memory', async () => {
+  it('leaves out a computer that was unpaired, though its list is still in memory', async ({ signal }) => {
+    const paired = useAnnexClientStore.getState().satellites;
+    const cached = useRemoteProjectStore.getState().satelliteProjects.bb;
     useAnnexClientStore.setState({ satellites: [] } as never);
-    const { container } = render(<><LinkSuggestionLine /><LinkedProjectsSection projectId="p1" /></>);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(container).toBeEmptyDOMElement();
+    let view: ReturnType<typeof render> | undefined;
+    let failure: { error: unknown } | undefined;
+    const check = () => { if (signal.aborted) throw signal.reason; };
+    try {
+      // Settle both consumers' mount effects and any promise-scheduled lookup
+      // before checking absence. The cached list is deliberately still present.
+      await act(async () => { check(); view = render(<><LinkSuggestionLine /><LinkedProjectsSection projectId="p1" /></>); });
+      check();
+      expect(useRemoteProjectStore.getState().satelliteProjects.bb).toBe(cached);
+      expect(window.clubhouse.project.getRepoKeys).not.toHaveBeenCalled();
+      expect(view!.container).toBeEmptyDOMElement();
+
+      // Mocked visibility only: do not invoke pairing or linking operations.
+      // The same mounted consumers and cached project must become visible once
+      // the fixture is paired and the real hooks consume the mocked repo keys.
+      act(() => useAnnexClientStore.setState({ satellites: paired }));
+      const sidebar = await screen.findByTestId('link-suggestion');
+      check();
+      expect(sidebar).toHaveTextContent('Site is also on Studio, with the same git remote.');
+      const settings = await screen.findByTestId('linked-project-suggestion');
+      check();
+      expect(settings).toHaveTextContent('Site on Studio');
+      expect(window.clubhouse.project.getRepoKeys).toHaveBeenCalledTimes(2);
+    } catch (error) { failure = { error }; }
+    try { view?.unmount(); } catch (error) { failure ??= { error }; }
+    // A timed-out continuation must not reset a later fixture's shared store.
+    try { if (!signal.aborted) useAnnexClientStore.setState({ satellites: [] }); } catch (error) { failure ??= { error }; }
+    if (failure) throw failure.error;
   });
 
   it('names a linked project whose computer isn\'t connected, never by its id', () => {
