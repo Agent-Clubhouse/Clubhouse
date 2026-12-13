@@ -29,7 +29,7 @@ function fixture(id = first) {
     vaultVersion: 0, family: null, digest: null, attempt: null, denial: null, journal: 'clean', spent: [],
   };
   const disk = {
-    head: initial, slots: null as string | null, witness: true, owner: 0, clean: true,
+    head: initial, slots: null as string | null, witness: true, owner: 0, clean: true, starts: [] as boolean[],
     state: 'strong' as ReturnType<VaultBackend['state']>,
   };
   let epoch = 0;
@@ -45,6 +45,7 @@ function fixture(id = first) {
       if (target !== id || disk.owner) throw new Error('busy');
       const token = disk.owner = ++epoch;
       const cleanStart = disk.clean;
+      disk.starts.push(cleanStart);
       disk.clean = false;
       const current = () => disk.owner === token;
       return {
@@ -77,6 +78,7 @@ function fixture(id = first) {
     reconcileRemoval: () => step('inspect'),
     restoreFences: () => step('fences'), reconcile: () => step('reconcile'),
     invalidate: () => step('invalidate'), acknowledge: () => step('acknowledge'), remove: () => step('remove'),
+    invalidateLeases: () => step('invalidate-leases'),
     authorize: () => step('authorize'), use: () => step('use'), refresh: () => step('refresh'),
   };
   const create = () => new InstallationVault(id, host);
@@ -86,6 +88,63 @@ function fixture(id = first) {
 }
 
 describe('installation vault', () => {
+  it('erases caller buffers on success and refusal', () => {
+    const { vault } = fixture();
+    const firstInput = material(1);
+    const next = vault.replace(vault.open(), connect, firstInput);
+    const refused = material(2);
+    expect(() => vault.replace({ ...next, generation: 0 }, rotate, refused)).toThrow(unavailable);
+    for (const input of [firstInput, refused]) {
+      expect(input.credential).toEqual(Buffer.alloc(input.credential.length));
+      expect(input.refresh).toEqual(Buffer.alloc(input.refresh.length));
+    }
+  });
+
+  it('reopens cleanly after a refused lease', () => {
+    const { vault, host, provision, disk, create } = fixture();
+    const version = provision();
+    host.authorize = () => false;
+    expect(() => vault.use(version)).toThrow(unavailable);
+    expect(vault.quarantined).toBe(false);
+    vault.close();
+    expect(disk.clean).toBe(true);
+    host.authorize = () => true;
+    const reopened = create();
+    expect(reopened.open()).toEqual(version);
+    expect(disk.starts).toEqual([true, true]);
+    reopened.use(version);
+  });
+
+  it.each(['boot', 'use', 'replace'] as const)('releases cleanly after lock during %s and reopens after unlock', phase => {
+    const { vault, provision, disk, create, events } = fixture();
+    const version = provision();
+    if (phase === 'boot') vault.close();
+    disk.state = 'locked';
+    if (phase === 'boot') expect(() => vault.open()).toThrow(unavailable);
+    if (phase === 'use') expect(() => vault.use(version)).toThrow(unavailable);
+    if (phase === 'replace') expect(() => vault.replace(version, rotate, material(2))).toThrow(unavailable);
+    expect(vault.quarantined).toBe(false);
+    expect(events).toContain('invalidate-leases');
+    vault.close();
+    expect(disk.clean).toBe(true);
+    disk.state = 'strong';
+    const reopened = create();
+    expect(reopened.open()).toEqual(version);
+    expect(disk.starts.at(-1)).toBe(true);
+    reopened.use(version);
+  });
+
+  it.each(['retire', 'disconnect'] as const)('requires host intent before %s effects', kind => {
+    const { vault, host, provision, events, disk } = fixture();
+    const version = provision();
+    events.length = 0;
+    host.authorizeDenial = intent => intent.kind !== kind;
+    expect(() => vault.deny(denial(version, kind))).toThrow(unavailable);
+    expect(disk.head.journal).toBe('clean');
+    expect(events).toEqual([]);
+    vault.use(version);
+  });
+
   it('stores only sealed slots and hands a short-lived buffer to the fixed broker', () => {
     const { vault, disk, host, provision } = fixture();
     const version = provision();
@@ -179,7 +238,7 @@ describe('installation vault', () => {
       if (loss === 'witness') disk.witness = false;
     };
     expect(() => vault.use(version)).toThrow(unavailable);
-    expect(vault.quarantined).toBe(true);
+    expect(vault.quarantined).toBe(loss !== 'backend');
     expect(events).not.toContain('use');
   });
 

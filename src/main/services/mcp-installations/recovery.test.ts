@@ -34,12 +34,21 @@ function fixture(journal: VaultHead['journal']) {
     restoreFences: () => step('fences'), reconcile: () => step('reconcile'),
   };
   function boot(active = writer) {
-    return recoverVault(active, version.installationId, host, () => step('backend'));
+    return recoverVault(active, version.installationId, host);
   }
   return { events, boot, writer, host, hooks };
 }
 
 describe('vault boot', () => {
+  it('projects only the version and fences into recovery callbacks', () => {
+    const { boot, host } = fixture('complete');
+    const seen: unknown[] = [];
+    host.verify = host.reconcile = state => { seen.push(state); return true; };
+    const { denial, journal } = boot();
+    const expected = { ...version, generation: 2, revision: 2, family: null, vaultVersion: 0, denial, journal };
+    expect(seen).toEqual([expected, expected]);
+  });
+
   it('replays completed fences before reading storage without requiring an unlocked key', () => {
     const { boot, events } = fixture('complete');
     expect(boot().journal).toBe('complete');
@@ -61,7 +70,7 @@ describe('vault boot', () => {
       const { boot, host, events } = fixture('clean');
       host[check] = () => false;
       expect(() => boot()).toThrow();
-      expect(events).not.toContain('backend');
+      expect(events).not.toContain('snapshot');
     }
   });
 
@@ -78,7 +87,7 @@ describe('vault boot', () => {
         events.length = 0;
         expect(() => boot({ ...writer, cleanStart: false })).toThrow();
         if (journal !== 'clean') expect(events).toContain('replay');
-        expect(events).not.toContain('backend');
+        expect(events).not.toContain('snapshot');
         expect(events).not.toContain('replace');
       }
     },

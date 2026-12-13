@@ -17,14 +17,19 @@ export function commitDenial(writer: VaultWriter, head: VaultHead): VaultHead {
   });
 }
 
+export function denialIntent(request: InstallationDenial): InstallationDenial {
+  const { installationId, revision, generation, partId, partRevision, hostInstance, projectRegistration,
+    agentIncarnation, kind, transactionId } = request;
+  return Object.freeze({ installationId, revision, generation, partId, partRevision, hostInstance,
+    projectRegistration, agentIncarnation, kind, transactionId });
+}
+
 /** The caller closes admission before entering, including on writer failure. */
 export function recordDenial(
   writer: VaultWriter, current: VaultHead, request: InstallationDenial, effects: DenialEffects,
 ): VaultHead {
-  const { installationId, revision, generation, partId, partRevision, hostInstance, projectRegistration,
-    agentIncarnation, kind, transactionId } = request;
-  const denial = Object.freeze({ installationId, revision, generation, partId, partRevision, hostInstance,
-    projectRegistration, agentIncarnation, kind, transactionId });
+  const denial = denialIntent(request);
+  const { kind, transactionId } = denial;
   requireVault((kind === 'disconnect' || kind === 'retire') && !!transactionId
     && matchesVersion(current, { ...denial, family: current.family, vaultVersion: current.vaultVersion })
     && (current.journal === 'clean' || (current.journal === 'complete' && kind === 'retire'))

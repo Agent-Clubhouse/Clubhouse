@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, type KeyObject } from 'node:crypto';
 import type { InstallationDenial, InstallationId } from '../../../shared/mcp-installation';
-import { recordDenial, type DenialEffects } from './denials';
+import { denialIntent, recordDenial, type DenialEffects } from './denials';
 import { recoverVault, type RecoveryHost } from './recovery';
 import {
   matchesVersion, readHead, requireVault, vaultVersion, verifiedSlots, verifyHead,
@@ -15,6 +15,7 @@ export interface VaultBackend {
   withKey(id: InstallationId, use: (key: KeyObject) => void): void;
 }
 
+/** Ownership transfers on submission. Both buffers are erased on success or refusal. */
 export interface CredentialInput {
   /** Includes the private binding. The refresh slot is reserved for single-use dispatch. */
   readonly credential: Uint8Array;
@@ -30,6 +31,9 @@ export interface VaultHost extends RecoveryHost, DenialEffects {
   backend: VaultBackend;
   /** Check the live owner, review or dispatch lease under this same sequencer. */
   authorize(version: VaultVersion, operation: Operation, proposed?: VaultVersion): boolean;
+  /** Additional synchronous check of the host entry point's already authorized intent. */
+  authorizeDenial?(request: InstallationDenial): boolean;
+  invalidateLeases(id: InstallationId): boolean;
   /** Fixed broker entry points. Consume synchronously. Buffers expire on return. */
   use(version: VaultVersion, credential: Uint8Array): boolean;
   refresh(version: VaultVersion, attempt: Attempt, refresh: Uint8Array): boolean;
@@ -93,15 +97,24 @@ export class InstallationVault {
     }
   }
 
-  #strong = () => this.#host.backend.state() === 'strong';
+  #strong = (written = false) => {
+    if (this.#host.backend.state() === 'strong') return true;
+    requireVault(this.#host.invalidateLeases(this.#id));
+    // Only an intact, unchanged snapshot can be released cleanly on lock.
+    requireVault(!written && !!this.#head && !!this.#writer && this.#head.attempt === null);
+    verifyHead(this.#writer, this.#head);
+    throw stale;
+  };
 
   open(): VaultVersion {
     return this.#run(() => {
       requireVault(!this.#writer);
       const writer = this.#writer = this.#host.acquire(this.#id);
-      const head = recoverVault(writer, this.#id, this.#host, this.#strong);
+      const head = recoverVault(writer, this.#id, this.#host);
       this.#head = head;
       this.#blocked = false;
+      if (head.journal === 'clean') this.#strong();
+      verifyHead(writer, head);
       return vaultVersion(head);
     });
   }
@@ -122,13 +135,19 @@ export class InstallationVault {
     const head = this.#head;
     requireVault(!this.#blocked && !!writer && !!head);
     if (!matchesVersion(head, expected)) throw stale;
-    requireVault(this.#host.authorize(vaultVersion(head), operation, proposed));
+    const authorized = this.#host.authorize(vaultVersion(head), operation, proposed);
+    if (authorized === false && head.attempt === null) {
+      verifyHead(writer, head);
+      throw stale;
+    }
+    requireVault(authorized);
     requireVault(this.#strong());
     verifyHead(writer, head);
     return { writer, head };
   }
 
   #withKey(work: (key: Buffer, master: KeyObject) => void): void {
+    const before = this.#head;
     let active = true;
     let completed = false;
     try {
@@ -147,20 +166,26 @@ export class InstallationVault {
     } finally {
       active = false;
     }
-    requireVault(completed && this.#strong());
+    requireVault(completed && this.#strong(before !== this.#head));
   }
 
   replace(expected: VaultVersion, change: Rotation, input: CredentialInput): VaultVersion {
+    if (this.#busy) {
+      input.credential.fill(0);
+      input.refresh.fill(0);
+      throw new Error('vault unavailable');
+    }
     return this.#run(() => {
-      const proposal: Rotation = { ...change };
-      const { writer, head } = this.#check(expected, proposal.kind);
-      if (proposal.kind === 'refresh' && proposal.attempt !== head.attempt) throw stale;
-      const next = vaultVersion(successor(head, proposal));
+      const { credential: source, refresh: token } = input;
       let credential: Buffer;
       let refresh: Buffer;
       try {
-        credential = Buffer.from(input.credential);
-        refresh = Buffer.from(input.refresh);
+        const proposal: Rotation = { ...change };
+        const { writer, head } = this.#check(expected, proposal.kind);
+        if (proposal.kind === 'refresh' && proposal.attempt !== head.attempt) throw stale;
+        const next = vaultVersion(successor(head, proposal));
+        credential = Buffer.from(source);
+        refresh = Buffer.from(token);
         requireVault(credential.length > 0 && refresh.length > 0);
         this.#withKey((key, master) => {
           const slots = JSON.stringify({
@@ -172,11 +197,13 @@ export class InstallationVault {
           this.#check(head, proposal.kind, next);
           this.#head = publishRotation(writer, head, next, { slots, tags }, this.#strong);
         });
+        return next;
       } finally {
         credential?.fill(0);
         refresh?.fill(0);
+        source.fill(0);
+        token.fill(0);
       }
-      return vaultVersion(next);
     });
   }
 
@@ -216,15 +243,20 @@ export class InstallationVault {
     verifyHead(writer, head);
   }
 
-  /** Available even after backend failure. No key access or remote effect. */
+  /**
+   * The host entry point MUST verify authorized intent for this exact local
+   * effect before invoking deny. Remains available while the backend is locked.
+   */
   deny(request: InstallationDenial): VaultVersion {
     return this.#run(() => {
+      const intent = denialIntent(request);
+      if (this.#host.authorizeDenial && this.#host.authorizeDenial(intent) !== true) throw stale;
       const wasBlocked = this.#blocked;
       this.#blocked = true;
       const writer = this.#writer;
       requireVault(!!writer);
       const head = readHead(writer, this.#id);
-      this.#head = recordDenial(writer, head, request, this.#host);
+      this.#head = recordDenial(writer, head, intent, this.#host);
       this.#blocked = wasBlocked;
       return vaultVersion(this.#head);
     });

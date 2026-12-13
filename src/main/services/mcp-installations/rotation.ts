@@ -47,21 +47,21 @@ export function successor(head: VaultHead, change: Rotation): VaultVersion {
 
 /** A crash between the two barriers leaves a digest mismatch, never a usable partial write. */
 export function publishRotation(
-  writer: VaultWriter, head: VaultHead, next: VaultVersion, sealed: SealedSlots, strong: () => boolean,
+  writer: VaultWriter, head: VaultHead, next: VaultVersion, sealed: SealedSlots, strong: (written: boolean) => boolean,
 ): VaultHead {
   const { slots, tags } = sealed;
   const spent = [...head.spent, ...tags];
   requireVault(tags.length === 2 && new Set(spent).size === spent.length);
   verifiedSlots(writer, head);
-  requireVault(strong());
+  requireVault(strong(false));
   requireVault(writer.replaceSlots(slots));
   verifyHead(writer, head);
   requireVault(writer.readSlots() === slots);
-  requireVault(strong());
+  requireVault(strong(true));
   const committed = advance(writer, head, {
     ...next, digest: slotDigest(slots), spent, journal: 'clean', attempt: null,
   });
   verifiedSlots(writer, committed);
-  requireVault(strong());
+  requireVault(strong(true));
   return committed;
 }
