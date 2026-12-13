@@ -5,6 +5,7 @@ import { BrowserWindow, ipcMain } from 'electron';
 import type { WebSocket } from 'ws';
 import { CHAT_CONTRACT_VERSION } from '../../shared/chat';
 import { IPC } from '../../shared/ipc-channels';
+import type { AnnexPeer } from '../../shared/types';
 import { TEST_CONTROLLER } from './__fixtures__/annex-server-harness';
 
 // Load both production subscribers only after restoring the real hook and window buses.
@@ -46,8 +47,9 @@ async function fixture() {
   const config = await import('./agent-config');
   const { freshSavedPairing } = await import('./annex-pairing-incarnation');
   const peer = freshSavedPairing({ ...TEST_CONTROLLER, kind: 'phone' as const, role: 'satellite' as const });
+  const paired = new Map<string, AnnexPeer>([[peer.fingerprint, peer]]);
   vi.mocked((await import('./annex-tls')).createTlsServerOptions).mockReturnValue({});
-  vi.mocked((await import('./annex-peers')).getPeer).mockImplementation(fp => fp === peer.fingerprint ? peer : undefined);
+  vi.mocked((await import('./annex-peers')).getPeer).mockImplementation(fp => paired.get(fp));
   vi.mocked((await import('./group-project-registry')).groupProjectRegistry.list).mockResolvedValue([]);
   vi.mocked((await import('./plugin-manifest-registry')).listAllManifests).mockReturnValue([]);
   vi.mocked((await import('./theme-service')).getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' });
@@ -92,13 +94,23 @@ async function fixture() {
   const cache = [..._testing.detailedStatusCache];
   const cacheWrite = vi.spyOn(_testing.detailedStatusCache, 'set');
   const frames: string[] = [];
-  function excluded() {
+  function socket(fingerprint: string, pin: string) {
     const ws = Object.assign(new EventEmitter(), {
       readyState: 1, send: (frame: string) => frames.push(frame), close: vi.fn(),
     }) as unknown as WebSocket;
-    _testing.registerPeerSocket(ws, peer.fingerprint, peer.tlsCertificateFingerprint);
+    _testing.registerPeerSocket(ws, fingerprint, pin);
     _testing.wss!.clients.add(ws);
     return ws;
+  }
+  const excluded = () => socket(peer.fingerprint, peer.tlsCertificateFingerprint);
+  // Satellites cannot request replay. Pair a distinct controller only after live delivery.
+  function replayController() {
+    const controller = freshSavedPairing({
+      ...TEST_CONTROLLER, fingerprint: 'c1:c1:c1:c1', tlsCertificateFingerprint: 'AB:CD:EF:02',
+      publicKey: 'replay-controller-public-key', kind: 'phone' as const,
+    });
+    paired.set(controller.fingerprint, controller);
+    return socket(controller.fingerprint, controller.tlsCertificateFingerprint);
   }
   excluded();
   const connect = (ws: WebSocket) => {
@@ -126,7 +138,7 @@ async function fixture() {
     }
     expect(JSON.stringify([frames, entries, _testing.getDetailedStatus(agentId), emit.mock.calls])).not.toContain(marker);
   };
-  return { driver, runtime, projects, bus, replay, emit, ordinary, excluded, connect, messages, local,
+  return { driver, runtime, projects, bus, replay, emit, ordinary, excluded, replayController, connect, messages, local,
     assertPrivate, retire: () => { owned = false; }, cache: _testing.detailedStatusCache };
 }
 
@@ -163,7 +175,7 @@ describe('production installation chat and status delivery', () => {
     f.driver.last.emit({ type: 'turn_ended', turnId: marker, data: { stopReason: 'end_turn' } });
     await vi.waitFor(() => expect(f.local(IPC.AGENT.HOOK_EVENT).map(row => row[2].kind)).toEqual(['pre_tool', 'tool_error', 'tool_error', 'stop']));
     expect(f.local(IPC.AGENT.HOOK_EVENT)[2][2].message).toBe(marker + '-fatal');
-    const reconnect = f.excluded();
+    const reconnect = f.replayController();
     await f.connect(reconnect)();
     reconnect.emit('message', JSON.stringify({ type: 'replay', since: 0 }));
     await vi.waitFor(() => expect(f.messages('replay:gap')).toHaveLength(1));
@@ -205,7 +217,7 @@ describe('production installation chat and status delivery', () => {
       })]);
       expect(JSON.stringify(f.local(IPC.CHAT.EVENT))).not.toContain(marker + '-exception');
     }
-    const reconnect = f.excluded();
+    const reconnect = f.replayController();
     await f.connect(reconnect)();
     reconnect.emit('message', JSON.stringify({ type: 'replay', since: 0 }));
     await vi.waitFor(() => expect(f.messages('replay:gap')).toHaveLength(1));
