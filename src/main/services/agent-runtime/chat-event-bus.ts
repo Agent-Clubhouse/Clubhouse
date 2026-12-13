@@ -22,6 +22,21 @@ export interface InstallationOutput {
 type Capture = (origin: InstallationOutput) => ChatEventListener | undefined;
 const captures = new WeakMap<ChatEventListener, Capture>();
 
+export type InstallationTerminalOrigin = Pick<InstallationOutput, 'agentId' | 'sessionId' | 'generation' | 'isRuntime'>;
+export type InstallationTerminalState = 'ended' | 'sleeping' | 'error';
+type TerminalCapture = (origin: InstallationTerminalOrigin) => ((state: InstallationTerminalState) => void) | undefined;
+let desktop: { entry: ChatEventListener; capture: TerminalCapture } | undefined;
+
+/** Retirement has no live content lease. Only the original desktop can receive a terminal state. */
+export function publishInstallationTerminal(origin: InstallationTerminalOrigin | undefined, state: InstallationTerminalState): void {
+  if (!origin || !desktop || (state !== 'ended' && state !== 'sleeping' && state !== 'error')) return;
+  try {
+    const target = desktop;
+    const deliver = target.capture(origin);
+    if (desktop === target) deliver?.(state);
+  } catch { /* telemetry-exempt: lost authority has no fallback. */ }
+}
+
 /** Freeze eligible subscriptions before the runtime queues any work. No event data participates. */
 export function captureInstallationOutput(origin: InstallationOutput): ReadonlyMap<ChatEventListener, ChatEventListener> {
   const deliveries = new Map<ChatEventListener, ChatEventListener>();
@@ -48,15 +63,21 @@ export function publishChatEvent(event: ChatEvent, stale?: () => boolean, delive
   }
 }
 
-export function onChatEvent(listener: ChatEventListener, capture?: Capture): () => void {
+export function onChatEvent(listener: ChatEventListener, capture?: Capture, terminal?: TerminalCapture): () => void {
+  if (terminal && (!capture || desktop)) throw new Error('Expected one capturing desktop chat bridge');
   // Even a re-subscription with the same callback gets a distinct lifetime.
   const entry = capture ? (event: ChatEvent) => listener(event) : listener;
   if (capture) captures.set(entry, capture);
+  if (terminal) desktop = { entry, capture: terminal };
   listeners.add(entry);
-  return () => { listeners.delete(entry); };
+  return () => {
+    if (desktop?.entry === entry) desktop = undefined;
+    listeners.delete(entry);
+  };
 }
 
 /** For tests. */
 export function removeAllChatEventListeners(): void {
+  desktop = undefined;
   listeners.clear();
 }

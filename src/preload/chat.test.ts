@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), path: vi.fn(() => '/controller/private.png') }));
-vi.mock('electron', () => ({ ipcRenderer: { invoke: mocks.invoke }, webUtils: { getPathForFile: mocks.path } }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn(), path: vi.fn(() => '/controller/private.png') }));
+vi.mock('electron', () => ({ ipcRenderer: mocks, webUtils: { getPathForFile: mocks.path } }));
 import { chat } from './chat';
 import { IPC } from '../shared/ipc-channels';
 import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../shared/chat';
@@ -9,6 +9,29 @@ const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const textBytes = new TextEncoder().encode('# remote notes\n');
 const file = (size = bytes.length, data = bytes, name = 'shot.png') => ({ name, size, arrayBuffer: vi.fn(async () => data.buffer) } as unknown as File);
 beforeEach(() => { vi.clearAllMocks(); mocks.path.mockReturnValue('/controller/private.png'); mocks.invoke.mockResolvedValue({ id: 'opaque' }); });
+it('pairs mounts with their own cleanup and ignores a late refresh for an unmounted view', async () => {
+  mocks.invoke.mockResolvedValue(true);
+  const refresh = vi.fn();
+  const settle = vi.fn();
+  const first = chat.chat.mountView('a', refresh, settle);
+  const second = chat.chat.mountView('a', refresh, settle);
+  first();
+  expect(mocks.removeListener).toHaveBeenCalledWith(IPC.CHAT.VIEW_TERMINAL, mocks.on.mock.calls[0][1]);
+  mocks.on.mock.calls[0][1]({}, 'a', 'ended');
+  mocks.on.mock.calls[1][1]({}, 'b', 'error');
+  await Promise.resolve();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  mocks.on.mock.calls[1][1]({}, 'a', 'sleeping');
+  expect(settle.mock.calls).toEqual([['sleeping']]);
+  second();
+  const ids = mocks.invoke.mock.calls.map(args => args[2]);
+  expect(ids[0]).not.toEqual(ids[1]);
+  expect(mocks.invoke.mock.calls).toEqual([
+    [IPC.CHAT.VIEW_MOUNT, 'a', ids[0], true], [IPC.CHAT.VIEW_MOUNT, 'a', ids[1], true],
+    [IPC.CHAT.VIEW_MOUNT, 'a', ids[0], false], [IPC.CHAT.VIEW_MOUNT, 'a', ids[1], false],
+  ]);
+});
+
 describe('remote File staging', () => {
   it('uploads only bytes and pasted:false for a disk File, never publishing its controller path', async () => {
     await chat.chat.stageAttachment(id, file(), { imagesAllowed: true });

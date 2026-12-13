@@ -7,8 +7,31 @@ import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, isChatImageType, sniffMediaT
 import type { ChatFileInfo, ChatFilePreview, ChatLocalImageResult, ChatSessionSummary } from '../shared/chat';
 import type { ResolvedProtocolAction } from '../shared/types';
 
+let nextViewId = 0;
+
 export const chat = {
   chat: {
+    mountView: (agentId: string, refresh: () => void, settle: (state: 'ended' | 'sleeping' | 'error') => void) => {
+      const id = ++nextViewId;
+      let active = true;
+      let retired = false;
+      const terminal = (_event: Electron.IpcRendererEvent, target: string, state: unknown) => {
+        if (active && target === agentId && (state === 'ended' || state === 'sleeping' || state === 'error')) {
+          retired = true;
+          settle(state);
+        }
+      };
+      ipcRenderer.on(IPC.CHAT.VIEW_TERMINAL, terminal);
+      void ipcRenderer.invoke(IPC.CHAT.VIEW_MOUNT, agentId, id, true).then(needsRefresh => {
+        if (active && !retired && needsRefresh === true) refresh();
+      }, () => { /* telemetry-exempt: a refused binding receives no live installation output. */ });
+      return () => {
+        active = false;
+        ipcRenderer.removeListener(IPC.CHAT.VIEW_TERMINAL, terminal);
+        void ipcRenderer.invoke(IPC.CHAT.VIEW_MOUNT, agentId, id, false)
+          .catch(() => { /* telemetry-exempt: leaving the document also retires its bindings. */ });
+      };
+    },
     readTranscript: (agentId: string, tail?: number, sessionId?: string): Promise<ChatEvent[]> =>
       ipcRenderer.invoke(IPC.CHAT.READ_TRANSCRIPT, agentId, tail, sessionId),
     listSessions: (agentId: string): Promise<ChatSessionSummary[]> =>

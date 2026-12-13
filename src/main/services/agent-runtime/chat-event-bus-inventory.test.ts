@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 // Keep this independent of line numbers so unrelated edits don't move the boundary.
 const excluded = 'EXCLUDED';
 const classified = {
-  'main/ipc/chat-handlers.ts': [excluded],
+  'main/ipc/chat-handlers.ts': ['OPT-IN captureDesktopChat, captureDesktopTerminal'],
   'main/services/agent-runtime/usage-attribution-log.ts': [excluded],
   'main/services/annex-server.ts': ['OPT-IN captureInstallationChat'],
   'main/services/app-event-sources.ts': [excluded],
@@ -59,8 +59,8 @@ it('classifies every production chat subscription and its installation capture',
         if (!ts.isCallExpression(call) || call.expression !== callee || call.arguments.some(ts.isSpreadElement)) {
           throw new Error(`Unclassified onChatEvent reference in ${file}: ${parent.getText(source)}`);
         }
-        const capture = call.arguments[1];
-        (actual[file] ??= []).push(capture ? `OPT-IN ${capture.getText(source)}` : excluded);
+        const captures = call.arguments.slice(1).map(arg => arg.getText(source));
+        (actual[file] ??= []).push(captures.length ? `OPT-IN ${captures.join(', ')}` : excluded);
       }
       ts.forEachChild(node, visit);
     }
