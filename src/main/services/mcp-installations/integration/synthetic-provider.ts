@@ -85,6 +85,7 @@ export class ProofInstallation {
   private access?: (bytes: Uint8Array) => void;
   private submit?: (token: string) => void;
   private attempt?: Attempt;
+  private retry?: Attempt;
   private job?: RevocationJob;
   private record?: RevocationRecord;
   private readonly env: Environment;
@@ -136,8 +137,13 @@ export class ProofInstallation {
         this.access(bytes);
         return true;
       },
+      consumeRefreshNonceChallenge: (_, attempt) => {
+        if (this.retry !== attempt || !this.submit) return false;
+        this.retry = undefined;
+        return true;
+      },
       refresh: (_, attempt, bytes) => {
-        if (!this.submit || this.attempt) return false;
+        if (!this.submit || (this.attempt && this.attempt !== attempt)) return false;
         this.attempt = attempt;
         this.submit(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length).toString());
         return true;
@@ -181,7 +187,7 @@ export class ProofInstallation {
     let approved = false;
     const host = this.host(generation);
     const result = await connect({
-      ...host, listener: this.env.listener, open: this.env.open,
+      ...host, verifier: this.env.verifier, listener: this.env.listener, open: this.env.open,
       current: (t, prev) => !this.quarantined && isDeepStrictEqual(t, target)
         && isDeepStrictEqual(prev, this.binding ?? null),
       approve: (_, __, jkt) => {
@@ -226,12 +232,14 @@ export class ProofInstallation {
     try { this.vault.use(this.version); } finally { this.access = undefined; }
   }
 
-  async refresh() {
+  async refresh(allowNonceRetry = true) {
     if (!this.ready) refuse();
     const prior = this.version;
     let reservation: string | undefined;
+    let dispatched = false;
+    let pending: { version: VaultVersion; expiry: number } | undefined;
     const result = await refresh({
-      ...this.host(prior.generation),
+      ...this.host(prior.generation), verifier: this.env.verifier,
       current: (b, id) => !this.job && !!this.key && !this.quarantined && isDeepStrictEqual(b, this.binding)
         && (!reservation || reservation === id),
       reserve: (_, id) => {
@@ -240,17 +248,35 @@ export class ProofInstallation {
         return true;
       },
       withRefresh: (_, id, send) => {
-        // The vault reserves and dispatches together. Never retain the token for a second proof.
-        if (this.attempt || this.submit || reservation !== id) refuse();
+        // FamilyKey calls submit again only after validating a nonce challenge on this exchange.
+        if (this.submit || reservation !== id) refuse();
         this.submit = send;
-        try { this.vault.beginRefresh(prior); } finally { this.submit = undefined; }
+        try {
+          if (!dispatched) {
+            dispatched = true;
+            this.vault.beginRefresh(prior);
+          } else {
+            if (!allowNonceRetry || !this.attempt) refuse();
+            this.retry = this.attempt;
+            this.vault.retryRefreshNonce(prior, this.attempt);
+          }
+        } finally {
+          this.retry = undefined;
+          this.submit = undefined;
+        }
       },
-      publish: (_, id, access, token, expiry) => {
+      persist: (_, id, access, token, expiry) => {
         if (!this.attempt || id !== reservation) return false;
-        this.version = this.vault.replace(prior, { kind: 'refresh', attempt: this.attempt },
+        const version = this.vault.replace(prior, { kind: 'refresh', attempt: this.attempt },
           { credential: Buffer.from(access), refresh: Buffer.from(token) });
+        pending = { version, expiry };
+        return true;
+      },
+      publish: (_, id) => {
+        if (!pending || id !== reservation || !this.attempt) return false;
+        this.version = pending.version;
+        this.expiresAt = pending.expiry;
         this.attempt = undefined;
-        this.expiresAt = expiry;
         return true;
       },
     }, this.binding, this.key);

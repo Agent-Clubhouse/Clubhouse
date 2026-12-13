@@ -14,7 +14,7 @@ The harness runs the installation vault, host authority, verifier, admissions, b
 ## Remaining work
 
 - Family signing keys are volatile. Restart discards them. Reopening the vault does not restore signing or prove remote revocation. Recovery requires fresh authorization.
-- Refresh has a one-delivery reservation. A nonce challenge currently fails closed pending bounded redelivery under the same reservation.
+- A refresh challenge permits one redelivery under the same reservation. The negative control with redelivery disabled leaves the token spent.
 - Tool dispatch checks the vault value against the service family. Signing and nonce handling for tool calls still need a transport adapter. Authority operations exercise those checks separately.
 - A dispatched request can still take effect. The host tests cover later sends and local publication. Remote commit ordering requires separate service evidence.
 - No real provider, OS key storage, live service, process restart, user approval surface, IPC, telemetry, export or remote projection is exercised. These checks make no claims about uncaptured sinks or unused routes.

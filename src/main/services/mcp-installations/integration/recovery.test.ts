@@ -10,7 +10,7 @@ import { pause } from './synthetic-service';
 
 describe('vault and service recovery', () => {
   it('requires fresh authorization after losing the signer even with intact slots', async () => {
-    const { a, start } = await fixture();
+    const { a, start, service } = await fixture();
     const before = a.state;
     a.restart();
     expect(a.status).toBe('needs_sign_in');
@@ -19,6 +19,7 @@ describe('vault and service recovery', () => {
     expect(await a.connect()).toBe('connected');
     expect(a.state.generation).toBeGreaterThan(before.generation);
     expect(a.state.family).not.toBe(before.family);
+    expect(service.clients.size).toBe(2);
     expect((await a.verify()).identity).toBe('match');
   });
 
@@ -43,14 +44,33 @@ describe('vault and service recovery', () => {
     expect((await b.verify()).identity).toBe('match');
   });
 
-  it('refuses to dispatch a spent refresh again on a nonce challenge', async () => {
+  it('redelivers only within the live reservation on a verified nonce challenge', async () => {
+    const { a, service } = await fixture();
+    const prior = a.state;
+    service.challengeRefresh = true;
+    expect(await a.refresh()).toBe('updated');
+    expect(service.refreshRequests).toBe(2);
+    expect(a.state).toEqual({ ...prior, vaultVersion: prior.vaultVersion + 1 });
+    expect((await a.verify()).identity).toBe('match');
+  });
+
+  it('leaves a reservation spent when nonce redelivery is disabled', async () => {
     const { a, service } = await fixture();
     service.challengeRefresh = true;
-    expect(await a.refresh()).toBe('failed');
+    expect(await a.refresh(false)).toBe('failed');
     expect(service.refreshRequests).toBe(1);
     expect(a.ready).toBe(false);
     expect(() => a.restart()).toThrow();
     expect(a.status).toBe('blocked');
+  });
+
+  it('withholds fresh credentials until a signed binding matches the intended installation', async () => {
+    const { a, b, service, start } = await fixture();
+    const before = a.state;
+    service.swapAgent = b.target.agentRef;
+    expect(await a.refresh()).toBe('failed');
+    expect(a.state).toEqual(before);
+    expect(() => start(a)).toThrow();
   });
 
   it('does not publish a delayed refresh over a durable disconnect', async () => {

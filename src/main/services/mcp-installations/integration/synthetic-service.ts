@@ -129,11 +129,14 @@ export class SyntheticService implements Transport {
         const q = url.searchParams;
         const client = this.clients.get(q.get('client_id'));
         check(url.origin + url.pathname === pins.authorization && client
-          && client.installation === q.get('installation_id') && client.jkt === q.get('dpop_jkt')
-          && q.get('code_challenge_method') === 'S256' && q.get('prompt') === 'login consent');
+          && client.installation === q.get('installation_id')
+          && q.get('code_challenge_method') === 'S256' && q.get('prompt') === 'login');
         const prior = this.families.get(client.installation);
-        check((prior?.family_id ?? null) === q.get('prior_family_id')
-          && (prior ? String(prior.generation) : null) === q.get('prior_generation'));
+        check(!q.has('prior_family_id') && !q.has('prior_generation'));
+        if (prior) {
+          check(prior.client_id === q.get('client_id') && prior.agent_id === q.get('agent_id')
+            && prior.resource === q.get('resource') && prior.cnf.jkt !== q.get('dpop_jkt'));
+        } else check(q.get('dpop_jkt') === client.jkt);
         const code = randomId();
         this.codes.set(code, q);
         this.sinks.mark(code, q.get('state'), q.get('agent_id'), q.get('code_challenge'), url.href);
@@ -188,7 +191,7 @@ export class SyntheticService implements Transport {
     const common = { v: 1, iss: issuer, aud: family.client_id, ...family, iat: this.time, exp: this.time + 60, jti: randomId() };
     let compact: string;
     if (attest) {
-      check(typeof body === 'object' && body.nonce && body.nonce !== claims.nonce
+      check(typeof body === 'object' && body.v === 1 && body.nonce && body.nonce !== claims.nonce
         && authorization === 'DPoP ' + this.tokens.get(family.family_id)?.access);
       compact = this.signing.jwt(TYPES.attest, {
         ...common, nonce: body.nonce, status: 'active', agent_id: this.swapAgent ?? family.agent_id,
@@ -219,33 +222,28 @@ export class SyntheticService implements Transport {
   private issue(body: Record<string, string>, jkt: string) {
     const { client_id, resource } = body;
     const client = this.clients.get(client_id);
-    check(client && client.jkt === jkt);
+    check(client);
     const installation_id = client.installation;
     let family = this.families.get(installation_id);
-    let owner: object | undefined;
     if (body.grant_type === 'authorization_code') {
       const q = this.codes.get(body.code);
       check(this.codes.delete(body.code) && q && q.get('client_id') === client_id && q.get('resource') === resource
-        && q.get('redirect_uri') === body.redirect_uri && q.get('code_challenge') === digest(body.code_verifier));
+        && q.get('dpop_jkt') === jkt && q.get('redirect_uri') === body.redirect_uri && q.get('code_challenge') === digest(body.code_verifier));
       const agent_id = q.get('agent_id');
-      owner = {
-        installation_id, agent_id, resource, client_id, dpop_jkt: jkt, prior_family_id: family?.family_id ?? null,
-        prior_generation: family?.generation ?? null, fresh_login: true, original_owner: true, consented: true,
-      };
       if (family) this.tokens.delete(family.family_id);
       family = { installation_id, agent_id, resource, client_id, cnf: { jkt }, family_id: randomId(),
         generation: (family?.generation ?? 0) + 1 };
       this.families.set(installation_id, family);
       this.sinks.mark(body.code_verifier, family.family_id, resource);
     } else {
-      check(body.grant_type === 'refresh_token' && family && family.client_id === client_id && family.resource === resource
+      check(body.grant_type === 'refresh_token' && family && family.cnf.jkt === jkt && family.client_id === client_id && family.resource === resource
         && body.refresh_token && this.tokens.get(family.family_id)?.refresh === body.refresh_token);
     }
     const access = 'access+/=' + randomId();
     const refresh = 'refresh+/=' + randomId();
     this.sinks.mark(access, refresh);
     this.tokens.set(family.family_id, { access, refresh });
-    return success({ owner, token_type: 'DPoP', cnf: { jkt }, access_token: access, refresh_token: refresh,
+    return success({ token_type: 'DPoP', access_token: access, refresh_token: refresh,
       expires_in: 3600, family_id: family.family_id, generation: family.generation });
   }
 

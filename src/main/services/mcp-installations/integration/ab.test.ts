@@ -57,7 +57,9 @@ describe('per-agent MCP installations with a simulated provider', () => {
     expect(service.revoked.size).toBe(0);
     expect((await b.revoke()).revocation).toBe('unconfirmed');
     expect(service.attempts).toHaveLength(1);
-    service.time += 60;
+    service.time += 30;
+    expect(await a.refresh()).toBe('updated');
+    service.time += 30;
     service.defer = false;
     expect((await b.revoke()).revocation).toBe('confirmed');
     expect((await b.revoke()).revocation).toBe('confirmed');
