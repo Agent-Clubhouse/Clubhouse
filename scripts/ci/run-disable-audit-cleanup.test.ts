@@ -310,3 +310,135 @@ describe('POSIX directive audit cleanup evidence', () => {
     }
   });
 });
+
+describe('completed verify measurement boundaries', () => {
+  it('separates last/max completed files from the in-flight candidate and final measurements', async () => {
+    const root = new ProcessControl();
+    vi.mocked(fork).mockReturnValue(root.asChild());
+    const run = startDisableAudit(['a.js', 'b.js', 'c.js'], { signal: new AbortController().signal });
+    const report = {
+      ...createAuditReport(), candidateCount: 3, auditedCount: 2, totalBytes: 60,
+      spent: {
+        ...createAuditReport().spent, configCalls: 3, verifyCalls: 2, verifyMs: 50,
+        verifyLastMs: 10, verifyLastIndex: 2, verifyLastBytes: 20,
+        verifyMaxMs: 40, verifyMaxIndex: 1, verifyMaxBytes: 10, verifiedBytes: 30,
+      },
+      timing: { phase: 'verify', candidateIndex: 3, elapsedMs: 65 },
+    };
+    try {
+      root.emit('message', { type: 'progress', ...report });
+      expect(run.diagnostic()).toContain('complete=0');
+      expect(run.diagnostic()).toContain('partial_phase=verify partial_candidate=3');
+      expect(run.diagnostic()).toContain('partial_verify_completed_bytes=30 partial_verify_last_ms=10 partial_verify_last_candidate=2 partial_verify_last_bytes=20 partial_verify_max_ms=40 partial_verify_max_candidate=1 partial_verify_max_bytes=10');
+      // Ignore malformed diagnostic scalars without changing core progress handling.
+      root.emit('message', { type: 'progress', ...report, spent: { ...report.spent, verifyMaxIndex: 4 } });
+      expect(run.diagnostic()).toContain('partial_verify_completed_bytes=na');
+      expect(run.diagnostic()).toContain('verify_calls=2 verify_ms=50 complete=0');
+      for (const [index, value] of [{ toString: null }, '30', true].entries()) {
+        expect(() => root.emit('message', {
+          type: 'progress', ...report,
+          spent: { ...report.spent, verifiedBytes: value },
+          timing: { ...report.timing, elapsedMs: 66 + index },
+        })).not.toThrow();
+        expect(run.diagnostic()).toContain(`partial_elapsed_ms=${66 + index}`);
+        expect(run.diagnostic()).toContain('verify_calls=2 verify_ms=50 complete=0');
+        expect(run.diagnostic()).toContain('partial_verify_completed_bytes=na');
+        expect(run.diagnostic()).toContain('partial_verify_last_ms=na');
+        expect(run.diagnostic()).toContain('partial_verify_max_ms=na');
+      }
+      root.emit('message', { type: 'progress', ...report });
+      const final = {
+        ...report, auditedCount: 3,
+        spent: { ...report.spent, verifyCalls: 3, verifyMs: 75, verifyLastMs: 25, verifyLastIndex: 3, verifyLastBytes: 30, verifiedBytes: 60, complete: 1 },
+        timing: { phase: 'done', candidateIndex: 3, elapsedMs: 80 },
+      };
+      root.emit('message', { type: 'result', report: final });
+      expect(run.diagnostic()).toContain('complete=0');
+      expect(run.diagnostic()).toContain('partial_verify_completed_bytes=30');
+      expect(run.diagnostic()).toContain('final_verify_completed_bytes=60 final_verify_last_ms=25 final_verify_last_candidate=3 final_verify_last_bytes=30 final_verify_max_ms=40 final_verify_max_candidate=1 final_verify_max_bytes=10');
+      root.close(0);
+      await expect(run.result).resolves.toEqual(final);
+      expect(run.diagnostic()).toContain('complete=1');
+      expect(run.diagnostic()).toContain('partial_verify_last_candidate=2');
+      expect(run.diagnostic()).toContain('final_verify_last_candidate=3');
+    } finally {
+      root.close(null);
+      await run.stop().catch(() => {});
+    }
+  });
+
+  it('does not make malformed diagnostic scalars change final acceptance', async () => {
+    const root = new ProcessControl();
+    vi.mocked(fork).mockReturnValue(root.asChild());
+    const run = startDisableAudit([], { signal: new AbortController().signal });
+    const report = {
+      ...createAuditReport(), spent: { ...createAuditReport().spent, complete: 1, verifyMaxMs: NaN },
+      timing: { phase: 'done', candidateIndex: 0, elapsedMs: 0 },
+    };
+    try {
+      root.emit('message', { type: 'result', report });
+      expect(run.diagnostic()).toContain('final_received=1 final_valid=1');
+      expect(run.diagnostic()).toContain('final_verify_completed_bytes=na');
+      expect(run.diagnostic()).toContain('complete=0');
+      root.close(0);
+      await expect(run.result).resolves.toEqual(report);
+      expect(run.diagnostic()).toContain('complete=1');
+    } finally {
+      root.close(null);
+      await run.stop().catch(() => {});
+    }
+  });
+
+  it('does not let measurement progress reset the 15000 ms case or 1000 ms reap deadline', async () => {
+    const root = new ProcessControl();
+    const killer = new ProcessControl();
+    vi.mocked(fork).mockReturnValue(root.asChild());
+    const abort = new AbortController();
+    const run = startDisableAudit(['a.js', 'b.js'], {
+      signal: abort.signal, platform: 'win32', spawnTreeKiller: () => killer.asChild(),
+    });
+    // The test owns the case deadline; progress must not change either budget.
+    const caseDeadline = setTimeout(() => abort.abort(), 15_000);
+    const interrupted = expect(run.result).rejects.toThrow(/interrupted/);
+    const progress = {
+      ...createAuditReport(), candidateCount: 2, auditedCount: 1, totalBytes: 20,
+      spent: {
+        ...createAuditReport().spent, configCalls: 2, verifyCalls: 1, verifyMs: 40,
+        verifyLastMs: 40, verifyLastIndex: 1, verifyLastBytes: 10,
+        verifyMaxMs: 40, verifyMaxIndex: 1, verifyMaxBytes: 10, verifiedBytes: 10,
+      },
+      timing: { phase: 'verify', candidateIndex: 2, elapsedMs: 100 },
+    };
+    try {
+      await advance(14_000);
+      root.emit('message', { type: 'progress', ...progress });
+      await advance(999);
+      root.emit('message', { type: 'progress', ...progress });
+      expect(abort.signal.aborted).toBe(false);
+      expect(run.diagnostic()).toContain('partial_verify_completed_bytes=10');
+      await advance(1);
+      await interrupted;
+      expect(now).toBe(15_000);
+      const stopped = run.stop();
+      const rejected = expect(stopped).rejects.toThrow(/tree termination\/reap deadline exceeded/);
+      let settled = false;
+      void stopped.then(() => { settled = true; }, () => { settled = true; });
+      await advance(500);
+      root.emit('message', { type: 'progress', ...progress });
+      expect(run.diagnostic()).toContain('complete=0 cleanup=unverified');
+      await advance(499);
+      expect(settled).toBe(false);
+      await advance(1);
+      await rejected;
+      expect(now).toBe(16_000);
+      expect(run.diagnostic()).toContain('teardown_ms=1000');
+      expect(run.diagnostic()).toContain('cleanup_deadline=1');
+      expect(run.diagnostic()).toContain('final_received=0');
+    } finally {
+      clearTimeout(caseDeadline);
+      root.close(null);
+      killer.close(null);
+      await run.stop().catch(() => {});
+    }
+  });
+});
