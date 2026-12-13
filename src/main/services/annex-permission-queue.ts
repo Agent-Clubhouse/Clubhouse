@@ -65,6 +65,7 @@ const listeners = new Set<PermissionRequestListener>();
 const changeListeners = new Set<() => void>();
 const changed = () => { for (const listener of changeListeners) listener(); };
 
+/** Subscribers observe changes to the shared list returned by listPending(). */
 export function onChange(listener: () => void): () => void {
   changeListeners.add(listener);
   return () => { changeListeners.delete(listener); };
@@ -166,7 +167,7 @@ function enqueue(
         meta: { requestId, agentId, toolName, timeoutMs },
       });
       resolve('timeout');
-      changed();
+      if (origin.kind === 'ordinary') changed();
     }, timeoutMs);
 
     const entry: PendingEntry = {
@@ -421,7 +422,7 @@ export function cancelPermission(requestId: string, reason: string, expectedAgen
     meta: { requestId, agentId: entry.agentId, toolName: entry.toolName, reason },
   });
   entry.resolve('timeout');
-  changed();
+  if (entry.origin.kind === 'ordinary') changed();
   return true;
 }
 
@@ -436,7 +437,7 @@ export function clearForAgent(agentId: string): void {
       clearTimeout(entry.timer);
       pending.delete(id);
       entry.resolve('timeout');
-      count += 1;
+      if (entry.origin.kind === 'ordinary') count += 1;
     }
   }
   if (count > 0) {
@@ -449,10 +450,11 @@ export function clearForAgent(agentId: string): void {
 
 /** Reset all state. Used during shutdown. */
 export function reset(): void {
-  const count = pending.size;
+  let count = 0;
   for (const entry of pending.values()) {
     clearTimeout(entry.timer);
     entry.resolve('timeout');
+    if (entry.origin.kind === 'ordinary') count += 1;
   }
   pending.clear();
   deciding.clear();

@@ -278,9 +278,12 @@ describe('per-agent installation permission prompts (off)', () => {
 
   it.each(['live', 'revoke', 'replace', 'retire', 'resolve'])('checks the request when a held socket flushes (%s)', async change => {
     await launch();
+    const sharedChange = vi.fn();
+    queue.onChange(sharedChange);
     const held = gate();
     vi.mocked(projectStore.list).mockImplementation(async () => { await held.wait; return []; });
     const waiting = viewer('waiting');
+    const cursor = replay.getLastSeq();
     _testing.wss!.emit('connection', waiting.ws);
     await prompt();
     clean(waiting.frames);
@@ -294,9 +297,36 @@ describe('per-agent installation permission prompts (off)', () => {
     }
     held.release();
     await vi.waitFor(() => expect(waiting.count('snapshot')).toBe(1));
+    expect(sharedChange).not.toHaveBeenCalled();
+    const snapshot = waiting.frames.map(frame => JSON.parse(frame)).find(frame => frame.type === 'snapshot');
+    expect(snapshot.payload).toMatchObject({ lastSeq: cursor, pendingPermissions: [] });
+    clean(snapshot);
     expect(waiting.prompts()).toHaveLength(change === 'live' ? 1 : 0);
     if (change !== 'live') clean(waiting.frames);
     sharedContent();
+  });
+
+  it.each(['expiry', 'agent stop', 'reset'])('retires a live prompt without changing the shared queue on %s', async change => {
+    await launch();
+    const reader = viewer('reader');
+    const sharedChange = vi.fn();
+    queue.onChange(sharedChange);
+    if (change === 'expiry') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await prompt();
+      const [{ requestId, timeout }] = reader.prompts();
+      expect(queue.installationPrompt(agentId, requestId, 'reader')?.current()).toBe(true);
+      if (change === 'expiry') vi.advanceTimersByTime(timeout);
+      if (change === 'agent stop') queue.clearForAgent(agentId);
+      if (change === 'reset') queue.reset();
+      await flush();
+      expect(queue.installationPrompt(agentId, requestId, 'reader')).toBeUndefined();
+      expect(sharedChange).not.toHaveBeenCalled();
+      expect(driver.last.responses).toEqual([]);
+      expect(sharedContent()).not.toContain(requestId);
+    } finally {
+      if (change === 'expiry') vi.useRealTimers();
+    }
   });
 
   it('keeps reconnect, replay and a new subscription independent of earlier prompts', async () => {
@@ -484,6 +514,8 @@ describe('per-agent installation permission prompts (off)', () => {
   it('keeps ordinary permission publication, review, approval and confirmation', async () => {
     await launch('ordinary');
     const reader = viewer('reader');
+    const pendingCounts: number[] = [];
+    queue.onChange(() => pendingCounts.push(queue.listPending().length));
     await prompt();
     const [{ requestId }] = reader.prompts();
     expect(shared).toHaveBeenCalledTimes(1);
@@ -494,6 +526,7 @@ describe('per-agent installation permission prompts (off)', () => {
     expect((await request(requestId, { decision: 'allow' })).status).toBe(200);
     await flush();
     expect(reader.count('permission:response')).toBe(1);
+    expect(pendingCounts).toEqual([1, 0]);
     expect(driver.last.responses).toEqual([{ requestId: native, optionId: 'yes' }]);
     expect(JSON.stringify(replay.getEventsSince(0))).toContain(requestId);
     expect(JSON.stringify(mockBroadcastToAllWindows.mock.calls)).toContain(native);
