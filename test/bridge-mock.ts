@@ -1123,6 +1123,12 @@ export function createBridgeMock() {
     hookServer: {
       onAgentsNeedRestart: () => noop,
     },
+    mcpInstall: {
+      list: async () => [],
+      answer: async () => 'stale',
+      enter: async () => 'unavailable',
+      onChanged: () => noop,
+    },
     legacyDefaults: {
       describe: async () => ({
         hasValues: false, instructions: '', pluginInstructions: [], permissions: { allow: [], deny: [] },

@@ -1,4 +1,8 @@
 export const IPC = {
+  MCP_INSTALL: {
+    LIST: 'mcp-install:list', ANSWER: 'mcp-install:answer',
+    ENTER: 'mcp-install:enter', CHANGED: 'mcp-install:changed',
+  },
   HTML_PREVIEW: {
     OPEN: 'html-preview:open', STATUS: 'html-preview:status', ALLOW_REMOTE: 'html-preview:allow-remote',
     CLOSE: 'html-preview:close', FULL_VIEW: 'html-preview:full-view', PERMISSIONS: 'html-preview:permissions', REVOKE: 'html-preview:revoke',
