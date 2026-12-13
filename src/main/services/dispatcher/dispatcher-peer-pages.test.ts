@@ -153,6 +153,12 @@ describe('memory pages for other computers\' Dispatchers (#3349)', () => {
       remotes = [remote({ dispatcherName: 'Atelier', label: 'Atelier on Desk' })];
       expect(changed).toBeTypeOf('function');
       changed!();
+      // Start the original visibility budget before joining background I/O.
+      await vi.waitFor(async () => {
+        signal.throwIfAborted();
+        expect((await readAgentPage(name, root))?.card).toContain('Atelier is the Dispatcher on Desk');
+      });
+      signal.throwIfAborted();
       expect(peers).toHaveBeenCalledTimes(1);
       const failures = await drain();
       signal.throwIfAborted();
