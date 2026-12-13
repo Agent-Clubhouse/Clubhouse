@@ -162,7 +162,7 @@ export class ServiceVerifier {
       if ('previous' in challenge) {
         const prior = challenge.previous;
         if (receipt || typeof c.family_id !== 'string' || !c.family_id || typeof c.generation !== 'number'
-          || !Number.isSafeInteger(c.generation) || c.generation < 1
+          || !Number.isSafeInteger(c.generation) || (!prior && c.generation !== 1)
           || (prior && (c.family_id === prior.familyId || c.generation !== prior.serviceGeneration + 1
             || b.clientId !== prior.clientId || b.jkt === prior.jkt || b.installationId !== prior.installationId
             || b.serviceId !== prior.serviceId || b.agentRef !== prior.agentRef || b.pins.resource !== prior.pins.resource))

@@ -42,7 +42,7 @@ function fixture() {
     mutateCallback: (input: CallbackRequest) => input,
     change: {} as Record<string, unknown>, beforeAttest: async () => {}, proof: 'valid',
     generation: 1, family: 'family-1', expires: 300, evidenceLifetime: 60, persist: true,
-    denyOwner: false, currentPrior: true,
+    denyOwner: false, currentPrior: true, outages: 0,
     onChallenge: () => {},
   };
   const host: ConnectionHost = {
@@ -124,6 +124,7 @@ function fixture() {
       if (request.endpoint === pins.attest) {
         events.push('attest');
         await service.beforeAttest();
+        if (service.outages-- > 0) return { status: 503, outcome: 'failed' };
         const { nonce, v } = request.body as Record<string, unknown>;
         if (service.proof === 'unavailable' || !valid || !nonce || v !== 1 || Object.keys(request.body).length !== 2
           || request.authorization !== 'DPoP synthetic-access' || claims.ath !== hash('synthetic-access')) {
@@ -219,6 +220,112 @@ describe('installation authorization', () => {
     expect(sent).toHaveLength(3);
   });
 
+  it('requires generation one for a new registration even when both replies agree', async () => {
+    const { host, target, service, registrations } = fixture();
+    service.generation = 2;
+    expect(await connect(host, target, null)).toBe('failed');
+    expect(registrations).toHaveLength(0);
+  });
+
+  it.each(['recover', 'repeated', 'restart', 'revoke', 'deadline', 'storage', 'family', 'generation'])(
+    'keeps pending rotation non-authorizing through %s', async mode => {
+      const { host, target, service, registrations, keys, events, sent } = fixture();
+      expect(await connect(host, target, null)).toBe('connected');
+      const binding = registrations[0];
+      const key = keys[0];
+      events.length = 0;
+      service.expires = 60;
+      service.outages = mode === 'repeated' ? 2 : 1;
+      if (mode === 'family') service.family = 'new-family';
+      if (mode === 'generation') service.generation++;
+      let reserved = false;
+      let pending: string | undefined;
+      let committed = false;
+      let published = false;
+      const writer: RefreshHost = {
+        ...host, current: () => service.active,
+        reserve() {
+          if (reserved) return false;
+          reserved = true;
+          return true;
+        },
+        withRefresh(_binding, _attempt, use) { use('old-refresh'); },
+        stage(_binding, id, access, next, until) {
+          events.push('stage');
+          if (mode === 'storage' || access !== 'synthetic-access' || next !== 'synthetic-refresh'
+            || until !== 1055) return false;
+          pending = id;
+          return true;
+        },
+        persist(_binding, id) {
+          events.push('persist');
+          committed = pending === id;
+          pending = undefined;
+          return committed;
+        },
+        publish() { published = committed; return published; },
+      };
+      service.beforeAttest = async () => {
+        if (!pending || published) throw new Error('invalid-state');
+        if (mode === 'restart') service.launch = 'replacement';
+        if (mode === 'revoke') { service.active = false; pending = undefined; }
+        if (mode === 'deadline') service.now += 15;
+      };
+      expect(await refresh(writer, binding, key)).toBe(mode === 'recover' ? 'updated' : 'failed');
+      expect(published).toBe(mode === 'recover');
+      expect(committed).toBe(published);
+      expect(service.takes).toBe(1);
+      expect(sent.filter(request => request.endpoint === pins.token)).toHaveLength(2);
+      if (mode === 'restart') {
+        expect(pending).toBeDefined();
+        expect(await refresh({ ...writer }, binding, key)).toBe('failed');
+        expect(published).toBe(false);
+      }
+      if (mode === 'revoke') expect(pending).toBeUndefined();
+      if (mode === 'recover' || mode === 'repeated') {
+        expect(events).toEqual(['exchange', 'stage', 'attest', 'attest', ...(published ? ['persist'] : [])]);
+        expect(sent[4].body).not.toEqual(sent[5].body);
+      } else if (mode === 'family' || mode === 'generation') expect(events).toEqual(['exchange']);
+      else if (mode === 'storage') expect(events).toEqual(['exchange', 'stage']);
+      else expect(events).toEqual(['exchange', 'stage', 'attest']);
+    },
+  );
+
+  it.each(['none', 'verified', 'repeated', 'missing', 'wrong-status', 'unused', 'retired'])(
+    'allows one synchronous refresh redelivery only for a validated nonce (%s)', async mode => {
+      const { host, target, service, registrations, keys, sent } = fixture();
+      expect(await connect(host, target, null)).toBe('connected');
+      service.challengeCount = mode === 'none' ? 0 : mode === 'repeated' ? 2 : 1;
+      if (mode === 'missing') service.challenge = '';
+      if (mode === 'wrong-status') service.status = 401;
+      if (mode === 'retired') service.onChallenge = () => { service.revision++; };
+      const attempts: string[] = [];
+      const consumed: boolean[] = [];
+      let late: (() => boolean) | undefined;
+      const writer: RefreshHost = {
+        ...host, current: () => true, reserve: () => true,
+        withRefresh(_binding, attempt, use, retry) {
+          attempts.push(attempt);
+          if (retry) {
+            late = retry.consume;
+            if (mode !== 'unused') consumed.push(retry.consume(), retry.consume());
+          }
+          use('old-refresh');
+          use('old-refresh');
+        },
+        stage: () => true, persist: () => true, publish: () => true,
+      };
+      const result = await refresh(writer, registrations[0], keys[0]);
+      expect(result).toBe(mode === 'verified' || mode === 'none' ? 'updated' : 'failed');
+      const valid = mode === 'verified' || mode === 'repeated';
+      expect(attempts).toHaveLength(valid || mode === 'unused' ? 2 : 1);
+      expect(new Set(attempts).size).toBe(1);
+      expect(consumed).toEqual(valid ? [true, false] : []);
+      if (late) expect(late()).toBe(false);
+      expect(sent.slice(3).filter(r => r.endpoint === pins.token)).toHaveLength(valid ? 2 : 1);
+    },
+  );
+
   it.each(['success', 'persist', 'crash', 'revoke', 'restart', 'family', 'generation', 'key', 'expired'])(
     'serializes refresh and gates publication after %s', async mode => {
       const { host, target, service, registrations, keys, events, sent } = fixture();
@@ -236,6 +343,7 @@ describe('installation authorization', () => {
           return true;
         },
         withRefresh(_binding, _attempt, use) { use('old-refresh'); },
+        stage() { events.push('stage'); return true; },
         persist() {
           events.push('persist');
           if (mode === 'crash') throw new Error('interrupted');
@@ -244,8 +352,8 @@ describe('installation authorization', () => {
         },
         publish() { events.push('publish'); return true; },
       };
-      if (mode === 'family') service.family = 'new-family';
-      if (mode === 'generation') service.generation++;
+      if (mode === 'family') service.change = { family_id: 'new-family' };
+      if (mode === 'generation') service.change = { generation: 2 };
       if (mode === 'key') service.wrongKey = true;
       let stop!: () => void;
       let resume!: () => void;
@@ -253,14 +361,14 @@ describe('installation authorization', () => {
       service.beforeAttest = () => new Promise<void>(resolve => { resume = resolve; stop(); });
       const result = refresh(writer, binding, key);
       await held;
-      expect(events).toEqual(['reserve', 'exchange', 'attest']);
+      expect(events).toEqual(['reserve', 'exchange', 'stage', 'attest']);
       expect(await refresh(writer, binding, key)).toBe('failed');
       if (mode === 'revoke') service.active = false;
       if (mode === 'expired') service.now += 15;
       resume();
       expect(await result).toBe(mode === 'success' ? 'updated' : 'failed');
       const reached = ['success', 'persist', 'crash', 'restart'].includes(mode);
-      expect(events).toEqual(['reserve', 'exchange', 'attest', ...(reached ? ['persist'] : []),
+      expect(events).toEqual(['reserve', 'exchange', 'stage', 'attest', ...(reached ? ['persist'] : []),
         ...(mode === 'success' ? ['publish'] : [])]);
       // The durable reservation survives a fresh writer and refuses the old token.
       expect(await refresh({ ...writer }, binding, key)).toBe('failed');
@@ -322,7 +430,7 @@ describe('installation authorization', () => {
         return true;
       },
       withRefresh(_binding, _attempt, use) { use('synthetic-refresh'); },
-      persist: () => true,
+      stage: () => true, persist: () => true,
       publish() { published++; return true; },
     };
     let stop!: () => void;
@@ -527,6 +635,16 @@ describe('installation authorization', () => {
     else service.wrongKey = true;
     expect(await connect(host, target, null)).toBe('failed');
     expect(registrations).toHaveLength(0);
+  });
+
+  it('keeps the authorization code exchange bound to one validated challenge', async () => {
+    const { host, target, service, sent, proofs } = fixture();
+    service.mutateCallback = request => { service.challengeCount = 1; return request; };
+    expect(await connect(host, target, null)).toBe('connected');
+    expect(sent[1].endpoint).toBe(pins.token);
+    expect(sent[2].body).toEqual(sent[1].body);
+    expect(proofs[2].nonce).toBe(service.challenge);
+    expect(proofs[1].jti).not.toBe(proofs[2].jti);
   });
 
   it('retries a verified registration nonce once with the same body and a new proof', async () => {
