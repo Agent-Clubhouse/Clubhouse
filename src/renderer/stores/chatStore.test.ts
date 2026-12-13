@@ -1720,6 +1720,8 @@ describe('remote 404 eviction (#4722)', () => {
     const originalBridge = window.clubhouse;
     const bridge = { ...originalBridge };
     let closing = false;
+    let revoked = false;
+    let cleanupFailure: { error: unknown } | undefined;
     let body: Promise<void> | undefined;
     let primary: { error: unknown } | undefined;
     let finishing: Promise<void> | undefined;
@@ -1758,43 +1760,71 @@ describe('remote 404 eviction (#4722)', () => {
       loads.push({ agentId, promise });
       return promise;
     };
+    const attempt = (run: () => void) => {
+      try { run(); } catch (error) { cleanupFailure ??= { error }; }
+    };
+    const stopListeners = () => {
+      // Take ownership before calling: a later finish must never stop a newer
+      // Annex listener or clear its shared timers after this one was revoked.
+      for (const stop of stops.splice(0)) attempt(stop);
+    };
+    const revoke = () => {
+      if (revoked) return;
+      revoked = true;
+      closing = true;
+      attempt(() => signal.removeEventListener('abort', abort));
+      stopListeners();
+      // reset removes pendingLive tokens. Both real in-flight remote reads
+      // subsequently return at their identity check, before any store writes.
+      attempt(() => originalChat.reset(deletedNsId));
+      attempt(() => originalChat.reset(transientNsId));
+      attempt(() => useChatStore.setState(originalChat, true));
+      attempt(() => useAnnexClientStore.setState(originalAnnex, true));
+      attempt(() => useRemoteProjectStore.setState(originalRemote, true));
+      attempt(() => usePendingPermissionStore.setState(originalPermissions, true));
+      attempt(() => { window.clubhouse = originalBridge; });
+    };
+    const abort = () => {
+      primary ??= { error: signal.reason };
+      // Synchronous revocation precedes successor setup even if neither the
+      // body nor its onTestFinished join settles within the existing budgets.
+      revoke();
+    };
     const finish = (): Promise<void> => {
       finishing ??= (async () => {
         closing = true;
         if (signal.aborted) primary ??= { error: signal.reason };
-        let failure: { error: unknown } | undefined;
-        const attempt = (run: () => void) => {
-          try { run(); } catch (error) { failure ??= { error }; }
-        };
-        // Unsubscribe independently, even if a sibling cleanup fails. The real
-        // loads already started remain joined; unsubscribe is not their join.
-        for (const stop of stops) attempt(stop);
+        if (signal.aborted) revoke();
+        // On normal completion, keep the original stop/join/restore order.
+        // On abort, revocation already restored shared state synchronously;
+        // the rest of this function only joins and reports, never restores again.
+        stopListeners();
         if (body) {
           const [result] = await Promise.allSettled([body]);
           if (result.status === 'rejected') primary ??= { error: result.reason };
         }
-        try { await joinStarted(); } catch (error) { failure ??= { error }; }
-        attempt(() => useChatStore.getState().reset(deletedNsId));
-        attempt(() => useChatStore.getState().reset(transientNsId));
-        attempt(() => useChatStore.setState(originalChat, true));
-        attempt(() => useAnnexClientStore.setState(originalAnnex, true));
-        attempt(() => useRemoteProjectStore.setState(originalRemote, true));
-        attempt(() => usePendingPermissionStore.setState(originalPermissions, true));
-        attempt(() => { window.clubhouse = originalBridge; });
-        if (!primary && failure) throw failure.error;
+        try { await joinStarted(); } catch (error) { cleanupFailure ??= { error }; }
+        revoke();
+        if (!primary && cleanupFailure) throw cleanupFailure.error;
       })();
       return finishing;
     };
     onTestFinished(finish);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
 
     body = Promise.resolve().then(async () => {
       check();
       useChatStore.setState({ loadTranscript });
-      // Also retain real public discovery/catalog consumers if one is started;
-      // their raw bridge promises alone do not cover the post-await store set.
+      // Retain real catalog consumers. Discovery is not part of this fixture:
+      // its real consumer has no cancellation token after its awaited bridge
+      // read, so reject unexpected entry before it can acquire shared state.
       useAnnexClientStore.setState({
         loadSatellites: () => { check(); return track(originalAnnex.loadSatellites()); },
-        loadDiscovered: () => { check(); return track(originalAnnex.loadDiscovered()); },
+        loadDiscovered: () => {
+          check();
+          return track(Promise.reject(new Error('Unexpected discovery consumer in snapshot-refetch case.')));
+        },
       });
       const notFound = new Error("Error invoking remote method 'annex-client:chat-page': Error: HTTP 404");
       const unavailable = new Error('HTTP 503');
