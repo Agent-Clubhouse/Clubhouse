@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './__fixtures__/annex-server-parent-mocks';
 import { EventEmitter } from 'events';
 import type { WebSocket } from 'ws';
-import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../shared/chat';
+import { CHAT_CONTRACT_VERSION, type ChatEvent, type ChatEventDraft } from '../../shared/chat';
 import type { AnnexPeer } from '../../shared/types';
 import { TEST_CONTROLLER } from './__fixtures__/annex-server-harness';
 import { _testing, resolveAnnexHttpRoute, start, stop } from './annex-server';
@@ -137,6 +137,80 @@ afterEach(async () => {
   clearChatRuntimes();
   agentRegistry.untrack(agentId);
   vi.restoreAllMocks();
+});
+
+describe('runtime-generated installation events', () => {
+  it('scopes state, cached status text, queued echoes and queue changes together', async () => {
+    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    _testing.detailedStatusCache.set(agentId, { state: 'working', message: text, timestamp: Date.now() });
+    driver.last.emit({ type: 'session_state', data: { state: 'running' } });
+    await vi.waitFor(() => expect(allowed.count('agent:status')).toBe(1));
+    await runtime.sendMessage(text, { source: 'mcp', delivery: 'queued', clientQueue: true });
+    await runtime.removeQueued();
+    const frames = allowed.frames.map(frame => JSON.parse(frame));
+    expect(frames.map(frame => frame.payload.event?.type ?? frame.type)).toEqual([
+      'session_state', 'agent:status', 'user_message', 'queue_state', 'queue_removed', 'queue_state',
+    ]);
+    expect(allowed.results()).toHaveLength(2);
+    expect(denied.frames).toEqual([]);
+    expect(replay.getEventsSince(0)?.every(event => event.payload === null)).toBe(true);
+  });
+
+  it('scopes runtime start facts, reissued questions and answers without a driver origin', async () => {
+    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    const drafts: ChatEventDraft[] = [
+      { type: 'session_started', data: { driver: driver.id, provider: driver.provider, cwd: projectPath,
+        resumed: false, nativeSessionId: text, capabilities: driver.capabilities } },
+      { type: 'question', data: { requestId: 'q', questions: [{ id: 'one', prompt: text, allowFreeText: true }] } },
+      { type: 'question_resolved', data: { requestId: 'q', answers: { one: text } } },
+      { type: 'permission_resolved', data: { requestId: text, decision: 'deny', by: 'user' } },
+    ];
+    const emitter = runtime as unknown as { emit(draft: ChatEventDraft): Promise<void> };
+    for (const draft of drafts) await emitter.emit(draft);
+    expect(allowed.results().map(frame => JSON.parse(frame).payload.event.type)).toEqual(drafts.map(draft => draft.type));
+    expect(denied.frames).toEqual([]);
+    expect(replay.getEventsSince(0)?.every(event => event.payload === null)).toBe(true);
+  });
+
+  it.each(['live', 'retired'])('captures notice viewers before append and rechecks ownership (%s)', async phase => {
+    const original = viewer('original'), revoked = viewer('revoked');
+    const entered = gate(), held = gate();
+    vi.mocked(appendChatEvent).mockImplementationOnce(async event => { history.push(event); entered.release(); await held.wait; });
+    const pending = runtime.addNotice({ level: 'warn', code: 'queued_send_failed', message: text });
+    await entered.wait;
+    const late = viewer('late');
+    paired.delete('revoked');
+    owned = phase === 'live';
+    held.release();
+    await pending;
+    expect(original.results()).toHaveLength(owned ? 1 : 0);
+    expect([...late.frames, ...revoked.frames]).toEqual([]);
+    expect(JSON.stringify(replay.getEventsSince(0))).not.toContain(text);
+  });
+
+  it('fences the runtime error produced by a failed driver stream', async () => {
+    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    const exited = new Promise<void>(resolve => runtime.onExit(() => resolve()));
+    // Fulfill the pending iterator read first so the next read rejects.
+    driver.last.emit({ type: 'session_state', data: { state: 'idle' } });
+    driver.last.queue.fail(new Error(text));
+    await exited;
+    expect(allowed.results().map(frame => JSON.parse(frame).payload.event.type)).toEqual(['error']);
+    expect(denied.frames).toEqual([]);
+    expect(JSON.stringify(replay.getEventsSince(0))).not.toContain(text);
+  });
+
+  it('keeps the exit diagnostic in history without publishing after detachment', async () => {
+    const allowed = viewer('reader'), denied = viewer('excluded', 'satellite');
+    const exited = new Promise<void>(resolve => runtime.onExit(() => resolve()));
+    driver.last.emit({ type: 'session_ended', data: { reason: 'error', message: text } });
+    driver.last.exit();
+    await exited;
+    expect(history.at(-2)).toMatchObject({ type: 'session_ended', data: { message: text } });
+    expect(history.at(-1)).toMatchObject({ type: 'session_state', data: { state: 'sleeping' } });
+    expect([...allowed.frames, ...denied.frames]).toEqual([]);
+    expect(replay.size()).toBe(0);
+  });
 });
 
 describe('installation chat output at the Annex boundary', () => {

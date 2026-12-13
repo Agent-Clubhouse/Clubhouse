@@ -2947,9 +2947,15 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private emit(draft: ChatEventDraft, origin?: ChatDriverSession): Promise<void> {
-    const owns = origin && this.opts.installationOwnsOutput;
+    // Runtime echoes, diagnostics and transitions can carry driver content too.
+    // Bind every installation publication before queueing, even without a driver origin.
+    const owns = this.opts.installationOwnsOutput;
+    const session = origin ?? this.session;
     const generation = this.generation;
-    const stale = owns && (() => !this.isSameLiveSession(origin) || generation !== this.generation || owns() !== true);
+    const publicationStale = owns && (() => !this.isSameLiveSession(session) || generation !== this.generation || owns() !== true);
+    // Only driver output is discarded locally on retirement. The runtime must still
+    // record lifecycle and queue changes (including session_ended after detachment).
+    const stale = origin && publicationStale;
     draft = this.telemetryExportDisplay.project(draft);
     if (draft.type === 'user_message') {
       // Model-only transcript parts must stay out of live events, persisted
@@ -2965,8 +2971,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       return this.emitChain;
     }
     if (draft.type === 'tool_call_update' && this.concealedToolCalls.has(draft.data.toolCallId)) return this.emitChain;
-    const deliveries = stale && !stale() ? captureInstallationOutput(Object.freeze({
-      agentId: this.agentId, sessionId: this.sessionId, generation, stale,
+    const deliveries = publicationStale && !publicationStale() ? captureInstallationOutput(Object.freeze({
+      agentId: this.agentId, sessionId: this.sessionId, generation, stale: publicationStale,
       isRuntime: (candidate: unknown) => candidate === this,
     })) : undefined;
     const displayRecorder = this.detailsRecorder, displayRunId = this.displayRunId;
@@ -3019,12 +3025,12 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (event.type === 'session_state' && event.data.state === 'error' || event.type === 'error' && event.data.fatal) this.detailsRecorder = undefined;
         if (this.detailsRecorder === displayRecorder && this.displayRunId === displayRunId) displayRecorder?.observe(event);
       } catch { /* Passive display must never change event delivery or runtime behavior. */ this.detailsRecorder = undefined; }
-      if (!stale) publishChatEvent(event);
+      if (!publicationStale) publishChatEvent(event);
       for (const listener of this.eventListeners) {
         if (stale?.()) return;
         try { listener(event); } catch { /* consumers must not break the runtime */ }
       }
-      if (stale && !stale()) publishChatEvent(event, stale, deliveries);
+      if (publicationStale && !publicationStale()) publishChatEvent(event, publicationStale, deliveries);
     });
     this.emitChain = next.catch((): void => undefined);
     return next;
