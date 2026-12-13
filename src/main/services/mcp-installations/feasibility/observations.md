@@ -20,7 +20,9 @@ defines an in-process server with tools and a non-serializable live instance.
 A fresh `createSdkMcpServer` result and handler closure can go in just one
 `query({ prompt, options })` call via `Options.mcpServers`
 (`sdk.d.ts:2121–2137,3693–3696`). No global registration step is required.
-An inline server in an agent definition would be ignored (`sdk.d.ts:62–64`).
+An agent definition accepts inline process configurations. The SDK warns
+and ignores a `createSdkMcpServer` instance placed there
+(`sdk.d.ts:62–64,133,1374`).
 
 **SUPPORTED-BY-TYPES** for keeping the instance off argv. The delivery
 option applies to stdio, SSE and HTTP only (`sdk.d.ts:2138–2158`).
@@ -63,9 +65,12 @@ Simultaneous operation of both servers remains **UNKNOWN**.
   `interrupt()` can leave work queued (`sdk.d.ts:3255–3262`).
   `setMcpServers` replaces in-process entries but cannot guarantee that
   every server is gone (`sdk.d.ts:3623–3654`).
-- The host handles startup abort and timeout, drains through child exit,
-  and bounds shutdown after finishing input (`chat/claude/sdk-transport.ts:138–200,257–284`).
-  It does not pass an SDK abort controller in the options at lines 78–130.
+- When the stream ends, the host waits up to five seconds for a running
+  child to exit. The drain can finish with both exit code and signal still
+  null, leaving exit unconfirmed (`chat/claude/sdk-transport.ts:34,183–200`).
+  The host handles startup cancellation and timeout at lines 138–173 and
+  checks the child again during shutdown at lines 257–284. It passes no
+  SDK abort controller in the options at lines 78–130.
   Whether already queued or running callbacks can outlive revocation is **UNKNOWN**.
 
 ## SIMULATED only
@@ -79,26 +84,27 @@ The negative control omits only the origin check and must fail the same
 routing proof. These are test expectations. The fixture cannot establish
 the real provider-to-callback association or pass Gate F.
 
-## Outstanding live proof
+## Results needed from a live trial
 
-1. Obtain separate approval and confirm execution, resource, sandbox and
-   any local fixture listener or network grants. Record source SHA, macOS
-   build and architecture, backend, packaging, driver, mode, launch policy,
-   exact SDK build and exact signed CLI version and build identity before
-   testing. The host selects an external binary
-   (`chat/claude/sdk-transport.ts:52–54,78–80`). The 2.1.326 threshold at
-   lines 87–92 concerns delivery compatibility only.
-2. Use the approved runtime, isolated synthetic stores and credentials,
-   and a deterministic local fixture. Defer if a real account, login,
-   installation, external traffic, real project, process inspection or
-   user logs would be needed. Run the simulation first.
-3. Exercise two simultaneous fresh real queries alongside the bridge.
-   Correlate actual session events with broker receipts for overlapping
-   tool names and distinct authorities. Repeat the rejection cases and
-   negative control. A supplied session ID or a mocked dispatch cannot
-   establish origin. Check synthetic markers only in constructed inputs
-   and controlled sinks. Retain outcomes without payloads.
-4. Verify closure on exit, abort, replacement, timeout, grant or generation
-   change and broker restart. Check that fencing A leaves B usable.
-   Require independent review of object, runtime and session isolation for
-   this exact build and route. Integrated authority needs separate proof.
+| Question | Observable result |
+| --- | --- |
+| Which callback ran? | Two fresh queries use the same tool name concurrently while the ordinary bridge works in both. Each successful tool call in the real SDK event stream matches one broker receipt for the authority bound to that query at creation. A session ID in the request cannot establish this match. |
+| Can the trial detect a routing error? | Deliberately removing the origin check makes the trial report a wrong recipient. With the check restored, misdirected calls, exchanged handles, replays and calls from an unregistered third query produce no successful receipt. A second admission is refused. |
+| When does access end? | No pending or new call can use the old binding after the query exits, times out, is cancelled or is replaced. The same holds when permissions change, the installation advances a generation or the broker restarts. A call on B still succeeds when only A loses access. |
+| Where do authority markers appear? | The fixture finds no synthetic authority marker in the arguments prepared for the child or in any unintended output it captures. The report records pass or fail for each destination and discards the contents. |
+
+An independent reviewer needs to tie these results to the tested configuration.
+Before the trial, identify the signed CLI binary by version and build, along with
+the SDK build, source commit, macOS build, CPU architecture, packaging,
+backend, driver, chat mode and launch policy. The host chooses an external
+executable (`chat/claude/sdk-transport.ts:52–54,78–80`). The version
+2.1.326 at lines 87–92 describes delivery compatibility alone. Review
+covers isolation of the query objects and their sessions in that runtime.
+Production integration still needs its own authority checks.
+
+Run the simulation first. The live trial needs separate approval. Confirm that
+the sandbox and resource grants permit execution and any local networking
+or listener the fixture needs. Use an already approved runtime with a
+deterministic local fixture, disposable test data and synthetic credentials
+in isolated stores. Defer if it requires installation, a real project or
+account, sign-in, outside traffic, process inspection or access to user logs.
