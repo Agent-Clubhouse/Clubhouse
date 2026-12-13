@@ -30,12 +30,14 @@ import {
 } from '../../shared/telemetry/settings-types';
 import { TELEMETRY_LEVELS, type TelemetryLevel } from '../../shared/telemetry/attributes';
 import {
+  beginDestinationChange,
   describeDestinationError,
   disableTelemetry,
   enableTelemetry,
   getActiveDestinations,
   getDestinationStartError,
   getLastStartError,
+  invalidateDestination,
   isRunning,
   restartTelemetry,
   sendTestEvent,
@@ -281,15 +283,20 @@ export async function saveAzureConnectionString(
     };
   }
   preconditions?.secret.check();
-  const saveSecret = (s: TelemetrySecrets) => ({ ...s, connectionString: connectionString.trim() });
-  await (preconditions ? updateSecrets(saveSecret, preconditions.secret) : updateSecrets(saveSecret));
-  if (storage === 'weak_ok') {
-    const acceptWeak = (s: TelemetrySettings) => ({ ...s, weakStorageAccepted: true });
-    await (preconditions ? updateTelemetrySettings(acceptWeak, preconditions.settings) : updateTelemetrySettings(acceptWeak));
-  }
-  if (azureActive && host) {
-    const confirmHost = (s: TelemetrySettings) => withDestination(s, 'azure', (d) => ({ ...d, confirmedHost: host }));
-    await (preconditions ? updateTelemetrySettings(confirmHost, preconditions.settings) : updateTelemetrySettings(confirmHost));
+  const finishChange = beginDestinationChange('azure');
+  try {
+    const saveSecret = (s: TelemetrySecrets) => ({ ...s, connectionString: connectionString.trim() });
+    await (preconditions ? updateSecrets(saveSecret, preconditions.secret) : updateSecrets(saveSecret));
+    if (storage === 'weak_ok') {
+      const acceptWeak = (s: TelemetrySettings) => ({ ...s, weakStorageAccepted: true });
+      await (preconditions ? updateTelemetrySettings(acceptWeak, preconditions.settings) : updateTelemetrySettings(acceptWeak));
+    }
+    if (azureActive && host) {
+      const confirmHost = (s: TelemetrySettings) => withDestination(s, 'azure', (d) => ({ ...d, confirmedHost: host }));
+      await (preconditions ? updateTelemetrySettings(confirmHost, preconditions.settings) : updateTelemetrySettings(confirmHost));
+    }
+  } finally {
+    finishChange();
   }
   // A new resource: nothing queued for the old one may be sent to it.
   if (isRunning() && azure?.enabled) await restartTelemetry({ clearOffline: true });
@@ -387,18 +394,23 @@ export async function saveOtlpConfig(
   }
 
   preconditions?.secret.check();
-  const saveHeaders = (s: TelemetrySecrets) => ({ ...s, otlpHeaders: Object.keys(values).length ? values : undefined });
-  await (preconditions ? updateSecrets(saveHeaders, preconditions.secret) : updateSecrets(saveHeaders));
-  const saveSettings = (s: TelemetrySettings) => withDestination(
-    acceptWeakStorage ? { ...s, weakStorageAccepted: true } : s,
-    'otlp',
-    (d) => ({
-      ...d,
-      otlp: { endpoint, headerNames: names, temporality: d.otlp?.temporality ?? 'cumulative' },
-      confirmedHost: ack?.host === validation.host ? validation.host : d.confirmedHost,
-    }),
-  );
-  await (preconditions ? updateTelemetrySettings(saveSettings, preconditions.settings) : updateTelemetrySettings(saveSettings));
+  const finishChange = beginDestinationChange('otlp');
+  try {
+    const saveHeaders = (s: TelemetrySecrets) => ({ ...s, otlpHeaders: Object.keys(values).length ? values : undefined });
+    await (preconditions ? updateSecrets(saveHeaders, preconditions.secret) : updateSecrets(saveHeaders));
+    const saveSettings = (s: TelemetrySettings) => withDestination(
+      acceptWeakStorage ? { ...s, weakStorageAccepted: true } : s,
+      'otlp',
+      (d) => ({
+        ...d,
+        otlp: { endpoint, headerNames: names, temporality: d.otlp?.temporality ?? 'cumulative' },
+        confirmedHost: ack?.host === validation.host ? validation.host : d.confirmedHost,
+      }),
+    );
+    await (preconditions ? updateTelemetrySettings(saveSettings, preconditions.settings) : updateTelemetrySettings(saveSettings));
+  } finally {
+    finishChange();
+  }
   if (activeOtlp && isRunning()) await restartTelemetry();
   return done();
 }
@@ -534,19 +546,25 @@ export async function setEnabled(
     return fail('opt_in_not_saved', 'Couldn\'t save this choice, so telemetry stays off. Try again.');
   }
 
+  let enabledGeneration: object | undefined;
   await updateTelemetrySettings((s) => withFramebriarFollowing({
     ...withDestination(
       // The dialog named Framebriar's host as well: that confirms it.
       followConfirmed ? withDestination(s, 'framebriar', (d) => ({ ...d, confirmedHost: followHost })) : s,
       destinationId,
-      (d) => ({
-        ...d,
-        // Framebriar's switch is derived (withFramebriarFollowing): On confirms
-        // its host and lets it follow Feedback; it is never a sticky On.
-        enabled: d.kind !== 'framebriar',
-        confirmedHost: validation.host,
-        ...(d.kind === 'framebriar' ? { framebriar: { userOff: false } } : {}),
-      }),
+      (d) => {
+        // Retire the previous choice at the guarded Off-to-On updater, before
+        // either persistence or runtime startup can yield to delayed bookkeeping.
+        if (!d.enabled && d.kind !== 'framebriar') enabledGeneration = invalidateDestination(destinationId);
+        return {
+          ...d,
+          // Framebriar's switch is derived (withFramebriarFollowing): On confirms
+          // its host and lets it follow Feedback; it is never a sticky On.
+          enabled: d.kind !== 'framebriar',
+          confirmedHost: validation.host,
+          ...(d.kind === 'framebriar' ? { framebriar: { userOff: false } } : {}),
+        };
+      },
     ),
     // Phase 1 files can hold an enabled entry from before consent was asked;
     // consenting now covers every host listed, so keep those as they are.
@@ -561,7 +579,7 @@ export async function setEnabled(
     return fail('start_failed', getDestinationStartError(destinationId) ?? getLastStartError() ?? 'Telemetry failed to start.');
   }
   // The user turned it on here, from off: history recorded before now may be offered (#2920).
-  if (!entry.enabled) noteDestinationEnabled(destinationId, entry.kind, turnedOnAt);
+  if (enabledGeneration) noteDestinationEnabled(destinationId, entry.kind, turnedOnAt, enabledGeneration);
   return done();
 }
 
