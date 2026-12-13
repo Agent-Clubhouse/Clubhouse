@@ -1201,6 +1201,7 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     const srv = server();
     let failure: { error: unknown } | undefined;
     let refreshReturned = false;
+    let inConnectedAccessCallback = false;
     const fetchImpl: typeof fetch = async (input, init) => {
       const response = await srv.fetchImpl(input, init);
       if (String(input).endsWith('/refresh')) refreshReturned = true;
@@ -1218,7 +1219,13 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     };
     const service = (storage: typeof safeStorage | ReturnType<typeof syncOnlySafeStorage>) => new FeedbackService({
       safeStorage: storage, dataDir: caseDir, appVersion: '1.0.0', isOnline: () => true,
-      create: ((opts: Parameters<typeof createFramebriar>[0]) => createFramebriar({ ...opts, endpoint: 'https://fb.example/api', fetchImpl })) as typeof createFramebriar,
+      create: ((opts: Parameters<typeof createFramebriar>[0]) => createFramebriar({ ...opts, endpoint: 'https://fb.example/api', fetchImpl,
+        onAccessChange: (view) => {
+          const previous = inConnectedAccessCallback;
+          inConnectedAccessCallback = view.connected;
+          try { opts.onAccessChange?.(view); } finally { inConnectedAccessCallback = previous; }
+        },
+      })) as typeof createFramebriar,
     });
     check();
     const before = service(syncOnlySafeStorage(chain));
@@ -1234,7 +1241,7 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
 
     const after = service(make(chain));
     await owned(after, async () => {
-      type Observation = { ok: true; refreshReturned: boolean; persisted: boolean } | { ok: false; error: unknown };
+      type Observation = { ok: true; accessCallback: boolean; refreshReturned: boolean; persisted: boolean } | { ok: false; error: unknown };
       let settle!: (result: Observation) => void;
       let settled = false;
       // This promise never rejects unobserved if listener setup or start fails.
@@ -1257,8 +1264,10 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
             if (!status.connected) return;
             // Capture the first event's evidence NOW. A later successful start
             // or second event must not repair a premature connected notification.
+            const accessCallback = inConnectedAccessCallback;
+            const refreshed = refreshReturned;
             const revision: unknown = JSON.parse(fs.readFileSync(enrollmentFile, 'utf8')).revision;
-            settle({ ok: true, refreshReturned, persisted: typeof revision === 'string' && revision !== originalRevision });
+            settle({ ok: true, accessCallback, refreshReturned: refreshed, persisted: typeof revision === 'string' && revision !== originalRevision });
           } catch (error) {
             failure ??= { error };
             settle({ ok: false, error });
@@ -1276,7 +1285,7 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
         const observed = await notification;
         check();
         if (!observed.ok) throw observed.error;
-        expect(observed).toEqual({ ok: true, refreshReturned: true, persisted: true });
+        expect(observed).toEqual({ ok: true, accessCallback: true, refreshReturned: true, persisted: true });
       } catch (error) { failure ??= { error }; }
       for (const cleanup of [unsubscribe, () => { if (timer !== undefined) clearTimeout(timer); }, () => signal.removeEventListener('abort', abort)]) {
         try { cleanup(); } catch (error) { failure ??= { error }; }
