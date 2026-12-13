@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { type PinnedInstallation, refuse } from './admission';
-import { exchange, type BrokerPorts, type PreparedCall } from './transport';
+import { exchange, type BrokerPorts, type Guard, type PreparedCall } from './transport';
 
 const pin = Object.freeze({
   recipient: 'recipient', resource: 'resource', registration: 'registration',
@@ -36,6 +36,39 @@ function fixture() {
 }
 
 describe('single-use transport', () => {
+  it('exposes only cleared bytes to a writer that defers consumption until iteration', async () => {
+    const f = fixture();
+    const observed: number[] = [];
+    f.call.write = async function* (request, access) {
+      observed.push(...access);
+      if (access.some(Boolean)) f.writes.push(request.method);
+      else refuse();
+      yield { kind: 'complete', id: request.id };
+    };
+    await expect(f.run()).rejects.toThrow();
+    expect(observed).toEqual([0, 0, 0]);
+    expect(f.writes).toEqual([]);
+  });
+
+  it.each(['release', 'peer', 'fence'])('refuses the retained guard after %s', async reason => {
+    const f = fixture();
+    let retained: Guard;
+    f.call.write = (request, _access, _signal, guard) => {
+      retained = guard;
+      return (async function* () {
+        if (reason === 'peer') Object.assign(f.call, { recipient: 'other' });
+        if (reason === 'fence') f.state.open = false;
+        if (reason !== 'release') guard(() => f.writes.push('late'));
+        yield { kind: 'complete', id: request.id };
+      })();
+    };
+    if (reason === 'release') await f.run();
+    else await expect(f.run()).rejects.toThrow();
+    expect(f.call.close).toHaveBeenCalledOnce();
+    expect(() => retained(() => f.writes.push('late'))).toThrow();
+    expect(f.writes).toEqual([]);
+  });
+
   it('hands off once, wipes temporary bytes and closes a matched stream', async () => {
     const f = fixture();
     await f.run();
