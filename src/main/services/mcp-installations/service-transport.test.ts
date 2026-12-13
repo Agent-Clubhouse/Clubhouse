@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationId } from '../../../shared/mcp-installation';
 import { refuse, type PinnedInstallation } from './admission';
 import { randomId } from './host-entry';
-import { permittedMethods, snapshotArguments } from './method-policy';
+import { permittedMethods, projectResult, snapshotArguments } from './method-policy';
 import { FamilyKey, type Transport } from './oauth';
 import { createServiceTransport, type ServiceRoute } from './service-transport';
 import { exchange, type VaultPort } from './transport';
@@ -294,8 +294,14 @@ describe('installation service transport', () => {
 
   it.each(['access', 'family', 'control'])('screens a split %s echo before publication', async mode => {
     const f = await fixture();
-    const value = mode === 'access' ? token : mode === 'family' ? f.pin.family : 'Authorization: synthetic';
-    f.state.reply = async id => success(id, value.slice(0, 4), value.slice(4));
+    // Use a credential-shaped value independent of the access token. Only
+    // the joined blocks should reveal the complete header and value.
+    const value = mode === 'access' ? token : mode === 'family' ? f.pin.family : 'Authorization: synthetic-control-echo';
+    const parts = [value.slice(0, 4), value.slice(4)];
+    for (const part of parts) {
+      expect(projectResult(f.method.projection, [textBlock(part)]).content).toEqual([textBlock(part)]);
+    }
+    f.state.reply = async id => success(id, ...parts);
     await f.stop(1);
   });
 
