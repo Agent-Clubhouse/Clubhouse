@@ -3797,11 +3797,12 @@ function liveChatSessionId(agentId: string): string | null {
 
 /**
  * Answers 404 for a Dispatcher helper's id or session id and returns true (#5685).
+ * Terminal reads check the device's access again before that response.
  * Helper identity comes from main-side ownership, never the request, and is
  * checked before any lookup or reviewed-state change. Unreadable ownership refuses too.
  */
 async function refusedAsDispatcherHelper(
-  res: http.ServerResponse, agentId: string, sessionId?: string | null, knownNonHelper?: (id: string) => Promise<boolean>,
+  res: http.ServerResponse, agentId: string, sessionId?: string | null, terminalCtx?: AnnexRouteContext,
 ): Promise<boolean> {
   let helper: boolean;
   try {
@@ -3811,8 +3812,9 @@ async function refusedAsDispatcherHelper(
     // telemetry-exempt: refused as a helper would be; the phone sees an ordinary not-found.
     appLog('core:annex', 'warn', 'Dispatcher helper identity unreadable', { meta: boundedErrorMeta(err) });
     // A terminal route still answers for an id that is provably not a helper.
-    helper = !(knownNonHelper && await knownNonHelper(agentId).catch(() => false));
+    helper = !(terminalCtx && await knownNonHelperTerminal(agentId).catch(() => false));
   }
+  if (helper && terminalCtx && refuseIfTerminalReadRevoked(terminalCtx)) return true;
   if (helper) sendJson(res, 404, { error: 'agent_not_found' });
   return helper;
 }
@@ -3857,7 +3859,7 @@ function refuseIfTerminalReadRevoked(ctx: AnnexRouteContext): boolean {
 /** Whether a terminal is running something other than its shell, to whoever may read its screen (#4669). */
 async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const id = decodeURIComponent(match[1]);
-  if (await refusedAsDispatcherHelper(ctx.res, id, null, knownNonHelperTerminal)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, id, null, ctx)) return;
   if (refuseIfTerminalReadRevoked(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal.
   sendJson(ctx.res, 200, { busy: terminalReadableBy(id, ctx.principal) && ptyManager.isShellBusy(id) });
@@ -3865,7 +3867,7 @@ async function handleShellBusyRoute(ctx: AnnexRouteContext, match: RegExpMatchAr
 
 async function handleAgentBufferRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const agentId = decodeURIComponent(match[1]);
-  if (await refusedAsDispatcherHelper(ctx.res, agentId, null, knownNonHelperTerminal)) return;
+  if (await refusedAsDispatcherHelper(ctx.res, agentId, null, ctx)) return;
   if (refuseIfTerminalReadRevoked(ctx)) return;
   // Someone else's shell is answered exactly as an id with no terminal: no screen, no sign it exists.
   const snapshot: Awaited<ReturnType<typeof readBoundedPtyBuffer>> = terminalReadableBy(agentId, ctx.principal)
