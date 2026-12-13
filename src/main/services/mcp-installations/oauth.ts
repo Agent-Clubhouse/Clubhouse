@@ -178,6 +178,7 @@ export class FamilyKey {
   /** Only the pinned service adapter receives proofs or access material. */
   async send(
     op: Operation, input: Post, accept: (body: unknown) => void, unavailable?: () => void,
+    beforeDispatch?: () => void,
   ): Promise<boolean> {
     try {
       const post: Post = input.kind === 'attest' || input.kind === 'revoke'
@@ -229,6 +230,9 @@ export class FamilyKey {
             const send = (payload: Fields | string, access?: string) => transport.post(Object.freeze({
               method: 'POST', endpoint, body: payload, dpop, ...(access && { authorization: 'DPoP ' + access }),
             }), op.signal);
+            // Journal the first dispatch after signing, under the transport writer.
+            // A nonce retry is part of that same scheduled attempt.
+            if (post.kind === 'revoke' && !attempt) beforeDispatch?.();
             if (post.kind !== 'attest' && post.kind !== 'token') return send(body);
             let sent: ReturnType<Transport['post']> | undefined;
             let open = true;

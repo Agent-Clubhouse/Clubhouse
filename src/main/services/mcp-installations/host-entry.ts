@@ -105,6 +105,7 @@ export const loopback: Loopback = {
         });
         response.writeHead(valid ? 200 : 400, { 'Cache-Control': 'no-store', Connection: 'close' });
         response.end();
+        // Any first request consumes the listener. A local probe fails the transaction closed.
         server.close();
       });
       const close = () => {

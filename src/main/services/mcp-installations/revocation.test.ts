@@ -1,5 +1,5 @@
-import { createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { createPublicKey, generateKeyPairSync, sign, verify, webcrypto } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import type { InstallationId } from '../../../shared/mcp-installation';
 import { ServiceVerifier } from './attestation';
 import { randomId, type Binding } from './host-entry';
@@ -127,6 +127,16 @@ describe('installation revocation', () => {
     expect(requests).toHaveLength(2);
   });
 
+  it('returns the verified terminal result only for the same job without another send', async () => {
+    const { service, job, requests, run, host, verifier } = await fixture();
+    expect((await run()).revocation).toBe('confirmed');
+    service.now += 31 * 86400;
+    expect(await run()).toEqual({ revocation: 'confirmed', transport: 'offline' });
+    expect((await revoke({ ...job, deniedAt: job.deniedAt + 1 }, host, verifier)).revocation).toBe('unconfirmed');
+    expect(service.confirms).toBe(1);
+    expect(requests).toHaveLength(1);
+  });
+
   it('backs off repeated non-commits and expires at 30 days without extending the deadline', async () => {
     const { service, job, requests, run } = await fixture();
     service.busy = true;
@@ -136,10 +146,35 @@ describe('installation revocation', () => {
     expect(service.journal.get(job.requestId)?.nextAt).toBe(service.now + 120);
     service.now = job.deniedAt + 30 * 86400;
     service.busy = false;
-    expect(await run()).toMatchObject({ revocation: 'unconfirmed', hint: 'Disconnect at the service' });
+    expect(await run()).toEqual({ revocation: 'unconfirmed', transport: 'offline' });
     expect(service.journal.get(job.requestId)?.state).toBe('expired');
     expect(requests).toHaveLength(2);
     expect(service.confirms).toBe(0);
+  });
+
+  it('keeps a job retryable when the lease changes during signing', async () => {
+    const { service, job, requests, run } = await fixture();
+    const signProof = webcrypto.subtle.sign.bind(webcrypto.subtle);
+    const signing = vi.spyOn(webcrypto.subtle, 'sign').mockImplementationOnce(async (...args) => {
+      const proof = await signProof(...args);
+      service.revision++;
+      return proof;
+    });
+    try {
+      expect((await run()).revocation).toBe('unconfirmed');
+      expect(signing).toHaveBeenCalledOnce();
+    } finally {
+      signing.mockRestore();
+    }
+    expect(requests).toHaveLength(0);
+    expect(service.journal.get(job.requestId)).toMatchObject({ state: 'pending', attempts: 0, nextAt: 1060 });
+    service.now = 1060;
+    service.onPost = () => {
+      expect(service.journal.get(job.requestId)).toMatchObject({ state: 'sending', attempts: 1 });
+    };
+    expect((await run()).revocation).toBe('confirmed');
+    expect(requests).toHaveLength(1);
+    expect(requests[0].claims.request_id).toBe(job.requestId);
   });
 
   it.each(['beforeKey', 'beforeReceipt'] as const)('blocks late effects at %s after retirement', async stage => {
@@ -197,10 +232,11 @@ describe('installation revocation', () => {
     }
   });
 
-  it('offers the service fallback when retired key access is unavailable', async () => {
+  it('keeps the installation job pending when retired key access is unavailable', async () => {
     const { service, requests, run } = await fixture();
     service.available = false;
-    expect(await run()).toMatchObject({ revocation: 'unconfirmed', hint: 'Disconnect at the service' });
+    expect(await run()).toEqual({ revocation: 'unconfirmed', transport: 'offline' });
+    expect([...service.journal.values()]).toMatchObject([{ state: 'pending', attempts: 0 }]);
     expect(requests).toHaveLength(0);
   });
 
