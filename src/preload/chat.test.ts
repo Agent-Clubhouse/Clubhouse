@@ -32,6 +32,23 @@ it('pairs mounts with their own cleanup and ignores a late refresh for an unmoun
   ]);
 });
 
+it('keeps a missed one-shot refresh for the next mount of that agent only', async () => {
+  mocks.invoke.mockResolvedValue(false).mockResolvedValueOnce(true);
+  const refresh = vi.fn(), settle = vi.fn();
+  const release = chat.chat.mountView('retired', refresh, settle);
+  release();
+  await Promise.resolve();
+  const other = chat.chat.mountView('other', refresh, settle);
+  await Promise.resolve();
+  expect(refresh).not.toHaveBeenCalled();
+  const next = chat.chat.mountView('retired', refresh, settle);
+  await Promise.resolve();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(settle).not.toHaveBeenCalled();
+  other();
+  next();
+});
+
 describe('remote File staging', () => {
   it('uploads only bytes and pasted:false for a disk File, never publishing its controller path', async () => {
     await chat.chat.stageAttachment(id, file(), { imagesAllowed: true });

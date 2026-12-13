@@ -14,6 +14,9 @@ interface View {
 function bindWindow(event: IpcMainEvent | IpcMainInvokeEvent, window: BrowserWindow) {
   const { sender, senderFrame } = event;
   const views = new Map<number, View>();
+  // The document's store can outlive its last view (including while History
+  // is open). Remember only which agents may need a read, never a delivery.
+  const scopedCaches = new Set<string>();
   const current = () => {
     try {
       return !window.isDestroyed() && !sender.isDestroyed() && window.webContents === sender
@@ -22,6 +25,7 @@ function bindWindow(event: IpcMainEvent | IpcMainInvokeEvent, window: BrowserWin
   };
   const retire = () => {
     views.clear();
+    scopedCaches.clear();
     windows.delete(sender);
     sender.off('destroyed', retire);
     sender.off('render-process-gone', retire);
@@ -34,7 +38,7 @@ function bindWindow(event: IpcMainEvent | IpcMainInvokeEvent, window: BrowserWin
   sender.once('destroyed', retire);
   sender.once('render-process-gone', retire);
   sender.on('did-start-navigation', navigate);
-  return { views, current, retire };
+  return { views, scopedCaches, current, retire };
 }
 
 const windows = new Map<WebContents, ReturnType<typeof bindWindow>>();
@@ -52,7 +56,7 @@ export function setChatView(event: IpcMainEvent | IpcMainInvokeEvent, agentId: s
   }
   if (!mounted) {
     if (scope?.views.get(id)?.agentId === agentId) scope.views.delete(id);
-    if (scope && !scope.views.size) scope.retire();
+    if (scope && !scope.views.size && !scope.scopedCaches.size) scope.retire();
     return false;
   }
   // A cached transcript may need a fresh read. This hint never conveys an event or grants delivery.
@@ -64,7 +68,10 @@ export function setChatView(event: IpcMainEvent | IpcMainInvokeEvent, agentId: s
   }
   // Object identity prevents a remount, even with a reused id, inheriting a pending delivery.
   scope.views.set(id, { agentId, id });
-  return refresh;
+  if (refresh) scope.scopedCaches.add(agentId);
+  // Retirement removes the live hint even if no view was mounted to hear it.
+  // Only this document's previously scoped cache needs a final reconciliation.
+  return refresh || scope.scopedCaches.delete(agentId);
 }
 
 /** Freeze only app main frames with a mounted local ChatView for this agent. No window fallback. */
@@ -72,7 +79,7 @@ function captureWindows(agentId: string) {
   return [...windows].flatMap(([sender, scope]) => {
     const matches = [...scope.views.values()].filter(view => view.agentId === agentId);
     const mounted = () => matches.some(view => scope.views.get(view.id) === view) && scope.current();
-    return mounted() ? [{ sender, mounted }] : [];
+    return mounted() ? [{ sender, mounted, scopedCaches: scope.scopedCaches }] : [];
   });
 }
 
@@ -112,11 +119,13 @@ export function captureDesktopChat(origin: InstallationOutput): ChatEventListene
   const audience = captureWindows(agentId);
   return event => {
     if (event.agentId !== agentId || event.sessionId !== sessionId || !live()) return;
-    for (const { sender, mounted } of audience) {
+    for (const { sender, mounted, scopedCaches } of audience) {
       try {
         // All views in a window share one chat store. Send once while an original mount remains.
         const current = () => mounted() && live();
         if (!current()) continue;
+        // A view can be mounted before the first scoped event establishes the live hint.
+        scopedCaches.add(agentId);
         sender.send(IPC.CHAT.EVENT, event);
         // Event-local bridge: retain no tool names after delivery. Never feed Annex's
         // hook cache, global broadcast observers or a delayed window batch.

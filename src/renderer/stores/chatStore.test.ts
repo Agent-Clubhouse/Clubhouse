@@ -1210,6 +1210,40 @@ describe('useChatStore', () => {
     }
   });
 
+  it.each(['fresh', 'cached'])('retirement keeps live output buffered during a %s read exactly once', async view => {
+    const events = [sessionStarted(ev), ev('turn_started', { trigger: 'prompt' }, { turnId: 't' })];
+    const store = useChatStore.getState();
+    if (view === 'cached') {
+      window.clubhouse.chat.readTranscript = vi.fn().mockResolvedValue(events);
+      await store.loadTranscript(AGENT);
+    }
+    let finish!: (events: ChatEvent[]) => void;
+    window.clubhouse.chat.readTranscript = vi.fn(() => new Promise<ChatEvent[]>(resolve => { finish = resolve; }));
+    const runtime = vi.spyOn(window.clubhouse.chat, 'getAgentRuntime').mockResolvedValue({ chat: true, chatAvailable: true });
+    try {
+      const read = store.loadTranscript(AGENT);
+      const chunk = ev('agent_message_chunk', { messageId: 'partial', text: 'once' }, { turnId: 't' });
+      store.applyEvent(chunk);
+      store.applyEvent(chunk);
+      store.applyEvent(ev('agent_message', { messageId: 'final', text: 'delivered during read' }, { turnId: 't' }));
+      store.settleLocalView(AGENT, 'ended');
+      const settled = useChatStore.getState().agents[AGENT];
+      expect(settled.items).toMatchObject([
+        { kind: 'agent_message', text: 'once', streaming: false },
+        { kind: 'agent_message', text: 'delivered during read', streaming: false },
+      ]);
+      finish(events);
+      await read;
+      const after = useChatStore.getState();
+      expect(after.agents[AGENT]).toBe(settled);
+      expect(settled).toMatchObject({ state: 'sleeping', turnId: null, turnStartedAt: null });
+      expect(after.live[AGENT]).toBe(false);
+      expect(after.loading[AGENT]).toBeUndefined();
+    } finally {
+      runtime.mockRestore();
+    }
+  });
+
   it('loadTranscript folds the transcript and merges live events that arrive mid-load', async () => {
     const e1 = sessionStarted(ev);
     const e2 = ev('agent_message_chunk', { messageId: 'm1', text: 'Hel' });

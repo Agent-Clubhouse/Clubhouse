@@ -173,6 +173,30 @@ describe('desktop installation output', () => {
     for (const excluded of [other.send, ordinary, remote, hook, observer, host.checkpoint]) expect(excluded).not.toHaveBeenCalled();
   });
 
+  it('reconciles only the previously scoped document and agent after an unmounted retirement', () => {
+    const local = viewer(), navigated = viewer(), fresh = viewer();
+    const runtime = { ...host.runtime };
+    host.runtime = runtime;
+    local.mount();
+    navigated.mount();
+    capture()(call);
+    local.unmount();
+    navigated.unmount();
+    navigated.event.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    local.send.mockClear();
+    navigated.send.mockClear();
+    vi.spyOn(runtime, 'isRunning').mockReturnValue(false);
+    publishInstallationTerminal({ agentId: 'a', sessionId: 's', generation: 1, isRuntime: value => value === runtime }, 'ended');
+    expect(local.send).not.toHaveBeenCalled();
+    expect(navigated.send).not.toHaveBeenCalled();
+    expect(fresh.mount()).toBe(false);
+    expect(navigated.mount()).toBe(false);
+    expect(local.mount('b', 2)).toBe(false);
+    expect(local.mount()).toBe(true);
+    local.unmount();
+    expect(local.mount()).toBe(false);
+  });
+
   it('preserves ordinary all-window broadcast, observers, Annex hooks and checkpoint handling', () => {
     const ordinary = viewer();
     publishChatEvent(call);

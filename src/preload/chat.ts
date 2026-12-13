@@ -8,6 +8,9 @@ import type { ChatFileInfo, ChatFilePreview, ChatLocalImageResult, ChatSessionSu
 import type { ResolvedProtocolAction } from '../shared/types';
 
 let nextViewId = 0;
+// A one-shot reconciliation hint can arrive after its view has already
+// unmounted. Carry just the need for a read to this document's next mount.
+const missedRefresh = new Set<string>();
 
 export const chat = {
   chat: {
@@ -23,7 +26,9 @@ export const chat = {
       };
       ipcRenderer.on(IPC.CHAT.VIEW_TERMINAL, terminal);
       void ipcRenderer.invoke(IPC.CHAT.VIEW_MOUNT, agentId, id, true).then(needsRefresh => {
-        if (active && !retired && needsRefresh === true) refresh();
+        if (retired) return;
+        if (needsRefresh === true) missedRefresh.add(agentId);
+        if (active && missedRefresh.delete(agentId)) refresh();
       }, () => { /* telemetry-exempt: a refused binding receives no live installation output. */ });
       return () => {
         active = false;

@@ -708,10 +708,11 @@ export function ChatView({ agent, onSwitchToTerminal, switching, context = 'main
     if (remote || historyOpen) return;
     // Ordinary sessions stay current while unmounted. A scoped session can have missed
     // output, so refresh a cached transcript through the existing read path on remount.
-    const cached = useChatStore.getState().loaded[agent.id];
+    const { loaded, loading } = useChatStore.getState();
+    const cached = loaded[agent.id] || loading[agent.id];
     return window.clubhouse.chat.mountView(agent.id, () => {
       const store = useChatStore.getState();
-      if (cached) void store.loadTranscript(agent.id, resumeReloadTail(agent.id));
+      if (cached) void store.loadTranscript(agent.id, resumeReloadTail(agent.id), 'scoped-remount');
     }, state => useChatStore.getState().settleLocalView(agent.id, state));
   }, [agent.id, remote, historyOpen]);
   useChatTranscript(agent.id, CHAT_TRANSCRIPT_TAIL);
