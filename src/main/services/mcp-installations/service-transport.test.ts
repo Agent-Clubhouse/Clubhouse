@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationId } from '../../../shared/mcp-installation';
 import { refuse, type PinnedInstallation } from './admission';
 import { randomId } from './host-entry';
+import { permittedMethods, snapshotArguments } from './method-policy';
 import { FamilyKey, type Transport } from './oauth';
 import { createServiceTransport, type ServiceRoute } from './service-transport';
 import { exchange, type VaultPort } from './transport';
@@ -11,6 +12,8 @@ const issuer = 'https://service.example';
 const endpoint = issuer + '/resource';
 const token = 'synthetic-access-token';
 const challenge = 'DPoP error="use_dpop_nonce"';
+const summary = 'Two requests are pending.';
+const textBlock = (text: string) => ({ type: 'text', text });
 
 function latch() {
   let release!: () => void;
@@ -29,15 +32,34 @@ function nonceReply(nonce = randomId()) {
   return response(401, '{"error":"use_dpop_nonce"}', { 'WWW-Authenticate': challenge, 'DPoP-Nonce': nonce });
 }
 
-function success(id: string) {
-  return response(200, JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: token }] } }));
+function success(id: string, ...text: string[]) {
+  const content = (text.length ? text : [summary]).map(textBlock);
+  return response(200, JSON.stringify({ jsonrpc: '2.0', id, result: { content } }));
 }
 
-async function fixture() {
-  const entry = { installationId: randomId() as InstallationId, revision: 2, generation: 3 };
+const defaults = { maxItems: 8, maxItemBytes: 4096, maxBytes: 16384 };
+const input = () => ({ filter: { tags: ['alpha', 'beta'], include: true }, limit: 3 });
+async function fixture(limits = defaults) {
+  const [method] = permittedMethods([{
+    name: 'lookup', grant: 'allow', actor: true, target: true, action: true, serviceScope: true,
+    projection: { version: 1, type: 'text', ...limits },
+    schema: {
+      type: 'object', version: 2, additionalProperties: false, fields: [
+        { name: 'filter', value: { type: 'object', additionalProperties: false, fields: [
+          { name: 'tags', value: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 40 } } },
+          { name: 'include', value: { type: 'boolean' } },
+        ] } },
+        { name: 'limit', value: { type: 'integer', min: 1, max: 20 } },
+      ],
+    },
+  }]);
+  const entry = {
+    installationId: randomId() as InstallationId, revision: 2, generation: 3,
+    agentIncarnation: 'owner', hostInstance: 'host', projectRegistration: 'project',
+  };
   const pin = {
     entry, launch: 'launch', recipient: 'peer', resource: 'resource', registration: 'registration',
-    binding: 'binding', tools: ['lookup'],
+    binding: 'binding', tools: ['lookup'], methods: [method], session: 'session', family: 'family-ref', epoch: { boot: 'boot' },
   } as unknown as PinnedInstallation;
   const pins = {
     issuer, resource: endpoint, registration: issuer + '/register', authorization: issuer + '/authorize',
@@ -103,11 +125,12 @@ async function fixture() {
   const publish = vi.fn();
   const quarantine = vi.fn();
   const run = async () => {
-    await exchange({ authority, vault }, pin, 'lookup', cancel.signal, effect => {
+    const checked = snapshotArguments(method, input());
+    const { content } = await exchange({ authority, vault }, pin, method, checked, cancel.signal, effect => {
       if (!state.allowed || cancel.signal.aborted) refuse();
       effect?.();
     }, quarantine);
-    publish();
+    publish(content);
   };
   const stop = async (count: number, pending = run()) => {
     await expect(pending).rejects.toThrow('Installation unavailable');
@@ -117,21 +140,81 @@ async function fixture() {
   };
   return {
     run, stop, state, target, dispatches, lease, key, shutdown, cancel, publish, quarantine, buffers,
-    pin, authority, keyReleased: keyReleased.wait,
+    pin, method, authority, keyReleased: keyReleased.wait,
   };
 }
 
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('installation service transport', () => {
-  it('acknowledges a matched direct result without forwarding its content', async () => {
+  it('delivers only the projected business text from a matched direct result', async () => {
     const f = await fixture();
     await f.run();
     expect(f.dispatches).toHaveLength(1);
-    expect(f.publish.mock.calls).toEqual([[]]);
+    expect(f.publish.mock.calls).toEqual([[[textBlock(summary)]]]);
     expect(f.quarantine).not.toHaveBeenCalled();
     expect(f.buffers).toHaveLength(2);
     expect(f.buffers.every(bytes => bytes.every(byte => byte === 0))).toBe(true);
+  });
+
+  it('captures nested input before iteration and keeps the original bytes through a retry', async () => {
+    const f = await fixture();
+    const args = input();
+    const checked = snapshotArguments(f.method, args);
+    const id = randomId();
+    const { signal } = f.cancel;
+    const call = await f.authority.prepare(f.pin, signal);
+    const initial = Buffer.from(token);
+    const request = Object.freeze({
+      id, method: 'tools/call', tool: 'lookup', arguments: checked.args, argumentsJson: checked.json,
+      projection: f.method.projection,
+    } as const);
+    const stream = call.write(request, initial, signal, use => {
+      const fresh = Buffer.from(token);
+      try { use(fresh); } finally { fresh.fill(0); }
+    });
+    initial.fill(0);
+    args.filter.tags[0] = 'replacement';
+    f.state.reply = async requestId => {
+      args.limit++;
+      return f.dispatches.length === 1 ? nonceReply() : success(requestId);
+    };
+    const frames: unknown[] = [];
+    try {
+      for await (const frame of stream) frames.push(frame);
+    } finally {
+      await call.close();
+    }
+    expect(f.dispatches).toHaveLength(2);
+    expect(f.dispatches[1].init.body).toBe(f.dispatches[0].init.body);
+    expect(JSON.parse(String(f.dispatches[0].init.body))).toEqual({
+      jsonrpc: '2.0', id, method: 'tools/call', params: {
+        name: 'lookup', arguments: input(),
+      },
+    });
+    expect(frames).toEqual([{ id, kind: 'complete', content: [textBlock(summary)] }]);
+  });
+
+  it.each(['encoding', 'tool', 'projection'])('refuses a substituted %s before dispatch', async mode => {
+    const f = await fixture();
+    const checked = snapshotArguments(f.method, input());
+    const request = Object.freeze({
+      id: randomId(), method: 'tools/call', tool: mode === 'tool' ? 'unexpected' : 'lookup',
+      arguments: checked.args, argumentsJson: mode === 'encoding' ? '{}' : checked.json,
+      projection: mode === 'projection' ? { ...f.method.projection, version: 2 } : f.method.projection,
+    } as const);
+    const { signal } = f.cancel;
+    const call = await f.authority.prepare(f.pin, signal);
+    const handoff = vi.fn();
+    const bytes = Buffer.from(token);
+    try {
+      expect(() => call.write(request, bytes, signal, handoff)).toThrow('Installation unavailable');
+    } finally {
+      bytes.fill(0);
+      await call.close();
+    }
+    expect(handoff).not.toHaveBeenCalled();
+    expect(f.dispatches).toHaveLength(0);
   });
 
   it('signs each guarded handoff and retries exactly the same stateless call once', async () => {
@@ -146,7 +229,7 @@ describe('installation service transport', () => {
     };
     await f.run();
     expect(f.dispatches).toHaveLength(2);
-    expect(f.publish.mock.calls).toEqual([[]]);
+    expect(f.publish.mock.calls).toEqual([[[textBlock(summary)]]]);
     expect(f.buffers).toHaveLength(3);
     expect(f.buffers.every(bytes => bytes.every(byte => byte === 0))).toBe(true);
     const ids = new Set<string>();
@@ -156,7 +239,7 @@ describe('installation service transport', () => {
       expect(init).toMatchObject({ method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store' });
       expect(init.body).toBe(f.dispatches[0].init.body);
       expect(JSON.parse(String(init.body))).toEqual({
-        jsonrpc: '2.0', id: expect.any(String), method: 'tools/call', params: { name: 'lookup', arguments: {} },
+        jsonrpc: '2.0', id: expect.any(String), method: 'tools/call', params: { name: 'lookup', arguments: input() },
       });
       const headers = new Headers(init.headers);
       expect(headers.get('MCP-Protocol-Version')).toBe('2025-11-25');
@@ -179,6 +262,177 @@ describe('installation service transport', () => {
       ids.add(claims.jti);
     }
     expect(ids.size).toBe(2);
+  });
+
+  it('decodes split UTF-8 and JSON escapes without changing the order of text blocks', async () => {
+    const f = await fixture();
+    const text = 'Café 🍎\n"quoted" \\ 🍏';
+    f.state.reply = async id => {
+      const wire = JSON.stringify({
+        id, result: { isError: false, content: [{ text, type: 'text' }, textBlock(summary)] }, jsonrpc: '2.0',
+      }).replace('🍏', '\\ud83c\\udf4f');
+      return response(200, new ReadableStream({
+        start(controller) {
+          for (const byte of Buffer.from(wire)) controller.enqueue(Uint8Array.of(byte));
+          controller.close();
+        },
+      }));
+    };
+    await f.run();
+    expect(f.dispatches).toHaveLength(1);
+    expect(f.publish.mock.calls).toEqual([[[textBlock(text), textBlock(summary)]]]);
+  });
+
+  it('accepts eight blocks at the exact aggregate UTF-8 limit without truncating', async () => {
+    const f = await fixture();
+    const texts = ['é'.repeat(2048), 'a'.repeat(4096), 'b'.repeat(4096), 'c'.repeat(4092), 'd', 'e', 'f', 'g'];
+    f.state.reply = async id => success(id, ...texts);
+    await f.run();
+    expect(f.dispatches).toHaveLength(1);
+    expect(f.publish.mock.calls).toEqual([[texts.map(textBlock)]]);
+  });
+
+  it.each(['access', 'family', 'control'])('screens a split %s echo before publication', async mode => {
+    const f = await fixture();
+    const value = mode === 'access' ? token : mode === 'family' ? f.pin.family : 'Authorization: synthetic';
+    f.state.reply = async id => success(id, value.slice(0, 4), value.slice(4));
+    await f.stop(1);
+  });
+
+  it.each(['envelope', 'result', 'block', 'duplicate', 'escaped key', 'empty', 'blank', 'non-text',
+    'mixed', 'structured', 'error', 'diagnostic', 'trailing', 'unpaired surrogate', 'invalid utf8'])(
+    'refuses an entire response with %s data before publication', async mode => {
+      const f = await fixture();
+      f.state.reply = async id => {
+        const content: unknown[] = [textBlock(summary)];
+        const result: Record<string, unknown> = { content };
+        const envelope: Record<string, unknown> = { jsonrpc: '2.0', id, result };
+        switch (mode) {
+          case 'envelope': envelope.extra = token; break;
+          case 'result': result._meta = { secret: token }; break;
+          case 'block': content.push({ ...textBlock(summary), extra: token }); break;
+          case 'duplicate': return response(200, JSON.stringify(envelope).replace('"id":', '"id":"prior","id":'));
+          case 'escaped key': return response(200, JSON.stringify(envelope).replace('"text":', '"te\\u0078t":"prior","text":'));
+          case 'empty': result.content = []; break;
+          case 'blank': content.push(textBlock(' ')); break;
+          case 'non-text': result.content = [{ type: 'image', data: token }]; break;
+          case 'mixed': content.push({ type: 'resource', uri: issuer }); break;
+          case 'structured': result.structuredContent = { secret: token }; break;
+          case 'error': result.isError = true; break;
+          case 'diagnostic': result.diagnostics = token; break;
+          case 'trailing': return response(200, JSON.stringify(envelope) + '{}');
+          case 'unpaired surrogate': return success(id, '\ud800');
+          case 'invalid utf8': return response(200, new Uint8Array([0xff]));
+        }
+        return response(200, JSON.stringify(envelope));
+      };
+      await f.stop(1);
+    },
+  );
+
+  it.each(['depth', 'entries', 'block bytes', 'escaped bytes', 'total bytes', 'wire bytes', 'profile bytes'])(
+    'stops reading at the %s limit without waiting for the next chunk', async mode => {
+      const f = await fixture(mode === 'profile bytes' ? { ...defaults, maxItemBytes: 4 } : defaults);
+      let pulls = 0;
+      const cancel = vi.fn();
+      f.state.reply = async id => {
+        const prefix = '{"jsonrpc":"2.0","id":"' + id + '","result":{"content":[';
+        const block = '{"type":"text","text":"';
+        let partial = prefix;
+        switch (mode) {
+          case 'depth': partial += '['; break;
+          case 'entries': partial += (JSON.stringify(textBlock(summary)) + ',').repeat(8); break;
+          case 'block bytes': partial += block + 'é'.repeat(2049); break;
+          case 'profile bytes': partial += block + 'ééx'; break;
+          case 'escaped bytes': partial += block + '\\u00e9'.repeat(2049); break;
+          case 'total bytes': partial += (JSON.stringify(textBlock('a'.repeat(4096))) + ',').repeat(4) + block + 'x'; break;
+          case 'wire bytes': partial = ' '.repeat(65537); break;
+        }
+        return response(200, new ReadableStream({
+          pull(controller) {
+            if (++pulls === 1) controller.enqueue(Buffer.from(partial));
+            else controller.close();
+          },
+          cancel,
+        }, { highWaterMark: 0 }));
+      };
+      await f.stop(1);
+      expect(pulls).toBe(1);
+      expect(cancel).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['header', 'header split', 'first header', 'repeated header', 'proof', 'first proof', 'claim', 'nonce', 'key', 'rpc id'])(
+    'rejects a %s reflected in otherwise valid text', async mode => {
+      const f = await fixture();
+      const marker = 'synthetic-response-marker';
+      const nonce = randomId();
+      f.state.reply = async id => {
+        if (f.dispatches.length === 1) {
+          const reply = nonceReply(nonce);
+          if (mode === 'first header') reply.headers.set('X-First', marker);
+          return reply;
+        }
+        const proof = new Headers(f.dispatches[mode === 'first proof' ? 0 : 1].init.headers).get('DPoP')!;
+        let value = marker;
+        if (mode === 'nonce') value = nonce;
+        if (mode.includes('proof')) value = proof;
+        if (mode === 'claim') value = JSON.parse(Buffer.from(proof.split('.')[1], 'base64url').toString()).jti;
+        if (mode === 'key') value = f.key.jwk.x;
+        if (mode === 'rpc id') value = id;
+        const reply = mode === 'header split' ? success(id, marker.slice(0, 7), marker.slice(7))
+          : success(id, summary, 'value=' + value);
+        if (mode !== 'first header') reply.headers.set('X-Second', marker);
+        if (mode === 'repeated header') reply.headers.append('X-Second', 'other');
+        return reply;
+      };
+      await f.stop(2);
+    },
+  );
+
+  it('keeps reordered same-name responses with their own installations', async () => {
+    const [a, b] = await Promise.all([fixture(), fixture()]);
+    const held = latch();
+    const resume = latch();
+    a.state.reply = async id => { held.release(); await resume.wait; return success(id, 'First report'); };
+    b.state.reply = async id => success(id, 'Second report');
+    const first = a.run();
+    await held.wait;
+    await b.run();
+    expect(a.publish).not.toHaveBeenCalled();
+    resume.release();
+    await first;
+    expect(a.dispatches).toHaveLength(1);
+    expect(b.dispatches).toHaveLength(1);
+    expect(a.publish.mock.calls).toEqual([[[textBlock('First report')]]]);
+    expect(b.publish.mock.calls).toEqual([[[textBlock('Second report')]]]);
+  });
+
+  it('cancels a partially decoded tool result if the original launch retires', async () => {
+    const f = await fixture();
+    const held = latch();
+    const resume = latch();
+    const cancel = vi.fn();
+    let pulls = 0;
+    f.state.reply = async id => response(200, new ReadableStream({
+      async pull(controller) {
+        if (++pulls === 1) {
+          controller.enqueue(Buffer.from('{"id":"' + id + '","jsonrpc":"2.0","result":{"content":[{"type":"text","text":"'));
+        } else {
+          held.release();
+          await resume.wait;
+          controller.enqueue(Buffer.from('delayed result"}]}}'));
+        }
+      },
+      cancel,
+    }, { highWaterMark: 0 }));
+    const pending = f.run();
+    await held.wait;
+    f.lease.launch = 'replacement';
+    resume.release();
+    await f.stop(1, pending);
+    expect(pulls).toBe(2);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it('stops on a second challenge and refuses its reuse on a later call', async () => {
