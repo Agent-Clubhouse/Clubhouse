@@ -42,7 +42,7 @@ export function McpInstallReview({ card }: { card: McpInstallReviewCard }) {
       data-expiry={expiresAt}
       data-choice={choice}
       disabled={busy || (choice === 'approve' && card.entryRequired)}
-      className="rounded bg-ctp-surface1 px-2 py-1 hover:bg-ctp-surface2 disabled:opacity-50"
+      className="rounded bg-surface-1 px-2 py-1 hover:bg-surface-2 disabled:opacity-50"
       onClick={async event => {
         if (!event.nativeEvent.isTrusted || busy || Date.now() >= expiresAt) return;
         setBusy(true);
@@ -62,7 +62,7 @@ export function McpInstallReview({ card }: { card: McpInstallReviewCard }) {
     >{label}</button>
   );
   return (
-    <article aria-label={action} className="rounded bg-ctp-surface0 p-2 text-xs text-ctp-text [overflow-wrap:anywhere]">
+    <article aria-label={action} className="rounded bg-surface-0 p-2 text-xs text-ctp-text [overflow-wrap:anywhere]">
       <h3 className="font-semibold">{action}</h3>
       <dl className="my-1 grid grid-cols-[auto_1fr] gap-x-2">
         <dt>Host</dt><dd>{card.host}</dd>
