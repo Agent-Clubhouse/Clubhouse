@@ -7,14 +7,57 @@ import type { RemoteDispatcherPresence } from '../../../shared/dispatcher-presen
 import { readAgentPage, remoteDispatcherPageName, writeAgentNotes } from './dispatcher-memory';
 import { peerCardText, syncPeerPages, watchPeerPages } from './dispatcher-peer-pages';
 
+interface WatcherIO {
+  signal: AbortSignal;
+  operations: Promise<unknown>[];
+  writes: unknown[][];
+}
+const watcherIO = vi.hoisted(() => new Map<string, WatcherIO>());
+// Observe the real operations unchanged; unrelated roots and the other cases pass straight through.
+vi.mock('./dispatcher-memory', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./dispatcher-memory')>();
+  const track = <T>(root: string | undefined, work: () => Promise<T>): Promise<T> => {
+    const observed = root ? watcherIO.get(root) : undefined;
+    if (!observed) return work();
+    const operation = observed.signal.aborted ? Promise.reject<T>(observed.signal.reason) : work();
+    observed.operations.push(operation);
+    return operation;
+  };
+  return {
+    ...real,
+    readAgentPage: (...args: Parameters<typeof real.readAgentPage>) => track(args[1], () => real.readAgentPage(...args)),
+    writeRemoteDispatcherCard: (...args: Parameters<typeof real.writeRemoteDispatcherCard>) => track(args[3], () => {
+      watcherIO.get(args[3]!)?.writes.push(args);
+      return real.writeRemoteDispatcherCard(...args);
+    }),
+  };
+});
+
+interface WatcherFinished { drained: boolean; failure?: { error: unknown } }
 let base: string;
 let root: string;
+let finishPeerWatcher: (() => Promise<WatcherFinished>) | undefined;
 beforeEach(() => {
   base = fs.mkdtempSync(path.join(os.tmpdir(), 'peer-pages-'));
   root = path.join(base, 'memory');
   fs.mkdirSync(root);
 });
-afterEach(() => { removeTestTempDirSync(base); });
+afterEach(async () => {
+  const folder = base;
+  const watchedRoot = root;
+  const finish = finishPeerWatcher;
+  finishPeerWatcher = undefined;
+  if (finish) {
+    const result = await finish();
+    // Rejected operations may be fully drained; incomplete work must retain its folder.
+    if (!result.drained) {
+      if (result.failure) throw result.failure.error;
+      throw new Error('Peer-page I/O did not finish before temporary-folder cleanup.');
+    }
+    watcherIO.delete(watchedRoot);
+  }
+  removeTestTempDirSync(folder);
+});
 
 const FP = 'ab:cd:ef:01:23';
 const remote = (extra: Partial<RemoteDispatcherPresence> = {}): RemoteDispatcherPresence => ({
@@ -48,19 +91,78 @@ describe('memory pages for other computers\' Dispatchers (#3349)', () => {
     expect(fs.readFileSync(path.join(root, 'agents', `${name}.md`), 'utf8').split('\n')[0]).toBe('# Atelier on Desk');
   });
 
-  it('writes only while the Dispatcher is on, and follows presence changes', async () => {
+  it('writes only while the Dispatcher is on, and follows presence changes', async ({ signal }) => {
     let enabled = false;
     let changed: (() => void) | undefined;
     let remotes = [remote()];
-    const stop = watchPeerPages({ remotes: () => remotes, enabled: () => enabled, onChanged: (l) => { changed = l; return () => { changed = undefined; }; }, root });
+    const observed: WatcherIO = { signal, operations: [], writes: [] };
+    const isEnabled = vi.fn(() => enabled && !signal.aborted);
+    const peers = vi.fn(() => remotes);
+    let stop = () => { changed = undefined; };
+    let finishing: Promise<WatcherFinished> | undefined;
+    const drain = async (): Promise<unknown[]> => {
+      const failures: unknown[] = [];
+      let joined = 0;
+      while (joined < observed.operations.length) {
+        const batch = observed.operations.slice(joined);
+        joined += batch.length;
+        for (const result of await Promise.allSettled(batch)) {
+          if (result.status === 'rejected') failures.push(result.reason);
+        }
+      }
+      return failures;
+    };
+    const finish = (): Promise<WatcherFinished> => {
+      // A queued rerun must fail its enabled guard before it can touch the filesystem.
+      enabled = false;
+      finishing ??= (async () => {
+        const failures: unknown[] = [];
+        try { stop(); } catch (error) { failures.push(error); }
+        try { signal.removeEventListener('abort', abort); } catch (error) { failures.push(error); }
+        let drained = false;
+        try {
+          failures.push(...await drain());
+          drained = true;
+        } catch (error) { failures.push(error); }
+        return { drained, ...(failures.length > 0 && { failure: { error: failures[0] } }) };
+      })();
+      return finishing;
+    };
+    const abort = () => { void finish(); };
+    // Register before startup so afterEach can join even if the test deadline wins.
+    watcherIO.set(root, observed);
+    finishPeerWatcher = finish;
     const name = remoteDispatcherPageName(`controller@${FP}`);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(await readAgentPage(name, root)).toBeNull();
-    enabled = true;
-    remotes = [remote({ dispatcherName: 'Atelier', label: 'Atelier on Desk' })];
-    changed?.();
-    await vi.waitFor(async () => expect((await readAgentPage(name, root))?.card).toContain('Atelier is the Dispatcher on Desk'));
-    stop();
+    let result: WatcherFinished;
+    try {
+      signal.addEventListener('abort', abort, { once: true });
+      signal.throwIfAborted();
+      const detach = stop;
+      stop = watchPeerPages({ remotes: peers, enabled: isEnabled, onChanged: (l) => { changed = l; return detach; }, root });
+      expect(isEnabled).toHaveBeenCalled();
+      expect(peers).not.toHaveBeenCalled();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      signal.throwIfAborted();
+      const disabledFailures = await drain();
+      signal.throwIfAborted();
+      if (disabledFailures.length > 0) throw disabledFailures[0];
+      expect(observed.writes).toEqual([]);
+      expect(await readAgentPage(name, root)).toBeNull();
+      signal.throwIfAborted();
+      enabled = true;
+      remotes = [remote({ dispatcherName: 'Atelier', label: 'Atelier on Desk' })];
+      expect(changed).toBeTypeOf('function');
+      changed!();
+      expect(peers).toHaveBeenCalledTimes(1);
+      const failures = await drain();
+      signal.throwIfAborted();
+      if (failures.length > 0) throw failures[0];
+      expect(observed.writes).toEqual([[`controller@${FP}`, 'Atelier on Desk', peerCardText({ ...remotes[0], address: `controller@${FP}` }), root]]);
+      expect((await readAgentPage(name, root))?.card).toContain('Atelier is the Dispatcher on Desk');
+      signal.throwIfAborted();
+    } finally { result = await finish(); }
+    // Body exceptions propagate unchanged; cleanup-only diagnostics are thrown outside finally.
+    if (result.failure) throw result.failure.error;
     expect(changed).toBeUndefined();
   });
 });
