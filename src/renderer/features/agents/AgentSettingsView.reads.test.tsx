@@ -2,7 +2,7 @@
  * What the settings view reads and when it renders (#4352): one config read per
  * revision, and no re-render for other agents or a streamed reply.
  */
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../shared/types';
 import { useAgentStore } from '../../stores/agentStore';
@@ -48,11 +48,22 @@ function Panel() {
   return <AgentSettingsView agent={agents[agent.id]} />;
 }
 
-async function settle() {
-  for (let i = 0; i < 3; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-}
-
 const reads = () => vi.mocked(window.clubhouse.agent.getDurableConfig).mock.calls.length;
+
+/** Join this action's config results and flush their consumers, even if the DOM values are unchanged. */
+async function readRevision(start: () => void) {
+  const before = reads();
+  start();
+  await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  const results = vi.mocked(window.clubhouse.agent.getDurableConfig).mock.results.slice(before);
+  await act(async () => {
+    const configs = await Promise.all(results.map((result) => {
+      expect(result.type).toBe('return');
+      return result.value;
+    }));
+    configs.forEach((config) => expect(config?.id).toBe(agent.id));
+  });
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -90,8 +101,7 @@ afterEach(() => {
 
 describe('AgentSettingsView config reads (#4352)', () => {
   it('reads the config once on mount and gives every group its part', async () => {
-    render(<Panel />);
-    await settle();
+    await readRevision(() => { render(<Panel />); });
     expect(reads()).toBe(1);
     expect(screen.getByTestId('agent-settings-context-saved')).toHaveTextContent('500K on the next start');
     expect(screen.getByLabelText('Access', { selector: '#agent-settings-access' })).toHaveValue('auto');
@@ -103,18 +113,15 @@ describe('AgentSettingsView config reads (#4352)', () => {
   });
 
   it('reads once more for a Reload, and once for a managed change', async () => {
-    render(<Panel />);
-    await settle();
+    await readRevision(() => { render(<Panel />); });
     vi.mocked(window.clubhouse.agent.getDurableConfig).mockClear();
 
-    fireEvent.click(screen.getByTestId('agent-settings-reload'));
-    await settle();
+    await readRevision(() => { fireEvent.click(screen.getByTestId('agent-settings-reload')); });
     expect(reads()).toBe(1);
 
     vi.mocked(window.clubhouse.agent.getDurableConfig).mockClear()
       .mockResolvedValue({ ...saved, access: 'full_access', contextWindow: '300000' } as never);
-    act(() => managedChanged.forEach((listener) => listener()));
-    await settle();
+    await readRevision(() => { act(() => managedChanged.forEach((listener) => listener())); });
     expect(reads()).toBe(1);
     expect(screen.getByLabelText('Access', { selector: '#agent-settings-access' })).toHaveValue('full_access');
     expect(screen.getByTestId('agent-settings-context-saved')).toHaveTextContent('300K on the next start');
@@ -123,8 +130,7 @@ describe('AgentSettingsView config reads (#4352)', () => {
 
 describe('AgentSettingsView renders (#4352)', () => {
   it('does not re-render for another agent’s status change', async () => {
-    render(<Panel />);
-    await settle();
+    await readRevision(() => { render(<Panel />); });
     viewRendered.mockClear();
 
     act(() => useAgentStore.setState((s) => ({ agents: { ...s.agents, [other.id]: { ...other, status: 'running' } } })));
@@ -137,8 +143,7 @@ describe('AgentSettingsView renders (#4352)', () => {
   });
 
   it('does not re-render for another project’s change', async () => {
-    render(<Panel />);
-    await settle();
+    await readRevision(() => { render(<Panel />); });
     viewRendered.mockClear();
 
     act(() => useProjectStore.setState((s) => ({ projects: [...s.projects, { id: 'proj-2', name: 'docs', path: '/docs' }] })));
@@ -147,8 +152,7 @@ describe('AgentSettingsView renders (#4352)', () => {
   });
 
   it('does not re-render while its agent streams a reply', async () => {
-    render(<Panel />);
-    await settle();
+    await readRevision(() => { render(<Panel />); });
     viewRendered.mockClear();
 
     for (let seq = 1; seq <= 3; seq++) {
