@@ -290,6 +290,7 @@ describe('HelperPresetsSection (#2671)', () => {
     app().getHelperRouting.mockResolvedValue(shown);
     render(<HelperPresetsSection />);
     expect((await screen.findByTestId('helper-presets-claude-code-quota')).textContent).toMatch(/^Partially limited/);
+    expect(screen.getByText(/Gemini Models: Limit available\. Weekly limit: 41% used\./)).toBeVisible();
     expect(screen.getByText(/Claude\/GPT: Limit reached\. Weekly limit: 100% used\. Resets /)).toBeTruthy();
   });
 

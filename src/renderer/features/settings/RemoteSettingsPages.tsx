@@ -1596,7 +1596,7 @@ function RemoteUsageSettingsContent({ fingerprint, hostName, connected, generati
       )}
       testId="remote-usage-settings"
     >
-      <UsagePlanLimits quotas={quotas} refreshing={loading} missed={missed} />
+      <UsagePlanLimits remote quotas={quotas} refreshing={loading} missed={missed} />
 
       <SettingsSection title="Provider usage summary">
         <SettingsField label="Window">
