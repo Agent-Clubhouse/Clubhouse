@@ -4,6 +4,25 @@ import type { InstallationRef } from '../../../shared/mcp-installation';
 import { Admissions, type HostApproval } from './admission';
 import { InstallationBroker } from './broker';
 import { startInstallationQuery } from './claude-query-adapter';
+import type { ServiceRequest } from './transport';
+import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
+import { z } from 'zod/v4';
+import type { Query } from '@anthropic-ai/claude-agent-sdk';
+import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
+import { ClaudeSdkTransport } from '../../chat/claude/sdk-transport';
+import { ClaudeChatDriver } from '../../chat/claude/driver';
+import { onChatEvent } from '../agent-runtime/chat-event-bus';
+import { appendChatEvent } from '../agent-runtime/chat-transcript';
+import { appLog } from '../log-service';
+
+vi.mock('../agent-runtime/chat-transcript', () => ({
+  appendChatEvent: vi.fn(async () => {}), readChatTranscript: vi.fn(async () => []),
+}));
+vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
+vi.mock('../../util/shell', async original => ({
+  ...await original<typeof import('../../util/shell')>(), buildCliSpawnEnv: () => ({}),
+}));
 
 function latch() {
   let release: () => void;
@@ -23,15 +42,21 @@ function approval(h: string) {
         appliedRevision: 1, profileRevision: 1, brokerPolicyVersion: 1 }],
     } },
     platform: 'darwin', start: 'fresh', routeApproved: true, alias: 'example',
-    recipient: 'recipient-' + h, registration: 'registration-' + h, resource: 'resource-' + h, binding: 'binding-' + h,
-    tools: [{ name: 'lookup', grant: 'allow', schema: 'empty', actor: true, target: true, action: true, serviceScope: true }],
+    recipient: 'recipient-' + h, registration: 'registration-' + h, resource: 'resource-' + h, binding: 'binding-' + h, family: 'family-' + h,
+    tools: [{ name: 'lookup', grant: 'allow', schema: { type: 'object', version: 1, additionalProperties: false, fields: [
+      { name: 'filter', optional: true, value: { type: 'object', additionalProperties: false, fields: [
+        { name: 'tags', value: { type: 'array', maxItems: 4, items: { type: 'string', maxLength: 64 } } },
+        { name: 'limit', value: { type: 'integer', min: 1, max: 20 } },
+        { name: 'active', optional: true, value: { type: 'boolean' } },
+      ] } },
+    ] }, projection: { version: 1, type: 'text', maxItems: 2, maxItemBytes: 128, maxBytes: 160 }, actor: true, target: true, action: true, serviceScope: true }],
   };
 }
 
 type SimulatedTool = {
   name: string;
   description: string;
-  handler: (args: unknown, extra: unknown) => Promise<{ isError: boolean }>;
+  handler: (args: unknown, extra: unknown) => Promise<{ isError: boolean; content: { type: 'text'; text: string }[] }>;
 };
 
 function fixture() {
@@ -43,7 +68,11 @@ function fixture() {
   }, boot);
   const writes: string[] = [];
   const reads: string[] = [];
-  const state = { fail: false };
+  const requests: ServiceRequest[] = [];
+  const state = {
+    fail: false,
+    reply: async (_h: string, _request: ServiceRequest): Promise<unknown> => [{ type: 'text', text: 'Two matches' }],
+  };
   const broker = new InstallationBroker(book, {
     authority: {
       active: () => true,
@@ -53,9 +82,13 @@ function fixture() {
           guard(access => {
             if (new TextDecoder().decode(access) !== marker + pin.launch) throw new Error('Wrong binding');
             writes.push(pin.launch + '/' + request.tool);
+            requests.push(request);
             if (state.fail) throw new Error(marker);
           });
-          return (async function* () { yield { id: request.id, kind: 'complete' }; })();
+          return (async function* () {
+            const content = await state.reply(pin.launch, request);
+            yield { id: request.id, kind: 'complete', content };
+          })();
         },
         close: async () => {},
       }),
@@ -72,17 +105,19 @@ function fixture() {
     },
   });
   const constructed: unknown[] = [];
-  function start(h: string, mismatch = false) {
+  function start(h: string, mismatch = false, receive?: (message: unknown) => void) {
     const opened = latch();
-    const late = latch();
+    const stream = new AsyncQueue<unknown>();
     const published: unknown[] = [];
+    let advertised: z.ZodType;
     let tool: SimulatedTool;
     let hook: (input: unknown) => Promise<{ decision?: string }>;
     const session = 'session-' + h;
     const controller = new AbortController();
     const sdk = {
       tool: (name: string, description: string, schema: object, handler: SimulatedTool['handler']) => {
-        constructed.push({ name, description, schema });
+        advertised = z.strictObject(schema as Record<string, z.ZodType>);
+        constructed.push({ name, description, schema: z.toJSONSchema(advertised) });
         tool = { name, description, handler };
         return tool;
       },
@@ -98,7 +133,7 @@ function fixture() {
           async *[Symbol.asyncIterator]() {
             yield { type: 'system', subtype: 'init', session_id: mismatch ? 'wrong' : session,
               mcp_servers: [{ name: 'example', status: 'connected', source: 'sdk' }] };
-            await late.wait;
+            yield* stream;
             yield { type: 'user', session_id: session, message: 'delayed' };
           },
         };
@@ -107,19 +142,174 @@ function fixture() {
     const run = startInstallationQuery(sdk as unknown as Parameters<typeof startInstallationQuery>[0], broker, {
       launch: h as InstallationRef<'launch'>, signal: controller.signal, binary: 'fixture', cwd: '.', prompt: 'run',
       model: 'fixture', env: { MODE: 'fixture' }, bridge: { command: 'fixture', args: ['bridge'] },
-      publish(message) { published.push(message); opened.release(); },
+      publish(message) { published.push(message); receive?.(message); opened.release(); },
     });
     function approve(id: string, override = {}) {
       return hook({ hook_event_name: 'PreToolUse', tool_name: 'mcp__example__lookup', tool_use_id: id,
         session_id: session, tool_input: {}, mcp_server: { name: 'example', source: 'sdk' }, ...override });
     }
-    const invoke = (requestId: number) => tool.handler({}, { requestId, signal: controller.signal });
-    return { ...run, opened: opened.wait, late: late.release, published, approve, invoke, controller };
+    const invoke = (requestId: number, args: unknown = {}, extra = {}) =>
+      tool.handler(args, { requestId, signal: controller.signal, ...extra });
+    return { ...run, opened: opened.wait, late: () => stream.finish(), stream, advertised, published, approve, invoke, controller };
   }
-  return { start, rows, invalidate, constructed, reads, writes, state };
+  return { start, rows, invalidate, constructed, reads, writes, requests, state };
 }
 
 describe('SIMULATED query adapter', () => {
+  it('delivers a nested call and its text through the SDK transport, driver and chat runtime', async () => {
+    const f = fixture();
+    const wire = new AsyncQueue<unknown>();
+    const a = f.start('a', false, event => wire.push(event));
+    const log = vi.fn();
+    const broadcast = vi.fn();
+    const unsubscribe = onChatEvent(broadcast);
+    const driver = new ClaudeChatDriver('claude_agent_sdk', {
+      log,
+      createTransport: (_kind, opts) => new ClaudeSdkTransport(opts, async () => ({
+        query: () => ({
+          initializationResult: async () => ({ commands: [], models: [] }),
+          getContextUsage: async () => ({}),
+          [Symbol.asyncIterator]: () => wire[Symbol.asyncIterator](),
+          close: () => wire.finish(),
+        } as unknown as Query),
+      })),
+    });
+    const runtime = new ChatAgentRuntime({
+      agentId: 'a', provider: 'claude-code', driverId: driver.id, cwd: '.', level: 'ask', idleTimeoutMs: 0,
+      startSession: () => driver.start({ agentId: 'a', provider: 'claude-code', binaryPath: 'fixture', cwd: '.', level: 'ask' }),
+      onEnded: vi.fn(),
+    });
+    try {
+      await a.opened;
+      await runtime.start('Check the selection');
+      const input = { filter: { tags: ['blue'], limit: 2, active: true } };
+      expect(a.advertised.safeParse(input).success).toBe(true);
+      expect(a.advertised.safeParse({ filter: { ...input.filter, extra: true } }).success).toBe(false);
+      const send = (type: string, block: unknown) => a.stream.push({ type, session_id: 'session-a',
+        message: { id: 'message', role: type, content: [block] } });
+      send('assistant', { type: 'tool_use', id: 'use', name: 'mcp__example__lookup', input });
+      await a.approve('use', { tool_input: input });
+      const result = await a.invoke(1, { filter: { limit: 2, active: true, tags: ['blue'] } }, { tool_use_id: 'use' });
+      expect(result).toEqual({ isError: false, content: [{ type: 'text', text: 'Two matches' }] });
+      expect(f.requests[0].arguments).toEqual(input);
+      expect(f.requests[0].argumentsJson).toBe('{"filter":{"active":true,"limit":2,"tags":["blue"]}}');
+      a.stream.push({ type: 'user', session_id: 'session-a', tool_use_result: { raw: marker },
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'use', content: result.content }] } });
+      const transcript = vi.mocked(appendChatEvent).mock.calls;
+      await vi.waitFor(() => expect(JSON.stringify(broadcast.mock.calls)).toContain('Two matches'));
+      expect(JSON.stringify(transcript)).toContain('Two matches');
+      expect(JSON.stringify(transcript)).toContain('tool_call_update');
+      expect(JSON.stringify([f.constructed, a.published, transcript, broadcast.mock.calls, log.mock.calls, vi.mocked(appLog).mock.calls]))
+        .not.toContain(marker);
+      expect(JSON.stringify([f.constructed, log.mock.calls, vi.mocked(appLog).mock.calls])).not.toContain('Two matches');
+    } finally {
+      unsubscribe();
+      a.late();
+      await a.done;
+      wire.finish();
+      await runtime.stop();
+    }
+  });
+
+  it.each(['session', 'generation', 'grant', 'content', 'unknown'])('withholds a late or unmatched transcript after %s', async change => {
+    const f = fixture();
+    const a = f.start('a');
+    await a.opened;
+    await a.approve('use');
+    const result = await a.invoke(1);
+    expect(result.isError).toBe(false);
+    const row = f.rows.get('a');
+    if (change === 'session') row.receipt.session = 'new';
+    if (change === 'generation') row.receipt.plan.entries[0].generation++;
+    if (change === 'grant') row.tools[0].action = false;
+    a.stream.push({ type: 'user', session_id: 'session-a', message: { content: [{
+      type: 'tool_result', tool_use_id: change === 'unknown' ? 'foreign' : 'use',
+      content: change === 'content' ? [{ type: 'text', text: marker }] : result.content,
+    }] } });
+    a.late();
+    await a.done;
+    expect(JSON.stringify(a.published)).not.toContain('Two matches');
+    expect(JSON.stringify(a.published)).not.toContain(marker);
+  });
+
+  it('consumes approval on argument or ID substitution and rejects undeclared fields before dispatch', async () => {
+    const f = fixture();
+    const a = f.start('a');
+    await a.opened;
+    const input = { filter: { tags: ['blue'], limit: 2 } };
+    await a.approve('one', { tool_input: input });
+    input.filter.tags[0] = 'red';
+    expect((await a.invoke(1, input)).isError).toBe(true);
+    input.filter.tags[0] = 'blue';
+    expect((await a.invoke(2, input)).isError).toBe(true);
+    await a.approve('two', { tool_input: input });
+    expect((await a.invoke(3, input, { toolUseId: 'wrong' })).isError).toBe(true);
+    await a.approve('three', { tool_input: input });
+    expect((await a.invoke(4, input, { _meta: { tool_use_id: 'wrong' } })).isError).toBe(true);
+    expect((await a.approve('four', { tool_input: { ...input, extra: 'data' } })).decision).toBe('block');
+    expect((await a.approve('five', { tool_name: 'mcp__example__unknown', tool_input: input })).decision).toBe('block');
+    expect(f.reads).toEqual([]);
+    expect(f.writes).toEqual([]);
+    a.late();
+    await a.done;
+  });
+
+  it('isolates out-of-order replies across two agents and two parts owned by the first', async () => {
+    const f = fixture();
+    const second = approval('c');
+    Object.assign(second.receipt.plan.entries[0], { agentIncarnation: 'a', partId: 'other' });
+    f.rows.set('c', second);
+    const keys = ['a', 'b', 'c'];
+    const held = keys.map(latch);
+    const resume = keys.map(latch);
+    f.state.reply = async (key, request) => {
+      const index = keys.indexOf(key);
+      held[index].release();
+      await resume[index].wait;
+      return [{ type: 'text', text: 'Selected ' + (request.arguments.filter as { tags: readonly string[] }).tags[0] }];
+    };
+    const chats = keys.map(key => f.start(key));
+    const calls = chats.map(async (chat, index) => {
+      await chat.opened;
+      const args = { filter: { tags: [keys[index]], limit: 2 } };
+      await chat.approve('overlap', { tool_input: args });
+      return chat.invoke(1, args);
+    });
+    await Promise.all(held.map(item => item.wait));
+    for (const i of [2, 0, 1]) {
+      resume[i].release();
+      expect((await calls[i]).content).toEqual([{ type: 'text', text: 'Selected ' + keys[i] }]);
+    }
+    expect(new Set(f.requests.map(request => request.id)).size).toBe(3);
+    expect(f.writes.sort()).toEqual(['a/lookup', 'b/lookup', 'c/lookup']);
+    chats.forEach(chat => chat.late());
+    await Promise.all(chats.map(chat => chat.done));
+  });
+
+  it('keeps control and credential echoes out of requests, SDK errors and transcripts', async () => {
+    const f = fixture();
+    const a = f.start('a');
+    await a.opened;
+    const input = { filter: { tags: [marker + 'a'], limit: 2 } };
+    await a.approve('input', { tool_input: input });
+    const results = [await a.invoke(1, input)];
+    expect(f.requests).toEqual([]);
+    const raw = [marker + 'a', 'prefix ' + marker + 'a suffix', 'binding-a', 'recipient-a', 'family-a',
+      'Authorization: ' + marker, 'Proof: ' + marker, 'callback=' + marker];
+    for (const [i, text] of raw.entries()) {
+      f.state.reply = async () => [{ type: 'text', text }];
+      await a.approve('reply-' + i);
+      results.push(await a.invoke(2 + i));
+    }
+    f.state.reply = async () => { throw new Error(marker); };
+    await a.approve('error');
+    results.push(await a.invoke(100));
+    for (const result of results) expect(result).toEqual({ isError: true, content: [{ type: 'text', text: 'Unavailable' }] });
+    a.late();
+    await a.done;
+    expect(JSON.stringify([f.requests, f.constructed, results, a.published, vi.mocked(appLog).mock.calls])).not.toContain(marker);
+  });
+
   it('rejects an unapproved route before materializing tools, servers or queries', () => {
     const f = fixture();
     f.rows.get('a').receipt.plan.driver = 'claude_stream_json';
