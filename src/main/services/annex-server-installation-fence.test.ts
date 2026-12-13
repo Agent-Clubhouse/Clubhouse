@@ -13,6 +13,9 @@ import { freshSavedPairing } from './annex-pairing-incarnation';
 import { authorize } from './annex-authorizer';
 import * as agentConfig from './agent-config';
 import * as projectStore from './project-store';
+import { groupProjectRegistry } from './group-project-registry';
+import * as pluginManifestRegistry from './plugin-manifest-registry';
+import * as themeService from './theme-service';
 import { agentRegistry } from './agent-registry';
 import { ChatAgentRuntime, registerChatRuntime, clearChatRuntimes } from './agent-runtime';
 import { FakeChatDriver } from './agent-runtime/fake-chat-driver';
@@ -105,6 +108,10 @@ beforeEach(async () => {
   owned = true;
   vi.mocked(tls.createTlsServerOptions).mockReturnValue({});
   vi.mocked(peers.getPeer).mockImplementation(fp => paired.get(fp));
+  // mockReset clears these shared fixture defaults before every first snapshot.
+  vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+  vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+  vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' });
   vi.mocked(projectStore.list).mockResolvedValue([{ id: 'project', path: projectPath, name: 'Project' }]);
   // The shared fixture uses this synchronous backing list for its lifecycle cache too.
   vi.mocked(agentConfig.listDurable).mockReturnValue([durable] as unknown as ReturnType<typeof agentConfig.listDurable>);

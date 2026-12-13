@@ -2511,7 +2511,7 @@ const FRAME_ENVELOPE_BYTES = 1024;
  * this is the fresh cursor each connection takes below, not the gap's.
  */
 function cannotBeReplayed(event: { type: string; payload: unknown }): boolean {
-  if (event.type === 'chat:event' && event.payload === null) return true;
+  if (event.payload === null && event.type === 'chat:event') return true;
   const json = JSON.stringify(event.payload) ?? '';
   return json.length * 3 + FRAME_ENVELOPE_BYTES > MOBILE_WS_FRAME_MAX_BYTES && Buffer.byteLength(json) + FRAME_ENVELOPE_BYTES > MOBILE_WS_FRAME_MAX_BYTES;
 }
