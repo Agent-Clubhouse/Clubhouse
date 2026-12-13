@@ -1196,64 +1196,111 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     ['async only (Electron 46)', asyncOnlySafeStorage],
     ['both APIs (Electron 45)', bothApisSafeStorage],
   ] as const)('restores an enrollment saved through the sync API, with %s, and keeps it readable by a rollback', async ([_name, make], { signal }) => {
+    const caseDir = dataDir;
     const chain = fakeKeychain();
     const srv = server();
+    let failure: { error: unknown } | undefined;
+    let refreshReturned = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const response = await srv.fetchImpl(input, init);
+      if (String(input).endsWith('/refresh')) refreshReturned = true;
+      return response;
+    };
+    const check = () => {
+      if (failure) throw failure.error;
+      if (signal.aborted) throw signal.reason;
+    };
+    const owned = async (s: FeedbackService, body: () => Promise<void>) => {
+      try { check(); await body(); check(); } catch (error) { failure ??= { error }; }
+      try { await s.shutdown(); } catch (error) { failure ??= { error }; }
+      if (signal.aborted) failure ??= { error: signal.reason };
+      if (failure) throw failure.error;
+    };
     const service = (storage: typeof safeStorage | ReturnType<typeof syncOnlySafeStorage>) => new FeedbackService({
-      safeStorage: storage, dataDir, appVersion: '1.0.0', isOnline: () => true,
-      create: ((opts: Parameters<typeof createFramebriar>[0]) => createFramebriar({ ...opts, endpoint: 'https://fb.example/api', fetchImpl: srv.fetchImpl })) as typeof createFramebriar,
+      safeStorage: storage, dataDir: caseDir, appVersion: '1.0.0', isOnline: () => true,
+      create: ((opts: Parameters<typeof createFramebriar>[0]) => createFramebriar({ ...opts, endpoint: 'https://fb.example/api', fetchImpl })) as typeof createFramebriar,
     });
+    check();
     const before = service(syncOnlySafeStorage(chain));
-    try {
+    await owned(before, async () => {
       expect(await before.connect('i'.repeat(43))).toMatchObject({ connected: true });
-    } finally {
-      await before.shutdown();
-    }
-    const written = fs.readFileSync(path.join(dataDir, 'enrollment.json'), 'utf8');
+    });
+    check();
+    const enrollmentFile = path.join(caseDir, 'enrollment.json');
+    const written = fs.readFileSync(enrollmentFile, 'utf8');
     expect(written).not.toContain('r'.repeat(43));
+    const originalRevision: unknown = JSON.parse(written).revision;
+    expect(originalRevision).toBeTypeOf('string');
 
     const after = service(make(chain));
-    try {
-      await after.start();
+    await owned(after, async () => {
+      type Observation = { ok: true; refreshReturned: boolean; persisted: boolean } | { ok: false; error: unknown };
+      let settle!: (result: Observation) => void;
+      let settled = false;
+      // This promise never rejects unobserved if listener setup or start fails.
+      const notification = new Promise<Observation>(resolve => {
+        settle = (result) => { if (!settled) { settled = true; resolve(result); } };
+      });
       let unsubscribe = () => {};
       let abort = () => {};
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let failure: { error: unknown } | undefined;
       try {
-        await new Promise<void>((resolve, reject) => {
-          const observe = (status: FeedbackStatus) => {
-            // Service listeners swallow errors: reject this wait explicitly.
-            try { if (status.connected) resolve(); } catch (error) { reject(error); }
-          };
-          abort = () => reject(signal.reason);
-          if (signal.aborted) { abort(); return; }
-          // Retain the original observation budget and timeout diagnostic.
-          timer = setTimeout(() => reject(new Error('Timed out')), 4000);
-          signal.addEventListener('abort', abort, { once: true });
-          // Subscribe first so refresh completion cannot fall between a current
-          // snapshot and registration; the snapshot covers an earlier completion.
-          unsubscribe = after.onChange(observe);
-          observe(after.status());
+        check();
+        abort = () => {
+          failure ??= { error: signal.reason };
+          settle({ ok: false, error: signal.reason });
+        };
+        signal.addEventListener('abort', abort, { once: true });
+        unsubscribe = after.onChange((status) => {
+          if (settled) return;
+          try {
+            if (!status.connected) return;
+            // Capture the first event's evidence NOW. A later successful start
+            // or second event must not repair a premature connected notification.
+            const revision: unknown = JSON.parse(fs.readFileSync(enrollmentFile, 'utf8')).revision;
+            settle({ ok: true, refreshReturned, persisted: typeof revision === 'string' && revision !== originalRevision });
+          } catch (error) {
+            failure ??= { error };
+            settle({ ok: false, error });
+          }
         });
-      } catch (error) { failure = { error }; }
+        await after.start();
+        check();
+        // Startup was outside the old until() allowance. Keep all four seconds
+        // after it returns, even when the notification arrived during startup.
+        timer = setTimeout(() => {
+          const error = new Error('Timed out');
+          failure ??= { error };
+          settle({ ok: false, error });
+        }, 4000);
+        const observed = await notification;
+        check();
+        if (!observed.ok) throw observed.error;
+        expect(observed).toEqual({ ok: true, refreshReturned: true, persisted: true });
+      } catch (error) { failure ??= { error }; }
       for (const cleanup of [unsubscribe, () => { if (timer !== undefined) clearTimeout(timer); }, () => signal.removeEventListener('abort', abort)]) {
         try { cleanup(); } catch (error) { failure ??= { error }; }
       }
+      // Settle and join the observer even when setup/start failed before waiting.
+      settle({ ok: false, error: failure?.error });
+      await notification;
       if (failure) throw failure.error;
-      expect(after.status()).toMatchObject({ enrolled: true, canCapture: true, storage: { available: true } });
+      check();
+      expect(after.status()).toMatchObject({ connected: true, enrolled: true, canCapture: true, storage: { available: true } });
       expect(srv.calls).toContain('POST /v1/access/refresh');
       expect(srv.calls).not.toContain('POST /v1/access/disconnect');
-    } finally {
-      await after.shutdown();
-    }
+    });
 
     // A rollback to a build with only the sync API still has the enrollment.
+    check();
     const rollback = service(syncOnlySafeStorage(chain));
-    try {
+    await owned(rollback, async () => {
       await rollback.start();
+      check();
       expect(rollback.status()).toMatchObject({ enrolled: true });
-    } finally {
-      await rollback.shutdown();
-    }
+    });
+    // Capturing caseDir/fencing phases does not isolate the shared temp cleanup
+    // after an outer timeout, or join SDK outbox work detached from shutdown().
   });
 
   it('recovers a lost redeem reply through the SDK without exposing credentials or enabling SDK telemetry', async () => {
