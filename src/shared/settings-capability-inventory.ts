@@ -307,7 +307,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/remoteCapabilityReasons.ts","sha256":"c407e00dd7c089f0209ccbe25621c7b864d29190d27a398c1839dbd59dab49e7"},
     {"file":"src/renderer/features/settings/settingsHostStore.ts","sha256":"d9bff0b641f9b75ea5e7cc714707346731185cbc7df1626b7c76de03b2b8bc04"},
     {"file":"src/renderer/features/settings/theme-picker.ts","sha256":"7c05b290dee64849221ba8df566db9c4950652a6e7d81ea837fed7ae790277c5"},
-    {"file":"src/renderer/features/settings/usage-format.ts","sha256":"038a1a4fa8f803e8c3592ad8676245e623f7287de71bf874bc800d0bdb0956db"},
+    {"file":"src/renderer/features/settings/usage-format.ts","sha256":"19ad3ec91c2b9764330f461c3d9ca572861e93322ad461b4481fb01661acd2b1"},
     {"file":"src/renderer/features/settings/usage-quota-cache.ts","sha256":"89d52fbca63219f2ecf1d0a03b853978fe6057e4ebee8c0c8a044272c37a74ef"},
     {"file":"src/renderer/features/settings/useAnnexStatusRead.ts","sha256":"25fa72b18d74acbf70e2b2089aba3c724a2339567bcecb6fe2a97bd404a05cb7"},
     {"file":"src/renderer/features/settings/useRemoteAppSettings.tsx","sha256":"8be7e6984fae2819ae8d20bbf9c3447fd0ec20e51d6448a934d5c87b68c7c29c"},

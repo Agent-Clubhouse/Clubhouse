@@ -235,13 +235,14 @@ describe('UsageSettingsView', () => {
       expect(screen.queryByRole('button', { name: /other model group/i })).toBeNull();
     });
 
-    it('shows the group with room beside a reached limit without requiring a click', async () => {
-      mount(async () => ({ ...base, providers: [{ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: { state: 'known', source: 'cli_query', asOf: iso(0), buckets: [
-        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent: 0, resetsAt: iso(86_400_000) },
+    // A positive remaining_fraction of 0.004 rounds to 100% used without a reached flag.
+    it.each([0, 100])('shows the reached group and reset first without a click when Gemini reads %i%% used', async (usedPercent) => {
+      mount(async () => ({ ...base, providers: [{ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: { state: usedPercent === 100 ? 'near_limit' : 'known', source: 'cli_query', asOf: iso(0), buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly', window: 'weekly', usedPercent, resetsAt: iso(86_400_000) },
         { group: 'Claude/GPT', bucket: 'Weekly', window: 'weekly', usedPercent: 100, limitReached: true, resetsAt: iso(86_400_000) },
       ] } }] }));
-      await screen.findByText('100% remaining');
-      expect(screen.getByTestId('usage-quota-antigravity-cli').textContent).toMatch(/Claude\/GPTWeeklyLimit reached.*Resets .*Gemini ModelsWeekly100% remaining/);
+      await screen.findByText(`${100 - usedPercent}% remaining`);
+      expect(screen.getByTestId('usage-quota-antigravity-cli').textContent).toMatch(/Claude\/GPTWeeklyLimit reached.*Resets .*Gemini ModelsWeekly/);
       expect(screen.getByRole('button', { name: 'Hide 1 other model group' })).toHaveAttribute('aria-expanded', 'true');
     });
 
