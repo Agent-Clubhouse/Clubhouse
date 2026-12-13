@@ -138,6 +138,42 @@ describe('installation vault', () => {
     reopened.use(version);
   });
 
+  it('retries a locked open on the same instance with a clean writer', () => {
+    const { vault, disk, provision } = fixture();
+    const version = provision();
+    vault.close();
+    disk.state = 'locked';
+    for (let i = 0; i < 2; i++) {
+      expect(() => vault.open()).toThrow(unavailable);
+      expect(disk.owner).toBe(0);
+      expect(disk.clean).toBe(true);
+      expect(vault.quarantined).toBe(false);
+    }
+    disk.state = 'strong';
+    expect(vault.open()).toEqual(version);
+    expect(disk.starts).toEqual([true, true, true, true]);
+    vault.use(version);
+  });
+
+  it('refuses every operation after unlock until open succeeds', () => {
+    const { vault, disk, events, provision } = fixture();
+    const version = provision();
+    vault.close();
+    disk.state = 'locked';
+    expect(() => vault.open()).toThrow(unavailable);
+    disk.state = 'strong';
+    events.length = 0;
+    expect(() => vault.use(version)).toThrow(unavailable);
+    expect(() => vault.beginRefresh(version)).toThrow(unavailable);
+    expect(() => vault.replace(version, rotate, material(2))).toThrow(unavailable);
+    expect(() => vault.deny(denial(version))).toThrow(unavailable);
+    expect(() => vault.deny(denial(version, 'retire'))).toThrow(unavailable);
+    expect(events).toEqual([]);
+    expect(vault.quarantined).toBe(false);
+    expect(vault.open()).toEqual(version);
+    vault.use(version);
+  });
+
   it.each(['retire', 'disconnect'] as const)('requires host intent before %s effects', kind => {
     const { vault, host, provision, events, disk } = fixture();
     const version = provision();
@@ -170,6 +206,8 @@ describe('installation vault', () => {
       const boot = fixture();
       boot.disk.state = state;
       expect(() => boot.vault.open()).toThrow(unavailable);
+      expect(boot.disk.owner).toBe(0);
+      expect(boot.disk.clean).toBe(true);
       const write = fixture();
       const base = write.vault.open();
       write.disk.state = state;

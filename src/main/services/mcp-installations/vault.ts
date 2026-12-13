@@ -106,9 +106,14 @@ export class InstallationVault {
     }
   }
 
-  #strong = (written = false) => {
+  #backendAvailable(): boolean {
     if (this.#host.backend.state() === 'strong') return true;
     requireVault(this.#host.invalidateLeases(this.#id));
+    return false;
+  }
+
+  #strong = (written = false) => {
+    if (this.#backendAvailable()) return true;
     // Only an intact, unchanged snapshot can be released cleanly on lock.
     requireVault(!written && !!this.#head && !!this.#writer && this.#head.attempt === null);
     verifyHead(this.#writer, this.#head);
@@ -117,13 +122,18 @@ export class InstallationVault {
 
   open(): VaultVersion {
     return this.#run(() => {
-      requireVault(!this.#writer);
+      if (this.#writer) throw stale;
       const writer = this.#writer = this.#host.acquire(this.#id);
       const head = recoverVault(writer, this.#id, this.#host);
-      this.#head = head;
-      this.#blocked = false;
-      if (head.journal === 'clean') this.#strong();
+      const available = this.#backendAvailable();
       verifyHead(writer, head);
+      this.#blocked = false;
+      if (!available) {
+        this.#writer = undefined;
+        writer.release(true);
+        throw stale;
+      }
+      this.#head = head;
       return vaultVersion(head);
     });
   }
@@ -142,7 +152,8 @@ export class InstallationVault {
   #check(expected: VaultVersion, operation: Operation, proposed?: VaultVersion) {
     const writer = this.#writer;
     const head = this.#head;
-    requireVault(!this.#blocked && !!writer && !!head);
+    if (!writer) throw stale;
+    requireVault(!this.#blocked && !!head);
     if (!matchesVersion(head, expected)) throw stale;
     const authorized = this.#host.authorize(vaultVersion(head), operation, proposed);
     if (authorized === false && head.attempt === null) {
@@ -264,16 +275,16 @@ export class InstallationVault {
 
   /**
    * The host entry point MUST verify authorized intent for this exact local
-   * effect before invoking deny. Remains available while the backend is locked.
+   * effect before invoking deny. An open writer can deny even after key lock.
    */
   deny(request: InstallationDenial): VaultVersion {
     return this.#run(() => {
+      const writer = this.#writer;
+      if (!writer) throw stale;
       const intent = denialIntent(request);
       if (this.#host.authorizeDenial && this.#host.authorizeDenial(intent) !== true) throw stale;
       const wasBlocked = this.#blocked;
       this.#blocked = true;
-      const writer = this.#writer;
-      requireVault(!!writer);
       const head = readHead(writer, this.#id);
       this.#head = recordDenial(writer, head, intent, this.#host);
       this.#blocked = wasBlocked;
