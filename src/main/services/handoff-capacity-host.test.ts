@@ -59,7 +59,7 @@ it('samples every tracked provider locally, Antigravity included', () => {
   expect(Object.keys(capacityProviders())).toEqual(['claude-code', 'copilot-cli', 'codex-cli', 'antigravity-cli']);
 });
 
-it('reports capacity for an available group without assuming a target model', () => {
+it('distinguishes mixed capacity from healthy and provider-wide exhaustion without a target model', () => {
   const resetsAt = new Date(Date.now() + 3_600_000).toISOString();
   state.agy = {
     state: 'exhausted', source: 'cli_query', asOf: new Date().toISOString(), unscopedLimitReached: false,
@@ -68,9 +68,12 @@ it('reports capacity for an available group without assuming a target model', ()
       { group: 'Gemini Models', bucket: 'weekly', window: 'weekly', usedPercent: 0, resetsAt },
     ],
   };
-  expect(capacityProviders()['antigravity-cli']).toBe('available');
+  expect(capacityProviders()['antigravity-cli']).toBe('limited');
   state.agy.unscopedLimitReached = true;
   expect(capacityProviders()['antigravity-cli']).toBe('unavailable');
+  state.agy = { ...state.agy, state: 'known', unscopedLimitReached: false,
+    buckets: state.agy.buckets!.map((bucket) => ({ ...bucket, usedPercent: 10, limitReached: false })) };
+  expect(capacityProviders()['antigravity-cli']).toBe('available');
 });
 
 it('answers a peer without the capacity-providers feature with exactly the legacy keys', async () => {
