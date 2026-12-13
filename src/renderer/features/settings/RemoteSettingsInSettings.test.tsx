@@ -535,12 +535,12 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       update, actions: ['app.update'], actionLabels: ['Update Clubhouse'], where: 'the app', toolName: 'request_app_update',
       target: null, summary: 'Requests an update.', detail: null, arguments: JSON.stringify({ version }), reason: null,
       allowEffect: grantRequestAllowEffect({ kind: 'call', update }), answers: ['allow_once', 'decline'],
-      requestedAt: '2026-12-12T10:00:00Z', expiresAt: '2026-12-13T10:00:00Z',
+      requestedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
     };
     let receipt = 0;
-    function publish(id: string, grantRequests: MobileGrantRequest[], state: AppUpdateRequest['state'] | null = 'pending_approval') {
+    function publish(id: string, grantRequests: MobileGrantRequest[], state: AppUpdateRequest['state'] | null = 'pending_approval', reason: string | null = null) {
       const appUpdate: AppUpdateStatus = {
-        state: 'ready', currentVersion: '0.43.0-beta.18', availableVersion: version, reason: null, downloadProgress: 100,
+        state: 'ready', currentVersion: '0.43.0-beta.18', availableVersion: version, reason, downloadProgress: 100,
         request: state && { requestId: grant.requestId, version, state, error: null, expiresAt: grant.expiresAt },
       };
       useAnnexClientStore.setState((s) => ({
@@ -697,7 +697,17 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       expect(await requestWithReply(reply)).toHaveTextContent('Access to Mac Mini changed');
     });
 
-    it.each(['invalid_command', 'unknown_command', 'unsupported_command', 'unsupported_version'])('disables requests after %s from an older host', async (code) => {
+    it.each([
+      [{ status: 'rejected', error: { code: 'invalid_command', message: 'invalid_command' } }, 'Mac Mini couldn’t read the update request'],
+      [{ status: 'rejected', error: { code: 'invalid_command', message: 'Unsupported' } }, 'Mac Mini refused the update request. Unsupported'],
+      [new Error('unsupported_version'), 'Couldn’t send the update request to Mac Mini. unsupported_version'],
+      [{ status: 'rejected', error: { message: 'unknown_command' } }, 'Mac Mini refused the update request. unknown_command'],
+    ] as const)('keeps beta.18 retryable for an ambiguous error (%j)', async (reply, description) => {
+      expect(await requestWithReply(reply)).toHaveTextContent(description);
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+    });
+
+    it.each(['unknown_command', 'unsupported_command', 'unsupported_version'])('disables requests after %s from an older host', async (code) => {
       const alert = await requestWithReply({ status: 'rejected', error: { code, message: 'Unsupported' } });
       expect(alert).toHaveTextContent('Update Mac Mini from that computer. It’s on an older version');
       expect(screen.getByRole('button', { name: 'Request update' })).toBeDisabled();
@@ -730,16 +740,97 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
     });
 
-    it('preserves a refusal when a newer status has no request', async () => {
+    it.each(['completed', 'refused'] as const)('explains a late %s reply when a newer status has no request on the same connection', async (outcome) => {
       const ready = publish('mini', [], null);
+      let finish!: () => void;
+      const deferred = new Promise<void>((resolve) => { finish = resolve; });
+      vi.mocked(remoteCommand).mockReturnValueOnce(deferred.then(() => {
+        if (outcome === 'refused') throw new Error('Wait until the update is ready to install.');
+        return { requestId: grant.requestId, state: 'pending_approval', version };
+      }));
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Request update' }));
+      act(() => listener({ satelliteId: 'mini', type: 'app_update:changed', payload: { ...ready, state: 'downloading' } }));
+      await act(async () => { finish(); });
+      expect(screen.getByTestId('remote-update-error')).toHaveTextContent(outcome === 'refused'
+        ? 'Wait until the update is ready to install.' : 'Mac Mini didn’t confirm an update approval');
+      expect(screen.queryByRole('button', { name: 'Request update' })).toBeNull();
+    });
+
+    it.each([
+      ['cancelled', 'before'], ['cancelled', 'after'], ['failed', 'before'], ['failed', 'after'],
+    ] as const)('keeps a new refusal when the old %s request is republished %s the reply', async (state, order) => {
+      const previous = publish('mini', [], state);
       let refuse!: (error: Error) => void;
       vi.mocked(remoteCommand).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
       render(<MainContentView />);
       fireEvent.click(await screen.findByRole('button', { name: 'Request update' }));
-      act(() => listener({ satelliteId: 'mini', type: 'app_update:changed', payload: { ...ready, state: 'downloading' } }));
-      await act(async () => { refuse(new Error('Wait until the update is ready to install.')); });
-      expect(screen.getByTestId('remote-update-error')).toHaveTextContent('Wait until the update is ready to install.');
-      expect(screen.queryByRole('button', { name: 'Request update' })).toBeNull();
+      const repeat = () => listener({
+        satelliteId: 'mini', type: 'app_update:changed',
+        payload: { ...structuredClone(previous), state: 'downloading' },
+      });
+      if (order === 'before') act(repeat);
+      const reason = 'Wait until the update is ready to install.';
+      await act(async () => { refuse(Object.assign(new Error(reason), { status: 'rejected', code: 'update_not_ready' })); });
+      if (order === 'after') act(repeat);
+      expect(screen.getByTestId('remote-update-error')).toHaveTextContent(`Mac Mini refused the update request. ${reason}`);
+    });
+
+    it.each(['completed', 'refused'] as const)('ignores a late %s reply from a previous connection to the same Mini', async (outcome) => {
+      publish('mini', [], null);
+      let finish!: () => void;
+      const deferred = new Promise<void>((resolve) => { finish = resolve; });
+      vi.mocked(remoteCommand).mockReturnValueOnce(deferred.then(() => {
+        if (outcome === 'refused') throw new Error('Stale refusal');
+        return { requestId: 'old', version, state: 'pending_approval', expiresAt: grant.expiresAt, error: null };
+      }));
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Request update' }));
+      act(() => {
+        useAnnexClientStore.setState((s) => ({ satellites: s.satellites.map((sat) => ({ ...sat, connectionGeneration: 2, snapshotReceipt: undefined })) }));
+        publish('mini', [], null);
+      });
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+      await act(async () => { finish(); });
+      expect(screen.queryByTestId('remote-update-error')).toBeNull();
+      expect(screen.queryByText('Waiting for approval')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+    });
+
+    it.each([null, 'The installer changed.'])('reports a cleared request and retains the host reason (%s)', async (reason) => {
+      const pending = publish('mini', [grant]);
+      vi.mocked(remoteCommandOrPending).mockResolvedValueOnce({ pending: false, value: pending });
+      render(<MainContentView />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Check for update' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Check for update' })).toBeEnabled());
+      expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+      act(() => { publish('mini', [], null, reason); });
+      const alert = screen.getByTestId('remote-update-error');
+      expect(alert).toHaveTextContent('The update request was cleared.');
+      if (reason) expect(alert).toHaveTextContent(reason);
+      expect(screen.queryByTestId('remote-update-result')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Request update' })).toBeEnabled();
+    });
+
+    it.each(['request', 'grant'])('expires a live approval at the earlier %s deadline without a host push', async (first) => {
+      vi.useFakeTimers();
+      try {
+        const requestDeadline = Date.parse(grant.expiresAt);
+        const grantDeadline = requestDeadline + (first === 'grant' ? -5_000 : 5_000);
+        vi.setSystemTime(Math.min(requestDeadline, grantDeadline) - 1_000);
+        publish('mini', [{ ...grant, expiresAt: new Date(grantDeadline).toISOString() }]);
+        await act(async () => { render(<MainContentView />); });
+        act(() => { vi.advanceTimersByTime(999); });
+        expect(screen.getByText('Waiting for approval')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Restart now' })).toBeEnabled();
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(screen.getByTestId('remote-update-error')).toHaveTextContent('The update approval expired.');
+        expect(screen.queryByText('Waiting for approval')).toBeNull();
+        expect(screen.queryByTestId('dispatcher-remote-approval')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Restart when idle' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+      } finally { vi.useRealTimers(); }
     });
 
     it('replaces a pending review with the host’s expiry reason', async () => {

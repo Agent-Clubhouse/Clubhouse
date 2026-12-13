@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_UPDATE_OWNER_ID, APP_UPDATE_OWNER_PATH, type AppUpdateRequest, type AppUpdateStatus } from '../../../shared/app-update';
 import { type SatelliteConnection, useAnnexClientStore } from '../../stores/annexClientStore';
 import { sameSnapshotValue } from '../../stores/snapshot-delta';
@@ -23,11 +23,12 @@ const unconfirmed = (name: string) => `${name} didn’t confirm an update approv
 
 function requestFailure(error: unknown, host: string): { message: string } | { unsupported: true } {
   const detail = ipcErrorMessage(error);
-  const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : detail;
+  const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : '';
   const status = error instanceof Error && 'status' in error ? error.status : undefined;
-  if (['invalid_command', 'unknown_command', 'unsupported_command', 'unsupported_version'].includes(code)) {
+  if (status === 'rejected' && ['unknown_command', 'unsupported_command', 'unsupported_version'].includes(code)) {
     return { unsupported: true };
   }
+  if (code === 'invalid_command' && detail === code) return { message: `${host} couldn’t read the update request. Please try again.` };
   if (['authorization_changed', 'authorization_revoked', 'client_certificate_required', 'command_scope_changed', 'forbidden', 'unauthorized'].includes(code)) {
     return { message: `Access to ${host} changed. Reconnect or pair again before requesting the update.` };
   }
@@ -49,6 +50,19 @@ function formatUpdateState(state: string): string {
   return state;
 }
 
+function useApprovalExpired(requestExpiry?: string | null, grantExpiry?: string | null): boolean {
+  // Neither part of a review can extend the other one's lifetime.
+  const deadline = Math.min(...[requestExpiry, grantExpiry].map((value) => Date.parse(value ?? '')).filter(Number.isFinite));
+  const [tick, setTick] = useState(0);
+  const expired = Date.now() >= deadline;
+  useEffect(() => {
+    if (!Number.isFinite(deadline) || expired) return;
+    const timer = setTimeout(() => setTick((n) => n + 1), Math.min(deadline - Date.now(), 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [deadline, expired, tick]);
+  return expired;
+}
+
 /**
  * What the host's update check came to (#5642), in the local page's terms. A
  * remote status has no "checking" state, so while a check runs here it is
@@ -63,27 +77,31 @@ export function remoteUpdateResult(update: AppUpdateStatus, hostName: string): s
   return update.reason ? `Couldn't finish the check: ${update.reason}` : `${hostName} is up to date (v${update.currentVersion}).`;
 }
 
-export function RemoteUpdatesSettingsView({
-  satelliteId,
-  fingerprint,
-  hostName,
-}: {
+interface RemoteUpdatesProps {
   satelliteId: string;
   fingerprint: string;
   hostName: string;
-}) {
-  const satellite = useAnnexClientStore((state) => state.satellites.find((item) => item.id === satelliteId));
+}
+
+export function RemoteUpdatesSettingsView(props: RemoteUpdatesProps) {
+  const satellite = useAnnexClientStore((state) => state.satellites.find((item) => item.id === props.satelliteId));
+  // Even the same paired computer gets a new connection. Late replies can only update their original view.
+  return <ConnectedUpdates key={satellite?.connectionGeneration} {...props} satellite={satellite} />;
+}
+
+function ConnectedUpdates({ satelliteId, fingerprint, hostName, satellite }: RemoteUpdatesProps & { satellite: SatelliteConnection | undefined }) {
   const connected = satellite?.state === 'connected' && !satellite?.needsPairing;
   const controller = useRemoteAppSettings(fingerprint, hostName, connected, satellite?.connectionGeneration ?? 0);
 
   const [update, setUpdate] = useState<AppUpdateStatus | null>(() => liveUpdate(satellite));
   const statusRevision = useRef(0);
-  const lastPush = useRef(update);
+  const latest = useRef(update);
+  const requestRevision = useRef(0);
   const [answeredId, setAnsweredId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
-  const [unsupportedGeneration, setUnsupportedGeneration] = useState<number | null>(null);
+  const [commandUnsupported, setCommandUnsupported] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /**
    * The check (#5642): 'running' while it is asked or still going on the host
@@ -93,6 +111,23 @@ export function RemoteUpdatesSettingsView({
   const [check, setCheck] = useState<'idle' | 'running' | 'done'>('idle');
   /** The host answered 'pending': the check goes on there. */
   const [pending, setPending] = useState(false);
+
+  const acceptStatus = useCallback((value: AppUpdateStatus | null) => {
+    const before = latest.current?.request;
+    const after = value?.request;
+    latest.current = value;
+    setUpdate(value);
+    // The host retains the previous failed or cancelled request across unrelated status changes.
+    // Only a new request or a transition of the existing one supersedes a send failure.
+    if (!value) return;
+    const changed = after && (!before || after.requestId !== before.requestId || after.state !== before.state || after.version !== before.version);
+    const cleared = !after && (before?.state === 'pending_approval' || before?.state === 'waiting_for_idle');
+    if (!changed && !cleared) return;
+    requestRevision.current++;
+    setError(null);
+    setNotice(null);
+    setRequestError(cleared ? `The update request was cleared. ${value.reason || 'Check for updates again before retrying.'}` : null);
+  }, []);
 
   useEffect(() => {
     if (check !== 'running' || !pending) return undefined;
@@ -105,13 +140,10 @@ export function RemoteUpdatesSettingsView({
 
   useEffect(() => {
     // Observe host pushes in arrival order, even when React batches a snapshot and a later event.
-    lastPush.current = liveUpdate(useAnnexClientStore.getState().satellites.find((item) => item.id === satelliteId));
-    setUpdate(lastPush.current);
+    acceptStatus(liveUpdate(useAnnexClientStore.getState().satellites.find((item) => item.id === satelliteId)));
     const observe = (value: AppUpdateStatus | null) => {
       statusRevision.current++;
-      lastPush.current = value;
-      setUpdate(value);
-      if (value?.request) setRequestError(null);
+      acceptStatus(value);
       setCheck((now) => !value ? 'idle' : now === 'running' ? 'done' : now);
     };
     const offSnapshot = useAnnexClientStore.subscribe((state, previous) => {
@@ -122,7 +154,7 @@ export function RemoteUpdatesSettingsView({
         // Icon and canvas refreshes can republish a cached snapshot with a new object identity.
         if (current?.snapshotReceipt === prior?.snapshotReceipt) return;
         // An unrelated host change must not finish a check or discard its result.
-        if (sameSnapshotValue(liveUpdate(current), lastPush.current)) return;
+        if (sameSnapshotValue(liveUpdate(current), latest.current)) return;
       }
       observe(liveUpdate(current));
     });
@@ -132,13 +164,13 @@ export function RemoteUpdatesSettingsView({
       if (value && typeof value.currentVersion === 'string' && typeof value.state === 'string') observe(value);
     });
     return () => { offSnapshot(); offEvent(); };
-  }, [satelliteId]);
+  }, [satelliteId, acceptStatus]);
 
   const changeRequest = async (command: { type: 'app.update.request' } | { type: 'app.update.cancel'; requestId: string }) => {
     if (!update) return;
     const revision = statusRevision.current;
-    // A newer host request wins. A status push with no request still needs the send failure explained.
-    const superseded = () => revision !== statusRevision.current && (command.type === 'app.update.cancel' || !!lastPush.current?.request);
+    const sentAt = requestRevision.current;
+    const superseded = () => command.type === 'app.update.cancel' ? revision !== statusRevision.current : sentAt !== requestRevision.current;
     setBusy(true);
     setError(null);
     setRequestError(null);
@@ -154,14 +186,14 @@ export function RemoteUpdatesSettingsView({
           return;
         }
       }
-      setUpdate({ ...update, request: result });
+      acceptStatus({ ...update, request: result });
       if (command.type === 'app.update.cancel') setNotice('Host confirmed the update request was cancelled.');
     } catch (e) {
       // telemetry-exempt: show the refusal separately from the host's live status, which can change during the request.
       if (superseded()) return;
       if (command.type === 'app.update.request') {
         const problem = requestFailure(e, hostName);
-        if ('unsupported' in problem) setUnsupportedGeneration(satellite?.connectionGeneration ?? 0);
+        if ('unsupported' in problem) setCommandUnsupported(true);
         else setRequestError(problem.message);
       } else setError(ipcErrorMessage(e));
     } finally {
@@ -171,7 +203,7 @@ export function RemoteUpdatesSettingsView({
 
   const locked = busy || !connected;
   // appUpdate and app.update.request shipped together. A retained or missing snapshot proves nothing.
-  const unsupported = connected && (unsupportedGeneration === (satellite.connectionGeneration ?? 0)
+  const unsupported = connected && (commandUnsupported
     || (!update && !!satellite.snapshotReceipt && !!satellite.snapshot && !('appUpdate' in satellite.snapshot)
       && !satellite.snapshot.snapshotTruncated?.omitted?.includes('appUpdate')));
   const request = update?.request;
@@ -179,15 +211,17 @@ export function RemoteUpdatesSettingsView({
   const active = awaitingApproval || request?.state === 'waiting_for_idle' || request?.state === 'restarting';
   const answered = awaitingApproval && answeredId === request.requestId;
   // A reopened connection retains the previous snapshot until the host sends a fresh one.
-  const approval = connected && satellite.snapshotReceipt && satellite.fingerprint.toLowerCase() === fingerprint.toLowerCase()
+  const matchingGrant = connected && satellite.snapshotReceipt && satellite.fingerprint.toLowerCase() === fingerprint.toLowerCase()
     && awaitingApproval && !answered && update?.state === 'ready' && update.availableVersion === request.version
     ? satellite.snapshot?.grantRequests?.find((row) =>
       !row.origin && row.projectId === APP_UPDATE_OWNER_PATH && row.agent?.agentId === APP_UPDATE_OWNER_ID
       && row.requestId === request.requestId && row.update?.version === request.version
       && row.kind === 'call' && row.answers?.includes('allow_once') && !row.reviewUnavailable)
     : undefined;
+  const expired = useApprovalExpired(awaitingApproval && !answered ? request.expiresAt : null, matchingGrant?.expiresAt);
+  const approval = expired ? undefined : matchingGrant;
   const missingApproval = awaitingApproval && !answered && !approval;
-  let issue = error;
+  let issue = expired ? 'The update approval expired. Check for updates again before retrying.' : error;
   if (!issue && missingApproval) {
     issue = update?.availableVersion !== request.version
       ? `The update on ${hostName} changed. Check its update status before requesting another approval.`
@@ -245,7 +279,7 @@ export function RemoteUpdatesSettingsView({
                 .then((answer) => {
                   if (revision !== statusRevision.current) return;
                   if (!('value' in answer)) { setPending(true); return; } // Still running there: its status events say how it ends.
-                  setUpdate(answer.value);
+                  acceptStatus(answer.value);
                   setCheck('done');
                 })
                 .catch((e: unknown) => {
@@ -287,7 +321,7 @@ export function RemoteUpdatesSettingsView({
               </span>
             }
           >
-            {!approval && !answered && ['pending_approval', 'waiting_for_idle', 'failed'].includes(request.state) && (
+            {!approval && !answered && !expired && ['pending_approval', 'waiting_for_idle', 'failed'].includes(request.state) && (
               <Button
                 kind="ghost"
                 disabled={locked}
