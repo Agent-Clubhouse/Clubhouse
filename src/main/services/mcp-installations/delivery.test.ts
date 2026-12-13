@@ -12,7 +12,10 @@ import {
   carryInstallation, installationDelivery, type AppliedInstallation, type InstallationLaunch,
 } from './launch-plan';
 
-vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => os.tmpdir() } }));
+vi.mock('electron', () => ({
+  app: { isPackaged: false, getPath: () => os.tmpdir() },
+  BrowserWindow: { getAllWindows: () => [] },
+}));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../free-agent-settings', () => ({ agentAccess: () => 'ask' }));
 vi.mock('../chat-runtime-settings', () => ({ resolveRuntimeMode: () => ({ mode: 'chat' }) }));
