@@ -417,13 +417,20 @@ export async function fixture(separateResources = false, createStore = memorySto
         const instance = lookup(pin);
         const { serviceId } = instance.target;
         const hold = holds.get(instance);
-        if (hold?.stage === 'dispatch') {
-          await hold.gate.hold();
-          resumed.push(instance.target.serviceId);
-        }
         return {
           registration: pin.registration, resource: pin.resource, recipient: pin.recipient,
-          write: (request, bytes) => service.write(serviceId, request, bytes),
+          async *write(request, _initial, _signal, handoff) {
+            // Simulate delayed preparation after the initial read. Only the guarded
+            // second vault read can transfer a value to the service.
+            if (hold?.stage === 'dispatch') {
+              await hold.gate.hold();
+              resumed.push(serviceId);
+            }
+            let frames: AsyncIterable<unknown> | undefined;
+            handoff(fresh => { frames = service.write(serviceId, request, fresh); });
+            if (!frames) refuse();
+            yield* frames;
+          },
           async close() {
             if (hold?.stage === 'publication') {
               await hold.gate.hold();
@@ -435,6 +442,19 @@ export async function fixture(separateResources = false, createStore = memorySto
       },
     },
     vault: {
+      use(pin, consume) {
+        // A refused downstream handoff is distinct from a failure to decrypt.
+        let accepted = false;
+        lookup(pin).consume(bytes => {
+          try {
+            consume(bytes);
+            accepted = true;
+          } catch {
+            // telemetry-exempt: suppress service diagnostics at the broker boundary.
+          }
+        });
+        if (!accepted) refuse();
+      },
       async withAccess(pin, _signal, consume) {
         const instance = lookup(pin);
         instance.consume(consume);

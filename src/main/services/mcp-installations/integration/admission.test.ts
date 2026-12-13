@@ -8,6 +8,23 @@ describe('host fences with a simulated provider', () => {
     expect(service.sinks.observed).toEqual([]);
   });
 
+  it('rejects a delayed dispatch when refresh changed only the sealed credential', async () => {
+    const { a, service, start, hold } = await fixture();
+    const query = start(a);
+    await query.opened;
+    const gate = hold(a, 'dispatch');
+    const pending = query.invoke(1);
+    await gate.entered;
+    expect(await a.refresh()).toBe('updated');
+    expect((await a.verify()).identity).toBe('match');
+    gate.resume();
+    expect(await pending).toBe(false);
+    expect(service.dispatches).toHaveLength(0);
+    expect(await query.invoke(2)).toBe(true);
+    query.close();
+    await query.done;
+  });
+
   for (const stage of ['dispatch', 'publication'] as const) {
     it('allows a live continuation before ' + stage, async () => {
       const { a, start, hold, service } = await fixture();
