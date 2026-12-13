@@ -1,4 +1,5 @@
 import { withLocalCausalCall } from '../dispatcher-federation-local-work';
+import { isInstallationTool } from '../mcp-installations/review';
 /**
  * Tool Registry — manages tool definitions and generates scoped tool lists
  * based on an agent's current bindings.
@@ -599,6 +600,7 @@ const globalTools = new Map<string, {
 
 /** Passive admission only. Never runs a handler, creates an Ask, or consumes an approval. */
 export async function preflightDispatcherTool(agentId: string, name: string, args: Record<string, unknown>, wire?: McpBinding): Promise<boolean> {
+  if (isInstallationTool(name)) return false;
   const { getDispatcherState } = await import('../dispatcher/dispatcher-service');
   const state = getDispatcherState();
   if (!state.enabled || state.config?.id !== agentId || !state.path) return false;
@@ -1055,6 +1057,11 @@ export async function callTool(
         meta: { agentId, toolName, group: globalTool.group },
       });
       return groupRefusal(globalTool.group);
+    }
+    // Installation handlers check exact grants and host review before any call key or generic Ask.
+    if (isInstallationTool(toolName)) {
+      if (access !== 'open' || !isDispatcherAgent(agentId)) return refuse('tool_denied', DISPATCHER_ONLY_MESSAGE);
+      return globalTool.handler(agentId, args);
     }
     const schema = globalTool.definition.inputSchema;
     if (schema && typeof schema === 'object') {

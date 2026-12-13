@@ -11,6 +11,7 @@ import { registerChatHandlers } from './chat-handlers';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
 import { registerLegacyDefaultsHandlers } from './legacy-defaults-handlers';
 import { registerManagedAgentsHandlers } from './managed-agents-handlers';
+import { registerMcpInstallEntryHandlers } from './mcp-install-entry-handlers';
 import { registerAppHandlers } from './app-handlers';
 import { registerPluginHandlers } from './plugin-handlers';
 import { registerProcessHandlers } from './process-handlers';
@@ -97,6 +98,7 @@ export function registerAllHandlers(): void {
   registerCliConfigScopesHandlers();
   registerLegacyDefaultsHandlers();
   registerManagedAgentsHandlers();
+  registerMcpInstallEntryHandlers();
   registerAppHandlers();
   registerContentContextMenu();
   registerPluginHandlers();

@@ -109,6 +109,14 @@ global:delete_agent_template readOnly=false destructive=true openWorld=false
 global:create_managed_agent readOnly=false destructive=false openWorld=false
 global:restart_agent readOnly=false destructive=true openWorld=false
 global:delete_agent readOnly=false destructive=true openWorld=false
+global:list_mcp_installations readOnly=true destructive=false openWorld=false
+global:get_mcp_install_status readOnly=true destructive=false openWorld=false
+global:propose_mcp_install readOnly=false destructive=false openWorld=false
+global:apply_mcp_install readOnly=false destructive=true openWorld=true
+global:check_mcp_install_loaded readOnly=true destructive=false openWorld=false
+global:verify_mcp_install readOnly=false destructive=false openWorld=true
+global:disconnect_mcp_install readOnly=false destructive=true openWorld=true
+global:reload_mcp_install readOnly=false destructive=true openWorld=false
 global:answer_helper_question readOnly=false destructive=false openWorld=false
 global:preview_group_project_create readOnly=true destructive=false openWorld=false
 global:create_group_project readOnly=false destructive=false openWorld=false
