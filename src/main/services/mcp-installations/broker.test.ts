@@ -65,7 +65,7 @@ function fixture(hold = '') {
           recipient: pin.recipient, registration: pin.registration, resource: pin.resource,
           write(request, _bytes, _signal, guard) {
             state.handoff = guard;
-            writes.push(request.tool);
+            guard(() => writes.push(request.tool));
             return (async function* () {
               state.chunks++;
               yield { id: request.id, kind: 'progress' };
@@ -84,6 +84,7 @@ function fixture(hold = '') {
       },
     },
     vault: {
+      use(_pin, use) { use(new Uint8Array([7])); },
       async withAccess(_pin, _signal, use) {
         await checkpoint('access');
         state.resumed = true;
