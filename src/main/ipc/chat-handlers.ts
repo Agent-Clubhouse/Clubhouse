@@ -181,7 +181,7 @@ export function registerChatHandlers(): void {
   const handleRich = richHandlerRegistrar();
 
   ipcMain.handle(IPC.CHAT.VIEW_MOUNT, withHostValidatedArgs(
-    [stringArg({ maxLength: 512 }), numberArg({ integer: true, min: 1, max: Number.MAX_SAFE_INTEGER }), booleanArg()],
+    [stringArg({ maxLength: 512 }), numberArg({ integer: true, min: 1 }), booleanArg()],
     setChatView, IPC.CHAT.VIEW_MOUNT,
   ));
 

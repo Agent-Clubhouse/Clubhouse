@@ -13,7 +13,12 @@ type Handler = (event: IpcMainInvokeEvent, agentId: string, id: number, mounted:
 const host = vi.hoisted(() => ({
   windows: new Map<WebContents, { webContents: WebContents; isDestroyed(): boolean }>(),
   handlers: new Map<string, Handler>(),
-  runtime: { kind: 'chat', agentId: 'a', getSessionId: () => 's', getRuntimeGeneration: () => 1, isRunning: () => true },
+  runtime: {
+    kind: 'chat', agentId: 'a',
+    getSessionId: (): string => 's',
+    getRuntimeGeneration: (): number => 1,
+    isRunning: (): boolean => true,
+  },
   checkpoint: vi.fn(),
 }));
 vi.mock('electron', () => ({
