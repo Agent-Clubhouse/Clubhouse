@@ -57,9 +57,9 @@ async function settingsReady(agent: Agent) {
       return result.value;
     }));
   });
-  // Instructions renders only after its read settles; new chrome keeps that
-  // page mounted but hidden while General is selected.
-  expect(await screen.findByLabelText('Instructions', { selector: 'textarea' })).toBeEnabled();
+  // General renders this control in both layouts. It stays disabled until the
+  // current agent's config read succeeds; unmanaged new chrome omits Instructions.
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: /Enable Auto provider routing/ })).toBeEnabled());
 }
 
 /** The view as the main panel mounts it: one per agent. */
