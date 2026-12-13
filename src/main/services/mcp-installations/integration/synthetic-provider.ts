@@ -10,7 +10,7 @@ import { InstallationDelivery } from '../launch-plan';
 import { InstallationIdentity } from '../identity';
 import { connect, refresh, sameLease, type AuthorityHost, type ConnectionHost, type FamilyKey, type RefreshNonceRetry, type Transport } from '../oauth';
 import { revoke, type RevocationJob, type RevocationRecord } from '../revocation';
-import { matchesVersion, type VaultHead, type VaultVersion, type VaultWriter } from '../rollback';
+import { vaultVersion, type VaultHead, type VaultVersion, type VaultWriter } from '../rollback';
 import type { Attempt } from '../rotation';
 import { InstallationVault, type VaultHost } from '../vault';
 import { latch, pause, pins, SyntheticService } from './synthetic-service';
@@ -159,10 +159,11 @@ export class ProofInstallation {
     this.job = undefined;
     let restored: InstallationDenial | null = null;
     let fences = false;
+    const matches = (state: VaultVersion) => isDeepStrictEqual(vaultVersion(this.version), vaultVersion(state));
     this.vault = new InstallationVault(installationId, {
       backend: storage.backend, acquire: id => storage.acquire(id),
       reset: () => { this.fence(); this.key = undefined; return true; },
-      verify: state => state.installationId === installationId && (!this.version || matchesVersion(this.version, state)),
+      verify: state => state.installationId === installationId && (!this.version || matches(state)),
       replay: denial => {
         if (fences || restored || denial.installationId !== installationId) return false;
         restored = Object.freeze({ ...denial });
@@ -181,7 +182,7 @@ export class ProofInstallation {
       invalidateLeases: () => { this.fence(); return true; },
       invalidate: () => { this.fence(); return true; },
       acknowledge: () => true, remove: () => true,
-      authorize: (v, op) => matchesVersion(this.version, v)
+      authorize: (v, op) => matches(v)
         && (op !== 'use' || (this.ready && !!this.access))
         && (op !== 'begin-refresh' || (this.ready && !!this.submit)),
       use: (_, bytes) => {
